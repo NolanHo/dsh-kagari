@@ -1,10 +1,13 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ContentBlock, MessageId } from "@deepseek-ai/dsh-llm";
+import type { SessionId } from "@deepseek-ai/dsh-session";
 import type {
+	SubagentInterruptAuthority,
 	SubagentInterruptReceipt,
 	SubagentPromptReceipt,
 	SubagentPromptRequest,
+	SubagentSendMessageOptions,
 } from "@deepseek-ai/dsh-subagent";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import type { AgentPortChildRecord } from "./types.ts";
@@ -30,7 +33,9 @@ export interface ComposerTarget {
 export function installComposerBridge(ctx: Context, target: ComposerTarget): void {
 	const runtime = ctx.subagents;
 	const originalPrompt = runtime.prompt;
-	const originalInterrupt = runtime.interruptByParent;
+	const originalInterruptByParent = runtime.interruptByParent;
+	const originalSendMessage = runtime.sendMessage;
+	const originalInterrupt = runtime.interrupt;
 
 	Object.defineProperty(runtime, "prompt", {
 		configurable: true,
@@ -77,7 +82,7 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 			mode: "continuable",
 		): SubagentInterruptReceipt {
 			if (!target.owns(childSessionId)) {
-				return originalInterrupt.call(this, childSessionId, parentSessionId, mode);
+				return originalInterruptByParent.call(this, childSessionId, parentSessionId, mode);
 			}
 			const parent = ctx.agents.get(parentSessionId);
 			if (parent === undefined) {
@@ -100,6 +105,76 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 		},
 	});
 
+	Object.defineProperty(runtime, "sendMessage", {
+		configurable: true,
+		value: async function (
+			this: typeof runtime,
+			sender: Agent,
+			targetId: SessionId,
+			content: ContentBlock[],
+			options: SubagentSendMessageOptions,
+		): Promise<MessageId> {
+			if (!target.owns(targetId)) {
+				return await originalSendMessage.call(this, sender, targetId, content, options);
+			}
+			const record = target.record(targetId);
+			if (record === undefined || record.parentId !== sender.id) {
+				throw new RemoteError(
+					"subagent/unauthorized",
+					"subagent does not belong to this parent",
+					{ childSessionId: targetId },
+				);
+			}
+			return await target.send(sender, targetId, content, "steer");
+		},
+	});
+
+	Object.defineProperty(runtime, "interrupt", {
+		configurable: true,
+		value: function (
+			this: typeof runtime,
+			targetSessionId: SessionId,
+			authority: SubagentInterruptAuthority,
+		): void {
+			if (!target.owns(targetSessionId)) {
+				originalInterrupt.call(this, targetSessionId, authority);
+				return;
+			}
+			let parent: Agent | undefined;
+			if (authority.kind === "ancestor") {
+				parent =
+					ctx.agents.get(authority.agent.id) === authority.agent
+						? authority.agent
+						: undefined;
+				if (parent === undefined) {
+					throw new RemoteError(
+						"subagent/unauthorized",
+						"interrupt authority is not live",
+						{ childSessionId: targetSessionId },
+					);
+				}
+			} else {
+				parent = ctx.agents.get(authority.parentSessionId);
+				if (parent === undefined) {
+					throw new RemoteError(
+						"subagent/parent-unavailable",
+						"parent session is not live",
+						{ parentSessionId: authority.parentSessionId },
+					);
+				}
+			}
+			const record = target.record(targetSessionId);
+			if (record === undefined || record.parentId !== parent.id) {
+				throw new RemoteError(
+					"subagent/unauthorized",
+					"subagent does not belong to this parent",
+					{ childSessionId: targetSessionId },
+				);
+			}
+			target.interrupt(parent, targetSessionId);
+		},
+	});
+
 	ctx.effect(
 		() => () => {
 			Object.defineProperty(runtime, "prompt", {
@@ -107,6 +182,14 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 				value: originalPrompt,
 			});
 			Object.defineProperty(runtime, "interruptByParent", {
+				configurable: true,
+				value: originalInterruptByParent,
+			});
+			Object.defineProperty(runtime, "sendMessage", {
+				configurable: true,
+				value: originalSendMessage,
+			});
+			Object.defineProperty(runtime, "interrupt", {
 				configurable: true,
 				value: originalInterrupt,
 			});

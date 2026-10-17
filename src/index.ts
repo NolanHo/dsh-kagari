@@ -11,7 +11,7 @@ import { AgentPortService } from "./service.ts";
 import type { ExternalAdapter } from "./types.ts";
 
 export const name = "agentport";
-export const inject = ["tools", "sessions", "agents", "sessionPersistence", "subagents"];
+export const inject = ["tools", "sessions", "agents", "sessionPersistence", "subagents", "subprocess"];
 
 /**
  * Mount AgentPort: register the external-agent tools and lazily expose every
@@ -21,7 +21,7 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 	const resolved = Config(config) as AgentPortConfig;
 	const adapters = new Map<string, ExternalAdapter>();
 	const configured = new Set(configuredProviderIds(resolved));
-	for (const adapter of [new OmpAdapter(), new CodexAdapter(), new ClaudeAdapter()]) {
+	for (const adapter of [new OmpAdapter(ctx), new CodexAdapter(ctx), new ClaudeAdapter(ctx)]) {
 		const runtime = resolveProviderOptions(adapter.id, resolved);
 		if (await adapter.available(runtime)) {
 			adapters.set(adapter.id, adapter);

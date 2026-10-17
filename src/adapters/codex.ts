@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import type { Context } from "@deepseek-ai/cordis";
 import { access, constants } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { EventQueue } from "../event-queue.ts";
 import { JsonRpcPeer } from "../json-rpc.ts";
+import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
 import type {
 	ExternalAdapter,
 	ExternalEvent,
@@ -13,6 +14,7 @@ import type {
 
 interface LiveCodex {
 	readonly peer: JsonRpcPeer;
+	readonly process: ManagedProcess;
 	readonly threadId: string;
 	readonly cwd: string;
 }
@@ -29,9 +31,14 @@ type JsonObject = Record<string, unknown>;
 export class CodexAdapter implements ExternalAdapter {
 	readonly id = "codex";
 	readonly label = "Codex";
+	readonly #ctx: Context;
 	readonly #live = new Map<string, LiveCodex>();
 	readonly #sinks = new Map<string, CodexSink>();
 	#permission: "allow" | "reject" = "reject";
+
+	constructor(ctx: Context) {
+		this.#ctx = ctx;
+	}
 
 	async available(options: ProviderRuntimeOptions): Promise<boolean> {
 		return await executableExists(options.command);
@@ -39,7 +46,8 @@ export class CodexAdapter implements ExternalAdapter {
 
 	async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
 		this.#permission = readPermission(options.permissionMode);
-		const peer = await this.#launch(options);
+		const launched = await this.#launch(options, cwd);
+		const peer = launched.peer;
 		try {
 			const response = await peer.request("thread/start", {
 				cwd,
@@ -48,10 +56,11 @@ export class CodexAdapter implements ExternalAdapter {
 				...(options.model === undefined ? {} : { model: options.model }),
 			});
 			const threadId = readThreadId(response);
-			this.#live.set(threadId, { peer, threadId, cwd });
+			this.#live.set(threadId, { peer, process: launched.process, threadId, cwd });
 			return { remoteId: threadId, cwd };
 		} catch (error) {
 			peer.close();
+			await disposeManaged(launched.process);
 			throw error;
 		}
 	}
@@ -62,7 +71,8 @@ export class CodexAdapter implements ExternalAdapter {
 		cwd: string,
 	): Promise<ExternalSession> {
 		this.#permission = readPermission(options.permissionMode);
-		const peer = await this.#launch(options);
+		const launched = await this.#launch(options, cwd);
+		const peer = launched.peer;
 		try {
 			await peer.request("thread/resume", {
 				threadId: remoteId,
@@ -70,10 +80,11 @@ export class CodexAdapter implements ExternalAdapter {
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
 			});
-			this.#live.set(remoteId, { peer, threadId: remoteId, cwd });
+			this.#live.set(remoteId, { peer, process: launched.process, threadId: remoteId, cwd });
 			return { remoteId, cwd };
 		} catch (error) {
 			peer.close();
+			await disposeManaged(launched.process);
 			throw error;
 		}
 	}
@@ -142,14 +153,23 @@ export class CodexAdapter implements ExternalAdapter {
 		this.#live.delete(session.remoteId);
 		this.#sinks.delete(session.remoteId);
 		live.peer.close();
+		await disposeManaged(live.process);
 	}
 
-	async #launch(options: ProviderRuntimeOptions): Promise<JsonRpcPeer> {
-		const child = spawn(options.command, [...options.args], {
-			env: { ...process.env, ...options.env },
-			stdio: ["pipe", "pipe", "inherit"],
+	async #launch(options: ProviderRuntimeOptions, cwd: string): Promise<{ peer: JsonRpcPeer; process: ManagedProcess }> {
+		const managed = spawnManaged(
+			this.#ctx,
+			[options.command, ...options.args],
+			cwd,
+			options.env,
+			options.disposeGraceMs,
+		);
+		const peer = new JsonRpcPeer({
+			stdin: managed.stdin,
+			stdout: managed.stdout,
+			done: managed.handle.done,
+			close: () => managed.handle.terminate(),
 		});
-		const peer = new JsonRpcPeer(child);
 		peer.onNotification((method, params) => this.#onNotification(method, params));
 		peer.onRequest("item/commandExecution/requestApproval", () =>
 			Promise.resolve(this.#approvalDecision()),
@@ -158,13 +178,13 @@ export class CodexAdapter implements ExternalAdapter {
 			Promise.resolve(this.#approvalDecision()),
 		);
 		peer.onRequest("item/permissions/requestApproval", () =>
-			Promise.reject(new Error("agentport/codex: permission grants are not supported")),
+			Promise.resolve({ permissions: {}, scope: "turn" }),
 		);
 		peer.onRequest("item/tool/requestUserInput", () =>
 			Promise.resolve({ answers: {} }),
 		);
 		peer.onRequest("mcpServer/elicitation/request", () =>
-			Promise.reject(new Error("agentport/codex: MCP elicitation is not supported")),
+			Promise.resolve({ action: "decline", content: null, _meta: null }),
 		);
 		await peer.request("initialize", {
 			clientInfo: {
@@ -175,7 +195,7 @@ export class CodexAdapter implements ExternalAdapter {
 			capabilities: { experimentalApi: false, requestAttestation: false },
 		});
 		peer.notify("initialized");
-		return peer;
+		return { peer, process: managed };
 	}
 
 	#approvalDecision(): { decision: "accept" | "decline" } {
@@ -260,9 +280,13 @@ function codexPolicy(mode: string | undefined): JsonObject {
 		return { approvalPolicy: "never", sandbox: "danger-full-access" };
 	}
 	if (mode === "allow" || mode === "approve-for-me") {
-		return { approvalPolicy: "on-request", sandbox: "workspace-write" };
+		return {
+			approvalPolicy: "on-request",
+			approvalsReviewer: "auto_review",
+			sandbox: "workspace-write",
+		};
 	}
-	return { approvalPolicy: "never", sandbox: "workspace-write" };
+	return { approvalPolicy: "never" };
 }
 
 function textInputs(block: ContentBlock): JsonObject[] {
@@ -365,7 +389,7 @@ function readString(value: JsonObject, key: string): string | undefined {
 }
 
 function readPermission(value: string | undefined): "allow" | "reject" {
-	return value === "allow" || value === "approve-for-me" ? "allow" : "reject";
+	return value === "allow" ? "allow" : "reject";
 }
 
 async function executableExists(command: string): Promise<boolean> {

@@ -1,9 +1,13 @@
+import type { Context } from "@deepseek-ai/cordis";
+import type { SubprocessHandle } from "@deepseek-ai/dsh-subprocess";
+import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
 import { randomUUID } from "node:crypto";
 import { access, constants } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { query, type Options, type Query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { EventQueue } from "../event-queue.ts";
+import { claudeSpawnSpec, ManagedClaudeCodeProcess } from "../claude-process.ts";
 import type {
 	ExternalAdapter,
 	ExternalEvent,
@@ -16,6 +20,7 @@ interface LiveClaude {
 	realSessionId?: string;
 	abort?: AbortController;
 	query?: Query;
+	child?: SubprocessHandle;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -27,7 +32,12 @@ type JsonObject = Record<string, unknown>;
 export class ClaudeAdapter implements ExternalAdapter {
 	readonly id = "claude";
 	readonly label = "Claude Code";
+	readonly #ctx: Context;
 	readonly #live = new Map<string, LiveClaude>();
+
+	constructor(ctx: Context) {
+		this.#ctx = ctx;
+	}
 
 	async available(options: ProviderRuntimeOptions): Promise<boolean> {
 		return await executableExists(options.command);
@@ -74,13 +84,39 @@ export class ClaudeAdapter implements ExternalAdapter {
 			void live.query?.interrupt().catch(() => undefined);
 		};
 		signal.addEventListener("abort", onAbort, { once: true });
+		const bypass = claudePermission(options.permissionMode) === "bypassPermissions";
 		const queryOptions: Options = {
 			cwd: session.cwd,
 			abortController: abort,
+			env: { ...scrubbedParentEnv(), ...options.env },
+			persistSession: true,
 			permissionMode: claudePermission(options.permissionMode),
+			disallowedTools:
+				claudePermission(options.permissionMode) === "plan"
+					? ["AskUserQuestion", "ExitPlanMode"]
+					: ["AskUserQuestion"],
 			includePartialMessages: false,
+			supportedDialogKinds: ["refusal_fallback_prompt"],
+			onElicitation: () => Promise.resolve({ action: "decline" as const }),
+			onUserDialog: () => Promise.resolve({ behavior: "cancelled" as const }),
+			...(bypass
+				? { allowDangerouslySkipPermissions: true }
+				: {
+						canUseTool: () =>
+							Promise.resolve({
+								behavior: "deny" as const,
+								message: "AgentPort's unattended Claude child cannot request human approval.",
+							}),
+					}),
 			...(options.model === undefined ? {} : { model: options.model }),
 			...(live.realSessionId === undefined ? {} : { resume: live.realSessionId }),
+			spawnClaudeCodeProcess: (spawnOptions) => {
+				const child = this.#ctx.subprocess.spawn(
+					claudeSpawnSpec(spawnOptions, options.disposeGraceMs ?? 3_000),
+				);
+				live.child = child;
+				return new ManagedClaudeCodeProcess(child);
+			},
 		};
 		const queue = new EventQueue();
 		const running = query({ prompt, options: queryOptions });
@@ -98,8 +134,19 @@ export class ClaudeAdapter implements ExternalAdapter {
 			queue.fail(error);
 		} finally {
 			signal.removeEventListener("abort", onAbort);
+			try {
+				running.close();
+			} catch {
+				// the SDK may already have closed its transport
+			}
 			live.query = undefined;
 			queue.end();
+			const child = live.child;
+			live.child = undefined;
+			if (child !== undefined) {
+				child.terminate();
+				await child.waitForExit().catch(() => undefined);
+			}
 		}
 		for (;;) {
 			const next = await queue.next();
@@ -118,12 +165,32 @@ export class ClaudeAdapter implements ExternalAdapter {
 		if (live === undefined) return;
 		this.#live.delete(session.remoteId);
 		live.abort?.abort();
+		try {
+			live.query?.close();
+		} catch {
+			// the query may already be closed
+		}
 		await live.query?.interrupt().catch(() => undefined);
+		const child = live.child;
+		live.child = undefined;
+		if (child !== undefined) {
+			child.terminate();
+			await child.waitForExit().catch(() => undefined);
+		}
 	}
 }
 
 function claudePermission(mode: string | undefined): Options["permissionMode"] {
 	if (mode === "dangerously-bypass-approvals-and-sandbox") return "bypassPermissions";
+	if (
+		mode === "dontAsk" ||
+		mode === "acceptEdits" ||
+		mode === "auto" ||
+		mode === "plan" ||
+		mode === "bypassPermissions"
+	) {
+		return mode;
+	}
 	if (mode === "allow" || mode === "approve-for-me") return "acceptEdits";
 	return "dontAsk";
 }

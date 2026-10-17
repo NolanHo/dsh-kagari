@@ -98,23 +98,25 @@ export class AgentPortService {
 			await stored.close().catch(() => undefined);
 			throw error;
 		});
-		const agent = new BridgeAgent(
-			this.#ctx,
-			session,
-			request.adapter,
-			remote,
-			request.runtime,
-		);
-		const detachSession = agent.ctx.sessions.enter(session);
+		let agent: BridgeAgent;
+		let detachSession: (() => void) | undefined;
 		let detachAgent: () => void;
 		try {
+			agent = new BridgeAgent(
+				this.#ctx,
+				session,
+				request.adapter,
+				remote,
+				request.runtime,
+			);
+			detachSession = agent.ctx.sessions.enter(session);
 			agent.ctx.sessions.announce(session);
 			session.append("subagent/descriptor", descriptor);
 			detachAgent = this.#ctx.agents.register(agent);
 		} catch (error) {
 			await request.adapter.dispose(remote).catch(() => undefined);
 			await stored.close().catch(() => undefined);
-			detachSession();
+			detachSession?.();
 			throw error;
 		}
 		const record: AgentPortChildRecord = {

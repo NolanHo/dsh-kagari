@@ -20,6 +20,7 @@ export interface ProviderRuntimeOptions {
 	readonly model?: string;
 	readonly permissionMode?: string;
 	readonly timeoutMs?: number;
+	readonly disposeGraceMs?: number;
 }
 
 /** One normalized event emitted by an external agent adapter. */

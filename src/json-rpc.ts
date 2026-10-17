@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 
 interface Pending {
 	readonly resolve: (value: unknown) => void;
@@ -8,12 +8,21 @@ interface Pending {
 type NotificationHandler = (method: string, params: unknown) => void;
 type RequestHandler = (method: string, params: unknown) => Promise<unknown>;
 
+/** Transport surface a managed product process must expose. */
+export interface JsonRpcTransport {
+	readonly stdin: Writable;
+	readonly stdout: Readable;
+	readonly done: Promise<unknown>;
+	close(): void;
+}
+
 /**
  * Minimal newline-delimited JSON-RPC 2.0 peer over a child's stdio. Product
  * adapters own method semantics; this class owns framing and correlation.
  */
 export class JsonRpcPeer {
-	readonly #child: ChildProcess;
+	readonly #transport: JsonRpcTransport;
+	readonly #stdin: Writable;
 	readonly #pending = new Map<string, Pending>();
 	readonly #notifications = new Set<NotificationHandler>();
 	readonly #requests = new Map<string, RequestHandler>();
@@ -21,11 +30,15 @@ export class JsonRpcPeer {
 	#buffer = "";
 	#closed = false;
 
-	constructor(child: ChildProcess) {
-		this.#child = child;
-		child.stdout?.setEncoding("utf8");
-		child.stdout?.on("data", (chunk: string) => this.#onData(chunk));
-		child.once("exit", () => this.#failPending(new Error("JSON-RPC peer exited")));
+	constructor(transport: JsonRpcTransport) {
+		this.#transport = transport;
+		this.#stdin = transport.stdin;
+		transport.stdout.setEncoding("utf8");
+		transport.stdout.on("data", (chunk: string) => this.#onData(chunk));
+		transport.done.then(
+			() => this.#failPending(new Error("JSON-RPC peer exited")),
+			(error: unknown) => this.#failPending(error instanceof Error ? error : new Error(String(error))),
+		);
 	}
 
 	onNotification(handler: NotificationHandler): void {
@@ -78,7 +91,7 @@ export class JsonRpcPeer {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#failPending(new Error("JSON-RPC peer closed"));
-		this.#child.kill("SIGTERM");
+		this.#transport.close();
 	}
 
 	#onData(chunk: string): void {
@@ -156,8 +169,7 @@ export class JsonRpcPeer {
 	}
 
 	#write(frame: object): void {
-		if (this.#child.stdin === null) throw new Error("JSON-RPC child stdin is unavailable");
-		this.#child.stdin.write(`${JSON.stringify(frame)}\n`);
+		this.#stdin.write(`${JSON.stringify(frame)}\n`);
 	}
 
 	#failPending(error: Error): void {

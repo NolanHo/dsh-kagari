@@ -35,7 +35,12 @@ describe("agentport plugin", () => {
 			interruptByParent() {
 				return { accepted: true };
 			},
+			async sendMessage() {
+				return "message";
+			},
+			interrupt() {},
 		});
+		ctx.provide("subprocess", { spawn() { throw new Error("not used"); } });
 		ctx.provide("sessions", {});
 		ctx.provide("agents", {});
 

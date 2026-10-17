@@ -9,6 +9,7 @@ export interface ProviderConfig {
 	model?: string;
 	permissionMode?: string;
 	timeoutMs?: number;
+	disposeGraceMs?: number;
 }
 
 export interface Config {
@@ -32,6 +33,7 @@ export const Config: z<Config> = z.object({
 				model: z.string(),
 				permissionMode: z.string(),
 				timeoutMs: z.number(),
+				disposeGraceMs: z.number(),
 			}),
 		)
 		.default({}),
@@ -57,6 +59,7 @@ export function resolveProviderOptions(
 		...(provider?.model === undefined ? {} : { model: provider.model }),
 		permissionMode: provider?.permissionMode ?? config.permission,
 		...(provider?.timeoutMs === undefined ? {} : { timeoutMs: provider.timeoutMs }),
+		...(provider?.disposeGraceMs === undefined ? {} : { disposeGraceMs: provider.disposeGraceMs }),
 	};
 }
 

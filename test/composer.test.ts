@@ -48,6 +48,13 @@ describe("installComposerBridge", () => {
 				official.push("interrupt");
 				return { accepted: true };
 			},
+			async sendMessage(): Promise<MessageId> {
+				official.push("sendMessage");
+				return "official-message" as MessageId;
+			},
+			interrupt(): void {
+				official.push("interruptAgent");
+			},
 		};
 		const target: ComposerTarget = {
 			owns: (id) => id === childId,
@@ -69,6 +76,18 @@ describe("installComposerBridge", () => {
 		expect(official).toEqual([]);
 		ctx.subagents.interruptByParent(childId as never, parentId as never, "continuable");
 		expect(interrupted).toEqual([childId]);
+		const sentId = await ctx.subagents.sendMessage(
+			parent,
+			childId as never,
+			[{ type: "text", text: "again" }],
+			{ signal: new AbortController().signal },
+		);
+		expect(sentId).toBe("message-1");
+		ctx.subagents.interrupt(childId as never, {
+			kind: "user",
+			parentSessionId: parentId as never,
+		});
+		expect(interrupted).toEqual([childId, childId]);
 		await ctx.subagents.prompt(promptRequest("official-child"), new AbortController().signal);
 		expect(official).toEqual(["official-child"]);
 	});

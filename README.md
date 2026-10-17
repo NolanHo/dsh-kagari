@@ -37,6 +37,14 @@ DSH parent session
   `subagents/interruptByParent` are wrapped per child: DSH's web composer and
   Stop control route AgentPort children to the same adapter, while official
   children keep the original continuation manager.
+- **Native subagent controls.** `subagents.sendMessage` and
+  `subagents.interrupt` are wrapped too, so DSH's `send_message`,
+  `interrupt_agent`, and `list_agents` tools address AgentPort children through
+  the same durable ids as in-process children.
+- **DSH process wrapper.** Every product process is spawned through
+  `ctx.subprocess`: credential-scrubbed environment, managed process range,
+  termination grace, and process-tree teardown. Claude Code additionally uses
+  the SDK's custom-spawn hook with `ManagedClaudeCodeProcess`.
 - **Live assistant stream.** Adapter deltas are published as
   `agent/assistant-stream` frames and embedded in the durable
   `assistant/message.stream`, so the child transcript grows while the turn
@@ -50,11 +58,11 @@ DSH parent session
 
 ## Adapters
 
-| Adapter | Transport | Product session identity |
-| --- | --- | --- |
-| `omp` | `omp --mode rpc` (native JSONL RPC) | OMP session file; `--resume` |
-| `codex` | official `codex app-server --stdio` | `threadId`; `thread/resume` |
-| `claude` | official Claude Agent SDK | SDK `session_id`; SDK resume |
+| Adapter | Transport | Product session identity | Controls |
+| --- | --- | --- | --- |
+| `omp` | `omp --mode rpc` (native JSONL RPC) | OMP session file; `--resume` | RPC `abort`; allow/reject UI requests |
+| `codex` | official `codex app-server --stdio` | `threadId`; `thread/resume` | `never` / `approve-for-me` / `dangerously-bypass-approvals-and-sandbox`; app-server approvals |
+| `claude` | official Claude Agent SDK | SDK `session_id`; SDK resume | `dontAsk` / `acceptEdits` / `auto` / `plan` / `bypassPermissions`; unattended dialog denial |
 
 ## Install
 
@@ -87,6 +95,8 @@ For a regular package install later, the bundle patch is declared in
 
 Provider entries are optional. An adapter is offered only when its executable
 is found on `PATH`; a configured missing executable is reported at load.
+Each provider also accepts `disposeGraceMs` for the subprocess termination
+grace (default `3000`).
 
 `permission` is the fallback for adapters that support auto-answering product
 permission requests. Keep `reject` unless you run the child in a disposable
@@ -110,16 +120,20 @@ workspace/container.
 { "childId": "…", "timeoutMs": 600000 }
 ```
 
-## Native UI
+## DSH integration
 
-- Child appears in the native subagent catalog (`subagent/catalog`).
-- Child conversation shows live assistant chunks, `turn/step` activity, tool
-  cards, usage, and turn completion.
-- The child is a real registered DSH Agent, so activity/status projections work.
-- The DSH web composer sends follow-ups and Stop through the native
-  `subagents/prompt` / `subagents/interruptByParent` surface; AgentPort
-  intercepts only its own children and delegates every official child.
-- Prompt images/files are not supported yet; text prompts are.
+AgentPort keeps its own delegation tool for the continuable/progress path, and
+participates in the existing DSH subagent surfaces:
+
+- **Catalog and transcript:** real child Session and Agent.
+- **Composer / Stop:** `subagents/prompt` and `subagents/interruptByParent`.
+- **Agent controls:** `send_message`, `interrupt_agent`, and `list_agents` use
+  `subagents.sendMessage`, `subagents.interrupt`, and the parent catalog.
+- **Official providers:** the native `subagent` tool's Codex/Claude one-shot
+  providers remain official; AgentPort does not replace them. Use
+  `agentport_delegate` when you need a continuable child with live progress.
+- Prompt images/files are not supported on the AgentPort composer yet; text
+  prompts are.
 
 ## Streaming
 
@@ -133,10 +147,13 @@ per SDK message (its SDK is configured without partial messages).
 
 - `permission: reject` (default) declines product permission prompts; `allow`
   auto-selects the first allow option. Neither is a sandbox.
+- Claude's unattended controls deny tool approval, decline MCP elicitation, and
+  cancel blocking dialogs unless `bypassPermissions` is explicitly selected.
 - Run untrusted work in a disposable workspace or container. `omp`/`codex`/
   `claude` execute with the host user's privileges.
 - Product credentials stay in the product's own config (`~/.omp`, Codex config,
-  Claude login) or in the process environment; AgentPort does not copy them.
+  Claude login) or in the process environment; the subprocess seam scrubs
+  ambient credential-shaped variables before the explicit env overlay.
 - The registry file is written atomically with mode `0600` under
   `$DSH_HOME/agentport/`.
 
@@ -156,4 +173,5 @@ Claude Agent SDK, including a prompt/follow-up and cross-process resume.
 
 1. Image/file prompt parts for the native composer.
 2. Codex/Claude incremental tool-output rendering.
-3. More adapters and a public package release.
+3. Optional native `subagent` start providers for AgentPort.
+4. More adapters and a public package release.

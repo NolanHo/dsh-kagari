@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { Context } from "@deepseek-ai/cordis";
 import { access, constants } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { EventQueue } from "../event-queue.ts";
+import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
 import type {
 	ExternalAdapter,
 	ExternalEvent,
@@ -12,7 +13,7 @@ import type {
 } from "../types.ts";
 
 interface LiveOmp {
-	readonly child: ChildProcess;
+	readonly process: ManagedProcess;
 	readonly lines: Interface;
 	readonly sessionFile: string;
 	readonly cwd: string;
@@ -40,10 +41,15 @@ type Frame = Record<string, unknown>;
 export class OmpAdapter implements ExternalAdapter {
 	readonly id = "omp";
 	readonly label = "OMP";
+	readonly #ctx: Context;
 	readonly #live = new Map<string, LiveOmp>();
 	readonly #pending = new Map<string, PendingRequest>();
 	#nextId = 0;
 	#permission: "allow" | "reject" = "reject";
+
+	constructor(ctx: Context) {
+		this.#ctx = ctx;
+	}
 
 	async available(options: ProviderRuntimeOptions): Promise<boolean> {
 		return await executableExists(options.command);
@@ -61,7 +67,7 @@ export class OmpAdapter implements ExternalAdapter {
 					? data.sessionId
 					: undefined;
 		if (sessionFile === undefined) {
-			live.child.kill("SIGKILL");
+			await disposeManaged(live.process);
 			throw new Error("agentport/omp: get_state returned no session identity");
 		}
 		this.#live.set(sessionFile, { ...live, sessionFile, cwd });
@@ -142,7 +148,7 @@ export class OmpAdapter implements ExternalAdapter {
 		live.sink?.queue.end();
 		this.#write(live, { type: "abort" });
 		live.lines.close();
-		live.child.kill("SIGTERM");
+		await disposeManaged(live.process);
 	}
 
 	async #launch(
@@ -150,14 +156,16 @@ export class OmpAdapter implements ExternalAdapter {
 		cwd: string,
 		extra: string[],
 	): Promise<Omit<LiveOmp, "sessionFile">> {
-		const child = spawn(options.command, [...options.args, ...extra], {
+		const managed = spawnManaged(
+			this.#ctx,
+			[options.command, ...options.args, ...extra],
 			cwd,
-			env: { ...process.env, ...options.env },
-			stdio: ["pipe", "pipe", "inherit"],
-		});
-		const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+			options.env,
+			options.disposeGraceMs,
+		);
+		const lines = createInterface({ input: managed.stdout, crlfDelay: Infinity });
 		const listeners = new Set<(frame: Frame) => void>();
-		const live: Omit<LiveOmp, "sessionFile"> = { child, lines, cwd, listeners };
+		const live: Omit<LiveOmp, "sessionFile"> = { process: managed, lines, cwd, listeners };
 		const ready = Promise.withResolvers<void>();
 		lines.on("line", (line) => {
 			let frame: Frame;
@@ -168,19 +176,28 @@ export class OmpAdapter implements ExternalAdapter {
 			}
 			this.#accept(frame, ready, live);
 		});
-		child.once("exit", (code, signal) => {
-			const error = new Error(
-				`agentport/omp: child exited (code ${code ?? "null"}, signal ${signal ?? "null"})`,
-			);
-			ready.reject(error);
-			for (const pending of this.#pending.values()) pending.reject(error);
-			this.#pending.clear();
-			live.sink?.queue.fail(error);
-		});
+		managed.handle.done.then(
+			(outcome) => {
+				const error = new Error(
+					`agentport/omp: child exited (code ${outcome.exitCode ?? "null"}, signal ${outcome.signal ?? "null"})`,
+				);
+				ready.reject(error);
+				for (const pending of this.#pending.values()) pending.reject(error);
+				this.#pending.clear();
+				live.sink?.queue.fail(error);
+			},
+			(error: unknown) => {
+				const reason = error instanceof Error ? error : new Error(String(error));
+				ready.reject(reason);
+				for (const pending of this.#pending.values()) pending.reject(reason);
+				this.#pending.clear();
+				live.sink?.queue.fail(error);
+			},
+		);
 		try {
 			await ready.promise;
 		} catch (error) {
-			child.kill("SIGKILL");
+			await disposeManaged(managed);
 			throw error;
 		}
 		return live;
@@ -334,8 +351,7 @@ export class OmpAdapter implements ExternalAdapter {
 	}
 
 	#write(live: Omit<LiveOmp, "sessionFile">, frame: Frame): void {
-		if (live.child.stdin === null) return;
-		live.child.stdin.write(`${JSON.stringify(frame)}\n`);
+		live.process.stdin.write(`${JSON.stringify(frame)}\n`);
 	}
 }
 
