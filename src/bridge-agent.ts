@@ -1,0 +1,325 @@
+import type { Context } from "@deepseek-ai/cordis";
+import type {
+	Agent,
+	AgentOptions,
+	AgentStatus,
+	CancelOptions,
+	InboxTarget,
+} from "@deepseek-ai/dsh-agent";
+import { agentEvents, type AgentEventDispatch } from "@deepseek-ai/dsh-agent";
+import {
+	createAssistantMessage,
+	createToolResultMessage,
+	ToolCallId,
+	type ContentBlock,
+	type LlmFailure,
+	type TokenUsage,
+} from "@deepseek-ai/dsh-llm";
+import { createScope, type Scope } from "@deepseek-ai/dsh-scope";
+import type {
+	AgentCancelCause,
+	Session,
+	TurnEndReason,
+	UserMessage,
+} from "@deepseek-ai/dsh-session";
+import { AgentPortInbox } from "./inbox.ts";
+import type {
+	ExternalAdapter,
+	ExternalSession,
+	ProviderRuntimeOptions,
+} from "./types.ts";
+
+interface ActiveTurn {
+	readonly turn: number;
+	step: number;
+	stepOpen: boolean;
+	turnOpen: boolean;
+}
+
+/**
+ * DSH-native Agent backed by an external product runtime. The session log is
+ * the durable transcript; the adapter supplies the product's live events.
+ */
+export class BridgeAgent implements Agent {
+	readonly id: Session["id"];
+	readonly options: AgentOptions;
+	readonly session: Session;
+	readonly inbox: AgentPortInbox;
+	readonly ctx: Context;
+
+	#adapter: ExternalAdapter;
+	#remote: ExternalSession;
+	#runtime: ProviderRuntimeOptions;
+	#scope: Scope;
+	#dispatch: AgentEventDispatch;
+	#status: AgentStatus = "idle";
+	#lastTurn = 0;
+	#activity: Promise<void> = Promise.resolve();
+	#active: AbortController | undefined;
+	#disposed = false;
+
+	constructor(
+		base: Context,
+		session: Session,
+		adapter: ExternalAdapter,
+		remote: ExternalSession,
+		runtime: ProviderRuntimeOptions,
+	) {
+		this.id = session.id;
+		this.session = session;
+		this.#adapter = adapter;
+		this.#remote = remote;
+		this.#runtime = runtime;
+		this.options = { provider: "agentport", model: adapter.id };
+		this.inbox = new AgentPortInbox();
+		this.#scope = createScope(base, this);
+		this.ctx = this.#scope.ctx.extend({ agent: this });
+		this.#dispatch = agentEvents(this.ctx, this);
+		this.#lastTurn =
+			session.snapshotEvents().findLast((event) => event.type === "turn/start")
+				?.data.turn ?? 0;
+	}
+
+	get status(): AgentStatus {
+		return this.#status;
+	}
+
+	get remote(): ExternalSession {
+		return this.#remote;
+	}
+
+	get adapter(): ExternalAdapter {
+		return this.#adapter;
+	}
+
+	send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
+		if (this.#disposed) return;
+		this.inbox.append(target, message);
+		this.#dispatch.emit("agent/inbox/inserted", { message });
+		if (wakeup) this.#wake();
+	}
+
+	followup(message: UserMessage): void {
+		this.send(message, "next-turn", true);
+	}
+
+	steer(message: UserMessage): void {
+		this.send(message, "next-step", true);
+	}
+
+	inject(message: UserMessage): void {
+		this.send(message, "next-step", false);
+	}
+
+	cancel(cause: AgentCancelCause, options?: CancelOptions): void {
+		if (this.#disposed) return;
+		this.#active?.abort(cause);
+		if (options?.keepInbox !== true) this.inbox.clear();
+		if (this.#active === undefined) {
+			this.#setStatus("idle");
+		}
+	}
+
+	whenIdle(): Promise<void> {
+		return this.#activity;
+	}
+
+	async runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+		if (this.#disposed) throw new Error("agentport: agent is disposed");
+		const controller = new AbortController();
+		return await task(controller.signal);
+	}
+
+	async dispose(): Promise<void> {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		this.#active?.abort({ kind: "disposed" });
+		this.#active = undefined;
+		this.#setStatus("idle");
+		await this.#adapter.dispose(this.#remote).catch(() => undefined);
+		await this.#scope.dispose();
+	}
+
+	#wake(): void {
+		if (this.#disposed || this.#active !== undefined) return;
+		if (!this.inbox.hasPending) return;
+		this.#activity = this.#activity
+			.catch(() => undefined)
+			.then(async () => {
+				await this.#drain();
+			});
+	}
+
+	async #drain(): Promise<void> {
+		while (!this.#disposed) {
+			const message = this.inbox.shift();
+			if (message === undefined) break;
+			await this.#runTurn(message);
+		}
+		this.#setStatus("idle");
+	}
+
+	async #runTurn(message: UserMessage): Promise<void> {
+		const turn = ++this.#lastTurn;
+		const active: ActiveTurn = {
+			turn,
+			step: 0,
+			stepOpen: false,
+			turnOpen: false,
+		};
+		const controller = new AbortController();
+		this.#active = controller;
+		this.#setStatus("running");
+		this.session.append("turn/start", { turn });
+		active.turnOpen = true;
+		this.session.append("user/message", message, { surfaceOp: "append" });
+		this.#openStep(active);
+
+		let text = "";
+		let reasoning = "";
+		let usage: TokenUsage | undefined;
+		const toolCalls = new Map<string, { id: string; name: string; arguments: string }>();
+		let failure: LlmFailure | undefined;
+
+		try {
+			for await (const event of this.#adapter.prompt(
+				this.#remote,
+				message.content,
+				controller.signal,
+				this.#runtime,
+			)) {
+				if (controller.signal.aborted) break;
+				switch (event.kind) {
+					case "text_delta":
+						text += event.text;
+						break;
+					case "thinking_delta":
+						reasoning += event.text;
+						break;
+					case "tool_start": {
+						const args = JSON.stringify(event.input ?? {});
+						toolCalls.set(event.id, {
+							id: event.id,
+							name: event.name,
+							arguments: args,
+						});
+						this.session.append("tool/call", {
+							turn,
+							step: active.step,
+							callId: ToolCallId(event.id),
+							name: event.name,
+							arguments: args,
+						});
+						break;
+					}
+					case "tool_update":
+						break;
+					case "tool_end": {
+						this.session.append(
+							"tool/result",
+							{
+								turn,
+								step: active.step,
+								message: createToolResultMessage({
+									callId: ToolCallId(event.id),
+									content: [{ type: "text", text: event.output }],
+									isError: event.isError,
+								}),
+								...(event.isError
+									? {
+											error: {
+												name: "ToolExecutionError",
+												code: "TOOL_ERROR",
+											},
+										}
+									: {}),
+							},
+							{ surfaceOp: "append" },
+						);
+						break;
+					}
+					case "usage":
+						usage = {
+							inputTokens: event.inputTokens,
+							outputTokens: event.outputTokens,
+							...(event.cacheReadTokens === undefined
+								? {}
+								: { cacheReadTokens: event.cacheReadTokens }),
+							...(event.cacheWriteTokens === undefined
+								? {}
+								: { cacheWriteTokens: event.cacheWriteTokens }),
+						};
+						break;
+					case "turn_end":
+						break;
+				}
+			}
+		} catch (error) {
+			failure = {
+				message: error instanceof Error ? error.message : String(error),
+				code: controller.signal.aborted ? "ABORTED" : "UNKNOWN",
+			};
+		} finally {
+			const wasAborted = controller.signal.aborted;
+			if (this.#active === controller) this.#active = undefined;
+
+			const content: ContentBlock[] = [];
+			if (reasoning !== "") content.push({ type: "reasoning", text: reasoning });
+			if (text !== "") content.push({ type: "text", text });
+			for (const call of toolCalls.values()) {
+				content.push({
+					type: "tool-call",
+					id: ToolCallId(call.id),
+					name: call.name,
+					arguments: call.arguments,
+				});
+			}
+			if (content.length > 0) {
+				this.session.append(
+					"assistant/message",
+					{
+						turn,
+						step: active.step,
+						message: createAssistantMessage({
+							content,
+							source: { provider: "agentport", model: this.#adapter.id },
+						}),
+						stream: [],
+						...(usage === undefined ? {} : { usage }),
+					},
+					{ surfaceOp: "append" },
+				);
+			}
+
+			this.#closeStep(active);
+			const reason: TurnEndReason = wasAborted
+				? { kind: "aborted", reason: { kind: "user" } }
+				: failure === undefined
+					? { kind: "completed" }
+					: { kind: "error", error: failure };
+			if (active.turnOpen) {
+				this.session.append("turn/end", { turn, reason });
+				active.turnOpen = false;
+			}
+			this.#setStatus("idle");
+		}
+	}
+
+	#openStep(active: ActiveTurn): void {
+		active.step += 1;
+		active.stepOpen = true;
+		this.session.append("step/start", { turn: active.turn, step: active.step });
+	}
+
+	#closeStep(active: ActiveTurn): void {
+		if (!active.stepOpen) return;
+		this.session.append("step/end", { turn: active.turn, step: active.step });
+		active.stepOpen = false;
+	}
+
+	#setStatus(status: AgentStatus): void {
+		if (this.#status === status) return;
+		this.#status = status;
+		this.#dispatch.emit("agent/status", { status });
+	}
+}

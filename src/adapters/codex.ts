@@ -1,0 +1,388 @@
+import { spawn } from "node:child_process";
+import { access, constants } from "node:fs/promises";
+import { delimiter, isAbsolute, join } from "node:path";
+import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import { EventQueue } from "../event-queue.ts";
+import { JsonRpcPeer } from "../json-rpc.ts";
+import type {
+	ExternalAdapter,
+	ExternalEvent,
+	ExternalSession,
+	ProviderRuntimeOptions,
+} from "../types.ts";
+
+interface LiveCodex {
+	readonly peer: JsonRpcPeer;
+	readonly threadId: string;
+	readonly cwd: string;
+}
+
+interface CodexSink {
+	readonly queue: EventQueue;
+	readonly streamed: Set<string>;
+	turnId?: string;
+}
+
+type JsonObject = Record<string, unknown>;
+
+/** Codex's official app-server (JSON-RPC over stdio) adapter. */
+export class CodexAdapter implements ExternalAdapter {
+	readonly id = "codex";
+	readonly label = "Codex";
+	readonly #live = new Map<string, LiveCodex>();
+	readonly #sinks = new Map<string, CodexSink>();
+	#permission: "allow" | "reject" = "reject";
+
+	async available(options: ProviderRuntimeOptions): Promise<boolean> {
+		return await executableExists(options.command);
+	}
+
+	async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
+		this.#permission = readPermission(options.permissionMode);
+		const peer = await this.#launch(options);
+		try {
+			const response = await peer.request("thread/start", {
+				cwd,
+				ephemeral: false,
+				...codexPolicy(options.permissionMode),
+				...(options.model === undefined ? {} : { model: options.model }),
+			});
+			const threadId = readThreadId(response);
+			this.#live.set(threadId, { peer, threadId, cwd });
+			return { remoteId: threadId, cwd };
+		} catch (error) {
+			peer.close();
+			throw error;
+		}
+	}
+
+	async resume(
+		options: ProviderRuntimeOptions,
+		remoteId: string,
+		cwd: string,
+	): Promise<ExternalSession> {
+		this.#permission = readPermission(options.permissionMode);
+		const peer = await this.#launch(options);
+		try {
+			await peer.request("thread/resume", {
+				threadId: remoteId,
+				cwd,
+				...codexPolicy(options.permissionMode),
+				...(options.model === undefined ? {} : { model: options.model }),
+			});
+			this.#live.set(remoteId, { peer, threadId: remoteId, cwd });
+			return { remoteId, cwd };
+		} catch (error) {
+			peer.close();
+			throw error;
+		}
+	}
+
+	async *prompt(
+		session: ExternalSession,
+		content: readonly ContentBlock[],
+		signal: AbortSignal,
+		_options: ProviderRuntimeOptions,
+	): AsyncIterable<ExternalEvent> {
+		const live = this.#live.get(session.remoteId);
+		if (live === undefined) {
+			throw new Error(`agentport/codex: thread "${session.remoteId}" is not live`);
+		}
+		const sink: CodexSink = { queue: new EventQueue(), streamed: new Set() };
+		this.#sinks.set(session.remoteId, sink);
+		const onAbort = (): void => {
+			const turnId = sink.turnId;
+			if (turnId !== undefined) {
+				void live.peer
+					.request("turn/interrupt", { threadId: session.remoteId, turnId })
+					.catch(() => undefined);
+			}
+			sink.queue.end();
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		const running = live.peer
+			.request("turn/start", {
+				threadId: session.remoteId,
+				input: content.flatMap(textInputs),
+			})
+			.then((response) => {
+				sink.turnId = readTurnId(response) ?? sink.turnId;
+			})
+			.catch((error: unknown) => {
+				sink.queue.fail(error);
+			});
+		try {
+			for (;;) {
+				const next = await sink.queue.next();
+				if (next.done) break;
+				yield next.value;
+			}
+			await running;
+		} finally {
+			signal.removeEventListener("abort", onAbort);
+			this.#sinks.delete(session.remoteId);
+		}
+	}
+
+	async cancel(session: ExternalSession): Promise<void> {
+		const live = this.#live.get(session.remoteId);
+		const sink = this.#sinks.get(session.remoteId);
+		if (live === undefined || sink?.turnId === undefined) return;
+		await live.peer
+			.request("turn/interrupt", {
+				threadId: session.remoteId,
+				turnId: sink.turnId,
+			})
+			.catch(() => undefined);
+	}
+
+	async dispose(session: ExternalSession): Promise<void> {
+		const live = this.#live.get(session.remoteId);
+		if (live === undefined) return;
+		this.#live.delete(session.remoteId);
+		this.#sinks.delete(session.remoteId);
+		live.peer.close();
+	}
+
+	async #launch(options: ProviderRuntimeOptions): Promise<JsonRpcPeer> {
+		const child = spawn(options.command, [...options.args], {
+			env: { ...process.env, ...options.env },
+			stdio: ["pipe", "pipe", "inherit"],
+		});
+		const peer = new JsonRpcPeer(child);
+		peer.onNotification((method, params) => this.#onNotification(method, params));
+		peer.onRequest("item/commandExecution/requestApproval", () =>
+			Promise.resolve(this.#approvalDecision()),
+		);
+		peer.onRequest("item/fileChange/requestApproval", () =>
+			Promise.resolve(this.#approvalDecision()),
+		);
+		peer.onRequest("item/permissions/requestApproval", () =>
+			Promise.reject(new Error("agentport/codex: permission grants are not supported")),
+		);
+		peer.onRequest("item/tool/requestUserInput", () =>
+			Promise.resolve({ answers: {} }),
+		);
+		peer.onRequest("mcpServer/elicitation/request", () =>
+			Promise.reject(new Error("agentport/codex: MCP elicitation is not supported")),
+		);
+		await peer.request("initialize", {
+			clientInfo: {
+				name: "dsh-agentport",
+				title: "AgentPort",
+				version: "0.1.0",
+			},
+			capabilities: { experimentalApi: false, requestAttestation: false },
+		});
+		peer.notify("initialized");
+		return peer;
+	}
+
+	#approvalDecision(): { decision: "accept" | "decline" } {
+		return { decision: this.#permission === "allow" ? "accept" : "decline" };
+	}
+
+	#onNotification(method: string, params: unknown): void {
+		if (!isObject(params)) return;
+		const threadId = readString(params, "threadId");
+		if (threadId === undefined) return;
+		const sink = this.#sinks.get(threadId);
+		if (method === "turn/started") {
+			const turn = isObject(params.turn) ? params.turn : undefined;
+			if (sink !== undefined && turn !== undefined) {
+				sink.turnId = readString(turn, "id") ?? sink.turnId;
+			}
+			return;
+		}
+		if (sink === undefined) return;
+		switch (method) {
+			case "item/agentMessage/delta": {
+				const delta = readString(params, "delta");
+				const itemId = readString(params, "itemId");
+				if (itemId !== undefined) sink.streamed.add(itemId);
+				if (delta !== undefined) sink.queue.push({ kind: "text_delta", text: delta });
+				return;
+			}
+			case "item/reasoning/textDelta":
+			case "item/reasoning/summaryTextDelta": {
+				const delta = readString(params, "delta");
+				if (delta !== undefined) sink.queue.push({ kind: "thinking_delta", text: delta });
+				return;
+			}
+			case "item/commandExecution/outputDelta": {
+				const itemId = readString(params, "itemId");
+				const delta = readString(params, "delta");
+				if (itemId !== undefined && delta !== undefined) {
+					sink.queue.push({ kind: "tool_update", id: itemId, output: delta });
+				}
+				return;
+			}
+			case "item/started": {
+				const item = isObject(params.item) ? params.item : undefined;
+				if (item === undefined) return;
+				const event = toolStart(item);
+				if (event !== undefined) sink.queue.push(event);
+				return;
+			}
+			case "item/completed": {
+				const item = isObject(params.item) ? params.item : undefined;
+				if (item === undefined) return;
+				const event = toolEnd(item);
+				if (event !== undefined) {
+					sink.queue.push(event);
+					return;
+				}
+				if (readString(item, "type") === "agentMessage") {
+					const itemId = readString(item, "id");
+					const text = readString(item, "text");
+					if (text !== undefined && (itemId === undefined || !sink.streamed.has(itemId))) {
+						sink.queue.push({ kind: "text_delta", text });
+					}
+				}
+				return;
+			}
+			case "turn/completed": {
+				const turn = isObject(params.turn) ? params.turn : undefined;
+				const status = turn === undefined ? "completed" : readString(turn, "status") ?? "completed";
+				sink.streamed.clear();
+				sink.queue.push({ kind: "turn_end", stopReason: status });
+				sink.queue.end();
+				return;
+			}
+			default:
+				return;
+		}
+	}
+}
+
+function codexPolicy(mode: string | undefined): JsonObject {
+	if (mode === "dangerously-bypass-approvals-and-sandbox") {
+		return { approvalPolicy: "never", sandbox: "danger-full-access" };
+	}
+	if (mode === "allow" || mode === "approve-for-me") {
+		return { approvalPolicy: "on-request", sandbox: "workspace-write" };
+	}
+	return { approvalPolicy: "never", sandbox: "workspace-write" };
+}
+
+function textInputs(block: ContentBlock): JsonObject[] {
+	if (block.type !== "text") return [];
+	return [{ type: "text", text: block.text, text_elements: [] }];
+}
+
+function toolStart(item: JsonObject): ExternalEvent | undefined {
+	const id = readString(item, "id");
+	if (id === undefined) return undefined;
+	switch (readString(item, "type")) {
+		case "commandExecution":
+			return {
+				kind: "tool_start",
+				id,
+				name: readString(item, "command") ?? "commandExecution",
+				input: {
+					command: readString(item, "command"),
+					cwd: readString(item, "cwd"),
+				},
+			};
+		case "fileChange":
+			return { kind: "tool_start", id, name: "fileChange", input: item.changes };
+		case "mcpToolCall":
+			return {
+				kind: "tool_start",
+				id,
+				name: `${readString(item, "server") ?? "mcp"}.${readString(item, "tool") ?? "tool"}`,
+				input: item.arguments,
+			};
+		case "dynamicToolCall":
+			return {
+				kind: "tool_start",
+				id,
+				name: readString(item, "tool") ?? "dynamicToolCall",
+				input: item.arguments,
+			};
+		default:
+			return undefined;
+	}
+}
+
+function toolEnd(item: JsonObject): ExternalEvent | undefined {
+	const id = readString(item, "id");
+	if (id === undefined) return undefined;
+	const type = readString(item, "type");
+	if (type === "commandExecution") {
+		const status = readString(item, "status") ?? "completed";
+		const output = readString(item, "aggregatedOutput") ?? JSON.stringify({
+			exitCode: item.exitCode,
+			status,
+		});
+		return {
+			kind: "tool_end",
+			id,
+			output,
+			isError: status === "failed" || status === "declined",
+		};
+	}
+	if (type === "fileChange") {
+		const status = readString(item, "status") ?? "completed";
+		return {
+			kind: "tool_end",
+			id,
+			output: JSON.stringify(item.changes ?? []),
+			isError: status === "failed" || status === "declined",
+		};
+	}
+	if (type === "mcpToolCall") {
+		const status = readString(item, "status") ?? "completed";
+		return {
+			kind: "tool_end",
+			id,
+			output: JSON.stringify(item.result ?? item.error ?? {}),
+			isError: status === "failed",
+		};
+	}
+	return undefined;
+}
+
+function readThreadId(value: unknown): string {
+	const thread = isObject(value) && isObject(value.thread) ? value.thread : undefined;
+	const id = thread === undefined ? undefined : readString(thread, "id");
+	if (id === undefined) throw new Error("agentport/codex: app-server returned no thread id");
+	return id;
+}
+
+function readTurnId(value: unknown): string | undefined {
+	const turn = isObject(value) && isObject(value.turn) ? value.turn : undefined;
+	return turn === undefined ? undefined : readString(turn, "id");
+}
+
+function isObject(value: unknown): value is JsonObject {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readString(value: JsonObject, key: string): string | undefined {
+	const field = value[key];
+	return typeof field === "string" ? field : undefined;
+}
+
+function readPermission(value: string | undefined): "allow" | "reject" {
+	return value === "allow" || value === "approve-for-me" ? "allow" : "reject";
+}
+
+async function executableExists(command: string): Promise<boolean> {
+	if (command.includes("/") || command.includes("\\")) return await canExecute(command);
+	const path = process.env.PATH ?? "";
+	for (const entry of path.split(delimiter)) {
+		if (entry === "") continue;
+		if (await canExecute(join(entry, command))) return true;
+	}
+	return false;
+}
+
+async function canExecute(path: string): Promise<boolean> {
+	try {
+		await access(isAbsolute(path) ? path : join(process.cwd(), path), constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
