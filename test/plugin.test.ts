@@ -28,6 +28,14 @@ describe("agentport plugin", () => {
 				return () => undefined;
 			},
 		});
+		ctx.provide("subagents", {
+			async prompt() {
+				return { messageId: "m" };
+			},
+			interruptByParent() {
+				return { accepted: true };
+			},
+		});
 		ctx.provide("sessions", {});
 		ctx.provide("agents", {});
 

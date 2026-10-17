@@ -99,6 +99,7 @@ describe("AgentPortService", () => {
 			() => ({ command: "fake", args: [], env: {} }),
 		);
 		await service.init();
+		const frames: Array<{ type?: string }> = [];
 		const started = await service.start({
 			adapter,
 			runtime: { command: "fake", args: [], env: {} },
@@ -108,6 +109,9 @@ describe("AgentPortService", () => {
 		});
 		const child = service.get(started.childId);
 		expect(child).toBeDefined();
+		child!.agent.ctx.on("agent/assistant-stream", (payload) => {
+			frames.push(payload.frame as { type?: string });
+		});
 		await child!.agent.whenIdle();
 
 		const types = childSession.events.map((event) => event.type);
@@ -120,6 +124,11 @@ describe("AgentPortService", () => {
 		expect(types).toContain("step/end");
 		expect(types).toContain("turn/end");
 		expect(parentSession.events.map((event) => event.type)).toContain("subagent/catalog");
+		expect(frames.map((frame) => frame.type)).toEqual(
+			expect.arrayContaining(["start", "chunk", "end"]),
+		);
+		const assistant = childSession.events.find((event) => event.type === "assistant/message");
+		expect(assistant?.data).toMatchObject({ stream: expect.any(Array) });
 
 		const first = await service.wait(parent, started.childId, 1_000);
 		expect(first.settled).toBe(true);

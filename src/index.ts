@@ -6,11 +6,12 @@ import { CodexAdapter } from "./adapters/codex.ts";
 import { OmpAdapter } from "./adapters/omp.ts";
 import { Config, configuredProviderIds, resolveProviderOptions, type Config as AgentPortConfig } from "./config.ts";
 import { AgentPortRegistry } from "./registry.ts";
+import { installComposerBridge } from "./composer.ts";
 import { AgentPortService } from "./service.ts";
 import type { ExternalAdapter } from "./types.ts";
 
 export const name = "agentport";
-export const inject = ["tools", "sessions", "agents", "sessionPersistence"];
+export const inject = ["tools", "sessions", "agents", "sessionPersistence", "subagents"];
 
 /**
  * Mount AgentPort: register the external-agent tools and lazily expose every
@@ -40,6 +41,7 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 		new AgentPortRegistry(),
 	);
 	await service.init();
+	installComposerBridge(ctx, service);
 
 	ctx.effect(
 		() => () => service.disposeAll(),

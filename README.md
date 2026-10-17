@@ -5,9 +5,8 @@ real DeepSeek Harness child sessions — with live progress, follow-up turns,
 interrupt, and cold resume — instead of one-shot black boxes or model-relay
 children.
 
-> Status: v0.1, private development. The transports and the native child-session
-> projection are working; the native DSH subagent composer is not wired to
-> AgentPort children yet (use `agentport_send`).
+> Status: v0.1, private development. Native child sessions, live assistant
+> chunks, the DSH subagent composer bridge, and cold resume are working.
 
 ## Why
 
@@ -34,6 +33,14 @@ DSH parent session
   product's own events, written into the child session.
 - **No DSH core patch.** The plugin uses `ctx.sessions` plus
   `ctx.agents.register()` to publish a native Agent and Session.
+- **Native composer bridge.** `subagents/prompt` and
+  `subagents/interruptByParent` are wrapped per child: DSH's web composer and
+  Stop control route AgentPort children to the same adapter, while official
+  children keep the original continuation manager.
+- **Live assistant stream.** Adapter deltas are published as
+  `agent/assistant-stream` frames and embedded in the durable
+  `assistant/message.stream`, so the child transcript grows while the turn
+  runs and replay produces the same text.
 - **Durable product identity.** A small registry under
   `$DSH_HOME/agentport/sessions.json` maps the DSH child id to the product
   session id; the child session log remains the conversation source of truth.
@@ -45,7 +52,7 @@ DSH parent session
 
 | Adapter | Transport | Product session identity |
 | --- | --- | --- |
-| `omp` | `omp acp` (Agent Client Protocol) | ACP `sessionId`; `session/load` |
+| `omp` | `omp --mode rpc` (native JSONL RPC) | OMP session file; `--resume` |
 | `codex` | official `codex app-server --stdio` | `threadId`; `thread/resume` |
 | `claude` | official Claude Agent SDK | SDK `session_id`; SDK resume |
 
@@ -71,7 +78,7 @@ For a regular package install later, the bundle patch is declared in
     providers:
       omp:
         command: omp
-        args: ['acp']
+        args: ['--mode', 'rpc']
       codex:
         command: codex
         args: ['app-server', '--stdio']
@@ -103,22 +110,24 @@ workspace/container.
 { "childId": "…", "timeoutMs": 600000 }
 ```
 
-## Native UI status
+## Native UI
 
-Working:
+- Child appears in the native subagent catalog (`subagent/catalog`).
+- Child conversation shows live assistant chunks, `turn/step` activity, tool
+  cards, usage, and turn completion.
+- The child is a real registered DSH Agent, so activity/status projections work.
+- The DSH web composer sends follow-ups and Stop through the native
+  `subagents/prompt` / `subagents/interruptByParent` surface; AgentPort
+  intercepts only its own children and delegates every official child.
+- Prompt images/files are not supported yet; text prompts are.
 
-- child appears in the native subagent catalog (`subagent/catalog`);
-- child conversation shows `turn/step` activity, assistant text, tool cards,
-  usage, and turn completion;
-- the child is a real registered DSH Agent, so activity/status projections work.
+## Streaming
 
-Not yet wired:
-
-- the native DSH subagent composer routes through the official
-  `subagents/prompt` continuation manager. AgentPort children are outside that
-  manager, so the composer cannot send follow-ups yet. Use `agentport_send`
-  (model-facing) in the meantime. A host-side adapter for `subagents/prompt`
-  is on the roadmap.
+`ExternalEvent` deltas (`text_delta`, `thinking_delta`, tool calls, usage) feed
+an `AssistantStreamBridge`. Each turn emits `agent/assistant-stream` frames and
+embeds the same records in `assistant/message.stream`. OMP RPC supplies token
+deltas; Codex supplies item deltas; Claude supplies complete assistant blocks
+per SDK message (its SDK is configured without partial messages).
 
 ## Security
 
@@ -140,13 +149,11 @@ pnpm test
 pnpm build
 ```
 
-The adapter smoke tests exercised real `omp acp`, `codex app-server`, and the
+The adapter smoke tests exercised real `omp --mode rpc`, `codex app-server`, and the
 Claude Agent SDK, including a prompt/follow-up and cross-process resume.
 
 ## Roadmap
 
-1. Native composer integration for AgentPort children.
-2. Streaming assistant chunks (current adapters append complete assistant
-   messages per turn; OMP ACP already supplies token deltas internally).
-3. Tool-progress rendering for Codex/Claude incremental output.
-4. More adapters and a public package release.
+1. Image/file prompt parts for the native composer.
+2. Codex/Claude incremental tool-output rendering.
+3. More adapters and a public package release.

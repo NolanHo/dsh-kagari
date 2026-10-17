@@ -38,7 +38,7 @@ export const Config: z<Config> = z.object({
 });
 
 const DEFAULTS: Record<string, { command: string; args: string[] }> = {
-	omp: { command: "omp", args: ["acp"] },
+	omp: { command: "omp", args: ["--mode", "rpc"] },
 	codex: { command: "codex", args: ["app-server", "--stdio"] },
 	claude: { command: "claude", args: [] },
 };

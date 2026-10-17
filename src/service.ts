@@ -1,6 +1,6 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
-import { createUserMessage, type ContentBlock } from "@deepseek-ai/dsh-llm";
+import { createUserMessage, type ContentBlock, type MessageId } from "@deepseek-ai/dsh-llm";
 import { SessionId, type Session, type SessionEvent } from "@deepseek-ai/dsh-session";
 import type { SessionHandle } from "@deepseek-ai/dsh-session-persistence";
 import {
@@ -157,10 +157,17 @@ export class AgentPortService {
 		};
 	}
 
-	async send(parent: Agent, childId: string, content: readonly ContentBlock[]): Promise<void> {
+	async send(
+		parent: Agent,
+		childId: string,
+		content: readonly ContentBlock[],
+		delivery: "queue" | "steer" = "queue",
+	): Promise<MessageId> {
 		const child = await this.#restoreIfNeeded(parent, childId);
 		const message = createUserMessage({ content, source: { kind: "user" } });
-		child.agent.followup(message);
+		if (delivery === "steer") child.agent.steer(message);
+		else child.agent.followup(message);
+		return message.id;
 	}
 
 	async wait(
@@ -184,8 +191,28 @@ export class AgentPortService {
 	}
 
 	interrupt(parent: Agent, childId: string): void {
-		const child = this.#authorize(parent, childId);
+		const child = this.#children.get(childId);
+		if (child === undefined) {
+			const record = this.#registry.get(childId);
+			if (record === undefined || record.parentId !== parent.id) {
+				throw new Error(`agentport: unknown or inactive child "${childId}"`);
+			}
+			return;
+		}
+		if (child.record.parentId !== parent.id) {
+			throw new Error(
+				`agentport: child "${childId}" is not owned by session "${parent.id}"`,
+			);
+		}
 		child.agent.cancel({ kind: "user" });
+	}
+
+	owns(childId: string): boolean {
+		return this.#children.has(childId) || this.#registry.get(childId) !== undefined;
+	}
+
+	record(childId: string): AgentPortChildRecord | undefined {
+		return this.#children.get(childId)?.record ?? this.#registry.get(childId);
 	}
 
 	async dispose(parent: Agent, childId: string): Promise<void> {

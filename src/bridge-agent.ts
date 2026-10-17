@@ -12,6 +12,7 @@ import {
 	createToolResultMessage,
 	ToolCallId,
 	type ContentBlock,
+	type FinishReason,
 	type LlmFailure,
 	type TokenUsage,
 } from "@deepseek-ai/dsh-llm";
@@ -22,6 +23,7 @@ import type {
 	TurnEndReason,
 	UserMessage,
 } from "@deepseek-ai/dsh-session";
+import { AssistantStreamBridge } from "./assistant-stream.ts";
 import { AgentPortInbox } from "./inbox.ts";
 import type {
 	ExternalAdapter,
@@ -54,6 +56,8 @@ export class BridgeAgent implements Agent {
 	#dispatch: AgentEventDispatch;
 	#status: AgentStatus = "idle";
 	#lastTurn = 0;
+	#streamAttempt = 0;
+	#streamRevision = 0;
 	#activity: Promise<void> = Promise.resolve();
 	#active: AbortController | undefined;
 	#disposed = false;
@@ -175,6 +179,26 @@ export class BridgeAgent implements Agent {
 		this.session.append("user/message", message, { surfaceOp: "append" });
 		this.#openStep(active);
 
+		const stream = new AssistantStreamBridge(
+			this.session.id,
+			++this.#streamAttempt,
+			() => ++this.#streamRevision,
+			(frame) => this.#dispatch.emit("agent/assistant-stream", { frame }),
+		);
+		stream.start(turn, active.step);
+		const blockIndex = new Map<string, number>();
+		const blockKind = new Map<number, "reasoning" | "text" | "tool-call">();
+		let nextBlock = 0;
+		const ensureBlock = (key: string, kind: "reasoning" | "text" | "tool-call"): number => {
+			const existing = blockIndex.get(key);
+			if (existing !== undefined) return existing;
+			const index = nextBlock++;
+			blockIndex.set(key, index);
+			blockKind.set(index, kind);
+			stream.chunk({ type: "block-start", index, blockType: kind });
+			return index;
+		};
+
 		let text = "";
 		let reasoning = "";
 		let usage: TokenUsage | undefined;
@@ -190,12 +214,18 @@ export class BridgeAgent implements Agent {
 			)) {
 				if (controller.signal.aborted) break;
 				switch (event.kind) {
-					case "text_delta":
+					case "text_delta": {
 						text += event.text;
+						const index = ensureBlock("text", "text");
+						stream.chunk({ type: "text-delta", index, text: event.text });
 						break;
-					case "thinking_delta":
+					}
+					case "thinking_delta": {
 						reasoning += event.text;
+						const index = ensureBlock("reasoning", "reasoning");
+						stream.chunk({ type: "reasoning-delta", index, text: event.text });
 						break;
+					}
 					case "tool_start": {
 						const args = JSON.stringify(event.input ?? {});
 						toolCalls.set(event.id, {
@@ -209,6 +239,14 @@ export class BridgeAgent implements Agent {
 							callId: ToolCallId(event.id),
 							name: event.name,
 							arguments: args,
+						});
+						const index = ensureBlock(`tool:${event.id}`, "tool-call");
+						stream.chunk({
+							type: "tool-call-delta",
+							index,
+							id: ToolCallId(event.id),
+							name: event.name,
+							argumentsDelta: args,
 						});
 						break;
 					}
@@ -249,6 +287,7 @@ export class BridgeAgent implements Agent {
 								? {}
 								: { cacheWriteTokens: event.cacheWriteTokens }),
 						};
+						stream.usage(usage);
 						break;
 					case "turn_end":
 						break;
@@ -275,7 +314,41 @@ export class BridgeAgent implements Agent {
 				});
 			}
 			if (content.length > 0) {
-				this.session.append(
+				const toolByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+				for (const [key, index] of blockIndex) {
+					if (!key.startsWith("tool:")) continue;
+					const call = toolCalls.get(key.slice("tool:".length));
+					if (call !== undefined) toolByIndex.set(index, call);
+				}
+				const blocks = [...blockKind.entries()].sort(([left], [right]) => left - right);
+				for (const [index, kind] of blocks) {
+					let block: ContentBlock;
+					if (kind === "text") {
+						block = { type: "text", text };
+					} else if (kind === "reasoning") {
+						block = { type: "reasoning", text: reasoning };
+					} else {
+						const call = toolByIndex.get(index);
+						if (call === undefined) continue;
+						block = {
+							type: "tool-call",
+							id: ToolCallId(call.id),
+							name: call.name,
+							arguments: call.arguments,
+						};
+					}
+					stream.chunk({ type: "block-end", index, block });
+				}
+				const finish: FinishReason = wasAborted
+					? {
+						kind: "aborted",
+						failure: failure ?? { message: "aborted", code: "ABORTED" },
+					}
+					: failure === undefined
+						? { kind: "stop" }
+						: { kind: "error", failure };
+				stream.chunk({ type: "finish", reason: finish });
+				const event = this.session.append(
 					"assistant/message",
 					{
 						turn,
@@ -284,11 +357,14 @@ export class BridgeAgent implements Agent {
 							content,
 							source: { provider: "agentport", model: this.#adapter.id },
 						}),
-						stream: [],
+						stream: stream.records,
 						...(usage === undefined ? {} : { usage }),
 					},
 					{ surfaceOp: "append" },
 				);
+				stream.settle(event.seq);
+			} else {
+				stream.abandon();
 			}
 
 			this.#closeStep(active);
