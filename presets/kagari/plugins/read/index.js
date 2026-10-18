@@ -12,6 +12,8 @@
  * later scheduler seam, not a property of this plugin.
  */
 
+import { markRead } from '../lib/state.js'
+
 export const name = 'kagari-read'
 
 export const inject = ['tools', 'subagents', 'agents', 'sessionPersistence']
@@ -30,7 +32,37 @@ export function textOf(blocks) {
   return parts.join('')
 }
 
-/** Terminal fact derived from one `subagent/end` observation. */
+/** Map a dsh turn-end reason to the terminal stop reason vocabulary. */
+function stopReasonOf(kind) {
+  if (kind === 'completed' || kind === 'error' || kind === 'max-tokens') return kind
+  if (kind === 'aborted' || kind === 'interrupted') return 'aborted'
+  if (kind === 'blocked') return 'refusal'
+  if (kind === 'forked') return 'completed'
+  return 'error'
+}
+
+/** Normalize turn/end.reason.error (LlmFailure) into a TerminalFact failure. */
+function failureOf(reason) {
+  const error = reason?.error
+  if (error === null || typeof error !== 'object') return undefined
+  const failure = { message: typeof error.message === 'string' ? error.message : String(error) }
+  if (typeof error.code === 'string' && error.code !== '') failure.code = error.code
+  if (typeof error.status === 'number') failure.status = error.status
+  if (typeof error.requestId === 'string' && error.requestId !== '') failure.requestId = error.requestId
+  return failure
+}
+
+/** Sum TokenUsage fields across one epoch. */
+function mergeUsage(total, usage) {
+  if (usage === null || typeof usage !== 'object') return total
+  const next = { ...(total ?? {}) }
+  for (const [key, value] of Object.entries(usage)) {
+    if (typeof value === 'number' && Number.isFinite(value)) next[key] = (next[key] ?? 0) + value
+  }
+  return next
+}
+
+/** Terminal fact derived from one `subagent/end` observation (no usage/failure). */
 export function factOfEnd(info) {
   const stopReason = typeof info?.stopReason === 'string' ? info.stopReason : 'unknown'
   return {
@@ -49,28 +81,53 @@ export async function readTerminal(ctx, id, signal) {
   const handle = await ctx.sessionPersistence.open(id, 'read', { signal })
   try {
     const { events } = await handle.read({ signal })
-    let output = ''
+    let currentStart
+    let currentOutput = ''
+    let currentProduced = false
+    let currentUsage
     let lastEnd
+    let lastStart
+    let lastOutput = ''
+    let lastProduced = false
+    let lastUsage
     for (const event of events) {
+      if (event.type === 'turn/start') {
+        currentStart = event
+        currentOutput = ''
+        currentProduced = false
+        currentUsage = undefined
+        continue
+      }
       if (event.type === 'assistant/message') {
+        currentProduced = true
         const text = textOf(event.data?.message?.content)
-        if (text !== '') output = text
-      } else if (event.type === 'turn/end') {
-        lastEnd = event.data
+        if (text !== '') currentOutput = text
+        currentUsage = mergeUsage(currentUsage, event.data?.usage)
+        continue
+      }
+      if (event.type === 'turn/end') {
+        lastEnd = event
+        lastStart = currentStart
+        lastOutput = currentOutput
+        lastProduced = currentProduced
+        lastUsage = currentUsage
       }
     }
     if (lastEnd === undefined) return { found: false, fact: undefined }
-    const reason = lastEnd.reason ?? {}
-    const stopReason = typeof reason.kind === 'string' ? reason.kind : 'unknown'
+    const reason = lastEnd.data?.reason ?? {}
+    const stopReason = stopReasonOf(typeof reason.kind === 'string' ? reason.kind : 'unknown')
     const fact = {
       sessionId: id,
-      outcome: stopReason === 'completed' ? 'success' : 'failure',
+      outcome: lastProduced && stopReason === 'completed' ? 'success' : 'failure',
       stopReason,
-      output,
+      output: lastOutput,
     }
-    if (reason.kind === 'error' && reason.error !== null && typeof reason.error === 'object') {
-      const message = typeof reason.error.message === 'string' ? reason.error.message : String(reason.error)
-      fact.diagnostic = message
+    if (typeof lastEnd.data?.turn === 'number') fact.turn = lastEnd.data.turn
+    const failure = failureOf(reason)
+    if (failure !== undefined) fact.failure = failure
+    if (lastUsage !== undefined) fact.usage = lastUsage
+    if (lastStart !== undefined && typeof lastStart.time === 'number' && typeof lastEnd.time === 'number') {
+      fact.wallClockMs = Math.max(0, lastEnd.time - lastStart.time)
     }
     return { found: true, fact }
   } finally {
@@ -88,7 +145,11 @@ function render(value) {
   const lines = []
   for (const result of value.results) {
     lines.push(`${result.sessionId}: ${result.outcome} (${result.stopReason})`)
-    if (result.diagnostic !== undefined) lines.push(`diagnostic: ${result.diagnostic}`)
+    if (result.wallClockMs !== undefined) lines.push(`wall clock: ${result.wallClockMs}ms`)
+    if (result.failure !== undefined) {
+      const code = result.failure.code === undefined ? '' : ` [${result.failure.code}]`
+      lines.push(`failure${code}: ${result.failure.message}`)
+    }
     if (result.output !== '') lines.push('', result.output)
   }
   if (value.running.length > 0) lines.push('', `still running: ${value.running.join(', ')}`)
@@ -139,10 +200,33 @@ export function apply(ctx) {
               required: ['sessionId', 'outcome', 'stopReason', 'output'],
               properties: {
                 sessionId: { type: 'string' },
+                turn: { type: 'integer' },
                 outcome: { type: 'string' },
                 stopReason: { type: 'string' },
                 output: { type: 'string' },
-                diagnostic: { type: 'string' },
+                failure: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    message: { type: 'string' },
+                    code: { type: 'string' },
+                    status: { type: 'number' },
+                    requestId: { type: 'string' },
+                  },
+                },
+                usage: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    inputTokens: { type: 'number' },
+                    outputTokens: { type: 'number' },
+                    totalTokens: { type: 'number' },
+                    cacheReadTokens: { type: 'number' },
+                    cacheWriteTokens: { type: 'number' },
+                    reasoningTokens: { type: 'number' },
+                  },
+                },
+                wallClockMs: { type: 'integer' },
               },
             },
           },
@@ -168,10 +252,12 @@ export function apply(ctx) {
 
       const results = []
       const pending = new Set()
+      for (const id of ids) markRead(id)
       for (const id of ids) {
         const observed = settled.get(id)
         if (observed !== undefined) {
-          results.push(observed)
+          const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
+          results.push(terminal.found ? terminal.fact : observed)
           continue
         }
         if (statusOf(ctx, id) === 'running') {
@@ -208,8 +294,14 @@ export function apply(ctx) {
           const id = info?.id
           if (typeof id !== 'string' || !pending.has(id)) return
           pending.delete(id)
-          results.push(factOfEnd(info))
-          finish({ results, running: [...pending], timedOut: false })
+          clearTimeout(timer)
+          readTerminal(ctx, id, exec.signal)
+            .then(terminal => terminal.found ? terminal.fact : factOfEnd(info))
+            .catch(() => factOfEnd(info))
+            .then(fact => {
+              results.push(fact)
+              finish({ results, running: [...pending], timedOut: false })
+            })
         }
 
         // The event may have landed between the initial scan and this listener.

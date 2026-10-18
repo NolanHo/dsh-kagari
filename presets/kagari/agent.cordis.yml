@@ -86,6 +86,18 @@
 - id: kagari-read
   name: ./plugins/read/index.js
 
+- id: kagari-heartbeat
+  name: ./plugins/heartbeat/index.js
+
+- id: kagari-runner
+  name: ./plugins/runner/index.js
+
+- id: kagari-admission
+  name: ./plugins/admission/index.js
+
+- id: kagari-notify
+  name: ./plugins/notify/index.js
+
 # ── conversation utilities ──────────────────────────────────────────────────
 
 - id: tool-ask-user

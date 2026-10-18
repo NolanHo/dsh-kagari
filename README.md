@@ -32,7 +32,12 @@ presets/kagari/
 ├── preset.yml                   # 展示名 / 描述 / order
 └── plugins/
     ├── discipline/index.js      # kagari 运行纪律 prompt section
-    └── read/index.js            # subagent_read 工具
+    ├── read/index.js            # subagent_read 工具
+    ├── heartbeat/index.js       # 长时间子会话心跳
+    ├── runner/index.js          # python / node 落盘执行
+    ├── admission/index.js       # forbidden / held / job_bypass
+    ├── notify/index.js          # job 输出触发器与 job_notify
+    └── lib/state.js             # read 与 heartbeat 共享的读取时间
 ```
 
 `agent.cordis.yml` 是预设组合的唯一事实源。`!!js` 标量在加载时求值；本地插件名
@@ -56,16 +61,38 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 ## 当前切片与未实现项
 
-已实现：preset 组合、五操作面中的原生四个 + `subagent_read`、运行纪律 prompt。
+已实现：
 
-尚未实现（设计文档中的后续切片）：
+- preset 组合与五操作面：`spawn` / `send_message` / `subagent_read` /
+  `interrupt_agent` / `list_agents`
+- `subagent_read` v1：已结算/运行中子会话、TerminalFact（turn、failure、
+  usage、wall clock）、批量任一返回、600s 上限
+- `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget
+- `kagari-runner`：`python` / `node` 落盘脚本，前台有界执行，后台走 jobs
+- `kagari-admission`：forbidden / held / TTL / `job_bypass`，并覆写原生
+  promote 警示文案
+- `kagari-notify`：输出阈值/关键词/静默时间触发、`job_notify` 重定向与
+  wake budget
+- skill surface：`skill-filesystem` + `tool-skill`；技能正文在
+  `nolanho-harness`
+- job settlement 的 log-only 记录：jobs registry 已自动写
+  `job/registered` / `job/settled`，无需额外插件
 
-- 结算送达的 awaited 抑制（read 与推送通知互斥）
-- 进度心跳
-- Job admission（forbidden / held / bypass）与通知触发器
-- python/node runner
-- job settlement 的 log-only 写入
-- 即席 `system_prompt` / name 面
+尚未实现或属于上游缺口：
+
+- **awaited 抑制**：原生 subagent 的结算通知无条件投递，`subagent/end`
+  之后才能观察；只有改为自己 `startActivation({delivery:'caller'})`
+  才能让 read 成为唯一投递者（需要替换 spawn 路径）
+- **1min 自动转后台**：原生 deadline 是执行器默认 120s；preset 只能改写
+  警示文案，不能改 deadline（参数被冻结）
+- **即席 `system_prompt` / name 别名**：DSH 无对应面
+- **interrupt 不清 inbox**：与 DSH cancel 语义冲突，需探针/上游 seam
+- **通知重复**：`kagari-notify` 的触发通知与 tool-jobs 自己的完成通知并存，
+  host 没有关闭后者的开关
+- **held 的保真度**：tool pre-execute 没有 defer 决策，held 以
+  `Error:` 包络返回；held job 仍占用并发槽
+- **目录/retention/并发 cursor 预算**：上游未提供 kagari 所需的一等公民面
+- 自定义工具的 Web 卡片：目前只有文本输出
 
 ## 开发
 
@@ -74,7 +101,9 @@ pnpm install
 pnpm test
 ```
 
-测试覆盖 YAML 组合解析、本地插件路径、`subagent_read` 插件导入与无派生引用检查。
+测试覆盖 preset 组合解析、本地插件路径、`subagent_read` 的 TerminalFact/事件/
+超时、心跳事实、runner 前台/后台、admission 规则/held/bypass、notify 触发器与
+无派生引用检查。
 
 ## 许可
 

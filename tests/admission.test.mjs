@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { apply } from '../presets/kagari/plugins/admission/index.js'
+
+const agent = { id: 'agent-1', session: { header: { id: 'session-1' } } }
+const execution = command => ({
+  name: 'bash',
+  arguments: { command },
+  agent,
+  callId: 'call-1',
+  rootCallId: 'root-1',
+  signal: new AbortController().signal,
+})
+
+function harness(config = {}) {
+  const handlers = new Map()
+  const tools = new Map()
+  let jobSpec
+  let hooks
+  const jobs = {
+    start(spec) {
+      jobSpec = spec
+      hooks = spec.run({ id: 'bash-held' })
+      return 'bash-held'
+    },
+  }
+  const ctx = {
+    tools: { register(definition) { tools.set(definition.name, definition) } },
+    on(name, handler) {
+      handlers.set(name, handler)
+      return () => handlers.delete(name)
+    },
+    effect(run) { run(); return () => {} },
+    jobs,
+    get(name) { return name === 'jobs' ? jobs : undefined },
+    workingDirectory: { ensure: async () => '/work' },
+    shellEnv: { collect: () => ({}) },
+    shell: {
+      resolve: request => ({ ...request, timeoutMs: request.timeoutMs ?? 120_000 }),
+      execute: async () => ({
+        done: Promise.resolve(),
+        status: 'completed',
+        exitCode: 0,
+        signal: null,
+        observed: {
+          stdout: { readFrom: from => ({ text: '', nextOffset: from, lossy: false }) },
+          stderr: { readFrom: from => ({ text: '', nextOffset: from, lossy: false }) },
+        },
+        kill: () => true,
+      }),
+    },
+  }
+  apply(ctx, config)
+  return { handlers, tools, getJobSpec: () => jobSpec, getHooks: () => hooks }
+}
+
+test('denies forbidden commands before dispatch', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('rm -rf /'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'deny')
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/)
+  assert.equal(decision.info.code, 'KAGARI_FORBIDDEN')
+})
+
+test('passes ordinary commands through to next', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('ls -la'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.deepEqual(decision, { kind: 'allow' })
+})
+
+test('registers a held job and releases it through job_bypass', async () => {
+  const h = harness()
+  const decision = await h.handlers.get('tools/pre-execute')(
+    execution('find / -name x'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'deny')
+  assert.match(decision.reason, /job bash-held is held/)
+  assert.match(decision.reason, /job_bypass\("bash-held"\)/)
+  assert.equal(h.getJobSpec().kind, 'bash')
+  assert.equal(h.getJobSpec().owner, 'agent-1')
+
+  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' })
+  assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
+  assert.deepEqual(await h.getHooks().done, { status: 'completed', detail: 'exit code: 0' })
+})
+
+test('held jobs expire and settle killed', async () => {
+  const h = harness({ heldTtlMs: 10 })
+  await h.handlers.get('tools/pre-execute')(
+    execution('rm -r ./build'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.deepEqual(await h.getHooks().done, { status: 'killed', detail: 'held-expired' })
+})
+
+test('reports unknown bypass ids without releasing anything', async () => {
+  const h = harness()
+  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-missing' })
+  assert.deepEqual(bypass, { accepted: false, jobId: 'bash-missing' })
+})
+
+test('rewrites the native promotion warning', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/post-execute')(
+    { name: 'bash' },
+    { isError: false, value: { kind: 'promoted', jobId: 'bash-7', timeoutMs: 120_000, output: 'tail' } },
+    async () => ({ kind: 'accept' }),
+  )
+  assert.equal(decision.kind, 'accept')
+  const text = decision.content[0].text
+  assert.match(text, /background job bash-7/)
+  assert.match(text, /job_output\("bash-7"\)/)
+  assert.match(text, /tmux\/systemd/)
+})

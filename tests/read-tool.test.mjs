@@ -93,7 +93,44 @@ test('reports failure diagnostics from a settled log', async () => {
   assert.equal(out.results[0].outcome, 'failure')
   assert.equal(out.results[0].stopReason, 'error')
   assert.equal(out.results[0].output, 'partial')
-  assert.equal(out.results[0].diagnostic, 'gateway down')
+  assert.deepEqual(out.results[0].failure, { message: 'gateway down', code: 'X' })
+})
+
+test('extracts turn, usage, and wall clock from the terminal epoch', async () => {
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'turn/start', time: 1000, data: { turn: 3 } },
+            {
+              type: 'assistant/message',
+              time: 1100,
+              data: {
+                message: { content: [{ type: 'text', text: 'ok' }] },
+                usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+              },
+            },
+            {
+              type: 'assistant/message',
+              time: 1200,
+              data: {
+                message: { content: [{ type: 'text', text: 'final' }] },
+                usage: { inputTokens: 2, outputTokens: 1 },
+              },
+            },
+            { type: 'turn/end', time: 1500, data: { turn: 3, reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].turn, 3)
+  assert.deepEqual(out.results[0].usage, { inputTokens: 12, outputTokens: 6, totalTokens: 15 })
+  assert.equal(out.results[0].wallClockMs, 500)
+  assert.equal(out.results[0].output, 'final')
 })
 
 test('waits for a live child and returns the first settlement', async () => {

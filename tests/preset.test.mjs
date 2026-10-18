@@ -35,10 +35,14 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 2)
+  assert.equal(local.length, 6)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/heartbeat/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/runner/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/admission/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/notify/index.js')))
 })
 
 test('evaluates !!js scalars in the preset source', () => {
@@ -74,6 +78,11 @@ test('repository text carries no derived-package references', () => {
     'presets/kagari/preset.yml',
     'presets/kagari/plugins/discipline/index.js',
     'presets/kagari/plugins/read/index.js',
+    'presets/kagari/plugins/heartbeat/index.js',
+    'presets/kagari/plugins/runner/index.js',
+    'presets/kagari/plugins/admission/index.js',
+    'presets/kagari/plugins/notify/index.js',
+    'presets/kagari/plugins/lib/state.js',
   ]
   for (const rel of files) {
     const text = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')

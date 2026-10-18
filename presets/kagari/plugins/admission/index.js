@@ -1,0 +1,281 @@
+/**
+ * `kagari-admission` — pre-execution rules for bash/pwsh.
+ *
+ * Two policies:
+ * - forbidden: fail loud; the command never runs.
+ * - held: a job is registered but no process starts. The model releases it
+ *   with `job_bypass`; an unconfirmed held job auto-cancels after the TTL and
+ *   settles through the jobs registry.
+ *
+ * There is no tool pre-execute "defer" decision, so a held call returns a deny
+ * result whose reason carries the job id and bypass instructions. The job is
+ * the authoritative handle: job_output/job_kill work on it like any job.
+ *
+ * The plugin also rewrites the native bash promotion warning to the kagari
+ * wording. The native wait deadline remains the executor default (120s); the
+ * preset cannot make it one minute without shadowing bash.
+ */
+
+export const name = 'kagari-admission'
+
+export const inject = ['tools', 'jobs', 'shell', 'shellEnv', 'workingDirectory']
+
+const DEFAULT_HELD_TTL_MS = 10 * 60 * 1000
+
+const DEFAULT_RULES = [
+  {
+    id: 'rm-rf-root',
+    pattern: '\\brm\\s+-(?=[a-z]*r)(?=[a-z]*f)[a-z]+\\s+/(?:\\s|$)',
+    policy: 'forbidden',
+    reason: 'recursive force delete of the filesystem root',
+  },
+  {
+    id: 'chmod-777-root',
+    pattern: '\\bchmod\\s+-R\\s+777\\s+/(?:\\s|$)',
+    policy: 'forbidden',
+    reason: 'recursive world-writable permissions on the root',
+  },
+  {
+    id: 'raw-device-write',
+    pattern: '\\bdd\\b[^\\n]*\\bof=/dev/',
+    policy: 'forbidden',
+    reason: 'raw device write',
+  },
+  {
+    id: 'mkfs',
+    pattern: '\\bmkfs(?:\\.[a-z0-9]+)?\\b',
+    policy: 'forbidden',
+    reason: 'filesystem format',
+  },
+  {
+    id: 'unbounded-scan',
+    pattern: '\\b(?:find|rg|du)\\s+/(?:\\s|$)',
+    policy: 'held',
+    reason: 'unbounded disk scan',
+  },
+  {
+    id: 'recursive-rm',
+    pattern: '\\brm\\s+-[a-z]*r',
+    policy: 'held',
+    reason: 'recursive delete',
+  },
+  {
+    id: 'pipe-to-shell',
+    pattern: '\\bcurl\\b[^\\n]*\\|\\s*(?:ba|z)?sh\\b',
+    policy: 'held',
+    reason: 'piping a download into a shell',
+  },
+]
+
+/** Resolve on the first of bypass/cancel/expiry. */
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function heldText(record) {
+  const lines = [
+    `[job ${record.jobId} is held by kagari admission — not executed]`,
+    `- matched rule: ${record.rule.id} ("${record.command}")`,
+    `- reason: ${record.rule.reason}`,
+    `- to confirm execution: job_bypass("${record.jobId}")`,
+    `- to cancel: job_kill("${record.jobId}") — or do nothing; held jobs auto-cancel after ${record.ttlMs}ms`,
+  ]
+  return lines.join('\n')
+}
+
+function statusOf(proc) {
+  if (proc.exitCode === null) return `signal ${proc.signal ?? 'unknown'}`
+  return `exit code: ${proc.exitCode}`
+}
+
+async function hold(ctx, exec, command, rule, held, ttlMs) {
+  const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+  const sandboxPolicy = ctx.get('sandboxPolicy')
+  const policy = sandboxPolicy === undefined ? undefined : sandboxPolicy.resolve({ session: exec.agent.session })
+  const spec = ctx.shell.resolve({
+    command,
+    workdir: cwd,
+    dshEnv: ctx.shellEnv.collect(exec),
+    onExpiry: 'kill',
+    ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+  })
+  const controller = new AbortController()
+  const gate = deferred()
+  let proc
+  const record = {
+    jobId: '',
+    rule,
+    command,
+    ttlMs,
+    gate,
+  }
+  const jobId = ctx.jobs.start({
+    kind: 'bash',
+    label: command,
+    owner: exec.agent.id,
+    toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+    output: [
+      {
+        channel: 'stdout',
+        read: from => proc === undefined
+          ? { text: '', nextOffset: from, lossy: false }
+          : proc.observed.stdout.readFrom(from),
+      },
+      {
+        channel: 'stderr',
+        read: from => proc === undefined
+          ? { text: '', nextOffset: from, lossy: false }
+          : proc.observed.stderr.readFrom(from),
+      },
+    ],
+    run: job => {
+      const done = (async () => {
+        const verdict = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve('held-expired'), ttlMs)
+          timer.unref?.()
+          gate.promise.then(value => {
+            clearTimeout(timer)
+            resolve(value)
+          })
+        })
+        if (verdict !== 'bypass') {
+          held.delete(job.id)
+          return { status: 'killed', detail: verdict }
+        }
+        try {
+          proc = await ctx.shell.execute({ ...spec, signal: controller.signal })
+          await proc.done
+          held.delete(job.id)
+          return {
+            status: proc.status === 'killed' ? 'killed' : 'completed',
+            detail: statusOf(proc),
+          }
+        } catch (error) {
+          held.delete(job.id)
+          return { status: 'failed', detail: error instanceof Error ? error.message : String(error) }
+        }
+      })()
+      return {
+        cancel: reason => {
+          gate.resolve(reason ?? 'killed')
+          controller.abort()
+          proc?.kill()
+          held.delete(job.id)
+        },
+        done,
+      }
+    },
+  })
+  record.jobId = jobId
+  held.set(jobId, record)
+  return record
+}
+
+function promotedText(value) {
+  return [
+    `[command moved to background job ${value.jobId} before it finished]`,
+    `- follow up with job_output("${value.jobId}"); stop with job_kill("${value.jobId}")`,
+    '- was a long task intended here? if not, kill it now instead of leaving it running',
+    '- services and long-lived watchers belong in tmux/systemd, not the job registry',
+    ...value.output === '' || value.output === undefined ? [] : ['', value.output],
+  ].join('\n')
+}
+
+export function apply(ctx, config = {}) {
+  const rules = Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : DEFAULT_RULES
+  const ttlMs = typeof config.heldTtlMs === 'number' && config.heldTtlMs > 0
+    ? config.heldTtlMs
+    : DEFAULT_HELD_TTL_MS
+  const compiled = rules.map(rule => ({
+    ...rule,
+    regex: new RegExp(rule.pattern, rule.flags ?? ''),
+  }))
+  /** jobId -> held record. */
+  const held = new Map()
+
+  ctx.effect(() => ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.name !== 'bash' && exec.name !== 'pwsh') return next()
+    const command = exec.arguments?.command
+    if (typeof command !== 'string' || command === '') return next()
+    const rule = compiled.find(candidate => candidate.regex.test(command))
+    if (rule === undefined) return next()
+
+    if (rule.policy === 'forbidden') {
+      const reason = `KAGARI_FORBIDDEN: matched rule "${rule.id}": ${rule.reason}`
+      return {
+        kind: 'deny',
+        reason,
+        info: { name: 'KagariAdmissionError', code: 'KAGARI_FORBIDDEN' },
+      }
+    }
+
+    if (exec.agent === undefined) {
+      return {
+        kind: 'deny',
+        reason: 'KAGARI_ADMISSION: a held command requires a calling agent',
+        info: { name: 'KagariAdmissionError', code: 'KAGARI_HELD' },
+      }
+    }
+    try {
+      const record = await hold(ctx, exec, command, rule, held, ttlMs)
+      const reason = heldText(record)
+      return {
+        kind: 'deny',
+        reason,
+        info: { name: 'KagariAdmissionError', code: 'KAGARI_HELD', reason },
+      }
+    } catch (error) {
+      const reason = `KAGARI_ADMISSION: could not register a held job: ${error instanceof Error ? error.message : String(error)}`
+      return {
+        kind: 'deny',
+        reason,
+        info: { name: 'KagariAdmissionError', code: 'KAGARI_HELD' },
+      }
+    }
+  }, { prepend: true }), 'kagari-admission.pre-execute')
+
+  ctx.effect(() => ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    if (decision.kind !== 'accept') return decision
+    if (exec.name !== 'bash' && exec.name !== 'pwsh') return decision
+    if (result.isError === true) return decision
+    if (result.value?.kind !== 'promoted') return decision
+    return { kind: 'accept', content: [{ type: 'text', text: promotedText(result.value) }] }
+  }), 'kagari-admission.post-execute')
+
+  ctx.tools.register({
+    name: 'job_bypass',
+    description: 'Release a job held by kagari admission so its command executes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', description: 'Held job id from the admission response.' },
+      },
+      required: ['job_id'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['accepted', 'jobId'],
+        properties: {
+          accepted: { type: 'boolean' },
+          jobId: { type: 'string' },
+        },
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: value.accepted ? `job ${value.jobId} released` : `no held job ${value.jobId}`,
+      }],
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const record = held.get(args.job_id)
+      if (record === undefined) return { accepted: false, jobId: args.job_id }
+      record.gate.resolve('bypass')
+      return { accepted: true, jobId: args.job_id }
+    },
+  })
+}
