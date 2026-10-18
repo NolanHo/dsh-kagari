@@ -1,0 +1,34 @@
+{
+  "name": "dsh-kagari",
+  "version": "0.1.0",
+  "description": "篝火模式（kagari）：DeepSeek Harness 的会话调度层 agent preset 与本地插件。",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "presets",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.1-rc.2"
+  },
+  "dependencies": {
+    "yaml": "^2.9.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "GPL-3.0-or-later"
+}

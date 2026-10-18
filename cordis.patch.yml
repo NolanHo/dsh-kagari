@@ -1,0 +1,5 @@
+# dsh-kagari bundle patch: one host row registers the kagari (篝火) agent
+# preset. The preset composition and its local plugins live under presets/.
+- insert:
+    - id: kagari
+      name: 'dsh-kagari'

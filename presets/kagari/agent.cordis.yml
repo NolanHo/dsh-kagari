@@ -1,0 +1,128 @@
+# kagari（篝火模式）agent preset — scheduler-layer composition.
+#
+# kagari treats the Session as the durable source of truth. The model-facing
+# surface is the scheduler's five operations:
+#   spawn          -> the native spawn subagent tool
+#   send_message   -> the native subagent control tool
+#   read           -> kagari's subagent_read tool (this repo)
+#   interrupt      -> the native interrupt_agent tool
+#   list           -> the native list_agents tool
+#
+# Everything that DSH already ships (session log/replay, inbox, compaction,
+# jobs, skills, subagent providers) is composed from official rows. Behavior
+# DSH does not ship lives in preset-local plugins under ./plugins/.
+#
+# Skills are content, not scheduler code: the harness (nolanho-harness)
+# provides them, and skill-filesystem + tool-skill expose the catalog here.
+
+# ── identity and context ────────────────────────────────────────────────────
+
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: >-
+      You are kagari, a persistent-session scheduler agent running on DeepSeek
+      Harness. Work through durable sessions: spawn them, exchange messages,
+      read their results, interrupt them, and list them. A session is data,
+      not a process you own; the scheduler materializes and releases it as
+      needed. Deliver facts and verbatim output, not summaries of other
+      agents' conclusions.
+
+- id: agent-instructions
+  name: '@deepseek-ai/dsh-agent-instructions'
+  config:
+    maxBytes: 65536
+
+- id: time-context
+  name: '@deepseek-ai/dsh-time-context'
+
+- id: kagari-discipline
+  name: ./plugins/discipline/index.js
+
+# ── files and execution ─────────────────────────────────────────────────────
+
+- id: tool-bash
+  name: '@deepseek-ai/dsh-tool-bash'
+  disabled: !!js process.platform === 'win32'
+
+- id: tool-pwsh
+  name: '@deepseek-ai/dsh-tool-pwsh'
+  disabled: !!js process.platform !== 'win32'
+
+- id: tool-fs
+  name: '@deepseek-ai/dsh-tool-fs'
+
+- id: tool-fs-search
+  name: '@deepseek-ai/dsh-tool-fs-search'
+  config:
+    sampleOverCapGlobResults: false
+
+- id: tool-jobs
+  name: '@deepseek-ai/dsh-tool-jobs'
+
+# ── skills (surface only; content lives in the harness) ─────────────────────
+
+- id: skill-filesystem
+  name: '@deepseek-ai/dsh-skill-filesystem'
+
+- id: tool-skill
+  name: '@deepseek-ai/dsh-tool-skill'
+
+# ── scheduler operations ────────────────────────────────────────────────────
+
+- id: kagari-spawn
+  name: '@deepseek-ai/dsh-tool-subagent'
+  config:
+    provider: spawn
+    toolName: spawn
+    maxDepth: 3
+
+- id: kagari-control
+  name: '@deepseek-ai/dsh-tool-subagent-control'
+
+- id: kagari-list
+  name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+
+- id: kagari-read
+  name: ./plugins/read/index.js
+
+# ── conversation utilities ──────────────────────────────────────────────────
+
+- id: tool-ask-user
+  name: '@deepseek-ai/dsh-tool-ask-user'
+
+- id: tool-todo
+  name: '@deepseek-ai/dsh-tool-todo'
+  config:
+    allowParallelInProgress: true
+
+- id: tool-web
+  name: '@deepseek-ai/dsh-tool-web'
+  config:
+    fetch: true
+    searchTimeoutMs: 60000
+
+- id: present
+  name: '@deepseek-ai/dsh-tool-present'
+
+# ── context compaction ──────────────────────────────────────────────────────
+
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+    toolResultPruner: true
+  config:
+    - id: compaction-basic
+      name: '@deepseek-ai/dsh-compaction-basic'
+
+    - id: command-compact
+      name: '@deepseek-ai/dsh-command-compact'
+
+    - id: tool-result-pruner
+      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      config:
+        thresholdChars: 8192
+        headChars: 4096
+        tailChars: 1024

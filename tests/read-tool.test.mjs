@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  apply,
+  factOfEnd,
+  textOf,
+} from '../presets/kagari/plugins/read/index.js'
+
+const exec = () => ({ agent: { id: 'parent' }, signal: new AbortController().signal })
+
+function harness(overrides = {}) {
+  let tool
+  let listener
+  const ctx = {
+    tools: { register(definition) { tool = definition } },
+    on(_name, handler) {
+      listener = handler
+      return () => { if (listener === handler) listener = undefined }
+    },
+    effect(run) { run(); return () => {} },
+    agents: { get: () => undefined },
+    subagents: { listChildren: async () => [{ id: 'child' }] },
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({ events: [] }),
+        close: async () => {},
+      }),
+    },
+    ...overrides,
+  }
+  apply(ctx)
+  return { tool: () => tool, fire: info => listener?.(info) }
+}
+
+test('formats text blocks and terminal facts', () => {
+  assert.equal(textOf([
+    { type: 'text', text: 'a' },
+    { type: 'tool-call', name: 'x' },
+    { type: 'text', text: 'b' },
+  ]), 'ab')
+  assert.deepEqual(factOfEnd({
+    id: 'child',
+    stopReason: 'completed',
+    lastAssistantMessage: [{ type: 'text', text: 'closed' }],
+  }), {
+    sessionId: 'child',
+    outcome: 'success',
+    stopReason: 'completed',
+    output: 'closed',
+  })
+  assert.equal(factOfEnd({ id: 'child', stopReason: 'error' }).outcome, 'failure')
+})
+
+test('returns a settled child from its persisted terminal turn', async () => {
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'first' }] } } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.deepEqual(out, {
+    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'done' }],
+    running: [],
+    timedOut: false,
+  })
+  assert.match(h.tool().output.render({}, out)[0].text, /child: success \(completed\)/)
+})
+
+test('reports failure diagnostics from a settled log', async () => {
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'partial' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'error', error: { message: 'gateway down', code: 'X' } } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].outcome, 'failure')
+  assert.equal(out.results[0].stopReason, 'error')
+  assert.equal(out.results[0].output, 'partial')
+  assert.equal(out.results[0].diagnostic, 'gateway down')
+})
+
+test('waits for a live child and returns the first settlement', async () => {
+  const h = harness({ agents: { get: () => ({ status: 'running' }) } })
+  const pending = h.tool().execute({ subagent_ids: ['child'] }, exec())
+  await new Promise(resolve => setImmediate(resolve))
+  h.fire({
+    id: 'child',
+    stopReason: 'completed',
+    lastAssistantMessage: [{ type: 'text', text: 'live output' }],
+  })
+  const out = await pending
+  assert.deepEqual(out, {
+    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'live output' }],
+    running: [],
+    timedOut: false,
+  })
+})
+
+test('times out with the running ids intact', async () => {
+  const h = harness({ agents: { get: () => ({ status: 'running' }) } })
+  const out = await h.tool().execute({ subagent_ids: ['child'], timeout_ms: 10 }, exec())
+  assert.equal(out.timedOut, true)
+  assert.deepEqual(out.running, ['child'])
+})
+
+test('rejects ids that are not direct children', async () => {
+  const h = harness({ subagents: { listChildren: async () => [] } })
+  await assert.rejects(
+    h.tool().execute({ subagent_ids: ['child'] }, exec()),
+    /not a direct child/,
+  )
+})

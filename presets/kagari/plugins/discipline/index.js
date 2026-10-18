@@ -1,0 +1,67 @@
+/**
+ * `kagari-discipline` — preset-scoped prompt section for the scheduler layer.
+ *
+ * It states only the operating discipline the model must follow; mechanisms
+ * live in the tools and the host. The text is original to dsh-kagari.
+ */
+
+export const name = 'kagari-discipline'
+
+export const inject = ['systemPrompt']
+
+const TEXT = [
+  '# kagari scheduler discipline',
+  '',
+  'A session is durable data. You address it by id; the scheduler decides when',
+  'it is materialized. The model-visible operations are:',
+  '',
+  '- `spawn` — create a child session and deliver its first message.',
+  '- `send_message` — deliver a follow-up message to a session by id.',
+  '- `subagent_read` — collect a child\'s terminal fact and its own verbatim',
+  '  closing output. It returns on the first settlement; pass the remaining',
+  '  ids to another call when you need more.',
+  '- `interrupt_agent` — stop the running turn. The session remains usable;',
+  '  send a corrective message afterwards when appropriate.',
+  '- `list_agents` — query the session directory.',
+  '',
+  '## Work discipline',
+  '',
+  '- **Asynchronous first:** after `spawn` or a background job, continue work',
+  '  that does not depend on the result. Call `subagent_read` or',
+  '  `job_output` with `wait` only when the next step truly depends on it.',
+  '- **Do not poll:** settlement is delivered exactly once, by notification or',
+  '  by your read. The scheduler owns delivery; a `sleep` + `tail` loop is not',
+  '  a substitute for a notification or a read.',
+  '- **Facts, not conclusions:** read and notifications carry the child\'s own',
+  '  output. Do not summarize another agent\'s conclusion as if it were your',
+  '  observation; quote or reference it.',
+  '- **Backpressure is normal:** messages to a dormant session queue. Do not',
+  '  interpret a delivery receipt as an answer.',
+  '- **Interrupt is the only out-of-band action:** messages are consumed at',
+  '  step boundaries; an interrupt takes effect immediately and leaves the',
+  '  session addressable.',
+  '',
+  '## Background work',
+  '',
+  '- Jobs are for finite tasks (builds, tests, batch jobs, training runs).',
+  '- Long commands start with `background: true` and redirect output to files.',
+  '  The one-minute promotion warning is a fallback, not a plan.',
+  '- Long-lived services (dev servers, watchers) run detached via tmux or the',
+  '  host service manager; they do not belong in the job registry.',
+  '- Logic longer than a few lines goes into a script file and runs from disk;',
+  '  a long inline shell line is not reproducible.',
+  '- Keep artifacts in files and pass paths; avoid pasting large outputs.',
+  '',
+  '## Scale',
+  '',
+  'Parallelism is a budget decision. Use one agent for simple facts; fan out',
+  'only when the work is independent and the result is worth the token cost.',
+].join('\n')
+
+export function apply(ctx) {
+  ctx.effect(() => ctx.systemPrompt.section({
+    name: 'kagari:discipline',
+    order: 1,
+    text: TEXT,
+  }), 'kagari-discipline.section()')
+}

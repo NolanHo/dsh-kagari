@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadPreset } from '../src/preset.js'
+
+test('loads the kagari preset definition from the YAML sources', () => {
+  const preset = loadPreset()
+  assert.equal(preset.id, 'kagari')
+  assert.equal(preset.name, '篝火模式')
+  assert.equal(preset.order, 12)
+  assert.ok(preset.plugins.length > 10)
+
+  const persona = preset.plugins.find(row => row.id === 'persona')
+  assert.ok(persona, 'persona row is required')
+  assert.match(persona.config.prefix, /kagari/)
+
+  const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
+  assert.equal(spawn.config.provider, 'spawn')
+  assert.equal(spawn.config.toolName, 'spawn')
+  assert.equal(spawn.config.maxDepth, 3)
+
+  const text = JSON.stringify(preset)
+  assert.doesNotMatch(text, /\{\{cwd\}\}/)
+  assert.doesNotMatch(text, /backgroundMode/)
+})
+
+test('resolves the local discipline and read plugins to existing files', () => {
+  const preset = loadPreset()
+  const local = []
+  const walk = rows => {
+    for (const row of rows) {
+      if (typeof row.name === 'string' && row.name.startsWith('file://')) local.push(row.name)
+      if (Array.isArray(row.config)) walk(row.config)
+    }
+  }
+  walk(preset.plugins)
+  assert.equal(local.length, 2)
+  for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
+  assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
+})
+
+test('evaluates !!js scalars in the preset source', () => {
+  const preset = loadPreset()
+  const disabled = []
+  const walk = rows => {
+    for (const row of rows) {
+      if (typeof row.disabled === 'boolean') disabled.push(row.disabled)
+      if (Array.isArray(row.config)) walk(row.config)
+    }
+  }
+  walk(preset.plugins)
+  assert.ok(disabled.length > 0, 'platform-conditional rows should become booleans')
+  assert.ok(disabled.every(value => typeof value === 'boolean'))
+})
+
+test('local plugins import and declare their names', async () => {
+  const discipline = await import('../presets/kagari/plugins/discipline/index.js')
+  assert.equal(discipline.name, 'kagari-discipline')
+  assert.deepEqual(discipline.inject, ['systemPrompt'])
+  const read = await import('../presets/kagari/plugins/read/index.js')
+  assert.equal(read.name, 'kagari-read')
+  assert.ok(read.inject.includes('subagents'))
+  assert.equal(typeof read.apply, 'function')
+})
+
+test('repository text carries no derived-package references', () => {
+  const files = [
+    'README.md',
+    'package.json',
+    'cordis.patch.yml',
+    'presets/kagari/agent.cordis.yml',
+    'presets/kagari/preset.yml',
+    'presets/kagari/plugins/discipline/index.js',
+    'presets/kagari/plugins/read/index.js',
+  ]
+  for (const rel of files) {
+    const text = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(text, /apollo/i, rel)
+    assert.doesNotMatch(text, /工程模式/, rel)
+  }
+})
