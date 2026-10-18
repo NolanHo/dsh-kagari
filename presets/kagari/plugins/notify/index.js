@@ -114,7 +114,12 @@ export function apply(ctx, config = {}) {
       return
     }
     if (event.type === 'settled') {
-      policies.delete(event.job.id)
+      const policy = policies.get(event.job.id)
+      if (policy !== undefined) {
+        deliver(policy, event.job, 'settled')
+        policy.abort?.abort()
+        policies.delete(event.job.id)
+      }
       return
     }
     if (event.type === 'removed') policies.delete(event.job.id)
@@ -142,6 +147,10 @@ export function apply(ctx, config = {}) {
   const timer = setInterval(check, 60_000)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer), 'kagari-notify.timer')
+  ctx.effect(() => () => {
+    for (const policy of policies.values()) policy.abort?.abort()
+    policies.clear()
+  }, 'kagari-notify.policies')
 
   ctx.tools.register({
     name: 'job_notify',
@@ -192,6 +201,9 @@ export function apply(ctx, config = {}) {
       }
       const owner = job.owner ?? caller
       if (owner === undefined) return { accepted: false, jobId: args.job_id, target: '' }
+      if (job.status !== 'running' && job.status !== 'stopping') {
+        return { accepted: false, jobId: args.job_id, target: '' }
+      }
       let cursor = 0
       try {
         cursor = ctx.jobs.readAt(job.id, 0, owner).next
@@ -215,7 +227,12 @@ export function apply(ctx, config = {}) {
         wakes: existing?.wakes ?? 0,
         lastActivityAt: Date.now(),
         lastNotifiedAt: 0,
+        abort: new AbortController(),
       }
+      // A live waiter makes the registry mark settlement `awaited`, which is
+      // the public signal tool-jobs uses to skip its own completion notice.
+      // kagari-notify then owns the final notice for this job.
+      ctx.jobs.wait(job.id, 7 * 24 * 60 * 60 * 1000, owner, policy.abort.signal).catch(() => {})
       policies.set(job.id, policy)
       return { accepted: true, jobId: job.id, target }
     },

@@ -1,0 +1,131 @@
+/**
+ * `kagari-control` — model-facing send_message and list operations.
+ *
+ * send_message is a thin adapter over the native continuation manager; list
+ * projects the direct-child or descendant catalog and hides one-shot/external
+ * entries that cannot be continued. The scheduler owns these names so the
+ * model never has to choose between native control tools and kagari verbs.
+ */
+
+export const name = 'kagari-control'
+
+export const inject = ['tools', 'subagents', 'agents']
+
+function statusOf(ctx, id) {
+  return ctx.agents.get(id)?.status === 'running' ? 'running' : 'inactive'
+}
+
+function project(ctx, entry, position) {
+  if (entry.kind === 'diagnostic') {
+    return {
+      kind: 'diagnostic',
+      id: entry.id,
+      reason: entry.reason,
+      ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
+    }
+  }
+  if (entry.mode !== 'continuable') return undefined
+  return {
+    kind: 'child',
+    id: entry.id,
+    label: entry.label,
+    status: statusOf(ctx, entry.id),
+    ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
+  }
+}
+
+function render(entries) {
+  if (entries.length === 0) return '(no sessions)'
+  return entries.map(entry => {
+    const at = entry.parent === undefined ? '' : ` parent=${entry.parent} depth=${entry.depth}`
+    return entry.kind === 'child'
+      ? `${entry.id} [${entry.status}]${at} — ${entry.label}`
+      : `${entry.id} [diagnostic: ${entry.reason}]${at}`
+  }).join('\n')
+}
+
+const itemSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['kind', 'id'],
+  properties: {
+    kind: { type: 'string' },
+    id: { type: 'string' },
+    label: { type: 'string' },
+    status: { type: 'string' },
+    parent: { type: 'string' },
+    depth: { type: 'number' },
+    reason: { type: 'string' },
+  },
+}
+
+export function apply(ctx) {
+  ctx.tools.register({
+    name: 'send_message',
+    description:
+      'Send a message to a session by id. A working session receives it at its next step; an idle session starts a new turn. Returns delivery confirmation, not the answer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        agent_id: { type: 'string', description: 'Direct child session id (or the parent for a resident child).' },
+        message: { type: 'string', description: 'Message to deliver.' },
+      },
+      required: ['agent_id', 'message'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['messageId'],
+        properties: { messageId: { type: 'string' } },
+      },
+      render: (args, value) => [{ type: 'text', text: `message ${value.messageId} delivered to ${args.agent_id}` }],
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const sender = exec.agent
+      if (sender === undefined) throw new Error('send_message requires a calling agent')
+      const messageId = await ctx.subagents.sendMessage(
+        sender,
+        args.agent_id,
+        [{ type: 'text', text: args.message }],
+        { signal: exec.signal },
+      )
+      return { messageId }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'list',
+    description:
+      'List the sessions you started: ids, labels, and running/inactive status. children (default) lists direct children; descendants lists the whole tree with parent and depth.',
+    parameters: {
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          enum: ['children', 'descendants'],
+          description: 'children (default) or descendants.',
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'array',
+        items: itemSchema,
+      },
+      render: (_args, entries) => [{ type: 'text', text: render(entries) }],
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const parent = exec.agent
+      if (parent === undefined) throw new Error('list requires a calling agent')
+      if (args.scope === 'descendants') {
+        const entries = await ctx.subagents.listDescendants(parent.id, exec.signal)
+        return entries.map(entry => project(ctx, entry, entry)).filter(entry => entry !== undefined)
+      }
+      const entries = await ctx.subagents.listChildren(parent.id, exec.signal)
+      return entries.map(entry => project(ctx, entry)).filter(entry => entry !== undefined)
+    },
+  })
+}

@@ -29,6 +29,7 @@ function harness() {
         return job
       },
       readAt() { return readResult },
+      async wait() { return job },
     },
     agents: {
       get(id) {
@@ -82,4 +83,13 @@ test('redirection and unknown jobs are handled', async () => {
   assert.equal(out.target, 'monitor')
   const missing = await h.tools.get('job_notify').execute({ job_id: 'bash-404' }, exec)
   assert.deepEqual(missing, { accepted: false, jobId: 'bash-404', target: '' })
+})
+
+test('delivers the final settlement notice and releases the waiter', async () => {
+  const h = harness()
+  await h.tools.get('job_notify').execute({ job_id: 'bash-1' }, exec)
+  h.fire({ type: 'settled', job: { id: 'bash-1', kind: 'bash', label: 'build', owner: 'owner', status: 'completed' }, cause: 'producer', awaited: false })
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0].content[0].text, /trigger: settled/)
+  assert.match(h.notices[0].content[0].text, /bash-1.*completed/)
 })

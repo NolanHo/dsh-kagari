@@ -1,12 +1,12 @@
 # kagari（篝火模式）agent preset — scheduler-layer composition.
 #
 # kagari treats the Session as the durable source of truth. The model-facing
-# surface is the scheduler's five operations:
-#   spawn          -> the native spawn subagent tool
-#   send_message   -> the native subagent control tool
-#   read           -> kagari's subagent_read tool (this repo)
-#   interrupt      -> the native interrupt_agent tool
-#   list           -> the native list_agents tool
+# surface is the scheduler's five operations, all owned by this repo:
+#   spawn          -> kagari spawn (delivery caller; no settlement push)
+#   send_message   -> kagari control
+#   read           -> kagari subagent_read
+#   interrupt      -> kagari interrupt (keepInbox)
+#   list           -> kagari list (children / descendants)
 #
 # Everything that DSH already ships (session log/replay, inbox, compaction,
 # jobs, skills, subagent providers) is composed from official rows. Behavior
@@ -71,17 +71,13 @@
 # ── scheduler operations ────────────────────────────────────────────────────
 
 - id: kagari-spawn
-  name: '@deepseek-ai/dsh-tool-subagent'
+  name: ./plugins/spawn/index.js
   config:
-    provider: spawn
-    toolName: spawn
     maxDepth: 3
+    models: []
 
 - id: kagari-control
-  name: '@deepseek-ai/dsh-tool-subagent-control'
-
-- id: kagari-list
-  name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+  name: ./plugins/control/index.js
 
 - id: kagari-read
   name: ./plugins/read/index.js

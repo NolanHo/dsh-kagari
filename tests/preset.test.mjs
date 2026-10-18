@@ -16,8 +16,8 @@ test('loads the kagari preset definition from the YAML sources', () => {
   assert.match(persona.config.prefix, /kagari/)
 
   const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
-  assert.equal(spawn.config.provider, 'spawn')
-  assert.equal(spawn.config.toolName, 'spawn')
+  assert.ok(spawn)
+  assert.match(spawn.name, /plugins\/spawn\/index\.js$/)
   assert.equal(spawn.config.maxDepth, 3)
 
   const text = JSON.stringify(preset)
@@ -35,7 +35,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 6)
+  assert.equal(local.length, 8)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
@@ -43,6 +43,8 @@ test('resolves the local discipline and read plugins to existing files', () => {
   assert.ok(local.some(url => url.endsWith('/plugins/runner/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/admission/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/notify/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/spawn/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/control/index.js')))
 })
 
 test('evaluates !!js scalars in the preset source', () => {
@@ -82,6 +84,8 @@ test('repository text carries no derived-package references', () => {
     'presets/kagari/plugins/runner/index.js',
     'presets/kagari/plugins/admission/index.js',
     'presets/kagari/plugins/notify/index.js',
+    'presets/kagari/plugins/spawn/index.js',
+    'presets/kagari/plugins/control/index.js',
     'presets/kagari/plugins/lib/state.js',
   ]
   for (const rel of files) {
