@@ -1,12 +1,15 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { access, constants } from "node:fs/promises";
+import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import { resolvePromptParts } from "../attachments.ts";
 import { EventQueue } from "../event-queue.ts";
 import { JsonRpcPeer } from "../json-rpc.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
 import type {
 	ExternalAdapter,
+	ResolvedPromptPart,
 	ExternalEvent,
 	ExternalSession,
 	ProviderRuntimeOptions,
@@ -41,7 +44,9 @@ export class CodexAdapter implements ExternalAdapter {
 	}
 
 	async available(options: ProviderRuntimeOptions): Promise<boolean> {
-		return await executableExists(options.command);
+		return await executableExists(
+			options.codexPath ?? process.env.CODEX_BIN ?? options.command,
+		);
 	}
 
 	async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
@@ -101,6 +106,9 @@ export class CodexAdapter implements ExternalAdapter {
 		}
 		const sink: CodexSink = { queue: new EventQueue(), streamed: new Set() };
 		this.#sinks.set(session.remoteId, sink);
+		const promptInput = await codexPromptInput(
+			await resolvePromptParts(this.#ctx, content, signal),
+		);
 		const onAbort = (): void => {
 			const turnId = sink.turnId;
 			if (turnId !== undefined) {
@@ -114,7 +122,7 @@ export class CodexAdapter implements ExternalAdapter {
 		const running = live.peer
 			.request("turn/start", {
 				threadId: session.remoteId,
-				input: content.flatMap(textInputs),
+				input: promptInput.input,
 			})
 			.then((response) => {
 				sink.turnId = readTurnId(response) ?? sink.turnId;
@@ -132,6 +140,7 @@ export class CodexAdapter implements ExternalAdapter {
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 			this.#sinks.delete(session.remoteId);
+			await promptInput.cleanup();
 		}
 	}
 
@@ -157,9 +166,10 @@ export class CodexAdapter implements ExternalAdapter {
 	}
 
 	async #launch(options: ProviderRuntimeOptions, cwd: string): Promise<{ peer: JsonRpcPeer; process: ManagedProcess }> {
+		const command = options.codexPath ?? process.env.CODEX_BIN ?? options.command;
 		const managed = spawnManaged(
 			this.#ctx,
-			[options.command, ...options.args],
+			[command, ...options.args],
 			cwd,
 			options.env,
 			options.disposeGraceMs,
@@ -289,9 +299,41 @@ function codexPolicy(mode: string | undefined): JsonObject {
 	return { approvalPolicy: "never" };
 }
 
-function textInputs(block: ContentBlock): JsonObject[] {
-	if (block.type !== "text") return [];
-	return [{ type: "text", text: block.text, text_elements: [] }];
+interface CodexPromptInput {
+	readonly input: JsonObject[];
+	cleanup(): Promise<void>;
+}
+
+async function codexPromptInput(parts: readonly ResolvedPromptPart[]): Promise<CodexPromptInput> {
+	const input: JsonObject[] = [];
+	let tempDir: string | undefined;
+	for (const part of parts) {
+		if (part.type === "text") {
+			input.push({ type: "text", text: part.text, text_elements: [] });
+			continue;
+		}
+		tempDir ??= await mkdtemp(join(tmpdir(), "agentport-codex-"));
+		const path = join(tempDir, part.name ?? "attachment");
+		await writeFile(path, part.type === "image" ? Buffer.from(part.data, "base64") : part.data);
+		if (part.type === "image") {
+			input.push({ type: "localImage", path });
+		} else {
+			input.push({
+				type: "text",
+				text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
+				text_elements: [],
+			});
+		}
+	}
+	if (input.length === 0) {
+		input.push({ type: "text", text: "", text_elements: [] });
+	}
+	return {
+		input,
+		async cleanup() {
+			if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
+		},
+	};
 }
 
 function toolStart(item: JsonObject): ExternalEvent | undefined {

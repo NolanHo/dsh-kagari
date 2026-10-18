@@ -2,14 +2,17 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { SubprocessHandle } from "@deepseek-ai/dsh-subprocess";
 import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
 import { randomUUID } from "node:crypto";
-import { access, constants } from "node:fs/promises";
+import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { query, type Options, type Query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import { resolvePromptParts } from "../attachments.ts";
 import { EventQueue } from "../event-queue.ts";
 import { claudeSpawnSpec, ManagedClaudeCodeProcess } from "../claude-process.ts";
 import type {
 	ExternalAdapter,
+	ResolvedPromptPart,
 	ExternalEvent,
 	ExternalSession,
 	ProviderRuntimeOptions,
@@ -71,13 +74,9 @@ export class ClaudeAdapter implements ExternalAdapter {
 		if (live === undefined) {
 			throw new Error(`agentport/claude: session "${session.remoteId}" is not live`);
 		}
-		const prompt = content
-			.filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text")
-			.map((block) => block.text)
-			.join("\n");
-		if (prompt.length === 0) {
-			throw new Error("agentport/claude: a prompt must contain text");
-		}
+		const promptInput = await claudePromptInput(
+			await resolvePromptParts(this.#ctx, content, signal),
+		);
 		const abort = new AbortController();
 		const onAbort = (): void => {
 			abort.abort(signal.reason);
@@ -119,7 +118,7 @@ export class ClaudeAdapter implements ExternalAdapter {
 			},
 		};
 		const queue = new EventQueue();
-		const running = query({ prompt, options: queryOptions });
+		const running = query({ prompt: promptInput.prompt, options: queryOptions });
 		live.query = running;
 		try {
 			for await (const message of running) {
@@ -147,6 +146,7 @@ export class ClaudeAdapter implements ExternalAdapter {
 				child.terminate();
 				await child.waitForExit().catch(() => undefined);
 			}
+			await promptInput.cleanup();
 		}
 		for (;;) {
 			const next = await queue.next();
@@ -178,6 +178,58 @@ export class ClaudeAdapter implements ExternalAdapter {
 			await child.waitForExit().catch(() => undefined);
 		}
 	}
+}
+
+interface ClaudePromptInput {
+	readonly prompt: string | AsyncIterable<SDKUserMessage>;
+	cleanup(): Promise<void>;
+}
+
+async function claudePromptInput(
+	parts: readonly ResolvedPromptPart[],
+): Promise<ClaudePromptInput> {
+	if (parts.every((part) => part.type === "text")) {
+		const text = parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+		if (text.trim().length === 0) {
+			throw new Error("agentport/claude: a prompt must contain text");
+		}
+		return { prompt: text, cleanup: async () => undefined };
+	}
+	type ClaudeContent = Exclude<SDKUserMessage["message"]["content"], string>;
+	const blocks: ClaudeContent = [];
+	let tempDir: string | undefined;
+	for (const part of parts) {
+		if (part.type === "text") {
+			blocks.push({ type: "text", text: part.text });
+		} else if (part.type === "image") {
+			blocks.push({
+				type: "image",
+				source: { type: "base64", media_type: part.mediaType, data: part.data },
+			});
+		} else {
+			tempDir ??= await mkdtemp(join(tmpdir(), "agentport-claude-"));
+			const path = join(tempDir, part.name);
+			await writeFile(path, part.data);
+			blocks.push({
+				type: "text",
+				text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
+			});
+		}
+	}
+	const message: SDKUserMessage = {
+		type: "user",
+		message: { role: "user", content: blocks },
+		parent_tool_use_id: null,
+	};
+	async function* prompt(): AsyncGenerator<SDKUserMessage> {
+		yield message;
+	}
+	return {
+		prompt: prompt(),
+		async cleanup() {
+			if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
+		},
+	};
 }
 
 function claudePermission(mode: string | undefined): Options["permissionMode"] {

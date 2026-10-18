@@ -45,6 +45,11 @@ DSH parent session
   `ctx.subprocess`: credential-scrubbed environment, managed process range,
   termination grace, and process-tree teardown. Claude Code additionally uses
   the SDK's custom-spawn hook with `ManagedClaudeCodeProcess`.
+- **Native start providers.** `agentport:omp`, `agentport:codex`, and
+  `agentport:claude` are registered on `ctx.subagents`, so the native
+  `subagent` tool can start an AgentPort child in one-shot mode. Use
+  `backgroundMode: one-shot` in that tool row; AgentPort's own
+  `agentport_delegate` remains the continuable path.
 - **Live assistant stream.** Adapter deltas are published as
   `agent/assistant-stream` frames and embedded in the durable
   `assistant/message.stream`, so the child transcript grows while the turn
@@ -96,7 +101,8 @@ For a regular package install later, the bundle patch is declared in
 Provider entries are optional. An adapter is offered only when its executable
 is found on `PATH`; a configured missing executable is reported at load.
 Each provider also accepts `disposeGraceMs` for the subprocess termination
-grace (default `3000`).
+grace (default `3000`). `codexPath` (or `CODEX_BIN`) pins the official Codex
+wrapper binary; otherwise `command` on `PATH` is used.
 
 `permission` is the fallback for adapters that support auto-answering product
 permission requests. Keep `reject` unless you run the child in a disposable
@@ -120,6 +126,19 @@ workspace/container.
 { "childId": "…", "timeoutMs": 600000 }
 ```
 
+To start an AgentPort child through the native `subagent` tool, add a tool row:
+
+```yaml
+- insert:
+    - id: agentport-native-tool
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: agentport:omp
+        toolName: agentport_subagent
+        backgroundMode: one-shot
+        maxDepth: provider-managed
+```
+
 ## DSH integration
 
 AgentPort keeps its own delegation tool for the continuable/progress path, and
@@ -129,11 +148,16 @@ participates in the existing DSH subagent surfaces:
 - **Composer / Stop:** `subagents/prompt` and `subagents/interruptByParent`.
 - **Agent controls:** `send_message`, `interrupt_agent`, and `list_agents` use
   `subagents.sendMessage`, `subagents.interrupt`, and the parent catalog.
-- **Official providers:** the native `subagent` tool's Codex/Claude one-shot
-  providers remain official; AgentPort does not replace them. Use
-  `agentport_delegate` when you need a continuable child with live progress.
-- Prompt images/files are not supported on the AgentPort composer yet; text
-  prompts are.
+- **Native starts:** `ctx.subagents` gets `agentport:omp`, `agentport:codex`,
+  and `agentport:claude` one-shot providers. A `subagent` tool row can select
+  one of them; the native service owns the one-shot catalog entry and AgentPort
+  still writes the full child transcript/progress.
+- **Official providers:** DSH's official Codex/Claude providers remain
+  available. AgentPort adds the continuable/progress path and the native
+  start providers under namespaced names.
+- **Prompt content:** native composer images are admitted through
+  `ctx.attachments`; adapters send images natively where the product supports
+  it and materialize other files to temporary paths for the child.
 
 ## Streaming
 
@@ -171,7 +195,5 @@ Claude Agent SDK, including a prompt/follow-up and cross-process resume.
 
 ## Roadmap
 
-1. Image/file prompt parts for the native composer.
-2. Codex/Claude incremental tool-output rendering.
-3. Optional native `subagent` start providers for AgentPort.
-4. More adapters and a public package release.
+1. Codex/Claude incremental tool-output rendering.
+2. More adapters and a public package release.

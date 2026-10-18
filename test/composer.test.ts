@@ -69,6 +69,11 @@ describe("installComposerBridge", () => {
 		};
 		const ctx = new Context();
 		ctx.provide("subagents", runtime);
+		ctx.provide("attachments", {
+			async admitPromptContent() {
+				return [{ type: "text", text: "image admitted" }];
+			},
+		});
 		ctx.provide("agents", { get: (id: string) => (id === parentId ? parent : undefined) });
 		installComposerBridge(ctx, target);
 		await ctx.subagents.prompt(promptRequest(childId), new AbortController().signal);
@@ -90,5 +95,19 @@ describe("installComposerBridge", () => {
 		expect(interrupted).toEqual([childId, childId]);
 		await ctx.subagents.prompt(promptRequest("official-child"), new AbortController().signal);
 		expect(official).toEqual(["official-child"]);
+		await ctx.subagents.prompt(
+			{
+				...promptRequest(childId),
+				content: [
+					{
+						type: "image",
+						mediaType: "image/png",
+						data: "AA==",
+					},
+				],
+			},
+			new AbortController().signal,
+		);
+		expect(sent).toEqual([childId, childId, childId]);
 	});
 });

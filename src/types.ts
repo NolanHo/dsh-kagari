@@ -1,8 +1,27 @@
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import type { ImageMediaType } from "@deepseek-ai/dsh-attachment";
+
+/** Prompt content after attachment references are resolved for a product. */
+export type ResolvedPromptPart =
+	| { readonly type: "text"; readonly text: string }
+	| {
+			readonly type: "image";
+			readonly mediaType: ImageMediaType;
+			readonly data: string;
+			readonly name?: string;
+			readonly bytes: number;
+	  }
+	| {
+			readonly type: "file";
+			readonly name: string;
+			readonly data: Uint8Array;
+			readonly bytes: number;
+	  };
 
 /** One durable child owned by AgentPort. */
 export interface AgentPortChildRecord {
 	readonly childId: string;
+	readonly mode?: "one-shot" | "continuable";
 	readonly parentId: string;
 	readonly adapter: string;
 	readonly remoteId: string;
@@ -21,6 +40,7 @@ export interface ProviderRuntimeOptions {
 	readonly permissionMode?: string;
 	readonly timeoutMs?: number;
 	readonly disposeGraceMs?: number;
+	readonly codexPath?: string;
 }
 
 /** One normalized event emitted by an external agent adapter. */

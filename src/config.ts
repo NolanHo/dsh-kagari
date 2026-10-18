@@ -10,6 +10,7 @@ export interface ProviderConfig {
 	permissionMode?: string;
 	timeoutMs?: number;
 	disposeGraceMs?: number;
+	codexPath?: string;
 }
 
 export interface Config {
@@ -34,6 +35,7 @@ export const Config: z<Config> = z.object({
 				permissionMode: z.string(),
 				timeoutMs: z.number(),
 				disposeGraceMs: z.number(),
+				codexPath: z.string(),
 			}),
 		)
 		.default({}),
@@ -60,6 +62,7 @@ export function resolveProviderOptions(
 		permissionMode: provider?.permissionMode ?? config.permission,
 		...(provider?.timeoutMs === undefined ? {} : { timeoutMs: provider.timeoutMs }),
 		...(provider?.disposeGraceMs === undefined ? {} : { disposeGraceMs: provider.disposeGraceMs }),
+		...(provider?.codexPath === undefined ? {} : { codexPath: provider.codexPath }),
 	};
 }
 

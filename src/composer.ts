@@ -66,7 +66,7 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 			const messageId = await target.send(
 				parent,
 				request.childSessionId,
-				contentFromParts(request),
+				await contentFromParts(ctx, request),
 				request.delivery,
 			);
 			return { messageId };
@@ -198,18 +198,19 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 	);
 }
 
-function contentFromParts(request: SubagentPromptRequest): ContentBlock[] {
-	const content: ContentBlock[] = [];
-	for (const part of request.content) {
-		if (part.type === "text") {
-			content.push({ type: "text", text: part.text });
-			continue;
-		}
+async function contentFromParts(
+	ctx: Context,
+	request: SubagentPromptRequest,
+): Promise<ContentBlock[]> {
+	if (request.content.every((part) => part.type === "text")) {
+		return request.content.map((part) => ({ type: "text", text: part.text }));
+	}
+	if (ctx.attachments === undefined) {
 		throw new RemoteError(
 			"subagent/attachment-invalid",
-			"AgentPort does not support image or file prompt parts yet",
-			{ reason: `unsupported part type: ${part.type}` },
+			"image prompt requires an attachment store",
+			{ reason: "attachments service is unavailable" },
 		);
 	}
-	return content;
+	return await ctx.attachments.admitPromptContent(request.content);
 }

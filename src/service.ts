@@ -20,6 +20,9 @@ export interface AgentPortStartRequest {
 	readonly task: string;
 	readonly label: string;
 	readonly cwd?: string;
+	readonly mode?: "one-shot" | "continuable";
+	readonly appendCatalog?: boolean;
+	readonly signal?: AbortSignal;
 }
 
 export interface AgentPortStartResult {
@@ -87,11 +90,19 @@ export class AgentPortService {
 		const cwd = resolveCwd(request.cwd ?? parentCwd, "agentport");
 		const session = this.#createChildSession(request.parent, cwd);
 		const label = request.label.trim() === "" ? request.adapter.label : request.label;
-		const descriptor: SubagentDescriptorData = snapshotSubagentDescriptor({
-			mode: "continuable",
-			provider: `agentport:${request.adapter.id}`,
-			label,
-		});
+		const mode = request.mode ?? "continuable";
+		const descriptor: SubagentDescriptorData =
+			mode === "one-shot"
+				? snapshotSubagentDescriptor({
+						mode: "one-shot",
+						provider: `agentport:${request.adapter.id}`,
+						label,
+					})
+				: snapshotSubagentDescriptor({
+						mode: "continuable",
+						provider: `agentport:${request.adapter.id}`,
+						label,
+					});
 
 		const stored = await this.#ctx.sessionPersistence.create(session.header);
 		const remote = await request.adapter.start(request.runtime, cwd).catch(async (error: unknown) => {
@@ -127,6 +138,7 @@ export class AgentPortService {
 			cwd,
 			label,
 			createdAt: session.header.createdAt,
+			mode,
 		};
 		this.#children.set(session.id, {
 			agent,
@@ -135,7 +147,9 @@ export class AgentPortService {
 			detachSession,
 			stored,
 		});
-		this.#appendCatalog(request.parent.session, session, label);
+		if (request.appendCatalog !== false) {
+			this.#appendCatalog(request.parent.session, session, label, mode);
+		}
 		await this.#registry.set(record);
 		agent.followup(
 			createUserMessage({
@@ -156,6 +170,37 @@ export class AgentPortService {
 			childId: session.id,
 			adapter: request.adapter.id,
 			remoteId: remote.remoteId,
+		};
+	}
+
+	async startOneShot(request: AgentPortStartRequest): Promise<{
+		readonly childId: string;
+		readonly agent: BridgeAgent;
+		readonly result: Promise<{ output: ContentBlock[]; stopReason: "completed" | "aborted" | "error" | "max-tokens" | "refusal" }>;
+		readonly dispose: () => Promise<void>;
+	}> {
+		if (request.signal?.aborted) throw new Error("agentport: request aborted before start");
+		const started = await this.start({ ...request, mode: "one-shot", appendCatalog: false });
+		const live = this.#children.get(started.childId);
+		if (live === undefined) throw new Error("agentport: one-shot child disappeared during publication");
+		const parent = request.parent;
+		const onAbort = (): void => this.interrupt(parent, started.childId);
+		request.signal?.addEventListener("abort", onAbort, { once: true });
+		const result = live.agent.whenIdle().then(() => {
+			const text = lastAssistantText(live.agent.session);
+			return {
+				output: text === "" ? [] : [{ type: "text" as const, text }],
+				stopReason: lastTurnStopReason(live.agent.session),
+			};
+		}).finally(() => request.signal?.removeEventListener("abort", onAbort));
+		return {
+			childId: started.childId,
+			agent: live.agent,
+			result,
+			dispose: async () => {
+				request.signal?.removeEventListener("abort", onAbort);
+				await this.dispose(parent, started.childId).catch(() => undefined);
+			},
 		};
 	}
 
@@ -210,7 +255,8 @@ export class AgentPortService {
 	}
 
 	owns(childId: string): boolean {
-		return this.#children.has(childId) || this.#registry.get(childId) !== undefined;
+		const record = this.#children.get(childId)?.record ?? this.#registry.get(childId);
+		return record !== undefined && record.mode !== "one-shot";
 	}
 
 	record(childId: string): AgentPortChildRecord | undefined {
@@ -329,15 +375,43 @@ export class AgentPortService {
 		return session;
 	}
 
-	#appendCatalog(parent: Session, child: Session, label: string): void {
+	#appendCatalog(
+		parent: Session,
+		child: Session,
+		label: string,
+		mode: "one-shot" | "continuable",
+	): void {
 		parent.append("subagent/catalog", {
 			version: 1,
 			childId: child.id,
 			childCreatedAt: child.header.createdAt,
-			mode: "continuable",
+			mode,
 			label,
 		});
 	}
+}
+
+function lastTurnStopReason(
+	session: Session,
+): "completed" | "aborted" | "error" | "max-tokens" | "refusal" {
+	const events = session.snapshotEvents();
+	for (let index = events.length - 1; index >= 0; index -= 1) {
+		const event = events[index];
+		if (event.type !== "turn/end") continue;
+		switch (event.data.reason.kind) {
+			case "completed":
+				return "completed";
+			case "aborted":
+				return "aborted";
+			case "max-tokens":
+				return "max-tokens";
+			case "blocked":
+				return "refusal";
+			default:
+				return "error";
+		}
+	}
+	return "error";
 }
 
 function lastAssistantText(session: Session): string {

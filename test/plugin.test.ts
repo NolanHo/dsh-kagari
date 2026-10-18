@@ -39,6 +39,9 @@ describe("agentport plugin", () => {
 				return "message";
 			},
 			interrupt() {},
+			registerProvider() {
+				return () => undefined;
+			},
 		});
 		ctx.provide("subprocess", { spawn() { throw new Error("not used"); } });
 		ctx.provide("sessions", {});

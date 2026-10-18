@@ -1,12 +1,15 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { access, constants } from "node:fs/promises";
+import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import { resolvePromptParts } from "../attachments.ts";
 import { EventQueue } from "../event-queue.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
 import type {
 	ExternalAdapter,
+	ResolvedPromptPart,
 	ExternalEvent,
 	ExternalSession,
 	ProviderRuntimeOptions,
@@ -99,6 +102,8 @@ export class OmpAdapter implements ExternalAdapter {
 		const queue = new EventQueue();
 		const sink: OmpSink = { promptId, queue };
 		live.sink = sink;
+		const resolved = await resolvePromptParts(this.#ctx, content, signal);
+		const promptInput = await ompPromptInput(resolved);
 		const onAbort = (): void => {
 			this.#write(live, { type: "abort" });
 			queue.end();
@@ -109,7 +114,8 @@ export class OmpAdapter implements ExternalAdapter {
 		void this.#request(live, {
 			id: promptId,
 			type: "prompt",
-			message: contentToText(content),
+			message: promptInput.message,
+			...(promptInput.images.length === 0 ? {} : { images: promptInput.images }),
 		})
 			.then((response) => {
 				if (response.success === false) {
@@ -133,6 +139,7 @@ export class OmpAdapter implements ExternalAdapter {
 			signal.removeEventListener("abort", onAbort);
 			live.listeners.delete(listener);
 			if (live.sink === sink) live.sink = undefined;
+			await promptInput.cleanup();
 		}
 	}
 
@@ -355,11 +362,35 @@ export class OmpAdapter implements ExternalAdapter {
 	}
 }
 
-function contentToText(content: readonly ContentBlock[]): string {
-	return content
-		.filter((block): block is Extract<ContentBlock, { type: "text" }> => block.type === "text")
-		.map((block) => block.text)
-		.join("\n");
+interface OmpPromptInput {
+	readonly message: string;
+	readonly images: { type: "image"; data: string; mimeType: string }[];
+	cleanup(): Promise<void>;
+}
+
+async function ompPromptInput(parts: readonly ResolvedPromptPart[]): Promise<OmpPromptInput> {
+	const texts: string[] = [];
+	const images: { type: "image"; data: string; mimeType: string }[] = [];
+	let tempDir: string | undefined;
+	for (const part of parts) {
+		if (part.type === "text") {
+			texts.push(part.text);
+		} else if (part.type === "image") {
+			images.push({ type: "image", data: part.data, mimeType: part.mediaType });
+		} else {
+			tempDir ??= await mkdtemp(join(tmpdir(), "agentport-omp-"));
+			const path = join(tempDir, part.name);
+			await writeFile(path, part.data);
+			texts.push(`[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`);
+		}
+	}
+	return {
+		message: texts.join("\n"),
+		images,
+		async cleanup() {
+			if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
+		},
+	};
 }
 
 function contentText(value: unknown): string {
