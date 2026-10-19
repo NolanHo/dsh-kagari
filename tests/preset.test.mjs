@@ -20,6 +20,10 @@ test('loads the kagari preset definition from the YAML sources', () => {
   assert.match(spawn.name, /plugins\/spawn\/index\.js$/)
   assert.equal(spawn.config.maxDepth, 3)
 
+  const ids = preset.plugins.map(row => row.id)
+  assert.ok(ids.includes('command-goal'))
+  assert.ok(ids.includes('tool-goal'))
+
   const text = JSON.stringify(preset)
   assert.doesNotMatch(text, /\{\{cwd\}\}/)
   assert.doesNotMatch(text, /backgroundMode/)

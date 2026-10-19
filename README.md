@@ -87,6 +87,10 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   `job/registered` / `job/settled`，无需额外插件
 - 1min 自动转后台：本部署的 base `bash-sandbox` 已配置
   `timeoutMs: 60000`；上游默认 120s 属于部署配置项
+- **goal**：补回官方 `command-goal` + `tool-goal` 行
+  （`/goal`、`create_goal`、`get_goal`、`update_goal`），由 host goal
+  服务与 driver 承载。kagari 从设计文档重建时只保留调度原语，goal 属于
+  编排能力，之前被裁掉；它是官方 host 能力，不属于 fork 缺口。
 
 尚未实现或属于上游缺口：
 
@@ -96,6 +100,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - **name 的持久别名**：`spawn` 的 name 作为 label 记录；没有独立的持久
   name 字段
 - 自定义工具的 Web 卡片：目前只有文本输出（设计本身不含 UI）
+- **eng 的可选编排行**：plan mode（`exit_plan_mode`）、`ralph`、
+  `workflow` 与 9 个角色行没有移植；它们不是调度层原语，按需可逐项恢复
 
 ## 开发
 

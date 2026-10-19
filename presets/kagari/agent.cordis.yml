@@ -68,6 +68,14 @@
 - id: tool-skill
   name: '@deepseek-ai/dsh-tool-skill'
 
+# ── goals (official host goal service; create_goal/get_goal/update_goal) ────
+
+- id: command-goal
+  name: '@deepseek-ai/dsh-command-goal'
+
+- id: tool-goal
+  name: '@deepseek-ai/dsh-tool-goal'
+
 # ── scheduler operations ────────────────────────────────────────────────────
 
 - id: kagari-spawn
