@@ -7,9 +7,10 @@
  * scoped `subagent/end` event. One call is bounded (default and maximum
  * 600000 ms) and returns the ids still running.
  *
- * The host's settlement notification remains independent: this tool returns
- * the same facts, it does not suppress the notice. That suppression is a
- * later scheduler seam, not a property of this plugin.
+ * The kagari spawn path is caller-delivered, so no settlement notification is
+ * pushed; this tool is the collection point for internal children. An external
+ * AgentPort child is collected with `agentport_wait`. The host's own
+ * notification path remains independent and is not suppressed by this tool.
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
@@ -20,6 +21,8 @@ export const name = 'kagari-read'
 export const inject = ['tools', 'subagents', 'agents', 'sessionPersistence']
 
 const MAX_WAIT_MS = 600_000
+/** Upper bound on unread settlement observations held by this plugin. */
+const MAX_SETTLED = 256
 
 /** Text blocks of one message, in order. */
 export function textOf(blocks) {
@@ -138,14 +141,18 @@ export async function readTerminal(ctx, id, signal) {
   }
 }
 
-/** Terminal fact for a non-running child whose log has no completed turn. */
-function noTerminalFact(id) {
+/** Terminal fact for a non-running child whose log has no readable completed turn. */
+function noTerminalFact(id, error) {
   return {
     sessionId: id,
     outcome: 'failure',
     stopReason: 'error',
     output: '',
-    failure: { message: 'no terminal turn in the session log' },
+    failure: {
+      message: error === undefined
+        ? 'no terminal turn in the session log'
+        : `session log unreadable: ${error instanceof Error ? error.message : String(error)}`,
+    },
   }
 }
 
@@ -182,7 +189,13 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.on('subagent/end', (info) => {
     const id = info?.id
-    if (typeof id === 'string') settled.set(id, factOfEnd(info))
+    if (typeof id !== 'string') return
+    settled.set(id, factOfEnd(info))
+    while (settled.size > MAX_SETTLED) {
+      const oldest = settled.keys().next().value
+      if (oldest === undefined) break
+      settled.delete(oldest)
+    }
   }), 'kagari-read.settlement')
 
   ctx.tools.register({
@@ -294,9 +307,9 @@ export function apply(ctx) {
           settled.delete(id)
           continue
         }
-        const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
+        const terminal = await readTerminal(ctx, id, exec.signal).catch(error => ({ found: false, error }))
         if (terminal.found) results.push(terminal.fact)
-        else results.push(noTerminalFact(id))
+        else results.push(noTerminalFact(id, terminal.error))
       }
 
       if (results.length > 0 || pending.size === 0) {
@@ -313,7 +326,7 @@ export function apply(ctx) {
         ? Math.min(args.timeout_ms, MAX_WAIT_MS)
         : MAX_WAIT_MS
 
-      return await new Promise((resolve) => {
+      return await new Promise(async (resolve) => {
         let finished = false
         let timer
         let off
@@ -348,9 +361,10 @@ export function apply(ctx) {
           if (statusOf(ctx, id) === 'running') continue
           const observed = settled.get(id)
           if (observed === undefined) continue
+          const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
           pending.delete(id)
           settled.delete(id)
-          results.push(observed)
+          results.push(terminal.found ? terminal.fact : observed)
         }
         if (results.length > 0 || pending.size === 0) {
           finish(collected({ results, running: [...pending], timedOut: false }))

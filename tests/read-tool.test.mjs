@@ -234,6 +234,17 @@ test('records the read heartbeat only for returned results', async () => {
   assert.equal(lastReadAt('child-f8-running'), undefined)
 })
 
+test('surfaces an unreadable session log instead of a missing turn', async () => {
+  const h = harness({
+    sessionPersistence: {
+      open: async () => { throw new Error('disk gone') },
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].outcome, 'failure')
+  assert.match(out.results[0].failure.message, /session log unreadable: disk gone/)
+})
+
 test('rejects ids that are not direct children', async () => {
   const h = harness({ subagents: { listChildren: async () => [] } })
   await assert.rejects(

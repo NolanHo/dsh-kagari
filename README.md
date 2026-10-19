@@ -85,7 +85,8 @@ presets/kagari/
   defaultModel 是 `deepseek-flash`，表含 `deepseek-flash` / `glm-5.3` /
   `deepseek-v4-pro` / `gpt-6-sol` / `macaron-v1-venti`；这些 internal alias
   不适用于 external role，external 的 `model` 是 adapter model id，且不套
-  defaultModel。
+  defaultModel。`models` 条目在加载时校验（非空 alias/provider/model、alias
+  唯一），非法 `maxDepth` 直接失败。
 - `backend` 默认 `internal`；`agentport:<adapter>[:<harness>]` 走 AgentPort
   的 provider：角色 prompt 的 `system`/`appendSystem` 通过
   `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call

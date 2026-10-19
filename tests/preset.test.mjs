@@ -3,6 +3,16 @@ import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { loadPreset } from '../src/preset.js'
+import { loadRoles } from '../presets/kagari/plugins/spawn/roles.js'
+
+test('loads the shipped role registry from relative sources', { skip: !existsSync(new URL('../../nolanho-harness', import.meta.url)) }, () => {
+  const preset = loadPreset()
+  const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
+  const roles = loadRoles(spawn.config.roles)
+  assert.equal(roles.size, 8)
+  for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id)
+  assert.equal(roles.get('reviewer').channel, 'system')
+})
 
 test('loads the kagari preset definition from the YAML sources', () => {
   const preset = loadPreset()

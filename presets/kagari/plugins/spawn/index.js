@@ -68,14 +68,14 @@ function parseExternalBackend(backend) {
   if (kind !== 'agentport' || adapter === undefined || adapter === '') {
     throw new Error(`spawn: invalid external backend "${backend}"`)
   }
-  return {
-    provider: `agentport:${adapter}`,
-    harness: rest.length === 0 ? undefined : rest.join(':'),
-  }
+  const harness = rest.length === 0 ? undefined : rest.join(':')
+  if (harness === '') throw new Error(`spawn: invalid external backend "${backend}"`)
+  return { provider: `agentport:${adapter}`, harness }
 }
 
 export function apply(ctx, config = {}) {
   const models = Array.isArray(config.models) ? config.models : []
+  const aliases = new Set()
   for (const entry of models) {
     if (entry === null || typeof entry !== 'object'
       || typeof entry.alias !== 'string' || entry.alias.trim() === ''
@@ -83,6 +83,14 @@ export function apply(ctx, config = {}) {
       || typeof entry.model !== 'string' || entry.model.trim() === '') {
       throw new Error('kagari-spawn: each "models" entry must define non-empty "alias", "provider", and "model"')
     }
+    if (aliases.has(entry.alias)) {
+      throw new Error(`kagari-spawn: duplicate model alias "${entry.alias}"`)
+    }
+    aliases.add(entry.alias)
+  }
+  if (config.maxDepth !== undefined
+    && (!Number.isSafeInteger(config.maxDepth) || config.maxDepth < 0)) {
+    throw new Error('kagari-spawn: "maxDepth" must be a non-negative safe integer')
   }
   const maxDepth = Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
     ? config.maxDepth
@@ -98,7 +106,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: 'spawn',
     description:
-      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect it with subagent_read. Optional: role, preset, model alias, cwd, and a human-readable name. '
+      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal child with subagent_read; an external AgentPort child with agentport_wait (external children are absent from the native catalog). Optional: role, preset, model alias, cwd, and a human-readable name. '
       + describeRoles(roles),
     parameters: {
       type: 'object',
@@ -106,8 +114,8 @@ export function apply(ctx, config = {}) {
         prompt: { type: 'string', description: 'First user message / task for the child.' },
         role: { type: 'string', description: 'Configured role id; supplies the role prompt, channel, and spawn defaults. The tool description lists configured role ids.' },
         description: { type: 'string', description: 'Short display label for the child.' },
-        name: { type: 'string', description: 'Durable independent name, stored in the child log; does not replace the display label.' },
-        preset: { type: 'string', description: 'Preset id for the child composition; omission joins the parent preset.' },
+        name: { type: 'string', description: 'Durable independent name; internal children store it in the title log. External AgentPort children report it only once their session is published.' },
+        preset: { type: 'string', description: 'Preset id for an internal child composition; omission joins the parent preset. External roles reject it.' },
         model: { type: 'string', description: 'Model alias for internal roles, or adapter model id for external roles.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
       },
@@ -135,7 +143,7 @@ export function apply(ctx, config = {}) {
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `spawned ${value.childId}; collect with subagent_read`,
+        text: `spawned ${value.childId}; collect with subagent_read (internal) or agentport_wait (external)`,
       }],
     },
     presentCall(args) {
@@ -182,6 +190,9 @@ export function apply(ctx, config = {}) {
         ? args.name.trim()
         : undefined
       const external = role !== undefined && role.backend !== 'internal'
+      if (external && args.preset !== undefined) {
+        throw new Error(`spawn: role "${role.id}" is external; "preset" is not supported`)
+      }
       const externalTarget = external ? parseExternalBackend(role.backend) : undefined
       const providerName = externalTarget === undefined ? 'spawn' : externalTarget.provider
       const provider = typeof ctx.subagents.getProvider === 'function'
@@ -286,7 +297,13 @@ export function apply(ctx, config = {}) {
       if (child === undefined || child.status !== 'running') {
         return { interrupted: false, childId: args.subagent_id }
       }
-      child.cancel({ kind: 'user' }, { keepInbox: true })
+      try {
+        child.cancel({ kind: 'user' }, { keepInbox: true })
+      } catch (error) {
+        // The child may stop between the status check and the cancel; that is
+        // not an interrupted turn.
+        return { interrupted: false, childId: args.subagent_id }
+      }
       return { interrupted: true, childId: args.subagent_id }
     },
   })

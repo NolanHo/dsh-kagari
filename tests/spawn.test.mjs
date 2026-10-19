@@ -59,7 +59,10 @@ function harness(options = {}) {
         if (id !== 'child-1') return undefined
         return {
           status: options.childStatus ?? 'running',
-          cancel(cause, options) { cancelled = { cause, options } },
+          cancel(cause, cancelOptions) {
+            if (options.cancelThrows === true) throw new Error('child is not running')
+            cancelled = { cause, options: cancelOptions }
+          },
           session: {
             append(type, data) { appends.push({ type, data }) },
           },
@@ -69,6 +72,7 @@ function harness(options = {}) {
   }
   apply(ctx, {
     maxDepth: 3,
+    ...(options.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
     models: [
       { alias: 'fast', provider: 'provider-a', model: 'model-a', reasoningEffort: 'high' },
       { alias: 'slow', provider: 'provider-b', model: 'model-b' },
@@ -433,6 +437,46 @@ test('interrupt does not cancel an idle child', async () => {
   const out = await h.tools.get('interrupt').execute({ subagent_id: 'child-1' }, exec())
   assert.deepEqual(out, { interrupted: false, childId: 'child-1' })
   assert.equal(h.getCancelled(), undefined)
+})
+
+test('rejects malformed model tables and depth config', () => {
+  assert.throws(
+    () => harness({ maxDepth: -1 }),
+    /"maxDepth" must be a non-negative safe integer/,
+  )
+  assert.throws(
+    () => harness({
+      models: [
+        { alias: 'dup', provider: 'p', model: 'm' },
+        { alias: 'dup', provider: 'p', model: 'm' },
+      ],
+    }),
+    /duplicate model alias "dup"/,
+  )
+})
+
+test('rejects caller preset and empty harness on external roles', async () => {
+  const h = harness({
+    roles: { remote: { prompt: 'role', backend: 'agentport:codex', channel: 'appendSystem' } },
+  })
+  await assert.rejects(
+    h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', preset: 'x' }, exec()),
+    /"preset" is not supported/,
+  )
+
+  const trailing = harness({
+    roles: { remote: { prompt: 'role', backend: 'agentport:codex:', channel: 'appendSystem' } },
+  })
+  await assert.rejects(
+    trailing.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec()),
+    /invalid external backend/,
+  )
+})
+
+test('interrupt reports false when the cancel races a stop', async () => {
+  const h = harness({ cancelThrows: true })
+  const out = await h.tools.get('interrupt').execute({ subagent_id: 'child-1' }, exec())
+  assert.deepEqual(out, { interrupted: false, childId: 'child-1' })
 })
 
 test('interrupt cancels with keepInbox', async () => {
