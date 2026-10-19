@@ -12,16 +12,26 @@ const execution = command => ({
   signal: new AbortController().signal,
 })
 
-function harness(config = {}, heldSupported = true) {
+function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   const handlers = new Map()
   const tools = new Map()
+  const hooksByJob = new Map()
   let jobSpec
   let hooks
   const jobs = {
+    supportsHeldJobs: heldJobsSupported,
     start(spec) {
       jobSpec = spec
       hooks = spec.run({ id: 'bash-held' })
+      hooksByJob.set('bash-held', hooks)
       return 'bash-held'
+    },
+    release(id) {
+      if (!heldJobsSupported) throw new Error('held jobs are not supported')
+      const jobHooks = hooksByJob.get(id)
+      if (jobHooks === undefined) return 'not-held'
+      jobHooks.start?.()
+      return 'released'
     },
   }
   const ctx = {
@@ -91,6 +101,21 @@ test('registers a held job and returns a successful held result', async () => {
   assert.deepEqual(decision.meta, { kind: 'held', jobId: 'bash-held', rule: 'unbounded-scan' })
   assert.equal(h.getJobSpec().kind, 'bash')
   assert.equal(h.getJobSpec().owner, 'agent-1')
+  assert.equal(h.getJobSpec().held, true)
+
+  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' })
+  assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
+  assert.deepEqual(await h.getHooks().done, { status: 'completed', detail: 'exit code: 0' })
+})
+
+test('falls back to a counted job when the host lacks held jobs', async () => {
+  const h = harness({}, true, false)
+  const decision = await h.handlers.get('tools/pre-execute')(
+    execution('find / -name x'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'held')
+  assert.equal(h.getJobSpec().held, undefined)
 
   const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' })
   assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
@@ -120,7 +145,7 @@ test('held jobs expire and settle killed', async () => {
 test('reports unknown bypass ids without releasing anything', async () => {
   const h = harness()
   const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-missing' })
-  assert.deepEqual(bypass, { accepted: false, jobId: 'bash-missing' })
+  assert.deepEqual(bypass, { accepted: false, jobId: 'bash-missing', reason: 'no held job bash-missing' })
 })
 
 test('rewrites the native promotion warning', async () => {

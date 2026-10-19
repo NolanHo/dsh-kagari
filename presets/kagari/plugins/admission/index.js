@@ -103,6 +103,7 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
   })
   const controller = new AbortController()
   const gate = deferred()
+  const heldByJobs = ctx.jobs.supportsHeldJobs === true && typeof ctx.jobs.release === 'function'
   let proc
   const record = {
     jobId: '',
@@ -110,11 +111,13 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
     command,
     ttlMs,
     gate,
+    heldByJobs,
   }
   const jobId = ctx.jobs.start({
     kind: 'bash',
     label: command,
     owner: exec.agent.id,
+    ...heldByJobs ? { held: true } : {},
     toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
     output: [
       {
@@ -131,6 +134,25 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
       },
     ],
     run: job => {
+      let execution
+      const execute = () => {
+        if (execution !== undefined) return execution
+        execution = (async () => {
+          try {
+            proc = await ctx.shell.execute({ ...spec, signal: controller.signal })
+            await proc.done
+            held.delete(job.id)
+            return {
+              status: proc.status === 'killed' ? 'killed' : 'completed',
+              detail: statusOf(proc),
+            }
+          } catch (error) {
+            held.delete(job.id)
+            return { status: 'failed', detail: error instanceof Error ? error.message : String(error) }
+          }
+        })()
+        return execution
+      }
       const done = (async () => {
         const verdict = await new Promise(resolve => {
           const timer = setTimeout(() => resolve('held-expired'), ttlMs)
@@ -144,20 +166,10 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
           held.delete(job.id)
           return { status: 'killed', detail: verdict }
         }
-        try {
-          proc = await ctx.shell.execute({ ...spec, signal: controller.signal })
-          await proc.done
-          held.delete(job.id)
-          return {
-            status: proc.status === 'killed' ? 'killed' : 'completed',
-            detail: statusOf(proc),
-          }
-        } catch (error) {
-          held.delete(job.id)
-          return { status: 'failed', detail: error instanceof Error ? error.message : String(error) }
-        }
+        return await execute()
       })()
       return {
+        start: execute,
         cancel: reason => {
           gate.resolve(reason ?? 'killed')
           controller.abort()
@@ -278,17 +290,33 @@ export function apply(ctx, config = {}) {
         properties: {
           accepted: { type: 'boolean' },
           jobId: { type: 'string' },
+          reason: { type: 'string' },
         },
       },
       render: (_args, value) => [{
         type: 'text',
-        text: value.accepted ? `job ${value.jobId} released` : `no held job ${value.jobId}`,
+        text: value.accepted
+          ? `job ${value.jobId} released`
+          : value.reason ?? `no held job ${value.jobId}`,
       }],
     },
     isConcurrencySafe: () => true,
     async execute(args) {
       const record = held.get(args.job_id)
-      if (record === undefined) return { accepted: false, jobId: args.job_id }
+      if (record === undefined) {
+        return { accepted: false, jobId: args.job_id, reason: `no held job ${args.job_id}` }
+      }
+      if (record.heldByJobs) {
+        try {
+          ctx.jobs.release(args.job_id)
+        } catch (error) {
+          return {
+            accepted: false,
+            jobId: args.job_id,
+            reason: error instanceof Error ? error.message : String(error),
+          }
+        }
+      }
       record.gate.resolve('bypass')
       return { accepted: true, jobId: args.job_id }
     },
