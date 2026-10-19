@@ -87,12 +87,71 @@
     # fork spawn provider's systemPrompt capability, `channel: user` works on
     # older hosts, and `appendSystem` awaits a native append slot or the
     # external backend. Sources are absolute or resolve against presets/kagari/.
-    # roles:
-    #   reviewer:
-    #     source: /root/code/nolanho-harness/subagents/reviewer
-    #     channel: system
-    #     description: Reviewer
-    roles: {}
+    # The generic `spawn({ prompt })` covers the old general/subagent carrier.
+    roles:
+      researcher:
+        source: /root/code/nolanho-harness/subagents/researcher
+        channel: system
+        cwd: /root/code
+        description: 研究员——外部搜索、头脑风暴、计划制定；产出带来源的结论与可执行计划
+      scout:
+        source: /root/code/nolanho-harness/subagents/scout
+        channel: system
+        description: 快速只读代码库侦察；返回压缩、可检验、自包含的上下文
+      tdd-tester:
+        source: /root/code/nolanho-harness/subagents/tdd-tester
+        channel: system
+        description: 测试工程师——从验收标准写测试、跑门禁、做 mutation 检验
+      implementer:
+        source: /root/code/nolanho-harness/subagents/implementer
+        channel: system
+        description: 单个边界清晰变更的实现负责人——收集上下文、编辑、验证
+      reviewer:
+        source: /root/code/nolanho-harness/subagents/reviewer
+        channel: system
+        description: 代码变更的独立只读审查——正确性与需求符合度
+      code-quality-reviewer:
+        source: /root/code/nolanho-harness/subagents/code-quality-reviewer
+        channel: system
+        description: 代码质量审查——结构、异味、命名、复杂度、语言惯用写法
+      lark:
+        source: /root/code/nolanho-harness/subagents/lark
+        channel: system
+        cwd: /root/.dsh/lark-agent
+        skillFilter:
+          allow:
+            - lark-shared
+            - lark-doc
+            - lark-wiki
+            - lark-markdown
+            - lark-drive
+            - lark-sheets
+            - lark-base
+            - lark-slides
+            - lark-whiteboard
+            - lark-vc
+            - lark-vc-agent
+            - lark-minutes
+            - lark-note
+            - lark-calendar
+            - lark-mail
+            - lark-im
+            - lark-task
+            - lark-okr
+            - lark-approval
+            - lark-contact
+            - lark-attendance
+            - lark-event
+            - lark-apps
+            - lark-openapi-explorer
+            - lark-skill-maker
+            - lark-workflow-meeting-summary
+            - lark-workflow-standup-report
+        description: 飞书域执行者——所有 Lark/飞书操作经 lark-cli 完成
+      roundtable:
+        source: /root/code/nolanho-harness/skills/collective-intel/SKILL.md
+        channel: system
+        description: 圆桌多视角审议——用多个模型/视角对同一问题做去相关判断
 
 - id: kagari-control
   name: ./plugins/control/index.js
