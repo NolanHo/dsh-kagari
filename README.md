@@ -127,6 +127,19 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 预设定义与本地插件在 host 启动时注册，安装或修改后需要重启 dsh 生效。
 
+## 依赖方向
+
+- **kagari 依赖 AgentPort，AgentPort 不依赖 kagari。** `dsh-kagari` 声明
+  `dsh-agentport` peer dependency；profile 的 `dsh.profile.bundles` 必须把
+  `dsh-agentport` 放在 `dsh-kagari` 之前。AgentPort 可以单独存在于 profile。
+- AgentPort 是 **host bundle**（provider + `agentport_*` 工具），不是 kagari
+  agent preset 的一行；agent preset 只组合 agent 面，不能挂 host plugin。
+- internal 角色只走 native spawn，不依赖 AgentPort；external 角色需要
+  AgentPort provider，缺失时 `spawn` 会 fail loud。external 的
+  `agentport_send` / `agentport_wait` / `agentport_interrupt` 由 AgentPort
+  bundle 提供。
+- 本部署 profile 的顺序已经是 `dsh-agentport` → `dsh-kagari`。
+
 ## 当前切片与未实现项
 
 已实现：

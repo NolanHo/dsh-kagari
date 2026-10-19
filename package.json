@@ -27,6 +27,9 @@
   "dependencies": {
     "yaml": "^2.9.0"
   },
+  "peerDependencies": {
+    "dsh-agentport": "*"
+  },
   "scripts": {
     "test": "node --test"
   },
