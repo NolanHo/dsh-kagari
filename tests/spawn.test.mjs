@@ -17,7 +17,18 @@ function harness(options = {}) {
     tools: { register(definition) { tools.set(definition.name, definition) } },
     subagents: {
       getProvider(name) {
-        return name === 'spawn' ? { capabilities } : undefined
+        if (name === 'spawn') return { capabilities }
+        if (name === 'agentport:codex') {
+          return {
+            capabilities: {
+              agentOptions: true,
+              agentPreset: false,
+              outputSchema: false,
+              depthLimit: false,
+            },
+          }
+        }
+        return undefined
       },
       async startActivation(spec) {
         activation = spec
@@ -198,7 +209,7 @@ test('system channels require provider capability and pass the prompt separately
   assert.deepEqual(systemActivation.request.prompt, [{ type: 'text', text: 'task' }])
 })
 
-test('rejects unknown roles and external role backends', async () => {
+test('rejects unknown roles and unregistered external backends', async () => {
   const h = harness({ roles: { local: { prompt: 'role', channel: 'user' } } })
   await assert.rejects(
     h.tools.get('spawn').execute({ role: 'missing', prompt: 'task' }, exec()),
@@ -206,12 +217,75 @@ test('rejects unknown roles and external role backends', async () => {
   )
 
   const external = harness({
-    roles: { remote: { prompt: 'role', channel: 'user', backend: 'agentport:codex' } },
+    roles: { remote: { prompt: 'role', channel: 'user', backend: 'agentport:missing' } },
   })
   await assert.rejects(
     external.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec()),
-    /external role backends are not available/,
+    /but that provider is not registered/,
   )
+})
+
+test('spawns an external role through AgentPort prompt channels', async () => {
+  const h = harness({
+    roles: {
+      remote: {
+        prompt: 'Role rules',
+        backend: 'agentport:codex',
+        model: 'external-model',
+        skillFilter: { allow: ['git-review'] },
+      },
+    },
+  })
+  await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.provider, 'agentport:codex')
+  assert.equal(activation.label, 'remote')
+  assert.deepEqual(activation.request.prompt, [{ type: 'text', text: 'task' }])
+  assert.deepEqual(activation.request.agentOptions, {
+    agentport: {
+      appendSystemPrompt: 'Role rules',
+      model: 'external-model',
+      skills: ['git-review'],
+    },
+  })
+  assert.equal('maxDepth' in activation.request, false)
+  assert.equal('agentPreset' in activation.request, false)
+  assert.equal('systemPrompt' in activation.request, false)
+  assert.equal('appendSystemPrompt' in activation.request, false)
+  assert.equal('skillFilter' in activation.request, false)
+})
+
+test('external roles support system and user channels', async () => {
+  const system = harness({
+    roles: {
+      remote: {
+        prompt: 'Role rules',
+        backend: 'agentport:codex',
+        channel: 'system',
+      },
+    },
+  })
+  await system.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  assert.deepEqual(system.getActivation().request.agentOptions, {
+    agentport: { systemPrompt: 'Role rules' },
+  })
+
+  const user = harness({
+    defaultModel: 'slow',
+    roles: {
+      remote: {
+        prompt: 'Role rules',
+        backend: 'agentport:codex',
+        channel: 'user',
+      },
+    },
+  })
+  await user.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  const activation = user.getActivation()
+  assert.deepEqual(activation.request.prompt, [
+    { type: 'text', text: 'Role rules\n\ntask' },
+  ])
+  assert.equal(activation.request.agentOptions, undefined)
 })
 
 test('loads role prompts from file and directory sources', async () => {

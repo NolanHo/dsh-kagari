@@ -74,17 +74,23 @@ presets/kagari/
 - `channel: user` 把角色 prompt 放在任务前；`channel: system` 把角色 prompt
   作为子级 persona 前缀，要求 spawn provider 暴露 `capabilities.systemPrompt`
   （fork 的 native spawn 已提供，部署重启后生效）。`channel: appendSystem`
-  是追加式通道，要求 `capabilities.appendSystemPrompt`；native spawn 还没有
-  这个槽，等 external AgentPort 原语就绪后再接。internal 角色默认 `system`，
-  external 角色默认 `appendSystem`；旧 host 用 `channel: user`。
+  是追加式通道；external AgentPort 角色已通过 per-call prompt envelope 支持，
+  native spawn 还没有追加槽。internal 角色默认 `system`，external 角色默认
+  `appendSystem`；旧 host 用 `channel: user`。
 - 角色默认值：`model`（alias）、`cwd`、`preset`、`description`/`name`、
   `maxDepth`（只能收紧部署的 `maxDepth`）、`skillFilter`。`spawn` 的显式
   参数覆盖角色默认值。`kagari-spawn.config.defaultModel` 是未写 `model` 的
   角色的默认别名，`models` 是别名表；两者都必须指向表内条目。默认预设的
   defaultModel 是 `deepseek-flash`，表含 `deepseek-flash` / `glm-5.3` /
-  `deepseek-v4-pro` / `gpt-6-sol` / `macaron-v1-venti`。
-- `backend` 默认 `internal`；`agentport:<adapter>` 已保留但当前未接通，会在
-  spawn 时明确报错。
+  `deepseek-v4-pro` / `gpt-6-sol` / `macaron-v1-venti`；这些 internal alias
+  不适用于 external role，external 的 `model` 是 adapter model id，且不套
+  defaultModel。
+- `backend` 默认 `internal`；`agentport:<adapter>[:<harness>]` 走 AgentPort
+  的 provider：角色 prompt 的 `system`/`appendSystem` 通过
+  `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call
+  skills；`model` 是 adapter 的 model id（不走 internal 别名表）。外部子级用
+  AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`
+  继续或中断，native `subagent_read` 仍可收集结果。
 - 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
   description/name/id。
 
@@ -96,6 +102,20 @@ presets/kagari/
 工程角色默认走 `defaultModel`（`deepseek-flash`），`roundtable` 固定
 `deepseek-v4-pro`；reviewer 投票可以显式传 `model: glm-5.3`。需要别的角色
 模型时，在角色里加 `model`。
+
+external 角色把 `backend` 指向 AgentPort provider 即可：
+
+```yaml
+      reviewer_codex:
+        source: /root/code/nolanho-harness/subagents/reviewer
+        backend: agentport:codex       # 或 agentport:codex:<harness>
+        channel: appendSystem
+        model: <codex adapter model id>
+```
+
+它的 `model` 是 adapter model id，不走 internal alias；`skillFilter.allow`
+会变成 per-call `skills`。子级结果仍用 `subagent_read` 收，继续/中断用
+AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`。
 
 ## 安装与生效
 
@@ -119,7 +139,10 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   model/defaultModel/cwd/preset/description/maxDepth/skillFilter；prompt 可来自
   inline 或 harness 的 `subagents/<role>/PERSONA.md`；internal 角色默认
   `channel: system`（fork 的 native spawn 暴露 `capabilities.systemPrompt`），
-  `appendSystem` 仍待 host 槽或 external backend
+  external 角色默认 `appendSystem`，经 AgentPort prompt envelope 注入
+- **plan / ralph / workflow**：官方 `planning` group（`dsh-plan-mode` +
+  `exit_plan_mode`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
+  `tool-ralph`，provider `spawn`，`maxRounds: 64`）
 - `subagent_read` v1：已结算/运行中子会话、TerminalFact（turn、failure、
   usage、wall clock）、批量任一返回、600s 上限
 - `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget
@@ -145,20 +168,13 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 尚未实现或属于上游缺口：
 
-- **native 子会话的 `appendSystem` 槽**：fork 的
-  `SubagentStartRequest.systemPrompt` 已提供 persona 前缀（role 的
-  `channel: system`），但还没有追加式 system section；`appendSystem` 仍待
-  host 槽或 external AgentPort。旧 host 上的 internal role 用
-  `channel: user`。
-- **external role backend**：`backend: agentport:<adapter>` 已保留，等
-  AgentPort 的 prompt envelope 原语接通。
+- **native 子会话的 `appendSystem` 槽**：external AgentPort 角色已通过
+  per-call prompt envelope 支持；native spawn 仍只有 persona 位的
+  `systemPrompt`。旧 host 上的 internal role 用 `channel: user`。
 - **目录/retention/并发 cursor 预算**：上游未提供 kagari 所需的一等公民面
 - **name 的持久别名**：`spawn` 的 name 作为 label 记录；没有独立的持久
   name 字段
 - 自定义工具的 Web 卡片：目前只有文本输出（设计本身不含 UI）
-- **eng 的可选编排行**：plan mode（`exit_plan_mode`）、`ralph`、
-  `workflow` 没有移植；9 个角色行不再作为独立工具，由 `spawn({ role })`
-  的角色注册表表达；plan/ralph/workflow 仍按需逐项恢复
 
 ## 开发
 
@@ -169,8 +185,9 @@ pnpm test
 
 测试覆盖 preset 组合解析、本地插件路径、`subagent_read` 的 TerminalFact/事件/
 超时、心跳事实、runner 前台/后台、admission 规则/held/bypass、notify 触发器与
-最终结算、spawn/interrupt 语义、role registry（prompt 通道、默认值覆盖、source
-加载与配置校验）与无派生引用检查。
+最终结算、spawn/interrupt 语义、role registry（prompt 通道、默认值覆盖、
+source 加载、配置校验、external AgentPort 选项）、plan/workflow preset 组合
+与无派生引用检查。
 
 ## 许可
 

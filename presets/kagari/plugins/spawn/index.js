@@ -38,6 +38,27 @@ function modelOptions(models, alias) {
   }
 }
 
+/**
+ * Build AgentPort's per-call options for an external role.
+ *
+ * AgentPort reads `agentOptions.agentport`; the prompt channels, adapter model,
+ * and per-call skill list ride there. The provider's adapter/harness validates
+ * every field before the external process starts.
+ */
+function externalAgentOptions(model, rendered, skillFilter) {
+  const agentport = {
+    ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
+    ...(rendered.appendSystemPrompt === undefined
+      ? {}
+      : { appendSystemPrompt: rendered.appendSystemPrompt }),
+    ...(typeof model === 'string' && model !== '' ? { model } : {}),
+    ...(Array.isArray(skillFilter?.allow) && skillFilter.allow.length > 0
+      ? { skills: [...skillFilter.allow] }
+      : {}),
+  }
+  return Object.keys(agentport).length === 0 ? undefined : { agentport }
+}
+
 export function apply(ctx, config = {}) {
   const models = Array.isArray(config.models) ? config.models : []
   const maxDepth = Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
@@ -96,43 +117,53 @@ export function apply(ctx, config = {}) {
         const available = [...roles.keys()].join(', ')
         throw new Error(`spawn: unknown role "${args.role}" (configured: ${available === '' ? '(none)' : available})`)
       }
-      if (role !== undefined && role.backend !== 'internal') {
-        throw new Error(
-          `spawn: role "${role.id}" targets backend "${role.backend}"; external role backends are not available in kagari-spawn`,
-        )
-      }
+      const external = role !== undefined && role.backend !== 'internal'
+      const providerName = external ? role.backend : 'spawn'
       const provider = typeof ctx.subagents.getProvider === 'function'
-        ? ctx.subagents.getProvider('spawn')
+        ? ctx.subagents.getProvider(providerName)
         : undefined
+      if (external && provider === undefined) {
+        throw new Error(`spawn: role "${role.id}" targets "${role.backend}", but that provider is not registered`)
+      }
       const rendered = role === undefined
         ? { prompt: args.prompt }
-        : renderRolePrompt(role, args.prompt, provider?.capabilities ?? {})
+        : renderRolePrompt(
+          role,
+          args.prompt,
+          // The AgentPort provider carries both channels through agentOptions.agentport;
+          // its adapter/harness validates support before the external process starts.
+          external ? { systemPrompt: true, appendSystemPrompt: true } : provider?.capabilities ?? {},
+        )
       const requestedLabel = args.description ?? args.name ?? role?.description ?? role?.name ?? role?.id
       const label = typeof requestedLabel === 'string' && requestedLabel.trim() !== ''
         ? requestedLabel.trim()
         : 'kagari child'
-      const selectedPreset = args.preset ?? role?.preset
+      const selectedPreset = external ? undefined : args.preset ?? role?.preset
       const selectedCwd = args.cwd ?? role?.cwd
       // A role may tighten the deployment depth cap, never raise it.
       const selectedMaxDepth = role?.maxDepth === undefined
         ? maxDepth
         : Math.min(role.maxDepth, maxDepth)
-      const agentOptions = modelOptions(models, args.model ?? role?.model ?? defaultModel)
+      const agentOptions = external
+        ? externalAgentOptions(args.model ?? role?.model, rendered, role?.skillFilter)
+        : modelOptions(models, args.model ?? role?.model ?? defaultModel)
       const request = {
         prompt: [{ type: 'text', text: rendered.prompt }],
         parent,
         ...(selectedPreset === undefined ? {} : { agentPreset: selectedPreset }),
         ...(agentOptions === undefined ? {} : { agentOptions }),
         ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
-        ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
-        ...(rendered.appendSystemPrompt === undefined
+        ...(external || rendered.systemPrompt === undefined
+          ? {}
+          : { systemPrompt: rendered.systemPrompt }),
+        ...(external || rendered.appendSystemPrompt === undefined
           ? {}
           : { appendSystemPrompt: rendered.appendSystemPrompt }),
-        ...(role?.skillFilter === undefined ? {} : { skillFilter: role.skillFilter }),
-        maxDepth: selectedMaxDepth,
+        ...(external || role?.skillFilter === undefined ? {} : { skillFilter: role.skillFilter }),
+        ...(external ? {} : { maxDepth: selectedMaxDepth }),
       }
       const started = await ctx.subagents.startActivation({
-        provider: 'spawn',
+        provider: providerName,
         label,
         request,
         signal: exec.signal,

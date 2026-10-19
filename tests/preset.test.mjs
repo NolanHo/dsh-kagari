@@ -24,6 +24,18 @@ test('loads the kagari preset definition from the YAML sources', () => {
   assert.ok(ids.includes('command-goal'))
   assert.ok(ids.includes('tool-goal'))
 
+  const planning = preset.plugins.find(row => row.id === 'planning')
+  assert.ok(planning)
+  assert.equal(planning.name, 'cordis:group')
+  assert.ok(planning.config.some(row => row.id === 'plan-mode'))
+
+  const workflows = preset.plugins.find(row => row.id === 'workflows')
+  assert.ok(workflows)
+  assert.equal(workflows.name, 'cordis:group')
+  assert.ok(workflows.config.some(row => row.id === 'workflow-ptc'))
+  assert.ok(workflows.config.some(row => row.id === 'tool-workflow'))
+  assert.ok(workflows.config.some(row => row.id === 'tool-ralph'))
+
   const text = JSON.stringify(preset)
   assert.doesNotMatch(text, /\{\{cwd\}\}/)
   assert.doesNotMatch(text, /backgroundMode/)
