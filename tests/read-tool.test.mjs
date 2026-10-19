@@ -75,6 +75,36 @@ test('returns a settled child from its persisted terminal turn', async () => {
   assert.match(h.tool().output.render({}, out)[0].text, /child: success \(completed\)/)
 })
 
+test('returns the durable child name and a result card', async () => {
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'session/title', data: { title: 'worker-a' } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].name, 'worker-a')
+  assert.match(h.tool().output.render({}, out)[0].text, /child \(worker-a\): success/)
+
+  const call = h.tool().presentCall({ subagent_ids: ['child'] })
+  assert.equal(call.card, 'generic')
+  assert.equal(call.title, 'Read 1 subagent(s)')
+  const card = h.tool().presentResult({}, {
+    content: [{ type: 'text', text: 'done' }],
+    isError: false,
+  })
+  assert.equal(card.card, 'generic')
+  assert.equal(card.title, 'Subagent results')
+})
+
 test('reports failure diagnostics from a settled log', async () => {
   const h = harness({
     sessionPersistence: {

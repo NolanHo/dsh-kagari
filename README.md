@@ -11,9 +11,9 @@
 
 | 操作 | 当前工具名 | 说明 |
 |---|---|---|
-| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`，支持 role/preset/model/cwd/name |
+| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`，支持 role/preset/model/cwd/name；name 独立于 label |
 | send_message | `send_message` | 按 id 投递后续消息 |
-| read | `subagent_read` | 等待任一目标结算，返回结束原因与子会话原文；已结算目标立即返回 |
+| read | `subagent_read` | 等待任一目标结算，返回结束原因、子会话原文与持久 name；已结算目标立即返回 |
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
 | list | `list` | 查询会话目录（children / descendants） |
 
@@ -133,8 +133,16 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 - preset 组合与五操作面全部由本仓库实现：`spawn` / `send_message` /
   `subagent_read` / `interrupt` / `list`
-- `spawn`：`delivery: caller`（无结算推送）、preset/model alias/cwd/name；
+- `spawn`：`delivery: caller`（无结算推送）、preset/model alias/cwd；
+  `name` 是写入子会话日志的独立持久 name，`description` 是展示 label；
   `interrupt` 保留 inbox；`send_message` / `list` 为本地控制工具
+- **child name**：`spawn({ name })` 写标准的 `session/title` 事件
+  （`source: user`，pin 住自动改名）到子会话；`list` 显示 `name (label)`，
+  `subagent_read` 结果也带 `name`。label 仍是 descriptor 的展示字段，child id
+  仍是唯一地址，冷恢复后名字仍可读
+- **Web 卡片**：五个调度工具都声明 `presentCall` / `presentationMeta` /
+  `presentResult`；Web UI 用 generic card 展示 spawn 的 child/name/label/role/model、
+  read 的 terminal facts、list 的会话表和 send/interrupt 状态
 - **role registry**：`spawn({ role })` 从 `roles` 配置解析 prompt 通道与
   model/defaultModel/cwd/preset/description/maxDepth/skillFilter；prompt 可来自
   inline 或 harness 的 `subagents/<role>/PERSONA.md`；internal 角色默认
@@ -172,9 +180,6 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   per-call prompt envelope 支持；native spawn 仍只有 persona 位的
   `systemPrompt`。旧 host 上的 internal role 用 `channel: user`。
 - **目录/retention/并发 cursor 预算**：上游未提供 kagari 所需的一等公民面
-- **name 的持久别名**：`spawn` 的 name 作为 label 记录；没有独立的持久
-  name 字段
-- 自定义工具的 Web 卡片：目前只有文本输出（设计本身不含 UI）
 
 ## 开发
 
@@ -186,8 +191,8 @@ pnpm test
 测试覆盖 preset 组合解析、本地插件路径、`subagent_read` 的 TerminalFact/事件/
 超时、心跳事实、runner 前台/后台、admission 规则/held/bypass、notify 触发器与
 最终结算、spawn/interrupt 语义、role registry（prompt 通道、默认值覆盖、
-source 加载、配置校验、external AgentPort 选项）、plan/workflow preset 组合
-与无派生引用检查。
+source 加载、配置校验、external AgentPort 选项）、plan/workflow preset 组合、
+child name/cards 与无派生引用检查。
 
 ## 许可
 

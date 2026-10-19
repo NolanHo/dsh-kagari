@@ -7,15 +7,17 @@
  * model never has to choose between native control tools and kagari verbs.
  */
 
+import { readChildName } from '../lib/name.js'
+
 export const name = 'kagari-control'
 
-export const inject = ['tools', 'subagents', 'agents']
+export const inject = ['tools', 'subagents', 'agents', 'sessionPersistence']
 
 function statusOf(ctx, id) {
   return ctx.agents.get(id)?.status === 'running' ? 'running' : 'inactive'
 }
 
-function project(ctx, entry, position) {
+async function project(ctx, entry, position, signal) {
   if (entry.kind === 'diagnostic') {
     return {
       kind: 'diagnostic',
@@ -25,10 +27,12 @@ function project(ctx, entry, position) {
     }
   }
   if (entry.mode !== 'continuable') return undefined
+  const name = await readChildName(ctx, entry.id, signal)
   return {
     kind: 'child',
     id: entry.id,
     label: entry.label,
+    ...(name === undefined ? {} : { name }),
     status: statusOf(ctx, entry.id),
     ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
   }
@@ -39,7 +43,7 @@ function render(entries) {
   return entries.map(entry => {
     const at = entry.parent === undefined ? '' : ` parent=${entry.parent} depth=${entry.depth}`
     return entry.kind === 'child'
-      ? `${entry.id} [${entry.status}]${at} — ${entry.label}`
+      ? `${entry.id} [${entry.status}]${at} — ${entry.name === undefined ? entry.label : `${entry.name} (${entry.label})`}`
       : `${entry.id} [diagnostic: ${entry.reason}]${at}`
   }).join('\n')
 }
@@ -52,11 +56,16 @@ const itemSchema = {
     kind: { type: 'string' },
     id: { type: 'string' },
     label: { type: 'string' },
+    name: { type: 'string' },
     status: { type: 'string' },
     parent: { type: 'string' },
     depth: { type: 'number' },
     reason: { type: 'string' },
   },
+}
+
+function resultCard(title, text) {
+  return { card: 'generic', title, content: [{ type: 'text', text }] }
 }
 
 export function apply(ctx) {
@@ -81,6 +90,12 @@ export function apply(ctx) {
       },
       render: (args, value) => [{ type: 'text', text: `message ${value.messageId} delivered to ${args.agent_id}` }],
     },
+    presentCall(args) {
+      return { card: 'generic', title: `Send to ${args.agent_id}` }
+    },
+    presentResult(args, value) {
+      return resultCard('Message delivered', `${value.messageId} → ${args.agent_id}`)
+    },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const sender = exec.agent
@@ -98,7 +113,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'list',
     description:
-      'List the sessions you started: ids, labels, and running/inactive status. children (default) lists direct children; descendants lists the whole tree with parent and depth.',
+      'List the sessions you started: ids, durable names, labels, and running/inactive status. children (default) lists direct children; descendants lists the whole tree with parent and depth.',
     parameters: {
       type: 'object',
       properties: {
@@ -116,16 +131,24 @@ export function apply(ctx) {
       },
       render: (_args, entries) => [{ type: 'text', text: render(entries) }],
     },
+    presentCall() {
+      return { card: 'generic', title: 'List sessions' }
+    },
+    presentResult(_args, entries) {
+      return resultCard('Sessions', render(entries))
+    },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent
       if (parent === undefined) throw new Error('list requires a calling agent')
       if (args.scope === 'descendants') {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal)
-        return entries.map(entry => project(ctx, entry, entry)).filter(entry => entry !== undefined)
+        return (await Promise.all(entries.map(entry => project(ctx, entry, entry, exec.signal))))
+          .filter(entry => entry !== undefined)
       }
       const entries = await ctx.subagents.listChildren(parent.id, exec.signal)
-      return entries.map(entry => project(ctx, entry)).filter(entry => entry !== undefined)
+      return (await Promise.all(entries.map(entry => project(ctx, entry, undefined, exec.signal))))
+        .filter(entry => entry !== undefined)
     },
   })
 }

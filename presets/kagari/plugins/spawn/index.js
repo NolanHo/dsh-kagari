@@ -15,6 +15,7 @@
  * spawn provider advertises `systemPrompt` / `appendSystemPrompt`.
  */
 
+import { appendChildName } from '../lib/name.js'
 import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
 export const name = 'kagari-spawn'
@@ -83,9 +84,9 @@ export function apply(ctx, config = {}) {
         prompt: { type: 'string', description: 'First user message / task for the child.' },
         role: { type: 'string', description: 'Configured role id; supplies the role prompt, channel, and spawn defaults. The tool description lists configured role ids.' },
         description: { type: 'string', description: 'Short display label for the child.' },
-        name: { type: 'string', description: 'Human-readable name; used as the label when description is omitted.' },
+        name: { type: 'string', description: 'Durable independent name, stored in the child log; does not replace the display label.' },
         preset: { type: 'string', description: 'Preset id for the child composition; omission joins the parent preset.' },
-        model: { type: 'string', description: 'Model alias from the deployment allowlist.' },
+        model: { type: 'string', description: 'Model alias for internal roles, or adapter model id for external roles.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
       },
       required: ['prompt'],
@@ -97,13 +98,51 @@ export function apply(ctx, config = {}) {
         required: ['childId'],
         properties: {
           childId: { type: 'string' },
+          name: { type: 'string' },
           messageId: { type: 'string' },
         },
+      },
+      presentationMeta(args, value) {
+        return {
+          childId: value.childId,
+          ...(value.name === undefined ? {} : { name: value.name }),
+          ...(typeof args?.role === 'string' ? { role: args.role } : {}),
+          ...(typeof args?.model === 'string' ? { model: args.model } : {}),
+          ...(typeof args?.description === 'string' ? { label: args.description } : {}),
+        }
       },
       render: (_args, value) => [{
         type: 'text',
         text: `spawned ${value.childId}; collect with subagent_read`,
       }],
+    },
+    presentCall(args) {
+      const name = typeof args?.name === 'string' && args.name.trim() !== ''
+        ? args.name.trim()
+        : typeof args?.role === 'string' ? args.role : undefined
+      const prompt = typeof args?.prompt === 'string' && args.prompt !== ''
+        ? [{ type: 'text', text: args.prompt.length > 600 ? `${args.prompt.slice(0, 600)}…` : args.prompt }]
+        : undefined
+      return {
+        card: 'generic',
+        title: name === undefined ? 'Spawn subagent' : `Spawn ${name}`,
+        ...(prompt === undefined ? {} : { content: prompt }),
+      }
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined
+      const meta = result.meta ?? {}
+      const childId = typeof meta.childId === 'string' ? meta.childId : 'unknown'
+      const lines = [`child: ${childId}`]
+      if (typeof meta.name === 'string') lines.push(`name: ${meta.name}`)
+      if (typeof meta.label === 'string') lines.push(`label: ${meta.label}`)
+      if (typeof meta.role === 'string') lines.push(`role: ${meta.role}`)
+      if (typeof meta.model === 'string') lines.push(`model: ${meta.model}`)
+      return {
+        card: 'generic',
+        title: typeof meta.name === 'string' ? `Spawned ${meta.name}` : `Spawned ${childId}`,
+        content: [{ type: 'text', text: lines.join('\n') }],
+      }
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
@@ -117,6 +156,9 @@ export function apply(ctx, config = {}) {
         const available = [...roles.keys()].join(', ')
         throw new Error(`spawn: unknown role "${args.role}" (configured: ${available === '' ? '(none)' : available})`)
       }
+      const childName = typeof args.name === 'string' && args.name.trim() !== ''
+        ? args.name.trim()
+        : undefined
       const external = role !== undefined && role.backend !== 'internal'
       const providerName = external ? role.backend : 'spawn'
       const provider = typeof ctx.subagents.getProvider === 'function'
@@ -134,7 +176,7 @@ export function apply(ctx, config = {}) {
           // its adapter/harness validates support before the external process starts.
           external ? { systemPrompt: true, appendSystemPrompt: true } : provider?.capabilities ?? {},
         )
-      const requestedLabel = args.description ?? args.name ?? role?.description ?? role?.name ?? role?.id
+      const requestedLabel = args.description ?? role?.description ?? role?.name ?? childName ?? role?.id
       const label = typeof requestedLabel === 'string' && requestedLabel.trim() !== ''
         ? requestedLabel.trim()
         : 'kagari child'
@@ -172,8 +214,12 @@ export function apply(ctx, config = {}) {
       // The caller owns collection; the activation result must not surface as
       // an unhandled rejection when the child settles.
       started.result.then(() => {}, () => {})
+      if (childName !== undefined) {
+        appendChildName(ctx.agents.get(started.childId), childName)
+      }
       return {
         childId: started.childId,
+        ...(childName === undefined ? {} : { name: childName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
       }
     },

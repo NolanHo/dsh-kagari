@@ -12,6 +12,7 @@
  * later scheduler seam, not a property of this plugin.
  */
 
+import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
 import { markRead } from '../lib/state.js'
 
 export const name = 'kagari-read'
@@ -80,7 +81,7 @@ export function factOfEnd(info) {
 export async function readTerminal(ctx, id, signal) {
   const handle = await ctx.sessionPersistence.open(id, 'read', { signal })
   try {
-    const { events } = await handle.read({ signal })
+    const { events } = await handle.read(0, undefined, { signal })
     let currentStart
     let currentOutput = ''
     let currentProduced = false
@@ -90,7 +91,12 @@ export async function readTerminal(ctx, id, signal) {
     let lastOutput = ''
     let lastProduced = false
     let lastUsage
+    let name
     for (const event of events) {
+      if (event.type === KAGARI_NAME_EVENT) {
+        if (typeof event.data?.title === 'string') name = event.data.title
+        continue
+      }
       if (event.type === 'turn/start') {
         currentStart = event
         currentOutput = ''
@@ -122,6 +128,7 @@ export async function readTerminal(ctx, id, signal) {
       stopReason,
       output: lastOutput,
     }
+    if (name !== undefined) fact.name = name
     if (typeof lastEnd.data?.turn === 'number') fact.turn = lastEnd.data.turn
     const failure = failureOf(reason)
     if (failure !== undefined) fact.failure = failure
@@ -144,7 +151,7 @@ function statusOf(ctx, id) {
 function render(value) {
   const lines = []
   for (const result of value.results) {
-    lines.push(`${result.sessionId}: ${result.outcome} (${result.stopReason})`)
+    lines.push(`${result.sessionId}${result.name === undefined ? '' : ` (${result.name})`}: ${result.outcome} (${result.stopReason})`)
     if (result.wallClockMs !== undefined) lines.push(`wall clock: ${result.wallClockMs}ms`)
     if (result.failure !== undefined) {
       const code = result.failure.code === undefined ? '' : ` [${result.failure.code}]`
@@ -200,6 +207,7 @@ export function apply(ctx) {
               required: ['sessionId', 'outcome', 'stopReason', 'output'],
               properties: {
                 sessionId: { type: 'string' },
+                name: { type: 'string' },
                 turn: { type: 'integer' },
                 outcome: { type: 'string' },
                 stopReason: { type: 'string' },
@@ -236,6 +244,16 @@ export function apply(ctx) {
       },
       render: (_args, value) => [{ type: 'text', text: render(value) }],
     },
+    presentCall(args) {
+      return {
+        card: 'generic',
+        title: `Read ${Array.isArray(args?.subagent_ids) ? args.subagent_ids.length : 0} subagent(s)`,
+      }
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined
+      return { card: 'generic', title: 'Subagent results', content: result.content }
+    },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const ids = [...new Set(Array.isArray(args.subagent_ids) ? args.subagent_ids : [])]
@@ -270,6 +288,12 @@ export function apply(ctx) {
       }
 
       if (results.length > 0 || pending.size === 0) {
+        for (const result of results) {
+          if (result.name === undefined) {
+            const name = await readChildName(ctx, result.sessionId, exec.signal)
+            if (name !== undefined) result.name = name
+          }
+        }
         return { results, running: [...pending], timedOut: false }
       }
 

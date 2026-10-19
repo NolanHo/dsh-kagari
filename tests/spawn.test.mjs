@@ -10,6 +10,7 @@ const exec = () => ({ agent: parent, signal: new AbortController().signal })
 
 function harness(options = {}) {
   const tools = new Map()
+  const appends = []
   let activation
   let cancelled
   const capabilities = options.capabilities ?? {}
@@ -46,6 +47,9 @@ function harness(options = {}) {
         if (id !== 'child-1') return undefined
         return {
           cancel(cause, options) { cancelled = { cause, options } },
+          session: {
+            append(type, data) { appends.push({ type, data }) },
+          },
         }
       },
     },
@@ -59,7 +63,7 @@ function harness(options = {}) {
     ...(options.defaultModel === undefined ? {} : { defaultModel: options.defaultModel }),
     ...(options.roles === undefined ? {} : { roles: options.roles }),
   })
-  return { tools, getActivation: () => activation, getCancelled: () => cancelled }
+  return { tools, getActivation: () => activation, getCancelled: () => cancelled, getAppends: () => appends }
 }
 
 test('spawns a caller-delivered native activation', async () => {
@@ -334,6 +338,37 @@ test('rejects invalid role definitions at load', () => {
     /must name an AgentPort adapter/,
   )
   assert.throws(() => harness({ roles: [] }), /"roles" must be an object/)
+})
+
+test('stores an independent durable child name and reports it in cards', async () => {
+  const h = harness()
+  const out = await h.tools.get('spawn').execute({ prompt: 'task', name: 'worker-a' }, exec())
+  assert.equal(out.name, 'worker-a')
+  assert.deepEqual(h.getAppends(), [
+    {
+      type: 'session/title',
+      data: { title: 'worker-a', messageSeqs: [], source: { kind: 'user' } },
+    },
+  ])
+
+  const call = h.tools.get('spawn').presentCall({ name: 'worker-a', prompt: 'task' })
+  assert.equal(call.card, 'generic')
+  assert.equal(call.title, 'Spawn worker-a')
+
+  const meta = h.tools.get('spawn').output.presentationMeta(
+    { name: 'worker-a', prompt: 'task', role: 'reviewer', model: 'fast' },
+    out,
+  )
+  assert.deepEqual(meta, {
+    childId: 'child-1',
+    name: 'worker-a',
+    role: 'reviewer',
+    model: 'fast',
+  })
+  const result = h.tools.get('spawn').presentResult({}, { content: [], isError: false, meta })
+  assert.equal(result.card, 'generic')
+  assert.equal(result.title, 'Spawned worker-a')
+  assert.match(result.content[0].text, /child: child-1/)
 })
 
 test('interrupt cancels with keepInbox', async () => {

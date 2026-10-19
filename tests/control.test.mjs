@@ -5,7 +5,7 @@ import { apply } from '../presets/kagari/plugins/control/index.js'
 const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
 
-function harness() {
+function harness(options = {}) {
   const tools = new Map()
   let sent
   const ctx = {
@@ -29,6 +29,17 @@ function harness() {
       },
     },
     agents: { get: id => id === 'child-1' ? { status: 'running' } : undefined },
+    sessionPersistence: {
+      async open(id) {
+        const name = options.names?.[id]
+        return {
+          read: async () => ({
+            events: name === undefined ? [] : [{ type: 'session/title', data: { title: name } }],
+          }),
+          close: async () => {},
+        }
+      },
+    },
   }
   apply(ctx)
   return { tools, getSent: () => sent }
@@ -49,6 +60,19 @@ test('list hides one-shot children and reports running status', async () => {
     { kind: 'child', id: 'child-1', label: 'worker', status: 'running' },
   ])
   assert.match(h.tools.get('list').output.render({}, out)[0].text, /child-1 \[running\]/)
+})
+
+test('list carries a durable name beside the label', async () => {
+  const h = harness({ names: { 'child-1': 'worker-a' } })
+  const out = await h.tools.get('list').execute({}, exec())
+  assert.deepEqual(out, [
+    { kind: 'child', id: 'child-1', label: 'worker', name: 'worker-a', status: 'running' },
+  ])
+  assert.match(h.tools.get('list').output.render({}, out)[0].text, /worker-a \(worker\)/)
+  const card = h.tools.get('list').presentResult({}, out)
+  assert.equal(card.card, 'generic')
+  assert.equal(card.title, 'Sessions')
+  assert.match(card.content[0].text, /worker-a \(worker\)/)
 })
 
 test('list descendants carries parent and depth', async () => {
