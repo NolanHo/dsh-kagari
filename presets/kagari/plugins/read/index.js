@@ -66,11 +66,12 @@ function mergeUsage(total, usage) {
 /** Terminal fact derived from one `subagent/end` observation (no usage/failure). */
 export function factOfEnd(info) {
   const stopReason = typeof info?.stopReason === 'string' ? info.stopReason : 'unknown'
+  const output = textOf(info?.lastAssistantMessage)
   return {
     sessionId: String(info?.id ?? ''),
-    outcome: stopReason === 'completed' ? 'success' : 'failure',
+    outcome: stopReason === 'completed' && output !== '' ? 'success' : 'failure',
     stopReason,
-    output: textOf(info?.lastAssistantMessage),
+    output,
   }
 }
 
@@ -84,12 +85,10 @@ export async function readTerminal(ctx, id, signal) {
     const { events } = await handle.read(0, undefined, { signal })
     let currentStart
     let currentOutput = ''
-    let currentProduced = false
     let currentUsage
     let lastEnd
     let lastStart
     let lastOutput = ''
-    let lastProduced = false
     let lastUsage
     let name
     for (const event of events) {
@@ -100,12 +99,10 @@ export async function readTerminal(ctx, id, signal) {
       if (event.type === 'turn/start') {
         currentStart = event
         currentOutput = ''
-        currentProduced = false
         currentUsage = undefined
         continue
       }
       if (event.type === 'assistant/message') {
-        currentProduced = true
         const text = textOf(event.data?.message?.content)
         if (text !== '') currentOutput = text
         currentUsage = mergeUsage(currentUsage, event.data?.usage)
@@ -115,7 +112,6 @@ export async function readTerminal(ctx, id, signal) {
         lastEnd = event
         lastStart = currentStart
         lastOutput = currentOutput
-        lastProduced = currentProduced
         lastUsage = currentUsage
       }
     }
@@ -124,7 +120,7 @@ export async function readTerminal(ctx, id, signal) {
     const stopReason = stopReasonOf(typeof reason.kind === 'string' ? reason.kind : 'unknown')
     const fact = {
       sessionId: id,
-      outcome: lastProduced && stopReason === 'completed' ? 'success' : 'failure',
+      outcome: lastOutput !== '' && stopReason === 'completed' ? 'success' : 'failure',
       stopReason,
       output: lastOutput,
     }
@@ -139,6 +135,17 @@ export async function readTerminal(ctx, id, signal) {
     return { found: true, fact }
   } finally {
     await handle.close()
+  }
+}
+
+/** Terminal fact for a non-running child whose log has no completed turn. */
+function noTerminalFact(id) {
+  return {
+    sessionId: id,
+    outcome: 'failure',
+    stopReason: 'error',
+    output: '',
+    failure: { message: 'no terminal turn in the session log' },
   }
 }
 
@@ -167,6 +174,11 @@ function render(value) {
 export function apply(ctx) {
   /** Latest terminal observation received while this plugin has been mounted. */
   const settled = new Map()
+  /** Mark only the children whose terminal fact this call actually returns. */
+  const collected = (value) => {
+    for (const result of value.results) markRead(result.sessionId)
+    return value
+  }
 
   ctx.effect(() => ctx.on('subagent/end', (info) => {
     const id = info?.id
@@ -176,7 +188,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'subagent_read',
     description:
-      'Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child\'s own verbatim closing message; ids still running are listed so another call can wait for them. Also returns immediately for targets that already settled. One call is bounded (default and maximum 600000 ms). The scheduler\'s settlement notification is independent; this tool does not suppress it.',
+      'Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child\'s own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 600000 ms). The caller-delivered kagari spawn pushes no settlement notice; this tool is the collection point.',
     parameters: {
       type: 'object',
       properties: {
@@ -270,21 +282,21 @@ export function apply(ctx) {
 
       const results = []
       const pending = new Set()
-      for (const id of ids) markRead(id)
       for (const id of ids) {
-        const observed = settled.get(id)
-        if (observed !== undefined) {
-          const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
-          results.push(terminal.found ? terminal.fact : observed)
-          continue
-        }
         if (statusOf(ctx, id) === 'running') {
           pending.add(id)
           continue
         }
-        const terminal = await readTerminal(ctx, id, exec.signal)
+        const observed = settled.get(id)
+        if (observed !== undefined) {
+          const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
+          results.push(terminal.found ? terminal.fact : observed)
+          settled.delete(id)
+          continue
+        }
+        const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
         if (terminal.found) results.push(terminal.fact)
-        else pending.add(id)
+        else results.push(noTerminalFact(id))
       }
 
       if (results.length > 0 || pending.size === 0) {
@@ -294,7 +306,7 @@ export function apply(ctx) {
             if (name !== undefined) result.name = name
           }
         }
-        return { results, running: [...pending], timedOut: false }
+        return collected({ results, running: [...pending], timedOut: false })
       }
 
       const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
@@ -323,20 +335,25 @@ export function apply(ctx) {
             .then(terminal => terminal.found ? terminal.fact : factOfEnd(info))
             .catch(() => factOfEnd(info))
             .then(fact => {
+              settled.delete(id)
               results.push(fact)
-              finish({ results, running: [...pending], timedOut: false })
+              finish(collected({ results, running: [...pending], timedOut: false }))
             })
         }
 
         // The event may have landed between the initial scan and this listener.
+        // A running child has started another turn, so its previous settlement
+        // is stale and must not be returned.
         for (const id of [...pending]) {
+          if (statusOf(ctx, id) === 'running') continue
           const observed = settled.get(id)
           if (observed === undefined) continue
           pending.delete(id)
+          settled.delete(id)
           results.push(observed)
         }
         if (results.length > 0 || pending.size === 0) {
-          finish({ results, running: [...pending], timedOut: false })
+          finish(collected({ results, running: [...pending], timedOut: false }))
           return
         }
 

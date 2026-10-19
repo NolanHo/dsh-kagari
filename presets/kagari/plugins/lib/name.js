@@ -12,21 +12,35 @@
 export const KAGARI_NAME_EVENT = 'session/title'
 
 /**
- * Append one durable name to a live child's session log.
- * @param {object | undefined} agent - the child Agent; undefined is a no-op.
- * @param {string | undefined} name - trimmed independent name.
+ * Persist one durable name through the host title service when available.
+ * @param {object} ctx - host context carrying the optional sessionTitle service.
+ * @param {object | undefined} agent - the live child Agent; undefined is a no-op.
+ * @param {string | undefined} name - independent name.
+ * @returns {string | undefined} the persisted title, or undefined when the name was not persisted.
  */
-export function appendChildName(agent, name) {
-  if (agent === undefined || typeof name !== 'string' || name.trim() === '') return
+export function appendChildName(ctx, agent, name) {
+  if (agent === undefined || typeof name !== 'string' || name.trim() === '') return undefined
+  const title = name.trim()
+  const sessionTitle = typeof ctx?.get === 'function' ? ctx.get('sessionTitle') : undefined
+  if (sessionTitle !== undefined && typeof sessionTitle.rename === 'function') {
+    try {
+      return sessionTitle.rename(agent.session, title).title
+    } catch (error) {
+      // A rejected rename falls through to the raw title record; the caller
+      // reports a name only when one of the two paths returns a title.
+    }
+  }
   try {
     agent.session.append(KAGARI_NAME_EVENT, {
-      title: name.trim(),
+      title,
       messageSeqs: [],
       source: { kind: 'user' },
     })
+    return title
   } catch (error) {
-    // A name is display metadata; a child that settled before the append must
-    // not turn a successful spawn into a failure.
+    // A child that settled before the append is not a spawn failure; the name
+    // is simply not reported as persisted.
+    return undefined
   }
 }
 

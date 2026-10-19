@@ -5,6 +5,7 @@ import {
   factOfEnd,
   textOf,
 } from '../presets/kagari/plugins/read/index.js'
+import { forgetRead, lastReadAt } from '../presets/kagari/plugins/lib/state.js'
 
 const exec = () => ({ agent: { id: 'parent' }, signal: new AbortController().signal })
 
@@ -49,6 +50,12 @@ test('formats text blocks and terminal facts', () => {
     output: 'closed',
   })
   assert.equal(factOfEnd({ id: 'child', stopReason: 'error' }).outcome, 'failure')
+  assert.equal(factOfEnd({ id: 'child', stopReason: 'completed' }).outcome, 'failure')
+  assert.equal(factOfEnd({
+    id: 'child',
+    stopReason: 'completed',
+    lastAssistantMessage: [{ type: 'text', text: 'done' }],
+  }).outcome, 'success')
 })
 
 test('returns a settled child from its persisted terminal turn', async () => {
@@ -185,6 +192,46 @@ test('times out with the running ids intact', async () => {
   const out = await h.tool().execute({ subagent_ids: ['child'], timeout_ms: 10 }, exec())
   assert.equal(out.timedOut, true)
   assert.deepEqual(out.running, ['child'])
+})
+
+test('does not return a previous settlement while the child runs another turn', async () => {
+  const h = harness({ agents: { get: () => ({ status: 'running' }) } })
+  h.fire({
+    id: 'child',
+    stopReason: 'completed',
+    lastAssistantMessage: [{ type: 'text', text: 'old output' }],
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'], timeout_ms: 20 }, exec())
+  assert.deepEqual(out.results, [])
+  assert.deepEqual(out.running, ['child'])
+  assert.equal(out.timedOut, true)
+})
+
+test('reports a non-running child without a terminal turn immediately', async () => {
+  const h = harness()
+  const out = await h.tool().execute({ subagent_ids: ['child'], timeout_ms: 1000 }, exec())
+  assert.equal(out.timedOut, false)
+  assert.equal(out.results[0].outcome, 'failure')
+  assert.equal(out.results[0].stopReason, 'error')
+  assert.match(out.results[0].failure.message, /no terminal turn/)
+})
+
+test('records the read heartbeat only for returned results', async () => {
+  forgetRead('child-f8')
+  const h = harness({ subagents: { listChildren: async () => [{ id: 'child-f8' }] } })
+  const out = await h.tool().execute({ subagent_ids: ['child-f8'] }, exec())
+  assert.equal(out.results[0].outcome, 'failure')
+  assert.equal(typeof lastReadAt('child-f8'), 'number')
+  forgetRead('child-f8')
+
+  forgetRead('child-f8-running')
+  const running = harness({
+    agents: { get: () => ({ status: 'running' }) },
+    subagents: { listChildren: async () => [{ id: 'child-f8-running' }] },
+  })
+  const pending = await running.tool().execute({ subagent_ids: ['child-f8-running'], timeout_ms: 20 }, exec())
+  assert.equal(pending.timedOut, true)
+  assert.equal(lastReadAt('child-f8-running'), undefined)
 })
 
 test('rejects ids that are not direct children', async () => {

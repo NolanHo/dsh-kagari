@@ -31,7 +31,7 @@
     "dsh-agentport": "*"
   },
   "devDependencies": {
-    "dsh-agentport": "link:/root/code/dsh-agentport"
+    "dsh-agentport": "link:../dsh-agentport"
   },
   "scripts": {
     "test": "node --test"

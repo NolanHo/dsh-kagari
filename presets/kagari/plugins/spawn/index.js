@@ -3,8 +3,9 @@
  *
  * Spawn uses the native spawn provider with `delivery: 'caller'`: the child
  * runs as a managed activation, but the manager does not push a settlement
- * notice to the parent. `subagent_read` becomes the only collection point.
- * The request carries the optional preset, model alias, cwd, and depth; the
+ * notice to the parent. `subagent_read` is the collection point for internal
+ * children; external AgentPort children use `agentport_wait` and are absent
+ * from the native catalog. The request carries the optional preset, model alias, cwd, and depth; the
  * child label doubles as the human-readable name.
  *
  * Interrupt cancels the child's active turn with `keepInbox: true`, so queued
@@ -20,7 +21,7 @@ import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
 export const name = 'kagari-spawn'
 
-export const inject = ['tools', 'subagents', 'agents']
+export const inject = ['tools', 'subagents', 'agents', 'sessionTitle']
 
 const DEFAULT_MAX_DEPTH = 3
 
@@ -46,12 +47,13 @@ function modelOptions(models, alias) {
  * and per-call skill list ride there. The provider's adapter/harness validates
  * every field before the external process starts.
  */
-function externalAgentOptions(model, rendered, skillFilter) {
+function externalAgentOptions(model, rendered, skillFilter, harness) {
   const agentport = {
     ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
     ...(rendered.appendSystemPrompt === undefined
       ? {}
       : { appendSystemPrompt: rendered.appendSystemPrompt }),
+    ...(harness === undefined ? {} : { harness }),
     ...(typeof model === 'string' && model !== '' ? { model } : {}),
     ...(Array.isArray(skillFilter?.allow) && skillFilter.allow.length > 0
       ? { skills: [...skillFilter.allow] }
@@ -60,8 +62,28 @@ function externalAgentOptions(model, rendered, skillFilter) {
   return Object.keys(agentport).length === 0 ? undefined : { agentport }
 }
 
+/** Split `agentport:<adapter>[:<harness>]` into the base provider and harness. */
+function parseExternalBackend(backend) {
+  const [kind, adapter, ...rest] = backend.split(':')
+  if (kind !== 'agentport' || adapter === undefined || adapter === '') {
+    throw new Error(`spawn: invalid external backend "${backend}"`)
+  }
+  return {
+    provider: `agentport:${adapter}`,
+    harness: rest.length === 0 ? undefined : rest.join(':'),
+  }
+}
+
 export function apply(ctx, config = {}) {
   const models = Array.isArray(config.models) ? config.models : []
+  for (const entry of models) {
+    if (entry === null || typeof entry !== 'object'
+      || typeof entry.alias !== 'string' || entry.alias.trim() === ''
+      || typeof entry.provider !== 'string' || entry.provider.trim() === ''
+      || typeof entry.model !== 'string' || entry.model.trim() === '') {
+      throw new Error('kagari-spawn: each "models" entry must define non-empty "alias", "provider", and "model"')
+    }
+  }
   const maxDepth = Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
     ? config.maxDepth
     : DEFAULT_MAX_DEPTH
@@ -160,7 +182,8 @@ export function apply(ctx, config = {}) {
         ? args.name.trim()
         : undefined
       const external = role !== undefined && role.backend !== 'internal'
-      const providerName = external ? role.backend : 'spawn'
+      const externalTarget = external ? parseExternalBackend(role.backend) : undefined
+      const providerName = externalTarget === undefined ? 'spawn' : externalTarget.provider
       const provider = typeof ctx.subagents.getProvider === 'function'
         ? ctx.subagents.getProvider(providerName)
         : undefined
@@ -187,7 +210,7 @@ export function apply(ctx, config = {}) {
         ? maxDepth
         : Math.min(role.maxDepth, maxDepth)
       const agentOptions = external
-        ? externalAgentOptions(args.model ?? role?.model, rendered, role?.skillFilter)
+        ? externalAgentOptions(args.model ?? role?.model, rendered, role?.skillFilter, externalTarget?.harness)
         : modelOptions(models, args.model ?? role?.model ?? defaultModel)
       const request = {
         prompt: [{ type: 'text', text: rendered.prompt }],
@@ -214,12 +237,15 @@ export function apply(ctx, config = {}) {
       // The caller owns collection; the activation result must not surface as
       // an unhandled rejection when the child settles.
       started.result.then(() => {}, () => {})
-      if (childName !== undefined) {
-        appendChildName(ctx.agents.get(started.childId), childName)
-      }
+      // External AgentPort publication can be deferred one microtask/tick; wait
+      // one tick before resolving the child when a name must be persisted.
+      if (childName !== undefined && external) await new Promise(resolve => setTimeout(resolve, 0))
+      const persistedName = childName === undefined
+        ? undefined
+        : appendChildName(ctx, ctx.agents.get(started.childId), childName)
       return {
         childId: started.childId,
-        ...(childName === undefined ? {} : { name: childName }),
+        ...(persistedName === undefined ? {} : { name: persistedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
       }
     },
@@ -257,7 +283,7 @@ export function apply(ctx, config = {}) {
         throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`)
       }
       const child = ctx.agents.get(args.subagent_id)
-      if (child === undefined) {
+      if (child === undefined || child.status !== 'running') {
         return { interrupted: false, childId: args.subagent_id }
       }
       child.cancel({ kind: 'user' }, { keepInbox: true })

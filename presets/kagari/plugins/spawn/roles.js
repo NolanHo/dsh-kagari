@@ -110,6 +110,16 @@ export function loadRoles(raw) {
       && (skillFilter === null || typeof skillFilter !== 'object' || Array.isArray(skillFilter))) {
       throw roleError(id, '"skillFilter" must be an object')
     }
+    const externalRole = backend !== 'internal'
+    if (externalRole && spec.preset !== undefined) {
+      throw roleError(id, 'external roles do not use "preset"; the AgentPort harness owns the agent assembly')
+    }
+    if (externalRole && maxDepth !== undefined) {
+      throw roleError(id, 'external roles do not use "maxDepth"; the AgentPort harness owns depth')
+    }
+    if (externalRole && skillFilter !== undefined && skillFilter.deny !== undefined) {
+      throw roleError(id, 'external roles only support "skillFilter.allow"')
+    }
     const description = optionalString(id, 'description', spec.description)
     const name = optionalString(id, 'name', spec.name)
     roles.set(id, Object.freeze({

@@ -13,8 +13,8 @@ importers:
         version: 2.9.1
     devDependencies:
       dsh-agentport:
-        specifier: link:/root/code/dsh-agentport
-        version: link:../../../../../root/code/dsh-agentport
+        specifier: link:../dsh-agentport
+        version: link:../dsh-agentport
 
 packages:
 

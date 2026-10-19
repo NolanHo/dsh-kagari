@@ -11,10 +11,22 @@ const exec = () => ({ agent: parent, signal: new AbortController().signal })
 function harness(options = {}) {
   const tools = new Map()
   const appends = []
+  const renames = []
   let activation
   let cancelled
   const capabilities = options.capabilities ?? {}
+  const sessionTitle = options.sessionTitle === true
+    ? {
+        rename(session, title) {
+          renames.push({ session, title })
+          return { title: title.trim() }
+        },
+      }
+    : undefined
   const ctx = {
+    get(name) {
+      return name === 'sessionTitle' ? sessionTitle : undefined
+    },
     tools: { register(definition) { tools.set(definition.name, definition) } },
     subagents: {
       getProvider(name) {
@@ -46,6 +58,7 @@ function harness(options = {}) {
       get(id) {
         if (id !== 'child-1') return undefined
         return {
+          status: options.childStatus ?? 'running',
           cancel(cause, options) { cancelled = { cause, options } },
           session: {
             append(type, data) { appends.push({ type, data }) },
@@ -61,9 +74,10 @@ function harness(options = {}) {
       { alias: 'slow', provider: 'provider-b', model: 'model-b' },
     ],
     ...(options.defaultModel === undefined ? {} : { defaultModel: options.defaultModel }),
+    ...(options.models === undefined ? {} : { models: options.models }),
     ...(options.roles === undefined ? {} : { roles: options.roles }),
   })
-  return { tools, getActivation: () => activation, getCancelled: () => cancelled, getAppends: () => appends }
+  return { tools, getActivation: () => activation, getCancelled: () => cancelled, getAppends: () => appends, getRenames: () => renames }
 }
 
 test('spawns a caller-delivered native activation', async () => {
@@ -338,6 +352,10 @@ test('rejects invalid role definitions at load', () => {
     /must name an AgentPort adapter/,
   )
   assert.throws(() => harness({ roles: [] }), /"roles" must be an object/)
+  assert.throws(
+    () => harness({ models: [{ alias: 'broken', provider: 'p' }] }),
+    /each "models" entry must define non-empty "alias", "provider", and "model"/,
+  )
 })
 
 test('stores an independent durable child name and reports it in cards', async () => {
@@ -369,6 +387,52 @@ test('stores an independent durable child name and reports it in cards', async (
   assert.equal(result.card, 'generic')
   assert.equal(result.title, 'Spawned worker-a')
   assert.match(result.content[0].text, /child: child-1/)
+})
+
+test('persists the child name through the title service when available', async () => {
+  const h = harness({ sessionTitle: true })
+  const out = await h.tools.get('spawn').execute({ prompt: 'task', name: 'worker-b' }, exec())
+  assert.equal(out.name, 'worker-b')
+  assert.deepEqual(h.getRenames().map(r => r.title), ['worker-b'])
+  assert.deepEqual(h.getAppends(), [])
+})
+
+test('passes an AgentPort harness suffix and rejects internal-only options', async () => {
+  const h = harness({
+    roles: {
+      remote: {
+        prompt: 'Role rules',
+        backend: 'agentport:codex:reviewer',
+        channel: 'appendSystem',
+      },
+    },
+  })
+  await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.provider, 'agentport:codex')
+  assert.deepEqual(activation.request.agentOptions, {
+    agentport: { appendSystemPrompt: 'Role rules', harness: 'reviewer' },
+  })
+
+  assert.throws(
+    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', preset: 'review' } } }),
+    /external roles do not use "preset"/,
+  )
+  assert.throws(
+    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', maxDepth: 1 } } }),
+    /external roles do not use "maxDepth"/,
+  )
+  assert.throws(
+    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', skillFilter: { deny: ['a'] } } } }),
+    /only support "skillFilter.allow"/,
+  )
+})
+
+test('interrupt does not cancel an idle child', async () => {
+  const h = harness({ childStatus: 'idle' })
+  const out = await h.tools.get('interrupt').execute({ subagent_id: 'child-1' }, exec())
+  assert.deepEqual(out, { interrupted: false, childId: 'child-1' })
+  assert.equal(h.getCancelled(), undefined)
 })
 
 test('interrupt cancels with keepInbox', async () => {

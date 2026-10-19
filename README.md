@@ -17,8 +17,9 @@
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
 | list | `list` | 查询会话目录（children / descendants） |
 
-`spawn` 使用 `delivery: caller`：管理器不向父会话推送结算通知，
-`subagent_read` 成为唯一收集点（kagari spawn 路径上的 awaited 成立）。
+`spawn` 使用 `delivery: caller`：管理器不向父会话推送结算通知。
+internal 子会话由 `subagent_read` 收集；external AgentPort 子会话由
+`agentport_wait` 收集，且不在 native catalog 中。
 已结束的子会话从持久日志读取，运行中的子会话通过 scoped `subagent/end`
 事件观察。
 
@@ -62,7 +63,7 @@ presets/kagari/
   config:
     roles:
       reviewer:
-        source: /root/code/nolanho-harness/subagents/reviewer
+        source: ../../../nolanho-harness/subagents/reviewer
         channel: system
         model: deepseek-flash
         description: Reviewer
@@ -90,7 +91,10 @@ presets/kagari/
   `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call
   skills；`model` 是 adapter 的 model id（不走 internal 别名表）。外部子级用
   AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`
-  继续或中断，native `subagent_read` 仍可收集结果。
+  继续或中断。external 子级不在 native catalog 中：结果用 `agentport_wait`
+  收，native `subagent_read` / `interrupt` / `list` 看不到它们。
+  external 角色不接受 `preset` / `maxDepth`（AgentPort harness 拥有组装与
+  depth），`skillFilter` 只支持 `allow`。
 - 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
   description/name/id。
 
@@ -107,15 +111,16 @@ external 角色把 `backend` 指向 AgentPort provider 即可：
 
 ```yaml
       reviewer_codex:
-        source: /root/code/nolanho-harness/subagents/reviewer
+        source: ../../../nolanho-harness/subagents/reviewer
         backend: agentport:codex       # 或 agentport:codex:<harness>
         channel: appendSystem
         model: <codex adapter model id>
 ```
 
 它的 `model` 是 adapter model id，不走 internal alias；`skillFilter.allow`
-会变成 per-call `skills`。子级结果仍用 `subagent_read` 收，继续/中断用
-AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`。
+会变成 per-call `skills`。external 子级用 `agentport_wait` 收结果，继续/中断用
+AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`；
+native `subagent_read` / `interrupt` / `list` 不覆盖它们。
 
 ## 安装与生效
 
