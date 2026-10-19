@@ -82,7 +82,13 @@
   name: ./plugins/spawn/index.js
   config:
     maxDepth: 3
-    models: []
+    defaultModel: deepseek-flash
+    models:
+      - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: xhigh }
+      - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: max }
+      - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: max }
+      - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: xhigh }
+      - { alias: macaron-v1-venti, provider: macaronai, model: macaron-v1.1-venti, reasoningEffort: xhigh }
     # Role registry. The role prompt is content; `channel: system` uses the
     # fork spawn provider's systemPrompt capability, `channel: user` works on
     # older hosts, and `appendSystem` awaits a native append slot or the
@@ -151,6 +157,7 @@
       roundtable:
         source: /root/code/nolanho-harness/skills/collective-intel/SKILL.md
         channel: system
+        model: deepseek-v4-pro
         description: 圆桌多视角审议——用多个模型/视角对同一问题做去相关判断
 
 - id: kagari-control

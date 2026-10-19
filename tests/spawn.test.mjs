@@ -45,6 +45,7 @@ function harness(options = {}) {
       { alias: 'fast', provider: 'provider-a', model: 'model-a', reasoningEffort: 'high' },
       { alias: 'slow', provider: 'provider-b', model: 'model-b' },
     ],
+    ...(options.defaultModel === undefined ? {} : { defaultModel: options.defaultModel }),
     ...(options.roles === undefined ? {} : { roles: options.roles }),
   })
   return { tools, getActivation: () => activation, getCancelled: () => cancelled }
@@ -140,6 +141,34 @@ test('explicit spawn arguments override role defaults', async () => {
     provider: 'provider-b',
     model: 'model-b',
   })
+})
+
+test('defaults internal roles to system and the configured defaultModel', async () => {
+  const h = harness({
+    defaultModel: 'slow',
+    capabilities: { systemPrompt: true },
+    roles: { reviewer: { prompt: 'Role rules' } },
+  })
+  await h.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.request.systemPrompt, 'Role rules')
+  assert.deepEqual(activation.request.agentOptions, {
+    provider: 'provider-b',
+    model: 'model-b',
+  })
+
+  const without = harness({ roles: { reviewer: { prompt: 'Role rules' } } })
+  await assert.rejects(
+    without.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec()),
+    /systemPrompt/,
+  )
+})
+
+test('rejects a defaultModel outside the models table', () => {
+  assert.throws(
+    () => harness({ defaultModel: 'missing' }),
+    /defaultModel "missing" is not in the models table/,
+  )
 })
 
 test('system channels require provider capability and pass the prompt separately', async () => {

@@ -64,7 +64,7 @@ presets/kagari/
       reviewer:
         source: /root/code/nolanho-harness/subagents/reviewer
         channel: system
-        model: fast
+        model: deepseek-flash
         description: Reviewer
 ```
 
@@ -75,12 +75,14 @@ presets/kagari/
   作为子级 persona 前缀，要求 spawn provider 暴露 `capabilities.systemPrompt`
   （fork 的 native spawn 已提供，部署重启后生效）。`channel: appendSystem`
   是追加式通道，要求 `capabilities.appendSystemPrompt`；native spawn 还没有
-  这个槽，等 external AgentPort 原语就绪后再接。internal 角色在支持
-  `systemPrompt` 的 host 上用 `channel: system`；旧 host 用 `channel: user`。
+  这个槽，等 external AgentPort 原语就绪后再接。internal 角色默认 `system`，
+  external 角色默认 `appendSystem`；旧 host 用 `channel: user`。
 - 角色默认值：`model`（alias）、`cwd`、`preset`、`description`/`name`、
   `maxDepth`（只能收紧部署的 `maxDepth`）、`skillFilter`。`spawn` 的显式
-  参数覆盖角色默认值。`model` 必须存在于 `kagari-spawn.config.models`；
-  默认预设的 models 为空，未配置 alias 时省略 `model` 即可。
+  参数覆盖角色默认值。`kagari-spawn.config.defaultModel` 是未写 `model` 的
+  角色的默认别名，`models` 是别名表；两者都必须指向表内条目。默认预设的
+  defaultModel 是 `deepseek-flash`，表含 `deepseek-flash` / `glm-5.3` /
+  `deepseek-v4-pro` / `gpt-6-sol` / `macaron-v1-venti`。
 - `backend` 默认 `internal`；`agentport:<adapter>` 已保留但当前未接通，会在
   spawn 时明确报错。
 - 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
@@ -91,8 +93,9 @@ presets/kagari/
 它们的 prompt 来自 harness 的 `subagents/<role>/PERSONA.md` 与
 `skills/collective-intel/SKILL.md`；`lark` 固定 cwd 与 skillFilter，其余工程
 角色继承调用方 cwd。`general`/自定义任务用不传 `role` 的 `spawn({ prompt })`。
-角色没有写死 model alias，子级沿用 kagari 的模型路由；需要按角色分模型时，
-在角色里加 `model` 并在 `kagari-spawn.config.models` 建别名表。
+工程角色默认走 `defaultModel`（`deepseek-flash`），`roundtable` 固定
+`deepseek-v4-pro`；reviewer 投票可以显式传 `model: glm-5.3`。需要别的角色
+模型时，在角色里加 `model`。
 
 ## 安装与生效
 
@@ -113,10 +116,10 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - `spawn`：`delivery: caller`（无结算推送）、preset/model alias/cwd/name；
   `interrupt` 保留 inbox；`send_message` / `list` 为本地控制工具
 - **role registry**：`spawn({ role })` 从 `roles` 配置解析 prompt 通道与
-  model/cwd/preset/description/maxDepth/skillFilter；prompt 可来自 inline 或
-  harness 的 `subagents/<role>/PERSONA.md`；`channel: user` 已可用，
-  `channel: system` 在 fork 的 native spawn（`capabilities.systemPrompt`）上
-  可用，`appendSystem` 仍待 host 槽或 external backend
+  model/defaultModel/cwd/preset/description/maxDepth/skillFilter；prompt 可来自
+  inline 或 harness 的 `subagents/<role>/PERSONA.md`；internal 角色默认
+  `channel: system`（fork 的 native spawn 暴露 `capabilities.systemPrompt`），
+  `appendSystem` 仍待 host 槽或 external backend
 - `subagent_read` v1：已结算/运行中子会话、TerminalFact（turn、failure、
   usage、wall clock）、批量任一返回、600s 上限
 - `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget

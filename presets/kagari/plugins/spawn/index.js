@@ -43,6 +43,12 @@ export function apply(ctx, config = {}) {
   const maxDepth = Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
     ? config.maxDepth
     : DEFAULT_MAX_DEPTH
+  const defaultModel = typeof config.defaultModel === 'string' && config.defaultModel.trim() !== ''
+    ? config.defaultModel.trim()
+    : undefined
+  if (defaultModel !== undefined && !models.some(entry => entry.alias === defaultModel)) {
+    throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`)
+  }
   const roles = loadRoles(config.roles)
 
   ctx.tools.register({
@@ -111,7 +117,7 @@ export function apply(ctx, config = {}) {
       const selectedMaxDepth = role?.maxDepth === undefined
         ? maxDepth
         : Math.min(role.maxDepth, maxDepth)
-      const agentOptions = modelOptions(models, args.model ?? role?.model)
+      const agentOptions = modelOptions(models, args.model ?? role?.model ?? defaultModel)
       const request = {
         prompt: [{ type: 'text', text: rendered.prompt }],
         parent,

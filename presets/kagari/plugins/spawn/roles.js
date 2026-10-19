@@ -21,8 +21,10 @@ const PRESET_ROOT = fileURLToPath(new URL('../../', import.meta.url))
 /** Prompt channels a role may render into. */
 export const ROLE_CHANNELS = Object.freeze(['user', 'system', 'appendSystem'])
 
-/** Default channel: preserve the backend's base instructions. */
-const DEFAULT_CHANNEL = 'appendSystem'
+/** Internal roles become the child persona; external roles append by default. */
+function defaultChannel(backend) {
+  return backend === 'internal' ? 'system' : 'appendSystem'
+}
 
 function roleError(id, message) {
   return new Error(`kagari-spawn role "${id}": ${message}`)
@@ -87,10 +89,6 @@ export function loadRoles(raw) {
     if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
       throw roleError(id, 'definition must be an object')
     }
-    const channel = spec.channel ?? DEFAULT_CHANNEL
-    if (!ROLE_CHANNELS.includes(channel)) {
-      throw roleError(id, `"channel" must be one of ${ROLE_CHANNELS.join(', ')}`)
-    }
     const backend = spec.backend ?? 'internal'
     if (typeof backend !== 'string' || backend === ''
       || (backend !== 'internal' && !backend.startsWith('agentport:'))) {
@@ -98,6 +96,10 @@ export function loadRoles(raw) {
     }
     if (backend.startsWith('agentport:') && backend.length === 'agentport:'.length) {
       throw roleError(id, '"backend" must name an AgentPort adapter')
+    }
+    const channel = spec.channel ?? defaultChannel(backend)
+    if (!ROLE_CHANNELS.includes(channel)) {
+      throw roleError(id, `"channel" must be one of ${ROLE_CHANNELS.join(', ')}`)
     }
     const maxDepth = spec.maxDepth
     if (maxDepth !== undefined && (!Number.isSafeInteger(maxDepth) || maxDepth < 0)) {
