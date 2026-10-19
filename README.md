@@ -11,7 +11,7 @@
 
 | 操作 | 当前工具名 | 说明 |
 |---|---|---|
-| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`，支持 preset/model/cwd/name |
+| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`，支持 role/preset/model/cwd/name |
 | send_message | `send_message` | 按 id 投递后续消息 |
 | read | `subagent_read` | 等待任一目标结算，返回结束原因与子会话原文；已结算目标立即返回 |
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
@@ -37,8 +37,9 @@ presets/kagari/
     ├── heartbeat/index.js       # 长时间子会话心跳
     ├── runner/index.js          # python / node 落盘执行
     ├── admission/index.js       # forbidden / held / job_bypass
-    ├── notify/index.js          # job 输出触发器与 job_notify
+    ├── notify/index.js           # job 输出触发器与 job_notify
     ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
+    ├── spawn/roles.js           # 角色注册表：prompt source、通道、spawn 默认值
     └── lib/state.js             # read 与 heartbeat 共享的读取时间
 ```
 
@@ -50,6 +51,38 @@ presets/kagari/
 技能内容是 harness 的职责：技能正文维护在 `nolanho-harness/skills/`，由该仓库
 同步到 `~/.dsh/skills/`。kagari 只挂 `skill-filesystem` + `tool-skill`，暴露
 技能目录（名称/描述/按需加载），不携带任何技能正文。
+
+## 角色（role）
+
+角色是 kagari 的调度策略，不是 AgentPort 的配置。角色把 prompt 渲染成
+`user` / `system` / `appendSystem` 通道，并提供 `spawn` 默认值：
+
+```yaml
+- id: kagari-spawn
+  config:
+    roles:
+      reviewer:
+        source: /root/code/nolanho-harness/subagents/reviewer
+        channel: user
+        model: fast
+        description: Reviewer
+```
+
+- `prompt` 与 `source` 二选一；`source` 可以是文件，也可以是目录（读目录里的
+  `PERSONA.md`）。相对路径按 `presets/kagari/` 解析；harness 的角色目录可以
+  直接作为 source。
+- `channel: user` 把角色 prompt 放在任务前；`system` / `appendSystem` 要求
+  spawn provider 暴露 `capabilities.systemPrompt` /
+  `capabilities.appendSystemPrompt`。当前 host 还没有这两个能力，所以 internal
+  角色使用 `channel: user`；host 缝就绪后把 channel 改成 `appendSystem` 即可。
+- 角色默认值：`model`（alias）、`cwd`、`preset`、`description`/`name`、
+  `maxDepth`（只能收紧部署的 `maxDepth`）、`skillFilter`。`spawn` 的显式
+  参数覆盖角色默认值。`model` 必须存在于 `kagari-spawn.config.models`；
+  默认预设的 models 为空，未配置 alias 时省略 `model` 即可。
+- `backend` 默认 `internal`；`agentport:<adapter>` 已保留但当前未接通，会在
+  spawn 时明确报错。
+- 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
+  description/name/id。
 
 ## 安装与生效
 
@@ -69,6 +102,10 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   `subagent_read` / `interrupt` / `list`
 - `spawn`：`delivery: caller`（无结算推送）、preset/model alias/cwd/name；
   `interrupt` 保留 inbox；`send_message` / `list` 为本地控制工具
+- **role registry**：`spawn({ role })` 从 `roles` 配置解析 prompt 通道与
+  model/cwd/preset/description/maxDepth/skillFilter；prompt 可来自 inline 或
+  harness 的 `subagents/<role>/PERSONA.md`；`channel: user` 已可用，
+  `system` / `appendSystem` 按 spawn provider capability 启用
 - `subagent_read` v1：已结算/运行中子会话、TerminalFact（turn、failure、
   usage、wall clock）、批量任一返回、600s 上限
 - `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget
@@ -94,14 +131,19 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 尚未实现或属于上游缺口：
 
-- **即席 `system_prompt`**：DSH 没有无 preset 的临时 system prompt 面；
-  `spawn` 支持 preset、model alias、cwd、name/label
+- **native 子会话的 system/append system prompt 缝**：DSH 的
+  `SubagentStartRequest` 还没有 system prompt 字段；role 的 `system` /
+  `appendSystem` 通道会在 spawn provider 暴露相应 capability 后启用。当前
+  internal role 用 `channel: user` 注入角色 prompt。
+- **external role backend**：`backend: agentport:<adapter>` 已保留，等
+  AgentPort 的 prompt envelope 原语接通。
 - **目录/retention/并发 cursor 预算**：上游未提供 kagari 所需的一等公民面
 - **name 的持久别名**：`spawn` 的 name 作为 label 记录；没有独立的持久
   name 字段
 - 自定义工具的 Web 卡片：目前只有文本输出（设计本身不含 UI）
 - **eng 的可选编排行**：plan mode（`exit_plan_mode`）、`ralph`、
-  `workflow` 与 9 个角色行没有移植；它们不是调度层原语，按需可逐项恢复
+  `workflow` 没有移植；9 个角色行不再作为独立工具，由 `spawn({ role })`
+  的角色注册表表达；plan/ralph/workflow 仍按需逐项恢复
 
 ## 开发
 
@@ -112,7 +154,8 @@ pnpm test
 
 测试覆盖 preset 组合解析、本地插件路径、`subagent_read` 的 TerminalFact/事件/
 超时、心跳事实、runner 前台/后台、admission 规则/held/bypass、notify 触发器与
-最终结算、spawn/interrupt 语义与无派生引用检查。
+最终结算、spawn/interrupt 语义、role registry（prompt 通道、默认值覆盖、source
+加载与配置校验）与无派生引用检查。
 
 ## 许可
 

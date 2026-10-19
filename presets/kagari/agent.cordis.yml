@@ -83,6 +83,16 @@
   config:
     maxDepth: 3
     models: []
+    # Role registry. The role prompt is content; `channel: user` works on the
+    # current host, while `system`/`appendSystem` activate when the spawn
+    # provider advertises the matching capability. Sources are absolute or
+    # resolve against presets/kagari/.
+    # roles:
+    #   reviewer:
+    #     source: /root/code/nolanho-harness/subagents/reviewer
+    #     channel: user
+    #     description: Reviewer
+    roles: {}
 
 - id: kagari-control
   name: ./plugins/control/index.js

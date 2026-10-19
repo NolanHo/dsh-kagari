@@ -89,6 +89,7 @@ test('repository text carries no derived-package references', () => {
     'presets/kagari/plugins/admission/index.js',
     'presets/kagari/plugins/notify/index.js',
     'presets/kagari/plugins/spawn/index.js',
+    'presets/kagari/plugins/spawn/roles.js',
     'presets/kagari/plugins/control/index.js',
     'presets/kagari/plugins/lib/state.js',
   ]

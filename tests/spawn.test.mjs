@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/spawn/index.js'
 
 const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
 
-function harness() {
+function harness(options = {}) {
   const tools = new Map()
   let activation
   let cancelled
+  const capabilities = options.capabilities ?? {}
   const ctx = {
     tools: { register(definition) { tools.set(definition.name, definition) } },
     subagents: {
+      getProvider(name) {
+        return name === 'spawn' ? { capabilities } : undefined
+      },
       async startActivation(spec) {
         activation = spec
         return {
@@ -34,7 +41,11 @@ function harness() {
   }
   apply(ctx, {
     maxDepth: 3,
-    models: [{ alias: 'fast', provider: 'provider-a', model: 'model-a', reasoningEffort: 'high' }],
+    models: [
+      { alias: 'fast', provider: 'provider-a', model: 'model-a', reasoningEffort: 'high' },
+      { alias: 'slow', provider: 'provider-b', model: 'model-b' },
+    ],
+    ...(options.roles === undefined ? {} : { roles: options.roles }),
   })
   return { tools, getActivation: () => activation, getCancelled: () => cancelled }
 }
@@ -64,6 +75,162 @@ test('resolves a model alias and rejects unknown aliases', async () => {
     h.tools.get('spawn').execute({ prompt: 'work', model: 'missing' }, exec()),
     /unknown model alias/,
   )
+})
+
+test('resolves a role into a user prompt and spawn defaults', async () => {
+  const h = harness({
+    roles: {
+      reviewer: {
+        prompt: 'You are the reviewer.',
+        channel: 'user',
+        model: 'fast',
+        cwd: '/review',
+        preset: 'review',
+        description: 'Reviewer',
+        skillFilter: { include: ['code-review'] },
+      },
+    },
+  })
+  assert.match(h.tools.get('spawn').description, /reviewer/)
+  await h.tools.get('spawn').execute({ role: 'reviewer', prompt: 'review X' }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.label, 'Reviewer')
+  assert.equal(activation.request.agentPreset, 'review')
+  assert.equal(activation.request.cwd, '/review')
+  assert.equal(activation.request.maxDepth, 3)
+  assert.deepEqual(activation.request.agentOptions, {
+    provider: 'provider-a',
+    model: 'model-a',
+    reasoningEffort: 'high',
+  })
+  assert.deepEqual(activation.request.skillFilter, { include: ['code-review'] })
+  assert.deepEqual(activation.request.prompt, [
+    { type: 'text', text: 'You are the reviewer.\n\nreview X' },
+  ])
+})
+
+test('explicit spawn arguments override role defaults', async () => {
+  const h = harness({
+    roles: {
+      worker: {
+        prompt: 'role',
+        channel: 'user',
+        model: 'fast',
+        cwd: '/role',
+        preset: 'role-preset',
+        description: 'Role label',
+        maxDepth: 1,
+      },
+    },
+  })
+  await h.tools.get('spawn').execute({
+    role: 'worker',
+    prompt: 'task',
+    model: 'slow',
+    cwd: '/explicit',
+    preset: 'explicit',
+    description: 'Explicit',
+  }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.label, 'Explicit')
+  assert.equal(activation.request.agentPreset, 'explicit')
+  assert.equal(activation.request.cwd, '/explicit')
+  assert.equal(activation.request.maxDepth, 1)
+  assert.deepEqual(activation.request.agentOptions, {
+    provider: 'provider-b',
+    model: 'model-b',
+  })
+})
+
+test('system channels require provider capability and pass the prompt separately', async () => {
+  const appendRole = { prompt: 'Role rules', channel: 'appendSystem' }
+  const without = harness({ roles: { reviewer: appendRole } })
+  await assert.rejects(
+    without.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec()),
+    /appendSystemPrompt/,
+  )
+
+  const append = harness({
+    capabilities: { appendSystemPrompt: true },
+    roles: { reviewer: appendRole },
+  })
+  await append.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec())
+  const appendActivation = append.getActivation()
+  assert.equal(appendActivation.request.appendSystemPrompt, 'Role rules')
+  assert.deepEqual(appendActivation.request.prompt, [{ type: 'text', text: 'task' }])
+
+  const system = harness({
+    capabilities: { systemPrompt: true },
+    roles: { reviewer: { prompt: 'Role rules', channel: 'system' } },
+  })
+  await system.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec())
+  const systemActivation = system.getActivation()
+  assert.equal(systemActivation.request.systemPrompt, 'Role rules')
+  assert.deepEqual(systemActivation.request.prompt, [{ type: 'text', text: 'task' }])
+})
+
+test('rejects unknown roles and external role backends', async () => {
+  const h = harness({ roles: { local: { prompt: 'role', channel: 'user' } } })
+  await assert.rejects(
+    h.tools.get('spawn').execute({ role: 'missing', prompt: 'task' }, exec()),
+    /unknown role "missing"/,
+  )
+
+  const external = harness({
+    roles: { remote: { prompt: 'role', channel: 'user', backend: 'agentport:codex' } },
+  })
+  await assert.rejects(
+    external.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec()),
+    /external role backends are not available/,
+  )
+})
+
+test('loads role prompts from file and directory sources', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-role-'))
+  try {
+    const file = join(dir, 'role.md')
+    writeFileSync(file, '---\nname: smoke\ndescription: Smoke role\n---\nFrom file\n')
+    const fileHarness = harness({ roles: { fileRole: { source: file, channel: 'user' } } })
+    await fileHarness.tools.get('spawn').execute({ role: 'fileRole', prompt: 'task' }, exec())
+    assert.deepEqual(fileHarness.getActivation().request.prompt, [
+      { type: 'text', text: 'From file\n\ntask' },
+    ])
+
+    const roleDir = join(dir, 'reviewer')
+    mkdirSync(roleDir)
+    writeFileSync(join(roleDir, 'PERSONA.md'), 'From persona')
+    const dirHarness = harness({ roles: { reviewer: { source: roleDir, channel: 'user' } } })
+    await dirHarness.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec())
+    assert.deepEqual(dirHarness.getActivation().request.prompt, [
+      { type: 'text', text: 'From persona\n\ntask' },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('rejects invalid role definitions at load', () => {
+  assert.throws(
+    () => harness({ roles: { bad: { channel: 'user' } } }),
+    /define exactly one of "prompt" or "source"/,
+  )
+  assert.throws(
+    () => harness({ roles: { bad: { prompt: 'x', source: 'y' } } }),
+    /define exactly one of "prompt" or "source"/,
+  )
+  assert.throws(
+    () => harness({ roles: { bad: { prompt: 'x', channel: 'bogus' } } }),
+    /"channel" must be one of/,
+  )
+  assert.throws(
+    () => harness({ roles: { bad: { prompt: 'x', maxDepth: -1 } } }),
+    /"maxDepth"/,
+  )
+  assert.throws(
+    () => harness({ roles: { bad: { prompt: 'x', backend: 'agentport:' } } }),
+    /must name an AgentPort adapter/,
+  )
+  assert.throws(() => harness({ roles: [] }), /"roles" must be an object/)
 })
 
 test('interrupt cancels with keepInbox', async () => {

@@ -9,7 +9,13 @@
  *
  * Interrupt cancels the child's active turn with `keepInbox: true`, so queued
  * messages survive for a later turn.
+ *
+ * A configured role supplies prompt text and spawn defaults. The role prompt
+ * renders into the user prompt, or into the child's system prompt when the
+ * spawn provider advertises `systemPrompt` / `appendSystemPrompt`.
  */
+
+import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
 export const name = 'kagari-spawn'
 
@@ -37,15 +43,18 @@ export function apply(ctx, config = {}) {
   const maxDepth = Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
     ? config.maxDepth
     : DEFAULT_MAX_DEPTH
+  const roles = loadRoles(config.roles)
 
   ctx.tools.register({
     name: 'spawn',
     description:
-      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect it with subagent_read. Optional: preset, model alias, cwd, and a human-readable name.',
+      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect it with subagent_read. Optional: role, preset, model alias, cwd, and a human-readable name. '
+      + describeRoles(roles),
     parameters: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'First user message / task for the child.' },
+        role: { type: 'string', description: 'Configured role id; supplies the role prompt, channel, and spawn defaults. The tool description lists configured role ids.' },
         description: { type: 'string', description: 'Short display label for the child.' },
         name: { type: 'string', description: 'Human-readable name; used as the label when description is omitted.' },
         preset: { type: 'string', description: 'Preset id for the child composition; omission joins the parent preset.' },
@@ -76,15 +85,45 @@ export function apply(ctx, config = {}) {
       if (typeof args.prompt !== 'string' || args.prompt.trim() === '') {
         throw new Error('spawn requires a non-empty prompt')
       }
-      const label = (args.description ?? args.name ?? 'kagari child').trim() || 'kagari child'
-      const agentOptions = modelOptions(models, args.model)
+      const role = args.role === undefined ? undefined : roles.get(args.role)
+      if (args.role !== undefined && role === undefined) {
+        const available = [...roles.keys()].join(', ')
+        throw new Error(`spawn: unknown role "${args.role}" (configured: ${available === '' ? '(none)' : available})`)
+      }
+      if (role !== undefined && role.backend !== 'internal') {
+        throw new Error(
+          `spawn: role "${role.id}" targets backend "${role.backend}"; external role backends are not available in kagari-spawn`,
+        )
+      }
+      const provider = typeof ctx.subagents.getProvider === 'function'
+        ? ctx.subagents.getProvider('spawn')
+        : undefined
+      const rendered = role === undefined
+        ? { prompt: args.prompt }
+        : renderRolePrompt(role, args.prompt, provider?.capabilities ?? {})
+      const requestedLabel = args.description ?? args.name ?? role?.description ?? role?.name ?? role?.id
+      const label = typeof requestedLabel === 'string' && requestedLabel.trim() !== ''
+        ? requestedLabel.trim()
+        : 'kagari child'
+      const selectedPreset = args.preset ?? role?.preset
+      const selectedCwd = args.cwd ?? role?.cwd
+      // A role may tighten the deployment depth cap, never raise it.
+      const selectedMaxDepth = role?.maxDepth === undefined
+        ? maxDepth
+        : Math.min(role.maxDepth, maxDepth)
+      const agentOptions = modelOptions(models, args.model ?? role?.model)
       const request = {
-        prompt: [{ type: 'text', text: args.prompt }],
+        prompt: [{ type: 'text', text: rendered.prompt }],
         parent,
-        ...(args.preset === undefined ? {} : { agentPreset: args.preset }),
+        ...(selectedPreset === undefined ? {} : { agentPreset: selectedPreset }),
         ...(agentOptions === undefined ? {} : { agentOptions }),
-        ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-        maxDepth,
+        ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
+        ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
+        ...(rendered.appendSystemPrompt === undefined
+          ? {}
+          : { appendSystemPrompt: rendered.appendSystemPrompt }),
+        ...(role?.skillFilter === undefined ? {} : { skillFilter: role.skillFilter }),
+        maxDepth: selectedMaxDepth,
       }
       const started = await ctx.subagents.startActivation({
         provider: 'spawn',
