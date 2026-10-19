@@ -30,6 +30,9 @@
   "peerDependencies": {
     "dsh-agentport": "*"
   },
+  "devDependencies": {
+    "dsh-agentport": "link:/root/code/dsh-agentport"
+  },
   "scripts": {
     "test": "node --test"
   },
