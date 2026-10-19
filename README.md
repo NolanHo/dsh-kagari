@@ -86,6 +86,14 @@ presets/kagari/
 - 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
   description/name/id。
 
+默认预设已带 8 个具名角色：`researcher` / `scout` / `tdd-tester` /
+`implementer` / `reviewer` / `code-quality-reviewer` / `lark` / `roundtable`。
+它们的 prompt 来自 harness 的 `subagents/<role>/PERSONA.md` 与
+`skills/collective-intel/SKILL.md`；`lark` 固定 cwd 与 skillFilter，其余工程
+角色继承调用方 cwd。`general`/自定义任务用不传 `role` 的 `spawn({ prompt })`。
+角色没有写死 model alias，子级沿用 kagari 的模型路由；需要按角色分模型时，
+在角色里加 `model` 并在 `kagari-spawn.config.models` 建别名表。
+
 ## 安装与生效
 
 ```sh
