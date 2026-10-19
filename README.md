@@ -63,7 +63,7 @@ presets/kagari/
     roles:
       reviewer:
         source: /root/code/nolanho-harness/subagents/reviewer
-        channel: user
+        channel: system
         model: fast
         description: Reviewer
 ```
@@ -71,10 +71,12 @@ presets/kagari/
 - `prompt` 与 `source` 二选一；`source` 可以是文件，也可以是目录（读目录里的
   `PERSONA.md`）。相对路径按 `presets/kagari/` 解析；harness 的角色目录可以
   直接作为 source。
-- `channel: user` 把角色 prompt 放在任务前；`system` / `appendSystem` 要求
-  spawn provider 暴露 `capabilities.systemPrompt` /
-  `capabilities.appendSystemPrompt`。当前 host 还没有这两个能力，所以 internal
-  角色使用 `channel: user`；host 缝就绪后把 channel 改成 `appendSystem` 即可。
+- `channel: user` 把角色 prompt 放在任务前；`channel: system` 把角色 prompt
+  作为子级 persona 前缀，要求 spawn provider 暴露 `capabilities.systemPrompt`
+  （fork 的 native spawn 已提供，部署重启后生效）。`channel: appendSystem`
+  是追加式通道，要求 `capabilities.appendSystemPrompt`；native spawn 还没有
+  这个槽，等 external AgentPort 原语就绪后再接。internal 角色在支持
+  `systemPrompt` 的 host 上用 `channel: system`；旧 host 用 `channel: user`。
 - 角色默认值：`model`（alias）、`cwd`、`preset`、`description`/`name`、
   `maxDepth`（只能收紧部署的 `maxDepth`）、`skillFilter`。`spawn` 的显式
   参数覆盖角色默认值。`model` 必须存在于 `kagari-spawn.config.models`；
@@ -105,7 +107,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - **role registry**：`spawn({ role })` 从 `roles` 配置解析 prompt 通道与
   model/cwd/preset/description/maxDepth/skillFilter；prompt 可来自 inline 或
   harness 的 `subagents/<role>/PERSONA.md`；`channel: user` 已可用，
-  `system` / `appendSystem` 按 spawn provider capability 启用
+  `channel: system` 在 fork 的 native spawn（`capabilities.systemPrompt`）上
+  可用，`appendSystem` 仍待 host 槽或 external backend
 - `subagent_read` v1：已结算/运行中子会话、TerminalFact（turn、failure、
   usage、wall clock）、批量任一返回、600s 上限
 - `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget
@@ -131,10 +134,11 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 尚未实现或属于上游缺口：
 
-- **native 子会话的 system/append system prompt 缝**：DSH 的
-  `SubagentStartRequest` 还没有 system prompt 字段；role 的 `system` /
-  `appendSystem` 通道会在 spawn provider 暴露相应 capability 后启用。当前
-  internal role 用 `channel: user` 注入角色 prompt。
+- **native 子会话的 `appendSystem` 槽**：fork 的
+  `SubagentStartRequest.systemPrompt` 已提供 persona 前缀（role 的
+  `channel: system`），但还没有追加式 system section；`appendSystem` 仍待
+  host 槽或 external AgentPort。旧 host 上的 internal role 用
+  `channel: user`。
 - **external role backend**：`backend: agentport:<adapter>` 已保留，等
   AgentPort 的 prompt envelope 原语接通。
 - **目录/retention/并发 cursor 预算**：上游未提供 kagari 所需的一等公民面

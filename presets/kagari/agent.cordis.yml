@@ -83,14 +83,14 @@
   config:
     maxDepth: 3
     models: []
-    # Role registry. The role prompt is content; `channel: user` works on the
-    # current host, while `system`/`appendSystem` activate when the spawn
-    # provider advertises the matching capability. Sources are absolute or
-    # resolve against presets/kagari/.
+    # Role registry. The role prompt is content; `channel: system` uses the
+    # fork spawn provider's systemPrompt capability, `channel: user` works on
+    # older hosts, and `appendSystem` awaits a native append slot or the
+    # external backend. Sources are absolute or resolve against presets/kagari/.
     # roles:
     #   reviewer:
     #     source: /root/code/nolanho-harness/subagents/reviewer
-    #     channel: user
+    #     channel: system
     #     description: Reviewer
     roles: {}
 
