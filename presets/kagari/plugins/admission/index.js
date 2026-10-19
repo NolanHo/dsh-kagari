@@ -221,6 +221,21 @@ export function apply(ctx, config = {}) {
     try {
       const record = await hold(ctx, exec, command, rule, held, ttlMs)
       const reason = heldText(record)
+      if (ctx.tools.supportsHeldDecision === true) {
+        return {
+          kind: 'held',
+          content: [{ type: 'text', text: reason }],
+          value: {
+            kind: 'held',
+            jobId: record.jobId,
+            rule: record.rule.id,
+            reason: record.rule.reason,
+            ttlMs: record.ttlMs,
+            command,
+          },
+          meta: { kind: 'held', jobId: record.jobId, rule: record.rule.id },
+        }
+      }
       return {
         kind: 'deny',
         reason,

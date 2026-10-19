@@ -74,7 +74,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget
 - `kagari-runner`：`python` / `node` 落盘脚本，前台有界执行，后台走 jobs
 - `kagari-admission`：forbidden / held / TTL / `job_bypass`，并覆写原生
-  promote 警示文案
+  promote 警示文案；在支持 `ctx.tools.supportsHeldDecision` 的 host 上返回
+  成功的 held 结果（无 `Error:` 包络），否则回退 `deny`
 - `kagari-notify`：输出阈值/关键词/静默时间触发、`job_notify` 重定向与
   wake budget；附加策略时持有一个 live wait，让 tool-jobs 在结算时跳过自己的
   完成通知，由 kagari-notify 发送最终 settlement 通知
@@ -87,10 +88,11 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 尚未实现或属于上游缺口：
 
+- **held job 并发槽**：held 成功结果已由 fork 的 `held` pre-execute 决策
+  提供（无该能力的 host 回退 `deny`）；held job 仍占用一个 per-owner job
+  并发槽，直到 bypass/TTL
 - **即席 `system_prompt`**：DSH 没有无 preset 的临时 system prompt 面；
   `spawn` 支持 preset、model alias、cwd、name/label
-- **held 的保真度**：tool pre-execute 没有 defer 决策，held 以
-  `Error:` 包络返回；held job 仍占用并发槽
 - **目录/retention/并发 cursor 预算**：上游未提供 kagari 所需的一等公民面
 - **name 的持久别名**：`spawn` 的 name 作为 label 记录；没有独立的持久
   name 字段

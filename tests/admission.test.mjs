@@ -12,7 +12,7 @@ const execution = command => ({
   signal: new AbortController().signal,
 })
 
-function harness(config = {}) {
+function harness(config = {}, heldSupported = true) {
   const handlers = new Map()
   const tools = new Map()
   let jobSpec
@@ -25,7 +25,10 @@ function harness(config = {}) {
     },
   }
   const ctx = {
-    tools: { register(definition) { tools.set(definition.name, definition) } },
+    tools: {
+      register(definition) { tools.set(definition.name, definition) },
+      supportsHeldDecision: heldSupported,
+    },
     on(name, handler) {
       handlers.set(name, handler)
       return () => handlers.delete(name)
@@ -74,21 +77,35 @@ test('passes ordinary commands through to next', async () => {
   assert.deepEqual(decision, { kind: 'allow' })
 })
 
-test('registers a held job and releases it through job_bypass', async () => {
+test('registers a held job and returns a successful held result', async () => {
   const h = harness()
   const decision = await h.handlers.get('tools/pre-execute')(
     execution('find / -name x'),
     async () => ({ kind: 'allow' }),
   )
-  assert.equal(decision.kind, 'deny')
-  assert.match(decision.reason, /job bash-held is held/)
-  assert.match(decision.reason, /job_bypass\("bash-held"\)/)
+  assert.equal(decision.kind, 'held')
+  assert.match(decision.content[0].text, /job bash-held is held/)
+  assert.match(decision.content[0].text, /job_bypass\("bash-held"\)/)
+  assert.equal(decision.value.jobId, 'bash-held')
+  assert.equal(decision.value.kind, 'held')
+  assert.deepEqual(decision.meta, { kind: 'held', jobId: 'bash-held', rule: 'unbounded-scan' })
   assert.equal(h.getJobSpec().kind, 'bash')
   assert.equal(h.getJobSpec().owner, 'agent-1')
 
   const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' })
   assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
   assert.deepEqual(await h.getHooks().done, { status: 'completed', detail: 'exit code: 0' })
+})
+
+test('falls back to deny when the host lacks the held decision', async () => {
+  const h = harness({}, false)
+  const decision = await h.handlers.get('tools/pre-execute')(
+    execution('find / -name x'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'deny')
+  assert.equal(decision.info.code, 'KAGARI_HELD')
+  assert.match(decision.reason, /job bash-held is held/)
 })
 
 test('held jobs expire and settle killed', async () => {
