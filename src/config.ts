@@ -1,12 +1,28 @@
 import z from "@deepseek-ai/schemastery";
 import type { ProviderRuntimeOptions } from "./types.ts";
 
+export type HarnessAdapter = "omp" | "codex" | "claude";
+
+export interface HarnessConfig {
+	adapter: HarnessAdapter;
+	systemPrompt?: string;
+	appendSystemPrompt?: string;
+	persona?: string;
+	skills?: string[];
+	tools?: string[];
+	model?: string;
+	reasoningEffort?: string;
+}
+
 export interface ProviderConfig {
 	command?: string;
 	args?: string[];
 	env?: Record<string, string>;
 	cwd?: string;
 	model?: string;
+	reasoningEffort?: string;
+	allowedModels?: string[];
+	allowedReasoningEfforts?: string[];
 	permissionMode?: string;
 	timeoutMs?: number;
 	disposeGraceMs?: number;
@@ -18,6 +34,7 @@ export interface Config {
 	maxConcurrent: number;
 	permission: "allow" | "reject";
 	providers: Record<string, ProviderConfig>;
+	harnesses: Record<string, HarnessConfig>;
 }
 
 export const Config: z<Config> = z.object({
@@ -32,10 +49,27 @@ export const Config: z<Config> = z.object({
 				env: z.dict(z.string()),
 				cwd: z.string(),
 				model: z.string(),
+				reasoningEffort: z.string(),
+				allowedModels: z.array(z.string()),
+				allowedReasoningEfforts: z.array(z.string()),
 				permissionMode: z.string(),
 				timeoutMs: z.number(),
 				disposeGraceMs: z.number(),
 				codexPath: z.string(),
+			}),
+		)
+		.default({}),
+	harnesses: z
+		.dict(
+			z.object({
+				adapter: z.union(["omp", "codex", "claude"] as const),
+				systemPrompt: z.string(),
+				appendSystemPrompt: z.string(),
+				persona: z.string(),
+				skills: z.array(z.string()),
+				tools: z.array(z.string()),
+				model: z.string(),
+				reasoningEffort: z.string(),
 			}),
 		)
 		.default({}),
@@ -59,6 +93,7 @@ export function resolveProviderOptions(
 		env: provider?.env ?? {},
 		...(provider?.cwd === undefined ? {} : { cwd: provider.cwd }),
 		...(provider?.model === undefined ? {} : { model: provider.model }),
+		...(provider?.reasoningEffort === undefined ? {} : { reasoningEffort: provider.reasoningEffort }),
 		permissionMode: provider?.permissionMode ?? config.permission,
 		...(provider?.timeoutMs === undefined ? {} : { timeoutMs: provider.timeoutMs }),
 		...(provider?.disposeGraceMs === undefined ? {} : { disposeGraceMs: provider.disposeGraceMs }),

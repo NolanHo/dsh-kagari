@@ -1,7 +1,7 @@
 import { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
-import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
-import { SessionId } from "@deepseek-ai/dsh-session";
+import type { SessionEvent } from "@deepseek-ai/dsh-session";
+import { Session, SessionId } from "@deepseek-ai/dsh-session";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,7 +65,7 @@ describe("AgentPortService", () => {
 
 		const parentSession = new FakeSession();
 		const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-		const childSession = new FakeSession();
+		const childSession = Session.create(SessionId("child-service"));
 		const disposers: Array<() => void> = [];
 		const ctx = new Context();
 		ctx.provide("sessions", {
@@ -114,7 +114,8 @@ describe("AgentPortService", () => {
 		});
 		await child!.agent.whenIdle();
 
-		const types = childSession.events.map((event) => event.type);
+		const events = childSession.snapshotEvents();
+		const types = events.map((event) => event.type);
 		expect(types).toContain("turn/start");
 		expect(types).toContain("user/message");
 		expect(types).toContain("step/start");
@@ -125,19 +126,133 @@ describe("AgentPortService", () => {
 		expect(types).toContain("turn/end");
 		expect(parentSession.events.map((event) => event.type)).toContain("subagent/catalog");
 		expect(frames.map((frame) => frame.type)).toEqual(
-			expect.arrayContaining(["start", "chunk", "end"]),
+			expect.arrayContaining(["chunk", "end"]),
 		);
-		const assistant = childSession.events.find((event) => event.type === "assistant/message");
+		const assistant = events.find((event) => event.type === "assistant/message");
 		expect(assistant?.data).toMatchObject({ stream: expect.any(Array) });
 
 		const first = await service.wait(parent, started.childId, 1_000);
 		expect(first.settled).toBe(true);
 		expect(first.output).toBe("hello");
+		expect(first.terminal).toMatchObject({
+			childId: started.childId,
+			sessionId: "remote-1",
+			outcome: "success",
+			stopReason: "completed",
+			output: "hello",
+			turn: 1,
+		});
+		expect(service.record(started.childId)?.terminal).toEqual(first.terminal);
+		expect(child!.agent.terminalFact()).toEqual(first.terminal);
+		expect(service.interrupt(parent, started.childId)).toBe(false);
 
 		await service.send(parent, started.childId, [{ type: "text", text: "again" }]);
 		await child!.agent.whenIdle();
-		const turns = childSession.events.filter((event) => event.type === "turn/start");
+		const turns = childSession.snapshotEvents().filter((event) => event.type === "turn/start");
 		expect(turns).toHaveLength(2);
 		expect(disposers).toHaveLength(1);
 	});
-});
+
+	it("reports interrupt as a boolean and terminal failure for an active turn", async () => {
+		const home = await mkdtemp(join(tmpdir(), "agentport-interrupt-"));
+		cleanup.push(home);
+		vi.stubEnv("DSH_HOME", home);
+		const parentSession = new FakeSession();
+		const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
+		const childSession = Session.create(SessionId("child-interrupt"));
+		const ctx = new Context();
+		ctx.provide("sessions", {
+			prepare: () => childSession,
+			enter: () => () => undefined,
+			announce: () => undefined,
+		});
+		ctx.provide("sessionPersistence", {
+			async create() { return { async close() {}, async flush() {} }; },
+		});
+		ctx.provide("agents", { register: () => () => undefined });
+		const adapter: ExternalAdapter = {
+			id: "hanging",
+			label: "Hanging",
+			async available() { return true; },
+			async start() { return { remoteId: "remote-hanging", cwd: "/tmp" }; },
+			async *prompt(_session, _content, signal) {
+				yield { kind: "text_delta", text: "partial" };
+				await new Promise<void>((resolve) => {
+					if (signal.aborted) resolve();
+					else signal.addEventListener("abort", () => resolve(), { once: true });
+				});
+			},
+			async cancel() {},
+			async dispose() {},
+		};
+		const service = new AgentPortService(
+			ctx,
+			2,
+			new Map([["hanging", adapter]]),
+			() => ({ command: "hanging", args: [], env: {} }),
+		);
+		await service.init();
+		const started = await service.start({
+			adapter,
+			runtime: { command: "hanging", args: [], env: {} },
+			parent,
+			task: "hang",
+			label: "hang",
+		});
+		const child = service.get(started.childId);
+		expect(child).toBeDefined();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(service.interrupt(parent, started.childId)).toBe(true);
+		await child!.agent.whenIdle();
+		const result = await service.wait(parent, started.childId, 1_000);
+		expect(result.terminal).toMatchObject({
+			childId: started.childId,
+			outcome: "failure",
+			stopReason: "aborted",
+			output: "partial",
+			failure: { message: "child was interrupted" },
+		});
+		expect(service.interrupt(parent, started.childId)).toBe(false);
+	});
+	it("marks a completed turn with no final output as failure", async () => {
+		const home = await mkdtemp(join(tmpdir(), "agentport-empty-"));
+		cleanup.push(home);
+		vi.stubEnv("DSH_HOME", home);
+		const parentSession = new FakeSession();
+		const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
+		const childSession = Session.create(SessionId("child-empty"));
+		const ctx = new Context();
+		ctx.provide("sessions", {
+			prepare: () => childSession,
+			enter: () => () => undefined,
+			announce: () => undefined,
+		});
+		ctx.provide("sessionPersistence", {
+			async create() { return { async close() {}, async flush() {} }; },
+		});
+		ctx.provide("agents", { register: () => () => undefined });
+		const adapter = fakeAdapter([{ kind: "turn_end", stopReason: "end_turn" }]);
+		const service = new AgentPortService(
+			ctx,
+			2,
+			new Map([["fake", adapter]]),
+			() => ({ command: "fake", args: [], env: {} }),
+		);
+		await service.init();
+		const started = await service.start({
+			adapter,
+			runtime: { command: "fake", args: [], env: {} },
+			parent,
+			task: "empty",
+			label: "empty",
+		});
+		const result = await service.wait(parent, started.childId, 1_000);
+		expect(result.terminal).toMatchObject({
+			outcome: "failure",
+			stopReason: "completed",
+			output: "",
+			failure: { message: "child produced no closing text" },
+		});
+	});
+
+})

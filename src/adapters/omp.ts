@@ -163,9 +163,23 @@ export class OmpAdapter implements ExternalAdapter {
 		cwd: string,
 		extra: string[],
 	): Promise<Omit<LiveOmp, "sessionFile">> {
+		const harnessArgs: string[] = [];
+		if (options.systemPrompt !== undefined) {
+			harnessArgs.push(`--system-prompt=${options.systemPrompt}`);
+		}
+		const appended = [options.appendSystemPrompt, options.persona]
+			.filter((value): value is string => value !== undefined && value.trim() !== "")
+			.join("\n\n");
+		if (appended !== "") harnessArgs.push(`--append-system-prompt=${appended}`);
+		if (options.skills !== undefined) harnessArgs.push(`--skills=${options.skills.join(",")}`);
+		if (options.tools !== undefined) harnessArgs.push(`--tools=${options.tools.join(",")}`);
+		if (options.model !== undefined) harnessArgs.push(`--model=${options.model}`);
+		if (options.reasoningEffort !== undefined) {
+			harnessArgs.push(`--thinking=${options.reasoningEffort}`);
+		}
 		const managed = spawnManaged(
 			this.#ctx,
-			[options.command, ...options.args, ...extra],
+			[options.command, ...options.args, ...harnessArgs, ...extra],
 			cwd,
 			options.env,
 			options.disposeGraceMs,

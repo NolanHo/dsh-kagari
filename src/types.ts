@@ -1,5 +1,6 @@
-import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import type { ContentBlock, TokenUsage } from "@deepseek-ai/dsh-llm";
 import type { ImageMediaType } from "@deepseek-ai/dsh-attachment";
+import type { SubagentStopReason } from "@deepseek-ai/dsh-subagent";
 
 /** Prompt content after attachment references are resolved for a product. */
 export type ResolvedPromptPart =
@@ -18,6 +19,56 @@ export type ResolvedPromptPart =
 			readonly bytes: number;
 	  };
 
+/** One durable terminal fact for an external child. */
+export interface AgentPortTerminalFact {
+	readonly childId: string;
+	readonly sessionId: string;
+	readonly outcome: "success" | "failure";
+	readonly stopReason: SubagentStopReason;
+	readonly output: string;
+	readonly failure?: { readonly message: string };
+	readonly turn?: number;
+	readonly usage?: TokenUsage;
+	readonly wallClockMs?: number;
+}
+
+/** Runtime fields that are durable for a child and re-applied on resume. */
+export interface AgentPortRuntimeSnapshot {
+	readonly systemPrompt?: string;
+	readonly appendSystemPrompt?: string;
+	readonly persona?: string;
+	readonly skills?: readonly string[];
+	readonly tools?: readonly string[];
+	readonly model?: string;
+	readonly reasoningEffort?: string;
+}
+
+/** Rendered prompt channels persisted with a child. */
+export interface AgentPortPromptSnapshot {
+	readonly system?: string;
+	readonly appendSystem?: string;
+	readonly user: readonly ContentBlock[];
+}
+
+/** Per-call AgentPort options carried through the host AgentOptions field. */
+export interface AgentPortRunOptions extends AgentPortRuntimeSnapshot {
+	readonly harness?: string;
+	readonly label?: string;
+}
+
+export interface AgentPortPromptRecord {
+	readonly prompt: AgentPortPromptSnapshot;
+	readonly runtime?: AgentPortRuntimeSnapshot;
+	readonly harness?: string;
+}
+
+declare module "@deepseek-ai/dsh-session/types" {
+	interface PluginRecordMap {
+		/** Safe-to-skip role-agnostic prompt envelope; never enters model history. */
+		"plugin:agentport/prompt": AgentPortPromptRecord;
+	}
+}
+
 /** One durable child owned by AgentPort. */
 export interface AgentPortChildRecord {
 	readonly childId: string;
@@ -28,6 +79,12 @@ export interface AgentPortChildRecord {
 	readonly cwd: string;
 	readonly label: string;
 	readonly createdAt: number;
+	readonly model?: string;
+	readonly reasoningEffort?: string;
+	readonly harness?: string;
+	readonly prompt?: AgentPortPromptSnapshot;
+	readonly runtime?: AgentPortRuntimeSnapshot;
+	readonly terminal?: AgentPortTerminalFact;
 }
 
 /** Per-provider deployment options. */
@@ -37,6 +94,12 @@ export interface ProviderRuntimeOptions {
 	readonly env: Readonly<Record<string, string>>;
 	readonly cwd?: string;
 	readonly model?: string;
+	readonly reasoningEffort?: string;
+	readonly systemPrompt?: string;
+	readonly appendSystemPrompt?: string;
+	readonly persona?: string;
+	readonly skills?: readonly string[];
+	readonly tools?: readonly string[];
 	readonly permissionMode?: string;
 	readonly timeoutMs?: number;
 	readonly disposeGraceMs?: number;
@@ -82,6 +145,8 @@ export interface ExternalAdapter {
 	readonly id: string;
 	/** Human-facing product name. */
 	readonly label: string;
+	/** Whether the adapter accepts a per-run model id. */
+	readonly supportsModel?: boolean;
 	/** Whether the configured executable exists and is usable. */
 	available(options: ProviderRuntimeOptions): Promise<boolean>;
 	/** Spawn or attach a product session. */

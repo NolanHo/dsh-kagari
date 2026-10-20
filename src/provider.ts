@@ -1,5 +1,3 @@
-import type { Agent } from "@deepseek-ai/dsh-agent";
-import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { SessionId } from "@deepseek-ai/dsh-session";
 import type {
 	ResolvedSubagentStartRequest,
@@ -7,15 +5,15 @@ import type {
 	SubagentProvider,
 	SubagentRun,
 } from "@deepseek-ai/dsh-subagent";
+import { applyRunOptions } from "./harness.ts";
 import type { AgentPortService } from "./service.ts";
-import type { ExternalAdapter, ProviderRuntimeOptions } from "./types.ts";
+import type { AgentPortRunOptions, ExternalAdapter, ProviderRuntimeOptions } from "./types.ts";
 
-const NO_CAPABILITIES: SubagentCapabilities = {
-	agentOptions: false,
+const CAPABILITIES: SubagentCapabilities = {
+	agentOptions: true,
+	agentPreset: false,
 	outputSchema: false,
 	depthLimit: false,
-	toolFilter: false,
-	persona: false,
 };
 
 /**
@@ -25,50 +23,91 @@ const NO_CAPABILITIES: SubagentCapabilities = {
  */
 export class AgentPortProvider implements SubagentProvider {
 	readonly name: string;
-	readonly capabilities = NO_CAPABILITIES;
+	readonly capabilities = CAPABILITIES;
 	readonly inheritsParentContext = false;
 
 	constructor(
 		private readonly service: AgentPortService,
 		private readonly adapter: ExternalAdapter,
 		private readonly runtime: ProviderRuntimeOptions,
+		private readonly allowedModels?: readonly string[],
+		private readonly resolveHarness?: (id: string) => ProviderRuntimeOptions,
 	) {
 		this.name = `agentport:${adapter.id}`;
 	}
 
 	async start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
-		const task = taskText(request.prompt);
-		const started = await this.service.startOneShot({
+		const options = request.agentOptions;
+		if (options?.provider !== undefined || options?.reasoningEffort !== undefined || options?.maxTokens !== undefined) {
+			throw new Error(
+				`agentport/unsupported-option: external adapter "${this.adapter.id}" only supports a model override`,
+			);
+		}
+		const runOptions = (options as { agentport?: AgentPortRunOptions } | undefined)?.agentport;
+		let runtime = this.runtime;
+		if (runOptions?.harness !== undefined) {
+			if (this.resolveHarness === undefined) {
+				throw new Error(`agentport/harness-unknown: harness "${runOptions.harness}" is not configured`);
+			}
+			runtime = this.resolveHarness(runOptions.harness);
+		}
+		if (runOptions !== undefined) {
+			runtime = applyRunOptions(runOptions.harness ?? "inline", runOptions, this.adapter, runtime);
+		}
+		const runLabel = runOptions?.label;
+		if (runLabel !== undefined && request.label !== undefined && runLabel.trim() !== request.label.trim()) {
+			throw new Error(
+				`agentport/label-conflict: request label "${request.label}" differs from agentOptions label "${runLabel}"`,
+			);
+		}
+		const label = normalizeLabel(runLabel ?? request.label ?? `${this.adapter.label} task`);
+		const directModel = options?.model;
+		const runModel = runOptions?.model;
+		if (directModel !== undefined && runModel !== undefined && directModel !== runModel) {
+			throw new Error(
+				`agentport/model-not-allowed: conflicting model overrides "${directModel}" and "${runModel}"`,
+			);
+		}
+		const model = runModel ?? directModel;
+		if (model !== undefined) {
+			if (this.allowedModels === undefined || !this.allowedModels.includes(model)) {
+				throw new Error(
+					`agentport/model-not-allowed: model "${model}" is not allowed for adapter "${this.adapter.id}"`,
+				);
+			}
+			runtime = { ...runtime, model };
+		}
+		const content = request.prompt;
+		const prompt = {
+			...(runOptions?.systemPrompt === undefined ? {} : { system: runOptions.systemPrompt }),
+			...(runOptions?.appendSystemPrompt === undefined
+				? {}
+				: { appendSystem: runOptions.appendSystemPrompt }),
+			user: content,
+		};
+		const started = await this.service.startManaged({
 			adapter: this.adapter,
-			runtime: this.runtime,
+			runtime,
 			parent: request.parent,
-			task,
-			label: request.label ?? `${this.adapter.label} task`,
-			...(this.runtime.cwd === undefined ? {} : { cwd: this.runtime.cwd }),
+			task: "",
+			content,
+			prompt,
+			...(runOptions?.harness === undefined ? {} : { harness: runOptions.harness }),
+			label,
+			cwd: request.cwd,
 			signal: request.signal,
 		});
 		return {
 			id: SessionId(started.childId),
-			localAgent: started.agent as Agent,
-			result: started.result.then((result) => ({
-				output: result.output,
-				stopReason: result.stopReason,
-			})),
+			result: started.result,
 			dispose: started.dispose,
 		};
 	}
 }
 
-function taskText(prompt: readonly ContentBlock[]): string {
-	const texts: string[] = [];
-	for (const block of prompt) {
-		if (block.type !== "text") {
-			throw new Error("agentport: native one-shot prompts must contain only text blocks");
-		}
-		texts.push(block.text);
-	}
-	if (texts.every((text) => text.trim().length === 0)) {
-		throw new Error("agentport: native one-shot prompt must not be empty");
-	}
-	return texts.join("");
+function normalizeLabel(value: string): string {
+	const label = value.trim();
+	if (label === "") throw new Error("agentport/label-invalid: child label must not be empty");
+	if (label.length > 200) throw new Error("agentport/label-invalid: child label exceeds 200 characters");
+	return label;
 }

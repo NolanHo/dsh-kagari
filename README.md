@@ -1,9 +1,9 @@
 # AgentPort
 
-**External agents as native DSH subagents.** Codex, Claude Code, and OMP run as
-real DeepSeek Harness child sessions — with live progress, follow-up turns,
-interrupt, and cold resume — instead of one-shot black boxes or model-relay
-children.
+**One control plane for DSH subagents.** External agents (Codex, Claude Code,
+OMP) and native in-process children run as real DeepSeek Harness child sessions
+— with live progress, follow-up turns, interrupt, and cold resume — instead of
+one-shot black boxes or split control surfaces.
 
 > Status: v0.1, private development. Native child sessions, live assistant
 > chunks, the DSH subagent composer bridge, and cold resume are working.
@@ -15,15 +15,17 @@ boundaries, assistant messages, tool calls and results, usage, and activity
 state. An external agent that only returns final text is invisible in that UI.
 
 AgentPort gives each external runtime a real DSH `Session` and a real DSH
-`Agent` backed by the product process. The adapter translates product events
-into the child session, so the catalog, transcript, tool cards, timing, token
-counts, and activity state work like an in-process subagent.
+`Agent` backed by the product process. Native children use the host's own
+spawn/fork providers. Both tiers appear in the same catalog and are reachable
+through the same AgentPort tools.
 
 ## Architecture
 
 ```text
 DSH parent session
-  └─ child session (parentSession, origin=subagent)
+  ├─ native child (host spawn/fork provider)
+  │    └─ in-process DSH Agent
+  └─ external child (parentSession, origin=subagent)
        └─ BridgeAgent (implements the DSH Agent runtime)
             └─ adapter (omp / codex / claude)
                  └─ external process / SDK
@@ -37,19 +39,25 @@ DSH parent session
   `subagents/interruptByParent` are wrapped per child: DSH's web composer and
   Stop control route AgentPort children to the same adapter, while official
   children keep the original continuation manager.
-- **Native subagent controls.** `subagents.sendMessage` and
-  `subagents.interrupt` are wrapped too, so DSH's `send_message`,
-  `interrupt_agent`, and `list_agents` tools address AgentPort children through
-  the same durable ids as in-process children.
+- **Global subagent controls.** `subagents.sendMessage` and
+  `subagents.interrupt` are wrapped too, so the global continuable-child
+  `send_message` / `interrupt_agent` / `list_agents` tools (from
+  `@deepseek-ai/dsh-tool-subagent-control`, when the profile enables them)
+  address AgentPort children through the same durable ids as in-process
+  children. Agent Team profiles replace that global `send_message` with a
+  team-scoped tool over `ctx.agentTeams`, which only addresses teammates; use
+  `agentport_send` for AgentPort children there.
 - **DSH process wrapper.** Every product process is spawned through
   `ctx.subprocess`: credential-scrubbed environment, managed process range,
   termination grace, and process-tree teardown. Claude Code additionally uses
   the SDK's custom-spawn hook with `ManagedClaudeCodeProcess`.
-- **Native start providers.** `agentport:omp`, `agentport:codex`, and
-  `agentport:claude` are registered on `ctx.subagents`, so the native
-  `subagent` tool can start an AgentPort child in one-shot mode. Use
-  `backgroundMode: one-shot` in that tool row; AgentPort's own
-  `agentport_delegate` remains the continuable path.
+- **Host-managed lifecycle.** External starts go through
+  `ctx.subagents.startActivation`, so the host owns the catalog entry,
+  `subagent/start` / `subagent/end`, capacity, and settlement. AgentPort keeps
+  the durable child for follow-up after the external activation closes.
+- **Native starts.** `agentport_delegate` with `adapter: "dsh"` consumes the
+  host `spawn` / `fork` providers directly. Native children keep preset, tool,
+  model, depth, and seed semantics; AgentPort does not reimplement them.
 - **Live assistant stream.** Adapter deltas are published as
   `agent/assistant-stream` frames and embedded in the durable
   `assistant/message.stream`, so the child transcript grows while the turn
@@ -96,7 +104,83 @@ For a regular package install later, the bundle patch is declared in
         command: codex
         args: ['app-server', '--stdio']
       claude: {}
+    harnesses:
+      reviewer:
+        adapter: omp
+        systemPrompt: "You are a strict reviewer."
+        persona: "Report findings only; never edit files."
+        skills: ["git-review"]
+        tools: ["read", "grep"]
+        model: "your-model-id"
+        reasoningEffort: "high"
 ```
+
+Per-call model selection is opt-in: add `allowedModels: [...]` under a
+provider entry to permit `agentport_delegate` model overrides. External
+providers reject a model when the list is absent or does not include it.
+`allowedReasoningEfforts` is reserved for adapters that support per-call
+effort; `dsh` passes effort through the host's native `agentOptions`.
+
+`harnesses` are named external execution profiles selected with
+`agentport_delegate({ harness: "reviewer", ... })`. They are validated at
+load: an unknown harness, adapter mismatch, unsupported field, or empty
+system prompt is an error, never a silently ignored option.
+
+| Harness field | omp | codex | claude |
+| --- | --- | --- | --- |
+| `systemPrompt` | yes | `baseInstructions` | custom system prompt |
+| `appendSystemPrompt` / `persona` | appended system prompt | developer instructions | appended system prompt |
+| `skills` | `--skills` filter | no | SDK skills filter |
+| `tools` | `--tools` allowlist | no | allowed tools |
+| `model` | yes | yes | yes |
+| `reasoningEffort` | `--thinking` | no | SDK effort |
+
+`dsh` is not a harness target. Native DSH children already select their
+composition with a DSH preset; prefer the native preset/tool path directly
+rather than routing it through AgentPort. The `dsh` adapter remains a
+compatibility path only.
+
+## Prompt envelope
+
+`agentport_delegate` accepts a role-agnostic prompt envelope:
+
+```jsonc
+{
+  "adapter": "omp",
+  "prompt": {
+    "system": "You are a strict reviewer.",
+    "appendSystem": "Report findings only.",
+    "user": "Review this change."
+  },
+  "skills": ["git-review"],
+  "tools": ["read", "grep"],
+  "model": "your-model-id",
+  "cwd": "/workspace"
+}
+```
+
+- `prompt.system` replaces the runtime base system prompt where the adapter
+  supports it.
+- `prompt.appendSystem` appends to the system/developer instructions.
+- `prompt.user` is the task text or an ordered array of `{ "type": "text", "text": … }` blocks; it takes precedence over `task`. Image paths remain in `images`.
+- Inline `skills`, `tools`, `model`, and `reasoningEffort` override the named
+  harness for this run. `send` / `wait` / `interrupt` / `list` stay
+  role-neutral.
+- AgentPort has no role registry, role id, or opaque `instructions` field. The
+  caller decides the channel.
+- Native `dsh` rejects `system` / `appendSystem` / `skills` / `tools`; use its
+  preset or put the context in the task.
+- The rendered prompt and runtime are stored in the child registry and as an
+  ignorable `plugin:agentport/prompt` log record, so a cold resume after a
+  process restart applies the same system/append/runtime channels.
+- The plain `agentport:<adapter>` provider is used for every run; per-role
+  provider names are not created.
+
+`mode: "fork"` requires at least one completed parent turn. If the parent is
+still inside its first turn, the host fork provider has no balanced prefix to
+seed; AgentPort rejects the call with `agentport/fork-no-completed-turn`
+instead of silently behaving like spawn. Use `mode: "spawn"` or put the needed
+context in the task prompt.
 
 Provider entries are optional. An adapter is offered only when its executable
 is found on `PATH`; a configured missing executable is reported at load.
@@ -108,21 +192,40 @@ wrapper binary; otherwise `command` on `PATH` is used.
 permission requests. Keep `reject` unless you run the child in a disposable
 workspace/container.
 
+Claude Code's `dontAsk` mode denies Bash outright. For an executing Claude
+child, set `providers.claude.permissionMode: auto`: harmless read-only
+commands run, while `canUseTool` still denies escalation prompts. AgentPort
+logs a warning when Claude is started under `dontAsk`.
+
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
-| `agentport_delegate` | Start an external agent as a native child session. Returns `{ childId, adapter, remoteId }`. |
-| `agentport_send` | Send a follow-up turn to a live or persisted child. |
-| `agentport_wait` | Wait for queued turns to settle and return the child's last assistant text. |
+| `agentport_delegate` | Start an external or native child. External calls accept `harness`; `dsh` accepts `mode: "spawn" \| "fork"`. Also supports `cwd`, `images`, `model`, and `reasoningEffort`. |
+| `agentport_send` | Send a follow-up turn to a native or external child. |
+| `agentport_wait` | Wait for queued turns to settle and return the child's last assistant text and stop reason. |
 | `agentport_interrupt` | Interrupt the child's active turn. |
-| `agentport_list` | List children owned by the current session. |
+| `agentport_list` | List native and external children visible to the current session, including terminal facts. |
+
+`agentport_send` works for both tiers. Native children can also be addressed by
+the host's own continuation tools. External children are non-continuable from
+the host's perspective: their native activation is one run, while
+`agentport_send` resumes the durable external child. `agentport_delegate`
+delivers its own settlement notice saying that the durable child remains
+available for follow-up; native `subagent` rows may still receive the host's
+generic notice for their one activation. DSH's `send_message` may also exist;
+under Agent Team it is team-scoped and addresses teammates only.
 
 `agentport_delegate` opens the child in the background. Use
-`agentport_wait` to collect the answer:
+`agentport_wait` to collect the answer; it returns the same terminal fact
+exposed by the native catalog bridge (outcome, stop reason, verbatim output,
+failure message, turn, usage, wall-clock). `description` is the durable child
+label; `agentOptions.agentport.label` is accepted on the provider path and
+rejects empty, oversized, or conflicting labels.
 
 ```jsonc
 { "adapter": "omp", "task": "Fix the failing test", "description": "fix test" }
+{ "adapter": "dsh", "mode": "fork", "task": "Review the parent context" }
 { "childId": "…", "timeoutMs": 600000 }
 ```
 
@@ -144,14 +247,22 @@ To start an AgentPort child through the native `subagent` tool, add a tool row:
 AgentPort keeps its own delegation tool for the continuable/progress path, and
 participates in the existing DSH subagent surfaces:
 
-- **Catalog and transcript:** real child Session and Agent.
+- **Catalog and transcript:** AgentPort wraps `ctx.subagents.listChildren` so
+  external children appear beside native rows with `source`, `adapter`,
+  `status`, and the terminal fact. `ctx.agents.get(externalId)` exposes the
+  BridgeAgent; its `terminalFact()` and `cancel()` map to the durable fact and
+  interrupt operation.
 - **Composer / Stop:** `subagents/prompt` and `subagents/interruptByParent`.
-- **Agent controls:** `send_message`, `interrupt_agent`, and `list_agents` use
-  `subagents.sendMessage`, `subagents.interrupt`, and the parent catalog.
-- **Native starts:** `ctx.subagents` gets `agentport:omp`, `agentport:codex`,
-  and `agentport:claude` one-shot providers. A `subagent` tool row can select
-  one of them; the native service owns the one-shot catalog entry and AgentPort
-  still writes the full child transcript/progress.
+- **Agent controls:** the global continuable-child `send_message`,
+  `interrupt_agent`, and `list_agents` (when enabled) use
+  `subagents.sendMessage`, `subagents.interrupt`, and the parent catalog. In
+  Agent Team profiles, `send_message` is team-scoped and does not route
+  AgentPort children; use `agentport_send` instead.
+- **Native starts:** `agentport_delegate` with `adapter: "dsh"` uses the host
+  `spawn` / `fork` providers. External starts register `agentport:omp`,
+  `agentport:codex`, and `agentport:claude` on `ctx.subagents`; a `subagent`
+  tool row can select one. The host owns the external activation, while
+  AgentPort keeps the durable child for later follow-up.
 - **Official providers:** DSH's official Codex/Claude providers remain
   available. AgentPort adds the continuable/progress path and the native
   start providers under namespaced names.
@@ -175,6 +286,8 @@ per SDK message (its SDK is configured without partial messages).
   cancel blocking dialogs unless `bypassPermissions` is explicitly selected.
 - Run untrusted work in a disposable workspace or container. `omp`/`codex`/
   `claude` execute with the host user's privileges.
+- Claude `dontAsk` denies Bash; use `providers.claude.permissionMode: auto` for
+  safe command execution or `bypassPermissions` only in an isolated sandbox.
 - Product credentials stay in the product's own config (`~/.omp`, Codex config,
   Claude login) or in the process environment; the subprocess seam scrubs
   ambient credential-shaped variables before the explicit env overlay.

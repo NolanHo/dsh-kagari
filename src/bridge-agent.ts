@@ -26,6 +26,7 @@ import type {
 import { AssistantStreamBridge } from "./assistant-stream.ts";
 import { AgentPortInbox } from "./inbox.ts";
 import type {
+	AgentPortTerminalFact,
 	ExternalAdapter,
 	ExternalSession,
 	ProviderRuntimeOptions,
@@ -60,6 +61,7 @@ export class BridgeAgent implements Agent {
 	#streamRevision = 0;
 	#activity: Promise<void> = Promise.resolve();
 	#active: AbortController | undefined;
+	#terminal: AgentPortTerminalFact | undefined;
 	#disposed = false;
 
 	constructor(
@@ -115,13 +117,23 @@ export class BridgeAgent implements Agent {
 		this.send(message, "next-step", false);
 	}
 
-	cancel(cause: AgentCancelCause, options?: CancelOptions): void {
-		if (this.#disposed) return;
+	cancel(cause: AgentCancelCause, options?: CancelOptions): boolean {
+		if (this.#disposed) return false;
+		const active = this.#active !== undefined;
 		this.#active?.abort(cause);
 		if (options?.keepInbox !== true) this.inbox.clear();
-		if (this.#active === undefined) {
+		if (!active) {
 			this.#setStatus("idle");
 		}
+		return active;
+	}
+
+	terminalFact(): AgentPortTerminalFact | undefined {
+		return this.#terminal;
+	}
+
+	setTerminalFact(fact: AgentPortTerminalFact | undefined): void {
+		this.#terminal = fact;
 	}
 
 	whenIdle(): Promise<void> {

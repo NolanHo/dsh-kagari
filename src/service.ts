@@ -1,27 +1,42 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { createUserMessage, type ContentBlock, type MessageId } from "@deepseek-ai/dsh-llm";
-import { SessionId, type Session, type SessionEvent } from "@deepseek-ai/dsh-session";
+import { appendPluginRecord, SessionId, type Session, type SessionEvent } from "@deepseek-ai/dsh-session";
 import type { SessionHandle } from "@deepseek-ai/dsh-session-persistence";
 import {
 	snapshotSubagentDescriptor,
+	SUBAGENT_DESCRIPTOR_VERSION,
 	type SubagentDescriptorData,
+	type SubagentResult,
 } from "@deepseek-ai/dsh-subagent";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { BridgeAgent } from "./bridge-agent.ts";
 import { AgentPortRegistry } from "./registry.ts";
-import type { AgentPortChildRecord, ExternalAdapter, ExternalSession, ProviderRuntimeOptions } from "./types.ts";
+import { lastAssistantText } from "./session-summary.ts";
+import type {
+	AgentPortChildRecord,
+	AgentPortPromptSnapshot,
+	AgentPortRuntimeSnapshot,
+	AgentPortTerminalFact,
+	ExternalAdapter,
+	ExternalSession,
+	ProviderRuntimeOptions,
+} from "./types.ts";
 
 export interface AgentPortStartRequest {
 	readonly adapter: ExternalAdapter;
 	readonly runtime: ProviderRuntimeOptions;
 	readonly parent: Agent;
 	readonly task: string;
+	readonly content?: readonly ContentBlock[];
+	readonly prompt?: AgentPortPromptSnapshot;
 	readonly label: string;
 	readonly cwd?: string;
 	readonly mode?: "one-shot" | "continuable";
+	readonly harness?: string;
 	readonly appendCatalog?: boolean;
+	readonly deferPublication?: boolean;
 	readonly signal?: AbortSignal;
 }
 
@@ -34,9 +49,11 @@ export interface AgentPortStartResult {
 interface LiveChild {
 	readonly agent: BridgeAgent;
 	record: AgentPortChildRecord;
-	readonly detachAgent: () => void;
-	readonly detachSession: () => void;
+	detachAgent: () => void;
+	detachSession: () => void;
 	readonly stored?: SessionHandle;
+	readonly ready: Promise<void>;
+	published: boolean;
 }
 
 /**
@@ -49,14 +66,14 @@ export class AgentPortService {
 	readonly #registry: AgentPortRegistry;
 	readonly #children = new Map<string, LiveChild>();
 	readonly #adapters: ReadonlyMap<string, ExternalAdapter>;
-	readonly #runtimeFor: (id: string) => ProviderRuntimeOptions;
+	readonly #runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions;
 	readonly #maxConcurrent: number;
 
 	constructor(
 		ctx: Context,
 		maxConcurrent: number,
 		adapters: ReadonlyMap<string, ExternalAdapter>,
-		runtimeFor: (id: string) => ProviderRuntimeOptions,
+		runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions,
 		registry = new AgentPortRegistry(),
 	) {
 		this.#ctx = ctx;
@@ -75,9 +92,11 @@ export class AgentPortService {
 	}
 
 	list(parent: Agent): AgentPortChildRecord[] {
-		return this.#registry
-			.list()
-			.filter((record) => record.parentId === parent.id);
+		return this.listByParent(parent.id);
+	}
+
+	listByParent(parentId: string): AgentPortChildRecord[] {
+		return this.#registry.list().filter((record) => record.parentId === parentId);
 	}
 
 	async start(request: AgentPortStartRequest): Promise<AgentPortStartResult> {
@@ -93,11 +112,12 @@ export class AgentPortService {
 		const mode = request.mode ?? "continuable";
 		const descriptor: SubagentDescriptorData =
 			mode === "one-shot"
-				? snapshotSubagentDescriptor({
+				? {
+						version: SUBAGENT_DESCRIPTOR_VERSION,
 						mode: "one-shot",
 						provider: `agentport:${request.adapter.id}`,
 						label,
-					})
+					}
 				: snapshotSubagentDescriptor({
 						mode: "continuable",
 						provider: `agentport:${request.adapter.id}`,
@@ -110,8 +130,6 @@ export class AgentPortService {
 			throw error;
 		});
 		let agent: BridgeAgent;
-		let detachSession: (() => void) | undefined;
-		let detachAgent: () => void;
 		try {
 			agent = new BridgeAgent(
 				this.#ctx,
@@ -120,14 +138,9 @@ export class AgentPortService {
 				remote,
 				request.runtime,
 			);
-			detachSession = agent.ctx.sessions.enter(session);
-			agent.ctx.sessions.announce(session);
-			session.append("subagent/descriptor", descriptor);
-			detachAgent = this.#ctx.agents.register(agent);
 		} catch (error) {
 			await request.adapter.dispose(remote).catch(() => undefined);
 			await stored.close().catch(() => undefined);
-			detachSession?.();
 			throw error;
 		}
 		const record: AgentPortChildRecord = {
@@ -139,33 +152,88 @@ export class AgentPortService {
 			label,
 			createdAt: session.header.createdAt,
 			mode,
+			...(request.harness === undefined ? {} : { harness: request.harness }),
+			...(request.runtime.model === undefined ? {} : { model: request.runtime.model }),
+			...(request.runtime.reasoningEffort === undefined
+				? {}
+				: { reasoningEffort: request.runtime.reasoningEffort }),
+			prompt: request.prompt ?? {
+				user: request.content ?? [{ type: "text", text: request.task }],
+			},
+			runtime: runtimeSnapshot(request.runtime),
 		};
-		this.#children.set(session.id, {
+		const ready = Promise.withResolvers<void>();
+		const live: LiveChild = {
 			agent,
 			record,
-			detachAgent,
-			detachSession,
+			detachAgent: () => undefined,
+			detachSession: () => undefined,
 			stored,
-		});
+			ready: ready.promise,
+			published: false,
+		};
+		this.#children.set(session.id, live);
 		if (request.appendCatalog !== false) {
 			this.#appendCatalog(request.parent.session, session, label, mode);
 		}
 		await this.#registry.set(record);
-		agent.followup(
-			createUserMessage({
-				content: [{ type: "text", text: request.task }],
-				source: { kind: "user" },
-			}),
-		);
-		void agent.whenIdle().then(async () => {
-			const live = this.#children.get(session.id);
-			if (live === undefined) return;
-			const remoteId = agent.remote.remoteId;
-			if (remoteId === live.record.remoteId) return;
-			live.record = { ...live.record, remoteId };
-			await this.#registry.set(live.record).catch(() => undefined);
-			await live.stored?.flush().catch(() => undefined);
-		});
+
+		const publish = async (): Promise<void> => {
+			if (live.published) return;
+			if (this.#children.get(session.id) !== live) {
+				throw new Error(`agentport: child "${session.id}" was disposed before publication`);
+			}
+			live.detachSession = agent.ctx.sessions.enter(session);
+			session.append("subagent/descriptor", descriptor);
+			const prompt: AgentPortPromptSnapshot = request.prompt ?? {
+				user: request.content ?? [{ type: "text", text: request.task }],
+			};
+			appendPluginRecord(session, "plugin:agentport/prompt", {
+				prompt,
+				runtime: runtimeSnapshot(request.runtime),
+				...(request.harness === undefined ? {} : { harness: request.harness }),
+			});
+			agent.ctx.sessions.announce(session);
+			live.detachAgent = this.#ctx.agents.register(agent);
+			live.published = true;
+			ready.resolve();
+			agent.followup(
+				createUserMessage({
+					content: request.content === undefined ? [{ type: "text", text: request.task }] : [...request.content],
+					source: { kind: "user" },
+				}),
+			);
+			void agent.whenIdle().then(async () => {
+				const current = this.#children.get(session.id);
+				if (current === undefined) return;
+				const remoteId = agent.remote.remoteId;
+				if (remoteId !== current.record.remoteId) {
+					current.record = { ...current.record, remoteId };
+				}
+				await this.#refreshTerminal(current);
+				await current.stored?.flush().catch(() => undefined);
+			});
+		};
+
+		const fail = async (error: unknown): Promise<void> => {
+			ready.reject(error instanceof Error ? error : new Error(String(error)));
+			this.#children.delete(session.id);
+			await agent.dispose().catch(() => undefined);
+			await stored.close().catch(() => undefined);
+			await this.#registry.delete(session.id).catch(() => undefined);
+			await request.adapter.dispose(remote).catch(() => undefined);
+		};
+
+		if (request.deferPublication === true) {
+			setTimeout(() => {
+				void publish().catch((error: unknown) => fail(error));
+			}, 0);
+		} else {
+			await publish().catch(async (error: unknown) => {
+				await fail(error);
+				throw error;
+			});
+		}
 		return {
 			childId: session.id,
 			adapter: request.adapter.id,
@@ -173,33 +241,44 @@ export class AgentPortService {
 		};
 	}
 
-	async startOneShot(request: AgentPortStartRequest): Promise<{
+	/**
+	 * Start an external child for a host-managed activation. The activation
+	 * result covers the first turn; disposing the run cancels active work but
+	 * preserves the durable child for a later AgentPort follow-up.
+	 */
+	async startManaged(request: AgentPortStartRequest): Promise<{
 		readonly childId: string;
-		readonly agent: BridgeAgent;
-		readonly result: Promise<{ output: ContentBlock[]; stopReason: "completed" | "aborted" | "error" | "max-tokens" | "refusal" }>;
+		readonly remoteId: string;
+		readonly result: Promise<SubagentResult>;
 		readonly dispose: () => Promise<void>;
 	}> {
 		if (request.signal?.aborted) throw new Error("agentport: request aborted before start");
-		const started = await this.start({ ...request, mode: "one-shot", appendCatalog: false });
+		const started = await this.start({
+			...request,
+			mode: "continuable",
+			appendCatalog: false,
+			deferPublication: true,
+		});
 		const live = this.#children.get(started.childId);
-		if (live === undefined) throw new Error("agentport: one-shot child disappeared during publication");
-		const parent = request.parent;
-		const onAbort = (): void => this.interrupt(parent, started.childId);
+		if (live === undefined) throw new Error("agentport: child disappeared during publication");
+		const onAbort = (): void => {
+			this.cancel(request.parent, started.childId, true);
+		};
 		request.signal?.addEventListener("abort", onAbort, { once: true });
-		const result = live.agent.whenIdle().then(() => {
+		const result = live.ready.then(() => live.agent.whenIdle()).then((): SubagentResult => {
 			const text = lastAssistantText(live.agent.session);
 			return {
-				output: text === "" ? [] : [{ type: "text" as const, text }],
+				output: text === "" ? [] : [{ type: "text", text }],
 				stopReason: lastTurnStopReason(live.agent.session),
 			};
 		}).finally(() => request.signal?.removeEventListener("abort", onAbort));
 		return {
 			childId: started.childId,
-			agent: live.agent,
+			remoteId: started.remoteId,
 			result,
 			dispose: async () => {
 				request.signal?.removeEventListener("abort", onAbort);
-				await this.dispose(parent, started.childId).catch(() => undefined);
+				this.cancel(request.parent, started.childId, true);
 			},
 		};
 	}
@@ -211,6 +290,11 @@ export class AgentPortService {
 		delivery: "queue" | "steer" = "queue",
 	): Promise<MessageId> {
 		const child = await this.#restoreIfNeeded(parent, childId);
+		await child.ready;
+		const { terminal: _terminal, ...recordWithoutTerminal } = child.record;
+		child.record = recordWithoutTerminal;
+		child.agent.setTerminalFact(undefined);
+		await this.#registry.set(child.record).catch(() => undefined);
 		const message = createUserMessage({ content, source: { kind: "user" } });
 		if (delivery === "steer") child.agent.steer(message);
 		else child.agent.followup(message);
@@ -221,37 +305,71 @@ export class AgentPortService {
 		parent: Agent,
 		childId: string,
 		timeoutMs: number,
-	): Promise<{ settled: boolean; output: string }> {
+	): Promise<{
+		settled: boolean;
+		output: string;
+		stopReason?: AgentPortTerminalFact["stopReason"];
+		terminal?: AgentPortTerminalFact;
+	}> {
 		const child = await this.#restoreIfNeeded(parent, childId);
+		await child.ready;
+		if (timeoutMs <= 0) {
+			await child.agent.whenIdle();
+			await this.#refreshTerminal(child);
+			await child.stored?.flush().catch(() => undefined);
+			const terminal = child.record.terminal;
+			return {
+				settled: true,
+				output: terminal?.output ?? lastAssistantText(child.agent.session),
+				...(terminal === undefined
+					? {}
+					: { stopReason: terminal.stopReason, terminal }),
+			};
+		}
 		const timeout = Promise.withResolvers<boolean>();
-		const timer = setTimeout(() => timeout.resolve(false), Math.max(0, timeoutMs));
+		const timer = setTimeout(() => timeout.resolve(false), timeoutMs);
 		try {
 			const settled = await Promise.race([
 				child.agent.whenIdle().then(() => true),
 				timeout.promise,
 			]);
+			if (settled) await this.#refreshTerminal(child);
 			if (settled) await child.stored?.flush().catch(() => undefined);
-			return { settled, output: settled ? lastAssistantText(child.agent.session) : "" };
+			const terminal = settled ? child.record.terminal : undefined;
+			return {
+				settled,
+				output: settled ? (terminal?.output ?? lastAssistantText(child.agent.session)) : "",
+				...(terminal === undefined
+					? {}
+					: { stopReason: terminal.stopReason, terminal }),
+			};
 		} finally {
 			clearTimeout(timer);
 		}
 	}
 
-	interrupt(parent: Agent, childId: string): void {
+	cancel(parent: Agent, childId: string, keepInbox = false): void {
+		const child = this.#children.get(childId);
+		if (child === undefined) return;
+		if (child.record.parentId !== parent.id) return;
+		child.agent.cancel({ kind: "parent" }, { keepInbox });
+	}
+
+	interrupt(parent: Agent, childId: string): boolean {
 		const child = this.#children.get(childId);
 		if (child === undefined) {
 			const record = this.#registry.get(childId);
 			if (record === undefined || record.parentId !== parent.id) {
 				throw new Error(`agentport: unknown or inactive child "${childId}"`);
 			}
-			return;
+			return false;
 		}
 		if (child.record.parentId !== parent.id) {
 			throw new Error(
 				`agentport: child "${childId}" is not owned by session "${parent.id}"`,
 			);
 		}
-		child.agent.cancel({ kind: "user" });
+		return child.agent.cancel({ kind: "user" });
 	}
 
 	owns(childId: string): boolean {
@@ -307,8 +425,15 @@ export class AgentPortService {
 			meta: stored.header,
 			inheritedEventCount: stored.inheritedEventCount,
 		});
+		const baseRuntime = this.#runtimeFor(record.adapter, record.harness);
+		const runtime: ProviderRuntimeOptions = {
+			...baseRuntime,
+			...(record.model === undefined ? {} : { model: record.model }),
+			...(record.reasoningEffort === undefined ? {} : { reasoningEffort: record.reasoningEffort }),
+			...(record.runtime ?? {}),
+		};
 		const remote = await adapter.resume(
-			this.#runtimeFor(record.adapter),
+			runtime,
 			record.remoteId,
 			record.cwd,
 		).catch(async (error: unknown) => {
@@ -320,7 +445,7 @@ export class AgentPortService {
 			session,
 			adapter,
 			remote,
-			this.#runtimeFor(record.adapter),
+			runtime,
 		);
 		const detachSession = agent.ctx.sessions.enter(session);
 		let detachAgent: () => void;
@@ -343,9 +468,50 @@ export class AgentPortService {
 			detachAgent,
 			detachSession,
 			stored,
+			ready: Promise.resolve(),
+			published: true,
 		};
+		agent.setTerminalFact(restoredRecord.terminal);
 		this.#children.set(childId, restored);
 		return restored;
+	}
+
+	async #refreshTerminal(child: LiveChild): Promise<void> {
+		const events = child.agent.session.snapshotEvents();
+		let lastEnd: (typeof events)[number] | undefined;
+		for (let index = events.length - 1; index >= 0; index -= 1) {
+			if (events[index].type === "turn/end") {
+				lastEnd = events[index];
+				break;
+			}
+		}
+		if (lastEnd === undefined || lastEnd.type !== "turn/end") return;
+		const stopReason = lastTurnStopReason(child.agent.session);
+		const lastAssistant = events.findLast(
+			(event) => event.type === "assistant/message" && event.data.turn === lastEnd.data.turn,
+		);
+		const output = lastAssistant?.type === "assistant/message"
+			? textBlocksText(lastAssistant.data.message.content)
+			: "";
+		const usage = lastAssistant?.type === "assistant/message" ? lastAssistant.data.usage : undefined;
+		const failure =
+			stopReason === "completed" && output.trim() !== ""
+				? undefined
+				: { message: failureMessage(stopReason, lastEnd.data.reason) };
+		const fact: AgentPortTerminalFact = {
+			childId: child.record.childId,
+			sessionId: child.record.remoteId,
+			outcome: failure === undefined ? "success" : "failure",
+			stopReason,
+			output,
+			...(failure === undefined ? {} : { failure }),
+			turn: lastEnd.data.turn,
+			...(usage === undefined ? {} : { usage }),
+			wallClockMs: Math.max(0, Date.now() - child.record.createdAt),
+		};
+		child.record = { ...child.record, terminal: fact };
+		child.agent.setTerminalFact(fact);
+		await this.#registry.set(child.record).catch(() => undefined);
 	}
 
 	#authorize(parent: Agent, childId: string): LiveChild {
@@ -375,12 +541,30 @@ export class AgentPortService {
 		return session;
 	}
 
+	appendCatalog(parent: Agent, childId: string, label: string): void {
+		const child = this.#children.get(childId);
+		if (child === undefined || child.record.parentId !== parent.id) {
+			throw new Error(`agentport: unknown child "${childId}"`);
+		}
+		this.#appendCatalog(parent.session, child.agent.session, label, "external");
+	}
+
 	#appendCatalog(
 		parent: Session,
 		child: Session,
 		label: string,
-		mode: "one-shot" | "continuable",
+		mode: "one-shot" | "continuable" | "external",
 	): void {
+		if (mode === "external") {
+			parent.append("subagent/catalog", {
+				version: 2,
+				childId: child.id,
+				childCreatedAt: child.header.createdAt,
+				mode,
+				label,
+			});
+			return;
+		}
 		parent.append("subagent/catalog", {
 			version: 1,
 			childId: child.id,
@@ -389,6 +573,25 @@ export class AgentPortService {
 			label,
 		});
 	}
+}
+
+function textBlocksText(blocks: readonly ContentBlock[]): string {
+	return blocks
+		.filter((block) => block.type === "text")
+		.map((block) => block.text)
+		.join("");
+}
+
+function failureMessage(
+	stopReason: AgentPortTerminalFact["stopReason"],
+	reason: Extract<SessionEvent, { type: "turn/end" }>["data"]["reason"],
+): string {
+	if (stopReason === "error" && reason.kind === "error") return reason.error.message;
+	if (stopReason === "completed") return "child produced no closing text";
+	if (stopReason === "aborted") return "child was interrupted";
+	if (stopReason === "max-tokens") return "child reached its token ceiling";
+	if (stopReason === "refusal") return "child declined the task";
+	return `child ended with ${stopReason}`;
 }
 
 function lastTurnStopReason(
@@ -414,19 +617,6 @@ function lastTurnStopReason(
 	return "error";
 }
 
-function lastAssistantText(session: Session): string {
-	const events = session.snapshotEvents();
-	for (let index = events.length - 1; index >= 0; index -= 1) {
-		const event = events[index];
-		if (event.type !== "assistant/message") continue;
-		return event.data.message.content
-			.filter((block) => block.type === "text")
-			.map((block) => block.text)
-			.join("");
-	}
-	return "";
-}
-
 function resolveCwd(value: string | undefined, name: string): string {
 	if (value === undefined || value.trim() === "") {
 		throw new Error(
@@ -435,4 +625,20 @@ function resolveCwd(value: string | undefined, name: string): string {
 	}
 	const resolved = isAbsolute(value) ? value : resolve(value);
 	return resolved;
+}
+
+function runtimeSnapshot(runtime: ProviderRuntimeOptions): AgentPortRuntimeSnapshot {
+	return {
+		...(runtime.systemPrompt === undefined ? {} : { systemPrompt: runtime.systemPrompt }),
+		...(runtime.appendSystemPrompt === undefined
+			? {}
+			: { appendSystemPrompt: runtime.appendSystemPrompt }),
+		...(runtime.persona === undefined ? {} : { persona: runtime.persona }),
+		...(runtime.skills === undefined ? {} : { skills: [...runtime.skills] }),
+		...(runtime.tools === undefined ? {} : { tools: [...runtime.tools] }),
+		...(runtime.model === undefined ? {} : { model: runtime.model }),
+		...(runtime.reasoningEffort === undefined
+			? {}
+			: { reasoningEffort: runtime.reasoningEffort }),
+	};
 }

@@ -34,6 +34,7 @@ type JsonObject = Record<string, unknown>;
 export class CodexAdapter implements ExternalAdapter {
 	readonly id = "codex";
 	readonly label = "Codex";
+	readonly supportsModel = true;
 	readonly #ctx: Context;
 	readonly #live = new Map<string, LiveCodex>();
 	readonly #sinks = new Map<string, CodexSink>();
@@ -53,12 +54,15 @@ export class CodexAdapter implements ExternalAdapter {
 		this.#permission = readPermission(options.permissionMode);
 		const launched = await this.#launch(options, cwd);
 		const peer = launched.peer;
+		const developerInstructions = codexDeveloperInstructions(options);
 		try {
 			const response = await peer.request("thread/start", {
 				cwd,
 				ephemeral: false,
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
+				...(options.systemPrompt === undefined ? {} : { baseInstructions: options.systemPrompt }),
+				...(developerInstructions === undefined ? {} : { developerInstructions }),
 			});
 			const threadId = readThreadId(response);
 			this.#live.set(threadId, { peer, process: launched.process, threadId, cwd });
@@ -78,12 +82,15 @@ export class CodexAdapter implements ExternalAdapter {
 		this.#permission = readPermission(options.permissionMode);
 		const launched = await this.#launch(options, cwd);
 		const peer = launched.peer;
+		const developerInstructions = codexDeveloperInstructions(options);
 		try {
 			await peer.request("thread/resume", {
 				threadId: remoteId,
 				cwd,
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
+				...(options.systemPrompt === undefined ? {} : { baseInstructions: options.systemPrompt }),
+				...(developerInstructions === undefined ? {} : { developerInstructions }),
 			});
 			this.#live.set(remoteId, { peer, process: launched.process, threadId: remoteId, cwd });
 			return { remoteId, cwd };
@@ -407,6 +414,13 @@ function toolEnd(item: JsonObject): ExternalEvent | undefined {
 		};
 	}
 	return undefined;
+}
+
+function codexDeveloperInstructions(options: ProviderRuntimeOptions): string | undefined {
+	const text = [options.appendSystemPrompt, options.persona]
+		.filter((value): value is string => value !== undefined && value.trim() !== "")
+		.join("\n\n");
+	return text === "" ? undefined : text;
 }
 
 function readThreadId(value: unknown): string {

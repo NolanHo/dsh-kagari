@@ -35,6 +35,7 @@ type JsonObject = Record<string, unknown>;
 export class ClaudeAdapter implements ExternalAdapter {
 	readonly id = "claude";
 	readonly label = "Claude Code";
+	readonly supportsModel = true;
 	readonly #ctx: Context;
 	readonly #live = new Map<string, LiveClaude>();
 
@@ -47,9 +48,9 @@ export class ClaudeAdapter implements ExternalAdapter {
 	}
 
 	async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
+		this.#warnUnattendedPermission(options);
 		const session: ExternalSession = { remoteId: randomUUID(), cwd };
 		this.#live.set(session.remoteId, { session });
-		void options;
 		return session;
 	}
 
@@ -58,10 +59,17 @@ export class ClaudeAdapter implements ExternalAdapter {
 		remoteId: string,
 		cwd: string,
 	): Promise<ExternalSession> {
+		this.#warnUnattendedPermission(options);
 		const session: ExternalSession = { remoteId, cwd };
 		this.#live.set(remoteId, { session, realSessionId: remoteId });
-		void options;
 		return session;
+	}
+
+	#warnUnattendedPermission(options: ProviderRuntimeOptions): void {
+		if (claudePermission(options.permissionMode) !== "dontAsk") return;
+		this.#ctx.logger?.warn(
+			"agentport/claude: permissionMode dontAsk denies Bash; set providers.claude.permissionMode to auto or bypassPermissions",
+		);
 	}
 
 	async *prompt(
@@ -84,6 +92,7 @@ export class ClaudeAdapter implements ExternalAdapter {
 		};
 		signal.addEventListener("abort", onAbort, { once: true });
 		const bypass = claudePermission(options.permissionMode) === "bypassPermissions";
+		const systemPrompt = claudeSystemPrompt(options);
 		const queryOptions: Options = {
 			cwd: session.cwd,
 			abortController: abort,
@@ -108,6 +117,12 @@ export class ClaudeAdapter implements ExternalAdapter {
 							}),
 					}),
 			...(options.model === undefined ? {} : { model: options.model }),
+			...(systemPrompt === undefined ? {} : { systemPrompt }),
+			...(options.skills === undefined ? {} : { skills: [...options.skills] }),
+			...(options.tools === undefined ? {} : { allowedTools: [...options.tools] }),
+			...(options.reasoningEffort === undefined
+				? {}
+				: { effort: options.reasoningEffort as Options["effort"] }),
 			...(live.realSessionId === undefined ? {} : { resume: live.realSessionId }),
 			spawnClaudeCodeProcess: (spawnOptions) => {
 				const child = this.#ctx.subprocess.spawn(
@@ -230,6 +245,17 @@ async function claudePromptInput(
 			if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
 		},
 	};
+}
+
+function claudeSystemPrompt(options: ProviderRuntimeOptions): Options["systemPrompt"] | undefined {
+	const appended = [options.appendSystemPrompt, options.persona]
+		.filter((value): value is string => value !== undefined && value.trim() !== "")
+		.join("\n\n");
+	if (options.systemPrompt !== undefined) {
+		const text = [options.systemPrompt, appended].filter((value) => value !== "").join("\n\n");
+		return text;
+	}
+	return appended === "" ? undefined : { type: "preset", preset: "claude_code", append: appended };
 }
 
 function claudePermission(mode: string | undefined): Options["permissionMode"] {
