@@ -4,8 +4,8 @@
  * Spawn uses the native spawn provider with `delivery: 'caller'`: the child
  * runs as a managed activation, but the manager does not push a settlement
  * notice to the parent. `subagent_read` is the collection point for internal
- * children; external AgentPort children use `agentport_wait` and are absent
- * from the native catalog. The request carries the optional preset, model alias, cwd, and depth; the
+ * and external children; external AgentPort children appear in the native
+ * catalog with their catalog terminal fact and label. The request carries the optional preset, model alias, cwd, and depth; the
  * child label doubles as the human-readable name.
  *
  * Interrupt cancels the child's active turn with `keepInbox: true`, so queued
@@ -17,7 +17,6 @@
  */
 
 import { appendChildName } from '../lib/name.js'
-import { isExternal, markExternal } from '../lib/state.js'
 import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
 export const name = 'kagari-spawn'
@@ -48,13 +47,14 @@ function modelOptions(models, alias) {
  * and per-call skill list ride there. The provider's adapter/harness validates
  * every field before the external process starts.
  */
-function externalAgentOptions(model, rendered, skillFilter, harness) {
+function externalAgentOptions(model, rendered, skillFilter, harness, label) {
   const agentport = {
     ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
     ...(rendered.appendSystemPrompt === undefined
       ? {}
       : { appendSystemPrompt: rendered.appendSystemPrompt }),
     ...(harness === undefined ? {} : { harness }),
+    ...(label === undefined ? {} : { label }),
     ...(typeof model === 'string' && model !== '' ? { model } : {}),
     ...(Array.isArray(skillFilter?.allow) && skillFilter.allow.length > 0
       ? { skills: [...skillFilter.allow] }
@@ -107,7 +107,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: 'spawn',
     description:
-      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal child with subagent_read; an external AgentPort child with agentport_wait (external children are absent from the native catalog). Optional: role, preset, model alias, cwd, and a human-readable name. '
+      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal or external child with subagent_read; external AgentPort children appear in the native catalog with their label and terminal fact. Optional: role, preset, model alias, cwd, and a human-readable name. '
       + describeRoles(roles),
     parameters: {
       type: 'object',
@@ -115,7 +115,7 @@ export function apply(ctx, config = {}) {
         prompt: { type: 'string', description: 'First user message / task for the child.' },
         role: { type: 'string', description: 'Configured role id; supplies the role prompt, channel, and spawn defaults. The tool description lists configured role ids.' },
         description: { type: 'string', description: 'Short display label for the child.' },
-        name: { type: 'string', description: 'Durable independent name; internal children store it in the title log. External AgentPort children report it only once their session is published.' },
+        name: { type: 'string', description: 'Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.' },
         preset: { type: 'string', description: 'Preset id for an internal child composition; omission joins the parent preset. External roles reject it.' },
         model: { type: 'string', description: 'Model alias for internal roles, or adapter model id for external roles.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
@@ -145,7 +145,7 @@ export function apply(ctx, config = {}) {
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `spawned ${value.childId}; collect with subagent_read (internal) or agentport_wait (external)`,
+        text: `spawned ${value.childId}; collect with subagent_read`,
       }],
     },
     presentCall(args) {
@@ -195,9 +195,6 @@ export function apply(ctx, config = {}) {
       if (external && args.preset !== undefined) {
         throw new Error(`spawn: role "${role.id}" is external; "preset" is not supported`)
       }
-      if (external && childName !== undefined) {
-        throw new Error('spawn: "name" is not supported for external AgentPort children; use the AgentPort child record')
-      }
       const externalTarget = external ? parseExternalBackend(role.backend) : undefined
       const providerName = externalTarget === undefined ? 'spawn' : externalTarget.provider
       const provider = typeof ctx.subagents.getProvider === 'function'
@@ -220,9 +217,11 @@ export function apply(ctx, config = {}) {
           external ? { systemPrompt: true, appendSystemPrompt: true } : provider?.capabilities ?? {},
         )
       const requestedLabel = args.description ?? role?.description ?? role?.name ?? childName ?? role?.id
-      const label = typeof requestedLabel === 'string' && requestedLabel.trim() !== ''
-        ? requestedLabel.trim()
-        : 'kagari child'
+      const label = external && childName !== undefined
+        ? childName
+        : (typeof requestedLabel === 'string' && requestedLabel.trim() !== ''
+          ? requestedLabel.trim()
+          : 'kagari child')
       const selectedPreset = external ? undefined : args.preset ?? role?.preset
       const selectedCwd = args.cwd ?? role?.cwd
       // A role may tighten the deployment depth cap, never raise it.
@@ -230,7 +229,7 @@ export function apply(ctx, config = {}) {
         ? maxDepth
         : Math.min(role.maxDepth, maxDepth)
       const agentOptions = external
-        ? externalAgentOptions(args.model ?? role?.model, rendered, role?.skillFilter, externalTarget?.harness)
+        ? externalAgentOptions(args.model ?? role?.model, rendered, role?.skillFilter, externalTarget?.harness, childName)
         : modelOptions(models, args.model ?? role?.model ?? defaultModel)
       const request = {
         prompt: [{ type: 'text', text: rendered.prompt }],
@@ -257,17 +256,14 @@ export function apply(ctx, config = {}) {
       // The caller owns collection; the activation result must not surface as
       // an unhandled rejection when the child settles.
       started.result.then(() => {}, () => {})
-      if (external) markExternal(started.childId)
-      // External AgentPort publication can be deferred one microtask/tick; wait
-      // one tick before resolving the child when a name must be persisted.
-      if (childName !== undefined && external) await new Promise(resolve => setTimeout(resolve, 0))
-      const persistedName = childName === undefined
+      const persistedName = childName === undefined || external
         ? undefined
         : appendChildName(ctx, ctx.agents.get(started.childId), childName)
+      const reportedName = external ? childName : persistedName
       return {
         childId: started.childId,
         external: external === true,
-        ...(persistedName === undefined ? {} : { name: persistedName }),
+        ...(reportedName === undefined ? {} : { name: reportedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
       }
     },
@@ -300,9 +296,6 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const parent = exec.agent
       if (parent === undefined) throw new Error('interrupt requires a calling agent')
-      if (isExternal(args.subagent_id)) {
-        throw new Error(`interrupt: external AgentPort child; use agentport_interrupt: ${args.subagent_id}`)
-      }
       const children = await ctx.subagents.listChildren(parent.id, exec.signal)
       if (!children.some(child => child.id === args.subagent_id)) {
         throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`)

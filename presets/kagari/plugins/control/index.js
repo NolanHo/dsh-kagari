@@ -2,9 +2,8 @@
  * `kagari-control` — model-facing send_message and list operations.
  *
  * send_message is a thin adapter over the native continuation manager; list
- * projects the direct-child or descendant catalog and hides one-shot/external
- * entries that cannot be continued. The scheduler owns these names so the
- * model never has to choose between native control tools and kagari verbs.
+ * projects the direct-child or descendant catalog. One-shot native entries are
+ * hidden; external AgentPort rows stay listable with their AgentPort label.
  */
 
 import { readChildName } from '../lib/name.js'
@@ -26,8 +25,8 @@ async function project(ctx, entry, position, signal) {
       ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
     }
   }
-  if (entry.mode !== 'continuable') return undefined
-  const name = await readChildName(ctx, entry.id, signal)
+  if (entry.mode !== 'continuable' && entry.source !== 'external') return undefined
+  const name = entry.source === 'external' ? entry.label : await readChildName(ctx, entry.id, signal)
   return {
     kind: 'child',
     id: entry.id,
@@ -43,7 +42,7 @@ function render(entries) {
   return entries.map(entry => {
     const at = entry.parent === undefined ? '' : ` parent=${entry.parent} depth=${entry.depth}`
     return entry.kind === 'child'
-      ? `${entry.id} [${entry.status}]${at} — ${entry.name === undefined ? entry.label : `${entry.name} (${entry.label})`}`
+      ? `${entry.id} [${entry.status}]${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}`
       : `${entry.id} [diagnostic: ${entry.reason}]${at}`
   }).join('\n')
 }

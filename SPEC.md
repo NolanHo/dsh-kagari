@@ -1,6 +1,6 @@
 # kagari 调度器残余收口规格
 
-- 状态: proposed
+- 状态: implemented (R1-R8; AgentPort #2 landed)
 - 日期: 2026-10-20
 - 当前基线: `5862708`（首轮修复 `045fbda` 之上，61/61 测试通过）
 - 关联: [NolanHo/dsh-agentport#2](https://github.com/NolanHo/dsh-agentport/issues/2)（external child catalog / terminal fact）
@@ -19,16 +19,16 @@
 
 ## 3. 需求
 
-### R1 external 边界
+### R1 external 边界（R8 后）
 
 - `spawn` 的 output 增加 `external: boolean`；external role 的结果为 `true`。
-- spawn 插件记录 external `childId`（进程内 state），供 read/interrupt/list 识别。
-- `subagent_read`、`interrupt` 遇到 external id 时返回 directed error；不得伪装成 native child，也不得静默跳过。
-- `list` 没有 id 入参；它的 native catalog 不包含 external child，README 明确 external 的目录查询用 `agentport_list`。
+- external child 由 AgentPort catalog bridge 合并进 native catalog：`source: external`、`label`、`terminal`、`status`。
+- `subagent_read`、`interrupt`、`list` 使用该 catalog；不再返回 directed error。
+- external `name` 映射为 AgentPort label；label 同时用于 catalog 显示与 read name。
 - native child 行为不变。
-- README 与工具描述保持“internal 用 subagent_read，external 用 agentport_wait”的同一表述。
+- README 与工具描述保持“internal 与 external 都由 subagent_read 收集”的同一表述。
 
-**验收**: external spawn → `external:true`；对它的 id 调 read/interrupt → 错误包含 `agentport_wait`；`list` 不包含 external；native child 仍正常。
+**验收**: external spawn → `external:true`；read 返回 catalog terminal；interrupt 取消 external；list 包含 external 行与 label；native child 仍正常。
 
 ### R2 internal `appendSystem`
 
@@ -86,17 +86,17 @@
 
 **验收**: 测试覆盖上述五步；旧实现（返回 stale settlement）在该测试下失败。
 
-### R8 AgentPort 集成（依赖 issue #2）
+### R8 AgentPort 集成（已落地）
 
-issue #2 落地后，kagari 删除 R1 的 directed error 分支，改为：
+issue #2 已关闭。kagari 直接使用 catalog bridge，不再维护临时 external-id state 或 directed error：
 
-- `subagent_read` 通过 provider/catalog 读取 external child 的 TerminalFact；
-- `interrupt` 通过 provider 的 interrupt 语义；
-- `list` 返回 native + external union；
-- external `name` 使用 AgentPort label；
-- external role 配置 `backend: agentport:<adapter>:<harness>`，并在部署 profile 中验证一次真实 spawn + wait。
+- `subagent_read` 优先读取 catalog `terminal`，其次读 native session log；external `label` 作为 result name。
+- `interrupt` 对 external catalog 行使用 bridge Agent 的 cancel（keepInbox）。
+- `list` 包含 external 行；label 作为 name；不再隐藏 `mode: external`。
+- external `name` 映射为 `agentOptions.agentport.label`，request label 与 agentOptions label 一致。
+- external role 配置与部署烟雾仍按 profile 执行。
 
-**验收**: issue #2 的 acceptance 通过后，external child 在三个 native 操作上的行为与 internal child 一致或有明确的能力差异；external role 的部署烟雾通过。
+**验收**: AgentPort 24/24 测试通过；kagari 测例覆盖 external terminal read、external interrupt、external label、external list。
 
 ## 4. 测试矩阵
 

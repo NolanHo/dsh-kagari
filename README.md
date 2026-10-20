@@ -16,11 +16,11 @@
 | send_message | `send_message` | 按 id 投递后续消息 |
 | read | `subagent_read` | 等待任一目标结算，返回结束原因、子会话原文与持久 name；已结算目标立即返回 |
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
-| list | `list` | 查询 native 会话目录（children / descendants）；external 子会话用 `agentport_list` |
+| list | `list` | 查询 native + external 会话目录（children / descendants）；external 行带 AgentPort label |
 
 `spawn` 使用 `delivery: caller`：管理器不向父会话推送结算通知。
-internal 子会话由 `subagent_read` 收集；external AgentPort 子会话由
-`agentport_wait` 收集，且不在 native catalog 中。
+internal 与 external 子会话都由 `subagent_read` / `interrupt` / `list` 访问；
+external 的 terminal fact 与 label 由 AgentPort catalog 提供。
 已结束的子会话从持久日志读取，运行中的子会话通过 scoped `subagent/end`
 事件观察。
 
@@ -94,10 +94,10 @@ presets/kagari/
 - `backend` 默认 `internal`；`agentport:<adapter>[:<harness>]` 走 AgentPort
   的 provider：角色 prompt 的 `system`/`appendSystem` 通过
   `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call
-  skills；`model` 是 adapter 的 model id（不走 internal 别名表）。外部子级用
-  AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`
-  继续或中断。external 子级不在 native catalog 中：结果用 `agentport_wait`
-  收，native `subagent_read` / `interrupt` / `list` 看不到它们。
+  skills；`model` 是 adapter 的 model id（不走 internal 别名表）。external 子级
+  现在进入 native catalog（`source: external`），`subagent_read` / `interrupt` /
+  `list` 直接可访问；AgentPort 的 `agentport_send` / `agentport_wait` /
+  `agentport_interrupt` 仍可用于原始控制。
   external 角色不接受 `preset` / `maxDepth`（AgentPort harness 拥有组装与
   depth），`skillFilter` 只支持 `allow`。
 - 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
@@ -123,9 +123,8 @@ external 角色把 `backend` 指向 AgentPort provider 即可：
 ```
 
 它的 `model` 是 adapter model id，不走 internal alias；`skillFilter.allow`
-会变成 per-call `skills`。external 子级用 `agentport_wait` 收结果，继续/中断用
-AgentPort 的 `agentport_send` / `agentport_wait` / `agentport_interrupt`；
-native `subagent_read` / `interrupt` / `list` 不覆盖它们。
+会变成 per-call `skills`。external 子级进入 native catalog，`subagent_read` /
+`interrupt` / `list` 可直接使用；`name` 映射为 AgentPort label。
 
 ## 安装与生效
 

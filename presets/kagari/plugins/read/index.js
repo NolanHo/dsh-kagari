@@ -8,13 +8,14 @@
  * 600000 ms) and returns the ids still running.
  *
  * The kagari spawn path is caller-delivered, so no settlement notification is
- * pushed; this tool is the collection point for internal children. An external
- * AgentPort child is collected with `agentport_wait`. The host's own
+ * pushed; this tool is the collection point for internal and external children.
+ * External terminal facts and labels come from the AgentPort catalog; the
+ * AgentPort tools remain available for raw send/wait. The host's own
  * notification path remains independent and is not suppressed by this tool.
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
-import { isExternal, markRead } from '../lib/state.js'
+import { markRead } from '../lib/state.js'
 
 export const name = 'kagari-read'
 
@@ -138,6 +139,20 @@ export async function readTerminal(ctx, id, signal) {
     return { found: true, fact }
   } finally {
     await handle.close()
+  }
+}
+
+/** Convert an AgentPort catalog terminal fact into the read result shape. */
+function terminalFact(terminal, id) {
+  return {
+    sessionId: terminal.sessionId ?? id,
+    outcome: terminal.outcome,
+    stopReason: terminal.stopReason,
+    output: terminal.output,
+    ...(terminal.failure === undefined ? {} : { failure: terminal.failure }),
+    ...(terminal.turn === undefined ? {} : { turn: terminal.turn }),
+    ...(terminal.usage === undefined ? {} : { usage: terminal.usage }),
+    ...(terminal.wallClockMs === undefined ? {} : { wallClockMs: terminal.wallClockMs }),
   }
 }
 
@@ -287,14 +302,16 @@ export function apply(ctx) {
       if (parent === undefined) throw new Error('subagent_read requires a calling agent')
 
       const children = await ctx.subagents.listChildren(parent.id, exec.signal)
-      const known = new Set(children.map(entry => entry.id))
+      const entries = new Map(children.map(entry => [entry.id, entry]))
+      const known = new Set(entries.keys())
       const unknown = ids.filter(id => !known.has(id))
-      const external = unknown.filter(id => isExternal(id))
-      if (external.length > 0) {
-        throw new Error(`subagent_read: external AgentPort child; collect with agentport_wait: ${external.join(', ')}`)
-      }
       if (unknown.length > 0) {
         throw new Error(`subagent_read: not a direct child of this agent: ${unknown.join(', ')}`)
+      }
+      /** Catalog terminal fact for an external AgentPort child, if present. */
+      const catalogFact = (id) => {
+        const terminal = entries.get(id)?.terminal
+        return terminal === undefined ? undefined : terminalFact(terminal, id)
       }
 
       const results = []
@@ -302,6 +319,12 @@ export function apply(ctx) {
       for (const id of ids) {
         if (statusOf(ctx, id) === 'running') {
           pending.add(id)
+          continue
+        }
+        const catalog = catalogFact(id)
+        if (catalog !== undefined) {
+          results.push(catalog)
+          settled.delete(id)
           continue
         }
         const observed = settled.get(id)
@@ -319,7 +342,8 @@ export function apply(ctx) {
       if (results.length > 0 || pending.size === 0) {
         for (const result of results) {
           if (result.name === undefined) {
-            const name = await readChildName(ctx, result.sessionId, exec.signal)
+            const name = entries.get(result.sessionId)?.label
+              ?? await readChildName(ctx, result.sessionId, exec.signal)
             if (name !== undefined) result.name = name
           }
         }
@@ -348,14 +372,17 @@ export function apply(ctx) {
           if (typeof id !== 'string' || !pending.has(id)) return
           pending.delete(id)
           clearTimeout(timer)
-          readTerminal(ctx, id, exec.signal)
-            .then(terminal => terminal.found ? terminal.fact : factOfEnd(info))
-            .catch(() => factOfEnd(info))
-            .then(fact => {
-              settled.delete(id)
-              results.push(fact)
-              finish(collected({ results, running: [...pending], timedOut: false }))
-            })
+          const catalog = catalogFact(id)
+          const factPromise = catalog === undefined
+            ? readTerminal(ctx, id, exec.signal)
+                .then(terminal => terminal.found ? terminal.fact : factOfEnd(info))
+                .catch(() => factOfEnd(info))
+            : Promise.resolve(catalog)
+          factPromise.then(fact => {
+            settled.delete(id)
+            results.push(fact)
+            finish(collected({ results, running: [...pending], timedOut: false }))
+          })
         }
 
         // The event may have landed between the initial scan and this listener.
@@ -363,6 +390,13 @@ export function apply(ctx) {
         // is stale and must not be returned.
         for (const id of [...pending]) {
           if (statusOf(ctx, id) === 'running') continue
+          const catalog = catalogFact(id)
+          if (catalog !== undefined) {
+            pending.delete(id)
+            settled.delete(id)
+            results.push(catalog)
+            continue
+          }
           const observed = settled.get(id)
           if (observed === undefined) continue
           const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))

@@ -8,6 +8,10 @@ const exec = () => ({ agent: parent, signal: new AbortController().signal })
 function harness(options = {}) {
   const tools = new Map()
   let sent
+  const children = options.children ?? [
+    { id: 'child-1', mode: 'continuable', label: 'worker' },
+    { id: 'one-shot-1', mode: 'one-shot' },
+  ]
   const ctx = {
     tools: { register(definition) { tools.set(definition.name, definition) } },
     subagents: {
@@ -15,12 +19,7 @@ function harness(options = {}) {
         sent = { sender, id, content, options }
         return 'message-1'
       },
-      async listChildren() {
-        return [
-          { id: 'child-1', mode: 'continuable', label: 'worker' },
-          { id: 'one-shot-1', mode: 'one-shot' },
-        ]
-      },
+      async listChildren() { return children },
       async listDescendants() {
         return [
           { id: 'child-1', mode: 'continuable', label: 'worker', parentId: 'parent-1', depth: 1 },
@@ -73,6 +72,17 @@ test('list carries a durable name beside the label', async () => {
   assert.equal(card.card, 'generic')
   assert.equal(card.title, 'Sessions')
   assert.match(card.content[0].text, /worker-a \(worker\)/)
+})
+
+test('list includes external AgentPort rows with their label', async () => {
+  const h = harness({
+    children: [{ id: 'ext-1', mode: 'external', source: 'external', label: 'ext-name' }],
+  })
+  const out = await h.tools.get('list').execute({}, exec())
+  assert.deepEqual(out, [
+    { kind: 'child', id: 'ext-1', label: 'ext-name', name: 'ext-name', status: 'inactive' },
+  ])
+  assert.match(h.tools.get('list').output.render({}, out)[0].text, /ext-name/)
 })
 
 test('list descendants carries parent and depth', async () => {

@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/spawn/index.js'
 import { appendChildName } from '../presets/kagari/plugins/lib/name.js'
-import { markExternal } from '../presets/kagari/plugins/lib/state.js'
 
 const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
@@ -497,12 +496,16 @@ test('rejects internal appendSystem without a provider append slot', async () =>
   )
 })
 
-test('rejects name on external roles', async () => {
-  const h = harness({ roles: { remote: { prompt: 'role', backend: 'agentport:codex', channel: 'appendSystem' } } })
-  await assert.rejects(
-    h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', name: 'n1' }, exec()),
-    /"name" is not supported/,
-  )
+test('maps external name to the AgentPort label', async () => {
+  const h = harness({
+    childId: 'ext-child',
+    roles: { remote: { prompt: 'role', backend: 'agentport:codex', channel: 'appendSystem' } },
+  })
+  const out = await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', name: 'n1' }, exec())
+  const activation = h.getActivation()
+  assert.equal(out.name, 'n1')
+  assert.equal(activation.label, 'n1')
+  assert.equal(activation.request.agentOptions.agentport.label, 'n1')
 })
 
 test('interrupt reports false when the child stops during cancel', async () => {
@@ -511,13 +514,11 @@ test('interrupt reports false when the child stops during cancel', async () => {
   assert.deepEqual(out, { interrupted: false, childId: 'child-1' })
 })
 
-test('interrupt directs external ids to agentport_interrupt', async () => {
-  markExternal('ext-1')
-  const h = harness()
-  await assert.rejects(
-    h.tools.get('interrupt').execute({ subagent_id: 'ext-1' }, exec()),
-    /agentport_interrupt/,
-  )
+test('interrupts an external child from the catalog', async () => {
+  const h = harness({ childId: 'ext-child' })
+  const out = await h.tools.get('interrupt').execute({ subagent_id: 'ext-child' }, exec())
+  assert.deepEqual(out, { interrupted: true, childId: 'ext-child' })
+  assert.deepEqual(h.getCancelled(), { cause: { kind: 'user' }, options: { keepInbox: true } })
 })
 
 test('normalizes the fallback title without the title service', () => {
