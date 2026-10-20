@@ -142,6 +142,11 @@
         source: subagents/reviewer
         channel: system
         description: 代码变更的独立只读审查——正确性与需求符合度
+      reviewer_claude:
+        source: subagents/reviewer
+        backend: agentport:claude
+        channel: appendSystem
+        description: Claude Code 外部审查——独立第二意见
       code-quality-reviewer:
         source: subagents/code-quality-reviewer
         channel: system
