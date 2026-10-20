@@ -5,7 +5,7 @@ import {
   factOfEnd,
   textOf,
 } from '../presets/kagari/plugins/read/index.js'
-import { forgetRead, lastReadAt } from '../presets/kagari/plugins/lib/state.js'
+import { forgetRead, lastReadAt, markExternal } from '../presets/kagari/plugins/lib/state.js'
 
 const exec = () => ({ agent: { id: 'parent' }, signal: new AbortController().signal })
 
@@ -243,6 +243,15 @@ test('surfaces an unreadable session log instead of a missing turn', async () =>
   const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
   assert.equal(out.results[0].outcome, 'failure')
   assert.match(out.results[0].failure.message, /session log unreadable: disk gone/)
+})
+
+test('directs external ids to agentport_wait', async () => {
+  markExternal('ext-read')
+  const h = harness()
+  await assert.rejects(
+    h.tool().execute({ subagent_ids: ['ext-read'] }, exec()),
+    /agentport_wait/,
+  )
 })
 
 test('rejects ids that are not direct children', async () => {

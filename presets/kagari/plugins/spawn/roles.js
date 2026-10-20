@@ -45,7 +45,7 @@ function optionalString(id, field, value) {
   return value
 }
 
-function readRolePrompt(id, spec) {
+function readRolePrompt(id, spec, root) {
   const hasPrompt = spec.prompt !== undefined
   const hasSource = spec.source !== undefined
   if (hasPrompt === hasSource) {
@@ -60,7 +60,7 @@ function readRolePrompt(id, spec) {
   if (typeof spec.source !== 'string' || spec.source.trim() === '') {
     throw roleError(id, '"source" must be a non-empty path')
   }
-  const source = isAbsolute(spec.source) ? spec.source : resolve(PRESET_ROOT, spec.source)
+  const source = isAbsolute(spec.source) ? spec.source : resolve(root, spec.source)
   let file = source
   try {
     if (statSync(source).isDirectory()) file = resolve(source, 'PERSONA.md')
@@ -78,11 +78,12 @@ function readRolePrompt(id, spec) {
  * @param {unknown} raw - the `roles` config object.
  * @returns {Map<string, Readonly<object>>} roles by id.
  */
-export function loadRoles(raw) {
+export function loadRoles(raw, options = {}) {
   if (raw === undefined) return new Map()
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('kagari-spawn: "roles" must be an object keyed by role id')
   }
+  const root = options.root === undefined ? PRESET_ROOT : resolve(PRESET_ROOT, options.root)
   const roles = new Map()
   for (const [id, spec] of Object.entries(raw)) {
     if (id.trim() === '') throw new Error('kagari-spawn: role id must be non-empty')
@@ -124,7 +125,7 @@ export function loadRoles(raw) {
     const name = optionalString(id, 'name', spec.name)
     roles.set(id, Object.freeze({
       id,
-      prompt: readRolePrompt(id, spec),
+      prompt: readRolePrompt(id, spec, root),
       channel,
       backend,
       ...(optionalString(id, 'model', spec.model) === undefined

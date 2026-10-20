@@ -11,6 +11,28 @@
 /** Standard session event carrying the child's durable name/title. */
 export const KAGARI_NAME_EVENT = 'session/title'
 
+/** UTF-8 byte budget for the old-host fallback path. */
+const FALLBACK_MAX_TITLE_BYTES = 120
+
+/**
+ * Minimal fallback normalization for hosts without the title service.
+ * Mirrors the host's trim/whitespace/UTF-8 truncation; it does not strip
+ * terminal escape controls, which only the host title service guarantees.
+ */
+function normalizeFallbackTitle(name) {
+  const text = name.replace(/\s+/gu, ' ').trim()
+  if (Buffer.byteLength(text, 'utf8') <= FALLBACK_MAX_TITLE_BYTES) return text
+  let used = 0
+  let output = ''
+  for (const character of text) {
+    const bytes = Buffer.byteLength(character, 'utf8')
+    if (used + bytes > FALLBACK_MAX_TITLE_BYTES) break
+    output += character
+    used += bytes
+  }
+  return output.trimEnd()
+}
+
 /**
  * Persist one durable name through the host title service when available.
  * @param {object} ctx - host context carrying the optional sessionTitle service.
@@ -30,13 +52,15 @@ export function appendChildName(ctx, agent, name) {
       // reports a name only when one of the two paths returns a title.
     }
   }
+  const fallbackTitle = normalizeFallbackTitle(title)
+  if (fallbackTitle === '') return undefined
   try {
     agent.session.append(KAGARI_NAME_EVENT, {
-      title,
+      title: fallbackTitle,
       messageSeqs: [],
       source: { kind: 'user' },
     })
-    return title
+    return fallbackTitle
   } catch (error) {
     // A child that settled before the append is not a spawn failure; the name
     // is simply not reported as persisted.

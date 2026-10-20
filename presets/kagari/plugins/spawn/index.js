@@ -17,6 +17,7 @@
  */
 
 import { appendChildName } from '../lib/name.js'
+import { isExternal, markExternal } from '../lib/state.js'
 import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
 export const name = 'kagari-spawn'
@@ -101,7 +102,7 @@ export function apply(ctx, config = {}) {
   if (defaultModel !== undefined && !models.some(entry => entry.alias === defaultModel)) {
     throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`)
   }
-  const roles = loadRoles(config.roles)
+  const roles = loadRoles(config.roles, { root: config.rolesRoot })
 
   ctx.tools.register({
     name: 'spawn',
@@ -128,6 +129,7 @@ export function apply(ctx, config = {}) {
         required: ['childId'],
         properties: {
           childId: { type: 'string' },
+          external: { type: 'boolean' },
           name: { type: 'string' },
           messageId: { type: 'string' },
         },
@@ -193,6 +195,9 @@ export function apply(ctx, config = {}) {
       if (external && args.preset !== undefined) {
         throw new Error(`spawn: role "${role.id}" is external; "preset" is not supported`)
       }
+      if (external && childName !== undefined) {
+        throw new Error('spawn: "name" is not supported for external AgentPort children; use the AgentPort child record')
+      }
       const externalTarget = external ? parseExternalBackend(role.backend) : undefined
       const providerName = externalTarget === undefined ? 'spawn' : externalTarget.provider
       const provider = typeof ctx.subagents.getProvider === 'function'
@@ -200,6 +205,10 @@ export function apply(ctx, config = {}) {
         : undefined
       if (external && provider === undefined) {
         throw new Error(`spawn: role "${role.id}" targets "${role.backend}", but that provider is not registered`)
+      }
+      if (!external && role?.channel === 'appendSystem'
+        && provider?.capabilities?.appendSystemPrompt !== true) {
+        throw new Error(`spawn: role "${role.id}" uses appendSystem, but provider "spawn" exposes no append slot`)
       }
       const rendered = role === undefined
         ? { prompt: args.prompt }
@@ -248,6 +257,7 @@ export function apply(ctx, config = {}) {
       // The caller owns collection; the activation result must not surface as
       // an unhandled rejection when the child settles.
       started.result.then(() => {}, () => {})
+      if (external) markExternal(started.childId)
       // External AgentPort publication can be deferred one microtask/tick; wait
       // one tick before resolving the child when a name must be persisted.
       if (childName !== undefined && external) await new Promise(resolve => setTimeout(resolve, 0))
@@ -256,6 +266,7 @@ export function apply(ctx, config = {}) {
         : appendChildName(ctx, ctx.agents.get(started.childId), childName)
       return {
         childId: started.childId,
+        external: external === true,
         ...(persistedName === undefined ? {} : { name: persistedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
       }
@@ -289,6 +300,9 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const parent = exec.agent
       if (parent === undefined) throw new Error('interrupt requires a calling agent')
+      if (isExternal(args.subagent_id)) {
+        throw new Error(`interrupt: external AgentPort child; use agentport_interrupt: ${args.subagent_id}`)
+      }
       const children = await ctx.subagents.listChildren(parent.id, exec.signal)
       if (!children.some(child => child.id === args.subagent_id)) {
         throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`)
@@ -304,7 +318,7 @@ export function apply(ctx, config = {}) {
         // not an interrupted turn.
         return { interrupted: false, childId: args.subagent_id }
       }
-      return { interrupted: true, childId: args.subagent_id }
+      return { interrupted: child.status !== 'idle', childId: args.subagent_id }
     },
   })
 }

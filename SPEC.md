@@ -23,11 +23,12 @@
 
 - `spawn` 的 output 增加 `external: boolean`；external role 的结果为 `true`。
 - spawn 插件记录 external `childId`（进程内 state），供 read/interrupt/list 识别。
-- `subagent_read`、`interrupt`、`list` 遇到 external id 时返回 directed error；不得伪装成 native child，也不得静默跳过。
+- `subagent_read`、`interrupt` 遇到 external id 时返回 directed error；不得伪装成 native child，也不得静默跳过。
+- `list` 没有 id 入参；它的 native catalog 不包含 external child，README 明确 external 的目录查询用 `agentport_list`。
 - native child 行为不变。
 - README 与工具描述保持“internal 用 subagent_read，external 用 agentport_wait”的同一表述。
 
-**验收**: external spawn → `external:true`；对它的 id 调三个 native 操作 → 错误包含 `agentport_wait`；native child 仍正常。
+**验收**: external spawn → `external:true`；对它的 id 调 read/interrupt → 错误包含 `agentport_wait`；`list` 不包含 external；native child 仍正常。
 
 ### R2 internal `appendSystem`
 

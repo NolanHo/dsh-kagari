@@ -16,7 +16,7 @@
 | send_message | `send_message` | 按 id 投递后续消息 |
 | read | `subagent_read` | 等待任一目标结算，返回结束原因、子会话原文与持久 name；已结算目标立即返回 |
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
-| list | `list` | 查询会话目录（children / descendants） |
+| list | `list` | 查询 native 会话目录（children / descendants）；external 子会话用 `agentport_list` |
 
 `spawn` 使用 `delivery: caller`：管理器不向父会话推送结算通知。
 internal 子会话由 `subagent_read` 收集；external AgentPort 子会话由
@@ -62,9 +62,10 @@ presets/kagari/
 ```yaml
 - id: kagari-spawn
   config:
+    rolesRoot: ../../../nolanho-harness
     roles:
       reviewer:
-        source: ../../../nolanho-harness/subagents/reviewer
+        source: subagents/reviewer
         channel: system
         model: deepseek-flash
         description: Reviewer
@@ -87,7 +88,9 @@ presets/kagari/
   `deepseek-v4-pro` / `gpt-6-sol` / `macaron-v1-venti`；这些 internal alias
   不适用于 external role，external 的 `model` 是 adapter model id，且不套
   defaultModel。`models` 条目在加载时校验（非空 alias/provider/model、alias
-  唯一），非法 `maxDepth` 直接失败。
+  唯一），非法 `maxDepth` 直接失败。角色 `source` 是绝对路径或相对
+  `kagari-spawn.config.rolesRoot`（默认 preset root）；默认预设把 root 指向
+  sibling `nolanho-harness`。
 - `backend` 默认 `internal`；`agentport:<adapter>[:<harness>]` 走 AgentPort
   的 provider：角色 prompt 的 `system`/`appendSystem` 通过
   `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call
@@ -113,7 +116,7 @@ external 角色把 `backend` 指向 AgentPort provider 即可：
 
 ```yaml
       reviewer_codex:
-        source: ../../../nolanho-harness/subagents/reviewer
+        source: subagents/reviewer
         backend: agentport:codex       # 或 agentport:codex:<harness>
         channel: appendSystem
         model: <codex adapter model id>

@@ -8,10 +8,14 @@ import { loadRoles } from '../presets/kagari/plugins/spawn/roles.js'
 test('loads the shipped role registry from relative sources', { skip: !existsSync(new URL('../../nolanho-harness', import.meta.url)) }, () => {
   const preset = loadPreset()
   const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
-  const roles = loadRoles(spawn.config.roles)
+  const roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot })
   assert.equal(roles.size, 8)
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id)
   assert.equal(roles.get('reviewer').channel, 'system')
+  assert.throws(
+    () => loadRoles({ bad: { source: 'subagents/missing' } }, { root: '/nonexistent-root' }),
+    /cannot read source/,
+  )
 })
 
 test('loads the kagari preset definition from the YAML sources', () => {

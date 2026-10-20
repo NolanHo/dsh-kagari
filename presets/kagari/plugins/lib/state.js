@@ -9,6 +9,9 @@
 /** childId -> last successful read timestamp (Unix ms). */
 const reads = new Map()
 
+/** childId set for external AgentPort children; the native catalog does not include them. */
+const externalChildren = new Set()
+
 /** Record that the parent collected this child's terminal fact. */
 export function markRead(childId, at = Date.now()) {
   if (typeof childId === 'string') reads.set(childId, at)
@@ -22,4 +25,14 @@ export function lastReadAt(childId) {
 /** Forget a child once it leaves the running set. */
 export function forgetRead(childId) {
   reads.delete(childId)
+}
+
+/** Record that this child was started through an external AgentPort provider. */
+export function markExternal(childId) {
+  if (typeof childId === 'string') externalChildren.add(childId)
+}
+
+/** Whether the child was started through an external AgentPort provider. */
+export function isExternal(childId) {
+  return externalChildren.has(childId)
 }

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/spawn/index.js'
+import { appendChildName } from '../presets/kagari/plugins/lib/name.js'
+import { markExternal } from '../presets/kagari/plugins/lib/state.js'
 
 const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
@@ -14,6 +16,8 @@ function harness(options = {}) {
   const renames = []
   let activation
   let cancelled
+  let childStatus = options.childStatus ?? 'running'
+  const childId = options.childId ?? 'child-1'
   const capabilities = options.capabilities ?? {}
   const sessionTitle = options.sessionTitle === true
     ? {
@@ -46,21 +50,22 @@ function harness(options = {}) {
       async startActivation(spec) {
         activation = spec
         return {
-          childId: 'child-1',
+          childId,
           messageId: 'message-1',
           result: Promise.resolve({ stopReason: 'completed', output: [] }),
           dispose: async () => {},
         }
       },
-      async listChildren() { return [{ id: 'child-1' }] },
+      async listChildren() { return [{ id: childId }] },
     },
     agents: {
       get(id) {
-        if (id !== 'child-1') return undefined
+        if (id !== childId) return undefined
         return {
-          status: options.childStatus ?? 'running',
+          get status() { return childStatus },
           cancel(cause, cancelOptions) {
             if (options.cancelThrows === true) throw new Error('child is not running')
+            if (options.cancelSetsStatus !== undefined) childStatus = options.cancelSetsStatus
             cancelled = { cause, options: cancelOptions }
           },
           session: {
@@ -87,7 +92,7 @@ function harness(options = {}) {
 test('spawns a caller-delivered native activation', async () => {
   const h = harness()
   const out = await h.tools.get('spawn').execute({ prompt: 'do work', description: 'worker' }, exec())
-  assert.deepEqual(out, { childId: 'child-1', messageId: 'message-1' })
+  assert.deepEqual(out, { childId: 'child-1', external: false, messageId: 'message-1' })
   const activation = h.getActivation()
   assert.equal(activation.provider, 'spawn')
   assert.equal(activation.delivery, 'caller')
@@ -209,7 +214,7 @@ test('system channels require provider capability and pass the prompt separately
   const without = harness({ roles: { reviewer: appendRole } })
   await assert.rejects(
     without.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec()),
-    /appendSystemPrompt/,
+    /exposes no append slot/,
   )
 
   const append = harness({
@@ -249,6 +254,7 @@ test('rejects unknown roles and unregistered external backends', async () => {
 
 test('spawns an external role through AgentPort prompt channels', async () => {
   const h = harness({
+    childId: 'ext-child',
     roles: {
       remote: {
         prompt: 'Role rules',
@@ -258,8 +264,9 @@ test('spawns an external role through AgentPort prompt channels', async () => {
       },
     },
   })
-  await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  const out = await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
   const activation = h.getActivation()
+  assert.equal(out.external, true)
   assert.equal(activation.provider, 'agentport:codex')
   assert.equal(activation.label, 'remote')
   assert.deepEqual(activation.request.prompt, [{ type: 'text', text: 'task' }])
@@ -279,6 +286,7 @@ test('spawns an external role through AgentPort prompt channels', async () => {
 
 test('external roles support system and user channels', async () => {
   const system = harness({
+    childId: 'ext-child',
     roles: {
       remote: {
         prompt: 'Role rules',
@@ -293,6 +301,7 @@ test('external roles support system and user channels', async () => {
   })
 
   const user = harness({
+    childId: 'ext-child',
     defaultModel: 'slow',
     roles: {
       remote: {
@@ -403,6 +412,7 @@ test('persists the child name through the title service when available', async (
 
 test('passes an AgentPort harness suffix and rejects internal-only options', async () => {
   const h = harness({
+    childId: 'ext-child',
     roles: {
       remote: {
         prompt: 'Role rules',
@@ -477,6 +487,49 @@ test('interrupt reports false when the cancel races a stop', async () => {
   const h = harness({ cancelThrows: true })
   const out = await h.tools.get('interrupt').execute({ subagent_id: 'child-1' }, exec())
   assert.deepEqual(out, { interrupted: false, childId: 'child-1' })
+})
+
+test('rejects internal appendSystem without a provider append slot', async () => {
+  const h = harness({ roles: { reviewer: { prompt: 'Role', channel: 'appendSystem' } } })
+  await assert.rejects(
+    h.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec()),
+    /exposes no append slot/,
+  )
+})
+
+test('rejects name on external roles', async () => {
+  const h = harness({ roles: { remote: { prompt: 'role', backend: 'agentport:codex', channel: 'appendSystem' } } })
+  await assert.rejects(
+    h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', name: 'n1' }, exec()),
+    /"name" is not supported/,
+  )
+})
+
+test('interrupt reports false when the child stops during cancel', async () => {
+  const h = harness({ cancelSetsStatus: 'idle' })
+  const out = await h.tools.get('interrupt').execute({ subagent_id: 'child-1' }, exec())
+  assert.deepEqual(out, { interrupted: false, childId: 'child-1' })
+})
+
+test('interrupt directs external ids to agentport_interrupt', async () => {
+  markExternal('ext-1')
+  const h = harness()
+  await assert.rejects(
+    h.tools.get('interrupt').execute({ subagent_id: 'ext-1' }, exec()),
+    /agentport_interrupt/,
+  )
+})
+
+test('normalizes the fallback title without the title service', () => {
+  const appends = []
+  const agent = { session: { append(type, data) { appends.push({ type, data }) } } }
+  const ctx = { get() { return undefined } }
+  const name = appendChildName(ctx, agent, '  long   name  ')
+  assert.equal(name, 'long name')
+  assert.deepEqual(appends, [{
+    type: 'session/title',
+    data: { title: 'long name', messageSeqs: [], source: { kind: 'user' } },
+  }])
 })
 
 test('interrupt cancels with keepInbox', async () => {

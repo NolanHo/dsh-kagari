@@ -14,7 +14,7 @@
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
-import { markRead } from '../lib/state.js'
+import { isExternal, markRead } from '../lib/state.js'
 
 export const name = 'kagari-read'
 
@@ -289,6 +289,10 @@ export function apply(ctx) {
       const children = await ctx.subagents.listChildren(parent.id, exec.signal)
       const known = new Set(children.map(entry => entry.id))
       const unknown = ids.filter(id => !known.has(id))
+      const external = unknown.filter(id => isExternal(id))
+      if (external.length > 0) {
+        throw new Error(`subagent_read: external AgentPort child; collect with agentport_wait: ${external.join(', ')}`)
+      }
       if (unknown.length > 0) {
         throw new Error(`subagent_read: not a direct child of this agent: ${unknown.join(', ')}`)
       }

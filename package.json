@@ -28,7 +28,12 @@
     "yaml": "^2.9.0"
   },
   "peerDependencies": {
-    "dsh-agentport": "*"
+    "dsh-agentport": "^0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "dsh-agentport": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "dsh-agentport": "link:../dsh-agentport"
