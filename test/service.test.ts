@@ -124,7 +124,8 @@ describe("AgentPortService", () => {
 		expect(types).toContain("assistant/message");
 		expect(types).toContain("step/end");
 		expect(types).toContain("turn/end");
-		expect(parentSession.events.map((event) => event.type)).toContain("subagent/catalog");
+		const catalog = parentSession.events.find((event) => event.type === "subagent/catalog");
+		expect(catalog?.data).toMatchObject({ mode: "continuable", label: "fake task" });
 		expect(frames.map((frame) => frame.type)).toEqual(
 			expect.arrayContaining(["chunk", "end"]),
 		);

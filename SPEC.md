@@ -139,7 +139,7 @@ Resolution order for `agentport_send`, `agentport_wait`,
 
 ```jsonc
 { "childId": "…", "source": "native", "mode": "continuable", "label": "…", "cwd": "…", "status": "running" }
-{ "childId": "…", "source": "external", "mode": "external", "adapter": "omp", "label": "…", "cwd": "…", "status": "idle" }
+{ "childId": "…", "source": "external", "mode": "continuable", "adapter": "omp", "label": "…", "cwd": "…", "status": "idle" }
 ```
 
 Native catalog entries are included even when they were started outside
@@ -181,7 +181,9 @@ All external starts go through `ctx.subagents.startActivation`:
 
 - `agentport_delegate` external adapter → provider `agentport:<adapter>`,
   `delivery: "caller"` plus an AgentPort-authored settlement notice and a
-  version-2 external catalog entry.
+  continuable catalog entry. External children own a real DSH child Session, so
+  the native child view can open their transcript; `source: "external"` remains
+  visible through the catalog/list bridge.
 - Native `tool-subagent` row with `provider: agentport:<adapter>` → same
   provider and the row's normal delivery.
 
@@ -197,9 +199,10 @@ All external starts go through `ctx.subagents.startActivation`:
      child Session or its AgentPort registry record.
 
 The host owns lifecycle edges, admission, capacity, and the single settlement
-notice. AgentPort does not emit duplicate lifecycle events and does not append
-a second catalog entry. The host records the child as an `external` catalog
-row; follow-up remains AgentPort's (`agentport_send`).
+notice. AgentPort does not emit duplicate lifecycle events. For direct
+`agentport_delegate` starts, AgentPort appends a continuable catalog entry
+because the child owns a real DSH Session; the catalog/list bridge keeps
+`source: "external"`. Follow-up remains AgentPort's (`agentport_send`).
 
 The external child's bridge Agent remains registered after the native
 activation closes, so a later `agentport_send` can resume it and the exit guard
@@ -353,7 +356,7 @@ responsibility.
 2. Add `dsh` adapter using host `spawn` / `fork` via `startActivation`.
 3. Route external `agentport_delegate` through AgentPortProvider +
    `startActivation` with caller delivery, an AgentPort settlement notice, and
-   an external catalog entry; make provider disposal non-destructive to the
+   a continuable catalog entry; make provider disposal non-destructive to the
    durable child.
 4. Remove manual lifecycle emission/duplicate catalog paths from the delegate
    path; rely on the host for catalog/lifecycle.
@@ -392,9 +395,9 @@ responsibility.
   `subagent/start` and `subagent/end` each fire once.
 - **Native fork**: child session contains the parent's completed-turn prefix
   and starts after the last balanced `turn/end`; no in-flight turn is copied.
-- **External continuable**: delegate an external adapter; child appears as an
-  external catalog row; settlement notice fires once; `agentport_send` starts
-  a second turn; no second settlement notice.
+- **External continuable**: delegate an external adapter; child appears as a
+  continuable catalog row with `source: "external"`; settlement notice fires
+  once; `agentport_send` starts a second turn; no second settlement notice.
 - **External one-shot**: a native `tool-subagent` row with
   `provider: agentport:<id>` still returns one result; capability checks reject
   unsupported options.
@@ -553,7 +556,7 @@ union of native and external children. External rows carry additive fields:
 {
   "id": "…",
   "source": "external",
-  "mode": "external",
+  "mode": "continuable",
   "adapter": "omp",
   "label": "…",
   "status": "running | idle | inactive",

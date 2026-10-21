@@ -249,9 +249,12 @@ participates in the existing DSH subagent surfaces:
 
 - **Catalog and transcript:** AgentPort wraps `ctx.subagents.listChildren` so
   external children appear beside native rows with `source`, `adapter`,
-  `status`, and the terminal fact. `ctx.agents.get(externalId)` exposes the
-  BridgeAgent; its `terminalFact()` and `cancel()` map to the durable fact and
-  interrupt operation.
+  `status`, and the terminal fact. AgentPort external children are cataloged as
+  `continuable` because they own a real DSH child Session, so the native child
+  view can open their transcript; `source: "external"` still distinguishes
+  them. `ctx.agents.get(externalId)` exposes the BridgeAgent; its
+  `terminalFact()` and `cancel()` map to the durable fact and interrupt
+  operation.
 - **Composer / Stop:** `subagents/prompt` and `subagents/interruptByParent`.
 - **Agent controls:** the global continuable-child `send_message`,
   `interrupt_agent`, and `list_agents` (when enabled) use

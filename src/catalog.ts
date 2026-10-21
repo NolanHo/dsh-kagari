@@ -40,7 +40,7 @@ export function installCatalogBridge(ctx: Context, service: AgentPortService): v
 					merged.push({
 						id: SessionId(record.childId),
 						createdAt: record.createdAt,
-						mode: "external",
+						mode: "continuable",
 						label: record.label,
 						...fields,
 					} as SubagentCatalogEntry & Record<string, unknown>);

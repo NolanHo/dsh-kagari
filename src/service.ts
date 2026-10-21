@@ -546,7 +546,11 @@ export class AgentPortService {
 		if (child === undefined || child.record.parentId !== parent.id) {
 			throw new Error(`agentport: unknown child "${childId}"`);
 		}
-		this.#appendCatalog(parent.session, child.agent.session, label, "external");
+		// AgentPort external children own a real DSH Session, so the catalog must
+		// mark them continuable. The AgentPort source/adapter distinction stays in
+		// the registry and the list bridge; mode external would make the native UI
+		// deliberately non-navigable.
+		this.#appendCatalog(parent.session, child.agent.session, label, "continuable");
 	}
 
 	#appendCatalog(
