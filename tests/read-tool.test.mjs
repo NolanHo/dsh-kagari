@@ -336,3 +336,39 @@ test('derives the brief audit from the durable first user message', async () => 
     goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
   })
 })
+
+test('skips inherited prefix and injected notices when auditing the brief', async () => {
+  const brief = [
+    'GLOBAL GOAL: child task',
+    'ACCEPTANCE: npm test',
+    'CONSTRAINTS: none',
+    'SCOPE: src/',
+    'INTERACTION: ask',
+  ].join('\n')
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            // inherited ancestor turn
+            { type: 'turn/start', data: { turn: 0 } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: 'ancestor request' }] } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'ok' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+            // child turn: notice first, then the real brief
+            { type: 'turn/start', data: { turn: 1 } },
+            { type: 'user/message', data: { source: { kind: 'plugin:kagari-heartbeat', form: 'notice' }, content: [{ type: 'text', text: 'heartbeat' }] } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: brief }] } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.deepEqual(out.results[0].briefComplete, {
+    goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
+  })
+})

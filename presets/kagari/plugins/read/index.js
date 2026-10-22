@@ -27,6 +27,13 @@ const MAX_WAIT_MS = 600_000
 const MAX_SETTLED = 256
 
 /** Text blocks of one message, in order. */
+/** Injected notices are not the child's task brief. */
+function isNotice(event) {
+  const source = event?.data?.source
+  if (source === undefined || source === null) return false
+  return source.form === 'notice' || (typeof source.kind === 'string' && source.kind.startsWith('plugin:'))
+}
+
 export function textOf(blocks) {
   if (!Array.isArray(blocks)) return ''
   const parts = []
@@ -120,7 +127,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         toolCalls += 1
       }
       if (typeof event.type === 'string' && event.type.startsWith('user/')) {
-        if (!sawAssistant) {
+        if (!sawAssistant && firstUserText === undefined && !isNotice(event)) {
           const text = textOf(event.data?.content ?? event.data?.message?.content)
           if (text !== '') firstUserText = text
         }
@@ -130,6 +137,8 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         continue
       }
       if (event.type === 'turn/start') {
+        sawAssistant = false
+        firstUserText = undefined
         currentStart = event
         currentOutput = ''
         currentUsage = undefined
@@ -466,9 +475,9 @@ export function apply(ctx) {
       }
       const collect = async (results, pending, extra = {}, waited = false) => {
         const ids = [...pending]
-        const facts = extra.skipActivity === true
+        const facts = extra.pendingFacts ?? (extra.skipActivity === true
           ? undefined
-          : await bounded(pendingList(pending), 150)
+          : await bounded(pendingList(pending), 150))
         const value = {
           results,
           running: ids,
@@ -478,6 +487,7 @@ export function apply(ctx) {
           ...extra,
         }
         delete value.skipActivity
+        delete value.pendingFacts
         const elapsed = Date.now() - waitStartedAt
         if (waited || elapsed >= 50) value.waitMs = elapsed
         return collected(value)
@@ -608,8 +618,8 @@ export function apply(ctx) {
               continue
             }
             const observed = settled.get(id)
-            const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
-              .catch(() => ({ found: false }))
+            const terminal = (await bounded(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) }), 500)
+              .catch(() => ({ found: false }))) ?? { found: false }
             const fact = terminal.found ? terminal.fact : observed
             if (fact === undefined) continue
             pending.delete(id)
@@ -618,13 +628,13 @@ export function apply(ctx) {
           }
         }
 
+        timer = setTimeout(() => finish([], pending, { timedOut: true, skipActivity: true }), timeoutMs)
         reconcile().then(() => {
           if (results.length > 0 || pending.size === 0) {
             enrichNames(results).then(() => finish(results, pending))
             return
           }
           off = ctx.on('subagent/end', onEnd)
-          timer = setTimeout(() => finish([], pending, { timedOut: true, skipActivity: true }), timeoutMs)
           let checking = false
           stallTimer = setInterval(() => {
             if (finished || checking) return
@@ -645,10 +655,21 @@ export function apply(ctx) {
               // Read activity AFTER reconcile so a child that just settled or
               // produced new events cannot be judged stale by an old snapshot.
               const facts = (await bounded(pendingList(pending), 800)) ?? []
+              // A settlement may have started while we were reading: it wins.
+              if (inFlight.size > 0) return
+              const changed = [...pending].some(id => statusOf(ctx, id) !== 'running')
+              if (changed) {
+                await reconcile()
+                if (results.length > 0) {
+                  await bounded(enrichNames(results), 200)
+                  finish(results, pending)
+                }
+                return
+              }
               const current = facts.filter(f => pending.has(f.sessionId))
               const fresh = current.filter(f => (f.idleMs ?? 0) < stallAfterMs)
               if (current.length === pending.size && fresh.length === 0) {
-                finish(results, pending, { stalled: true })
+                finish(results, pending, { stalled: true, pendingFacts: current })
               }
             })().catch(() => {}).finally(() => { checking = false })
           }, Math.min(30_000, Math.max(250, Math.floor(stallAfterMs / 4))))

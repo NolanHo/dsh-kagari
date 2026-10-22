@@ -5,6 +5,12 @@
  * facts: last event time, context peak from assistant usage, and output tokens.
  */
 
+function isNotice(event) {
+  const source = event?.data?.source
+  if (source === undefined || source === null) return false
+  return source.form === 'notice' || (typeof source.kind === 'string' && source.kind.startsWith('plugin:'))
+}
+
 function textOf(blocks) {
   if (!Array.isArray(blocks)) return ''
   let text = ''
@@ -20,10 +26,17 @@ function textOf(blocks) {
 export function foldActivity(events) {
   let lastActivityAt
   let firstUserText
+  let sawAssistant = false
   let contextPeak = 0
   let outputTokens = 0
   for (const event of events) {
-    if (firstUserText === undefined && typeof event.type === 'string' && event.type.startsWith('user/')) {
+    if (event.type === 'turn/start') {
+      firstUserText = undefined
+      sawAssistant = false
+    }
+    if (event.type === 'assistant/message') sawAssistant = true
+    if (firstUserText === undefined && !sawAssistant
+      && typeof event.type === 'string' && event.type.startsWith('user/') && !isNotice(event)) {
       const text = textOf(event.data?.content ?? event.data?.message?.content)
       if (text !== '') firstUserText = text
     }
