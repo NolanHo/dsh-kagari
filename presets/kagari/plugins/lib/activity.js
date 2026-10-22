@@ -23,15 +23,17 @@ function textOf(blocks) {
 }
 
 /** Fold a child's session events into list-facing facts. */
-export function foldActivity(events) {
+export function foldActivity(events, inherited = 0) {
   let lastActivityAt
   let firstUserText
   let sawAssistant = false
   let contextPeak = 0
   let outputTokens = 0
+  let index = -1
   for (const event of events) {
-    if (event.type === 'assistant/message') sawAssistant = true
-    if (firstUserText === undefined && !sawAssistant
+    index += 1
+    if (event.type === 'assistant/message' && index >= inherited) sawAssistant = true
+    if (index >= inherited && firstUserText === undefined && !sawAssistant
       && typeof event.type === 'string' && event.type.startsWith('user/') && !isNotice(event)) {
       const text = textOf(event.data?.content ?? event.data?.message?.content)
       if (text !== '') firstUserText = text
@@ -60,7 +62,10 @@ export async function peekActivity(ctx, id, signal) {
     const handle = await ctx.sessionPersistence.open(id, 'read', { signal })
     try {
       const { events } = await handle.read(0, undefined, { signal })
-      return foldActivity(events)
+      const inherited = typeof handle.inheritedEventCount === 'number'
+        ? handle.inheritedEventCount
+        : (typeof handle.session?.inheritedEventCount === 'number' ? handle.session.inheritedEventCount : 0)
+      return foldActivity(events, inherited)
     } finally {
       await handle.close()
     }

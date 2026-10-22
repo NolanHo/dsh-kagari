@@ -23,3 +23,18 @@ test('folds activity, context usage, and the first user brief', () => {
     goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
   })
 })
+
+test('skips the inherited prefix when folding the brief', () => {
+  const brief = 'GLOBAL GOAL: g\nACCEPTANCE: a\nCONSTRAINTS: c\nSCOPE: s\nINTERACTION: i'
+  const facts = foldActivity([
+    { type: 'turn/start' },
+    { type: 'user/message', data: { content: [{ type: 'text', text: 'ancestor request' }] } },
+    { type: 'assistant/message', data: { usage: { inputTokens: 1 } } },
+    { type: 'turn/end' },
+    { type: 'turn/start' },
+    { type: 'user/message', data: { content: [{ type: 'text', text: brief }] } },
+  ], 4)
+  assert.deepEqual(briefAudit(facts.firstUserText), {
+    goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
+  })
+})

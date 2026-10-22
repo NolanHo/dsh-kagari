@@ -519,7 +519,14 @@ export function apply(ctx) {
       const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
         ? Math.min(args.timeout_ms, MAX_WAIT_MS)
         : MAX_WAIT_MS
-      const scanBudget = Math.max(50, Math.min(300, timeoutMs))
+      const scanBudget = Math.max(20, Math.min(300, timeoutMs))
+      let budgetLeft = timeoutMs
+      const take = async (promise) => {
+        const started = Date.now()
+        const value = await bounded(promise, Math.max(10, Math.min(scanBudget, budgetLeft)))
+        budgetLeft -= Date.now() - started
+        return value
+      }
       const results = []
       const pending = new Set()
       for (const id of ids) {
@@ -535,20 +542,24 @@ export function apply(ctx) {
         }
         const observed = settled.get(id)
         if (observed !== undefined) {
-          const terminal = (await bounded(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) }), scanBudget)
-            .catch(() => ({ found: false }))) ?? { found: false }
+          const terminal = (await take(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
+            .catch(() => ({ found: false })))) ?? { found: false }
           results.push(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
           settled.delete(id)
           continue
         }
-        const terminal = (await bounded(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) }), scanBudget)
-          .catch(error => ({ found: false, error }))) ?? { found: false }
+        const terminal = (await take(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
+          .catch(error => ({ found: false, error })))) ?? { found: false }
         if (terminal.found) results.push(await withBrief({ ...terminal.fact, settled: true }))
         else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
       }
 
+      if (budgetLeft <= 0) {
+        for (const id of ids) if (!results.some(r => r.sessionId === id)) pending.add(id)
+        return await collect(results, pending, { timedOut: true, skipActivity: true })
+      }
       if (results.length > 0 || pending.size === 0) {
-        await enrichNames(results)
+        await bounded(enrichNames(results), Math.max(20, Math.min(200, budgetLeft)))
         return await collect(results, pending)
       }
 
