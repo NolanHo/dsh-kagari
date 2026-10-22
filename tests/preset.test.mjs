@@ -12,6 +12,8 @@ test('loads the shipped role registry from relative sources', { skip: !existsSyn
   assert.equal(roles.size, 9)
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id)
   assert.equal(roles.get('reviewer').channel, 'system')
+  assert.equal(roles.get('reviewer_claude').backend, 'agentport:omp')
+  assert.equal(roles.get('reviewer_claude').model, 'claude-opus-5.5')
   assert.throws(
     () => loadRoles({ bad: { source: 'subagents/missing' } }, { root: '/nonexistent-root' }),
     /cannot read source/,

@@ -144,9 +144,10 @@
         description: 代码变更的独立只读审查——正确性与需求符合度
       reviewer_claude:
         source: subagents/reviewer
-        backend: agentport:claude
+        backend: agentport:omp
         channel: appendSystem
-        description: Claude Code 外部审查——独立第二意见
+        model: claude-opus-5.5
+        description: Claude 审查——通过 OMP 的 claude-opus-5.5 执行
       code-quality-reviewer:
         source: subagents/code-quality-reviewer
         channel: system
