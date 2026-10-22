@@ -104,6 +104,10 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     let contextPeak = 0
     let contextSum = 0
     let contextCount = 0
+    let lastContextPeak = 0
+    let lastContextSum = 0
+    let lastContextCount = 0
+    let lastToolCalls = 0
     for (const event of events) {
       if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
         lastActivityAt = event.time
@@ -115,7 +119,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         toolCalls += 1
       }
       if (firstUserText === undefined && typeof event.type === 'string' && event.type.startsWith('user/')) {
-        const text = textOf(event.data?.message?.content)
+        const text = textOf(event.data?.content ?? event.data?.message?.content)
         if (text !== '') firstUserText = text
       }
       if (event.type === KAGARI_NAME_EVENT) {
@@ -154,6 +158,12 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         lastStart = currentStart
         lastOutput = currentOutput
         lastUsage = currentUsage
+        // Freeze this epoch's accounting; a later unfinished turn must not
+        // bleed into the terminal fact of the completed one.
+        lastContextPeak = contextPeak
+        lastContextSum = contextSum
+        lastContextCount = contextCount
+        lastToolCalls = toolCalls
       }
     }
     const activity = {
@@ -175,11 +185,11 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     if (failure !== undefined) fact.failure = failure
     if (lastUsage !== undefined) {
       fact.usage = { ...lastUsage }
-      if (contextCount > 0) {
-        fact.usage.contextPeak = contextPeak
-        fact.usage.contextMean = Math.round(contextSum / contextCount)
+      if (lastContextCount > 0) {
+        fact.usage.contextPeak = lastContextPeak
+        fact.usage.contextMean = Math.round(lastContextSum / lastContextCount)
       }
-      fact.usage.toolCalls = toolCalls
+      fact.usage.toolCalls = lastToolCalls
       if (lastStart !== undefined && typeof lastStart.time === 'number' && typeof lastEnd.time === 'number') {
         fact.usage.wallMs = Math.max(0, lastEnd.time - lastStart.time)
       }
@@ -265,8 +275,8 @@ export function apply(ctx) {
   const settled = new Map()
   /** Mark only the children whose terminal fact this call actually returns. */
   const collected = (value) => {
-    for (const result of value.results) markRead(result.sessionId)
-    for (const child of value.pending ?? []) markRead(child.sessionId)
+    for (const result of value.results) markRead(result.sessionId, result.lastActivityAt ?? Date.now())
+    for (const child of value.pending ?? []) markRead(child.sessionId, child.lastActivityAt ?? Date.now())
     return value
   }
 
@@ -436,21 +446,30 @@ export function apply(ctx) {
         }
       }
       const pendingList = async (pending) => Promise.all([...pending].map(activityOf))
-      const bounded = (promise, ms) => Promise.race([
-        promise,
-        new Promise(resolve => setTimeout(() => resolve(undefined), ms)),
-      ])
-      const collect = async (results, pending, extra = {}) => {
+      const bounded = (promise, ms) => {
+        let timer
+        const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(undefined), ms) })
+        return Promise.race([
+          promise.finally(() => clearTimeout(timer)),
+          timeout,
+        ])
+      }
+      const collect = async (results, pending, extra = {}, waited = false) => {
         const ids = [...pending]
-        const facts = await bounded(pendingList(pending), 500)
-        return collected({
+        const facts = extra.skipActivity === true
+          ? undefined
+          : await bounded(pendingList(pending), 150)
+        const value = {
           results,
           running: ids,
           pending: facts ?? ids.map(sessionId => ({ sessionId, toolCallsSinceLastRead: 0, settled: false })),
           stalled: false,
           timedOut: false,
           ...extra,
-        })
+        }
+        delete value.skipActivity
+        if (waited) value.waitMs = Date.now() - waitStartedAt
+        return collected(value)
       }
       const enrichNames = async (results) => {
         for (const result of results) {
@@ -463,9 +482,15 @@ export function apply(ctx) {
         return results
       }
 
-      const withBrief = (fact) => {
+      const withBrief = async (fact) => {
+        if (fact.briefComplete !== undefined) return fact
         const audit = getBrief(fact.sessionId)
-        return audit === undefined ? fact : { ...fact, briefComplete: audit }
+        if (audit !== undefined) return { ...fact, briefComplete: audit }
+        if (typeof fact.sessionId !== 'string') return fact
+        const terminal = await bounded(readTerminal(ctx, fact.sessionId, exec.signal, {}), 500)
+          .catch(() => undefined)
+        const durable = terminal?.found ? terminal.fact?.briefComplete : undefined
+        return durable === undefined ? fact : { ...fact, briefComplete: durable }
       }
       const results = []
       const pending = new Set()
@@ -476,7 +501,7 @@ export function apply(ctx) {
         }
         const catalog = catalogFact(id)
         if (catalog !== undefined) {
-          results.push(withBrief({ ...catalog, settled: true }))
+          results.push(await withBrief({ ...catalog, settled: true }))
           settled.delete(id)
           continue
         }
@@ -484,13 +509,13 @@ export function apply(ctx) {
         if (observed !== undefined) {
           const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
             .catch(() => ({ found: false }))
-          results.push(withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
+          results.push(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
           settled.delete(id)
           continue
         }
         const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
           .catch(error => ({ found: false, error }))
-        if (terminal.found) results.push(withBrief({ ...terminal.fact, settled: true }))
+        if (terminal.found) results.push(await withBrief({ ...terminal.fact, settled: true }))
         else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
       }
 
@@ -518,7 +543,9 @@ export function apply(ctx) {
           clearInterval(stallTimer)
           off?.()
           exec.signal?.removeEventListener('abort', onAbort)
-          collect(resultsNow, pendingNow, { waitMs: Date.now() - waitStartedAt, ...extra }).then(resolve, resolve)
+          // Deadline respect: timeout returns immediately without log reads;
+          // settlement paths bound their own reads below.
+          collect(resultsNow, pendingNow, extra, true).then(resolve, resolve)
         }
         const onAbort = () => finish([], pending, { timedOut: false })
         const onEnd = (info) => {
@@ -528,15 +555,16 @@ export function apply(ctx) {
           clearTimeout(timer)
           const catalog = catalogFact(id)
           const factPromise = catalog === undefined
-            ? readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
-                .then(terminal => terminal.found ? terminal.fact : factOfEnd(info))
+            ? bounded(readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) }), 800)
+                .then(terminal => terminal?.found ? terminal.fact : factOfEnd(info))
                 .catch(() => factOfEnd(info))
             : Promise.resolve(catalog)
-          factPromise.then(fact => {
+          factPromise.then(async fact => {
             settled.delete(id)
-            const withSettled = withBrief({ ...fact, settled: true })
+            const withSettled = await withBrief({ ...fact, settled: true })
             results.push(withSettled)
-            enrichNames([withSettled]).then(() => finish([...results], pending))
+            await enrichNames([withSettled])
+            finish([...results], pending)
           })
         }
 
@@ -550,7 +578,7 @@ export function apply(ctx) {
             if (catalog !== undefined) {
               pending.delete(id)
               settled.delete(id)
-              results.push(withBrief({ ...catalog, settled: true }))
+              results.push(await withBrief({ ...catalog, settled: true }))
               continue
             }
             const observed = settled.get(id)
@@ -570,14 +598,16 @@ export function apply(ctx) {
             return
           }
           off = ctx.on('subagent/end', onEnd)
-          timer = setTimeout(() => finish([], pending, { timedOut: true }), timeoutMs)
+          timer = setTimeout(() => finish([], pending, { timedOut: true, skipActivity: true }), timeoutMs)
           let checking = false
           stallTimer = setInterval(() => {
             if (finished || checking) return
             checking = true
             ;(async () => {
-              // A child may have settled while the previous activity read ran;
-              // reconcile first so a stall return never swallows a settlement.
+              const ids = [...pending]
+              const facts = await bounded(pendingList(new Set(ids)), 800)
+              // Re-check after the async read: a child may have settled, or new
+              // activity may have landed, while the snapshot was being read.
               await reconcile()
               if (results.length > 0) {
                 await enrichNames(results)
@@ -588,8 +618,9 @@ export function apply(ctx) {
                 finish(results, pending)
                 return
               }
-              const facts = await pendingList(pending)
-              if (facts.length > 0 && facts.every(f => (f.idleMs ?? 0) >= stallAfterMs)) {
+              const current = (facts ?? []).filter(f => pending.has(f.sessionId))
+              const fresh = current.filter(f => (f.idleMs ?? 0) < stallAfterMs)
+              if (current.length === pending.size && fresh.length === 0) {
                 finish(results, pending, { stalled: true })
               }
             })().catch(() => {}).finally(() => { checking = false })

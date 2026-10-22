@@ -24,7 +24,7 @@ export function foldActivity(events) {
   let outputTokens = 0
   for (const event of events) {
     if (firstUserText === undefined && typeof event.type === 'string' && event.type.startsWith('user/')) {
-      const text = textOf(event.data?.message?.content)
+      const text = textOf(event.data?.content ?? event.data?.message?.content)
       if (text !== '') firstUserText = text
     }
     if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {

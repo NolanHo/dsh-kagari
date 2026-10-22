@@ -12,7 +12,7 @@ test('folds activity, context usage, and the first user brief', () => {
     'INTERACTION: ask on ambiguity',
   ].join('\n')
   const facts = foldActivity([
-    { type: 'user/message', time: 10, data: { message: { content: [{ type: 'text', text: brief }] } } },
+    { type: 'user/message', time: 10, data: { content: [{ type: 'text', text: brief }] } },
     { type: 'assistant/message', time: 20, data: { usage: { inputTokens: 1000, cacheReadTokens: 196000, outputTokens: 5000 } } },
   ])
   assert.equal(facts.lastActivityAt, 20)

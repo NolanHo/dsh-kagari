@@ -322,7 +322,7 @@ test('derives the brief audit from the durable first user message', async () => 
       open: async () => ({
         read: async () => ({
           events: [
-            { type: 'user/message', data: { message: { content: [{ type: 'text', text: brief }] } } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: brief }] } },
             { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
             { type: 'turn/end', data: { reason: { kind: 'completed' } } },
           ],
