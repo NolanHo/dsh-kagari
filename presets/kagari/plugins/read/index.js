@@ -478,9 +478,15 @@ export function apply(ctx) {
       }
       const collect = async (results, pending, extra = {}, waited = false) => {
         const ids = [...pending]
-        const facts = extra.pendingFacts ?? (extra.skipActivity === true
-          ? undefined
-          : await bounded(pendingList(pending), 150))
+        let facts = extra.pendingFacts
+        if (facts === undefined && extra.skipActivity !== true) {
+          const activityBudget = Math.max(0, Math.min(150, budgetLeft))
+          if (activityBudget >= 10) {
+            const started = Date.now()
+            facts = await bounded(pendingList(pending), activityBudget)
+            budgetLeft -= Date.now() - started
+          }
+        }
         const value = {
           results,
           running: ids,
@@ -511,9 +517,8 @@ export function apply(ctx) {
         const audit = getBrief(fact.sessionId)
         if (audit !== undefined) return { ...fact, briefComplete: audit }
         if (typeof fact.sessionId !== 'string') return fact
-        const briefBudget = Math.max(0, Math.min(500, budgetLeft))
-        if (briefBudget < 10) return fact
-        const terminal = await bounded(readTerminal(ctx, fact.sessionId, exec.signal, {}), briefBudget)
+        if (budgetLeft < 10) return fact
+        const terminal = await take(readTerminal(ctx, fact.sessionId, exec.signal, {}))
           .catch(() => undefined)
         const durable = terminal?.found ? terminal.fact?.briefComplete : undefined
         return durable === undefined ? fact : { ...fact, briefComplete: durable }
