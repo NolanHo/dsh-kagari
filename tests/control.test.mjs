@@ -56,7 +56,7 @@ test('list hides one-shot children and reports running status', async () => {
   const h = harness()
   const out = await h.tools.get('list').execute({}, exec())
   assert.deepEqual(out, [
-    { kind: 'child', id: 'child-1', label: 'worker', status: 'running' },
+    { kind: 'child', id: 'child-1', label: 'worker', status: 'running', settled: false },
   ])
   assert.match(h.tools.get('list').output.render({}, out)[0].text, /child-1 \[running\]/)
 })
@@ -65,7 +65,7 @@ test('list carries a durable name beside the label', async () => {
   const h = harness({ names: { 'child-1': 'worker-a' } })
   const out = await h.tools.get('list').execute({}, exec())
   assert.deepEqual(out, [
-    { kind: 'child', id: 'child-1', label: 'worker', name: 'worker-a', status: 'running' },
+    { kind: 'child', id: 'child-1', label: 'worker', name: 'worker-a', status: 'running', settled: false },
   ])
   assert.match(h.tools.get('list').output.render({}, out)[0].text, /worker-a \(worker\)/)
   const card = h.tools.get('list').presentResult({}, out)
@@ -80,7 +80,7 @@ test('list includes external AgentPort rows with their label', async () => {
   })
   const out = await h.tools.get('list').execute({}, exec())
   assert.deepEqual(out, [
-    { kind: 'child', id: 'ext-1', label: 'ext-name', name: 'ext-name', status: 'inactive' },
+    { kind: 'child', id: 'ext-1', label: 'ext-name', name: 'ext-name', status: 'inactive', settled: true },
   ])
   assert.match(h.tools.get('list').output.render({}, out)[0].text, /ext-name/)
 })
@@ -89,8 +89,8 @@ test('list descendants carries parent and depth', async () => {
   const h = harness()
   const out = await h.tools.get('list').execute({ scope: 'descendants' }, exec())
   assert.deepEqual(out, [
-    { kind: 'child', id: 'child-1', label: 'worker', status: 'running', parent: 'parent-1', depth: 1 },
-    { kind: 'child', id: 'grand-1', label: 'grand', status: 'inactive', parent: 'child-1', depth: 2 },
+    { kind: 'child', id: 'child-1', label: 'worker', status: 'running', settled: false, parent: 'parent-1', depth: 1 },
+    { kind: 'child', id: 'grand-1', label: 'grand', status: 'inactive', settled: true, parent: 'child-1', depth: 2 },
   ])
 })
 
@@ -104,6 +104,9 @@ test('list filters by status and carries the brief audit', async () => {
   const list = h.tools.get('list')
   const sleeping = await list.execute({ status: 'inactive' }, exec())
   assert.deepEqual(sleeping.map(entry => entry.id), ['child-2'])
+  const dormant = await list.execute({ status: 'dormant' }, exec())
+  assert.deepEqual(dormant.map(entry => entry.id), ['child-2'])
+  assert.equal(dormant[0].settled, true)
   const running = await list.execute({ status: 'running' }, exec())
   assert.deepEqual(running.map(entry => entry.id), ['child-1'])
 })

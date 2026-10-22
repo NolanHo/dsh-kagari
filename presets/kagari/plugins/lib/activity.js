@@ -19,9 +19,14 @@ function textOf(blocks) {
 /** Fold a child's session events into list-facing facts. */
 export function foldActivity(events) {
   let lastActivityAt
+  let firstUserText
   let contextPeak = 0
   let outputTokens = 0
   for (const event of events) {
+    if (firstUserText === undefined && typeof event.type === 'string' && event.type.startsWith('user/')) {
+      const text = textOf(event.data?.message?.content)
+      if (text !== '') firstUserText = text
+    }
     if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
       lastActivityAt = event.time
     }
@@ -36,6 +41,7 @@ export function foldActivity(events) {
     ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
     ...(contextPeak === 0 ? {} : { contextPeak }),
     outputTokens,
+    ...(firstUserText === undefined ? {} : { firstUserText }),
   }
 }
 

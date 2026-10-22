@@ -15,7 +15,7 @@
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
-import { getBrief } from '../lib/brief.js'
+import { briefAudit, getBrief } from '../lib/brief.js'
 import { lastReadAt, markRead } from '../lib/state.js'
 
 export const name = 'kagari-read'
@@ -98,7 +98,9 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     let lastUsage
     let name
     let lastActivityAt
+    let firstUserText
     let toolCallsSinceLastRead = 0
+    let toolCalls = 0
     let contextPeak = 0
     let contextSum = 0
     let contextCount = 0
@@ -106,8 +108,15 @@ export async function readTerminal(ctx, id, signal, options = {}) {
       if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
         lastActivityAt = event.time
       }
-      if (event.type === 'tool/call' && (since === undefined || (typeof event.time === 'number' && event.time > since))) {
-        toolCallsSinceLastRead += 1
+      if (event.type === 'tool/call') {
+        if (since === undefined || (typeof event.time === 'number' && event.time > since)) {
+          toolCallsSinceLastRead += 1
+        }
+        toolCalls += 1
+      }
+      if (firstUserText === undefined && typeof event.type === 'string' && event.type.startsWith('user/')) {
+        const text = textOf(event.data?.message?.content)
+        if (text !== '') firstUserText = text
       }
       if (event.type === KAGARI_NAME_EVENT) {
         if (typeof event.data?.title === 'string') name = event.data.title
@@ -117,6 +126,12 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         currentStart = event
         currentOutput = ''
         currentUsage = undefined
+        // Context/tool accounting is per epoch: the terminal fact reports the
+        // latest turn only, never a mix of earlier turns.
+        toolCalls = 0
+        contextPeak = 0
+        contextSum = 0
+        contextCount = 0
         continue
       }
       if (event.type === 'assistant/message') {
@@ -164,7 +179,12 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         fact.usage.contextPeak = contextPeak
         fact.usage.contextMean = Math.round(contextSum / contextCount)
       }
+      fact.usage.toolCalls = toolCalls
+      if (lastStart !== undefined && typeof lastStart.time === 'number' && typeof lastEnd.time === 'number') {
+        fact.usage.wallMs = Math.max(0, lastEnd.time - lastStart.time)
+      }
     }
+    if (firstUserText !== undefined) fact.briefComplete = briefAudit(firstUserText)
     if (lastStart !== undefined && typeof lastStart.time === 'number' && typeof lastEnd.time === 'number') {
       fact.wallClockMs = Math.max(0, lastEnd.time - lastStart.time)
     }
@@ -219,13 +239,23 @@ function render(value) {
   for (const result of value.results) {
     lines.push(`${result.sessionId}${result.name === undefined ? '' : ` (${result.name})`}: ${result.outcome} (${result.stopReason})`)
     if (result.wallClockMs !== undefined) lines.push(`wall clock: ${result.wallClockMs}ms`)
+    if (result.idleMs !== undefined) {
+      lines.push(`idle ${Math.round(result.idleMs / 1000)}s; tool calls since last read: ${result.toolCallsSinceLastRead ?? 0}`)
+    }
+    if (result.usage?.contextPeak !== undefined) {
+      lines.push(`context peak ${Math.round(result.usage.contextPeak / 1000)}k; mean ${Math.round((result.usage.contextMean ?? 0) / 1000)}k`)
+    }
     if (result.failure !== undefined) {
       const code = result.failure.code === undefined ? '' : ` [${result.failure.code}]`
       lines.push(`failure${code}: ${result.failure.message}`)
     }
     if (result.output !== '') lines.push('', result.output)
   }
-  if (value.running.length > 0) lines.push('', `still running: ${value.running.join(', ')}`)
+  for (const child of value.pending ?? []) {
+    lines.push(`  running: ${child.sessionId} idle ${Math.round((child.idleMs ?? 0) / 1000)}s; tool calls since last read: ${child.toolCallsSinceLastRead ?? 0}`)
+  }
+  if (value.waitMs !== undefined) lines.push('', `read waited ${Math.round(value.waitMs / 1000)}s`)
+  if (value.stalled) lines.push('', 'read returned early: every running session has been idle past the stall threshold')
   if (value.timedOut) lines.push('', 'read timed out; the listed sessions are still running')
   return lines.length === 0 ? 'nothing settled' : lines.join('\n')
 }
@@ -236,6 +266,7 @@ export function apply(ctx) {
   /** Mark only the children whose terminal fact this call actually returns. */
   const collected = (value) => {
     for (const result of value.results) markRead(result.sessionId)
+    for (const child of value.pending ?? []) markRead(child.sessionId)
     return value
   }
 
@@ -315,12 +346,15 @@ export function apply(ctx) {
                     reasoningTokens: { type: 'number' },
                     contextPeak: { type: 'number' },
                     contextMean: { type: 'number' },
+                    toolCalls: { type: 'number' },
+                    wallMs: { type: 'number' },
                   },
                 },
                 wallClockMs: { type: 'integer' },
                 lastActivityAt: { type: 'number' },
                 idleMs: { type: 'integer' },
                 toolCallsSinceLastRead: { type: 'integer' },
+                settled: { type: 'boolean' },
                 briefComplete: {
                   type: 'object',
                   additionalProperties: false,
@@ -340,12 +374,13 @@ export function apply(ctx) {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['sessionId', 'toolCallsSinceLastRead'],
+              required: ['sessionId', 'toolCallsSinceLastRead', 'settled'],
               properties: {
                 sessionId: { type: 'string' },
                 lastActivityAt: { type: 'number' },
                 idleMs: { type: 'integer' },
                 toolCallsSinceLastRead: { type: 'integer' },
+                settled: { type: 'boolean' },
               },
             },
           },
@@ -395,20 +430,28 @@ export function apply(ctx) {
         const lastActivityAt = activity.lastActivityAt
         return {
           sessionId: id,
+          settled: false,
           ...(lastActivityAt === undefined ? {} : { lastActivityAt, idleMs: Math.max(0, Date.now() - lastActivityAt) }),
           toolCallsSinceLastRead: activity.toolCallsSinceLastRead ?? 0,
         }
       }
       const pendingList = async (pending) => Promise.all([...pending].map(activityOf))
-      const collect = async (results, pending, extra = {}) => collected({
-        results,
-        running: [...pending],
-        pending: await pendingList(pending),
-        stalled: false,
-        timedOut: false,
-        ...(Date.now() - waitStartedAt >= 1_000 ? { waitMs: Date.now() - waitStartedAt } : {}),
-        ...extra,
-      })
+      const bounded = (promise, ms) => Promise.race([
+        promise,
+        new Promise(resolve => setTimeout(() => resolve(undefined), ms)),
+      ])
+      const collect = async (results, pending, extra = {}) => {
+        const ids = [...pending]
+        const facts = await bounded(pendingList(pending), 500)
+        return collected({
+          results,
+          running: ids,
+          pending: facts ?? ids.map(sessionId => ({ sessionId, toolCallsSinceLastRead: 0, settled: false })),
+          stalled: false,
+          timedOut: false,
+          ...extra,
+        })
+      }
       const enrichNames = async (results) => {
         for (const result of results) {
           if (result.name === undefined) {
@@ -433,7 +476,7 @@ export function apply(ctx) {
         }
         const catalog = catalogFact(id)
         if (catalog !== undefined) {
-          results.push(catalog)
+          results.push(withBrief({ ...catalog, settled: true }))
           settled.delete(id)
           continue
         }
@@ -441,14 +484,14 @@ export function apply(ctx) {
         if (observed !== undefined) {
           const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
             .catch(() => ({ found: false }))
-          results.push(withBrief(terminal.found ? terminal.fact : observed))
+          results.push(withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
           settled.delete(id)
           continue
         }
         const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
           .catch(error => ({ found: false, error }))
-        if (terminal.found) results.push(withBrief(terminal.fact))
-        else results.push(noTerminalFact(id, terminal.error))
+        if (terminal.found) results.push(withBrief({ ...terminal.fact, settled: true }))
+        else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
       }
 
       if (results.length > 0 || pending.size === 0) {
@@ -475,7 +518,7 @@ export function apply(ctx) {
           clearInterval(stallTimer)
           off?.()
           exec.signal?.removeEventListener('abort', onAbort)
-          collect(resultsNow, pendingNow, extra).then(resolve, resolve)
+          collect(resultsNow, pendingNow, { waitMs: Date.now() - waitStartedAt, ...extra }).then(resolve, resolve)
         }
         const onAbort = () => finish([], pending, { timedOut: false })
         const onEnd = (info) => {
@@ -491,8 +534,9 @@ export function apply(ctx) {
             : Promise.resolve(catalog)
           factPromise.then(fact => {
             settled.delete(id)
-            results.push(fact)
-            enrichNames([fact]).then(() => finish([...results], pending))
+            const withSettled = withBrief({ ...fact, settled: true })
+            results.push(withSettled)
+            enrichNames([withSettled]).then(() => finish([...results], pending))
           })
         }
 
@@ -506,16 +550,17 @@ export function apply(ctx) {
             if (catalog !== undefined) {
               pending.delete(id)
               settled.delete(id)
-              results.push(catalog)
+              results.push(withBrief({ ...catalog, settled: true }))
               continue
             }
             const observed = settled.get(id)
-            if (observed === undefined) continue
             const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
               .catch(() => ({ found: false }))
+            const fact = terminal.found ? terminal.fact : observed
+            if (fact === undefined) continue
             pending.delete(id)
             settled.delete(id)
-            results.push(withBrief(terminal.found ? terminal.fact : observed))
+            results.push(withBrief({ ...fact, settled: true }))
           }
         }
 
@@ -526,13 +571,28 @@ export function apply(ctx) {
           }
           off = ctx.on('subagent/end', onEnd)
           timer = setTimeout(() => finish([], pending, { timedOut: true }), timeoutMs)
+          let checking = false
           stallTimer = setInterval(() => {
-            if (finished) return
-            pendingList(pending).then((facts) => {
-              if (facts.length > 0 && facts.every(f => (f.idleMs ?? 0) >= stallAfterMs)) {
-                finish([], pending, { stalled: true })
+            if (finished || checking) return
+            checking = true
+            ;(async () => {
+              // A child may have settled while the previous activity read ran;
+              // reconcile first so a stall return never swallows a settlement.
+              await reconcile()
+              if (results.length > 0) {
+                await enrichNames(results)
+                finish(results, pending)
+                return
               }
-            }, () => {})
+              if (pending.size === 0) {
+                finish(results, pending)
+                return
+              }
+              const facts = await pendingList(pending)
+              if (facts.length > 0 && facts.every(f => (f.idleMs ?? 0) >= stallAfterMs)) {
+                finish(results, pending, { stalled: true })
+              }
+            })().catch(() => {}).finally(() => { checking = false })
           }, Math.min(30_000, Math.max(250, Math.floor(stallAfterMs / 4))))
           if (exec.signal !== undefined) {
             if (exec.signal.aborted) {

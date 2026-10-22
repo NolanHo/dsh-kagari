@@ -75,7 +75,7 @@ test('returns a settled child from its persisted terminal turn', async () => {
   })
   const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
   assert.deepEqual(out, {
-    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'done', toolCallsSinceLastRead: 0 }],
+    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'done', toolCallsSinceLastRead: 0, settled: true }],
     running: [],
     pending: [],
     stalled: false,
@@ -168,7 +168,7 @@ test('extracts turn, usage, and wall clock from the terminal epoch', async () =>
   const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
   assert.equal(out.results[0].turn, 3)
   assert.deepEqual(out.results[0].usage, {
-    inputTokens: 12, outputTokens: 6, totalTokens: 15, contextPeak: 10, contextMean: 6,
+    inputTokens: 12, outputTokens: 6, totalTokens: 15, contextPeak: 10, contextMean: 6, toolCalls: 0, wallMs: 500,
   })
   assert.equal(out.results[0].wallClockMs, 500)
   assert.equal(out.results[0].output, 'final')
@@ -184,8 +184,10 @@ test('waits for a live child and returns the first settlement', async () => {
     lastAssistantMessage: [{ type: 'text', text: 'live output' }],
   })
   const out = await pending
-  assert.deepEqual(out, {
-    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'live output' }],
+  const { waitMs, ...rest } = out
+  assert.equal(typeof waitMs, 'number')
+  assert.deepEqual(rest, {
+    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'live output', settled: true }],
     running: [],
     pending: [],
     stalled: false,
@@ -222,7 +224,7 @@ test('reports a non-running child without a terminal turn immediately', async ()
   assert.match(out.results[0].failure.message, /no terminal turn/)
 })
 
-test('records the read heartbeat only for returned results', async () => {
+test('records the read heartbeat for returned and pending results', async () => {
   forgetRead('child-f8')
   const h = harness({ subagents: { listChildren: async () => [{ id: 'child-f8' }] } })
   const out = await h.tool().execute({ subagent_ids: ['child-f8'] }, exec())
@@ -237,7 +239,7 @@ test('records the read heartbeat only for returned results', async () => {
   })
   const pending = await running.tool().execute({ subagent_ids: ['child-f8-running'], timeout_ms: 20 }, exec())
   assert.equal(pending.timedOut, true)
-  assert.equal(lastReadAt('child-f8-running'), undefined)
+  assert.equal(typeof lastReadAt('child-f8-running'), 'number')
 })
 
 test('surfaces an unreadable session log instead of a missing turn', async () => {
@@ -305,4 +307,32 @@ test('returns early with stalled=true when every running child stays idle', asyn
   assert.equal(out.pending.length, 1)
   assert.equal(out.pending[0].sessionId, 'child')
   assert.ok(out.pending[0].idleMs >= 1_000)
+})
+
+test('derives the brief audit from the durable first user message', async () => {
+  const brief = [
+    'GLOBAL GOAL: fix it',
+    'ACCEPTANCE: npm test',
+    'CONSTRAINTS: none',
+    'SCOPE: src/',
+    'INTERACTION: ask',
+  ].join('\n')
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'user/message', data: { message: { content: [{ type: 'text', text: brief }] } } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.deepEqual(out.results[0].briefComplete, {
+    goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
+  })
 })

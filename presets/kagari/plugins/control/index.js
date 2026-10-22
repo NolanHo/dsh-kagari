@@ -7,7 +7,7 @@
  */
 
 import { peekActivity, usageBrief } from '../lib/activity.js'
-import { getBrief } from '../lib/brief.js'
+import { briefAudit, getBrief } from '../lib/brief.js'
 import { readChildName } from '../lib/name.js'
 
 export const name = 'kagari-control'
@@ -29,10 +29,8 @@ async function project(ctx, entry, position, signal) {
   }
   if (entry.mode !== 'continuable' && entry.source !== 'external') return undefined
   const name = entry.source === 'external' ? entry.label : await readChildName(ctx, entry.id, signal)
-  const brief = getBrief(entry.id)
-  const activity = statusOf(ctx, entry.id) === 'running' || entry.kind === 'child'
-    ? await peekActivity(ctx, entry.id, signal)
-    : undefined
+  const activity = await peekActivity(ctx, entry.id, signal)
+  const brief = getBrief(entry.id) ?? (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText))
   const briefText = usageBrief(activity)
   return {
     kind: 'child',
@@ -40,6 +38,7 @@ async function project(ctx, entry, position, signal) {
     label: entry.label,
     ...(name === undefined ? {} : { name }),
     status: statusOf(ctx, entry.id),
+    settled: statusOf(ctx, entry.id) !== 'running',
     ...(brief === undefined ? {} : { briefComplete: brief }),
     ...(activity?.lastActivityAt === undefined ? {} : { lastActivityAt: activity.lastActivityAt }),
     ...(briefText === undefined ? {} : { usageBrief: briefText }),
@@ -51,9 +50,12 @@ function render(entries) {
   if (entries.length === 0) return '(no sessions)'
   return entries.map(entry => {
     const at = entry.parent === undefined ? '' : ` parent=${entry.parent} depth=${entry.depth}`
-    return entry.kind === 'child'
-      ? `${entry.id} [${entry.status}]${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}`
-      : `${entry.id} [diagnostic: ${entry.reason}]${at}`
+    if (entry.kind !== 'child') return `${entry.id} [diagnostic: ${entry.reason}]${at}`
+    const brief = entry.usageBrief === undefined ? '' : ` · ${entry.usageBrief}`
+    const active = entry.lastActivityAt === undefined
+      ? ''
+      : ` · active ${Math.round((Date.now() - entry.lastActivityAt) / 1000)}s ago`
+    return `${entry.id} [${entry.status}]${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}${brief}${active}`
   }).join('\n')
 }
 
@@ -67,6 +69,7 @@ const itemSchema = {
     label: { type: 'string' },
     name: { type: 'string' },
     status: { type: 'string' },
+    settled: { type: 'boolean' },
     lastActivityAt: { type: 'number' },
     usageBrief: { type: 'string' },
     briefComplete: {
@@ -146,8 +149,8 @@ export function apply(ctx) {
         },
         status: {
           type: 'string',
-          enum: ['running', 'inactive'],
-          description: 'Optional status filter.',
+          enum: ['running', 'inactive', 'dormant', 'settled'],
+          description: 'Optional status filter; dormant/settled are aliases for inactive.',
         },
       },
     },
@@ -172,12 +175,16 @@ export function apply(ctx) {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal)
         return (await Promise.all(entries.map(entry => project(ctx, entry, entry, exec.signal))))
           .filter(entry => entry !== undefined)
-          .filter(entry => args.status === undefined || entry.status === args.status)
+          .filter(entry => args.status === undefined
+        || entry.status === args.status
+        || (entry.status === 'inactive' && (args.status === 'dormant' || args.status === 'settled')))
       }
       const entries = await ctx.subagents.listChildren(parent.id, exec.signal)
       return (await Promise.all(entries.map(entry => project(ctx, entry, undefined, exec.signal))))
         .filter(entry => entry !== undefined)
-        .filter(entry => args.status === undefined || entry.status === args.status)
+        .filter(entry => args.status === undefined
+        || entry.status === args.status
+        || (entry.status === 'inactive' && (args.status === 'dormant' || args.status === 'settled')))
     },
   })
 }
