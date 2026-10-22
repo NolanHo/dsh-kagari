@@ -109,11 +109,11 @@
     maxDepth: 3
     defaultModel: deepseek-flash
     models:
-      - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: max }
+      - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: high }
       - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: max }
-      - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: max }
-      - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: xhigh }
-      - { alias: macaron-v1-venti, provider: macaronai, model: macaron-v1.1-venti, reasoningEffort: xhigh }
+      - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: high }
+      - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: high }
+      - { alias: macaron-v1-venti, provider: macaronai, model: macaron-v1.1-venti, reasoningEffort: high }
     # Role sources resolve against rolesRoot; the prompt content lives in the
     # fork spawn provider's systemPrompt capability, `channel: user` works on
     # older hosts, and `appendSystem` awaits a native append slot or the
