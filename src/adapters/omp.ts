@@ -61,7 +61,11 @@ export class OmpAdapter implements ExternalAdapter {
 	async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
 		this.#permission = readPermission(options.permissionMode);
 		const live = await this.#launch(options, cwd, []);
-		const state = await this.#request(live, { type: "get_state" });
+		const state = await this.#request(live, { type: "get_state" }, options.timeoutMs ?? 600_000)
+			.catch(async (error: unknown) => {
+				await disposeManaged(live.process).catch(() => undefined);
+				throw error;
+			});
 		const data = isObject(state.data) ? state.data : {};
 		const sessionFile =
 			typeof data.sessionFile === "string"
@@ -349,10 +353,33 @@ export class OmpAdapter implements ExternalAdapter {
 		this.#write(live, frame);
 	}
 
-	#request(live: Omit<LiveOmp, "sessionFile">, command: Frame): Promise<Frame> {
+	#request(
+		live: Omit<LiveOmp, "sessionFile">,
+		command: Frame,
+		timeoutMs?: number,
+	): Promise<Frame> {
 		const id = readString(command, "id") ?? `req-${++this.#nextId}`;
 		const { promise, resolve, reject } = Promise.withResolvers<Frame>();
-		this.#pending.set(id, { resolve, reject });
+		const timer = timeoutMs === undefined
+			? undefined
+			: setTimeout(() => {
+					const pending = this.#pending.get(id);
+					if (pending === undefined) return;
+					this.#pending.delete(id);
+					pending.reject(
+						new Error(`agentport/omp: request "${id}" timed out after ${timeoutMs}ms`),
+					);
+				}, timeoutMs);
+		this.#pending.set(id, {
+			resolve: (frame) => {
+				if (timer !== undefined) clearTimeout(timer);
+				resolve(frame);
+			},
+			reject: (error) => {
+				if (timer !== undefined) clearTimeout(timer);
+				reject(error);
+			},
+		});
 		this.#write(live, { ...command, id });
 		return promise;
 	}

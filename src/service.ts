@@ -1,4 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
+import type { ReasoningEffortId } from "@deepseek-ai/dsh-llm";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { createUserMessage, type ContentBlock, type MessageId } from "@deepseek-ai/dsh-llm";
 import { appendPluginRecord, SessionId, type Session, type SessionEvent } from "@deepseek-ai/dsh-session";
@@ -122,6 +123,10 @@ export class AgentPortService {
 						mode: "continuable",
 						provider: `agentport:${request.adapter.id}`,
 						label,
+						...(request.runtime.model === undefined ? {} : { agentModel: request.runtime.model }),
+						...(request.runtime.reasoningEffort === undefined
+							? {}
+							: { agentReasoningEffort: request.runtime.reasoningEffort as ReasoningEffortId }),
 					});
 
 		const stored = await this.#ctx.sessionPersistence.create(session.header);
