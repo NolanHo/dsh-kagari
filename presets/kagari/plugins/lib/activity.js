@@ -1,0 +1,64 @@
+/**
+ * Lightweight session-log peek shared by the list projection.
+ *
+ * `list` shows a one-line activity/usage brief per child. The fold keeps only
+ * facts: last event time, context peak from assistant usage, and output tokens.
+ */
+
+function textOf(blocks) {
+  if (!Array.isArray(blocks)) return ''
+  let text = ''
+  for (const block of blocks) {
+    if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+      text += block.text
+    }
+  }
+  return text
+}
+
+/** Fold a child's session events into list-facing facts. */
+export function foldActivity(events) {
+  let lastActivityAt
+  let contextPeak = 0
+  let outputTokens = 0
+  for (const event of events) {
+    if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
+      lastActivityAt = event.time
+    }
+    if (event.type !== 'assistant/message') continue
+    const usage = event.data?.usage
+    if (usage === null || typeof usage !== 'object') continue
+    const context = (usage.cacheReadTokens ?? 0) + (usage.inputTokens ?? 0)
+    if (context > contextPeak) contextPeak = context
+    if (typeof usage.outputTokens === 'number') outputTokens += usage.outputTokens
+  }
+  return {
+    ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+    ...(contextPeak === 0 ? {} : { contextPeak }),
+    outputTokens,
+  }
+}
+
+/** Read and fold one child's log; never throws (list must stay available). */
+export async function peekActivity(ctx, id, signal) {
+  try {
+    const handle = await ctx.sessionPersistence.open(id, 'read', { signal })
+    try {
+      const { events } = await handle.read(0, undefined, { signal })
+      return foldActivity(events)
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** One-line brief for list output. */
+export function usageBrief(facts) {
+  if (facts === undefined) return undefined
+  const parts = []
+  if (typeof facts.contextPeak === 'number' && facts.contextPeak > 0) parts.push(`ctx${Math.round(facts.contextPeak / 1000)}k`)
+  if (typeof facts.outputTokens === 'number' && facts.outputTokens > 0) parts.push(`out${Math.round(facts.outputTokens / 1000)}k`)
+  return parts.length === 0 ? undefined : parts.join(' ')
+}

@@ -6,6 +6,7 @@
  * hidden; external AgentPort rows stay listable with their AgentPort label.
  */
 
+import { peekActivity, usageBrief } from '../lib/activity.js'
 import { getBrief } from '../lib/brief.js'
 import { readChildName } from '../lib/name.js'
 
@@ -29,6 +30,10 @@ async function project(ctx, entry, position, signal) {
   if (entry.mode !== 'continuable' && entry.source !== 'external') return undefined
   const name = entry.source === 'external' ? entry.label : await readChildName(ctx, entry.id, signal)
   const brief = getBrief(entry.id)
+  const activity = statusOf(ctx, entry.id) === 'running' || entry.kind === 'child'
+    ? await peekActivity(ctx, entry.id, signal)
+    : undefined
+  const briefText = usageBrief(activity)
   return {
     kind: 'child',
     id: entry.id,
@@ -36,6 +41,8 @@ async function project(ctx, entry, position, signal) {
     ...(name === undefined ? {} : { name }),
     status: statusOf(ctx, entry.id),
     ...(brief === undefined ? {} : { briefComplete: brief }),
+    ...(activity?.lastActivityAt === undefined ? {} : { lastActivityAt: activity.lastActivityAt }),
+    ...(briefText === undefined ? {} : { usageBrief: briefText }),
     ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
   }
 }
@@ -60,6 +67,8 @@ const itemSchema = {
     label: { type: 'string' },
     name: { type: 'string' },
     status: { type: 'string' },
+    lastActivityAt: { type: 'number' },
+    usageBrief: { type: 'string' },
     briefComplete: {
       type: 'object',
       additionalProperties: false,
