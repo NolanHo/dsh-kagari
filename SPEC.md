@@ -620,3 +620,22 @@ provider starts a process. Per-call `systemPrompt`, `appendSystemPrompt`,
 `skills`, `tools`, `model`, and `reasoningEffort` are validated against the
 adapter capability table. The resolved harness id is stored in the child record
 and reused on cold resume.
+
+## External adapter enablement and default
+
+External adapters are an explicit deployment surface:
+
+- OMP is enabled by default.
+- Codex and Claude Code are opt-in via `providers.codex.enabled: true` and
+  `providers.claude.enabled: true`; an installed but disabled CLI is omitted
+  from the `agentport_delegate` enum and is not registered as a host provider.
+- `providers.omp.enabled: false` disables the default backend.
+- `defaultAdapter` defaults to `omp`. Omitting `adapter` on
+  `agentport_delegate` selects it; the provider's configured `model` is the
+  run default. If the selected default is disabled or unavailable, the call
+  fails with `agentport/adapter-unavailable`.
+- `providers.<id>.allowedModels` still gates per-call model and harness
+  overrides. The configured default model is passed to the adapter (for OMP,
+  `--model`).
+- Harness adapter/model/system-prompt behavior is unchanged; harnesses can
+  only select an enabled adapter.

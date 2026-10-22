@@ -96,14 +96,21 @@ For a regular package install later, the bundle patch is declared in
     idleTimeoutMs: 600000
     maxConcurrent: 8
     permission: reject          # default; set allow to auto-approve product prompts
+    defaultAdapter: omp
     providers:
       omp:
+        enabled: true
         command: omp
         args: ['--mode', 'rpc']
+        model: gpt-6.1-sol
+        allowedModels: [deepseek-flash, gpt-6.1-sol, claude-opus-5.5]
       codex:
+        enabled: true          # opt-in; omitted/false hides an installed Codex
         command: codex
         args: ['app-server', '--stdio']
-      claude: {}
+      claude:
+        enabled: true          # opt-in; omitted/false hides an installed Claude
+        permissionMode: auto
     harnesses:
       reviewer:
         adapter: omp
@@ -115,9 +122,15 @@ For a regular package install later, the bundle patch is declared in
         reasoningEffort: "high"
 ```
 
-Per-call model selection is opt-in: add `allowedModels: [...]` under a
-provider entry to permit `agentport_delegate` model overrides. External
-providers reject a model when the list is absent or does not include it.
+OMP is enabled by default. Codex and Claude Code are opt-in: set
+`providers.<id>.enabled: true` to expose them. A disabled adapter is absent
+from the `agentport_delegate` enum even when its CLI is installed.
+
+`defaultAdapter` defaults to `omp`. When `agentport_delegate` omits `adapter`,
+it uses that adapter and the provider's configured `model`. Per-call model
+selection is opt-in: add `allowedModels: [...]` under a provider entry to
+permit `agentport_delegate` model overrides. External providers reject a model
+when the list is absent or does not include it.
 `allowedReasoningEfforts` is reserved for adapters that support per-call
 effort; `dsh` passes effort through the host's native `agentOptions`.
 
@@ -182,8 +195,10 @@ seed; AgentPort rejects the call with `agentport/fork-no-completed-turn`
 instead of silently behaving like spawn. Use `mode: "spawn"` or put the needed
 context in the task prompt.
 
-Provider entries are optional. An adapter is offered only when its executable
-is found on `PATH`; a configured missing executable is reported at load.
+Provider entries are optional. An adapter is offered only when it is enabled
+and its executable is found on `PATH`; a configured missing executable is
+reported at load. OMP is enabled by default; Codex and Claude require
+`enabled: true`.
 Each provider also accepts `disposeGraceMs` for the subprocess termination
 grace (default `3000`). `codexPath` (or `CODEX_BIN`) pins the official Codex
 wrapper binary; otherwise `command` on `PATH` is used.
@@ -201,7 +216,7 @@ logs a warning when Claude is started under `dontAsk`.
 
 | Tool | Purpose |
 | --- | --- |
-| `agentport_delegate` | Start an external or native child. External calls accept `harness`; `dsh` accepts `mode: "spawn" \| "fork"`. Also supports `cwd`, `images`, `model`, and `reasoningEffort`. |
+| `agentport_delegate` | Start an external or native child. `adapter` is optional when a default is configured; enabled adapters only. External calls accept `harness`; `dsh` accepts `mode: "spawn" \| "fork"`. Also supports `cwd`, `images`, `model`, and `reasoningEffort`. |
 | `agentport_send` | Send a follow-up turn to a native or external child. |
 | `agentport_wait` | Wait for queued turns to settle and return the child's last assistant text and stop reason. |
 | `agentport_interrupt` | Interrupt the child's active turn. |

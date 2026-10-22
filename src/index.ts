@@ -7,7 +7,15 @@ import { defineTool } from "@deepseek-ai/dsh-tools";
 import { ClaudeAdapter } from "./adapters/claude.ts";
 import { CodexAdapter } from "./adapters/codex.ts";
 import { OmpAdapter } from "./adapters/omp.ts";
-import { Config, configuredProviderIds, resolveProviderOptions, type Config as AgentPortConfig, type HarnessConfig } from "./config.ts";
+import {
+	adapterEnabled,
+	Config,
+	configuredProviderIds,
+	defaultAdapter,
+	resolveProviderOptions,
+	type Config as AgentPortConfig,
+	type HarnessConfig,
+} from "./config.ts";
 import { applyRunOptions, harnessRuntime, validateHarnesses } from "./harness.ts";
 import { AgentPortRegistry } from "./registry.ts";
 import { installCatalogBridge } from "./catalog.ts";
@@ -36,7 +44,14 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 	const adapters = new Map<string, ExternalAdapter>();
 	const configured = new Set(configuredProviderIds(resolved));
 	for (const adapter of [new OmpAdapter(ctx), new CodexAdapter(ctx), new ClaudeAdapter(ctx)]) {
+		if (!adapterEnabled(adapter.id, resolved)) continue;
 		const runtime = resolveProviderOptions(adapter.id, resolved);
+		const allowed = resolved.providers[adapter.id]?.allowedModels;
+		if (runtime.model !== undefined && allowed !== undefined && !allowed.includes(runtime.model)) {
+			throw new Error(
+				`agentport/model-not-allowed: configured model "${runtime.model}" is not allowed for adapter "${adapter.id}"`,
+			);
+		}
 		if (await adapter.available(runtime)) {
 			adapters.set(adapter.id, adapter);
 		} else if (configured.has(adapter.id)) {
@@ -101,17 +116,17 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 	);
 
 	const adapterIds = [...adapters.keys(), "dsh"];
+	const configuredDefaultAdapter = defaultAdapter(resolved);
 	const delegate = ctx.tools.register(
 		defineTool({
 			name: "agentport_delegate",
 			description:
-				"Start an external or native in-process agent as a DSH child. External children keep live transcripts and AgentPort follow-up; dsh children use the host spawn/fork semantics.",
+				"Start an external or native in-process agent as a DSH child. External children keep live transcripts and AgentPort follow-up; dsh children use the host spawn/fork semantics. adapter defaults to the configured default (omp).",
 			parameters: {
 				adapter: {
 					type: "string",
-					required: true,
 					enum: adapterIds,
-					description: "Runtime to start.",
+					description: `Runtime to start; defaults to "${configuredDefaultAdapter}".`,
 				},
 				task: {
 					type: "string",
@@ -219,10 +234,16 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 					throw new Error("agentport/prompt-invalid: task or prompt.user is required");
 				}
 				const content = await buildPrompt(ctx, user, args.images, exec.signal);
-				const label = (args.description ?? `${args.adapter} task`).trim();
+				const adapterId = args.adapter ?? configuredDefaultAdapter;
+				if (!adapterIds.includes(adapterId)) {
+					throw new Error(
+						`agentport/adapter-unavailable: default or requested adapter "${adapterId}" is not enabled`,
+					);
+				}
+				const label = (args.description ?? `${adapterId} task`).trim();
 				if (label === "") throw new Error("agentport/label-invalid: child label must not be empty");
 
-				if (args.adapter === "dsh") {
+				if (adapterId === "dsh") {
 					if (args.harness !== undefined) {
 						throw new Error(
 							"agentport/harness-unsupported: native dsh children use the host preset, not an AgentPort harness",
@@ -259,9 +280,9 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 				if (args.mode !== undefined) {
 					throw new Error("agentport/unsupported-adapter: mode is only valid for adapter \"dsh\"");
 				}
-				const adapter = adapters.get(args.adapter);
+				const adapter = adapters.get(adapterId);
 				if (adapter === undefined) {
-					throw new Error(`agentport: adapter "${args.adapter}" is not installed`);
+					throw new Error(`agentport: adapter "${adapterId}" is not installed`);
 				}
 				resolveHarness(args.harness, adapter.id, resolved);
 				const baseRuntime = args.harness === undefined

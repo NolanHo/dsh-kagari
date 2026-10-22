@@ -15,6 +15,7 @@ export interface HarnessConfig {
 }
 
 export interface ProviderConfig {
+	enabled?: boolean;
 	command?: string;
 	args?: string[];
 	env?: Record<string, string>;
@@ -35,6 +36,7 @@ export interface Config {
 	permission: "allow" | "reject";
 	providers: Record<string, ProviderConfig>;
 	harnesses: Record<string, HarnessConfig>;
+	defaultAdapter?: string;
 }
 
 export const Config: z<Config> = z.object({
@@ -44,6 +46,7 @@ export const Config: z<Config> = z.object({
 	providers: z
 		.dict(
 			z.object({
+				enabled: z.boolean(),
 				command: z.string(),
 				args: z.array(z.string()),
 				env: z.dict(z.string()),
@@ -73,7 +76,24 @@ export const Config: z<Config> = z.object({
 			}),
 		)
 		.default({}),
+	defaultAdapter: z.string(),
 });
+
+const DEFAULT_ENABLED: Record<string, boolean> = {
+	omp: true,
+	codex: false,
+	claude: false,
+};
+
+/** Whether an external adapter is explicitly selected for this deployment. */
+export function adapterEnabled(id: string, config: Config): boolean {
+	return config.providers[id]?.enabled ?? DEFAULT_ENABLED[id] ?? false;
+}
+
+/** The configured default external adapter, falling back to OMP. */
+export function defaultAdapter(config: Config): string {
+	return config.defaultAdapter ?? "omp";
+}
 
 const DEFAULTS: Record<string, { command: string; args: string[] }> = {
 	omp: { command: "omp", args: ["--mode", "rpc"] },

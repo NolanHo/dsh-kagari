@@ -23,10 +23,17 @@ describe("agentport plugin", () => {
 		vi.stubEnv("DSH_HOME", home);
 
 		const registered: string[] = [];
+		let delegateEnum: string[] | undefined;
 		const ctx = new Context();
 		ctx.provide("tools", {
-			register(definition: { name: string }) {
+			register(definition: {
+				name: string;
+				parameters?: { properties?: { adapter?: { enum?: string[] } } };
+			}) {
 				registered.push(definition.name);
+				if (definition.name === "agentport_delegate") {
+					delegateEnum = definition.parameters?.properties?.adapter?.enum;
+				}
 				return () => undefined;
 			},
 		});
@@ -64,6 +71,9 @@ describe("agentport plugin", () => {
 			"agentport_interrupt",
 			"agentport_list",
 		]);
+		expect(delegateEnum).toContain("dsh");
+		expect(delegateEnum).not.toContain("codex");
+		expect(delegateEnum).not.toContain("claude");
 	});
 
 	it("routes a native dsh delegate and lists the child", async () => {
