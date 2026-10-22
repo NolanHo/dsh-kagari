@@ -142,7 +142,7 @@
         source: subagents/reviewer
         backend: agentport:omp
         channel: appendSystem
-        description: 代码变更的独立只读审查——正确性与需求符合度；默认 OMP/Claude，模型按调用覆盖
+        description: 代码变更的独立只读审查——正确性与需求符合度；默认 OMP/gpt-6.1-sol，最复杂时并行加 claude-opus-5.5
       code-quality-reviewer:
         source: subagents/code-quality-reviewer
         channel: system
