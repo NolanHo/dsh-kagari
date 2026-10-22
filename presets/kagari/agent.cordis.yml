@@ -140,14 +140,9 @@
         description: 单个边界清晰变更的实现负责人——收集上下文、编辑、验证
       reviewer:
         source: subagents/reviewer
-        channel: system
-        description: 代码变更的独立只读审查——正确性与需求符合度
-      reviewer_claude:
-        source: subagents/reviewer
         backend: agentport:omp
         channel: appendSystem
-        model: claude-opus-5.5
-        description: Claude 审查——通过 OMP 的 claude-opus-5.5 执行
+        description: 代码变更的独立只读审查——正确性与需求符合度；默认 OMP/Claude，模型按调用覆盖
       code-quality-reviewer:
         source: subagents/code-quality-reviewer
         channel: system

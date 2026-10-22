@@ -9,11 +9,11 @@ test('loads the shipped role registry from relative sources', { skip: !existsSyn
   const preset = loadPreset()
   const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
   const roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot })
-  assert.equal(roles.size, 9)
+  assert.equal(roles.size, 8)
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id)
-  assert.equal(roles.get('reviewer').channel, 'system')
-  assert.equal(roles.get('reviewer_claude').backend, 'agentport:omp')
-  assert.equal(roles.get('reviewer_claude').model, 'claude-opus-5.5')
+  assert.equal(roles.get('reviewer').backend, 'agentport:omp')
+  assert.equal(roles.get('reviewer').channel, 'appendSystem')
+  assert.equal(roles.has('reviewer_claude'), false)
   assert.throws(
     () => loadRoles({ bad: { source: 'subagents/missing' } }, { root: '/nonexistent-root' }),
     /cannot read source/,
