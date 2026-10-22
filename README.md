@@ -173,9 +173,20 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - **plan / ralph / workflow**：官方 `planning` group（`dsh-plan-mode` +
   `exit_plan_mode`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
   `tool-ralph`，provider `spawn`，`maxRounds: 64`）
-- `subagent_read` v1：已结算/运行中子会话、TerminalFact（turn、failure、
-  usage、wall clock）、批量任一返回、600s 上限
-- `kagari-heartbeat`：1h 事实心跳、10min 静默窗口、wake budget
+- `subagent_read`：已结算/运行中子会话、TerminalFact（turn、failure、
+  usage、wall clock）、批量任一返回、600s 上限；结果带 `lastActivityAt` /
+  `idleMs` / `toolCallsSinceLastRead`，超时或 `stall_after_ms` 触发时返回
+  `pending[]` 与 `stalled`（等待可观测与止损）；`waitMs` 记录本次等待时长；
+  usage 增加 `contextPeak` / `contextMean`（注意力账单）
+- `kagari-heartbeat`：首次 10min、之后 30min 的事实心跳，10min 静默窗口，
+  wake budget
+- **brief 软结构**：spawn 首条消息按 `GLOBAL GOAL / ACCEPTANCE / CONSTRAINTS /
+  SCOPE / INTERACTION` 五段引导（prompt 模板，不强制）；spawn 返回并在
+  read/list 结果里带 `briefComplete` 五元组（只做存在性审计，不阻塞）
+- **list**：`status=running|inactive` 过滤；子会话行带 `lastActivityAt` 与
+  `usageBrief`（`ctxNk outNk`）；`briefComplete` 随行展示
+- **会话复用软提示**：`kagari-discipline` prompt 写明"同一 workspace 的后续
+  任务优先 `send_message` 复用已结算会话"，不做机制默认
 - `kagari-runner`：`python` / `node` 落盘脚本，前台有界执行，后台走 jobs
 - `kagari-admission`：forbidden / held / TTL / `job_bypass`，并覆写原生
   promote 警示文案；在支持 `ctx.tools.supportsHeldDecision` 的 host 上返回
