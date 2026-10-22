@@ -206,6 +206,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   （`/goal`、`create_goal`、`get_goal`、`update_goal`），由 host goal
   服务与 driver 承载。kagari 从设计文档重建时只保留调度原语，goal 属于
   编排能力，之前被裁掉；它是官方 host 能力，不属于 fork 缺口。
+  `tool-goal` 设置 `minGoalRounds: 200`：模型估算的 `max_goal_rounds`
+  低于 200 会被抬到 200，且模型可见提示要求往大估算。
 
 尚未实现或属于上游缺口：
 

@@ -75,6 +75,8 @@
 
 - id: tool-goal
   name: '@deepseek-ai/dsh-tool-goal'
+  config:
+    minGoalRounds: 200
 
 # ── plan mode ───────────────────────────────────────────────────────────────
 
