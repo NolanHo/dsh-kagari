@@ -6,6 +6,7 @@
  * hidden; external AgentPort rows stay listable with their AgentPort label.
  */
 
+import { getBrief } from '../lib/brief.js'
 import { readChildName } from '../lib/name.js'
 
 export const name = 'kagari-control'
@@ -27,12 +28,14 @@ async function project(ctx, entry, position, signal) {
   }
   if (entry.mode !== 'continuable' && entry.source !== 'external') return undefined
   const name = entry.source === 'external' ? entry.label : await readChildName(ctx, entry.id, signal)
+  const brief = getBrief(entry.id)
   return {
     kind: 'child',
     id: entry.id,
     label: entry.label,
     ...(name === undefined ? {} : { name }),
     status: statusOf(ctx, entry.id),
+    ...(brief === undefined ? {} : { briefComplete: brief }),
     ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
   }
 }
@@ -57,6 +60,17 @@ const itemSchema = {
     label: { type: 'string' },
     name: { type: 'string' },
     status: { type: 'string' },
+    briefComplete: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        goal: { type: 'boolean' },
+        acceptance: { type: 'boolean' },
+        constraints: { type: 'boolean' },
+        scope: { type: 'boolean' },
+        interaction: { type: 'boolean' },
+      },
+    },
     parent: { type: 'string' },
     depth: { type: 'number' },
     reason: { type: 'string' },
@@ -121,6 +135,11 @@ export function apply(ctx) {
           enum: ['children', 'descendants'],
           description: 'children (default) or descendants.',
         },
+        status: {
+          type: 'string',
+          enum: ['running', 'inactive'],
+          description: 'Optional status filter.',
+        },
       },
     },
     output: {
@@ -144,10 +163,12 @@ export function apply(ctx) {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal)
         return (await Promise.all(entries.map(entry => project(ctx, entry, entry, exec.signal))))
           .filter(entry => entry !== undefined)
+          .filter(entry => args.status === undefined || entry.status === args.status)
       }
       const entries = await ctx.subagents.listChildren(parent.id, exec.signal)
       return (await Promise.all(entries.map(entry => project(ctx, entry, undefined, exec.signal))))
         .filter(entry => entry !== undefined)
+        .filter(entry => args.status === undefined || entry.status === args.status)
     },
   })
 }

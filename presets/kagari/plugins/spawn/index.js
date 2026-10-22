@@ -16,6 +16,7 @@
  * spawn provider advertises `systemPrompt` / `appendSystemPrompt`.
  */
 
+import { briefAudit, setBrief } from '../lib/brief.js'
 import { appendChildName } from '../lib/name.js'
 import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
@@ -132,6 +133,17 @@ export function apply(ctx, config = {}) {
           external: { type: 'boolean' },
           name: { type: 'string' },
           messageId: { type: 'string' },
+          briefComplete: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              goal: { type: 'boolean' },
+              acceptance: { type: 'boolean' },
+              constraints: { type: 'boolean' },
+              scope: { type: 'boolean' },
+              interaction: { type: 'boolean' },
+            },
+          },
         },
       },
       presentationMeta(args, value) {
@@ -256,6 +268,8 @@ export function apply(ctx, config = {}) {
       // The caller owns collection; the activation result must not surface as
       // an unhandled rejection when the child settles.
       started.result.then(() => {}, () => {})
+      const audit = briefAudit(args.prompt)
+      setBrief(started.childId, audit)
       const persistedName = childName === undefined || external
         ? undefined
         : appendChildName(ctx, ctx.agents.get(started.childId), childName)
@@ -265,6 +279,7 @@ export function apply(ctx, config = {}) {
         external: external === true,
         ...(reportedName === undefined ? {} : { name: reportedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
+        briefComplete: audit,
       }
     },
   })

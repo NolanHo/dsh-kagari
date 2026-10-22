@@ -18,7 +18,8 @@ export const name = 'kagari-heartbeat'
 export const inject = ['agents', 'sessionPersistence']
 
 const DEFAULTS = {
-  intervalMs: 60 * 60 * 1000,
+  firstIntervalMs: 10 * 60 * 1000,
+  intervalMs: 30 * 60 * 1000,
   quietMs: 10 * 60 * 1000,
   wakeBudget: 5,
   checkMs: 60 * 1000,
@@ -71,8 +72,10 @@ export function foldHeartbeat(events) {
 
 /** Whether this child is due for a heartbeat. */
 export function heartbeatDue(record, now, config, readAt) {
-  if (now - record.startedAt < config.intervalMs) return false
-  if (now - record.lastBeatAt < config.intervalMs) return false
+  const first = !record.lastBeatAt
+  const threshold = first ? (config.firstIntervalMs ?? config.intervalMs) : config.intervalMs
+  if (now - record.startedAt < threshold) return false
+  if (!first && now - record.lastBeatAt < config.intervalMs) return false
   if (readAt !== undefined && now - readAt < config.quietMs) return false
   return true
 }

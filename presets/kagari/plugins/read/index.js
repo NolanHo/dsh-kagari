@@ -15,7 +15,8 @@
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
-import { markRead } from '../lib/state.js'
+import { getBrief } from '../lib/brief.js'
+import { lastReadAt, markRead } from '../lib/state.js'
 
 export const name = 'kagari-read'
 
@@ -83,7 +84,8 @@ export function factOfEnd(info) {
  * Read a child's durable log for its latest terminal turn.
  * @returns `{ found, fact }`; `found` is false when no turn has ended yet.
  */
-export async function readTerminal(ctx, id, signal) {
+export async function readTerminal(ctx, id, signal, options = {}) {
+  const since = typeof options.since === 'number' ? options.since : undefined
   const handle = await ctx.sessionPersistence.open(id, 'read', { signal })
   try {
     const { events } = await handle.read(0, undefined, { signal })
@@ -95,7 +97,18 @@ export async function readTerminal(ctx, id, signal) {
     let lastOutput = ''
     let lastUsage
     let name
+    let lastActivityAt
+    let toolCallsSinceLastRead = 0
+    let contextPeak = 0
+    let contextSum = 0
+    let contextCount = 0
     for (const event of events) {
+      if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
+        lastActivityAt = event.time
+      }
+      if (event.type === 'tool/call' && (since === undefined || (typeof event.time === 'number' && event.time > since))) {
+        toolCallsSinceLastRead += 1
+      }
       if (event.type === KAGARI_NAME_EVENT) {
         if (typeof event.data?.title === 'string') name = event.data.title
         continue
@@ -110,6 +123,15 @@ export async function readTerminal(ctx, id, signal) {
         const text = textOf(event.data?.message?.content)
         if (text !== '') currentOutput = text
         currentUsage = mergeUsage(currentUsage, event.data?.usage)
+        const record = event.data?.usage
+        if (record !== null && typeof record === 'object') {
+          const context = (record.cacheReadTokens ?? 0) + (record.inputTokens ?? 0)
+          if (context > 0) {
+            contextPeak = Math.max(contextPeak, context)
+            contextSum += context
+            contextCount += 1
+          }
+        }
         continue
       }
       if (event.type === 'turn/end') {
@@ -119,7 +141,11 @@ export async function readTerminal(ctx, id, signal) {
         lastUsage = currentUsage
       }
     }
-    if (lastEnd === undefined) return { found: false, fact: undefined }
+    const activity = {
+      ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+      toolCallsSinceLastRead,
+    }
+    if (lastEnd === undefined) return { found: false, fact: undefined, activity }
     const reason = lastEnd.data?.reason ?? {}
     const stopReason = stopReasonOf(typeof reason.kind === 'string' ? reason.kind : 'unknown')
     const fact = {
@@ -132,11 +158,22 @@ export async function readTerminal(ctx, id, signal) {
     if (typeof lastEnd.data?.turn === 'number') fact.turn = lastEnd.data.turn
     const failure = failureOf(reason)
     if (failure !== undefined) fact.failure = failure
-    if (lastUsage !== undefined) fact.usage = lastUsage
+    if (lastUsage !== undefined) {
+      fact.usage = { ...lastUsage }
+      if (contextCount > 0) {
+        fact.usage.contextPeak = contextPeak
+        fact.usage.contextMean = Math.round(contextSum / contextCount)
+      }
+    }
     if (lastStart !== undefined && typeof lastStart.time === 'number' && typeof lastEnd.time === 'number') {
       fact.wallClockMs = Math.max(0, lastEnd.time - lastStart.time)
     }
-    return { found: true, fact }
+    if (lastActivityAt !== undefined) {
+      fact.lastActivityAt = lastActivityAt
+      fact.idleMs = Math.max(0, Date.now() - lastActivityAt)
+    }
+    fact.toolCallsSinceLastRead = toolCallsSinceLastRead
+    return { found: true, fact, activity }
   } finally {
     await handle.close()
   }
@@ -230,6 +267,10 @@ export function apply(ctx) {
           type: 'integer',
           description: 'Optional maximum wait in milliseconds, capped at 600000; omit for the ceiling.',
         },
+        stall_after_ms: {
+          type: 'integer',
+          description: 'Optional idle threshold in milliseconds (default 300000): when every still-running target has been idle at least this long, return early with stalled=true and per-target idle facts.',
+        },
       },
       required: ['subagent_ids'],
     },
@@ -237,7 +278,7 @@ export function apply(ctx) {
       schema: {
         type: 'object',
         additionalProperties: false,
-        required: ['results', 'running', 'timedOut'],
+        required: ['results', 'running', 'pending', 'stalled', 'timedOut'],
         properties: {
           results: {
             type: 'array',
@@ -272,12 +313,43 @@ export function apply(ctx) {
                     cacheReadTokens: { type: 'number' },
                     cacheWriteTokens: { type: 'number' },
                     reasoningTokens: { type: 'number' },
+                    contextPeak: { type: 'number' },
+                    contextMean: { type: 'number' },
                   },
                 },
                 wallClockMs: { type: 'integer' },
+                lastActivityAt: { type: 'number' },
+                idleMs: { type: 'integer' },
+                toolCallsSinceLastRead: { type: 'integer' },
+                briefComplete: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    goal: { type: 'boolean' },
+                    acceptance: { type: 'boolean' },
+                    constraints: { type: 'boolean' },
+                    scope: { type: 'boolean' },
+                    interaction: { type: 'boolean' },
+                  },
+                },
               },
             },
           },
+          pending: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['sessionId', 'toolCallsSinceLastRead'],
+              properties: {
+                sessionId: { type: 'string' },
+                lastActivityAt: { type: 'number' },
+                idleMs: { type: 'integer' },
+                toolCallsSinceLastRead: { type: 'integer' },
+              },
+            },
+          },
+          stalled: { type: 'boolean' },
           running: { type: 'array', items: { type: 'string' } },
           timedOut: { type: 'boolean' },
         },
@@ -313,7 +385,42 @@ export function apply(ctx) {
         const terminal = entries.get(id)?.terminal
         return terminal === undefined ? undefined : terminalFact(terminal, id)
       }
+      /** Activity facts for a still-running child, used by pending/stall reporting. */
+      const activityOf = async (id) => {
+        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+          .catch(() => ({ found: false }))
+        const activity = terminal.activity ?? {}
+        const lastActivityAt = activity.lastActivityAt
+        return {
+          sessionId: id,
+          ...(lastActivityAt === undefined ? {} : { lastActivityAt, idleMs: Math.max(0, Date.now() - lastActivityAt) }),
+          toolCallsSinceLastRead: activity.toolCallsSinceLastRead ?? 0,
+        }
+      }
+      const pendingList = async (pending) => Promise.all([...pending].map(activityOf))
+      const collect = async (results, pending, extra = {}) => collected({
+        results,
+        running: [...pending],
+        pending: await pendingList(pending),
+        stalled: false,
+        timedOut: false,
+        ...extra,
+      })
+      const enrichNames = async (results) => {
+        for (const result of results) {
+          if (result.name === undefined) {
+            const name = entries.get(result.sessionId)?.label
+              ?? await readChildName(ctx, result.sessionId, exec.signal)
+            if (name !== undefined) result.name = name
+          }
+        }
+        return results
+      }
 
+      const withBrief = (fact) => {
+        const audit = getBrief(fact.sessionId)
+        return audit === undefined ? fact : { ...fact, briefComplete: audit }
+      }
       const results = []
       const pending = new Set()
       for (const id of ids) {
@@ -329,44 +436,45 @@ export function apply(ctx) {
         }
         const observed = settled.get(id)
         if (observed !== undefined) {
-          const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
-          results.push(terminal.found ? terminal.fact : observed)
+          const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+            .catch(() => ({ found: false }))
+          results.push(withBrief(terminal.found ? terminal.fact : observed))
           settled.delete(id)
           continue
         }
-        const terminal = await readTerminal(ctx, id, exec.signal).catch(error => ({ found: false, error }))
-        if (terminal.found) results.push(terminal.fact)
+        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+          .catch(error => ({ found: false, error }))
+        if (terminal.found) results.push(withBrief(terminal.fact))
         else results.push(noTerminalFact(id, terminal.error))
       }
 
       if (results.length > 0 || pending.size === 0) {
-        for (const result of results) {
-          if (result.name === undefined) {
-            const name = entries.get(result.sessionId)?.label
-              ?? await readChildName(ctx, result.sessionId, exec.signal)
-            if (name !== undefined) result.name = name
-          }
-        }
-        return collected({ results, running: [...pending], timedOut: false })
+        await enrichNames(results)
+        return await collect(results, pending)
       }
 
       const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
         ? Math.min(args.timeout_ms, MAX_WAIT_MS)
         : MAX_WAIT_MS
+      const stallAfterMs = typeof args.stall_after_ms === 'number' && args.stall_after_ms > 0
+        ? Math.min(args.stall_after_ms, MAX_WAIT_MS)
+        : 300_000
 
-      return await new Promise(async (resolve) => {
+      return await new Promise((resolve) => {
         let finished = false
         let timer
+        let stallTimer
         let off
-        const onAbort = () => finish({ results: [], running: [...pending], timedOut: false })
-        const finish = (value) => {
+        const finish = (resultsNow, pendingNow, extra = {}) => {
           if (finished) return
           finished = true
           clearTimeout(timer)
+          clearInterval(stallTimer)
           off?.()
           exec.signal?.removeEventListener('abort', onAbort)
-          resolve(value)
+          collect(resultsNow, pendingNow, extra).then(resolve, resolve)
         }
+        const onAbort = () => finish([], pending, { timedOut: false })
         const onEnd = (info) => {
           const id = info?.id
           if (typeof id !== 'string' || !pending.has(id)) return
@@ -374,50 +482,63 @@ export function apply(ctx) {
           clearTimeout(timer)
           const catalog = catalogFact(id)
           const factPromise = catalog === undefined
-            ? readTerminal(ctx, id, exec.signal)
+            ? readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
                 .then(terminal => terminal.found ? terminal.fact : factOfEnd(info))
                 .catch(() => factOfEnd(info))
             : Promise.resolve(catalog)
           factPromise.then(fact => {
             settled.delete(id)
             results.push(fact)
-            finish(collected({ results, running: [...pending], timedOut: false }))
+            enrichNames([fact]).then(() => finish([...results], pending))
           })
         }
 
         // The event may have landed between the initial scan and this listener.
         // A running child has started another turn, so its previous settlement
         // is stale and must not be returned.
-        for (const id of [...pending]) {
-          if (statusOf(ctx, id) === 'running') continue
-          const catalog = catalogFact(id)
-          if (catalog !== undefined) {
+        const reconcile = async () => {
+          for (const id of [...pending]) {
+            if (statusOf(ctx, id) === 'running') continue
+            const catalog = catalogFact(id)
+            if (catalog !== undefined) {
+              pending.delete(id)
+              settled.delete(id)
+              results.push(catalog)
+              continue
+            }
+            const observed = settled.get(id)
+            if (observed === undefined) continue
+            const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+              .catch(() => ({ found: false }))
             pending.delete(id)
             settled.delete(id)
-            results.push(catalog)
-            continue
+            results.push(withBrief(terminal.found ? terminal.fact : observed))
           }
-          const observed = settled.get(id)
-          if (observed === undefined) continue
-          const terminal = await readTerminal(ctx, id, exec.signal).catch(() => ({ found: false }))
-          pending.delete(id)
-          settled.delete(id)
-          results.push(terminal.found ? terminal.fact : observed)
-        }
-        if (results.length > 0 || pending.size === 0) {
-          finish(collected({ results, running: [...pending], timedOut: false }))
-          return
         }
 
-        off = ctx.on('subagent/end', onEnd)
-        timer = setTimeout(() => finish({ results: [], running: [...pending], timedOut: true }), timeoutMs)
-        if (exec.signal !== undefined) {
-          if (exec.signal.aborted) {
-            onAbort()
+        reconcile().then(() => {
+          if (results.length > 0 || pending.size === 0) {
+            enrichNames(results).then(() => finish(results, pending))
             return
           }
-          exec.signal.addEventListener('abort', onAbort, { once: true })
-        }
+          off = ctx.on('subagent/end', onEnd)
+          timer = setTimeout(() => finish([], pending, { timedOut: true }), timeoutMs)
+          stallTimer = setInterval(() => {
+            if (finished) return
+            pendingList(pending).then((facts) => {
+              if (facts.length > 0 && facts.every(f => (f.idleMs ?? 0) >= stallAfterMs)) {
+                finish([], pending, { stalled: true })
+              }
+            }, () => {})
+          }, Math.min(30_000, Math.max(250, Math.floor(stallAfterMs / 4))))
+          if (exec.signal !== undefined) {
+            if (exec.signal.aborted) {
+              onAbort()
+              return
+            }
+            exec.signal.addEventListener('abort', onAbort, { once: true })
+          }
+        })
       })
     },
   })

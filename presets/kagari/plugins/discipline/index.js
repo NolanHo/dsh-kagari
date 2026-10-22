@@ -64,6 +64,44 @@ const TEXT = [
   '  redirect noisy jobs to a monitor session when appropriate.',
   '- Keep artifacts in files and pass paths; avoid pasting large outputs.',
   '',
+  '## Delegation brief (soft structure)',
+
+  'When you spawn a session for a real piece of work, shape the first message with',
+
+  'these headings so nothing important is omitted (the scheduler only audits',
+
+  'presence; it does not block or validate content):',
+
+  '',
+
+  '- `GLOBAL GOAL:` the task text or the enclosing goal, verbatim.',
+
+  '- `ACCEPTANCE:` the verifiable conditions the whole deliverable is judged by.',
+
+  '- `CONSTRAINTS:` implicit constraints and non-goals you inferred.',
+
+  '- `SCOPE:` files/directories the child owns, and what it must not touch.',
+
+  '- `INTERACTION:` multi-turn clause: stop and ask with `QUESTION:` or report',
+
+  '  `CONFLICT:` instead of guessing; the parent replies and the child continues.',
+
+  '',
+
+  '## Session reuse',
+
+  '',
+
+  'For follow-up work in the same workspace, prefer `send_message` to a child you',
+
+  'spawned earlier, already settled, and whose context still matches this task,',
+
+  'instead of spawning a new session. Reuse avoids cold start and repeated',
+
+  'briefs. When the context match is uncertain, spawn a new session.',
+
+  '',
+
   '## Scale',
   '',
   'Parallelism is a budget decision. Use one agent for simple facts; fan out',

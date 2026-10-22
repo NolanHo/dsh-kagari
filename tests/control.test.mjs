@@ -93,3 +93,17 @@ test('list descendants carries parent and depth', async () => {
     { kind: 'child', id: 'grand-1', label: 'grand', status: 'inactive', parent: 'child-1', depth: 2 },
   ])
 })
+
+test('list filters by status and carries the brief audit', async () => {
+  const h = harness({
+    children: [
+      { id: 'child-1', mode: 'continuable', label: 'worker' },
+      { id: 'child-2', mode: 'continuable', label: 'idle-worker' },
+    ],
+  })
+  const list = h.tools.get('list')
+  const sleeping = await list.execute({ status: 'inactive' }, exec())
+  assert.deepEqual(sleeping.map(entry => entry.id), ['child-2'])
+  const running = await list.execute({ status: 'running' }, exec())
+  assert.deepEqual(running.map(entry => entry.id), ['child-1'])
+})

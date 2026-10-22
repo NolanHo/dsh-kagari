@@ -75,8 +75,10 @@ test('returns a settled child from its persisted terminal turn', async () => {
   })
   const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
   assert.deepEqual(out, {
-    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'done' }],
+    results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'done', toolCallsSinceLastRead: 0 }],
     running: [],
+    pending: [],
+    stalled: false,
     timedOut: false,
   })
   assert.match(h.tool().output.render({}, out)[0].text, /child: success \(completed\)/)
@@ -165,7 +167,9 @@ test('extracts turn, usage, and wall clock from the terminal epoch', async () =>
   })
   const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
   assert.equal(out.results[0].turn, 3)
-  assert.deepEqual(out.results[0].usage, { inputTokens: 12, outputTokens: 6, totalTokens: 15 })
+  assert.deepEqual(out.results[0].usage, {
+    inputTokens: 12, outputTokens: 6, totalTokens: 15, contextPeak: 10, contextMean: 6,
+  })
   assert.equal(out.results[0].wallClockMs, 500)
   assert.equal(out.results[0].output, 'final')
 })
@@ -183,6 +187,8 @@ test('waits for a live child and returns the first settlement', async () => {
   assert.deepEqual(out, {
     results: [{ sessionId: 'child', outcome: 'success', stopReason: 'completed', output: 'live output' }],
     running: [],
+    pending: [],
+    stalled: false,
     timedOut: false,
   })
 })
@@ -275,4 +281,28 @@ test('rejects ids that are not direct children', async () => {
     h.tool().execute({ subagent_ids: ['child'] }, exec()),
     /not a direct child/,
   )
+})
+
+test('returns early with stalled=true when every running child stays idle', async () => {
+  const stale = Date.now() - 60_000
+  const h = harness({
+    agents: { get: () => ({ status: 'running' }) },
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [{ type: 'tool/call', time: stale, data: { name: 'bash' } }],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute(
+    { subagent_ids: ['child'], stall_after_ms: 1_000, timeout_ms: 5_000 },
+    exec(),
+  )
+  assert.equal(out.stalled, true)
+  assert.equal(out.timedOut, false)
+  assert.equal(out.pending.length, 1)
+  assert.equal(out.pending[0].sessionId, 'child')
+  assert.ok(out.pending[0].idleMs >= 1_000)
 })

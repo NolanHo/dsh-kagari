@@ -7,7 +7,8 @@ import {
 } from '../presets/kagari/plugins/heartbeat/index.js'
 
 const config = {
-  intervalMs: 3_600_000,
+  firstIntervalMs: 600_000,
+  intervalMs: 1_800_000,
   quietMs: 600_000,
   wakeBudget: 5,
 }
@@ -34,15 +35,18 @@ test('folds the facts used by a heartbeat notice', () => {
 
 test('heartbeat due follows interval, previous beat, and quiet window', () => {
   const record = { startedAt: 0, lastBeatAt: 0 }
-  assert.equal(heartbeatDue(record, config.intervalMs, config, undefined), true)
-  assert.equal(heartbeatDue(record, config.intervalMs - 1, config, undefined), false)
-  assert.equal(heartbeatDue({ startedAt: 0, lastBeatAt: config.intervalMs - 1 }, config.intervalMs, config, undefined), false)
+  assert.equal(heartbeatDue(record, config.firstIntervalMs, config, undefined), true)
+  assert.equal(heartbeatDue(record, config.firstIntervalMs - 1, config, undefined), false)
   assert.equal(
-    heartbeatDue(record, config.intervalMs, config, config.intervalMs - config.quietMs + 1),
+    heartbeatDue({ startedAt: 0, lastBeatAt: config.intervalMs - 1 }, config.intervalMs, config, undefined),
     false,
   )
   assert.equal(
-    heartbeatDue(record, config.intervalMs, config, config.intervalMs - config.quietMs - 1),
+    heartbeatDue(record, config.firstIntervalMs, config, config.firstIntervalMs - config.quietMs + 1),
+    false,
+  )
+  assert.equal(
+    heartbeatDue(record, config.firstIntervalMs, config, config.firstIntervalMs - config.quietMs - 1),
     true,
   )
 })

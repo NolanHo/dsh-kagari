@@ -91,7 +91,12 @@ function harness(options = {}) {
 test('spawns a caller-delivered native activation', async () => {
   const h = harness()
   const out = await h.tools.get('spawn').execute({ prompt: 'do work', description: 'worker' }, exec())
-  assert.deepEqual(out, { childId: 'child-1', external: false, messageId: 'message-1' })
+  assert.deepEqual(out, {
+    childId: 'child-1',
+    external: false,
+    messageId: 'message-1',
+    briefComplete: { goal: false, acceptance: false, constraints: false, scope: false, interaction: false },
+  })
   const activation = h.getActivation()
   assert.equal(activation.provider, 'spawn')
   assert.equal(activation.delivery, 'caller')
