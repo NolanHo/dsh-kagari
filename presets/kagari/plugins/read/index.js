@@ -511,7 +511,9 @@ export function apply(ctx) {
         const audit = getBrief(fact.sessionId)
         if (audit !== undefined) return { ...fact, briefComplete: audit }
         if (typeof fact.sessionId !== 'string') return fact
-        const terminal = await bounded(readTerminal(ctx, fact.sessionId, exec.signal, {}), 500)
+        const briefBudget = Math.max(0, Math.min(500, budgetLeft))
+        if (briefBudget < 10) return fact
+        const terminal = await bounded(readTerminal(ctx, fact.sessionId, exec.signal, {}), briefBudget)
           .catch(() => undefined)
         const durable = terminal?.found ? terminal.fact?.briefComplete : undefined
         return durable === undefined ? fact : { ...fact, briefComplete: durable }
@@ -529,7 +531,12 @@ export function apply(ctx) {
       }
       const results = []
       const pending = new Set()
+      const unresolved = new Set()
       for (const id of ids) {
+        if (budgetLeft <= 0) {
+          unresolved.add(id)
+          continue
+        }
         if (statusOf(ctx, id) === 'running') {
           pending.add(id)
           continue
@@ -542,24 +549,37 @@ export function apply(ctx) {
         }
         const observed = settled.get(id)
         if (observed !== undefined) {
-          const terminal = (await take(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
-            .catch(() => ({ found: false })))) ?? { found: false }
+          const scan = await take(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
+            .catch(() => ({ found: false })))
+          if (scan === undefined) {
+            unresolved.add(id)
+            continue
+          }
+          const terminal = scan ?? { found: false }
           results.push(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
           settled.delete(id)
           continue
         }
-        const terminal = (await take(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
-          .catch(error => ({ found: false, error })))) ?? { found: false }
+        const scan = await take(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
+          .catch(error => ({ found: false, error })))
+        if (scan === undefined) {
+          unresolved.add(id)
+          continue
+        }
+        const terminal = scan ?? { found: false }
         if (terminal.found) results.push(await withBrief({ ...terminal.fact, settled: true }))
         else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
       }
 
-      if (budgetLeft <= 0) {
-        for (const id of ids) if (!results.some(r => r.sessionId === id)) pending.add(id)
+      if (budgetLeft <= 0 || unresolved.size > 0) {
+        for (const id of unresolved) pending.add(id)
+        for (const id of ids) {
+          if (!results.some(r => r.sessionId === id)) pending.add(id)
+        }
         return await collect(results, pending, { timedOut: true, skipActivity: true })
       }
       if (results.length > 0 || pending.size === 0) {
-        await bounded(enrichNames(results), Math.max(20, Math.min(200, budgetLeft)))
+        if (budgetLeft > 10) await bounded(enrichNames(results), Math.min(200, budgetLeft))
         return await collect(results, pending)
       }
 
