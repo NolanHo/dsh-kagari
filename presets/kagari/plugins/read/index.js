@@ -350,6 +350,7 @@ export function apply(ctx) {
             },
           },
           stalled: { type: 'boolean' },
+          waitMs: { type: 'integer' },
           running: { type: 'array', items: { type: 'string' } },
           timedOut: { type: 'boolean' },
         },
@@ -368,6 +369,7 @@ export function apply(ctx) {
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
+      const waitStartedAt = Date.now()
       const ids = [...new Set(Array.isArray(args.subagent_ids) ? args.subagent_ids : [])]
       if (ids.length === 0) throw new Error('subagent_read requires a non-empty subagent_ids array')
       const parent = exec.agent
@@ -404,6 +406,7 @@ export function apply(ctx) {
         pending: await pendingList(pending),
         stalled: false,
         timedOut: false,
+        ...(Date.now() - waitStartedAt >= 1_000 ? { waitMs: Date.now() - waitStartedAt } : {}),
         ...extra,
       })
       const enrichNames = async (results) => {
