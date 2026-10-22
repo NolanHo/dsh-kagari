@@ -1,5 +1,14 @@
 # dsh-kagari bundle patch: one host row registers the kagari (篝火) agent
 # preset. The preset composition and its local plugins live under presets/.
+#
+# The compaction backend moves from dsh-base to kagari so a manual /compact in
+# a kagari session can use the kagari checkpoint prompt and durable goal. The
+# automatic pressure path still delegates to the shipped BasicCompactionEngine.
+- id: compaction-basic
+  disabled: true
+
 - insert:
     - id: kagari
       name: 'dsh-kagari'
+    - id: kagari-compaction
+      name: 'dsh-kagari/compaction'
