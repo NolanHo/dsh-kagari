@@ -584,7 +584,11 @@ export function apply(ctx) {
         return await collect(results, pending, { timedOut: true, skipActivity: true })
       }
       if (results.length > 0 || pending.size === 0) {
-        if (budgetLeft > 10) await bounded(enrichNames(results), Math.min(200, budgetLeft))
+        if (budgetLeft > 10) {
+          const started = Date.now()
+          await bounded(enrichNames(results), Math.min(200, budgetLeft))
+          budgetLeft -= Date.now() - started
+        }
         return await collect(results, pending)
       }
 
