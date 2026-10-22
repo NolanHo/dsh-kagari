@@ -10,6 +10,13 @@ describe("adapter enablement", () => {
 		expect(defaultAdapter(config)).toBe("omp");
 	});
 
+	it("keeps the adapter launch arguments when the provider omits them", () => {
+		const config = Config({
+			providers: { omp: { model: "gpt-6.1-sol" } },
+		} as never);
+		expect(resolveProviderOptions("omp", config).args).toEqual(["--mode", "rpc"]);
+	});
+
 	it("selects OMP and its configured model by default", () => {
 		const config = Config({
 			providers: { omp: { model: "gpt-6.1-sol" } },

@@ -109,7 +109,7 @@ export function resolveProviderOptions(
 	const provider = config.providers[id];
 	return {
 		command: provider?.command ?? defaults.command,
-		args: provider?.args ?? defaults.args,
+		args: provider?.args !== undefined && provider.args.length > 0 ? provider.args : defaults.args,
 		env: provider?.env ?? {},
 		...(provider?.cwd === undefined ? {} : { cwd: provider.cwd }),
 		...(provider?.model === undefined ? {} : { model: provider.model }),
