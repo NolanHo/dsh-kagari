@@ -116,7 +116,12 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     let lastContextSum = 0
     let lastContextCount = 0
     let lastToolCalls = 0
+    const inherited = typeof handle.inheritedEventCount === 'number'
+      ? handle.inheritedEventCount
+      : (typeof handle.session?.inheritedEventCount === 'number' ? handle.session.inheritedEventCount : 0)
+    let index = -1
     for (const event of events) {
+      index += 1
       if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
         lastActivityAt = event.time
       }
@@ -127,7 +132,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         toolCalls += 1
       }
       if (typeof event.type === 'string' && event.type.startsWith('user/')) {
-        if (!sawAssistant && firstUserText === undefined && !isNotice(event)) {
+        if (index >= inherited && !sawAssistant && firstUserText === undefined && !isNotice(event)) {
           const text = textOf(event.data?.content ?? event.data?.message?.content)
           if (text !== '') firstUserText = text
         }
@@ -137,8 +142,6 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         continue
       }
       if (event.type === 'turn/start') {
-        sawAssistant = false
-        firstUserText = undefined
         currentStart = event
         currentOutput = ''
         currentUsage = undefined
@@ -151,7 +154,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         continue
       }
       if (event.type === 'assistant/message') {
-        sawAssistant = true
+        if (index >= inherited) sawAssistant = true
         const text = textOf(event.data?.message?.content)
         if (text !== '') currentOutput = text
         currentUsage = mergeUsage(currentUsage, event.data?.usage)
@@ -513,6 +516,10 @@ export function apply(ctx) {
         const durable = terminal?.found ? terminal.fact?.briefComplete : undefined
         return durable === undefined ? fact : { ...fact, briefComplete: durable }
       }
+      const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
+        ? Math.min(args.timeout_ms, MAX_WAIT_MS)
+        : MAX_WAIT_MS
+      const scanBudget = Math.max(50, Math.min(300, timeoutMs))
       const results = []
       const pending = new Set()
       for (const id of ids) {
@@ -528,14 +535,14 @@ export function apply(ctx) {
         }
         const observed = settled.get(id)
         if (observed !== undefined) {
-          const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
-            .catch(() => ({ found: false }))
+          const terminal = (await bounded(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) }), scanBudget)
+            .catch(() => ({ found: false }))) ?? { found: false }
           results.push(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
           settled.delete(id)
           continue
         }
-        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
-          .catch(error => ({ found: false, error }))
+        const terminal = (await bounded(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) }), scanBudget)
+          .catch(error => ({ found: false, error }))) ?? { found: false }
         if (terminal.found) results.push(await withBrief({ ...terminal.fact, settled: true }))
         else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
       }
@@ -545,9 +552,6 @@ export function apply(ctx) {
         return await collect(results, pending)
       }
 
-      const timeoutMs = typeof args.timeout_ms === 'number' && args.timeout_ms > 0
-        ? Math.min(args.timeout_ms, MAX_WAIT_MS)
-        : MAX_WAIT_MS
       const stallAfterMs = typeof args.stall_after_ms === 'number' && args.stall_after_ms > 0
         ? Math.min(args.stall_after_ms, MAX_WAIT_MS)
         : 300_000
@@ -630,6 +634,7 @@ export function apply(ctx) {
 
         timer = setTimeout(() => finish([], pending, { timedOut: true, skipActivity: true }), timeoutMs)
         reconcile().then(() => {
+          if (finished) return
           if (results.length > 0 || pending.size === 0) {
             enrichNames(results).then(() => finish(results, pending))
             return

@@ -337,6 +337,33 @@ test('derives the brief audit from the durable first user message', async () => 
   })
 })
 
+test('keeps the spawn brief when a follow-up message arrives', async () => {
+  const brief = 'GLOBAL GOAL: x\nACCEPTANCE: y\nCONSTRAINTS: z\nSCOPE: s\nINTERACTION: i'
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'turn/start', data: { turn: 1 } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: brief }] } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'ok' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+            { type: 'turn/start', data: { turn: 2 } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: 'follow up' }] } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.deepEqual(out.results[0].briefComplete, {
+    goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
+  })
+})
+
 test('skips inherited prefix and injected notices when auditing the brief', async () => {
   const brief = [
     'GLOBAL GOAL: child task',
@@ -359,6 +386,34 @@ test('skips inherited prefix and injected notices when auditing the brief', asyn
             { type: 'turn/start', data: { turn: 1 } },
             { type: 'user/message', data: { source: { kind: 'plugin:kagari-heartbeat', form: 'notice' }, content: [{ type: 'text', text: 'heartbeat' }] } },
             { type: 'user/message', data: { content: [{ type: 'text', text: brief }] } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+        inheritedEventCount: 4,
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.deepEqual(out.results[0].briefComplete, {
+    goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
+  })
+})
+
+test('keeps the spawn brief when a follow-up message arrives', async () => {
+  const brief = 'GLOBAL GOAL: x\nACCEPTANCE: y\nCONSTRAINTS: z\nSCOPE: s\nINTERACTION: i'
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'turn/start', data: { turn: 1 } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: brief }] } },
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'ok' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+            { type: 'turn/start', data: { turn: 2 } },
+            { type: 'user/message', data: { content: [{ type: 'text', text: 'follow up' }] } },
             { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
             { type: 'turn/end', data: { reason: { kind: 'completed' } } },
           ],

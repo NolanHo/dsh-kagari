@@ -30,7 +30,8 @@ async function project(ctx, entry, position, signal) {
   if (entry.mode !== 'continuable' && entry.source !== 'external') return undefined
   const name = entry.source === 'external' ? entry.label : await readChildName(ctx, entry.id, signal)
   const activity = await peekActivity(ctx, entry.id, signal)
-  const brief = getBrief(entry.id) ?? (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText))
+  const brief = (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText))
+    ?? getBrief(entry.id)
   const briefText = usageBrief(activity)
   return {
     kind: 'child',

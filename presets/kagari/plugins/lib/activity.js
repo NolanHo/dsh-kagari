@@ -30,10 +30,6 @@ export function foldActivity(events) {
   let contextPeak = 0
   let outputTokens = 0
   for (const event of events) {
-    if (event.type === 'turn/start') {
-      firstUserText = undefined
-      sawAssistant = false
-    }
     if (event.type === 'assistant/message') sawAssistant = true
     if (firstUserText === undefined && !sawAssistant
       && typeof event.type === 'string' && event.type.startsWith('user/') && !isNotice(event)) {
