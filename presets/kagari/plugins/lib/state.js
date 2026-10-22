@@ -23,3 +23,20 @@ export function lastReadAt(childId) {
 export function forgetRead(childId) {
   reads.delete(childId)
 }
+
+/**
+ * Incremental tool-call watermark, kept separate from the read heartbeat.
+ * A pending read with no observed event must not advance this to wall-clock
+ * now, or tool calls in that window are skipped forever.
+ */
+const snapshots = new Map()
+
+/** Record the last observed event time used as the activity baseline. */
+export function markSnapshot(childId, at) {
+  if (typeof childId === 'string' && typeof at === 'number') snapshots.set(childId, at)
+}
+
+/** Latest observed-event baseline for a child, or undefined. */
+export function lastSnapshotAt(childId) {
+  return snapshots.get(childId)
+}

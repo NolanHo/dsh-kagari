@@ -16,7 +16,7 @@
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
-import { lastReadAt, markRead } from '../lib/state.js'
+import { lastReadAt, lastSnapshotAt, markRead, markSnapshot } from '../lib/state.js'
 
 export const name = 'kagari-read'
 
@@ -99,6 +99,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     let name
     let lastActivityAt
     let firstUserText
+    let sawAssistant = false
     let toolCallsSinceLastRead = 0
     let toolCalls = 0
     let contextPeak = 0
@@ -118,9 +119,11 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         }
         toolCalls += 1
       }
-      if (firstUserText === undefined && typeof event.type === 'string' && event.type.startsWith('user/')) {
-        const text = textOf(event.data?.content ?? event.data?.message?.content)
-        if (text !== '') firstUserText = text
+      if (typeof event.type === 'string' && event.type.startsWith('user/')) {
+        if (!sawAssistant) {
+          const text = textOf(event.data?.content ?? event.data?.message?.content)
+          if (text !== '') firstUserText = text
+        }
       }
       if (event.type === KAGARI_NAME_EVENT) {
         if (typeof event.data?.title === 'string') name = event.data.title
@@ -139,6 +142,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         continue
       }
       if (event.type === 'assistant/message') {
+        sawAssistant = true
         const text = textOf(event.data?.message?.content)
         if (text !== '') currentOutput = text
         currentUsage = mergeUsage(currentUsage, event.data?.usage)
@@ -275,8 +279,14 @@ export function apply(ctx) {
   const settled = new Map()
   /** Mark only the children whose terminal fact this call actually returns. */
   const collected = (value) => {
-    for (const result of value.results) markRead(result.sessionId, result.lastActivityAt ?? Date.now())
-    for (const child of value.pending ?? []) markRead(child.sessionId, child.lastActivityAt ?? Date.now())
+    for (const result of value.results) {
+      markRead(result.sessionId, result.lastActivityAt ?? Date.now())
+      if (result.lastActivityAt !== undefined) markSnapshot(result.sessionId, result.lastActivityAt)
+    }
+    for (const child of value.pending ?? []) {
+      markRead(child.sessionId, child.lastActivityAt ?? Date.now())
+      if (child.lastActivityAt !== undefined) markSnapshot(child.sessionId, child.lastActivityAt)
+    }
     return value
   }
 
@@ -434,7 +444,7 @@ export function apply(ctx) {
       }
       /** Activity facts for a still-running child, used by pending/stall reporting. */
       const activityOf = async (id) => {
-        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
           .catch(() => ({ found: false }))
         const activity = terminal.activity ?? {}
         const lastActivityAt = activity.lastActivityAt
@@ -468,7 +478,8 @@ export function apply(ctx) {
           ...extra,
         }
         delete value.skipActivity
-        if (waited) value.waitMs = Date.now() - waitStartedAt
+        const elapsed = Date.now() - waitStartedAt
+        if (waited || elapsed >= 50) value.waitMs = elapsed
         return collected(value)
       }
       const enrichNames = async (results) => {
@@ -507,13 +518,13 @@ export function apply(ctx) {
         }
         const observed = settled.get(id)
         if (observed !== undefined) {
-          const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+          const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
             .catch(() => ({ found: false }))
           results.push(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
           settled.delete(id)
           continue
         }
-        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+        const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
           .catch(error => ({ found: false, error }))
         if (terminal.found) results.push(await withBrief({ ...terminal.fact, settled: true }))
         else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
@@ -536,6 +547,7 @@ export function apply(ctx) {
         let timer
         let stallTimer
         let off
+        const inFlight = new Set()
         const finish = (resultsNow, pendingNow, extra = {}) => {
           if (finished) return
           finished = true
@@ -545,27 +557,41 @@ export function apply(ctx) {
           exec.signal?.removeEventListener('abort', onAbort)
           // Deadline respect: timeout returns immediately without log reads;
           // settlement paths bound their own reads below.
-          collect(resultsNow, pendingNow, extra, true).then(resolve, resolve)
+          bounded(collect(resultsNow, pendingNow, extra, true), 400).then(value => {
+            if (value !== undefined) { resolve(value); return }
+            const ids = [...pendingNow]
+            resolve(collected({
+              results: resultsNow,
+              running: ids,
+              pending: ids.map(sessionId => ({ sessionId, toolCallsSinceLastRead: 0, settled: false })),
+              stalled: false,
+              timedOut: extra.timedOut === true,
+              ...(extra.stalled === true ? { stalled: true } : {}),
+              waitMs: Date.now() - waitStartedAt,
+            }))
+          }, resolve)
         }
         const onAbort = () => finish([], pending, { timedOut: false })
         const onEnd = (info) => {
           const id = info?.id
-          if (typeof id !== 'string' || !pending.has(id)) return
-          pending.delete(id)
+          if (typeof id !== 'string' || !pending.has(id) || inFlight.has(id)) return
+          inFlight.add(id)
           clearTimeout(timer)
           const catalog = catalogFact(id)
           const factPromise = catalog === undefined
-            ? bounded(readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) }), 800)
+            ? bounded(readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) }), 800)
                 .then(terminal => terminal?.found ? terminal.fact : factOfEnd(info))
                 .catch(() => factOfEnd(info))
             : Promise.resolve(catalog)
           factPromise.then(async fact => {
-            settled.delete(id)
             const withSettled = await withBrief({ ...fact, settled: true })
+            settled.delete(id)
+            pending.delete(id)
+            inFlight.delete(id)
             results.push(withSettled)
-            await enrichNames([withSettled])
+            await bounded(enrichNames([withSettled]), 200)
             finish([...results], pending)
-          })
+          }, () => { inFlight.delete(id) })
         }
 
         // The event may have landed between the initial scan and this listener.
@@ -582,13 +608,13 @@ export function apply(ctx) {
               continue
             }
             const observed = settled.get(id)
-            const terminal = await readTerminal(ctx, id, exec.signal, { since: lastReadAt(id) })
+            const terminal = await readTerminal(ctx, id, exec.signal, { since: lastSnapshotAt(id) })
               .catch(() => ({ found: false }))
             const fact = terminal.found ? terminal.fact : observed
             if (fact === undefined) continue
             pending.delete(id)
             settled.delete(id)
-            results.push(withBrief({ ...fact, settled: true }))
+            results.push(await withBrief({ ...fact, settled: true }))
           }
         }
 
@@ -604,13 +630,11 @@ export function apply(ctx) {
             if (finished || checking) return
             checking = true
             ;(async () => {
-              const ids = [...pending]
-              const facts = await bounded(pendingList(new Set(ids)), 800)
-              // Re-check after the async read: a child may have settled, or new
-              // activity may have landed, while the snapshot was being read.
+              // A settlement is being materialized: it must win over stall.
+              if (inFlight.size > 0) return
               await reconcile()
               if (results.length > 0) {
-                await enrichNames(results)
+                await bounded(enrichNames(results), 200)
                 finish(results, pending)
                 return
               }
@@ -618,7 +642,10 @@ export function apply(ctx) {
                 finish(results, pending)
                 return
               }
-              const current = (facts ?? []).filter(f => pending.has(f.sessionId))
+              // Read activity AFTER reconcile so a child that just settled or
+              // produced new events cannot be judged stale by an old snapshot.
+              const facts = (await bounded(pendingList(pending), 800)) ?? []
+              const current = facts.filter(f => pending.has(f.sessionId))
               const fresh = current.filter(f => (f.idleMs ?? 0) < stallAfterMs)
               if (current.length === pending.size && fresh.length === 0) {
                 finish(results, pending, { stalled: true })
