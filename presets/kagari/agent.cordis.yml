@@ -109,7 +109,7 @@
     maxDepth: 3
     defaultModel: deepseek-flash
     models:
-      - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: xhigh }
+      - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: max }
       - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: max }
       - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: max }
       - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: xhigh }
