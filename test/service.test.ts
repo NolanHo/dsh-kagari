@@ -87,6 +87,7 @@ describe("AgentPortService", () => {
 
 		const adapter = fakeAdapter([
 			{ kind: "text_delta", text: "hello" },
+			{ kind: "usage", inputTokens: 7, outputTokens: 11, cacheReadTokens: 3, cacheWriteTokens: 0 },
 			{ kind: "tool_start", id: "tool-1", name: "bash", input: { command: "echo hi" } },
 			{ kind: "tool_end", id: "tool-1", output: "hi", isError: false },
 			{ kind: "turn_end", stopReason: "end_turn" },
@@ -129,8 +130,16 @@ describe("AgentPortService", () => {
 		expect(frames.map((frame) => frame.type)).toEqual(
 			expect.arrayContaining(["chunk", "end"]),
 		);
+		const header = events.find((event) => event.type === "request/header");
+		expect(header?.data).toMatchObject({
+			reason: "initial",
+			header: { config: { provider: "agentport", model: "fake" } },
+		});
 		const assistant = events.find((event) => event.type === "assistant/message");
-		expect(assistant?.data).toMatchObject({ stream: expect.any(Array) });
+		expect(assistant?.data).toMatchObject({
+			stream: expect.any(Array),
+			usage: { inputTokens: 7, outputTokens: 11, cacheReadTokens: 3, cacheWriteTokens: 0 },
+		});
 
 		const first = await service.wait(parent, started.childId, 1_000);
 		expect(first.settled).toBe(true);

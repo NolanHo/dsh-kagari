@@ -326,6 +326,15 @@ export class BridgeAgent implements Agent {
 				});
 			}
 			if (content.length > 0) {
+				this.session.append("request/header", {
+					header: {
+						config: {
+							provider: "agentport",
+							model: this.#runtime.model ?? this.#adapter.id,
+						},
+					},
+					reason: active.step === 1 ? "initial" : "series",
+				});
 				const toolByIndex = new Map<number, { id: string; name: string; arguments: string }>();
 				for (const [key, index] of blockIndex) {
 					if (!key.startsWith("tool:")) continue;
@@ -367,7 +376,7 @@ export class BridgeAgent implements Agent {
 						step: active.step,
 						message: createAssistantMessage({
 							content,
-							source: { provider: "agentport", model: this.#adapter.id },
+							source: { provider: "agentport", model: this.#runtime.model ?? this.#adapter.id },
 						}),
 						stream: stream.records,
 						...(usage === undefined ? {} : { usage }),
