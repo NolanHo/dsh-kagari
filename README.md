@@ -56,9 +56,10 @@ DSH parent session
   `subagent/start` / `subagent/end`, capacity, and settlement. When the
   activation closes, AgentPort stops the resident product process and keeps
   only the durable child; a later follow-up cold-resumes it.
-- **Native starts.** `agentport_delegate` with `adapter: "dsh"` consumes the
-  host `spawn` / `fork` providers directly. Native children keep preset, tool,
-  model, depth, and seed semantics; AgentPort does not reimplement them.
+- **Native starts.** `agentport_delegate` with a model whose catalog entry uses
+  `adapter: dsh` consumes the host `spawn` / `fork` providers directly. Native
+  children keep preset, tool, model, depth, and seed semantics; AgentPort does
+  not reimplement them.
 - **Live assistant stream.** Adapter deltas are published as
   `agent/assistant-stream` frames and embedded in the durable
   `assistant/message.stream`, so the child transcript grows while the turn
@@ -75,10 +76,12 @@ DSH parent session
 `maxConcurrent` bounds resident product processes, not durable children. The
 bound is best-effort: admission is serialized per call, so concurrent starts and
 processes that are still shutting down can briefly push the resident count over
-it. A child releases its process in three cases:
+it. A child releases its process in four cases:
 
 - its host-managed activation closes (the host disposes the run after the turn
   settles);
+- `agentport_release({ childId })` stops it now, or when its active turn
+  settles;
 - it has seen no turn for `idleTimeoutMs` (set `0` to disable);
 - admission is full and the longest-idle resident child has to make room for a
   new start (LRU eviction).
@@ -86,16 +89,31 @@ it. A child releases its process in three cases:
 A released child keeps its registry record and terminal fact. `agentport_send`
 cold-resumes the product session, `agentport_wait` reports the recorded
 terminal fact without starting a process, and `agentport_list` keeps showing
-the child (its resident status turns `inactive`). A cold resume starts a product
-process too, so it competes for the same slots: when the pool is full, an idle
-child is released first. A child with an active turn, an inbox with pending
-work, or a send that has not reached it yet is never evicted; when every
-resident child is busy, admission fails with
-`agentport: concurrency limit reached`.
+the child with `residency: "released"`. A cold resume starts a product process
+too, so it competes for the same slots: when the pool is full, an idle child is
+released first. A child with an active turn, an inbox with pending work, or a
+send that has not reached it yet is never evicted; when every resident child is
+busy, admission fails with an error that names the limit, every resident
+(`childId`, `status`, `idleMs`, `label`, `adapter`), the release command, and
+the configured adapters and harnesses:
+
+```text
+agentport: concurrency limit reached (1 live children)
+resident children (1 of 1):
+  - childId=… status=running idleMs=4 label="busy child" adapter=omp
+call agentport_release({ childId }) to stop a resident process now; …
+configured adapters: omp, dsh; harnesses: reviewer
+```
+
+`agentport_release` returns `{ childId, released, state }` where `state` is
+`released` (no resident process remains), `running` (release armed; it happens
+when the turn settles), `starting` (publication or a cold resume is still in
+flight), or `native` (no AgentPort record — nothing to release).
 
 `idleTimeoutMs: 0` disables the idle timer. Managed runs still stop their
 process when the activation closes, but direct `agentport_delegate` children
-then stay resident until the next admission needs the slot.
+then stay resident until an explicit release or the next admission needs the
+slot.
 
 ## Adapters
 
@@ -121,10 +139,19 @@ For a regular package install later, the bundle patch is declared in
 ```yaml
 - id: agentport
   config:
-    idleTimeoutMs: 600000     # release an idle resident process; 0 disables
-    maxConcurrent: 8          # resident product processes; idle children are evicted first
+    idleTimeoutMs: 600000       # release an idle resident process; 0 disables
+    maxConcurrent: 8            # resident product processes; idle children are evicted first
     permission: reject          # default; set allow to auto-approve product prompts
-    defaultAdapter: omp
+    defaultModel: gpt-review    # used when agentport_delegate omits model
+    models:                     # the caller-facing surface: id -> fixed backend
+      gpt-review:
+        adapter: omp
+        harness: reviewer
+        model: gpt-6.1-sol
+        reasoningEffort: high
+      native-worker:
+        adapter: dsh
+        model: deepseek-flash
     providers:
       omp:
         enabled: true
@@ -146,26 +173,38 @@ For a regular package install later, the bundle patch is declared in
         persona: "Report findings only; never edit files."
         skills: ["git-review"]
         tools: ["read", "grep"]
-        model: "your-model-id"
-        reasoningEffort: "high"
 ```
 
+`models` is the dispatch surface. A caller selects a model id; the catalog entry
+pins the adapter, its harness, the product model, and the reasoning effort.
+There is no caller-facing adapter, harness, or effort argument, so a call cannot
+silently land on a backend other than the one the deployment configured.
+`defaultModel` supplies the id when a call omits `model`.
+
+The catalog is validated at load and fails loudly: an unknown adapter id, a
+harness that is missing or targets another adapter, a product model outside that
+adapter's `allowedModels`, a native `dsh` entry that names a harness, or a
+`defaultModel` outside the catalog is an error. A known but disabled adapter
+stays loadable; the delegate then fails with the available adapter ids.
+
 OMP is enabled by default. Codex and Claude Code are opt-in: set
-`providers.<id>.enabled: true` to expose them. A disabled adapter is absent
-from the `agentport_delegate` enum even when its CLI is installed.
+`providers.<id>.enabled: true` to expose them. An adapter that is disabled or
+whose executable is missing is reported with the available ids when a model
+targets it. `defaultAdapter` is retained for configuration compatibility only;
+dispatch resolves the backend from `models`.
 
-`defaultAdapter` defaults to `omp`. When `agentport_delegate` omits `adapter`,
-it uses that adapter and the provider's configured `model`. Per-call model
-selection is opt-in: add `allowedModels: [...]` under a provider entry to
-permit `agentport_delegate` model overrides. External providers reject a model
-when the list is absent or does not include it.
-`allowedReasoningEfforts` is reserved for adapters that support per-call
-effort; `dsh` passes effort through the host's native `agentOptions`.
+Per-call model gating still exists on the native provider path: add
+`allowedModels: [...]` under a provider entry to permit a `subagent` tool row's
+model override. External providers reject a model when the list is absent or
+does not include it. `allowedReasoningEfforts` is reserved for adapters that
+support per-call effort; `dsh` passes effort through the host's native
+`agentOptions`.
 
-`harnesses` are named external execution profiles selected with
-`agentport_delegate({ harness: "reviewer", ... })`. They are validated at
-load: an unknown harness, adapter mismatch, unsupported field, or empty
-system prompt is an error, never a silently ignored option.
+`harnesses` are named external execution profiles. A catalog entry selects one
+with `harness`; the native `subagent` provider path can still pass
+`agentOptions.agentport.harness`. They are validated at load: an unknown
+harness, adapter mismatch, unsupported field, or empty system prompt is an
+error, never a silently ignored option.
 
 | Harness field | omp | codex | claude |
 | --- | --- | --- | --- |
@@ -176,10 +215,8 @@ system prompt is an error, never a silently ignored option.
 | `model` | yes | yes | yes |
 | `reasoningEffort` | `--thinking` | no | SDK effort |
 
-`dsh` is not a harness target. Native DSH children already select their
-composition with a DSH preset; prefer the native preset/tool path directly
-rather than routing it through AgentPort. The `dsh` adapter remains a
-compatibility path only.
+`dsh` is not a harness target. A catalog entry with `adapter: dsh` names only a
+product model; the child keeps the host's preset, tool, and depth composition.
 
 ## Prompt envelope
 
@@ -187,7 +224,7 @@ compatibility path only.
 
 ```jsonc
 {
-  "adapter": "omp",
+  "model": "gpt-review",
   "prompt": {
     "system": "You are a strict reviewer.",
     "appendSystem": "Report findings only.",
@@ -195,7 +232,6 @@ compatibility path only.
   },
   "skills": ["git-review"],
   "tools": ["read", "grep"],
-  "model": "your-model-id",
   "cwd": "/workspace"
 }
 ```
@@ -204,8 +240,9 @@ compatibility path only.
   supports it.
 - `prompt.appendSystem` appends to the system/developer instructions.
 - `prompt.user` is the task text or an ordered array of `{ "type": "text", "text": … }` blocks; it takes precedence over `task`. Image paths remain in `images`.
-- Inline `skills`, `tools`, `model`, and `reasoningEffort` override the named
-  harness for this run. `send` / `wait` / `interrupt` / `list` stay
+- Inline `skills` and `tools` override the entry's harness for this run. The
+  product model and reasoning effort come from the selected catalog entry and
+  are not per-call arguments. `send` / `wait` / `interrupt` / `list` stay
   role-neutral.
 - AgentPort has no role registry, role id, or opaque `instructions` field. The
   caller decides the channel.
@@ -244,11 +281,12 @@ logs a warning when Claude is started under `dontAsk`.
 
 | Tool | Purpose |
 | --- | --- |
-| `agentport_delegate` | Start an external or native child. `adapter` is optional when a default is configured; enabled adapters only. External calls accept `harness`; `dsh` accepts `mode: "spawn" \| "fork"`. Also supports `cwd`, `images`, `model`, and `reasoningEffort`. |
+| `agentport_delegate` | Start an external or native child by **model id** (`model`, defaulting to `defaultModel`). The catalog entry fixes the adapter, harness, product model, and reasoning effort; there is no adapter or harness argument. `mode: "spawn" \| "fork"` applies only when the model's backend is `dsh`. Also supports `cwd`, `images`, `skills`, and `tools`. |
 | `agentport_send` | Send a follow-up turn to a native or external child. |
 | `agentport_wait` | Wait for queued turns to settle and return the child's last assistant text and stop reason. |
 | `agentport_interrupt` | Interrupt the child's active turn. |
-| `agentport_list` | List native and external children visible to the current session, including terminal facts. |
+| `agentport_release` | Stop a child's resident product process now (or at settlement) and free its capacity slot; the durable child and its terminal fact stay. |
+| `agentport_list` | List native and external children visible to the current session, including `residency` (`live` / `released`), `model`, `reasoningEffort`, and terminal facts. |
 
 `agentport_send` works for both tiers. Native children can also be addressed by
 the host's own continuation tools. External children are non-continuable from
@@ -262,14 +300,16 @@ under Agent Team it is team-scoped and addresses teammates only.
 `agentport_delegate` opens the child in the background. Use
 `agentport_wait` to collect the answer; it returns the same terminal fact
 exposed by the native catalog bridge (outcome, stop reason, verbatim output,
-failure message, turn, usage, wall-clock). `description` is the durable child
-label; `agentOptions.agentport.label` is accepted on the provider path and
-rejects empty, oversized, or conflicting labels.
+failure message, turn, usage, wall-clock). The delegate result reports the
+resolved tuple, so a misrouted backend is visible after the fact:
+`{ childId, model, backend, resolvedModel, reasoningEffort?, mode }`. `description`
+is the durable child label; `agentOptions.agentport.label` is accepted on the
+provider path and rejects empty, oversized, or conflicting labels.
 
 ```jsonc
-{ "adapter": "omp", "task": "Fix the failing test", "description": "fix test" }
-{ "adapter": "dsh", "mode": "fork", "task": "Review the parent context" }
-{ "childId": "…", "timeoutMs": 600000 }
+{ "model": "gpt-review", "task": "Fix the failing test", "description": "fix test" }
+{ "model": "native-worker", "mode": "fork", "task": "Review the parent context" }
+{ "childId": "…" }
 ```
 
 To start an AgentPort child through the native `subagent` tool, add a tool row:
@@ -304,8 +344,8 @@ participates in the existing DSH subagent surfaces:
   `subagents.sendMessage`, `subagents.interrupt`, and the parent catalog. In
   Agent Team profiles, `send_message` is team-scoped and does not route
   AgentPort children; use `agentport_send` instead.
-- **Native starts:** `agentport_delegate` with `adapter: "dsh"` uses the host
-  `spawn` / `fork` providers. External starts register `agentport:omp`,
+- **Native starts:** `agentport_delegate` with a `dsh` catalog entry uses the
+  host `spawn` / `fork` providers. External starts register `agentport:omp`,
   `agentport:codex`, and `agentport:claude` on `ctx.subagents`; a `subagent`
   tool row can select one. The host owns the external activation, while
   AgentPort keeps the durable child for later follow-up.

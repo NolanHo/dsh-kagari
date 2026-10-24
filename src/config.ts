@@ -3,6 +3,21 @@ import type { ProviderRuntimeOptions } from "./types.ts";
 
 export type HarnessAdapter = "omp" | "codex" | "claude";
 
+/** Every backend a delegate can run on; `dsh` is the native in-process tier. */
+export type ModelAdapter = HarnessAdapter | "dsh";
+
+/** One model catalog entry: the backend a caller selects by model id. */
+export interface ModelConfig {
+	/** Backend adapter that runs the child. */
+	adapter: ModelAdapter;
+	/** Configured external harness supplying system/persona/skills channels. */
+	harness?: string;
+	/** Product model id handed to the adapter (or to native `agentOptions`). */
+	model: string;
+	/** Product reasoning effort for adapters that accept one. */
+	reasoningEffort?: string;
+}
+
 export interface HarnessConfig {
 	adapter: HarnessAdapter;
 	systemPrompt?: string;
@@ -36,6 +51,11 @@ export interface Config {
 	permission: "allow" | "reject";
 	providers: Record<string, ProviderConfig>;
 	harnesses: Record<string, HarnessConfig>;
+	/** Caller-facing model ids; each one pins the backend and product model. */
+	models: Record<string, ModelConfig>;
+	/** Catalog entry a delegate uses when it omits `model`. */
+	defaultModel?: string;
+	/** Retained for configuration compatibility; dispatch resolves the backend from `models`. */
 	defaultAdapter?: string;
 }
 
@@ -76,6 +96,17 @@ export const Config: z<Config> = z.object({
 			}),
 		)
 		.default({}),
+	models: z
+		.dict(
+			z.object({
+				adapter: z.union(["omp", "codex", "claude", "dsh"] as const),
+				harness: z.string(),
+				model: z.string(),
+				reasoningEffort: z.string(),
+			}),
+		)
+		.default({}),
+	defaultModel: z.string(),
 	defaultAdapter: z.string(),
 });
 

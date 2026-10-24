@@ -139,4 +139,45 @@ describe("AgentPortProvider", () => {
 			}),
 		).rejects.toThrow("agentport/label-invalid");
 	});
+
+	it("trusts a catalog-resolved model but still gates a caller-selected one", async () => {
+		const startManaged = vi.fn(async () => ({
+			childId: "child-4",
+			remoteId: "remote-4",
+			result: Promise.resolve({ output: [], stopReason: "completed" as const }),
+			dispose: async () => undefined,
+		}));
+		const service = { startManaged } as unknown as AgentPortService;
+		const parent = { id: SessionId("parent-1") } as Agent;
+		const ompAdapter = { ...adapter, id: "omp" } as ExternalAdapter;
+		const provider = new AgentPortProvider(service, ompAdapter, {
+			command: "fake",
+			args: [],
+			env: {},
+		});
+		const request = {
+			parent,
+			prompt: [{ type: "text", text: "work" }],
+			cwd: "/tmp",
+			signal: new AbortController().signal,
+			agentOptions: {
+				agentport: { model: "gpt-6.1-sol" },
+			} as ResolvedSubagentStartRequest["agentOptions"],
+		} as ResolvedSubagentStartRequest;
+
+		// Config.models validated this model at load, so the provider does not
+		// require a per-call allowlist for AgentPort's own channel.
+		await provider.start(request);
+		expect(startManaged).toHaveBeenCalledWith(
+			expect.objectContaining({
+				runtime: expect.objectContaining({ model: "gpt-6.1-sol" }),
+			}),
+		);
+
+		// A caller-selected model has no config validation behind it.
+		await expect(
+			provider.start({ ...request, agentOptions: { model: "caller-model" } }),
+		).rejects.toThrow('agentport/model-not-allowed: model "caller-model" is not allowed for adapter "omp"');
+		expect(startManaged).toHaveBeenCalledOnce();
+	});
 })

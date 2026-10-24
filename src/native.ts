@@ -19,6 +19,10 @@ export interface NativeChildRecord {
 	readonly provider: string;
 	readonly label: string;
 	readonly cwd?: string;
+	/** Product model the child was started with, when the caller selected one. */
+	readonly model?: string;
+	/** Reasoning effort the child was started with, when the caller selected one. */
+	readonly reasoningEffort?: string;
 	readonly activation: SubagentActivation;
 	followUps: number;
 	lastOutput: string;
@@ -97,6 +101,10 @@ export class NativeChildren {
 			provider,
 			label,
 			...(cwd === undefined ? {} : { cwd }),
+			...(options.model === undefined ? {} : { model: options.model }),
+			...(options.reasoningEffort === undefined
+				? {}
+				: { reasoningEffort: options.reasoningEffort }),
 			activation,
 			followUps: 0,
 			lastOutput: "",

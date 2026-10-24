@@ -101,7 +101,11 @@ class FakeParentSession {
 	}
 }
 
-async function harness(maxConcurrent: number, idleTimeoutMs: number): Promise<Harness> {
+async function harness(
+	maxConcurrent: number,
+	idleTimeoutMs: number,
+	capacityHint?: () => string,
+): Promise<Harness> {
 	const home = await mkdtemp(join(tmpdir(), "agentport-lifecycle-"));
 	cleanup.push(home);
 	vi.stubEnv("DSH_HOME", home);
@@ -163,6 +167,7 @@ async function harness(maxConcurrent: number, idleTimeoutMs: number): Promise<Ha
 		() => runtime,
 		registry,
 		idleTimeoutMs,
+		capacityHint,
 	);
 	await service.init();
 	return { service, adapter, parent, registry, sessions };
@@ -344,5 +349,134 @@ describe("AgentPortService residency", () => {
 		expect(await until(() => h.adapter.disposeCalls.length === 1)).toBe(true);
 		expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
 		expect(h.registry.get(started.childId)?.terminal?.output === "done").toBe(true);
+	});
+});
+
+describe("AgentPortService.release", () => {
+	it("stops an idle resident process and keeps the durable child", async () => {
+		const h = await harness(2, 0);
+		const childId = await delegate(h, "idle child");
+		await h.service.get(childId)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(childId)?.terminal !== undefined)).toBe(true);
+
+		expect(await h.service.release(h.parent, childId)).toEqual({
+			released: true,
+			state: "released",
+		});
+		expect(h.service.get(childId)).toBeUndefined();
+		expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+		expect(h.registry.get(childId)?.terminal?.output).toBe("done");
+		// A released child is addressable: wait reads the terminal, send resumes.
+		expect(await h.service.release(h.parent, childId)).toEqual({
+			released: false,
+			state: "released",
+		});
+		const waited = await h.service.wait(h.parent, childId, 0);
+		expect(waited.settled).toBe(true);
+		expect(waited.output).toBe("done");
+		expect(h.adapter.resumeCalls).toEqual([]);
+		await h.service.disposeAll();
+	});
+
+	it("arms the release for a running child and stops it at settlement", async () => {
+		const h = await harness(2, 0);
+		const childId = await delegate(h, "busy child");
+		await h.service.get(childId)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(childId)?.terminal !== undefined)).toBe(true);
+
+		h.adapter.holdOpen = true;
+		await h.service.send(h.parent, childId, [{ type: "text", text: "again" }]);
+		const live = h.service.get(childId)!;
+		expect(await until(() => live.agent.status === "running")).toBe(true);
+
+		expect(await h.service.release(h.parent, childId)).toEqual({
+			released: false,
+			state: "running",
+		});
+		h.adapter.finishPending();
+		expect(await until(() => h.service.get(childId) === undefined)).toBe(true);
+		expect(await until(() => h.adapter.disposeCalls.length === 1)).toBe(true);
+		expect(h.registry.get(childId)?.terminal?.output).toBe("done");
+		await h.service.disposeAll();
+	});
+
+	it("reports starting while the deferred publication is still pending", async () => {
+		const h = await harness(2, 0);
+		const started = await h.service.startManaged({
+			adapter: h.adapter,
+			runtime,
+			parent: h.parent,
+			task: "managed-early",
+			label: "managed-early",
+		});
+		// Publication is scheduled on the next macrotask, so the release request
+		// arrives before the child exists in the Session/Agent registries.
+		expect(await h.service.release(h.parent, started.childId)).toEqual({
+			released: false,
+			state: "starting",
+		});
+		expect(await until(() => h.service.get(started.childId) === undefined)).toBe(true);
+		expect(await until(() => h.adapter.disposeCalls.length === 1)).toBe(true);
+		expect(h.registry.get(started.childId)?.terminal?.output).toBe("done");
+	});
+
+	it("reports a native or unknown id as a no-op and rejects a foreign child", async () => {
+		const h = await harness(2, 0);
+		expect(await h.service.release(h.parent, "native-child")).toEqual({
+			released: false,
+			state: "native",
+		});
+		const childId = await delegate(h, "owned child");
+		await h.service.get(childId)!.agent.whenIdle();
+		const foreign = {
+			id: SessionId("parent-other"),
+			session: h.parent.session,
+		} as unknown as Agent;
+		await expect(h.service.release(foreign, childId)).rejects.toThrow(
+			`agentport: child "${childId}" is not owned by session "parent-other"`,
+		);
+		expect(h.service.get(childId) !== undefined).toBe(true);
+		await h.service.disposeAll();
+	});
+});
+
+describe("capacity failure", () => {
+	it("names each resident, the release command, and the configured backends", async () => {
+		const h = await harness(1, 0, () => "configured adapters: fake, dsh; harnesses: reviewer");
+		h.adapter.holdOpen = true;
+		const resident = await delegate(h, "busy child");
+		expect(await until(() => h.service.get(resident)!.agent.status === "running")).toBe(true);
+
+		let message = "";
+		await delegate(h, "waiting child").catch((failure: Error) => {
+			message = failure.message;
+		});
+		expect(message).toContain("agentport: concurrency limit reached (1 live children)");
+		expect(message).toContain("resident children (1 of 1):");
+		expect(message).toContain(`childId=${resident}`);
+		expect(message).toContain("status=running");
+		expect(message).toMatch(/idleMs=\d+/);
+		expect(message).toContain('label="busy child"');
+		expect(message).toContain("adapter=fake");
+		expect(message).toContain("agentport_release({ childId })");
+		expect(message).toContain("agentport_send cold-resumes it");
+		expect(message).toContain("configured adapters: fake, dsh; harnesses: reviewer");
+
+		h.adapter.finishPending();
+		await h.service.get(resident)!.agent.whenIdle();
+		await h.service.disposeAll();
+	});
+
+	it("releases a resident through the same capacity path", async () => {
+		const h = await harness(1, 0);
+		const first = await delegate(h, "first");
+		await h.service.get(first)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(first)?.terminal !== undefined)).toBe(true);
+		await h.service.release(h.parent, first);
+		expect(h.service.get(first)).toBeUndefined();
+		const second = await delegate(h, "second");
+		expect(h.service.get(second) !== undefined).toBe(true);
+		await h.service.get(second)!.agent.whenIdle();
+		await h.service.disposeAll();
 	});
 });

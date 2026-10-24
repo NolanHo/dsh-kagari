@@ -47,6 +47,19 @@ export interface AgentPortStartResult {
 	readonly remoteId: string;
 }
 
+/** Outcome of an explicit {@link AgentPortService.release} request. */
+export interface AgentPortReleaseResult {
+	/** Whether this call stopped the resident product process now. */
+	readonly released: boolean;
+	/**
+	 * `released` — no resident process remains (this call or an earlier one);
+	 * `running` — release is armed and happens when the active turn settles;
+	 * `starting` — publication or a cold resume is in flight;
+	 * `native` — no AgentPort record exists for the id.
+	 */
+	readonly state: "released" | "running" | "starting" | "native";
+}
+
 interface LiveChild {
 	readonly agent: BridgeAgent;
 	record: AgentPortChildRecord;
@@ -75,6 +88,8 @@ export class AgentPortService {
 	readonly #runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions;
 	readonly #maxConcurrent: number;
 	readonly #idleTimeoutMs: number;
+	/** Deployment facts appended to a capacity failure (adapters and harnesses). */
+	readonly #capacityHint: () => string;
 	/** In-flight releases; a resume must not touch the product session first. */
 	readonly #releasing = new Map<string, Promise<void>>();
 	/** In-flight cold resumes, so concurrent send/wait share one product start. */
@@ -90,6 +105,7 @@ export class AgentPortService {
 		runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions,
 		registry = new AgentPortRegistry(),
 		idleTimeoutMs = 600_000,
+		capacityHint: () => string = () => "",
 	) {
 		this.#ctx = ctx;
 		this.#maxConcurrent = maxConcurrent;
@@ -97,6 +113,7 @@ export class AgentPortService {
 		this.#runtimeFor = runtimeFor;
 		this.#registry = registry;
 		this.#idleTimeoutMs = idleTimeoutMs;
+		this.#capacityHint = capacityHint;
 	}
 
 	async init(): Promise<void> {
@@ -116,11 +133,7 @@ export class AgentPortService {
 	}
 
 	async start(request: AgentPortStartRequest): Promise<AgentPortStartResult> {
-		if (!(await this.#ensureCapacity())) {
-			throw new Error(
-				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
-			);
-		}
+		if (!(await this.#ensureCapacity())) throw this.#capacityError();
 		const parentCwd = request.parent.session.header.cwd;
 		const cwd = resolveCwd(request.cwd ?? parentCwd, "agentport");
 		const session = this.#createChildSession(request.parent, cwd);
@@ -225,20 +238,7 @@ export class AgentPortService {
 				}),
 			);
 			void agent.whenIdle().catch(() => undefined).then(async () => {
-				const current = this.#children.get(session.id);
-				if (current === undefined) return;
-				const remoteId = agent.remote.remoteId;
-				if (remoteId !== current.record.remoteId) {
-					current.record = { ...current.record, remoteId };
-				}
-				await this.#refreshTerminal(current);
-				await current.stored?.flush().catch(() => undefined);
-				if (this.#children.get(session.id) !== current) return;
-				if (current.releaseRequested === true) {
-					await this.#releaseIfIdle(current);
-					return;
-				}
-				this.#settleActivity(current);
+				await this.#afterSettlement(live);
 			}).catch((error: unknown) => {
 				this.#warn(`agentport: settlement handler for "${session.id}" failed`, error);
 			});
@@ -443,6 +443,49 @@ export class AgentPortService {
 		return child.agent.cancel({ kind: "user" });
 	}
 
+	/**
+	 * Free a child's resident product process without losing the child. A running
+	 * child arms the release and settles it when the turn ends; a child whose
+	 * publication or cold resume is still in flight reports `starting`. The
+	 * durable record, its session log, and its terminal fact stay, so
+	 * {@link send} cold-resumes a released child later.
+	 * @param parent - Calling parent Agent; ownership is enforced.
+	 * @param childId - Durable child id.
+	 * @returns Whether a process stopped now, and the release state.
+	 */
+	async release(parent: Agent, childId: string): Promise<AgentPortReleaseResult> {
+		const record = this.#registry.get(childId);
+		if (record === undefined) return { released: false, state: "native" };
+		if (record.parentId !== parent.id) {
+			throw new Error(
+				`agentport: child "${childId}" is not owned by session "${parent.id}"`,
+			);
+		}
+		const releasing = this.#releasing.get(childId);
+		if (releasing !== undefined) await releasing;
+		const child = this.#children.get(childId);
+		if (child === undefined) {
+			if (this.#restoring.has(childId)) return { released: false, state: "starting" };
+			return { released: false, state: "released" };
+		}
+		if (!child.published) {
+			child.releaseRequested = true;
+			return { released: false, state: "starting" };
+		}
+		if (
+			this.#pendingSends.has(childId) ||
+			child.agent.status !== "idle" ||
+			child.agent.inbox.hasPending
+		) {
+			child.releaseRequested = true;
+			return { released: false, state: "running" };
+		}
+		const released = await this.#release(child);
+		return released
+			? { released: true, state: "released" }
+			: { released: false, state: "running" };
+	}
+
 	owns(childId: string): boolean {
 		const record = this.#children.get(childId)?.record ?? this.#registry.get(childId);
 		return record !== undefined && record.mode !== "one-shot";
@@ -527,14 +570,29 @@ export class AgentPortService {
 	 */
 	#trackSettlement(child: LiveChild): void {
 		void child.agent.whenIdle().catch(() => undefined).then(async () => {
-			if (this.#children.get(child.record.childId) !== child) return;
-			await this.#refreshTerminal(child);
-			await child.stored?.flush().catch(() => undefined);
-			if (this.#children.get(child.record.childId) !== child) return;
-			this.#settleActivity(child);
+			await this.#afterSettlement(child);
 		}).catch((error: unknown) => {
 			this.#warn(`agentport: settlement tracking for "${child.record.childId}" failed`, error);
 		});
+	}
+
+	/**
+	 * Shared settlement tail for every turn: persist the terminal fact, arm the
+	 * idle timer, and honour a release the caller requested while the turn ran.
+	 */
+	async #afterSettlement(child: LiveChild): Promise<void> {
+		if (this.#children.get(child.record.childId) !== child) return;
+		const remoteId = child.agent.remote.remoteId;
+		if (remoteId !== child.record.remoteId) {
+			child.record = { ...child.record, remoteId };
+		}
+		await this.#refreshTerminal(child);
+		await child.stored?.flush().catch(() => undefined);
+		if (this.#children.get(child.record.childId) !== child) return;
+		this.#settleActivity(child);
+		if (child.releaseRequested === true) {
+			await this.#releaseIfIdle(child);
+		}
 	}
 
 	async #releaseWhenSettled(child: LiveChild): Promise<void> {
@@ -570,6 +628,32 @@ export class AgentPortService {
 			if (!(await this.#evictIdleChild())) break;
 		}
 		return this.#children.size < this.#maxConcurrent;
+	}
+
+	/**
+	 * A capacity failure names every resident, because "limit reached" alone
+	 * leaves the caller unable to tell which child holds the slot or how to free
+	 * it without hunting through a long session.
+	 */
+	#capacityError(): Error {
+		const residents = [...this.#children.values()];
+		const lines = residents.length === 0
+			? ["  (no resident children)"]
+			: residents.map((child) => {
+					const status = child.published ? child.agent.status : "starting";
+					const idleMs = Math.max(0, Date.now() - child.lastActivityAt);
+					return `  - childId=${child.record.childId} status=${status} idleMs=${idleMs} label="${child.record.label}" adapter=${child.record.adapter}`;
+				});
+		const hint = this.#capacityHint().trim();
+		return new Error(
+			[
+				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
+				`resident children (${residents.length} of ${this.#maxConcurrent}):`,
+				...lines,
+				"call agentport_release({ childId }) to stop a resident process now; a released child keeps its transcript and terminal fact, and agentport_send cold-resumes it.",
+				...(hint === "" ? [] : [hint]),
+			].join("\n"),
+		);
 	}
 
 	/**
@@ -642,18 +726,17 @@ export class AgentPortService {
 		}
 		const adapter = this.#adapters.get(record.adapter);
 		if (adapter === undefined) {
-			throw new Error(`agentport: adapter "${record.adapter}" is not installed`);
+			const available = [...this.#adapters.keys(), "dsh"];
+			throw new Error(
+				`agentport/adapter-unavailable: adapter "${record.adapter}" is not available (available: ${available.join(", ")})`,
+			);
 		}
 		if (adapter.resume === undefined) {
 			throw new Error(`agentport: adapter "${record.adapter}" cannot resume`);
 		}
 		// A cold resume starts a product process too, so it competes for the same
 		// resident slots as a fresh start.
-		if (!(await this.#ensureCapacity())) {
-			throw new Error(
-				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
-			);
-		}
+		if (!(await this.#ensureCapacity())) throw this.#capacityError();
 		const stored = await this.#ctx.sessionPersistence.open(SessionId(childId), "write");
 		const read = await stored.read(0);
 		const events: SessionEvent[] = [...read.events];

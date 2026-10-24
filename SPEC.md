@@ -35,6 +35,9 @@ not reachable through AgentPort's tools at all.
 ## Goals
 
 - One tool surface manages external and native children.
+- The caller selects a model id, not a backend: the configuration pins adapter,
+  harness, product model, and reasoning effort, and every result reports the
+  resolved tuple.
 - Every AgentPort-managed run participates in the host's managed-run lifecycle
   and appears in the host's durable child catalog.
 - Native in-process children keep native semantics: fresh spawn, seeded fork,
@@ -42,8 +45,11 @@ not reachable through AgentPort's tools at all.
 - External children keep their process/runtime isolation and AgentPort
   follow-up, resume, transcript, and interrupt behavior.
 - Settlement reaches the parent through exactly one host notification path.
-- Capability, cwd, prompt content, and per-call model behavior are explicit and
-  fail loudly when unsupported.
+- A settled child never permanently consumes capacity: release is explicit,
+  idle residents are reclaimed, and a capacity failure names the residents and
+  how to free them.
+- Capability, cwd, prompt content, and model routing are explicit and fail loudly
+  when unsupported.
 
 ## Non-goals
 
@@ -65,8 +71,42 @@ not reachable through AgentPort's tools at all.
   and a paired end event.
 - **Catalog**: the parent-scoped durable list of direct children used by native
   listing, wait, and exit-guard consumers.
+- **Residency**: whether a child currently owns a resident product process
+  (`live`) or only its durable record and terminal fact (`released`).
 - **Settlement**: the terminal result delivered after handle cleanup and
   capacity release.
+
+## Model catalog and backend resolution
+
+The dispatch surface is a deployment-owned catalog:
+
+```ts
+interface Config {
+  models: Record<string, {
+    adapter: "omp" | "codex" | "claude" | "dsh"
+    harness?: string
+    model: string
+    reasoningEffort?: string
+  }>
+  defaultModel?: string
+}
+```
+
+- `models` maps a caller-facing id to the backend facts. `adapter: "dsh"`
+  selects the native in-process path; every other adapter starts an external
+  product process.
+- `harness` must name a configured harness that targets the same adapter. Native
+  `dsh` entries must not name one.
+- `model` is the product model id. When `providers.<adapter>.allowedModels` is
+  set, it must contain that id.
+- `defaultModel` must name a catalog entry; it supplies the id when a delegate
+  call omits `model`.
+- Validation runs at load. Unknown adapter, missing or mismatched harness,
+  disallowed product model, a harness on a native entry, or a default outside
+  the catalog fails before any tool is registered. A known but disabled adapter
+  stays valid at load and fails at call time with the available adapter ids.
+- The catalog is the only place the adapter is chosen. `defaultAdapter` is
+  accepted for older configuration rows but no longer selects a backend.
 
 ## Host integration contract
 
@@ -138,8 +178,8 @@ Resolution order for `agentport_send`, `agentport_wait`,
 `agentport_list` deduplicates by child id and reports:
 
 ```jsonc
-{ "childId": "…", "source": "native", "mode": "continuable", "label": "…", "cwd": "…", "status": "running" }
-{ "childId": "…", "source": "external", "mode": "continuable", "adapter": "omp", "label": "…", "cwd": "…", "status": "idle" }
+{ "childId": "…", "source": "native", "mode": "continuable", "adapter": "dsh", "residency": "live", "label": "…", "cwd": "…", "status": "running" }
+{ "childId": "…", "source": "external", "mode": "continuable", "adapter": "omp", "residency": "released", "model": "gpt-6.1-sol", "reasoningEffort": "high", "label": "…", "cwd": "…", "status": "inactive" }
 ```
 
 Native catalog entries are included even when they were started outside
@@ -155,9 +195,9 @@ Add an adapter id `dsh` with two modes:
 - `fork`: use the host `fork` provider. Seeded with the parent's balanced
   completed-turn prefix; the child inherits the parent's conversation context.
 
-`agentport_delegate({ adapter: "dsh", mode: "spawn" | "fork", … })` calls
-`ctx.subagents.startActivation` directly with the selected provider and
-`delivery: "parent"`.
+`agentport_delegate` reaches this path when the selected model's catalog entry
+has `adapter: "dsh"`; it calls `ctx.subagents.startActivation` directly with
+the selected provider and `delivery: "parent"`.
 
 Do not implement a second spawn/fork provider. The host provider is the
 authority for seed construction, preset inheritance, model merge, depth, and
@@ -209,8 +249,20 @@ because the child owns a real DSH Session; the catalog/list bridge keeps
 
 The external child's bridge Agent is resident only while its product process
 is. A released child keeps its registry record, terminal fact, and catalog row;
-`agentport_send` cold-resumes it and `agentport_list` reports it as `inactive`
-while released.
+`agentport_send` cold-resumes it and `agentport_list` reports it with
+`residency: "released"`.
+
+Release is explicit and reclaims capacity without destroying the child:
+
+- `agentport_release` on an idle resident child persists the terminal fact,
+  stops the product process, and keeps the registry record.
+- On a running child it records the release intent; the shared settlement tail
+  (first turn and every follow-up) stops the process once the turn settles.
+- Idle timers and LRU admission call the same release path, so every route
+  leaves the same durable state.
+- A capacity failure is diagnostic: it names the limit, every resident
+  (`childId`, `status`, `idleMs`, `label`, `adapter`), the release command, and
+  the configured adapter and harness ids.
 
 ### 5. Settlement and duplicate notification rules
 
@@ -252,39 +304,75 @@ Rules:
 
 ### `agentport_delegate`
 
-Added/changed arguments:
+Arguments:
 
 ```jsonc
 {
-  "adapter": "omp | codex | claude | dsh",
+  "model": "configured model id", // optional only when Config.defaultModel is set
   "task": "text task",
-  "mode": "spawn | fork",        // dsh only; default spawn
-  "cwd": "/absolute/path",       // optional; host resolves
+  "mode": "spawn | fork",         // only for a model whose backend is dsh; default spawn
+  "cwd": "/absolute/path",        // optional; host resolves
   "description": "short label",
   "images": ["/absolute/image.png"], // optional; max 8
-  "model": "provider model id",  // optional; adapter allowlist
-  "reasoningEffort": "low | medium | high | xhigh" // optional
+  "skills": ["…"],                // optional; external adapters that support it
+  "tools": ["…"]                  // optional; external adapters that support it
 }
 ```
 
 Output:
 
 ```jsonc
-{ "childId": "…", "adapter": "…", "mode": "…", "remoteId": "…" }
+{ "childId": "…", "model": "configured id", "backend": "omp | codex | claude | dsh",
+  "resolvedModel": "product model id", "reasoningEffort": "…", "mode": "spawn | fork | external",
+  "remoteId": "…" }
 ```
 
-- `mode` is rejected for non-`dsh` adapters.
+- The caller selects a model id, never a backend. The catalog entry fixes the
+  adapter, harness, product model, and reasoning effort; `adapter`, `harness`,
+  and `reasoningEffort` are not arguments.
+- `model` resolves through `Config.models`; an omitted id uses
+  `Config.defaultModel`. An unknown id fails with
+  `agentport/model-unknown: model "…" is not configured (available: …)`; an
+  empty catalog fails with `agentport/model-unconfigured`, naming
+  `Config.models`.
+- `mode` is rejected unless the entry's adapter is `dsh`.
 - `cwd` is resolved before the provider call and must exist.
 - `images` are read and converted to image `ContentBlock`s with the shared
   attachment resolver; reject unsupported media types, missing files, or
   over-budget payloads. Do not silently drop an image.
-- `model` / `reasoningEffort` are per-run immutable overrides. Never mutate
-  the shared provider configuration.
-- External adapters accept overrides only when `providers.<id>.allowedModels`
-  (or `allowedReasoningEfforts`) lists them. A request outside the allowlist
-  fails before a process starts with `agentport/model-not-allowed`.
-- `dsh` passes model/effort through native `agentOptions`; host validation is
-  authoritative.
+- The resolved product model and effort are immutable per run; the child record,
+  the prompt plugin record, and a cold resume carry the same values. Never
+  mutate the shared provider configuration.
+- A catalog entry whose adapter is disabled or whose executable is missing
+  fails before a process starts with `agentport/adapter-unavailable`, listing
+  the available adapter ids.
+- `dsh` passes the product model and effort through native `agentOptions`; host
+  validation is authoritative.
+
+### `agentport_release`
+
+```jsonc
+{ "childId": "…" }
+```
+
+Output:
+
+```jsonc
+{ "childId": "…", "released": true, "state": "released | running | starting | native" }
+```
+
+- Always available; it is the explicit capacity escape hatch.
+- No durable AgentPort record: `{ "released": false, "state": "native" }`.
+- Record, but no resident process (already released): `state: "released"`.
+- Resident, publication or a cold resume still in flight: record the release
+  intent and return `state: "starting"`; the release happens when the process
+  becomes resident and its turn settles.
+- Resident with an active turn, pending inbox work, or an unreached send:
+  record the release intent and return `state: "running"`; the settlement tail
+  stops the process.
+- Resident and idle: persist the terminal fact, stop the product process, keep
+  the registry record, and return `released: true`.
+- A record owned by another parent fails with the existing ownership error.
 
 ### `agentport_send`
 
@@ -304,7 +392,8 @@ Output:
 ```
 
 - External: wait for the bridge Agent to become idle; return the last
-  assistant text.
+  assistant text. A released child returns its recorded terminal fact without
+  starting a product process.
 - Native: await the stored activation result; if it is gone, wait on the live
   Agent. Return `settled`, `output`, and `stopReason` when known.
 - Never inject a settlement message.
@@ -318,7 +407,12 @@ Output:
 ### `agentport_list`
 
 - Union of external records and native catalog entries.
-- Report `source`, `mode`, `adapter`, `label`, `cwd`, and `status`.
+- Report `source`, `mode`, `adapter`, `label`, `cwd`, `status`, `residency`,
+  `model`, `reasoningEffort`, and the terminal fact.
+- `residency` is `live` while a resident product process exists and `released`
+  once AgentPort stopped it; native children are always `live`.
+- `model` and `reasoningEffort` come from the child record, so the resolved
+  backend selection is auditable after the fact.
 - Deduplicate by child id; external wins only for fields not present on the
   native row (`remoteId`, adapter).
 
@@ -342,11 +436,33 @@ Output:
 | --- | --- |
 | `agentport/unknown-child` | id is not owned by the calling parent |
 | `agentport/not-continuable` | follow-up to a one-shot external record |
-| `agentport/unsupported-adapter` | adapter or mode unavailable |
-| `agentport/model-not-allowed` | per-call model/effort outside allowlist |
+| `agentport/unsupported-adapter` | `mode` passed for a model whose backend is not `dsh` |
+| `agentport/adapter-unavailable` | the entry's adapter is disabled or its executable is missing; the message lists the available adapter ids |
+| `agentport/model-unknown` | `model` or `defaultModel` is not in `Config.models`; the message lists the configured ids |
+| `agentport/model-unconfigured` | no catalog is configured, or no model was given and there is no `defaultModel`; the message names `Config.models`/`Config.defaultModel` |
+| `agentport/model-invalid` | catalog entry has an unknown adapter, an empty product model, or a harness on the native backend |
+| `agentport/model-not-allowed` | catalog product model outside `providers.<adapter>.allowedModels` |
+| `agentport/harness-unknown` | harness id is not configured; the message lists the configured ids |
+| `agentport/harness-adapter-mismatch` | harness targets another adapter |
+| `agentport/harness-unsupported` | a channel the adapter does not support |
 | `agentport/attachment-invalid` | image path/type/size rejected |
 | `agentport/cwd-invalid` | cwd missing or not a directory |
 | `agentport/native-provider-unavailable` | spawn/fork provider not registered |
+
+A capacity failure is one error whose message names the limit, the resident
+count, one line per resident (`childId`, `status`, `idleMs`, `label`,
+`adapter`), the `agentport_release({ childId })` command, and the configured
+adapter and harness ids:
+
+```text
+agentport: concurrency limit reached (2 live children)
+resident children (2 of 2):
+  - childId=… status=running idleMs=0 label="fix test" adapter=omp
+  - childId=… status=idle idleMs=1200 label="review" adapter=omp
+call agentport_release({ childId }) to stop a resident process now; a released
+child keeps its transcript and terminal fact, and agentport_send cold-resumes it.
+configured adapters: omp, dsh; harnesses: reviewer
+```
 
 All failures happen before a process or child session is published unless the
 host has already accepted the activation; rollback remains the host's
@@ -372,7 +488,7 @@ responsibility.
 6. Read `ResolvedSubagentStartRequest.cwd` in the provider; remove
    `taskText()` text-only rejection.
 7. Add image arguments and attachment validation.
-8. Add per-call model/effort plus allowlists.
+8. Add the model catalog (backend resolution) plus provider allowlists.
 9. Advertise the capability matrix and reject unsupported combinations before
    start.
 10. Update README/tool descriptions with the one-follow-up-path rule:
@@ -387,8 +503,21 @@ responsibility.
 - Provider capabilities: external false flags; native spawn/fork flags.
 - `request.cwd` wins over runtime cwd; missing cwd rejects before `start`.
 - Prompt conversion: text, image, mixed, unsupported block, empty prompt.
-- Model/effort allowlist: accepted, rejected, absent allowlist, native pass
-  through.
+- Model catalog validation: unknown adapter, missing/mismatched harness, harness
+  on a native entry, product model outside the allowlist, default outside the
+  catalog, and a disabled adapter staying loadable.
+- Model resolution: catalog entry to backend tuple, `defaultModel` fallback,
+  unknown id listing, missing catalog, and a native `dsh` entry.
+- Release: idle stop, running arming with settlement, pending publication, a
+  released child that keeps its terminal, native/unknown no-op, ownership error.
+- Capacity failure: limit, resident lines, release command, configured
+  adapters and harnesses.
+- `agentport_list` rows: residency, model, reasoning effort, terminal
+  passthrough, native rows.
+- Harness resolution: unknown harness lists the configured ids; adapter
+  mismatch.
+- Model/effort allowlist on the provider path: accepted, rejected, absent
+  allowlist, native pass through.
 - `dispose` on an external run cancels active work but keeps the registry
   record and allows a later `agentport_send`.
 
@@ -415,12 +544,13 @@ responsibility.
 
 ### End-to-end
 
-- Web composer: `agentport_delegate` with `adapter: "dsh", mode: "spawn"`
-  appears in the native child panel and can be sent a follow-up.
+- Web composer: `agentport_delegate` with a model whose backend is `dsh` and
+  `mode: "spawn"` appears in the native child panel and can be sent a
+  follow-up.
 - Web composer: external delegate shows live transcript, settlement notice,
   and accepts `agentport_send` after the first turn.
-- Failure surfaces: disallowed model, invalid image, missing cwd, unsupported
-  adapter, one-shot follow-up.
+- Failure surfaces: unknown model, missing catalog, disallowed product model,
+  unavailable adapter, invalid image, missing cwd, one-shot follow-up.
 
 ## Acceptance criteria
 
@@ -431,7 +561,11 @@ responsibility.
 - An external child started by `agentport_delegate` appears in the native
   catalog, emits one lifecycle pair, and receives one settlement notice.
 - `agentport_delegate` honors per-call cwd and text+image prompts.
-- Per-call model/effort maps to the adapter and is rejected when disallowed.
+- A delegate selects a model id only; the catalog fixes adapter, harness,
+  product model, and effort, and the result reports the resolved tuple.
+- `agentport_release` frees a resident child's capacity without losing its
+  record or terminal fact, and a capacity failure names the residents and the
+  release command.
 - Existing `provider: agentport:*` rows still start and settle; their follow-up
   path is documented as AgentPort-only.
 - All new tests are full-suite safe and exercise the host lifecycle, not only
@@ -464,11 +598,14 @@ where the plan above left the host boundary implicit.
   `agentport_wait` tracks pending follow-up sends separately from the initial
   activation result, so it waits for the next turn instead of replaying the
   first settlement.
-- **Model policy.** Per-call `model` is implemented for adapters that declare
-  `supportsModel` and for `dsh` via native `agentOptions`; an external adapter
-  without an allowlist rejects the override. Per-call `reasoningEffort` is
-  passed only to native `dsh`; external adapters reject it rather than ignoring
-  it.
+- **Model policy.** Deployment configuration selects the model; a call never
+  selects an adapter. A catalog entry resolves to an adapter, an optional
+  harness, a product model, and an optional reasoning effort, and every result
+  reports `{ model, backend, resolvedModel, reasoningEffort?, mode }`. External
+  adapters receive the product model through the runtime and reject a channel
+  they do not support; `dsh` passes the product model and effort through native
+  `agentOptions`. The provider path still gates a `subagent` row's model
+  override with `allowedModels`.
 - **Images.** Tool images are read from absolute paths, admitted through the
   attachment store, and passed as image blocks to both tiers. Unsupported or
   unreadable paths fail before a child is started.
@@ -496,9 +633,10 @@ harnesses:
     reasoningEffort: "high"
 ```
 
-`agentport_delegate({ adapter, harness, ... })` selects the harness. The
-harness is resolved before any process starts and the adapter's capability
-table is authoritative:
+`agentport_delegate` never names a harness. A catalog entry selects one with
+`harness`; the native `subagent` provider path can pass
+`agentOptions.agentport.harness`. The harness is resolved before any process
+starts and the adapter's capability table is authoritative:
 
 | Field | omp | codex | claude |
 | --- | --- | --- | --- |
@@ -511,14 +649,15 @@ table is authoritative:
 
 Rules:
 
-- Unknown harness, adapter mismatch, empty system prompt, or a field the
-  adapter does not support is an error. No field is silently ignored.
+- Unknown harness (the message lists the configured ids), adapter mismatch,
+  empty system prompt, or a field the adapter does not support is an error. No
+  field is silently ignored.
 - Harness values are immutable per run; follow-up restore reuses the same
   harness id from the durable child record.
-- `dsh` is not a harness target. Native DSH children use their own preset;
-  AgentPort rejects a harness on `adapter: "dsh"`.
+- `dsh` is not a harness target. Native DSH children use their own preset; a
+  catalog entry with `adapter: "dsh"` must not name a harness.
 
-## Per-call prompt envelope
+## Prompt envelope
 
 `agentport_delegate` carries an explicit, role-agnostic envelope:
 
@@ -530,12 +669,12 @@ prompt: {
 }
 skills?: string[]
 tools?: string[]
-model?: string
-reasoningEffort?: string
 ```
 
-- Inline channels override the named harness; the caller, not AgentPort,
+- Inline channels override the entry's harness; the caller, not AgentPort,
   decides which role text is system/developer vs user content.
+- The product model and reasoning effort are fixed by the catalog entry and are
+  not caller arguments.
 - `send` / `wait` / `interrupt` / `list` remain role-neutral.
 - External providers receive the envelope through
   `agentOptions.agentport` on the plain `agentport:<adapter>` provider.
@@ -563,15 +702,18 @@ union of native and external children. External rows carry additive fields:
   "source": "external",
   "mode": "continuable",
   "adapter": "omp",
+  "residency": "live | released",
+  "model": "gpt-6.1-sol",
+  "reasoningEffort": "high",
   "label": "…",
   "status": "running | idle | inactive",
   "terminal": { "…": "same fact as agentport_wait" }
 }
 ```
 
-Native rows remain host-owned and gain `source: "native"` plus `status`.
-`agentport_list` returns the same union. No external child requires a DSH
-session log for catalog discovery.
+Native rows remain host-owned and gain `source: "native"`, `status`, and
+`residency: "live"`. `agentport_list` returns the same union. No external child
+requires a DSH session log for catalog discovery.
 
 ### Agent facade
 
@@ -620,11 +762,11 @@ with the host start label, persists it in the child record, and returns it from
 
 ### Harness validation
 
-`agentOptions.agentport.harness` resolves the configured harness before the
-provider starts a process. Per-call `systemPrompt`, `appendSystemPrompt`,
-`skills`, `tools`, `model`, and `reasoningEffort` are validated against the
-adapter capability table. The resolved harness id is stored in the child record
-and reused on cold resume.
+A catalog entry's `harness` (or `agentOptions.agentport.harness` on the native
+provider path) resolves the configured harness before the provider starts a
+process. Per-call `systemPrompt`, `appendSystemPrompt`, `skills`, and `tools`
+are validated against the adapter capability table. The resolved harness id is
+stored in the child record and reused on cold resume.
 
 ## External adapter enablement and default
 
@@ -632,15 +774,16 @@ External adapters are an explicit deployment surface:
 
 - OMP is enabled by default.
 - Codex and Claude Code are opt-in via `providers.codex.enabled: true` and
-  `providers.claude.enabled: true`; an installed but disabled CLI is omitted
-  from the `agentport_delegate` enum and is not registered as a host provider.
+  `providers.claude.enabled: true`; an installed but disabled CLI is not
+  registered as a host provider.
 - `providers.omp.enabled: false` disables the default backend.
-- `defaultAdapter` defaults to `omp`. Omitting `adapter` on
-  `agentport_delegate` selects it; the provider's configured `model` is the
-  run default. If the selected default is disabled or unavailable, the call
-  fails with `agentport/adapter-unavailable`.
-- `providers.<id>.allowedModels` still gates per-call model and harness
-  overrides. The configured default model is passed to the adapter (for OMP,
-  `--model`).
+- A model catalog entry targeting a disabled or missing adapter fails at call
+  time with `agentport/adapter-unavailable`, which lists the available adapter
+  ids. The entry itself is valid at load, so a deployment can prepare the
+  catalog before enabling the adapter.
+- `providers.<id>.allowedModels` gates the catalog's product model; a configured
+  provider `model` is the launch default for that adapter (for OMP, `--model`).
+- `defaultAdapter` is retained for older configuration rows. It no longer
+  selects a backend; `Config.models` and `Config.defaultModel` do.
 - Harness adapter/model/system-prompt behavior is unchanged; harnesses can
   only select an enabled adapter.

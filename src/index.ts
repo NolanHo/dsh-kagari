@@ -11,12 +11,12 @@ import {
 	adapterEnabled,
 	Config,
 	configuredProviderIds,
-	defaultAdapter,
 	resolveProviderOptions,
 	type Config as AgentPortConfig,
-	type HarnessConfig,
 } from "./config.ts";
-import { applyRunOptions, harnessRuntime, validateHarnesses } from "./harness.ts";
+import { applyRunOptions, harnessRuntime, resolveHarness, validateHarnesses } from "./harness.ts";
+import { modelIds, resolveModel, validateModels } from "./models.ts";
+import { externalListRow, nativeListRow, type AgentPortListRow } from "./rows.ts";
 import { AgentPortRegistry } from "./registry.ts";
 import { installCatalogBridge } from "./catalog.ts";
 import { installComposerBridge } from "./composer.ts";
@@ -25,7 +25,6 @@ import { AgentPortProvider } from "./provider.ts";
 import { buildPrompt } from "./prompt.ts";
 import { AgentPortService } from "./service.ts";
 import type {
-	AgentPortChildRecord,
 	AgentPortRunOptions,
 	ExternalAdapter,
 	ProviderRuntimeOptions,
@@ -41,6 +40,7 @@ export const inject = ["tools", "sessions", "agents", "sessionPersistence", "sub
 export async function apply(ctx: Context, config: AgentPortConfig): Promise<void> {
 	const resolved = Config(config) as AgentPortConfig;
 	validateHarnesses(resolved);
+	validateModels(resolved);
 	const adapters = new Map<string, ExternalAdapter>();
 	const configured = new Set(configuredProviderIds(resolved));
 	for (const adapter of [new OmpAdapter(ctx), new CodexAdapter(ctx), new ClaudeAdapter(ctx)]) {
@@ -61,26 +61,30 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 		}
 	}
 
+	const availableAdapters = [...adapters.keys(), "dsh"];
 	const runtimeFor = (id: string, harnessId?: string) => {
 		const base = resolveProviderOptions(id, resolved);
 		if (harnessId === undefined) return base;
-		const harness = resolved.harnesses[harnessId];
+		const harness = resolveHarness(harnessId, id, resolved);
+		if (harness === undefined) return base;
 		const adapter = adapters.get(id);
-		if (harness === undefined) {
-			throw new Error(`agentport/harness-unknown: harness "${harnessId}" is not configured`);
-		}
 		if (adapter === undefined) {
-			throw new Error(`agentport/harness-unsupported: adapter "${id}" is not installed`);
+			throw new Error(
+				`agentport/adapter-unavailable: adapter "${id}" is not available (available: ${availableAdapters.join(", ")})`,
+			);
 		}
 		const runtime = harnessRuntime(harnessId, harness, adapter, base);
 		const allowed = resolved.providers[id]?.allowedModels;
 		if (harness.model !== undefined && allowed !== undefined && !allowed.includes(harness.model)) {
 			throw new Error(
-				`agentport/model-not-allowed: harness "${harnessId}" model "${harness.model}" is not allowed for adapter "${id}"`,
+				`agentport/model-not-allowed: harness "${harnessId}" model "${harness.model}" is not allowed for adapter "${id}" (allowed: ${allowed.join(", ")})`,
 			);
 		}
 		return runtime;
 	};
+	const harnessIds = Object.keys(resolved.harnesses);
+	const capacityHint = (): string =>
+		`configured adapters: ${availableAdapters.join(", ")}; harnesses: ${harnessIds.length === 0 ? "none" : harnessIds.join(", ")}`;
 	const service = new AgentPortService(
 		ctx,
 		resolved.maxConcurrent,
@@ -88,6 +92,7 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 		runtimeFor,
 		new AgentPortRegistry(),
 		resolved.idleTimeoutMs,
+		capacityHint,
 	);
 	await service.init();
 	const native = new NativeChildren(ctx);
@@ -116,18 +121,27 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 		"agentport: dispose children",
 	);
 
-	const adapterIds = [...adapters.keys(), "dsh"];
-	const configuredDefaultAdapter = defaultAdapter(resolved);
+	const configuredModelIds = modelIds(resolved);
+	const delegateDescription = [
+		"Start an external or native in-process agent as a DSH child. The backend (adapter, harness, product model, reasoning effort) is fixed by the deployment's model catalog; a caller selects a model id and never an adapter or harness.",
+		configuredModelIds.length === 0
+			? "No models are configured, so calls fail until Config.models names at least one model."
+			: `Configured models: ${configuredModelIds.join(", ")}.${
+					resolved.defaultModel === undefined
+						? " Pass a model id explicitly; Config.defaultModel is not set."
+						: ` Defaults to "${resolved.defaultModel}".`
+				}`,
+		"External children keep live transcripts and AgentPort follow-up; native dsh children use the host spawn/fork semantics.",
+	].join(" ");
 	const delegate = ctx.tools.register(
 		defineTool({
 			name: "agentport_delegate",
-			description:
-				"Start an external or native in-process agent as a DSH child. External children keep live transcripts and AgentPort follow-up; dsh children use the host spawn/fork semantics. adapter defaults to the configured default (omp).",
+			description: delegateDescription,
 			parameters: {
-				adapter: {
+				model: {
 					type: "string",
-					enum: adapterIds,
-					description: `Runtime to start; defaults to "${configuredDefaultAdapter}".`,
+					description:
+						"Configured model id; its catalog entry pins the backend adapter, harness, product model, and reasoning effort. Omit only when Config.defaultModel is set.",
 				},
 				task: {
 					type: "string",
@@ -167,7 +181,8 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 				},
 				mode: {
 					type: "string",
-					description: "Native dsh mode: spawn (fresh) or fork (parent context). Default spawn.",
+					description:
+						"Native dsh mode: spawn (fresh) or fork (parent context). Default spawn; valid only for a model whose backend is dsh.",
 					enum: ["spawn", "fork"],
 				},
 				description: {
@@ -183,14 +198,6 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 					items: { type: "string" },
 					description: "Absolute image paths to include in the initial prompt.",
 				},
-				model: {
-					type: "string",
-					description: "Provider model id; requires an adapter allowlist.",
-				},
-				reasoningEffort: {
-					type: "string",
-					description: "Per-call reasoning effort override.",
-				},
 				skills: {
 					type: "array",
 					items: { type: "string" },
@@ -201,10 +208,6 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 					items: { type: "string" },
 					description: "Per-call tool allowlist override for adapters that support it.",
 				},
-				harness: {
-					type: "string",
-					description: "Configured external harness id; inline channels override it. Native dsh uses its own preset.",
-				},
 			},
 			output: {
 				schema: {
@@ -212,21 +215,30 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 					additionalProperties: false,
 					properties: {
 						childId: { type: "string", required: true },
-						adapter: { type: "string", required: true },
+						model: { type: "string", required: true },
+						backend: { type: "string", required: true },
+						resolvedModel: { type: "string", required: true },
+						reasoningEffort: { type: "string" },
 						mode: { type: "string", required: true },
 						remoteId: { type: "string" },
-						harness: { type: "string" },
 					},
 				},
 				render: (_args, value) => [
 					{
 						type: "text",
-						text: `started ${value.adapter} subagent ${value.childId}`,
+						text: `started ${value.backend} subagent ${value.childId} (model ${value.model} -> ${value.resolvedModel}${
+							value.reasoningEffort === undefined ? "" : `, effort ${value.reasoningEffort}`
+						})`,
 					},
 				],
 			},
 			async execute(args, exec) {
 				const parent = requireAgent(exec.agent);
+				const selected = resolveModel(args.model, resolved);
+				const effort =
+					selected.reasoningEffort === undefined
+						? {}
+						: { reasoningEffort: selected.reasoningEffort };
 				const user = args.prompt?.user ?? args.task;
 				if (
 					user === undefined ||
@@ -235,21 +247,10 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 					throw new Error("agentport/prompt-invalid: task or prompt.user is required");
 				}
 				const content = await buildPrompt(ctx, user, args.images, exec.signal);
-				const adapterId = args.adapter ?? configuredDefaultAdapter;
-				if (!adapterIds.includes(adapterId)) {
-					throw new Error(
-						`agentport/adapter-unavailable: default or requested adapter "${adapterId}" is not enabled`,
-					);
-				}
-				const label = (args.description ?? `${adapterId} task`).trim();
+				const label = (args.description ?? `${selected.adapter} task`).trim();
 				if (label === "") throw new Error("agentport/label-invalid: child label must not be empty");
 
-				if (adapterId === "dsh") {
-					if (args.harness !== undefined) {
-						throw new Error(
-							"agentport/harness-unsupported: native dsh children use the host preset, not an AgentPort harness",
-						);
-					}
+				if (selected.adapter === "dsh") {
 					if (args.prompt?.system !== undefined || args.prompt?.appendSystem !== undefined) {
 						throw new Error(
 							"agentport/prompt-unsupported: native dsh has no start-time system/appendSystem channel",
@@ -268,42 +269,49 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 						label,
 						args.cwd,
 						exec.signal,
-						{ model: args.model, reasoningEffort: args.reasoningEffort },
+						{ model: selected.model, ...effort },
 					);
 					return {
 						childId: started.childId,
-						adapter: "dsh",
+						model: selected.id,
+						backend: "dsh",
+						resolvedModel: selected.model,
+						...effort,
 						mode,
 						remoteId: started.childId,
 					};
 				}
 
 				if (args.mode !== undefined) {
-					throw new Error("agentport/unsupported-adapter: mode is only valid for adapter \"dsh\"");
+					throw new Error(
+						`agentport/unsupported-adapter: mode is only valid for native dsh children; model "${selected.id}" resolves to adapter "${selected.adapter}"`,
+					);
 				}
-				const adapter = adapters.get(adapterId);
+				const adapter = adapters.get(selected.adapter);
 				if (adapter === undefined) {
-					throw new Error(`agentport: adapter "${adapterId}" is not installed`);
+					throw new Error(
+						`agentport/adapter-unavailable: model "${selected.id}" targets adapter "${selected.adapter}", which is not available (available: ${availableAdapters.join(", ")})`,
+					);
 				}
-				resolveHarness(args.harness, adapter.id, resolved);
-				const baseRuntime = args.harness === undefined
-					? runtimeFor(adapter.id)
-					: runtimeFor(adapter.id, args.harness);
+				const baseRuntime = runtimeFor(adapter.id, selected.harness);
 				const overrides: AgentPortRunOptions = {
-					...(args.harness === undefined ? {} : { harness: args.harness }),
+					...(selected.harness === undefined ? {} : { harness: selected.harness }),
 					...(args.prompt?.system === undefined ? {} : { systemPrompt: args.prompt.system }),
 					...(args.prompt?.appendSystem === undefined
 						? {}
 						: { appendSystemPrompt: args.prompt.appendSystem }),
 					...(args.skills === undefined ? {} : { skills: args.skills }),
 					...(args.tools === undefined ? {} : { tools: args.tools }),
-					...(args.model === undefined ? {} : { model: args.model }),
-					...(args.reasoningEffort === undefined
-						? {}
-						: { reasoningEffort: args.reasoningEffort }),
+					model: selected.model,
+					...effort,
 				};
-				const runtime = applyRunOptions(args.harness ?? "inline", overrides, adapter, baseRuntime);
-				const runOptions = runOptionsFromRuntime(runtime, args.harness, label);
+				const runtime = applyRunOptions(
+					selected.harness ?? selected.id,
+					overrides,
+					adapter,
+					baseRuntime,
+				);
+				const runOptions = runOptionsFromRuntime(runtime, selected.harness, label);
 				const activation = await ctx.subagents.startActivation({
 					provider: `agentport:${adapter.id}`,
 					label,
@@ -324,10 +332,12 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 				const record = service.record(activation.childId);
 				return {
 					childId: activation.childId,
-					adapter: adapter.id,
+					model: selected.id,
+					backend: adapter.id,
+					resolvedModel: selected.model,
+					...effort,
 					mode: "external",
 					remoteId: record?.remoteId ?? activation.childId,
-					...(args.harness === undefined ? {} : { harness: args.harness }),
 				};
 			},
 		}),
@@ -497,6 +507,39 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 		}),
 	);
 
+	const release = ctx.tools.register(
+		defineTool({
+			name: "agentport_release",
+			description:
+				"Stop a child's resident product process now and free its capacity slot. The durable child, its transcript, and its terminal fact stay; agentport_send cold-resumes it. A child with an active turn is released when that turn settles.",
+			parameters: {
+				childId: { type: "string", required: true, description: "Child session id." },
+			},
+			output: {
+				schema: {
+					type: "object",
+					additionalProperties: false,
+					properties: {
+						childId: { type: "string", required: true },
+						released: { type: "boolean", required: true },
+						state: { type: "string", required: true },
+					},
+				},
+				render: (_args, value) => [
+					{
+						type: "text",
+						text: `${value.childId}: ${value.state}${value.released ? " (process stopped)" : ""}`,
+					},
+				],
+			},
+			async execute(args, exec) {
+				const parent = requireAgent(exec.agent);
+				const result = await service.release(parent, args.childId);
+				return { childId: args.childId, ...result };
+			},
+		}),
+	);
+
 	const list = ctx.tools.register(
 		defineTool({
 			name: "agentport_list",
@@ -515,6 +558,9 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 							adapter: { type: "string" },
 							remoteId: { type: "string" },
 							harness: { type: "string" },
+							residency: { type: "string", required: true },
+							model: { type: "string" },
+							reasoningEffort: { type: "string" },
 							label: { type: "string", required: true },
 							cwd: { type: "string", required: true },
 							status: { type: "string" },
@@ -557,28 +603,11 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 			send();
 			wait();
 			interrupt();
+			release();
 			list();
 		},
 		"agentport: tools",
 	);
-}
-
-function resolveHarness(
-	id: string | undefined,
-	adapterId: string,
-	config: AgentPortConfig,
-): HarnessConfig | undefined {
-	if (id === undefined) return undefined;
-	const harness = config.harnesses[id];
-	if (harness === undefined) {
-		throw new Error(`agentport/harness-unknown: harness "${id}" is not configured`);
-	}
-	if (harness.adapter !== adapterId) {
-		throw new Error(
-			`agentport/harness-adapter-mismatch: harness "${id}" targets "${harness.adapter}", not "${adapterId}"`,
-		);
-	}
-	return harness;
 }
 
 function runOptionsFromRuntime(
@@ -608,54 +637,31 @@ async function listChildren(
 	service: AgentPortService,
 	native: NativeChildren,
 	parent: Agent,
-): Promise<
-	Array<{
-		childId: string;
-		source: string;
-		mode: string;
-		adapter?: string;
-		remoteId?: string;
-		label: string;
-		cwd: string;
-		status?: string;
-	}>
-> {
+): Promise<AgentPortListRow[]> {
 	const records = service.list(parent);
 	const seen = new Set(records.map((record) => record.childId));
-	const external = records.map((record) => externalRow(ctx, record));
+	const external = records.map((record) => {
+		const live = service.get(record.childId);
+		const agent = ctx.agents.get(SessionId(record.childId));
+		const status = agent?.status ?? (live?.published === true ? "idle" : "inactive");
+		return externalListRow(record, live === undefined ? "released" : "live", status);
+	});
 	const catalog = await native.catalog(parent);
 	const nativeRows = catalog
 		.filter((entry) => !seen.has(entry.id))
 		.map((entry) => {
 			const agent = ctx.agents.get(SessionId(entry.id));
-			return {
-				childId: entry.id,
-				source: "native",
-				mode: entry.mode,
-				adapter: "dsh",
-				remoteId: entry.id,
-				label: entry.label ?? "native task",
-				cwd: agent?.session.header.cwd ?? "",
+			const record = native.record(entry.id);
+			return nativeListRow(entry, {
 				status: agent?.status ?? "inactive",
-			};
+				cwd: agent?.session.header.cwd ?? "",
+				...(record?.model === undefined ? {} : { model: record.model }),
+				...(record?.reasoningEffort === undefined
+					? {}
+					: { reasoningEffort: record.reasoningEffort }),
+			});
 		});
 	return [...external, ...nativeRows];
-}
-
-function externalRow(ctx: Context, record: AgentPortChildRecord) {
-	const agent = ctx.agents.get(SessionId(record.childId));
-	return {
-		childId: record.childId,
-		source: "external",
-		mode: record.mode ?? "continuable",
-		adapter: record.adapter,
-		remoteId: record.remoteId,
-		...(record.harness === undefined ? {} : { harness: record.harness }),
-		...(record.terminal === undefined ? {} : { terminal: record.terminal }),
-		label: record.label,
-		cwd: record.cwd,
-		status: agent?.status ?? "inactive",
-	};
 }
 
 function notifySettlement(parent: Agent, childId: string, result: SubagentResult): void {

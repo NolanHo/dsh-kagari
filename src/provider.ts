@@ -68,15 +68,18 @@ export class AgentPortProvider implements SubagentProvider {
 				`agentport/model-not-allowed: conflicting model overrides "${directModel}" and "${runModel}"`,
 			);
 		}
-		const model = runModel ?? directModel;
-		if (model !== undefined) {
-			if (this.allowedModels === undefined || !this.allowedModels.includes(model)) {
-				throw new Error(
-					`agentport/model-not-allowed: model "${model}" is not allowed for adapter "${this.adapter.id}"`,
-				);
-			}
-			runtime = { ...runtime, model };
+		if (
+			directModel !== undefined &&
+			(this.allowedModels === undefined || !this.allowedModels.includes(directModel))
+		) {
+			// A caller-selected model is authorized here; a catalog model arrives
+			// through agentport.model and was authorized at load by Config.models.
+			throw new Error(
+				`agentport/model-not-allowed: model "${directModel}" is not allowed for adapter "${this.adapter.id}"`,
+			);
 		}
+		const model = runModel ?? directModel;
+		if (model !== undefined) runtime = { ...runtime, model };
 		const content = request.prompt;
 		const prompt = {
 			...(runOptions?.systemPrompt === undefined ? {} : { system: runOptions.systemPrompt }),

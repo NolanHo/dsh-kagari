@@ -108,6 +108,35 @@ export function harnessRuntime(
 	return applyRunOptions(id, harness, adapter, base);
 }
 
+/**
+ * Resolve a harness id for one adapter, listing the configured ids on failure so
+ * a caller never has to probe the registry by trial and error.
+ * @param id - Requested harness id; `undefined` selects no harness.
+ * @param adapterId - Adapter the harness must target.
+ * @param config - Resolved plugin configuration.
+ * @returns The harness, or `undefined` when none was requested.
+ */
+export function resolveHarness(
+	id: string | undefined,
+	adapterId: string,
+	config: Config,
+): HarnessConfig | undefined {
+	if (id === undefined) return undefined;
+	const harness = config.harnesses?.[id];
+	if (harness === undefined) {
+		const available = Object.keys(config.harnesses ?? {});
+		throw new Error(
+			`agentport/harness-unknown: harness "${id}" is not configured (available: ${available.join(", ") || "none"})`,
+		);
+	}
+	if (harness.adapter !== adapterId) {
+		throw new Error(
+			`agentport/harness-adapter-mismatch: harness "${id}" targets "${harness.adapter}", not "${adapterId}"`,
+		);
+	}
+	return harness;
+}
+
 /** Validate the harness registry shape and return a consistent error early. */
 export function validateHarnesses(config: Config): void {
 	for (const [id, harness] of Object.entries(config.harnesses)) {
