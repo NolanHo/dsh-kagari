@@ -55,6 +55,11 @@ interface LiveChild {
 	readonly stored?: SessionHandle;
 	readonly ready: Promise<void>;
 	published: boolean;
+	/** Admission/LRU clock: wall time of the last start, send, or settled turn. */
+	lastActivityAt: number;
+	idleTimer?: ReturnType<typeof setTimeout>;
+	/** A managed run asked for release before the deferred publication landed. */
+	releaseRequested?: boolean;
 }
 
 /**
@@ -69,6 +74,14 @@ export class AgentPortService {
 	readonly #adapters: ReadonlyMap<string, ExternalAdapter>;
 	readonly #runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions;
 	readonly #maxConcurrent: number;
+	readonly #idleTimeoutMs: number;
+	/** In-flight releases; a resume must not touch the product session first. */
+	readonly #releasing = new Map<string, Promise<void>>();
+	/** In-flight cold resumes, so concurrent send/wait share one product start. */
+	readonly #restoring = new Map<string, Promise<LiveChild>>();
+	/** Per-child count of sends that have not cleared the previous terminal yet. */
+	readonly #pendingSends = new Map<string, number>();
+	#disposed = false;
 
 	constructor(
 		ctx: Context,
@@ -76,12 +89,14 @@ export class AgentPortService {
 		adapters: ReadonlyMap<string, ExternalAdapter>,
 		runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions,
 		registry = new AgentPortRegistry(),
+		idleTimeoutMs = 600_000,
 	) {
 		this.#ctx = ctx;
 		this.#maxConcurrent = maxConcurrent;
 		this.#adapters = adapters;
 		this.#runtimeFor = runtimeFor;
 		this.#registry = registry;
+		this.#idleTimeoutMs = idleTimeoutMs;
 	}
 
 	async init(): Promise<void> {
@@ -101,7 +116,7 @@ export class AgentPortService {
 	}
 
 	async start(request: AgentPortStartRequest): Promise<AgentPortStartResult> {
-		if (this.#children.size >= this.#maxConcurrent) {
+		if (!(await this.#ensureCapacity())) {
 			throw new Error(
 				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
 			);
@@ -176,6 +191,7 @@ export class AgentPortService {
 			stored,
 			ready: ready.promise,
 			published: false,
+			lastActivityAt: Date.now(),
 		};
 		this.#children.set(session.id, live);
 		if (request.appendCatalog !== false) {
@@ -208,7 +224,7 @@ export class AgentPortService {
 					source: { kind: "user" },
 				}),
 			);
-			void agent.whenIdle().then(async () => {
+			void agent.whenIdle().catch(() => undefined).then(async () => {
 				const current = this.#children.get(session.id);
 				if (current === undefined) return;
 				const remoteId = agent.remote.remoteId;
@@ -217,10 +233,19 @@ export class AgentPortService {
 				}
 				await this.#refreshTerminal(current);
 				await current.stored?.flush().catch(() => undefined);
+				if (this.#children.get(session.id) !== current) return;
+				if (current.releaseRequested === true) {
+					await this.#releaseIfIdle(current);
+					return;
+				}
+				this.#settleActivity(current);
+			}).catch((error: unknown) => {
+				this.#warn(`agentport: settlement handler for "${session.id}" failed`, error);
 			});
 		};
 
 		const fail = async (error: unknown): Promise<void> => {
+			void ready.promise.catch(() => undefined);
 			ready.reject(error instanceof Error ? error : new Error(String(error)));
 			this.#children.delete(session.id);
 			await agent.dispose().catch(() => undefined);
@@ -248,8 +273,9 @@ export class AgentPortService {
 
 	/**
 	 * Start an external child for a host-managed activation. The activation
-	 * result covers the first turn; disposing the run cancels active work but
-	 * preserves the durable child for a later AgentPort follow-up.
+	 * result covers the first turn; disposing the run stops the resident product
+	 * process once that turn settles while preserving the durable child (session
+	 * log and registry record) for a later AgentPort follow-up.
 	 */
 	async startManaged(request: AgentPortStartRequest): Promise<{
 		readonly childId: string;
@@ -284,6 +310,17 @@ export class AgentPortService {
 			dispose: async () => {
 				request.signal?.removeEventListener("abort", onAbort);
 				this.cancel(request.parent, started.childId, true);
+				const child = this.#children.get(started.childId);
+				if (child === undefined) return;
+				if (!child.published) {
+					// The deferred publication has not landed yet; the first
+					// settlement releases the process once it does.
+					child.releaseRequested = true;
+					return;
+				}
+				void this.#releaseWhenSettled(child).catch((error: unknown) => {
+					this.#warn(`agentport: release for "${child.record.childId}" failed`, error);
+				});
 			},
 		};
 	}
@@ -294,16 +331,25 @@ export class AgentPortService {
 		content: readonly ContentBlock[],
 		delivery: "queue" | "steer" = "queue",
 	): Promise<MessageId> {
-		const child = await this.#restoreIfNeeded(parent, childId);
-		await child.ready;
-		const { terminal: _terminal, ...recordWithoutTerminal } = child.record;
-		child.record = recordWithoutTerminal;
-		child.agent.setTerminalFact(undefined);
-		await this.#registry.set(child.record).catch(() => undefined);
-		const message = createUserMessage({ content, source: { kind: "user" } });
-		if (delivery === "steer") child.agent.steer(message);
-		else child.agent.followup(message);
-		return message.id;
+		this.#pendingSends.set(childId, (this.#pendingSends.get(childId) ?? 0) + 1);
+		try {
+			const child = await this.#restoreIfNeeded(parent, childId);
+			await child.ready;
+			this.#touch(child);
+			const { terminal: _terminal, ...recordWithoutTerminal } = child.record;
+			child.record = recordWithoutTerminal;
+			child.agent.setTerminalFact(undefined);
+			await this.#registry.set(child.record).catch(() => undefined);
+			const message = createUserMessage({ content, source: { kind: "user" } });
+			if (delivery === "steer") child.agent.steer(message);
+			else child.agent.followup(message);
+			this.#trackSettlement(child);
+			return message.id;
+		} finally {
+			const remaining = (this.#pendingSends.get(childId) ?? 1) - 1;
+			if (remaining <= 0) this.#pendingSends.delete(childId);
+			else this.#pendingSends.set(childId, remaining);
+		}
 	}
 
 	async wait(
@@ -316,12 +362,31 @@ export class AgentPortService {
 		stopReason?: AgentPortTerminalFact["stopReason"];
 		terminal?: AgentPortTerminalFact;
 	}> {
+		const recorded = this.#registry.get(childId);
+		if (
+			this.#children.get(childId) === undefined &&
+			!this.#pendingSends.has(childId) &&
+			!this.#restoring.has(childId) &&
+			recorded !== undefined &&
+			recorded.parentId === parent.id &&
+			recorded.terminal !== undefined
+		) {
+			// A released child keeps its terminal fact, so a read-only wait must not
+			// pay for a cold resume.
+			return {
+				settled: true,
+				output: recorded.terminal.output,
+				stopReason: recorded.terminal.stopReason,
+				terminal: recorded.terminal,
+			};
+		}
 		const child = await this.#restoreIfNeeded(parent, childId);
 		await child.ready;
 		if (timeoutMs <= 0) {
 			await child.agent.whenIdle();
 			await this.#refreshTerminal(child);
 			await child.stored?.flush().catch(() => undefined);
+			this.#settleActivity(child);
 			const terminal = child.record.terminal;
 			return {
 				settled: true,
@@ -340,6 +405,7 @@ export class AgentPortService {
 			]);
 			if (settled) await this.#refreshTerminal(child);
 			if (settled) await child.stored?.flush().catch(() => undefined);
+			if (settled) this.#settleActivity(child);
 			const terminal = settled ? child.record.terminal : undefined;
 			return {
 				settled,
@@ -388,6 +454,7 @@ export class AgentPortService {
 
 	async dispose(parent: Agent, childId: string): Promise<void> {
 		const child = this.#authorize(parent, childId);
+		this.#clearIdleTimer(child);
 		this.#children.delete(childId);
 		await child.agent.dispose();
 		child.detachAgent();
@@ -397,9 +464,15 @@ export class AgentPortService {
 	}
 
 	async disposeAll(): Promise<void> {
+		this.#disposed = true;
+		await Promise.allSettled([
+			...this.#releasing.values(),
+			...this.#restoring.values(),
+		]);
 		const children = [...this.#children.values()];
 		this.#children.clear();
 		for (const child of children) {
+			this.#clearIdleTimer(child);
 			await child.agent.dispose().catch(() => undefined);
 			child.detachAgent();
 			child.detachSession();
@@ -407,7 +480,160 @@ export class AgentPortService {
 		}
 	}
 
+	#warn(message: string, error: unknown): void {
+		this.#ctx.logger?.warn(
+			`${message}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	/**
+	 * Admission clock: a child that the parent may follow up on counts as active
+	 * until its idle timer fires, at which point only the durable record remains.
+	 */
+	#touch(child: LiveChild): void {
+		child.lastActivityAt = Date.now();
+		child.releaseRequested = false;
+		this.#clearIdleTimer(child);
+	}
+
+	#settleActivity(child: LiveChild): void {
+		if (this.#children.get(child.record.childId) !== child) return;
+		child.lastActivityAt = Date.now();
+		this.#scheduleIdleRelease(child);
+	}
+
+	#clearIdleTimer(child: LiveChild): void {
+		if (child.idleTimer === undefined) return;
+		clearTimeout(child.idleTimer);
+		child.idleTimer = undefined;
+	}
+
+	#scheduleIdleRelease(child: LiveChild): void {
+		if (this.#idleTimeoutMs <= 0) return;
+		this.#clearIdleTimer(child);
+		const timer = setTimeout(() => {
+			child.idleTimer = undefined;
+			void this.#releaseIfIdle(child).catch((error: unknown) => {
+				this.#warn(`agentport: idle release for "${child.record.childId}" failed`, error);
+			});
+		}, this.#idleTimeoutMs);
+		timer.unref?.();
+		child.idleTimer = timer;
+	}
+
+	/**
+	 * Re-arm release tracking for a follow-up turn. The first-turn handler set up
+	 * by {@link publish} only covers the initial settlement.
+	 */
+	#trackSettlement(child: LiveChild): void {
+		void child.agent.whenIdle().catch(() => undefined).then(async () => {
+			if (this.#children.get(child.record.childId) !== child) return;
+			await this.#refreshTerminal(child);
+			await child.stored?.flush().catch(() => undefined);
+			if (this.#children.get(child.record.childId) !== child) return;
+			this.#settleActivity(child);
+		}).catch((error: unknown) => {
+			this.#warn(`agentport: settlement tracking for "${child.record.childId}" failed`, error);
+		});
+	}
+
+	async #releaseWhenSettled(child: LiveChild): Promise<void> {
+		if (this.#children.get(child.record.childId) !== child) return;
+		await child.agent.whenIdle().catch(() => undefined);
+		await this.#releaseIfIdle(child);
+	}
+
+	async #releaseIfIdle(child: LiveChild): Promise<boolean> {
+		if (this.#children.get(child.record.childId) !== child) return false;
+		return await this.#release(child);
+	}
+
+	/** LRU admission: evict the longest-idle resident child before rejecting. */
+	async #evictIdleChild(): Promise<boolean> {
+		let candidate: LiveChild | undefined;
+		for (const child of this.#children.values()) {
+			if (!child.published) continue;
+			if (this.#pendingSends.has(child.record.childId)) continue;
+			if (child.agent.status !== "idle" || child.agent.inbox.hasPending) continue;
+			if (candidate === undefined || child.lastActivityAt < candidate.lastActivityAt) {
+				candidate = child;
+			}
+		}
+		if (candidate === undefined) return false;
+		return await this.#release(candidate);
+	}
+
+	/** Free one slot per attempt; a candidate may turn busy between scan and release. */
+	async #ensureCapacity(): Promise<boolean> {
+		for (let attempt = 0; attempt <= this.#children.size; attempt += 1) {
+			if (this.#children.size < this.#maxConcurrent) return true;
+			if (!(await this.#evictIdleChild())) break;
+		}
+		return this.#children.size < this.#maxConcurrent;
+	}
+
+	/**
+	 * Stop the resident product process and detach the agent while keeping the
+	 * registry record (and its terminal fact). A later send cold-resumes it.
+	 */
+	async #release(child: LiveChild): Promise<boolean> {
+		const childId = child.record.childId;
+		if (this.#children.get(childId) !== child) return false;
+		if (!child.published || this.#pendingSends.has(childId)) return false;
+		if (child.agent.status !== "idle" || child.agent.inbox.hasPending) return false;
+		this.#clearIdleTimer(child);
+		// Persist the closing turn before the process goes away; the idle handler
+		// and this release may race, and a released child must keep its terminal.
+		await this.#refreshTerminal(child).catch(() => undefined);
+		await child.stored?.flush().catch(() => undefined);
+		if (this.#children.get(childId) !== child) return false;
+		if (!child.published || this.#pendingSends.has(childId)) return false;
+		if (child.agent.status !== "idle" || child.agent.inbox.hasPending) return false;
+		this.#children.delete(childId);
+		const releasing = (async () => {
+			await child.agent.dispose().catch((error: unknown) => {
+				this.#ctx.logger?.warn(
+					`agentport: failed to stop released child "${childId}": ${error instanceof Error ? error.message : String(error)}`,
+				);
+			});
+			child.detachAgent();
+			child.detachSession();
+			await child.stored?.close().catch(() => undefined);
+		})();
+		this.#releasing.set(childId, releasing);
+		try {
+			await releasing;
+		} finally {
+			if (this.#releasing.get(childId) === releasing) this.#releasing.delete(childId);
+		}
+		return true;
+	}
+
 	async #restoreIfNeeded(parent: Agent, childId: string): Promise<LiveChild> {
+		const releasing = this.#releasing.get(childId);
+		if (releasing !== undefined) await releasing;
+		const live = this.#children.get(childId);
+		if (live !== undefined) {
+			if (live.record.parentId !== parent.id) {
+				throw new Error(
+					`agentport: child "${childId}" is not owned by session "${parent.id}"`,
+				);
+			}
+			return live;
+		}
+		const inFlight = this.#restoring.get(childId);
+		if (inFlight !== undefined) return await inFlight;
+		const restoring = this.#restore(parent, childId);
+		this.#restoring.set(childId, restoring);
+		try {
+			return await restoring;
+		} finally {
+			if (this.#restoring.get(childId) === restoring) this.#restoring.delete(childId);
+		}
+	}
+
+	async #restore(parent: Agent, childId: string): Promise<LiveChild> {
+		if (this.#disposed) throw new Error("agentport: service is disposed");
 		const live = this.#children.get(childId);
 		if (live !== undefined) return live;
 		const record = this.#registry.get(childId);
@@ -420,6 +646,13 @@ export class AgentPortService {
 		}
 		if (adapter.resume === undefined) {
 			throw new Error(`agentport: adapter "${record.adapter}" cannot resume`);
+		}
+		// A cold resume starts a product process too, so it competes for the same
+		// resident slots as a fresh start.
+		if (!(await this.#ensureCapacity())) {
+			throw new Error(
+				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
+			);
 		}
 		const stored = await this.#ctx.sessionPersistence.open(SessionId(childId), "write");
 		const read = await stored.read(0);
@@ -445,6 +678,11 @@ export class AgentPortService {
 			await stored.close().catch(() => undefined);
 			throw error;
 		});
+		if (this.#disposed) {
+			await adapter.dispose(remote).catch(() => undefined);
+			await stored.close().catch(() => undefined);
+			throw new Error("agentport: service is disposed");
+		}
 		const agent = new BridgeAgent(
 			this.#ctx,
 			session,
@@ -475,6 +713,7 @@ export class AgentPortService {
 			stored,
 			ready: Promise.resolve(),
 			published: true,
+			lastActivityAt: Date.now(),
 		};
 		agent.setTerminalFact(restoredRecord.terminal);
 		this.#children.set(childId, restored);
@@ -514,6 +753,7 @@ export class AgentPortService {
 			...(usage === undefined ? {} : { usage }),
 			wallClockMs: Math.max(0, Date.now() - child.record.createdAt),
 		};
+		if (this.#children.get(child.record.childId) !== child) return;
 		child.record = { ...child.record, terminal: fact };
 		child.agent.setTerminalFact(fact);
 		await this.#registry.set(child.record).catch(() => undefined);

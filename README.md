@@ -53,8 +53,9 @@ DSH parent session
   the SDK's custom-spawn hook with `ManagedClaudeCodeProcess`.
 - **Host-managed lifecycle.** External starts go through
   `ctx.subagents.startActivation`, so the host owns the catalog entry,
-  `subagent/start` / `subagent/end`, capacity, and settlement. AgentPort keeps
-  the durable child for follow-up after the external activation closes.
+  `subagent/start` / `subagent/end`, capacity, and settlement. When the
+  activation closes, AgentPort stops the resident product process and keeps
+  only the durable child; a later follow-up cold-resumes it.
 - **Native starts.** `agentport_delegate` with `adapter: "dsh"` consumes the
   host `spawn` / `fork` providers directly. Native children keep preset, tool,
   model, depth, and seed semantics; AgentPort does not reimplement them.
@@ -68,6 +69,33 @@ DSH parent session
 - **Cold resume.** `agentport_send` reopens the persisted child session and
   asks the adapter to reattach its product session (`session/load`,
   `thread/resume`, or Claude SDK resume).
+
+## Residency and capacity
+
+`maxConcurrent` bounds resident product processes, not durable children. The
+bound is best-effort: admission is serialized per call, so concurrent starts and
+processes that are still shutting down can briefly push the resident count over
+it. A child releases its process in three cases:
+
+- its host-managed activation closes (the host disposes the run after the turn
+  settles);
+- it has seen no turn for `idleTimeoutMs` (set `0` to disable);
+- admission is full and the longest-idle resident child has to make room for a
+  new start (LRU eviction).
+
+A released child keeps its registry record and terminal fact. `agentport_send`
+cold-resumes the product session, `agentport_wait` reports the recorded
+terminal fact without starting a process, and `agentport_list` keeps showing
+the child (its resident status turns `inactive`). A cold resume starts a product
+process too, so it competes for the same slots: when the pool is full, an idle
+child is released first. A child with an active turn, an inbox with pending
+work, or a send that has not reached it yet is never evicted; when every
+resident child is busy, admission fails with
+`agentport: concurrency limit reached`.
+
+`idleTimeoutMs: 0` disables the idle timer. Managed runs still stop their
+process when the activation closes, but direct `agentport_delegate` children
+then stay resident until the next admission needs the slot.
 
 ## Adapters
 
@@ -93,8 +121,8 @@ For a regular package install later, the bundle patch is declared in
 ```yaml
 - id: agentport
   config:
-    idleTimeoutMs: 600000
-    maxConcurrent: 8
+    idleTimeoutMs: 600000     # release an idle resident process; 0 disables
+    maxConcurrent: 8          # resident product processes; idle children are evicted first
     permission: reject          # default; set allow to auto-approve product prompts
     defaultAdapter: omp
     providers:

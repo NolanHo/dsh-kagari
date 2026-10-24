@@ -1,0 +1,348 @@
+import { Context } from "@deepseek-ai/cordis";
+import type { Agent } from "@deepseek-ai/dsh-agent";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import type { ContentBlock } from "@deepseek-ai/dsh-llm";
+import { Session, SessionId } from "@deepseek-ai/dsh-session";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentPortRegistry } from "../src/registry.ts";
+import { AgentPortService } from "../src/service.ts";
+import type {
+	ExternalAdapter,
+	ExternalEvent,
+	ExternalSession,
+	ProviderRuntimeOptions,
+} from "../src/types.ts";
+
+const cleanup: string[] = [];
+
+afterEach(async () => {
+	vi.unstubAllEnvs();
+	vi.useRealTimers();
+	for (const dir of cleanup.splice(0)) {
+		await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
+	}
+});
+
+const runtime: ProviderRuntimeOptions = { command: "fake", args: [], env: {} };
+
+class FakeAdapter implements ExternalAdapter {
+	readonly id = "fake";
+	readonly label = "Fake";
+	readonly resumeCalls: string[] = [];
+	readonly disposeCalls: string[] = [];
+	readonly prompts: ContentBlock[][] = [];
+	holdOpen = false;
+	#next = 0;
+	#pending: Array<() => void> = [];
+
+	async available(): Promise<boolean> {
+		return true;
+	}
+
+	async start(): Promise<ExternalSession> {
+		return { remoteId: `remote-${++this.#next}`, cwd: "/tmp" };
+	}
+
+	async resume(_options: ProviderRuntimeOptions, remoteId: string): Promise<ExternalSession> {
+		this.resumeCalls.push(remoteId);
+		return { remoteId, cwd: "/tmp" };
+	}
+
+	async *prompt(
+		_session: ExternalSession,
+		content: readonly ContentBlock[],
+	): AsyncIterable<ExternalEvent> {
+		this.prompts.push([...content]);
+		yield { kind: "text_delta", text: "done" };
+		if (this.holdOpen) {
+			await new Promise<void>((resolve) => {
+				this.#pending.push(resolve);
+			});
+		}
+		yield { kind: "turn_end", stopReason: "end_turn" };
+	}
+
+	finishPending(): void {
+		this.holdOpen = false;
+		for (const resolve of this.#pending.splice(0)) resolve();
+	}
+
+	async cancel(): Promise<void> {}
+
+	async dispose(session: ExternalSession): Promise<void> {
+		this.disposeCalls.push(session.remoteId);
+	}
+}
+
+interface Harness {
+	readonly service: AgentPortService;
+	readonly adapter: FakeAdapter;
+	readonly parent: Agent;
+	readonly registry: AgentPortRegistry;
+	readonly sessions: Map<string, Session>;
+}
+
+class FakeParentSession {
+	readonly id = SessionId("parent-lifecycle");
+	readonly header = {
+		createdAt: Date.now(),
+		cwd: "/tmp",
+		version: 4 as const,
+		id: this.id,
+		isSeeded: false,
+	};
+	readonly events: Array<{ type: string; data: unknown }> = [];
+
+	append(type: string, data: unknown): void {
+		this.events.push({ type, data });
+	}
+}
+
+async function harness(maxConcurrent: number, idleTimeoutMs: number): Promise<Harness> {
+	const home = await mkdtemp(join(tmpdir(), "agentport-lifecycle-"));
+	cleanup.push(home);
+	vi.stubEnv("DSH_HOME", home);
+	const parentSession = new FakeParentSession();
+	const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
+	const sessions = new Map<string, Session>();
+	const ctx = new Context();
+	ctx.provide("sessions", {
+		prepare: (id: SessionId) => {
+			const existing = sessions.get(String(id));
+			if (existing !== undefined) return existing;
+			const created = Session.create(id);
+			sessions.set(String(id), created);
+			return created;
+		},
+		enter: () => () => undefined,
+		announce: () => undefined,
+	});
+	ctx.provide("sessionPersistence", {
+		async create(header: Session["header"]) {
+			return {
+				header,
+				inheritedEventCount: 0,
+				async close() {},
+				async flush() {},
+			};
+		},
+		async open(id: SessionId) {
+			const session = sessions.get(String(id));
+			const header = session?.header ?? {
+				createdAt: Date.now(),
+				cwd: "/tmp",
+				version: 4 as const,
+				id,
+				isSeeded: false,
+			};
+			return {
+				header,
+				inheritedEventCount: 0,
+				async read() {
+					return {
+						events: session?.snapshotEvents() ?? [],
+						header,
+						inheritedEventCount: 0,
+					};
+				},
+				async close() {},
+				async flush() {},
+			};
+		},
+	});
+	ctx.provide("agents", { register: () => () => undefined });
+	const adapter = new FakeAdapter();
+	const registry = new AgentPortRegistry();
+	const service = new AgentPortService(
+		ctx,
+		maxConcurrent,
+		new Map([["fake", adapter]]),
+		() => runtime,
+		registry,
+		idleTimeoutMs,
+	);
+	await service.init();
+	return { service, adapter, parent, registry, sessions };
+}
+
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function until(condition: () => boolean, timeoutMs = 2_000): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (condition()) return true;
+		await tick();
+	}
+	return condition();
+}
+
+async function delegate(h: Harness, label: string): Promise<string> {
+	const started = await h.service.start({
+		adapter: h.adapter,
+		runtime,
+		parent: h.parent,
+		task: label,
+		label,
+	});
+	return started.childId;
+}
+
+describe("AgentPortService residency", () => {
+	it("releases an idle child after the idle timeout but keeps its durable record", async () => {
+		const h = await harness(2, 100);
+		const childId = await delegate(h, "idle child");
+		await h.service.get(childId)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(childId)?.terminal !== undefined)).toBe(true);
+		expect(h.service.get(childId) !== undefined).toBe(true);
+
+		expect(await until(() => h.service.get(childId) === undefined)).toBe(true);
+		expect(await until(() => h.adapter.disposeCalls.includes("remote-1"))).toBe(true);
+		expect(h.registry.get(childId)?.terminal?.output === "done").toBe(true);
+	});
+
+	it("evicts the longest-idle resident child when a new child needs the slot", async () => {
+		const h = await harness(2, 0);
+		const first = await delegate(h, "first");
+		await h.service.get(first)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(first)?.terminal !== undefined)).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		const second = await delegate(h, "second");
+		await h.service.get(second)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(second)?.terminal !== undefined)).toBe(true);
+
+		const third = await delegate(h, "third");
+		expect(h.service.get(first) === undefined).toBe(true);
+		expect(h.service.get(second) !== undefined).toBe(true);
+		expect(h.adapter.disposeCalls.includes("remote-1")).toBe(true);
+		expect(h.registry.get(first)?.terminal?.output === "done").toBe(true);
+		const firstRow = h.service.list(h.parent).find((record) => record.childId === first);
+		expect(firstRow?.terminal?.output === "done").toBe(true);
+
+		await h.service.get(second)!.agent.whenIdle();
+		await h.service.get(third)!.agent.whenIdle();
+		await h.service.disposeAll();
+	});
+
+	it("rejects admission while every resident child is busy", async () => {
+		const h = await harness(1, 0);
+		h.adapter.holdOpen = true;
+		const first = await delegate(h, "busy");
+		await expect(delegate(h, "waiting")).rejects.toThrow(
+			/agentport: concurrency limit reached \(1 live children\)/,
+		);
+		h.adapter.finishPending();
+		await h.service.get(first)!.agent.whenIdle();
+		await h.service.disposeAll();
+	});
+
+	it("cold-resumes a released child on send", async () => {
+		const h = await harness(1, 0);
+		const first = await delegate(h, "first");
+		await h.service.get(first)!.agent.whenIdle();
+		await tick();
+		const second = await delegate(h, "second");
+		expect(h.service.get(first) === undefined).toBe(true);
+		await h.service.get(second)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(second)?.terminal !== undefined)).toBe(true);
+
+		await h.service.send(h.parent, first, [{ type: "text", text: "again" }]);
+		expect(h.adapter.resumeCalls).toEqual(["remote-1"]);
+		expect(h.service.get(first) !== undefined).toBe(true);
+		// The resume competes for the same resident slot, so the newer idle child
+		// gives way instead of exceeding maxConcurrent.
+		expect(h.service.get(second) === undefined).toBe(true);
+		expect(await until(() => h.adapter.prompts.some((blocks) => JSON.stringify(blocks).includes("again")))).toBe(true);
+		await h.service.get(first)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(first)?.terminal?.output === "done")).toBe(true);
+		await h.service.disposeAll();
+	});
+
+	it("reports a released child's terminal fact without resuming the product process", async () => {
+		const h = await harness(1, 0);
+		const first = await delegate(h, "first");
+		await h.service.get(first)!.agent.whenIdle();
+		await tick();
+		await delegate(h, "second");
+		expect(h.service.get(first) === undefined).toBe(true);
+
+		const result = await h.service.wait(h.parent, first, 0);
+		expect(result.settled).toBe(true);
+		expect(result.output).toBe("done");
+		expect(h.adapter.resumeCalls).toEqual([]);
+		await h.service.disposeAll();
+	});
+
+	it("never evicts a child whose inbox still has pending work", async () => {
+		const h = await harness(1, 0);
+		const first = await delegate(h, "first");
+		await h.service.get(first)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(first)?.terminal !== undefined)).toBe(true);
+		h.service.get(first)!.agent.inject(
+			createUserMessage({ content: [{ type: "text", text: "queued" }], source: { kind: "user" } }),
+		);
+
+		await expect(delegate(h, "second")).rejects.toThrow(/concurrency limit reached/);
+		expect(h.service.get(first) !== undefined).toBe(true);
+		await h.service.disposeAll();
+	});
+
+	it("evicts by last activity, not by insertion order", async () => {
+		const h = await harness(2, 0);
+		const older = await delegate(h, "older");
+		await h.service.get(older)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(older)?.terminal !== undefined)).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const newer = await delegate(h, "newer");
+		await h.service.get(newer)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(newer)?.terminal !== undefined)).toBe(true);
+
+		// Refresh the older child's activity; FIFO would still evict it, LRU keeps it.
+		await h.service.send(h.parent, older, [{ type: "text", text: "again" }]);
+		await h.service.get(older)!.agent.whenIdle();
+		await tick();
+
+		await delegate(h, "third");
+		expect(h.service.get(older) !== undefined).toBe(true);
+		expect(h.service.get(newer) === undefined).toBe(true);
+		expect(h.adapter.disposeCalls.includes("remote-2")).toBe(true);
+		await h.service.disposeAll();
+	});
+
+	it("releases a managed run disposed before its deferred publication lands", async () => {
+		const h = await harness(2, 0);
+		const started = await h.service.startManaged({
+			adapter: h.adapter,
+			runtime,
+			parent: h.parent,
+			task: "managed-early",
+			label: "managed-early",
+		});
+		await started.dispose();
+		expect(await until(() => h.service.get(started.childId) === undefined)).toBe(true);
+		expect(await until(() => h.adapter.disposeCalls.length === 1)).toBe(true);
+		expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+		expect(h.registry.get(started.childId)?.terminal?.output === "done").toBe(true);
+		await h.service.disposeAll();
+	});
+
+	it("releases a managed run's process once its turn settles", async () => {
+		const h = await harness(2, 0);
+		const started = await h.service.startManaged({
+			adapter: h.adapter,
+			runtime,
+			parent: h.parent,
+			task: "managed",
+			label: "managed",
+		});
+		await started.result;
+		expect(h.service.get(started.childId) !== undefined).toBe(true);
+		await started.dispose();
+		expect(await until(() => h.service.get(started.childId) === undefined)).toBe(true);
+		expect(await until(() => h.adapter.disposeCalls.length === 1)).toBe(true);
+		expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+		expect(h.registry.get(started.childId)?.terminal?.output === "done").toBe(true);
+	});
+});

@@ -195,8 +195,11 @@ All external starts go through `ctx.subagents.startActivation`:
 3. Returns a `SubagentRun` whose:
    - `id` is the AgentPort child Session id;
    - `result` resolves with the child's first terminal result;
-   - `dispose` cancels any active turn but **does not delete** the durable
-     child Session or its AgentPort registry record.
+   - `dispose` cancels any active turn, stops the resident product process
+     once that turn settles, and **does not delete** the durable child Session
+     or its AgentPort registry record. A follow-up cold-resumes the product
+     session; before the deferred publication lands, dispose records the release
+     intent and the first settlement honours it.
 
 The host owns lifecycle edges, admission, capacity, and the single settlement
 notice. AgentPort does not emit duplicate lifecycle events. For direct
@@ -204,9 +207,10 @@ notice. AgentPort does not emit duplicate lifecycle events. For direct
 because the child owns a real DSH Session; the catalog/list bridge keeps
 `source: "external"`. Follow-up remains AgentPort's (`agentport_send`).
 
-The external child's bridge Agent remains registered after the native
-activation closes, so a later `agentport_send` can resume it and the exit guard
-can see it while a follow-up turn is running.
+The external child's bridge Agent is resident only while its product process
+is. A released child keeps its registry record, terminal fact, and catalog row;
+`agentport_send` cold-resumes it and `agentport_list` reports it as `inactive`
+while released.
 
 ### 5. Settlement and duplicate notification rules
 
@@ -404,7 +408,8 @@ responsibility.
 - **Settlement dedupe**: count parent inbox notices after delegate + wait;
   exactly one notice.
 - **Exit guard**: a running delegate child appears in `listChildren` and
-  `ctx.agents.get(id).status` is `running`; after settlement it is idle.
+  `ctx.agents.get(id).status` is `running`; after settlement it is idle while
+  resident, and a released child reports `inactive` with no registered Agent.
 - **Disposal**: host activation cleanup does not remove the durable external
   child; plugin unload disposes it once.
 
