@@ -87,6 +87,7 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
 		adapters,
 		runtimeFor,
 		new AgentPortRegistry(),
+		resolved.idleTimeoutMs,
 	);
 	await service.init();
 	const native = new NativeChildren(ctx);
