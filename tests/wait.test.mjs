@@ -481,25 +481,27 @@ test('aborting during a file scan is an abort, not a satisfied wait', async () =
   try {
     writeFileSync(join(dir, 'scan.log'), 'first\nsecond\n')
     const h = harness({ cwd: dir })
-    // Deterministic signal double: the wait loop checks `aborted` before the
-    // next scan chunk; the fourth check is the scan's second loop iteration,
-    // which can only be reached after the first chunk was read.
-    let checks = 0
-    let abortedAt
+    // Deterministic signal double: only a check made from inside `scanFile`
+    // counts, and the second such check is the scan's next loop iteration,
+    // reachable only after the first chunk was read. A signal the scan never
+    // reads (the pre-fix code) leaves `scanChecks` at zero, so the wait times
+    // out instead of aborting.
+    let scanChecks = 0
     const signal = {
       get aborted() {
-        checks += 1
-        if (checks < 4) return false
-        abortedAt ??= checks
-        return true
+        if (!new Error().stack.includes('scanFile')) return false
+        scanChecks += 1
+        return scanChecks >= 2
       },
+      addEventListener() {},
+      removeEventListener() {},
     }
     const out = await h.tools.get('wait_for').execute({
       condition: { kind: 'file', path: 'scan.log', contains: 'READY' },
-      timeout_ms: 5_000,
-      interval_ms: 250,
+      timeout_ms: 500,
+      interval_ms: 50,
     }, exec(signal))
-    assert.equal(abortedAt, 4, 'abort must land inside the scan, after its first read')
+    assert.equal(scanChecks, 2, 'the abort must be observed by the second scan chunk check')
     assert.equal(out.aborted, true)
     assert.equal(out.satisfied, false)
     assert.equal(out.timedOut, false)
