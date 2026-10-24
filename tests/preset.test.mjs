@@ -29,11 +29,20 @@ test('loads the shipped role registry from relative sources', { skip: !existsSyn
   assert.equal(reviewer.reasoningEffort, 'high')
   assert.equal(roles.has('reviewer_claude'), false)
 
+  assert.deepEqual(reviewer.allowedModels, ['gpt-6.1-sol', 'claude-opus-5.5'])
+  assert.match(reviewer.description, /gpt-6\.1-sol/)
+  assert.match(reviewer.description, /claude-opus-5\.5/)
+  assert.match(reviewer.description, /两塔并行/)
+
   const consult = roles.get('consult')
   assert.equal(consult.backend, 'agentport:omp')
   assert.equal(consult.channel, 'appendSystem')
   assert.equal(consult.model, 'claude-opus-5.5')
   assert.equal(consult.reasoningEffort, 'high')
+  assert.deepEqual(consult.allowedModels, ['claude-opus-5.5', 'gpt-6.1-sol'])
+  assert.match(consult.description, /gpt-6\.1-sol/)
+  assert.match(consult.description, /claude-opus-5\.5/)
+  assert.match(consult.description, /两塔并行/)
   assert.match(consult.prompt, /只读/)
   assert.match(consult.prompt, /证据/)
 

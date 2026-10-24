@@ -12,6 +12,10 @@
  * error, because an unset model would inherit the adapter default and the
  * result would misreport which product model answered.
  *
+ * `allowedModels` narrows the aliases a caller may pass for that role. Every
+ * entry must resolve to the role backend and the role's default model must be
+ * listed; without the field any same-backend alias override is allowed.
+ *
  * A role prompt may be inline or read from a file. A `source` path is absolute,
  * or relative to the kagari preset root; a directory source reads `PERSONA.md`
  * (the harness role vehicle layout).
@@ -124,6 +128,35 @@ function resolveRoleModel(id, spec, backend, models, defaultModel) {
 }
 
 /**
+ * Load one role's `allowedModels` override list.
+ * @returns {ReadonlyArray<string>} the trimmed alias ids.
+ */
+function loadAllowedModels(id, raw, backend, models) {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw roleError(id, '"allowedModels" must be a non-empty array of model aliases')
+  }
+  const allowed = []
+  for (const value of raw) {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw roleError(id, '"allowedModels" entries must be non-empty strings')
+    }
+    const alias = value.trim()
+    if (allowed.includes(alias)) {
+      throw roleError(id, `duplicate "allowedModels" alias "${alias}"`)
+    }
+    const entry = resolveModel(models, alias)
+    if (entry.backend !== backend) {
+      throw roleError(
+        id,
+        `"allowedModels" alias "${alias}" resolves to backend "${entry.backend}", but the role backend is "${backend}"`,
+      )
+    }
+    allowed.push(alias)
+  }
+  return Object.freeze(allowed)
+}
+
+/**
  * Load and validate the configured roles.
  * @param {unknown} raw - the `roles` config object.
  * @param {object} [options] - registry inputs.
@@ -149,6 +182,19 @@ export function loadRoles(raw, options = {}) {
     const selected = resolveRoleModel(id, spec, backendSpec, models, options.defaultModel)
     const backend = selected.backend
     const externalRole = backend !== INTERNAL_BACKEND
+    let allowedModels
+    if (spec.allowedModels !== undefined) {
+      if (selected.entry === undefined) {
+        throw roleError(id, '"allowedModels" requires a default "model" alias (or an internal defaultModel)')
+      }
+      allowedModels = loadAllowedModels(id, spec.allowedModels, backend, models)
+      if (!allowedModels.includes(selected.entry.alias)) {
+        throw roleError(
+          id,
+          `default model alias "${selected.entry.alias}" is not in "allowedModels" (${allowedModels.join(', ')})`,
+        )
+      }
+    }
     const channel = spec.channel ?? defaultChannel(backend)
     if (!ROLE_CHANNELS.includes(channel)) {
       throw roleError(id, `"channel" must be one of ${ROLE_CHANNELS.join(', ')}`)
@@ -189,6 +235,7 @@ export function loadRoles(raw, options = {}) {
         ? {}
         : { alias: selected.entry.alias, model: selected.entry.model, modelEntry: selected.entry }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      ...(allowedModels === undefined ? {} : { allowedModels }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(preset === undefined ? {} : { preset }),
       ...(description === undefined ? {} : { description }),
@@ -235,9 +282,13 @@ export function describeRoles(roles) {
   const rows = [...roles.values()].map(role => {
     const model = role.model ?? '(provider default)'
     const effort = role.reasoningEffort === undefined ? '' : `, effort ${role.reasoningEffort}`
-    return `${role.id} — ${role.backend} ${model}${effort}`
+    const overrides = role.allowedModels === undefined
+      ? ''
+      : `; overrides: ${role.allowedModels.filter(alias => alias !== role.alias).join(', ') || 'none'}`
+    return `${role.id} — ${role.backend} ${model}${effort}${overrides}`
   })
-  return `Configured roles (role — backend model, effort): ${rows.join('; ')}. `
+  return `Configured roles (role — backend model, effort; overrides): ${rows.join('; ')}. `
     + 'A role is the normal selection: it pins the backend, model, and effort. '
-    + '`model` overrides the role\'s alias and must resolve to the same backend.'
+    + '`model` overrides the role\'s alias and must resolve to the same backend; '
+    + 'when the role declares `allowedModels`, the override must be one of its listed aliases.'
 }

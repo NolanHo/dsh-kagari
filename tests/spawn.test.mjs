@@ -82,6 +82,7 @@ function harness(options = {}) {
       { alias: 'slow', provider: 'provider-b', model: 'model-b' },
       { alias: 'remote-codex', backend: 'agentport:codex', model: 'codex-product', reasoningEffort: 'high' },
       { alias: 'remote-codex-alt', backend: 'agentport:codex', model: 'codex-product-alt', reasoningEffort: 'low' },
+      { alias: 'remote-codex-extra', backend: 'agentport:codex', model: 'codex-product-extra' },
       { alias: 'remote-codex-review', backend: 'agentport:codex:reviewer', model: 'codex-product' },
       { alias: 'remote-missing', backend: 'agentport:missing', model: 'missing-product' },
     ],
@@ -803,4 +804,136 @@ test('renders the resolved dispatch facts in the result and cards', async () => 
   assert.match(card.content[0].text, /backend: agentport:codex/)
   assert.match(card.content[0].text, /model: codex-product/)
   assert.match(card.content[0].text, /effort: high/)
+})
+
+test('accepts an allowed model override on an external role', async () => {
+  const h = harness({
+    childId: 'ext-child',
+    roles: {
+      reviewer: {
+        prompt: 'r',
+        model: 'remote-codex',
+        channel: 'user',
+        allowedModels: ['remote-codex', 'remote-codex-alt'],
+      },
+    },
+  })
+  const out = await h.tools.get('spawn').execute({
+    role: 'reviewer',
+    prompt: 'task',
+    model: 'remote-codex-alt',
+  }, exec())
+  assert.equal(out.external, true)
+  assert.equal(out.backend, 'agentport:codex')
+  assert.equal(out.model, 'codex-product-alt')
+  assert.equal(out.reasoningEffort, 'low')
+  assert.deepEqual(h.getActivation().request.agentOptions, {
+    agentport: { model: 'codex-product-alt', reasoningEffort: 'low' },
+  })
+
+  // The role's own default stays valid without an override.
+  const fallback = await h.tools.get('spawn').execute({ role: 'reviewer', prompt: 'task' }, exec())
+  assert.equal(fallback.model, 'codex-product')
+})
+
+test('accepts an allowed model override on an internal role', async () => {
+  const h = harness({
+    roles: {
+      worker: { prompt: 'r', channel: 'user', model: 'fast', allowedModels: ['fast', 'slow'] },
+    },
+  })
+  const out = await h.tools.get('spawn').execute({ role: 'worker', prompt: 'task', model: 'slow' }, exec())
+  assert.equal(out.backend, 'internal')
+  assert.equal(out.model, 'model-b')
+  assert.deepEqual(h.getActivation().request.agentOptions, {
+    provider: 'provider-b',
+    model: 'model-b',
+  })
+})
+
+test('rejects an override outside the role allowedModels list', async () => {
+  const h = harness({
+    roles: {
+      reviewer: {
+        prompt: 'r',
+        model: 'remote-codex',
+        channel: 'user',
+        allowedModels: ['remote-codex', 'remote-codex-alt'],
+      },
+    },
+  })
+  await assert.rejects(
+    h.tools.get('spawn').execute({
+      role: 'reviewer',
+      prompt: 'task',
+      model: 'remote-codex-extra',
+    }, exec()),
+    /model alias "remote-codex-extra" is not allowed for role "reviewer" \(allowed: remote-codex, remote-codex-alt\)/,
+  )
+})
+
+test('validates allowedModels at load', () => {
+  const role = extra => ({
+    prompt: 'r',
+    channel: 'user',
+    model: 'remote-codex',
+    allowedModels: extra,
+  })
+  assert.throws(() => harness({ roles: { r: role([]) } }), /"allowedModels" must be a non-empty array/)
+  assert.throws(() => harness({ roles: { r: role('remote-codex') } }), /"allowedModels" must be a non-empty array/)
+  assert.throws(
+    () => harness({ roles: { r: role(['remote-codex', '']) } }),
+    /"allowedModels" entries must be non-empty strings/,
+  )
+  assert.throws(
+    () => harness({ roles: { r: role(['remote-codex', 3]) } }),
+    /"allowedModels" entries must be non-empty strings/,
+  )
+  assert.throws(
+    () => harness({ roles: { r: role(['remote-codex', ' remote-codex ']) } }),
+    /duplicate "allowedModels" alias "remote-codex"/,
+  )
+  assert.throws(
+    () => harness({ roles: { r: role(['remote-codex', 'not-configured']) } }),
+    /unknown model alias "not-configured"/,
+  )
+  assert.throws(
+    () => harness({ roles: { r: role(['remote-codex', 'fast']) } }),
+    /"allowedModels" alias "fast" resolves to backend "internal", but the role backend is "agentport:codex"/,
+  )
+  assert.throws(
+    () => harness({
+      roles: { r: { prompt: 'r', channel: 'user', model: 'remote-codex-alt', allowedModels: ['remote-codex'] } },
+    }),
+    /default model alias "remote-codex-alt" is not in "allowedModels" \(remote-codex\)/,
+  )
+  assert.throws(
+    () => harness({ roles: { plain: { prompt: 'r', channel: 'user', allowedModels: ['fast'] } } }),
+    /"allowedModels" requires a default "model" alias/,
+  )
+})
+
+test('the spawn description lists allowed overrides and the review rule', () => {
+  const h = harness({
+    roles: {
+      reviewer: {
+        prompt: 'r',
+        model: 'remote-codex',
+        channel: 'user',
+        allowedModels: ['remote-codex', 'remote-codex-alt'],
+      },
+      pinned: {
+        prompt: 'r',
+        model: 'remote-codex-alt',
+        channel: 'user',
+        allowedModels: ['remote-codex-alt'],
+      },
+    },
+  })
+  const description = h.tools.get('spawn').description
+  assert.match(description, /reviewer — agentport:codex codex-product, effort high; overrides: remote-codex-alt/)
+  assert.match(description, /pinned — agentport:codex codex-product-alt, effort low; overrides: none/)
+  assert.match(description, /when the role declares `allowedModels`, the override must be one of its listed aliases/)
+  assert.match(description, /dispatch two independent reviews in parallel/)
+  assert.match(h.tools.get('spawn').parameters.properties.model.description, /allowedModels/)
 })

@@ -105,6 +105,38 @@ const TEXT = [
 
   '',
 
+  '## Complex review',
+
+  '',
+
+  'A complex or high-stakes change gets two independent reviews, not one.',
+
+  'Dispatch both in the same response so they run in parallel:',
+
+  '',
+
+  '- `spawn({ role: "reviewer", model: "gpt-6.1-sol", prompt: <brief> })`',
+
+  '- `spawn({ role: "consult", model: "claude-opus-5.5", prompt: <brief> })`',
+
+  '',
+
+  'Both roles accept both models; `reviewer` twice with different `model` values',
+
+  'works too. Keep the reviewers independent: give each the same brief and',
+
+  'evidence paths, and never show one reviewer\'s findings to the other before it',
+
+  'returns. Collect both with `subagent_read`, merge blocking and should-fix',
+
+  'findings as a union, and take the strictest verdict; a disagreement is a',
+
+  'finding, not a tie to break. A single model\'s approval does not clear a',
+
+  'complex change.',
+
+  '',
+
   '## Session reuse',
 
   '',

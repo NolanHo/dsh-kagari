@@ -116,6 +116,12 @@ presets/kagari/
   还有 `cwd`、`preset`、`description`/`name`、`maxDepth`（只能收紧部署的
   `maxDepth`）、`skillFilter`；`spawn` 的显式参数覆盖这些默认值。
   `defaultModel` 只填 internal 角色缺失的 `model`。
+- `allowedModels`（可选）限定调用方可以传哪些 alias：必须是非空、无重复的
+  字符串数组，每个 alias 都要存在于 `models` 表且解析到角色同一个 backend，
+  角色的默认 model（其 `model`，或 internal 角色的 `defaultModel`）必须在表内。
+  不写时保持原行为（任何同 backend 的 alias 都能覆盖）。工具描述会显示可覆盖
+  列表，例如 `reviewer — agentport:omp gpt-6.1-sol, effort high; overrides:
+  claude-opus-5.5`；传了表外 alias 直接 fail loud 并列出允许项。
 - 加载期校验（这条是「问 GPT 实际问了 DeepSeek」的根因修复）：
   - external 角色必须写 `model`，缺失即加载失败；
   - 角色 `backend` 与 alias 解析出的 backend 不一致是加载错误；
@@ -123,6 +129,8 @@ presets/kagari/
   - 省略 `backend` + external alias 时，角色按该 alias 变成 external，
     并遵守 external 角色的限制；
   - `reasoningEffort` 必须是非空字符串，且要有一个生效的 alias；
+  - `allowedModels` 的条目未知、backend 与角色不一致、重复、为空，或默认
+    model 不在表内，都是加载错误；
   - 非法 `maxDepth` 直接失败。
   角色 `source` 是绝对路径或相对 `kagari-spawn.config.rolesRoot`（默认 preset
   root）；默认预设把 root 指向 sibling `nolanho-harness`。
@@ -150,12 +158,14 @@ presets/kagari/
 - 工程角色（researcher/scout/tdd-tester/implementer/code-quality-reviewer）
   走 `defaultModel`（`deepseek-flash`，internal），`roundtable` 固定
   `deepseek-v4-pro`（internal）。
-- `reviewer` 是 external：`agentport:omp` + `gpt-6.1-sol`，effort `high`，
-  `appendSystem`。`consult` 是 external：`agentport:omp` +
-  `claude-opus-5.5`，effort `high`，`appendSystem`，内联只读专家顾问 prompt
+- `reviewer` 与 `consult` 都是 external：`agentport:omp`，effort `high`，
+  `appendSystem`，并且**都接受两个模型**。`reviewer` 默认 `gpt-6.1-sol`、
+  `consult` 默认 `claude-opus-5.5`，两边 `allowedModels` 都是
+  `[gpt-6.1-sol, claude-opus-5.5]`。`consult` 用内联的只读专家顾问 prompt
   （证据先行，返回结论/证据/未知/验证步骤，不改代码）。
 - 需要别的角色模型时，在角色里加 `model: <alias>`；调用方临时换模型就传
-  `spawn({ model })`，但必须与角色解析到同一个 backend，否则 fail loud。
+  `spawn({ model })`，但必须与角色解析到同一个 backend，且角色声明了
+  `allowedModels` 时必须在表内，否则 fail loud。
 
 external 角色的 `model` 必须是 external alias。`backend` 可省略（由 alias 决定），
 也可显式写出，但两者必须指向同一个 backend：
@@ -174,6 +184,27 @@ model id 还必须落在部署 profile 的 `agentport.providers.<adapter>.allowe
 内（AgentPort 在 provider 侧仍会校验该白名单）。`skillFilter.allow`
 会变成 per-call `skills`。external 子级进入 native catalog，`subagent_read` /
 `interrupt` / `list` 可直接使用；`name` 映射为 AgentPort label。
+
+### 双塔（double-tower）审查
+
+复杂或高风险变更不接受单一模型的批准：同时派两个独立审查塔，让两个模型各自
+独立判断。两个角色都接受两个模型，所以可以混搭，也可以让同一角色换模型：
+
+```js
+// 同一条 assistant 响应里并行发出（不是先后串行）
+spawn({ role: "reviewer", model: "gpt-6.1-sol", prompt: brief })
+spawn({ role: "consult",  model: "claude-opus-5.5", prompt: brief })
+
+// 或者同一个 reviewer 角色，两塔用不同模型
+spawn({ role: "reviewer", model: "gpt-6.1-sol", prompt: brief })
+spawn({ role: "reviewer", model: "claude-opus-5.5", prompt: brief })
+```
+
+- 两塔保持独立：给同一份 brief 与证据路径，但在它返回前不要把一塔的发现给
+  另一塔看。
+- 用 `subagent_read` 收集两边结果，blocking / should-fix 取并集，结论取最严格
+  的一档；分歧本身是一条 finding，不是投票平局。
+- 单模型的 APPROVED 不足以放行复杂变更。
 
 ## 等待（wait_for）
 
@@ -316,8 +347,9 @@ pnpm test
 测试覆盖 preset 组合解析、本地插件路径、`subagent_read` 的 TerminalFact/事件/
 超时、心跳事实、runner 前台/后台、admission 规则/held/bypass、notify 触发器与
 最终结算、spawn/interrupt 语义、model alias 表（backend 语法/effort/冲突）、
-role registry（alias 解析、effort 覆盖、缺 model / backend 不一致 / internal +
-external alias 的加载错误）、spawn 解析三元组与 external alias 无 role 路径、
+role registry（alias 解析、effort 覆盖、allowedModels 白名单与加载错误、缺
+model / backend 不一致 / internal + external alias 的加载错误）、spawn 解析
+三元组与 external alias 无 role 路径、
 `wait_for` 的 file/command/pid/sleep、超时与 abort、plan/workflow preset 组合、
 child name/cards 与无派生引用检查。
 

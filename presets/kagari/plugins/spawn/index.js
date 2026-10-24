@@ -79,6 +79,13 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
       + `but role "${role.id}" is "${role.backend}"`,
     )
   }
+  if (role?.allowedModels !== undefined && callerEntry !== undefined
+    && !role.allowedModels.includes(callerEntry.alias)) {
+    throw new Error(
+      `spawn: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" `
+      + `(allowed: ${role.allowedModels.join(', ')})`,
+    )
+  }
   const entry = callerEntry
     ?? role?.modelEntry
     ?? (role === undefined && defaultModel !== undefined ? resolveModel(catalog, defaultModel) : undefined)
@@ -126,6 +133,7 @@ export function apply(ctx, config = {}) {
     description:
       'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal or external child with subagent_read; external AgentPort children appear in the native catalog with their label and terminal fact. '
       + 'Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that resolved tuple. '
+      + 'For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. '
       + describeRoles(roles),
     parameters: {
       type: 'object',
@@ -135,7 +143,7 @@ export function apply(ctx, config = {}) {
         description: { type: 'string', description: 'Short display label for the child.' },
         name: { type: 'string', description: 'Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.' },
         preset: { type: 'string', description: 'Preset id for an internal child composition; omission joins the parent preset. External roles reject it.' },
-        model: { type: 'string', description: 'Configured model alias override. It must resolve to the same backend as the role; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.' },
+        model: { type: 'string', description: 'Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
       },
       required: ['prompt'],
