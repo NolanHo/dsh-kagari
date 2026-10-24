@@ -15,7 +15,7 @@ const execution = command => ({
 function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   const handlers = new Map()
   const tools = new Map()
-  const provided = new Map()
+  const services = new Map()
   const hooksByJob = new Map()
   let jobSpec
   let hooks
@@ -40,15 +40,12 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
       register(definition) { tools.set(definition.name, definition) },
       supportsHeldDecision: heldSupported,
     },
+    provide(name, value) { services.set(name, value) },
     on(name, handler) {
       handlers.set(name, handler)
       return () => handlers.delete(name)
     },
     effect(run) { run(); return () => {} },
-    provide(name, value) {
-      provided.set(name, value)
-      return () => provided.delete(name)
-    },
     jobs,
     get(name) { return name === 'jobs' ? jobs : undefined },
     workingDirectory: { ensure: async () => '/work' },
@@ -74,11 +71,11 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
     tools,
     getJobSpec: () => jobSpec,
     getHooks: () => hooks,
-    getAdmission: () => provided.get('kagariAdmission'),
+    getAdmission: () => services.get('kagariAdmission'),
   }
 }
 
-test('exposes the compiled rules as the kagariAdmission service', () => {
+test('publishes the compiled rules as the kagariAdmission service', () => {
   const h = harness({ rules: [
     { id: 'no-marker', pattern: 'printf marker', policy: 'forbidden', reason: 'test rule' },
     { id: 'slow-scan', pattern: 'scan /slow', policy: 'held', reason: 'slow scan' },

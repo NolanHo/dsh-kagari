@@ -142,7 +142,25 @@ test('local plugins import and declare their names', async () => {
   assert.equal(wait.name, 'kagari-wait')
   assert.ok(wait.inject.includes('tools'))
   assert.ok(wait.inject.includes('shell'))
+  assert.ok(wait.inject.includes('kagariAdmission'))
   assert.equal(typeof wait.apply, 'function')
+})
+
+test('mounts the admission provider and its consumer in one isolation realm', () => {
+  // The agent-preset registry refuses a preset whose plugin publishes a service
+  // outside an isolation realm, and that one row then fails every session
+  // resume for the preset (dsh-kagari#3). Provider and consumer must therefore
+  // be sibling rows of the same isolated group.
+  const preset = loadPreset()
+  const group = preset.plugins.find(row => Array.isArray(row.config)
+    && row.config.some(child => child.id === 'kagari-admission'))
+  assert.ok(group, 'kagari-admission must live inside a group')
+  assert.equal(group.group, true)
+  assert.equal(group.name, 'cordis:group')
+  assert.deepEqual(group.isolate, { kagariAdmission: true })
+  const ids = group.config.map(child => child.id)
+  assert.ok(ids.includes('kagari-admission'), 'the provider is a member of the group')
+  assert.ok(ids.includes('kagari-wait'), 'the consumer is a member of the group')
 })
 
 test('repository text carries no derived-package references', () => {

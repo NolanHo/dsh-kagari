@@ -15,11 +15,13 @@ function harness(options = {}) {
   const jobs = []
   const runs = []
   let index = 0
+  // The wait row injects the admission service; every harness provides the
+  // judgement it wants.
   const ctx = {
+    kagariAdmission: { judge: options.judge ?? (() => undefined) },
     tools: { register(definition) { tools.set(definition.name, definition) } },
     workingDirectory: { ensure: async () => options.cwd ?? process.cwd() },
     shellEnv: { collect: () => ({}) },
-    kagariAdmission: { judge: options.judge ?? (() => undefined) },
     get(name) {
       return name === 'jobs' ? { start() { jobs.push('start') } } : undefined
     },
@@ -402,7 +404,6 @@ test('rejects a held command inside a wait probe', async () => {
 test('shares one admission judgement between the bash hook and wait probes', async () => {
   const handlers = new Map()
   const tools = new Map()
-  const provided = new Map()
   const executions = []
   const started = []
   const jobs = {
@@ -412,20 +413,18 @@ test('shares one admission judgement between the bash hook and wait probes', asy
       return 'held-1'
     },
   }
+  const services = new Map()
   const ctx = {
     tools: {
       register(definition) { tools.set(definition.name, definition) },
       supportsHeldDecision: true,
     },
+    provide(name, value) { services.set(name, value) },
     on(name, handler) {
       handlers.set(name, handler)
       return () => handlers.delete(name)
     },
     effect(run) { run(); return () => {} },
-    provide(name, value) {
-      provided.set(name, value)
-      return () => provided.delete(name)
-    },
     jobs,
     get(name) { return name === 'jobs' ? jobs : undefined },
     workingDirectory: { ensure: async () => tmpdir() },
@@ -451,10 +450,10 @@ test('shares one admission judgement between the bash hook and wait probes', asy
   applyAdmission(ctx, {
     rules: [{ id: 'no-marker', pattern: 'printf marker', policy: 'forbidden', reason: 'test rule' }],
   })
-  const admission = provided.get('kagariAdmission')
-  assert.equal(typeof admission.judge, 'function')
-  assert.equal(admission.judge('ls -la'), undefined)
-  ctx.kagariAdmission = admission
+  // The preset mounts both rows in one isolation realm, so this is the same
+  // object the wait row injects.
+  ctx.kagariAdmission = services.get('kagariAdmission')
+  assert.equal(ctx.kagariAdmission.judge('ls -la'), undefined)
   applyWait(ctx)
 
   const decision = await handlers.get('tools/pre-execute')({

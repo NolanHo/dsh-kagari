@@ -241,15 +241,25 @@
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
-- id: kagari-admission
-  name: ./plugins/admission/index.js
+# The admission verdict is one service shared by the tool hook and the wait
+# probes. Provider and consumer must share one entry-local isolation realm: a
+# service published outside such a realm lands in the root realm, and the
+# agent-preset registry then refuses to mount the whole preset (dsh-kagari#3).
+- id: admission
+  name: cordis:group
+  group: true
+  isolate:
+    kagariAdmission: true
+  config:
+    - id: kagari-admission
+      name: ./plugins/admission/index.js
+
+    # wait_for: scheduler-owned waiting for external state (no job, no notice).
+    - id: kagari-wait
+      name: ./plugins/wait/index.js
 
 - id: kagari-notify
   name: ./plugins/notify/index.js
-
-# wait_for: scheduler-owned waiting for external state (no job, no notice).
-- id: kagari-wait
-  name: ./plugins/wait/index.js
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 

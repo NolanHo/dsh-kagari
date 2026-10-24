@@ -65,7 +65,7 @@ presets/kagari/
     ├── read/index.js            # subagent_read 工具
     ├── heartbeat/index.js       # 长时间子会话心跳
     ├── runner/index.js          # python / node 落盘执行
-    ├── admission/index.js       # forbidden / held / job_bypass + kagariAdmission 判定
+    ├── admission/index.js       # forbidden / held / job_bypass + wait 探针共用判定
     ├── notify/index.js           # job 输出触发器与 job_notify
     ├── wait/index.js            # wait_for：调度器负责的 file/command/pid/sleep 等待
     ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
@@ -225,8 +225,9 @@ job、每条都发完成通知的轮询。等待期间不产生额外对话轮�
 - `command`：每轮通过 `ctx.shell` 执行一次探测命令，单轮超时取
   `min(30s, 剩余等待预算)`，探测超出预算即按外层超时返回；`expectRegex` 匹配
   stdout；没有 `expectRegex` 时 `expectExit` 默认 0，两个都写则都要满足。
-  探测命令同样过 kagari admission（`kagariAdmission` 服务）：forbidden 规则
-  直接拒绝、不执行；held 规则也拒绝（等待探针里没有 job 可 bypass）。
+  探测命令同样过 kagari admission（注入 `kagariAdmission` 服务的同一份判定）：
+  forbidden 规则直接拒绝、不执行；held 规则也拒绝（等待探针里没有 job 可
+  bypass）。
 - `pid`：进程不存在即满足（`EPERM` 视为仍存在）。
 - `sleep`：调度器自己的等待，同样受 timeout 约束。
 - 默认 timeout 600000ms（上限 1800000），interval 5000ms（最小 250，上限
@@ -288,7 +289,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   AgentPort prompt envelope 注入；`consult` 使用内联的只读专家顾问 prompt
 - **`wait_for`**：`file` / `command` / `pid` / `sleep` 四类条件，调度器内部
   轮询，不建 job、不发完成通知；command 探针受剩余预算约束并复用
-  `kagariAdmission` 判定；超时与中断都是结果而不是错误
+  admission 判定（`kagariAdmission` 服务，两行同处一个 isolate realm）；
+  超时与中断都是结果而不是错误
 - **plan / ralph / workflow**：官方 `planning` group（`dsh-plan-mode` +
   `exit_plan_mode`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
   `tool-ralph`，provider `spawn`，`maxRounds: 64`）
@@ -308,8 +310,10 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   任务优先 `send_message` 复用已结算会话"，不做机制默认
 - `kagari-runner`：`python` / `node` 落盘脚本，前台有界执行，后台走 jobs
 - `kagari-admission`：forbidden / held / TTL / `job_bypass`，并把编译后的规则
-  以 `kagariAdmission` 服务暴露给 kagari 自有探针（`wait_for` command 条件），
-  并覆写原生
+  以 `kagariAdmission` 服务发布给 kagari 自有探针（`wait_for` command 条件）；
+  provider 与消费者是同一个 `cordis:group` 的成员，group 上 `isolate` 该服务名
+  ——隔离 realm 之外的 preset 服务会写进 root realm，agent-preset 注册表会拒绝
+  整个 preset 的 mount；并覆写原生
   promote 警示文案；在支持 `ctx.tools.supportsHeldDecision` 的 host 上返回
   成功的 held 结果（无 `Error:` 包络）；在支持 `ctx.jobs.supportsHeldJobs`
   的 host 上 held job 不占 per-owner 并发槽，`job_bypass` 通过

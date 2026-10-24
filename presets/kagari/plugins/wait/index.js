@@ -13,7 +13,10 @@
  *
  * Probe commands run outside the bash tool, so they pass the `kagariAdmission`
  * judgement here: a forbidden command never starts, and a held command is
- * rejected because a wait probe has no job to bypass.
+ * rejected because a wait probe has no job to bypass. The provider and this row
+ * share one entry-local isolation realm (see the preset composition); a
+ * disabled admission row therefore leaves this row waiting for the service
+ * instead of running probes unguarded.
  */
 
 import { open, stat } from 'node:fs/promises'

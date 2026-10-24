@@ -15,9 +15,12 @@
  * wording. The native wait deadline remains the executor default (120s); the
  * preset cannot make it one minute without shadowing bash.
  *
- * The compiled rules are also exposed as the `kagariAdmission` service, so
+ * The compiled rules are also published as the `kagariAdmission` service, so
  * kagari-owned probes that run commands outside the bash tool (`wait_for`
- * command conditions) apply the same judgement the tool hook applies.
+ * command conditions) apply the same judgement the tool hook applies. Provider
+ * and consumer share one entry-local isolation realm: a service published
+ * outside such a realm lands in the root realm, and the agent-preset registry
+ * refuses to mount the whole preset.
  */
 
 export const name = 'kagari-admission'
