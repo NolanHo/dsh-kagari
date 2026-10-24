@@ -80,6 +80,10 @@ function harness(options = {}) {
     models: [
       { alias: 'fast', provider: 'provider-a', model: 'model-a', reasoningEffort: 'high' },
       { alias: 'slow', provider: 'provider-b', model: 'model-b' },
+      { alias: 'remote-codex', backend: 'agentport:codex', model: 'codex-product', reasoningEffort: 'high' },
+      { alias: 'remote-codex-alt', backend: 'agentport:codex', model: 'codex-product-alt', reasoningEffort: 'low' },
+      { alias: 'remote-codex-review', backend: 'agentport:codex:reviewer', model: 'codex-product' },
+      { alias: 'remote-missing', backend: 'agentport:missing', model: 'missing-product' },
     ],
     ...(options.defaultModel === undefined ? {} : { defaultModel: options.defaultModel }),
     ...(options.models === undefined ? {} : { models: options.models }),
@@ -94,6 +98,7 @@ test('spawns a caller-delivered native activation', async () => {
   assert.deepEqual(out, {
     childId: 'child-1',
     external: false,
+    backend: 'internal',
     messageId: 'message-1',
     briefComplete: { goal: false, acceptance: false, constraints: false, scope: false, interaction: false },
   })
@@ -247,8 +252,9 @@ test('rejects unknown roles and unregistered external backends', async () => {
     /unknown role "missing"/,
   )
 
+  // A syntactically valid external role loads; the provider check stays at execute.
   const external = harness({
-    roles: { remote: { prompt: 'role', channel: 'user', backend: 'agentport:missing' } },
+    roles: { remote: { prompt: 'role', channel: 'user', backend: 'agentport:missing', model: 'remote-missing' } },
   })
   await assert.rejects(
     external.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec()),
@@ -263,7 +269,7 @@ test('spawns an external role through AgentPort prompt channels', async () => {
       remote: {
         prompt: 'Role rules',
         backend: 'agentport:codex',
-        model: 'external-model',
+        model: 'remote-codex',
         skillFilter: { allow: ['git-review'] },
       },
     },
@@ -271,13 +277,17 @@ test('spawns an external role through AgentPort prompt channels', async () => {
   const out = await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
   const activation = h.getActivation()
   assert.equal(out.external, true)
+  assert.equal(out.backend, 'agentport:codex')
+  assert.equal(out.model, 'codex-product')
+  assert.equal(out.reasoningEffort, 'high')
   assert.equal(activation.provider, 'agentport:codex')
   assert.equal(activation.label, 'remote')
   assert.deepEqual(activation.request.prompt, [{ type: 'text', text: 'task' }])
   assert.deepEqual(activation.request.agentOptions, {
     agentport: {
       appendSystemPrompt: 'Role rules',
-      model: 'external-model',
+      model: 'codex-product',
+      reasoningEffort: 'high',
       skills: ['git-review'],
     },
   })
@@ -295,13 +305,15 @@ test('external roles support system and user channels', async () => {
       remote: {
         prompt: 'Role rules',
         backend: 'agentport:codex',
+        model: 'remote-codex',
         channel: 'system',
+        reasoningEffort: 'low',
       },
     },
   })
   await system.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
   assert.deepEqual(system.getActivation().request.agentOptions, {
-    agentport: { systemPrompt: 'Role rules' },
+    agentport: { systemPrompt: 'Role rules', model: 'codex-product', reasoningEffort: 'low' },
   })
 
   const user = harness({
@@ -311,6 +323,7 @@ test('external roles support system and user channels', async () => {
       remote: {
         prompt: 'Role rules',
         backend: 'agentport:codex',
+        model: 'remote-codex',
         channel: 'user',
       },
     },
@@ -320,7 +333,9 @@ test('external roles support system and user channels', async () => {
   assert.deepEqual(activation.request.prompt, [
     { type: 'text', text: 'Role rules\n\ntask' },
   ])
-  assert.equal(activation.request.agentOptions, undefined)
+  assert.deepEqual(activation.request.agentOptions, {
+    agentport: { model: 'codex-product', reasoningEffort: 'high' },
+  })
 })
 
 test('loads role prompts from file and directory sources', async () => {
@@ -397,13 +412,14 @@ test('stores an independent durable child name and reports it in cards', async (
   assert.deepEqual(meta, {
     childId: 'child-1',
     name: 'worker-a',
+    backend: 'internal',
     role: 'reviewer',
-    model: 'fast',
   })
   const result = h.tools.get('spawn').presentResult({}, { content: [], isError: false, meta })
   assert.equal(result.card, 'generic')
   assert.equal(result.title, 'Spawned worker-a')
   assert.match(result.content[0].text, /child: child-1/)
+  assert.match(result.content[0].text, /backend: internal/)
 })
 
 test('persists the child name through the title service when available', async () => {
@@ -421,6 +437,7 @@ test('passes an AgentPort harness suffix and rejects internal-only options', asy
       remote: {
         prompt: 'Role rules',
         backend: 'agentport:codex:reviewer',
+        model: 'remote-codex-review',
         channel: 'appendSystem',
       },
     },
@@ -429,19 +446,50 @@ test('passes an AgentPort harness suffix and rejects internal-only options', asy
   const activation = h.getActivation()
   assert.equal(activation.provider, 'agentport:codex')
   assert.deepEqual(activation.request.agentOptions, {
-    agentport: { appendSystemPrompt: 'Role rules', harness: 'reviewer' },
+    agentport: {
+      appendSystemPrompt: 'Role rules',
+      harness: 'reviewer',
+      model: 'codex-product',
+    },
   })
 
   assert.throws(
-    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', preset: 'review' } } }),
+    () => harness({
+      roles: {
+        remote: {
+          prompt: 'x',
+          backend: 'agentport:codex',
+          model: 'remote-codex',
+          preset: 'review',
+        },
+      },
+    }),
     /external roles do not use "preset"/,
   )
   assert.throws(
-    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', maxDepth: 1 } } }),
+    () => harness({
+      roles: {
+        remote: {
+          prompt: 'x',
+          backend: 'agentport:codex',
+          model: 'remote-codex',
+          maxDepth: 1,
+        },
+      },
+    }),
     /external roles do not use "maxDepth"/,
   )
   assert.throws(
-    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', skillFilter: { deny: ['a'] } } } }),
+    () => harness({
+      roles: {
+        remote: {
+          prompt: 'x',
+          backend: 'agentport:codex',
+          model: 'remote-codex',
+          skillFilter: { deny: ['a'] },
+        },
+      },
+    }),
     /only support "skillFilter.allow"/,
   )
 })
@@ -471,18 +519,24 @@ test('rejects malformed model tables and depth config', () => {
 
 test('rejects caller preset and empty harness on external roles', async () => {
   const h = harness({
-    roles: { remote: { prompt: 'role', backend: 'agentport:codex', channel: 'appendSystem' } },
+    roles: {
+      remote: {
+        prompt: 'role',
+        backend: 'agentport:codex',
+        model: 'remote-codex',
+        channel: 'appendSystem',
+      },
+    },
   })
   await assert.rejects(
     h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', preset: 'x' }, exec()),
     /"preset" is not supported/,
   )
 
-  const trailing = harness({
-    roles: { remote: { prompt: 'role', backend: 'agentport:codex:', channel: 'appendSystem' } },
-  })
-  await assert.rejects(
-    trailing.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec()),
+  assert.throws(
+    () => harness({
+      roles: { remote: { prompt: 'role', backend: 'agentport:codex:', model: 'remote-codex' } },
+    }),
     /invalid external backend/,
   )
 })
@@ -504,7 +558,14 @@ test('rejects internal appendSystem without a provider append slot', async () =>
 test('maps external name to the AgentPort label', async () => {
   const h = harness({
     childId: 'ext-child',
-    roles: { remote: { prompt: 'role', backend: 'agentport:codex', channel: 'appendSystem' } },
+    roles: {
+      remote: {
+        prompt: 'role',
+        backend: 'agentport:codex',
+        model: 'remote-codex',
+        channel: 'appendSystem',
+      },
+    },
   })
   const out = await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', name: 'n1' }, exec())
   const activation = h.getActivation()
@@ -551,4 +612,195 @@ test('interrupt rejects non-children', async () => {
     h.tools.get('interrupt').execute({ subagent_id: 'other' }, exec()),
     /not a direct child/,
   )
+})
+
+test('rejects an external role without a model at load', () => {
+  assert.throws(
+    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex' } } }),
+    /external role must pin "model"/,
+  )
+  assert.throws(
+    () => harness({
+      models: [],
+      roles: { remote: { prompt: 'x', backend: 'agentport:codex', model: 'remote-codex' } },
+    }),
+    /unknown model alias "remote-codex"/,
+  )
+})
+
+test('rejects role backend and alias backend mismatches at load', () => {
+  // External role + internal alias.
+  assert.throws(
+    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', model: 'fast' } } }),
+    /resolves to backend "internal", but the role backend is "agentport:codex"/,
+  )
+  // External role + a different external backend.
+  assert.throws(
+    () => harness({ roles: { remote: { prompt: 'x', backend: 'agentport:codex', model: 'remote-missing' } } }),
+    /resolves to backend "agentport:missing", but the role backend is "agentport:codex"/,
+  )
+  // Explicitly internal role + external alias.
+  assert.throws(
+    () => harness({ roles: { local: { prompt: 'x', backend: 'internal', model: 'remote-codex' } } }),
+    /internal role uses external alias "remote-codex"/,
+  )
+})
+
+test('an external alias with no role backend makes the role external', async () => {
+  const h = harness({
+    childId: 'ext-child',
+    roles: { remote: { prompt: 'Role rules', model: 'remote-codex', channel: 'user' } },
+  })
+  const out = await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  const activation = h.getActivation()
+  assert.equal(out.external, true)
+  assert.equal(out.backend, 'agentport:codex')
+  assert.equal(out.model, 'codex-product')
+  assert.equal(out.reasoningEffort, 'high')
+  assert.equal(activation.provider, 'agentport:codex')
+  assert.deepEqual(activation.request.prompt, [
+    { type: 'text', text: 'Role rules\n\ntask' },
+  ])
+  assert.deepEqual(activation.request.agentOptions, {
+    agentport: { model: 'codex-product', reasoningEffort: 'high' },
+  })
+  assert.equal('maxDepth' in activation.request, false)
+})
+
+test('an external alias with no role routes to its AgentPort provider', async () => {
+  const h = harness({ childId: 'ext-child' })
+  const out = await h.tools.get('spawn').execute({
+    prompt: 'task',
+    model: 'remote-codex',
+    name: 'ask-gpt',
+  }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.provider, 'agentport:codex')
+  assert.equal(out.external, true)
+  assert.equal(out.backend, 'agentport:codex')
+  assert.equal(out.model, 'codex-product')
+  assert.equal(out.reasoningEffort, 'high')
+  assert.deepEqual(activation.request.agentOptions, {
+    agentport: { model: 'codex-product', reasoningEffort: 'high', label: 'ask-gpt' },
+  })
+  assert.equal('maxDepth' in activation.request, false)
+  assert.equal('agentPreset' in activation.request, false)
+  await assert.rejects(
+    h.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', preset: 'x' }, exec()),
+    /"preset" is not supported/,
+  )
+})
+
+test('role reasoningEffort overrides the alias effort', async () => {
+  const external = harness({
+    childId: 'ext-child',
+    roles: {
+      remote: { prompt: 'r', model: 'remote-codex', channel: 'user', reasoningEffort: 'low' },
+    },
+  })
+  const externalOut = await external.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  assert.equal(externalOut.reasoningEffort, 'low')
+  assert.deepEqual(external.getActivation().request.agentOptions, {
+    agentport: { model: 'codex-product', reasoningEffort: 'low' },
+  })
+
+  const internal = harness({
+    roles: { worker: { prompt: 'r', channel: 'user', model: 'fast', reasoningEffort: 'low' } },
+  })
+  const internalOut = await internal.tools.get('spawn').execute({ role: 'worker', prompt: 'task' }, exec())
+  assert.equal(internalOut.reasoningEffort, 'low')
+  assert.deepEqual(internal.getActivation().request.agentOptions, {
+    provider: 'provider-a',
+    model: 'model-a',
+    reasoningEffort: 'low',
+  })
+})
+
+test('a caller model override must resolve to the role backend', async () => {
+  const internalRole = harness({ roles: { worker: { prompt: 'r', channel: 'user', model: 'fast' } } })
+  await assert.rejects(
+    internalRole.tools.get('spawn').execute({ role: 'worker', prompt: 'task', model: 'remote-codex' }, exec()),
+    /model alias "remote-codex" resolves to backend "agentport:codex", but role "worker" is "internal"/,
+  )
+
+  const externalRole = harness({
+    childId: 'ext-child',
+    roles: { remote: { prompt: 'r', model: 'remote-codex', channel: 'user' } },
+  })
+  await assert.rejects(
+    externalRole.tools.get('spawn').execute({ role: 'remote', prompt: 'task', model: 'fast' }, exec()),
+    /model alias "fast" resolves to backend "internal", but role "remote" is "agentport:codex"/,
+  )
+  const out = await externalRole.tools.get('spawn').execute({
+    role: 'remote',
+    prompt: 'task',
+    model: 'remote-codex-alt',
+  }, exec())
+  assert.equal(out.model, 'codex-product-alt')
+  assert.equal(out.reasoningEffort, 'low')
+  assert.deepEqual(externalRole.getActivation().request.agentOptions, {
+    agentport: { model: 'codex-product-alt', reasoningEffort: 'low' },
+  })
+})
+
+test('reports the resolved internal tuple and rejects an external defaultModel', async () => {
+  const h = harness({
+    defaultModel: 'slow',
+    roles: { worker: { prompt: 'r', channel: 'user', model: 'fast' } },
+  })
+  const out = await h.tools.get('spawn').execute({ role: 'worker', prompt: 'task' }, exec())
+  assert.equal(out.backend, 'internal')
+  assert.equal(out.model, 'model-a')
+  assert.equal(out.reasoningEffort, 'high')
+
+  const fallback = harness({
+    defaultModel: 'slow',
+    roles: { plain: { prompt: 'r', channel: 'user' } },
+  })
+  const fallbackOut = await fallback.tools.get('spawn').execute({ role: 'plain', prompt: 'task' }, exec())
+  assert.equal(fallbackOut.backend, 'internal')
+  assert.equal(fallbackOut.model, 'model-b')
+  assert.equal('reasoningEffort' in fallbackOut, false)
+
+  assert.throws(
+    () => harness({ defaultModel: 'remote-codex' }),
+    /defaultModel "remote-codex" is external; defaultModel applies only to internal roles/,
+  )
+})
+
+test('the spawn description lists each role with backend, model, and effort', () => {
+  const h = harness({
+    childId: 'ext-child',
+    roles: {
+      worker: { prompt: 'r', channel: 'user', model: 'fast' },
+      remote: { prompt: 'r', model: 'remote-codex', channel: 'user' },
+    },
+  })
+  const description = h.tools.get('spawn').description
+  assert.match(description, /worker — internal model-a, effort high/)
+  assert.match(description, /remote — agentport:codex codex-product, effort high/)
+  assert.match(description, /A role is the normal selection/)
+  assert.match(description, /`model` overrides the role's alias and must resolve to the same backend/)
+  assert.doesNotMatch(h.tools.get('spawn').parameters.properties.model.description, /adapter model id/)
+})
+
+test('renders the resolved dispatch facts in the result and cards', async () => {
+  const h = harness({ childId: 'ext-child' })
+  const out = await h.tools.get('spawn').execute({
+    prompt: 'task',
+    model: 'remote-codex',
+    name: 'gpt',
+  }, exec())
+  const text = h.tools.get('spawn').output.render({}, out)[0].text
+  assert.match(text, /backend agentport:codex/)
+  assert.match(text, /model codex-product/)
+  assert.match(text, /effort high/)
+  const meta = h.tools.get('spawn').output.presentationMeta({ model: 'remote-codex' }, out)
+  assert.equal(meta.backend, 'agentport:codex')
+  assert.equal(meta.model, 'codex-product')
+  assert.equal(meta.reasoningEffort, 'high')
+  const card = h.tools.get('spawn').presentResult({}, { content: [], isError: false, meta })
+  assert.match(card.content[0].text, /backend: agentport:codex/)
+  assert.match(card.content[0].text, /model: codex-product/)
+  assert.match(card.content[0].text, /effort: high/)
 })

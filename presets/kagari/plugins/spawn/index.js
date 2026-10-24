@@ -5,8 +5,12 @@
  * runs as a managed activation, but the manager does not push a settlement
  * notice to the parent. `subagent_read` is the collection point for internal
  * and external children; external AgentPort children appear in the native
- * catalog with their catalog terminal fact and label. The request carries the optional preset, model alias, cwd, and depth; the
- * child label doubles as the human-readable name.
+ * catalog with their catalog terminal fact and label.
+ *
+ * A caller selects a role or a model alias; it never selects a backend. The
+ * alias/role configuration resolves the backend, the product model id, and the
+ * reasoning effort, and every spawn result reports that resolved tuple so a
+ * misreported model is auditable after the fact.
  *
  * Interrupt cancels the child's active turn with `keepInbox: true`, so queued
  * messages survive for a later turn.
@@ -18,6 +22,13 @@
 
 import { briefAudit, setBrief } from '../lib/brief.js'
 import { appendChildName } from '../lib/name.js'
+import {
+  INTERNAL_BACKEND,
+  externalModelOptions,
+  internalModelOptions,
+  loadModelCatalog,
+  resolveModel,
+} from './models.js'
 import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
 
 export const name = 'kagari-spawn'
@@ -26,37 +37,24 @@ export const inject = ['tools', 'subagents', 'agents', 'sessionTitle']
 
 const DEFAULT_MAX_DEPTH = 3
 
-function modelOptions(models, alias) {
-  if (typeof alias !== 'string' || alias === '') return undefined
-  const entry = models.find(candidate => candidate.alias === alias)
-  if (entry === undefined) {
-    const allowed = models.map(candidate => candidate.alias).join(', ')
-    throw new Error(`unknown model alias "${alias}" (allowed: ${allowed === '' ? '(none configured)' : allowed})`)
-  }
-  return {
-    provider: entry.provider,
-    model: entry.model,
-    ...(entry.reasoningEffort === undefined ? {} : { reasoningEffort: entry.reasoningEffort }),
-    ...(entry.maxTokens === undefined ? {} : { maxTokens: entry.maxTokens }),
-  }
-}
-
 /**
- * Build AgentPort's per-call options for an external role.
+ * Build AgentPort's per-call options for an external dispatch.
  *
  * AgentPort reads `agentOptions.agentport`; the prompt channels, adapter model,
- * and per-call skill list ride there. The provider's adapter/harness validates
- * every field before the external process starts.
+ * reasoning effort, and per-call skill list ride there. The provider's
+ * adapter/harness validates every field before the external process starts.
+ * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
+ * travel inside the AgentPort envelope.
  */
-function externalAgentOptions(model, rendered, skillFilter, harness, label) {
+function externalAgentOptions(entry, reasoningEffort, rendered, skillFilter, label) {
   const agentport = {
     ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
     ...(rendered.appendSystemPrompt === undefined
       ? {}
       : { appendSystemPrompt: rendered.appendSystemPrompt }),
-    ...(harness === undefined ? {} : { harness }),
+    ...(entry.harness === undefined ? {} : { harness: entry.harness }),
     ...(label === undefined ? {} : { label }),
-    ...(typeof model === 'string' && model !== '' ? { model } : {}),
+    ...externalModelOptions(entry, reasoningEffort),
     ...(Array.isArray(skillFilter?.allow) && skillFilter.allow.length > 0
       ? { skills: [...skillFilter.allow] }
       : {}),
@@ -64,32 +62,40 @@ function externalAgentOptions(model, rendered, skillFilter, harness, label) {
   return Object.keys(agentport).length === 0 ? undefined : { agentport }
 }
 
-/** Split `agentport:<adapter>[:<harness>]` into the base provider and harness. */
-function parseExternalBackend(backend) {
-  const [kind, adapter, ...rest] = backend.split(':')
-  if (kind !== 'agentport' || adapter === undefined || adapter === '') {
-    throw new Error(`spawn: invalid external backend "${backend}"`)
+/**
+ * Resolve one spawn request into the backend and the alias entry it dispatches
+ * through.
+ *
+ * A role pins its backend at load time. A caller alias must resolve to that
+ * same backend; with no role, the alias itself decides the provider, and an
+ * internal alias without an explicit model falls back to `defaultModel`.
+ * @returns {{entry?: Readonly<object>, backend: string, external: boolean, reasoningEffort?: string}}
+ */
+function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
+  const callerEntry = requestedAlias === undefined ? undefined : resolveModel(catalog, requestedAlias)
+  if (role !== undefined && callerEntry !== undefined && callerEntry.backend !== role.backend) {
+    throw new Error(
+      `spawn: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", `
+      + `but role "${role.id}" is "${role.backend}"`,
+    )
   }
-  const harness = rest.length === 0 ? undefined : rest.join(':')
-  if (harness === '') throw new Error(`spawn: invalid external backend "${backend}"`)
-  return { provider: `agentport:${adapter}`, harness }
+  const entry = callerEntry
+    ?? role?.modelEntry
+    ?? (role === undefined && defaultModel !== undefined ? resolveModel(catalog, defaultModel) : undefined)
+  const backend = role === undefined ? entry?.backend ?? INTERNAL_BACKEND : role.backend
+  const reasoningEffort = callerEntry !== undefined
+    ? callerEntry.reasoningEffort
+    : role !== undefined ? role.reasoningEffort : entry?.reasoningEffort
+  return {
+    ...(entry === undefined ? {} : { entry }),
+    backend,
+    external: backend !== INTERNAL_BACKEND,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  }
 }
 
 export function apply(ctx, config = {}) {
-  const models = Array.isArray(config.models) ? config.models : []
-  const aliases = new Set()
-  for (const entry of models) {
-    if (entry === null || typeof entry !== 'object'
-      || typeof entry.alias !== 'string' || entry.alias.trim() === ''
-      || typeof entry.provider !== 'string' || entry.provider.trim() === ''
-      || typeof entry.model !== 'string' || entry.model.trim() === '') {
-      throw new Error('kagari-spawn: each "models" entry must define non-empty "alias", "provider", and "model"')
-    }
-    if (aliases.has(entry.alias)) {
-      throw new Error(`kagari-spawn: duplicate model alias "${entry.alias}"`)
-    }
-    aliases.add(entry.alias)
-  }
+  const catalog = loadModelCatalog(config.models)
   if (config.maxDepth !== undefined
     && (!Number.isSafeInteger(config.maxDepth) || config.maxDepth < 0)) {
     throw new Error('kagari-spawn: "maxDepth" must be a non-negative safe integer')
@@ -100,25 +106,36 @@ export function apply(ctx, config = {}) {
   const defaultModel = typeof config.defaultModel === 'string' && config.defaultModel.trim() !== ''
     ? config.defaultModel.trim()
     : undefined
-  if (defaultModel !== undefined && !models.some(entry => entry.alias === defaultModel)) {
-    throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`)
+  if (defaultModel !== undefined) {
+    const entry = catalog.get(defaultModel)
+    if (entry === undefined) {
+      throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`)
+    }
+    if (entry.external) {
+      throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is external; defaultModel applies only to internal roles`)
+    }
   }
-  const roles = loadRoles(config.roles, { root: config.rolesRoot })
+  const roles = loadRoles(config.roles, {
+    root: config.rolesRoot,
+    models: catalog,
+    ...(defaultModel === undefined ? {} : { defaultModel }),
+  })
 
   ctx.tools.register({
     name: 'spawn',
     description:
-      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal or external child with subagent_read; external AgentPort children appear in the native catalog with their label and terminal fact. Optional: role, preset, model alias, cwd, and a human-readable name. '
+      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal or external child with subagent_read; external AgentPort children appear in the native catalog with their label and terminal fact. '
+      + 'Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that resolved tuple. '
       + describeRoles(roles),
     parameters: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'First user message / task for the child.' },
-        role: { type: 'string', description: 'Configured role id; supplies the role prompt, channel, and spawn defaults. The tool description lists configured role ids.' },
+        role: { type: 'string', description: 'Configured role id. A role is the normal selection: it supplies the role prompt, channel, and spawn defaults, and pins the backend/model/effort. The tool description lists every role with its backend, model, and effort.' },
         description: { type: 'string', description: 'Short display label for the child.' },
         name: { type: 'string', description: 'Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.' },
         preset: { type: 'string', description: 'Preset id for an internal child composition; omission joins the parent preset. External roles reject it.' },
-        model: { type: 'string', description: 'Model alias for internal roles, or adapter model id for external roles.' },
+        model: { type: 'string', description: 'Configured model alias override. It must resolve to the same backend as the role; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
       },
       required: ['prompt'],
@@ -133,6 +150,9 @@ export function apply(ctx, config = {}) {
           external: { type: 'boolean' },
           name: { type: 'string' },
           messageId: { type: 'string' },
+          backend: { type: 'string' },
+          model: { type: 'string' },
+          reasoningEffort: { type: 'string' },
           briefComplete: {
             type: 'object',
             additionalProperties: false,
@@ -150,15 +170,24 @@ export function apply(ctx, config = {}) {
         return {
           childId: value.childId,
           ...(value.name === undefined ? {} : { name: value.name }),
+          ...(value.backend === undefined ? {} : { backend: value.backend }),
           ...(typeof args?.role === 'string' ? { role: args.role } : {}),
-          ...(typeof args?.model === 'string' ? { model: args.model } : {}),
+          ...(value.model === undefined ? {} : { model: value.model }),
+          ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: value.reasoningEffort }),
           ...(typeof args?.description === 'string' ? { label: args.description } : {}),
         }
       },
-      render: (_args, value) => [{
-        type: 'text',
-        text: `spawned ${value.childId}; collect with subagent_read`,
-      }],
+      render: (_args, value) => {
+        const facts = [
+          value.backend === undefined ? undefined : `backend ${value.backend}`,
+          value.model === undefined ? undefined : `model ${value.model}`,
+          value.reasoningEffort === undefined ? undefined : `effort ${value.reasoningEffort}`,
+        ].filter(fact => fact !== undefined)
+        return [{
+          type: 'text',
+          text: `spawned ${value.childId} (${facts.join(', ')}); collect with subagent_read`,
+        }]
+      },
     },
     presentCall(args) {
       const name = typeof args?.name === 'string' && args.name.trim() !== ''
@@ -181,7 +210,9 @@ export function apply(ctx, config = {}) {
       if (typeof meta.name === 'string') lines.push(`name: ${meta.name}`)
       if (typeof meta.label === 'string') lines.push(`label: ${meta.label}`)
       if (typeof meta.role === 'string') lines.push(`role: ${meta.role}`)
+      if (typeof meta.backend === 'string') lines.push(`backend: ${meta.backend}`)
       if (typeof meta.model === 'string') lines.push(`model: ${meta.model}`)
+      if (typeof meta.reasoningEffort === 'string') lines.push(`effort: ${meta.reasoningEffort}`)
       return {
         card: 'generic',
         title: typeof meta.name === 'string' ? `Spawned ${meta.name}` : `Spawned ${childId}`,
@@ -203,17 +234,27 @@ export function apply(ctx, config = {}) {
       const childName = typeof args.name === 'string' && args.name.trim() !== ''
         ? args.name.trim()
         : undefined
-      const external = role !== undefined && role.backend !== 'internal'
+      const requestedAlias = typeof args.model === 'string' && args.model.trim() !== ''
+        ? args.model.trim()
+        : undefined
+      const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel)
+      const external = dispatch.external
       if (external && args.preset !== undefined) {
-        throw new Error(`spawn: role "${role.id}" is external; "preset" is not supported`)
+        const owner = role === undefined ? 'an external model alias' : `role "${role.id}"`
+        throw new Error(`spawn: ${owner} is external; "preset" is not supported`)
       }
-      const externalTarget = external ? parseExternalBackend(role.backend) : undefined
-      const providerName = externalTarget === undefined ? 'spawn' : externalTarget.provider
+      const externalEntry = external ? dispatch.entry : undefined
+      if (external && externalEntry === undefined) {
+        // Load-time validation guarantees an external backend always has an alias;
+        // falling back to the native provider here would silently misroute the child.
+        throw new Error(`spawn: external backend "${dispatch.backend}" resolved no model alias`)
+      }
+      const providerName = externalEntry === undefined ? 'spawn' : `agentport:${externalEntry.adapter}`
       const provider = typeof ctx.subagents.getProvider === 'function'
         ? ctx.subagents.getProvider(providerName)
         : undefined
       if (external && provider === undefined) {
-        throw new Error(`spawn: role "${role.id}" targets "${role.backend}", but that provider is not registered`)
+        throw new Error(`spawn: ${role === undefined ? `model alias "${requestedAlias}"` : `role "${role.id}"`} targets "${providerName}", but that provider is not registered`)
       }
       if (!external && role?.channel === 'appendSystem'
         && provider?.capabilities?.appendSystemPrompt !== true) {
@@ -240,9 +281,11 @@ export function apply(ctx, config = {}) {
       const selectedMaxDepth = role?.maxDepth === undefined
         ? maxDepth
         : Math.min(role.maxDepth, maxDepth)
-      const agentOptions = external
-        ? externalAgentOptions(args.model ?? role?.model, rendered, role?.skillFilter, externalTarget?.harness, childName)
-        : modelOptions(models, args.model ?? role?.model ?? defaultModel)
+      const agentOptions = externalEntry !== undefined
+        ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, role?.skillFilter, childName)
+        : dispatch.entry === undefined
+          ? undefined
+          : internalModelOptions(dispatch.entry, dispatch.reasoningEffort)
       const request = {
         prompt: [{ type: 'text', text: rendered.prompt }],
         parent,
@@ -276,9 +319,12 @@ export function apply(ctx, config = {}) {
       const reportedName = external ? childName : persistedName
       return {
         childId: started.childId,
-        external: external === true,
+        external,
         ...(reportedName === undefined ? {} : { name: reportedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
+        backend: dispatch.backend,
+        ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
+        ...(dispatch.reasoningEffort === undefined ? {} : { reasoningEffort: dispatch.reasoningEffort }),
         briefComplete: audit,
       }
     },

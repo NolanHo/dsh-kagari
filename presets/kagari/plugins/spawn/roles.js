@@ -6,6 +6,12 @@
  * The role prompt is loaded once when the plugin applies; `spawn` renders it
  * into `user`, `system`, or `appendSystem` per role.
  *
+ * Roles pin dispatch through the model alias catalog: `model` names a
+ * configured alias, never a raw adapter model id, and `reasoningEffort`
+ * overrides the alias effort. An external role without a model is a load
+ * error, because an unset model would inherit the adapter default and the
+ * result would misreport which product model answered.
+ *
  * A role prompt may be inline or read from a file. A `source` path is absolute,
  * or relative to the kagari preset root; a directory source reads `PERSONA.md`
  * (the harness role vehicle layout).
@@ -14,6 +20,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { INTERNAL_BACKEND, parseBackend, resolveModel } from './models.js'
 
 /** Preset root used to resolve relative role sources. */
 const PRESET_ROOT = fileURLToPath(new URL('../../', import.meta.url))
@@ -23,7 +30,7 @@ export const ROLE_CHANNELS = Object.freeze(['user', 'system', 'appendSystem'])
 
 /** Internal roles become the child persona; external roles append by default. */
 function defaultChannel(backend) {
-  return backend === 'internal' ? 'system' : 'appendSystem'
+  return backend === INTERNAL_BACKEND ? 'system' : 'appendSystem'
 }
 
 function roleError(id, message) {
@@ -42,7 +49,7 @@ function optionalString(id, field, value) {
   if (typeof value !== 'string' || value.trim() === '') {
     throw roleError(id, `"${field}" must be a non-empty string`)
   }
-  return value
+  return value.trim()
 }
 
 function readRolePrompt(id, spec, root) {
@@ -74,8 +81,55 @@ function readRolePrompt(id, spec, root) {
 }
 
 /**
+ * Resolve one role's model alias into its dispatch entry.
+ * @returns {{entry: Readonly<object> | undefined, backend: string}}
+ */
+function resolveRoleModel(id, spec, backend, models, defaultModel) {
+  const alias = optionalString(id, 'model', spec.model)
+  if (alias !== undefined) {
+    const entry = resolveModel(models, alias)
+    if (backend.external) {
+      if (!entry.external || entry.backend !== backend.backend) {
+        throw roleError(
+          id,
+          `"model" alias "${alias}" resolves to backend "${entry.backend}", but the role backend is "${backend.backend}"`,
+        )
+      }
+      return { entry, backend: backend.backend }
+    }
+    if (entry.external) {
+      if (spec.backend !== undefined) {
+        throw roleError(
+          id,
+          `internal role uses external alias "${alias}" (backend "${entry.backend}"); omit "backend" to follow the alias or choose an internal alias`,
+        )
+      }
+      return { entry, backend: entry.backend }
+    }
+    return { entry, backend: INTERNAL_BACKEND }
+  }
+  if (backend.external) {
+    throw roleError(
+      id,
+      `external role must pin "model" to a configured alias whose backend is "${backend.backend}"; `
+      + 'an unset model would inherit the adapter default model',
+    )
+  }
+  if (defaultModel === undefined) return { entry: undefined, backend: INTERNAL_BACKEND }
+  const entry = resolveModel(models, defaultModel)
+  if (entry.external) {
+    throw roleError(id, `defaultModel "${defaultModel}" resolves to an external alias; defaultModel applies only to internal roles`)
+  }
+  return { entry, backend: INTERNAL_BACKEND }
+}
+
+/**
  * Load and validate the configured roles.
  * @param {unknown} raw - the `roles` config object.
+ * @param {object} [options] - registry inputs.
+ * @param {string} [options.root] - base directory for relative role sources.
+ * @param {ReadonlyMap<string, object>} [options.models] - the alias catalog.
+ * @param {string} [options.defaultModel] - internal default alias.
  * @returns {Map<string, Readonly<object>>} roles by id.
  */
 export function loadRoles(raw, options = {}) {
@@ -84,20 +138,17 @@ export function loadRoles(raw, options = {}) {
     throw new Error('kagari-spawn: "roles" must be an object keyed by role id')
   }
   const root = options.root === undefined ? PRESET_ROOT : resolve(PRESET_ROOT, options.root)
+  const models = options.models === undefined ? new Map() : options.models
   const roles = new Map()
   for (const [id, spec] of Object.entries(raw)) {
     if (id.trim() === '') throw new Error('kagari-spawn: role id must be non-empty')
     if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
       throw roleError(id, 'definition must be an object')
     }
-    const backend = spec.backend ?? 'internal'
-    if (typeof backend !== 'string' || backend === ''
-      || (backend !== 'internal' && !backend.startsWith('agentport:'))) {
-      throw roleError(id, '"backend" must be "internal" or "agentport:<adapter>"')
-    }
-    if (backend.startsWith('agentport:') && backend.length === 'agentport:'.length) {
-      throw roleError(id, '"backend" must name an AgentPort adapter')
-    }
+    const backendSpec = parseBackend(spec.backend, `role "${id}"`)
+    const selected = resolveRoleModel(id, spec, backendSpec, models, options.defaultModel)
+    const backend = selected.backend
+    const externalRole = backend !== INTERNAL_BACKEND
     const channel = spec.channel ?? defaultChannel(backend)
     if (!ROLE_CHANNELS.includes(channel)) {
       throw roleError(id, `"channel" must be one of ${ROLE_CHANNELS.join(', ')}`)
@@ -111,7 +162,6 @@ export function loadRoles(raw, options = {}) {
       && (skillFilter === null || typeof skillFilter !== 'object' || Array.isArray(skillFilter))) {
       throw roleError(id, '"skillFilter" must be an object')
     }
-    const externalRole = backend !== 'internal'
     if (externalRole && spec.preset !== undefined) {
       throw roleError(id, 'external roles do not use "preset"; the AgentPort harness owns the agent assembly')
     }
@@ -121,20 +171,26 @@ export function loadRoles(raw, options = {}) {
     if (externalRole && skillFilter !== undefined && skillFilter.deny !== undefined) {
       throw roleError(id, 'external roles only support "skillFilter.allow"')
     }
+    const requestedEffort = optionalString(id, 'reasoningEffort', spec.reasoningEffort)
+    if (requestedEffort !== undefined && selected.entry === undefined) {
+      throw roleError(id, '"reasoningEffort" requires a "model" alias (or an internal defaultModel)')
+    }
+    const reasoningEffort = requestedEffort ?? selected.entry?.reasoningEffort
     const description = optionalString(id, 'description', spec.description)
     const name = optionalString(id, 'name', spec.name)
+    const cwd = optionalString(id, 'cwd', spec.cwd)
+    const preset = optionalString(id, 'preset', spec.preset)
     roles.set(id, Object.freeze({
       id,
       prompt: readRolePrompt(id, spec, root),
       channel,
       backend,
-      ...(optionalString(id, 'model', spec.model) === undefined
+      ...(selected.entry === undefined
         ? {}
-        : { model: spec.model }),
-      ...(optionalString(id, 'cwd', spec.cwd) === undefined ? {} : { cwd: spec.cwd }),
-      ...(optionalString(id, 'preset', spec.preset) === undefined
-        ? {}
-        : { preset: spec.preset }),
+        : { alias: selected.entry.alias, model: selected.entry.model, modelEntry: selected.entry }),
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(preset === undefined ? {} : { preset }),
       ...(description === undefined ? {} : { description }),
       ...(name === undefined ? {} : { name }),
       ...(maxDepth === undefined ? {} : { maxDepth }),
@@ -168,10 +224,20 @@ export function renderRolePrompt(role, task, capabilities = {}) {
 
 /**
  * Describe configured roles for the spawn tool description.
+ *
+ * Each row states the resolved dispatch the caller gets without an override:
+ * backend, product model id, and reasoning effort.
  * @param {ReadonlyMap<string, object>} roles - loaded roles.
- * @returns {string} a sentence naming the available role ids.
+ * @returns {string} the role list plus the override rule.
  */
 export function describeRoles(roles) {
   if (roles.size === 0) return 'No roles are configured.'
-  return `Configured roles: ${[...roles.keys()].join(', ')}.`
+  const rows = [...roles.values()].map(role => {
+    const model = role.model ?? '(provider default)'
+    const effort = role.reasoningEffort === undefined ? '' : `, effort ${role.reasoningEffort}`
+    return `${role.id} — ${role.backend} ${model}${effort}`
+  })
+  return `Configured roles (role — backend model, effort): ${rows.join('; ')}. `
+    + 'A role is the normal selection: it pins the backend, model, and effort. '
+    + '`model` overrides the role\'s alias and must resolve to the same backend.'
 }

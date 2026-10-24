@@ -1,0 +1,524 @@
+/**
+ * `kagari-wait` — scheduler-owned waiting for external state.
+ *
+ * `wait_for` blocks one tool call until a file, probe command, process, or
+ * fixed delay reaches the requested state. The poll loop lives here: it creates
+ * no job and fires no completion notice, which is the difference from
+ * `sleep N` + probe commands that the scheduler would promote to background
+ * jobs (dsh-kagari#2, symptom A).
+ *
+ * Timeout is a result, not an error: `satisfied:false` + `timedOut:true`.
+ * Cancelling the tool call (`exec.signal`) returns `aborted:true`. Every poll
+ * records a bounded last observation so the caller can report what it saw.
+ */
+
+import { open, stat } from 'node:fs/promises'
+import { isAbsolute, resolve } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+
+export const name = 'kagari-wait'
+
+export const inject = ['tools', 'shell', 'shellEnv', 'workingDirectory']
+
+const CONDITION_KINDS = Object.freeze(['file', 'command', 'pid', 'sleep'])
+
+const DEFAULT_TIMEOUT_MS = 600_000
+const MAX_TIMEOUT_MS = 1_800_000
+const DEFAULT_INTERVAL_MS = 5_000
+const MIN_INTERVAL_MS = 250
+const MAX_INTERVAL_MS = 60_000
+
+/** One probe command keeps a bounded budget inside the outer wait. */
+const POLL_COMMAND_TIMEOUT_MS = 30_000
+
+/** Per-poll file scan bounds: chunk size and total bytes read. */
+const SCAN_CHUNK_BYTES = 256 * 1024
+const SCAN_LIMIT_BYTES = 64 * 1024 * 1024
+
+/** Captured command output kept in one observation. */
+const TAIL_CHARS = 2_000
+
+function invalid(message) {
+  return new Error(`wait_for: ${message}`)
+}
+
+function requireString(condition, field) {
+  const value = condition[field]
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw invalid(`condition.${field} must be a non-empty string`)
+  }
+  return value
+}
+
+function optionalBoolean(condition, field) {
+  const value = condition[field]
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') throw invalid(`condition.${field} must be a boolean`)
+  return value
+}
+
+function optionalInteger(condition, field, minimum) {
+  const value = condition[field]
+  if (value === undefined) return undefined
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    throw invalid(`condition.${field} must be an integer >= ${minimum}`)
+  }
+  return value
+}
+
+/** Clamp a caller option into its documented window. */
+function boundedInteger(value, fallback, minimum, maximum, field) {
+  if (value === undefined) return fallback
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw invalid(`"${field}" must be a non-negative integer`)
+  }
+  return Math.min(Math.max(value, minimum), maximum)
+}
+
+/** Wait for `ms`, or resolve early when the signal aborts. */
+function delay(ms, signal) {
+  return new Promise(resolvePromise => {
+    if (signal?.aborted === true) {
+      resolvePromise('aborted')
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolvePromise('aborted')
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolvePromise('elapsed')
+    }, Math.max(ms, 0))
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function boundedTail(text) {
+  return text.length <= TAIL_CHARS ? text : text.slice(-TAIL_CHARS)
+}
+
+/** True while the pid exists (EPERM still proves the process exists). */
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/**
+ * Scan one file for a minimum line count and/or a literal substring.
+ * Counts newline bytes (wc -l semantics) and stops as soon as every stated
+ * clause holds; the scan itself is bounded.
+ * @returns {Promise<{lineCount: number, bytes: number, truncated: boolean, contains: boolean}>}
+ */
+async function scanFile(target, minLines, needle) {
+  let lineCount = 0
+  let bytes = 0
+  let found = needle === undefined
+  let truncated = false
+  const decoder = new StringDecoder('utf8')
+  let carry = ''
+  const handle = await open(target, 'r')
+  try {
+    const buffer = Buffer.allocUnsafe(SCAN_CHUNK_BYTES)
+    for (;;) {
+      const remaining = SCAN_LIMIT_BYTES - bytes
+      if (remaining <= 0) {
+        truncated = true
+        break
+      }
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, remaining), bytes)
+      if (bytesRead === 0) break
+      const chunk = buffer.subarray(0, bytesRead)
+      for (let index = 0; index < bytesRead; index += 1) {
+        if (chunk[index] === 0x0a) lineCount += 1
+      }
+      if (!found) {
+        const text = carry + decoder.write(chunk)
+        if (text.includes(needle)) found = true
+        carry = text.slice(-Math.max(needle.length - 1, 0))
+      }
+      bytes += bytesRead
+      const linesOk = minLines === undefined || lineCount >= minLines
+      if (linesOk && found) break
+    }
+    if (!found) {
+      const text = carry + decoder.end()
+      if (text.includes(needle)) found = true
+    }
+  } finally {
+    await handle.close()
+  }
+  return { lineCount, bytes, truncated, contains: found }
+}
+
+/** Probe a file condition once. */
+async function probeFile(condition, cwd) {
+  const target = isAbsolute(condition.path) ? condition.path : resolve(cwd, condition.path)
+  let info
+  try {
+    info = await stat(target)
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error
+    return { satisfied: condition.exists === false, last: { path: target, exists: false } }
+  }
+  if (condition.exists === false) {
+    return { satisfied: false, last: { path: target, exists: true, bytes: info.size } }
+  }
+  if (condition.minLines === undefined && condition.contains === undefined) {
+    return { satisfied: true, last: { path: target, exists: true, bytes: info.size } }
+  }
+  if (!info.isFile()) {
+    return { satisfied: false, last: { path: target, exists: true, bytes: info.size, lineCount: 0 } }
+  }
+  const scanned = await scanFile(target, condition.minLines, condition.contains)
+  const satisfied = (condition.minLines === undefined || scanned.lineCount >= condition.minLines)
+    && (condition.contains === undefined || scanned.contains)
+  return {
+    satisfied,
+    last: {
+      path: target,
+      exists: true,
+      bytes: scanned.bytes,
+      lineCount: scanned.lineCount,
+      ...(scanned.truncated ? { truncated: true } : {}),
+    },
+  }
+}
+
+/** Build the per-poll command spec once, with its validated regex and sandbox policy. */
+function prepareCommand(ctx, condition, exec, cwd) {
+  const command = requireString(condition, 'command')
+  const expectExit = optionalInteger(condition, 'expectExit', 0)
+  const expectRegex = condition.expectRegex
+  if (expectRegex !== undefined && (typeof expectRegex !== 'string' || expectRegex === '')) {
+    throw invalid('condition.expectRegex must be a non-empty string')
+  }
+  let regex
+  if (expectRegex !== undefined) {
+    try {
+      regex = new RegExp(expectRegex)
+    } catch (error) {
+      throw invalid(`condition.expectRegex is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  const sandboxPolicy = ctx.get('sandboxPolicy')
+  const policy = sandboxPolicy === undefined || exec.agent === undefined
+    ? undefined
+    : sandboxPolicy.resolve({ session: exec.agent.session })
+  const spec = ctx.shell.resolve({
+    command,
+    workdir: cwd,
+    dshEnv: ctx.shellEnv.collect(exec),
+    timeoutMs: POLL_COMMAND_TIMEOUT_MS,
+    onExpiry: 'kill',
+    signal: exec.signal,
+    ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+  })
+  return async () => {
+    let result
+    try {
+      const proc = await ctx.shell.execute(spec)
+      result = await proc.result()
+    } catch (error) {
+      // A probe that cannot start is an unsatisfied observation, not a failed wait.
+      return { satisfied: false, last: { stderrTail: boundedTail(error instanceof Error ? error.message : String(error)) } }
+    }
+    if (result.aborted === true) return { aborted: true }
+    const stdout = typeof result.stdout?.text === 'string' ? result.stdout.text : ''
+    const stderr = typeof result.stderr?.text === 'string' ? result.stderr.text : ''
+    const clauses = []
+    if (regex === undefined) {
+      clauses.push(result.exitCode === (expectExit ?? 0))
+    } else {
+      if (expectExit !== undefined) clauses.push(result.exitCode === expectExit)
+      clauses.push(regex.test(stdout))
+    }
+    return {
+      satisfied: clauses.every(Boolean),
+      last: {
+        exitCode: result.exitCode,
+        signal: result.signal ?? null,
+        ...(stdout === '' ? {} : { stdoutTail: boundedTail(stdout) }),
+        ...(stderr === '' ? {} : { stderrTail: boundedTail(stderr) }),
+      },
+    }
+  }
+}
+
+/** Probe a pid condition once: satisfied when the process no longer exists. */
+function probePid(pid) {
+  const alive = processAlive(pid)
+  return { satisfied: !alive, last: { pid, alive } }
+}
+
+/** Validate one condition and return its probe function. */
+function prepareWaiter(ctx, condition, exec, cwd) {
+  switch (condition.kind) {
+    case 'file': {
+      requireString(condition, 'path')
+      const exists = optionalBoolean(condition, 'exists')
+      const minLines = optionalInteger(condition, 'minLines', 1)
+      if (condition.contains !== undefined) requireString(condition, 'contains')
+      if (exists === false && (minLines !== undefined || condition.contains !== undefined)) {
+        throw invalid('condition.exists:false cannot be combined with "minLines" or "contains"')
+      }
+      return () => probeFile(condition, cwd)
+    }
+    case 'command':
+      return prepareCommand(ctx, condition, exec, cwd)
+    case 'pid': {
+      const pid = optionalInteger(condition, 'pid', 1)
+      if (pid === undefined) throw invalid('condition.pid must be a positive integer')
+      return () => probePid(pid)
+    }
+    case 'sleep': {
+      const ms = optionalInteger(condition, 'ms', 0)
+      if (ms === undefined) throw invalid('condition.ms must be a non-negative integer')
+      return undefined
+    }
+    /* c8 ignore next 2 -- callers validate the kind from CONDITION_KINDS first. */
+    default:
+      throw invalid(`"condition.kind" must be one of ${CONDITION_KINDS.join(', ')}`)
+  }
+}
+
+/** Describe one bounded observation for the rendered result. */
+function describeLast(last) {
+  if (last === undefined) return ''
+  if (typeof last.path === 'string') {
+    const parts = [`exists=${last.exists}`]
+    if (typeof last.lineCount === 'number') parts.push(`lines=${last.lineCount}`)
+    if (typeof last.bytes === 'number') parts.push(`bytes=${last.bytes}`)
+    if (last.truncated === true) parts.push('scan-truncated')
+    return `${last.path} ${parts.join(' ')}`
+  }
+  if (typeof last.pid === 'number') return `pid ${last.pid} alive=${last.alive}`
+  if (last.exitCode !== undefined) {
+    const parts = [`exit=${last.exitCode === null ? 'none' : last.exitCode}`]
+    if (typeof last.signal === 'string') parts.push(`signal=${last.signal}`)
+    if (typeof last.stdoutTail === 'string') parts.push(`stdout=${JSON.stringify(last.stdoutTail)}`)
+    if (typeof last.stderrTail === 'string') parts.push(`stderr=${JSON.stringify(last.stderrTail)}`)
+    return parts.join(' ')
+  }
+  if (typeof last.ms === 'number') return `${last.ms}ms`
+  return ''
+}
+
+function renderValue(value) {
+  const status = value.satisfied ? 'satisfied' : value.aborted === true ? 'aborted' : 'timed out'
+  const attempts = `${value.attempts} attempt${value.attempts === 1 ? '' : 's'}`
+  const detail = describeLast(value.last)
+  return `${status} after ${value.waitedMs}ms (${attempts})${detail === '' ? '' : `; last: ${detail}`}`
+}
+
+function parameters() {
+  return {
+    type: 'object',
+    properties: {
+      condition: {
+        description: 'The external state to reach. Every stated clause must hold.',
+        oneOf: [
+          {
+            type: 'object',
+            additionalProperties: false,
+            required: ['kind', 'path'],
+            properties: {
+              kind: { type: 'string', const: 'file' },
+              path: { type: 'string', description: 'File path; a relative path resolves from the session working directory.' },
+              exists: { type: 'boolean', description: 'Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains.' },
+              minLines: { type: 'integer', description: 'Minimum completed-line count (newline characters, wc -l semantics).' },
+              contains: { type: 'string', description: 'Literal substring that must appear in the file.' },
+            },
+          },
+          {
+            type: 'object',
+            additionalProperties: false,
+            required: ['kind', 'command'],
+            properties: {
+              kind: { type: 'string', const: 'command' },
+              command: { type: 'string', description: 'Probe command, run through the host shell once per poll.' },
+              expectExit: { type: 'integer', description: 'Expected exit code. Defaults to 0 when expectRegex is absent; with expectRegex, both must hold.' },
+              expectRegex: { type: 'string', description: 'Regular expression that must match stdout; with expectExit both must hold.' },
+            },
+          },
+          {
+            type: 'object',
+            additionalProperties: false,
+            required: ['kind', 'pid'],
+            properties: {
+              kind: { type: 'string', const: 'pid' },
+              pid: { type: 'integer', description: 'Process id; satisfied when the process no longer exists.' },
+            },
+          },
+          {
+            type: 'object',
+            additionalProperties: false,
+            required: ['kind', 'ms'],
+            properties: {
+              kind: { type: 'string', const: 'sleep' },
+              ms: { type: 'integer', description: 'Scheduler-owned delay in milliseconds, bounded by the timeout.' },
+            },
+          },
+        ],
+      },
+      timeout_ms: {
+        type: 'integer',
+        description: `Maximum wait in milliseconds (default ${DEFAULT_TIMEOUT_MS}, capped at ${MAX_TIMEOUT_MS}).`,
+      },
+      interval_ms: {
+        type: 'integer',
+        description: `Poll interval in milliseconds (default ${DEFAULT_INTERVAL_MS}, minimum ${MIN_INTERVAL_MS}, capped at ${MAX_INTERVAL_MS}).`,
+      },
+    },
+    required: ['condition'],
+  }
+}
+
+function outputSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['satisfied', 'kind', 'waitedMs', 'attempts', 'timedOut', 'aborted', 'last'],
+    properties: {
+      satisfied: { type: 'boolean' },
+      kind: { type: 'string' },
+      waitedMs: { type: 'integer' },
+      attempts: { type: 'integer' },
+      timedOut: { type: 'boolean' },
+      aborted: { type: 'boolean' },
+      last: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string' },
+          exists: { type: 'boolean' },
+          lineCount: { type: 'integer' },
+          bytes: { type: 'integer' },
+          truncated: { type: 'boolean' },
+          exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+          signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          stdoutTail: { type: 'string' },
+          stderrTail: { type: 'string' },
+          pid: { type: 'integer' },
+          alive: { type: 'boolean' },
+          ms: { type: 'integer' },
+        },
+      },
+    },
+  }
+}
+
+export function apply(ctx) {
+  ctx.tools.register({
+    name: 'wait_for',
+    description:
+      'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
+      + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
+      + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
+    parameters: parameters(),
+    output: {
+      schema: outputSchema(),
+      render: (_args, value) => [{ type: 'text', text: renderValue(value) }],
+      presentationMeta: (_args, value) => ({
+        kind: value.kind,
+        satisfied: value.satisfied,
+        waitedMs: value.waitedMs,
+        attempts: value.attempts,
+      }),
+    },
+    presentCall(args) {
+      const condition = args?.condition
+      const kind = typeof condition?.kind === 'string' ? condition.kind : 'condition'
+      const detail = typeof condition?.path === 'string' ? condition.path
+        : typeof condition?.command === 'string' ? condition.command
+          : typeof condition?.pid === 'number' ? `pid ${condition.pid}`
+            : typeof condition?.ms === 'number' ? `${condition.ms}ms` : ''
+      return {
+        card: 'generic',
+        title: `Wait for ${kind}${detail === '' ? '' : `: ${detail}`}`,
+        ...(typeof args?.timeout_ms === 'number'
+          ? { content: [{ type: 'text', text: `timeout ${args.timeout_ms}ms` }] }
+          : {}),
+      }
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined
+      const meta = result.meta ?? {}
+      const satisfied = meta.satisfied === true
+      return {
+        card: 'generic',
+        title: satisfied ? 'Wait satisfied' : 'Wait ended unsatisfied',
+        content: [{ type: 'text', text: renderValue({
+          satisfied,
+          aborted: false,
+          waitedMs: typeof meta.waitedMs === 'number' ? meta.waitedMs : 0,
+          attempts: typeof meta.attempts === 'number' ? meta.attempts : 0,
+          last: undefined,
+        }) }],
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const condition = args.condition
+      if (condition === null || typeof condition !== 'object' || Array.isArray(condition)) {
+        throw invalid('"condition" must be an object')
+      }
+      const kind = condition.kind
+      if (!CONDITION_KINDS.includes(kind)) {
+        throw invalid(`"condition.kind" must be one of ${CONDITION_KINDS.join(', ')}`)
+      }
+      const timeoutMs = boundedInteger(args.timeout_ms, DEFAULT_TIMEOUT_MS, 0, MAX_TIMEOUT_MS, 'timeout_ms')
+      const intervalMs = boundedInteger(args.interval_ms, DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, MAX_INTERVAL_MS, 'interval_ms')
+      const agent = exec.agent
+      if (agent === undefined) throw invalid('requires a calling agent')
+      const cwd = await ctx.workingDirectory.ensure(agent, exec.signal)
+
+      const started = Date.now()
+      let attempts = 0
+      let last = {}
+      const result = (satisfied, extra = {}) => ({
+        satisfied,
+        kind,
+        waitedMs: Date.now() - started,
+        attempts,
+        timedOut: extra.timedOut === true,
+        aborted: extra.aborted === true,
+        last,
+      })
+
+      const probe = prepareWaiter(ctx, condition, exec, cwd)
+      if (probe === undefined) {
+        attempts = 1
+        const ms = condition.ms
+        last = { ms }
+        // Re-wait on the remainder: a timer may fire a fraction early, and the
+        // sleep is satisfied by elapsed wall clock, not by one timer callback.
+        for (;;) {
+          const remaining = Math.min(ms - (Date.now() - started), timeoutMs - (Date.now() - started))
+          if (remaining <= 0) break
+          const outcome = await delay(remaining, exec.signal)
+          if (outcome === 'aborted' || exec.signal?.aborted === true) return result(false, { aborted: true })
+        }
+        if (Date.now() - started >= ms) return result(true)
+        return result(false, { timedOut: true })
+      }
+
+      for (;;) {
+        if (exec.signal?.aborted === true) return result(false, { aborted: true })
+        attempts += 1
+        const observation = await probe()
+        if (observation.aborted === true) return result(false, { aborted: true })
+        if (observation.last !== undefined) last = observation.last
+        if (observation.satisfied) return result(true)
+        const remaining = timeoutMs - (Date.now() - started)
+        if (remaining <= 0) return result(false, { timedOut: true })
+        const outcome = await delay(Math.min(intervalMs, remaining), exec.signal)
+        if (outcome === 'aborted') return result(false, { aborted: true })
+      }
+    },
+  })
+}

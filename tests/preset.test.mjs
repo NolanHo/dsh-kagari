@@ -3,17 +3,44 @@ import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { loadPreset } from '../src/preset.js'
+import { loadModelCatalog } from '../presets/kagari/plugins/spawn/models.js'
 import { loadRoles } from '../presets/kagari/plugins/spawn/roles.js'
 
-test('loads the shipped role registry from relative sources', { skip: !existsSync(new URL('../../nolanho-harness', import.meta.url)) }, () => {
+function shippedRoles() {
   const preset = loadPreset()
   const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
-  const roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot })
-  assert.equal(roles.size, 8)
+  const models = loadModelCatalog(spawn.config.models)
+  const roles = loadRoles(spawn.config.roles, {
+    root: spawn.config.rolesRoot,
+    models,
+    defaultModel: spawn.config.defaultModel,
+  })
+  return { preset, spawn, models, roles }
+}
+
+test('loads the shipped role registry from relative sources', { skip: !existsSync(new URL('../../nolanho-harness', import.meta.url)) }, () => {
+  const { roles, models } = shippedRoles()
+  assert.equal(roles.size, 9)
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id)
-  assert.equal(roles.get('reviewer').backend, 'agentport:omp')
-  assert.equal(roles.get('reviewer').channel, 'appendSystem')
+  const reviewer = roles.get('reviewer')
+  assert.equal(reviewer.backend, 'agentport:omp')
+  assert.equal(reviewer.channel, 'appendSystem')
+  assert.equal(reviewer.model, 'gpt-6.1-sol')
+  assert.equal(reviewer.reasoningEffort, 'high')
   assert.equal(roles.has('reviewer_claude'), false)
+
+  const consult = roles.get('consult')
+  assert.equal(consult.backend, 'agentport:omp')
+  assert.equal(consult.channel, 'appendSystem')
+  assert.equal(consult.model, 'claude-opus-5.5')
+  assert.equal(consult.reasoningEffort, 'high')
+  assert.match(consult.prompt, /只读/)
+  assert.match(consult.prompt, /证据/)
+
+  assert.equal(models.get('gpt-6.1-sol').backend, 'agentport:omp')
+  assert.equal(models.get('claude-opus-5.5').backend, 'agentport:omp')
+  assert.equal(roles.get('roundtable').model, 'deepseek-v4-pro')
+
   assert.throws(
     () => loadRoles({ bad: { source: 'subagents/missing' } }, { root: '/nonexistent-root' }),
     /cannot read source/,
@@ -67,7 +94,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 8)
+  assert.equal(local.length, 9)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
@@ -75,6 +102,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
   assert.ok(local.some(url => url.endsWith('/plugins/runner/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/admission/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/notify/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/wait/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/spawn/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/control/index.js')))
 })
@@ -101,6 +129,11 @@ test('local plugins import and declare their names', async () => {
   assert.equal(read.name, 'kagari-read')
   assert.ok(read.inject.includes('subagents'))
   assert.equal(typeof read.apply, 'function')
+  const wait = await import('../presets/kagari/plugins/wait/index.js')
+  assert.equal(wait.name, 'kagari-wait')
+  assert.ok(wait.inject.includes('tools'))
+  assert.ok(wait.inject.includes('shell'))
+  assert.equal(typeof wait.apply, 'function')
 })
 
 test('repository text carries no derived-package references', () => {
@@ -116,7 +149,9 @@ test('repository text carries no derived-package references', () => {
     'presets/kagari/plugins/runner/index.js',
     'presets/kagari/plugins/admission/index.js',
     'presets/kagari/plugins/notify/index.js',
+    'presets/kagari/plugins/wait/index.js',
     'presets/kagari/plugins/spawn/index.js',
+    'presets/kagari/plugins/spawn/models.js',
     'presets/kagari/plugins/spawn/roles.js',
     'presets/kagari/plugins/control/index.js',
     'presets/kagari/plugins/lib/state.js',

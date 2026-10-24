@@ -12,17 +12,44 @@
 
 | 操作 | 当前工具名 | 说明 |
 |---|---|---|
-| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`，支持 role/preset/model/cwd/name；name 独立于 label |
+| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`；role 或 model alias 解析 backend/产品 model/effort，结果回报解析后的三元组；name 独立于 label |
 | send_message | `send_message` | 按 id 投递后续消息 |
 | read | `subagent_read` | 等待任一目标结算，返回结束原因、子会话原文与持久 name；已结算目标立即返回 |
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
 | list | `list` | 查询 native + external 会话目录（children / descendants）；external 行带 AgentPort label |
+| wait | `wait_for` | 阻塞到外部状态成立（file/command/pid/sleep）；调度器内部轮询，不建 job、不发完成通知 |
 
 `spawn` 使用 `delivery: caller`：管理器不向父会话推送结算通知。
 internal 与 external 子会话都由 `subagent_read` / `interrupt` / `list` 访问；
 external 的 terminal fact 与 label 由 AgentPort catalog 提供。
 已结束的子会话从持久日志读取，运行中的子会话通过 scoped `subagent/end`
 事件观察。
+
+## 模型别名（models）
+
+调用方只选 **role** 或 **model alias**，从不选 backend：alias 在配置里钉死
+backend + 产品 model id + reasoning effort，`spawn` 结果如实回报解析出的三元组。
+
+```yaml
+- id: kagari-spawn
+  config:
+    defaultModel: deepseek-flash        # 只对 internal 角色生效
+    models:
+      # internal alias：native LLM provider（backend 省略或 internal）
+      - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: high }
+      # external alias：AgentPort 适配器，不得写 provider
+      - { alias: gpt-6.1-sol, backend: agentport:omp, model: gpt-6.1-sol, reasoningEffort: high }
+```
+
+- `backend` 省略或 `internal`：internal alias，必须写 `provider`；
+  `spawn` 生成 `agentOptions.{provider,model,reasoningEffort}`。
+- `agentport:<adapter>[:<harness>]`：external alias，只写产品 model id，
+  **不得**写 `provider`；effort 进 per-call 的 `agentOptions.agentport`。
+- 加载期校验（fail loud）：alias 唯一、`model` 非空、backend 语法、
+  `reasoningEffort` 非空字符串、`maxTokens` 仅 internal、external alias 不写
+  `provider`；非法配置让 preset 直接加载失败，而不是退回 provider 默认值。
+- 没有 role 时，external alias 直接路由到该 alias 的 AgentPort provider；
+  `spawn` 仍回报 `backend` / `model` / `reasoningEffort`。
 
 ## 结构
 
@@ -40,8 +67,10 @@ presets/kagari/
     ├── runner/index.js          # python / node 落盘执行
     ├── admission/index.js       # forbidden / held / job_bypass
     ├── notify/index.js           # job 输出触发器与 job_notify
+    ├── wait/index.js            # wait_for：调度器负责的 file/command/pid/sleep 等待
     ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
-    ├── spawn/roles.js           # 角色注册表：prompt source、通道、spawn 默认值
+    ├── spawn/models.js          # 模型别名表：backend + 产品 model + effort 校验
+    ├── spawn/roles.js           # 角色注册表：prompt source、通道、别名/effort/spawn 默认值
     └── lib/state.js             # read 与 heartbeat 共享的读取时间
 ```
 
@@ -57,7 +86,7 @@ presets/kagari/
 ## 角色（role）
 
 角色是 kagari 的调度策略，不是 AgentPort 的配置。角色把 prompt 渲染成
-`user` / `system` / `appendSystem` 通道，并提供 `spawn` 默认值：
+`user` / `system` / `appendSystem` 通道，并把模型面钉在已配置的 alias 上：
 
 ```yaml
 - id: kagari-spawn
@@ -66,8 +95,10 @@ presets/kagari/
     roles:
       reviewer:
         source: subagents/reviewer
-        channel: system
-        model: deepseek-flash
+        backend: agentport:omp
+        model: gpt-6.1-sol        # models 表里的 external alias
+        reasoningEffort: high
+        channel: appendSystem
         description: Reviewer
 ```
 
@@ -80,51 +111,94 @@ presets/kagari/
   是追加式通道；external AgentPort 角色已通过 per-call prompt envelope 支持，
   native spawn 还没有追加槽。internal 角色默认 `system`，external 角色默认
   `appendSystem`；旧 host 用 `channel: user`。
-- 角色默认值：`model`（alias）、`cwd`、`preset`、`description`/`name`、
-  `maxDepth`（只能收紧部署的 `maxDepth`）、`skillFilter`。`spawn` 的显式
-  参数覆盖角色默认值。`kagari-spawn.config.defaultModel` 是未写 `model` 的
-  角色的默认别名，`models` 是别名表；两者都必须指向表内条目。默认预设的
-  defaultModel 是 `deepseek-flash`，表含 `deepseek-flash` / `glm-5.3` /
-  `deepseek-v4-pro` / `gpt-6-sol` / `macaron-v1-venti`；这些 internal alias
-  不适用于 external role，external 的 `model` 是 adapter model id，且不套
-  defaultModel。`models` 条目在加载时校验（非空 alias/provider/model、alias
-  唯一），非法 `maxDepth` 直接失败。角色 `source` 是绝对路径或相对
-  `kagari-spawn.config.rolesRoot`（默认 preset root）；默认预设把 root 指向
-  sibling `nolanho-harness`。
+- `model` 是**已配置的 alias**（不是 adapter model id）：选定 alias 同时钉死
+  backend 与产品 model id；`reasoningEffort` 覆盖该 alias 的 effort。角色默认值
+  还有 `cwd`、`preset`、`description`/`name`、`maxDepth`（只能收紧部署的
+  `maxDepth`）、`skillFilter`；`spawn` 的显式参数覆盖这些默认值。
+  `defaultModel` 只填 internal 角色缺失的 `model`。
+- 加载期校验（这条是「问 GPT 实际问了 DeepSeek」的根因修复）：
+  - external 角色必须写 `model`，缺失即加载失败；
+  - 角色 `backend` 与 alias 解析出的 backend 不一致是加载错误；
+  - 显式 `backend: internal` + external alias 是加载错误；
+  - 省略 `backend` + external alias 时，角色按该 alias 变成 external，
+    并遵守 external 角色的限制；
+  - `reasoningEffort` 必须是非空字符串，且要有一个生效的 alias；
+  - 非法 `maxDepth` 直接失败。
+  角色 `source` 是绝对路径或相对 `kagari-spawn.config.rolesRoot`（默认 preset
+  root）；默认预设把 root 指向 sibling `nolanho-harness`。
 - `backend` 默认 `internal`；`agentport:<adapter>[:<harness>]` 走 AgentPort
   的 provider：角色 prompt 的 `system`/`appendSystem` 通过
   `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call
-  skills；`model` 是 adapter 的 model id（不走 internal 别名表）。external 子级
-  现在进入 native catalog（`source: external`），`subagent_read` / `interrupt` /
+  skills，`model`/`reasoningEffort` 也在这个 envelope 里。external 子级
+  进入 native catalog（`source: external`），`subagent_read` / `interrupt` /
   `list` 直接可访问；AgentPort 的 `agentport_send` / `agentport_wait` /
   `agentport_interrupt` 仍可用于原始控制。
   external 角色不接受 `preset` / `maxDepth`（AgentPort harness 拥有组装与
   depth），`skillFilter` 只支持 `allow`。
-- 角色 id 出现在 `spawn` 的工具描述中；子会话 label 默认使用角色的
-  description/name/id。
+- 角色 id 与它的 backend/产品 model/effort 会出现在 `spawn` 的工具描述中
+  （如 `reviewer — agentport:omp gpt-6.1-sol, effort high`）；子会话 label
+  默认使用角色的 description/name/id。`spawn` 结果与 Web 卡片回报解析出的
+  `backend` / `model` / `reasoningEffort`。
 
-默认预设已带 8 个具名角色：`researcher` / `scout` / `tdd-tester` /
-`implementer` / `reviewer` / `code-quality-reviewer` / `lark` / `roundtable`。
-它们的 prompt 来自 harness 的 `subagents/<role>/PERSONA.md` 与
-`skills/collective-intel/SKILL.md`；`lark` 固定 cwd 与 skillFilter，其余工程
-角色继承调用方 cwd。`general`/自定义任务用不传 `role` 的 `spawn({ prompt })`。
-工程角色默认走 `defaultModel`（`deepseek-flash`），`roundtable` 固定
-`deepseek-v4-pro`；reviewer 投票可以显式传 `model: glm-5.3`。需要别的角色
-模型时，在角色里加 `model`。
+默认预设已带 9 个具名角色：`researcher` / `scout` / `tdd-tester` /
+`implementer` / `reviewer` / `consult` / `code-quality-reviewer` / `lark` /
+`roundtable`。它们的 prompt 来自 harness 的 `subagents/<role>/PERSONA.md`、
+`skills/collective-intel/SKILL.md` 与 `consult` 的内联 prompt；`lark` 固定 cwd
+与 skillFilter，其余工程角色继承调用方 cwd。`general`/自定义任务用不传 `role`
+的 `spawn({ prompt })`。
 
-external 角色把 `backend` 指向 AgentPort provider 即可：
+- 工程角色（researcher/scout/tdd-tester/implementer/code-quality-reviewer）
+  走 `defaultModel`（`deepseek-flash`，internal），`roundtable` 固定
+  `deepseek-v4-pro`（internal）。
+- `reviewer` 是 external：`agentport:omp` + `gpt-6.1-sol`，effort `high`，
+  `appendSystem`。`consult` 是 external：`agentport:omp` +
+  `claude-opus-5.5`，effort `high`，`appendSystem`，内联只读专家顾问 prompt
+  （证据先行，返回结论/证据/未知/验证步骤，不改代码）。
+- 需要别的角色模型时，在角色里加 `model: <alias>`；调用方临时换模型就传
+  `spawn({ model })`，但必须与角色解析到同一个 backend，否则 fail loud。
+
+external 角色要同时写 `backend` 与 `model`，两者必须指向同一个 backend：
 
 ```yaml
-      reviewer_codex:
+      reviewer_claude:
         source: subagents/reviewer
-        backend: agentport:codex       # 或 agentport:codex:<harness>
+        backend: agentport:omp        # 或 agentport:omp:<harness>
+        model: claude-opus-5.5        # models 表里的 external alias
+        reasoningEffort: high
         channel: appendSystem
-        model: <codex adapter model id>
 ```
 
-它的 `model` 是 adapter model id，不走 internal alias；`skillFilter.allow`
+`model` 只写 alias（表内条目），不写 adapter model id；`skillFilter.allow`
 会变成 per-call `skills`。external 子级进入 native catalog，`subagent_read` /
 `interrupt` / `list` 可直接使用；`name` 映射为 AgentPort label。
+
+## 等待（wait_for）
+
+`wait_for(condition, timeout_ms?, interval_ms?)` 由调度器负责等待，替代
+`sleep 700; ssh node 'grep -c step: /tmp/run.log'` 这类会被提升为 background
+job、每条都发完成通知的轮询。等待期间不产生额外对话轮次。
+
+```json
+{"condition": {"kind": "file", "path": "/tmp/run.log", "minLines": 12}, "timeout_ms": 1800000}
+{"condition": {"kind": "command", "command": "grep -c step: /tmp/run.log", "expectRegex": "^[1-9]"}}
+{"condition": {"kind": "pid", "pid": 12345}}
+{"condition": {"kind": "sleep", "ms": 30000}}
+```
+
+- `file`：`path` 相对 session cwd 解析；`exists`（默认 true）、`minLines`
+  （完整行数，`wc -l` 语义）、`contains`（字面子串），写出的子句必须全部满足；
+  `exists: false` 等待路径消失，不能与另外两者组合。
+- `command`：每轮通过 `ctx.shell` 执行一次探测命令，单轮有独立超时（30s）；
+  `expectRegex` 匹配 stdout；没有 `expectRegex` 时 `expectExit` 默认 0，两个都写
+  则都要满足。
+- `pid`：进程不存在即满足（`EPERM` 视为仍存在）。
+- `sleep`：调度器自己的等待，同样受 timeout 约束。
+- 默认 timeout 600000ms（上限 1800000），interval 5000ms（最小 250，上限
+  60000）。超时返回 `{satisfied: false, timedOut: true}`（不是错误）；调用被
+  中断返回 `{satisfied: false, aborted: true}`；结果固定带 `waitedMs` /
+  `attempts` 与一个有界的 `last` 观察（路径/行数/退出码/stdout 尾部/pid）。
+- 它**不创建 job、不发完成通知**，也不走 jobs registry。
+
 
 ## 安装与生效
 
@@ -154,22 +228,30 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 已实现：
 
 - preset 组合与五操作面全部由本仓库实现：`spawn` / `send_message` /
-  `subagent_read` / `interrupt` / `list`
-- `spawn`：`delivery: caller`（无结算推送）、preset/model alias/cwd；
+  `subagent_read` / `interrupt` / `list`，外加调度器自己的 `wait_for`
+- `spawn`：`delivery: caller`（无结算推送）、preset/role/model alias/cwd；
   `name` 是写入子会话日志的独立持久 name，`description` 是展示 label；
   `interrupt` 保留 inbox；`send_message` / `list` 为本地控制工具
+- **model alias 驱动 dispatch**：`models` 条目带 backend（internal 或
+  `agentport:<adapter>[:<harness>]`）、产品 model id 与 effort；`spawn` 解析
+  role/alias 后回报 `backend` / `model` / `reasoningEffort`，调用方没有
+  backend 参数
 - **child name**：`spawn({ name })` 写标准的 `session/title` 事件
   （`source: user`，pin 住自动改名）到子会话；`list` 显示 `name (label)`，
   `subagent_read` 结果也带 `name`。label 仍是 descriptor 的展示字段，child id
   仍是唯一地址，冷恢复后名字仍可读
-- **Web 卡片**：五个调度工具都声明 `presentCall` / `presentationMeta` /
-  `presentResult`；Web UI 用 generic card 展示 spawn 的 child/name/label/role/model、
-  read 的 terminal facts、list 的会话表和 send/interrupt 状态
+- **Web 卡片**：调度工具都声明 `presentCall` / `presentationMeta` /
+  `presentResult`；Web UI 用 generic card 展示 spawn 的
+  child/name/label/role/backend/model/effort、read 的 terminal facts、list 的
+  会话表、send/interrupt 状态与 wait_for 的等待结果
 - **role registry**：`spawn({ role })` 从 `roles` 配置解析 prompt 通道与
-  model/defaultModel/cwd/preset/description/maxDepth/skillFilter；prompt 可来自
-  inline 或 harness 的 `subagents/<role>/PERSONA.md`；internal 角色默认
-  `channel: system`（fork 的 native spawn 暴露 `capabilities.systemPrompt`），
-  external 角色默认 `appendSystem`，经 AgentPort prompt envelope 注入
+  model alias/effort/defaultModel/cwd/preset/description/maxDepth/skillFilter；
+  prompt 可来自 inline 或 harness 的 `subagents/<role>/PERSONA.md`；internal
+  角色默认 `channel: system`（fork 的 native spawn 暴露
+  `capabilities.systemPrompt`），external 角色默认 `appendSystem`，经
+  AgentPort prompt envelope 注入；`consult` 使用内联的只读专家顾问 prompt
+- **`wait_for`**：`file` / `command` / `pid` / `sleep` 四类条件，调度器内部
+  轮询，不建 job、不发完成通知；超时与中断都是结果而不是错误
 - **plan / ralph / workflow**：官方 `planning` group（`dsh-plan-mode` +
   `exit_plan_mode`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
   `tool-ralph`，provider `spawn`，`maxRounds: 64`）
@@ -225,8 +307,10 @@ pnpm test
 
 测试覆盖 preset 组合解析、本地插件路径、`subagent_read` 的 TerminalFact/事件/
 超时、心跳事实、runner 前台/后台、admission 规则/held/bypass、notify 触发器与
-最终结算、spawn/interrupt 语义、role registry（prompt 通道、默认值覆盖、
-source 加载、配置校验、external AgentPort 选项）、plan/workflow preset 组合、
+最终结算、spawn/interrupt 语义、model alias 表（backend 语法/effort/冲突）、
+role registry（alias 解析、effort 覆盖、缺 model / backend 不一致 / internal +
+external alias 的加载错误）、spawn 解析三元组与 external alias 无 role 路径、
+`wait_for` 的 file/command/pid/sleep、超时与 abort、plan/workflow preset 组合、
 child name/cards 与无派生引用检查。
 
 ## 许可
