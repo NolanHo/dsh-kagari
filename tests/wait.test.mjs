@@ -4,7 +4,8 @@ import { appendFileSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { apply } from '../presets/kagari/plugins/wait/index.js'
+import { apply as applyAdmission } from '../presets/kagari/plugins/admission/index.js'
+import { apply as applyWait } from '../presets/kagari/plugins/wait/index.js'
 
 const agent = { id: 'agent-1', session: { header: { id: 'session-1' } } }
 const exec = signal => ({ agent, callId: 'call-1', signal: signal ?? new AbortController().signal })
@@ -18,6 +19,7 @@ function harness(options = {}) {
     tools: { register(definition) { tools.set(definition.name, definition) } },
     workingDirectory: { ensure: async () => options.cwd ?? process.cwd() },
     shellEnv: { collect: () => ({}) },
+    kagariAdmission: { judge: options.judge ?? (() => undefined) },
     get(name) {
       return name === 'jobs' ? { start() { jobs.push('start') } } : undefined
     },
@@ -31,21 +33,26 @@ function harness(options = {}) {
         index += 1
         if (options.throwOnExecute === true) throw new Error('probe failed to start')
         const value = planned ?? { exitCode: 0, stdout: '', stderr: '' }
+        const delay = value.delayMs ?? 0
+        // Emulate the executor: a probe still running at its resolved deadline
+        // is killed and reports timedOut instead of its planned output.
+        const killed = delay > spec.timeoutMs
+        if (delay > 0) await new Promise(resolve => setTimeout(resolve, Math.min(delay, spec.timeoutMs)))
         return {
           result: async () => ({
-            exitCode: value.exitCode ?? 0,
-            signal: value.signal ?? null,
-            timedOut: value.timedOut ?? false,
-            aborted: value.aborted ?? false,
+            exitCode: killed ? null : value.exitCode ?? 0,
+            signal: killed ? 'SIGTERM' : value.signal ?? null,
+            timedOut: killed || value.timedOut === true,
+            aborted: value.aborted === true,
             timeoutMs: spec.timeoutMs,
-            stdout: { text: value.stdout ?? '', truncated: false },
+            stdout: { text: killed ? '' : value.stdout ?? '', truncated: false },
             stderr: { text: value.stderr ?? '', truncated: false },
           }),
         }
       },
     },
   }
-  apply(ctx)
+  applyWait(ctx)
   return { tools, jobs, runs }
 }
 
@@ -164,7 +171,8 @@ test('waits for a probe command exit code and reports its output', async () => {
   assert.equal(out.last.exitCode, 0)
   assert.match(out.last.stdoutTail, /step: 3/)
   assert.equal(h.runs.length, 3)
-  assert.equal(h.runs[0].timeoutMs, 30_000, 'each probe command has its own bounded timeout')
+  assert.ok(h.runs[0].timeoutMs <= 5_000 && h.runs[0].timeoutMs > 4_000,
+    `each probe is bounded by the remaining wait budget, got ${h.runs[0].timeoutMs}`)
   assert.deepEqual(h.jobs, [])
 })
 
@@ -281,4 +289,189 @@ test('rejects malformed conditions and options before polling', async () => {
   }, exec())
   assert.equal(clamped.satisfied, true)
   assert.deepEqual(h.runs, [])
+})
+
+test('stops at the outer budget when a probe outlives it', async () => {
+  // Repro: timeout_ms 1 against a 70ms probe that would report a match.
+  const h = harness({ results: [{ delayMs: 70, exitCode: 0, stdout: 'ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', expectRegex: '^ready' },
+    timeout_ms: 1,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, false)
+  assert.equal(out.timedOut, true)
+  assert.equal(out.aborted, false)
+  assert.equal(out.attempts, 1)
+  assert.equal(h.runs.length, 1)
+  assert.equal(h.runs[0].timeoutMs, 1, 'the probe timeout is clamped to the remaining budget')
+  assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /timed out/)
+})
+
+test('treats timeout_ms 0 as an immediate timeout after one probe', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'true', expectExit: 0 },
+    timeout_ms: 0,
+  }, exec())
+  assert.equal(out.satisfied, false)
+  assert.equal(out.timedOut, true)
+  assert.equal(out.aborted, false)
+  assert.equal(out.attempts, 1)
+  assert.equal(out.last.exitCode, 0)
+  assert.equal(h.runs.length, 1)
+  assert.equal(h.runs[0].timeoutMs, 1, 'a zero budget still gives the probe a minimum deadline')
+})
+
+test('reports abort before a zero-length sleep', async () => {
+  const h = harness()
+  const controller = new AbortController()
+  controller.abort()
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'sleep', ms: 0 },
+    timeout_ms: 1_000,
+  }, exec(controller.signal))
+  assert.equal(out.satisfied, false)
+  assert.equal(out.aborted, true)
+  assert.equal(out.timedOut, false)
+})
+
+test('aborts an in-flight sleep', async () => {
+  const h = harness()
+  const controller = new AbortController()
+  const pending = h.tools.get('wait_for').execute({
+    condition: { kind: 'sleep', ms: 5_000 },
+    timeout_ms: 6_000,
+  }, exec(controller.signal))
+  setTimeout(() => controller.abort(), 40)
+  const out = await pending
+  assert.equal(out.satisfied, false)
+  assert.equal(out.aborted, true)
+  assert.equal(out.timedOut, false)
+})
+
+test('renders an aborted wait as aborted, not timed out', async () => {
+  const h = harness({ cwd: tmpdir() })
+  const controller = new AbortController()
+  controller.abort()
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'sleep', ms: 0 },
+    timeout_ms: 1_000,
+  }, exec(controller.signal))
+  const meta = h.tools.get('wait_for').output.presentationMeta({}, out)
+  assert.equal(meta.aborted, true)
+  assert.equal(meta.timedOut, false)
+  assert.equal(meta.attempts, out.attempts)
+  const card = h.tools.get('wait_for').presentResult({}, { content: [], isError: false, meta })
+  assert.equal(card.title, 'Wait aborted')
+  assert.match(card.content[0].text, /^aborted/)
+  assert.doesNotMatch(card.content[0].text, /timed out/)
+
+  const timedOut = await h.tools.get('wait_for').execute({
+    condition: { kind: 'file', path: 'kagari-wait-missing.log' },
+    timeout_ms: 0,
+  }, exec())
+  const timeoutMeta = h.tools.get('wait_for').output.presentationMeta({}, timedOut)
+  assert.equal(timeoutMeta.timedOut, true)
+  assert.equal(timeoutMeta.aborted, false)
+  const timeoutCard = h.tools.get('wait_for').presentResult({}, { content: [], isError: false, meta: timeoutMeta })
+  assert.equal(timeoutCard.title, 'Wait timed out')
+  assert.match(timeoutCard.content[0].text, /timed out/)
+})
+
+test('rejects an admission-forbidden command before the probe runs', async () => {
+  const h = harness({ judge: () => ({ policy: 'forbidden', id: 'no-marker', reason: 'test rule' }) })
+  await assert.rejects(
+    h.tools.get('wait_for').execute({ condition: { kind: 'command', command: 'printf marker' } }, exec()),
+    /command is forbidden by admission \(rule "no-marker"\): test rule/,
+  )
+  assert.deepEqual(h.runs, [])
+  assert.deepEqual(h.jobs, [])
+})
+
+test('rejects a held command inside a wait probe', async () => {
+  const h = harness({ judge: () => ({ policy: 'held', id: 'hold-marker', reason: 'test hold' }) })
+  await assert.rejects(
+    h.tools.get('wait_for').execute({ condition: { kind: 'command', command: 'hold marker' } }, exec()),
+    /command matches held rule "hold-marker"; held commands require job_bypass and cannot run inside a wait probe/,
+  )
+  assert.deepEqual(h.runs, [])
+  assert.deepEqual(h.jobs, [])
+})
+
+test('shares one admission judgement between the bash hook and wait probes', async () => {
+  const handlers = new Map()
+  const tools = new Map()
+  const provided = new Map()
+  const executions = []
+  const started = []
+  const jobs = {
+    supportsHeldJobs: false,
+    start(spec) {
+      started.push(spec)
+      return 'held-1'
+    },
+  }
+  const ctx = {
+    tools: {
+      register(definition) { tools.set(definition.name, definition) },
+      supportsHeldDecision: true,
+    },
+    on(name, handler) {
+      handlers.set(name, handler)
+      return () => handlers.delete(name)
+    },
+    effect(run) { run(); return () => {} },
+    provide(name, value) {
+      provided.set(name, value)
+      return () => provided.delete(name)
+    },
+    jobs,
+    get(name) { return name === 'jobs' ? jobs : undefined },
+    workingDirectory: { ensure: async () => tmpdir() },
+    shellEnv: { collect: () => ({}) },
+    shell: {
+      resolve: request => ({ ...request, timeoutMs: request.timeoutMs ?? 120_000 }),
+      async execute(spec) {
+        executions.push(spec)
+        return {
+          result: async () => ({
+            exitCode: 0,
+            signal: null,
+            timedOut: false,
+            aborted: false,
+            timeoutMs: spec.timeoutMs,
+            stdout: { text: 'marker\n', truncated: false },
+            stderr: { text: '', truncated: false },
+          }),
+        }
+      },
+    },
+  }
+  applyAdmission(ctx, {
+    rules: [{ id: 'no-marker', pattern: 'printf marker', policy: 'forbidden', reason: 'test rule' }],
+  })
+  const admission = provided.get('kagariAdmission')
+  assert.equal(typeof admission.judge, 'function')
+  assert.equal(admission.judge('ls -la'), undefined)
+  ctx.kagariAdmission = admission
+  applyWait(ctx)
+
+  const decision = await handlers.get('tools/pre-execute')({
+    name: 'bash',
+    arguments: { command: 'printf marker' },
+    agent,
+    callId: 'call-1',
+    rootCallId: 'root-1',
+    signal: new AbortController().signal,
+  }, async () => ({ kind: 'allow' }))
+  assert.equal(decision.kind, 'deny')
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/)
+
+  await assert.rejects(
+    tools.get('wait_for').execute({ condition: { kind: 'command', command: 'printf marker' } }, exec()),
+    /forbidden by admission/,
+  )
+  assert.deepEqual(executions, [], 'a forbidden probe must never reach the shell')
+  assert.deepEqual(started, [])
 })

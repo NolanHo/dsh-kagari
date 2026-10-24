@@ -10,6 +10,10 @@
  * Timeout is a result, not an error: `satisfied:false` + `timedOut:true`.
  * Cancelling the tool call (`exec.signal`) returns `aborted:true`. Every poll
  * records a bounded last observation so the caller can report what it saw.
+ *
+ * Probe commands run outside the bash tool, so they pass the `kagariAdmission`
+ * judgement here: a forbidden command never starts, and a held command is
+ * rejected because a wait probe has no job to bypass.
  */
 
 import { open, stat } from 'node:fs/promises'
@@ -18,7 +22,7 @@ import { StringDecoder } from 'node:string_decoder'
 
 export const name = 'kagari-wait'
 
-export const inject = ['tools', 'shell', 'shellEnv', 'workingDirectory']
+export const inject = ['tools', 'shell', 'shellEnv', 'workingDirectory', 'kagariAdmission']
 
 const CONDITION_KINDS = Object.freeze(['file', 'command', 'pid', 'sleep'])
 
@@ -189,7 +193,15 @@ async function probeFile(condition, cwd) {
   }
 }
 
-/** Build the per-poll command spec once, with its validated regex and sandbox policy. */
+/**
+ * Validate a command condition and build its poll probe.
+ *
+ * The probe takes the remaining outer budget so a slow probe cannot outlive the
+ * wait: the shell timeout is clamped to that budget, and the caller treats a
+ * probe that consumed the whole budget as the outer timeout. The command also
+ * passes kagari admission here, because probes run outside the bash tool and
+ * the tool hook never sees them.
+ */
 function prepareCommand(ctx, condition, exec, cwd) {
   const command = requireString(condition, 'command')
   const expectExit = optionalInteger(condition, 'expectExit', 0)
@@ -205,27 +217,40 @@ function prepareCommand(ctx, condition, exec, cwd) {
       throw invalid(`condition.expectRegex is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  const rule = ctx.kagariAdmission.judge(command)
+  if (rule !== undefined) {
+    if (rule.policy === 'forbidden') {
+      throw invalid(`command is forbidden by admission (rule "${rule.id}"): ${rule.reason}`)
+    }
+    throw invalid(`command matches held rule "${rule.id}"; held commands require job_bypass and cannot run inside a wait probe`)
+  }
   const sandboxPolicy = ctx.get('sandboxPolicy')
   const policy = sandboxPolicy === undefined || exec.agent === undefined
     ? undefined
     : sandboxPolicy.resolve({ session: exec.agent.session })
-  const spec = ctx.shell.resolve({
-    command,
-    workdir: cwd,
-    dshEnv: ctx.shellEnv.collect(exec),
-    timeoutMs: POLL_COMMAND_TIMEOUT_MS,
-    onExpiry: 'kill',
-    signal: exec.signal,
-    ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-  })
-  return async () => {
+  const dshEnv = ctx.shellEnv.collect(exec)
+  return async remainingMs => {
+    const probeTimeout = Math.max(1, Math.min(POLL_COMMAND_TIMEOUT_MS, remainingMs))
+    const spec = ctx.shell.resolve({
+      command,
+      workdir: cwd,
+      dshEnv,
+      timeoutMs: probeTimeout,
+      onExpiry: 'kill',
+      signal: exec.signal,
+      ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+    })
     let result
     try {
       const proc = await ctx.shell.execute(spec)
       result = await proc.result()
     } catch (error) {
       // A probe that cannot start is an unsatisfied observation, not a failed wait.
-      return { satisfied: false, last: { stderrTail: boundedTail(error instanceof Error ? error.message : String(error)) } }
+      return {
+        satisfied: false,
+        probeTimeout,
+        last: { stderrTail: boundedTail(error instanceof Error ? error.message : String(error)) },
+      }
     }
     if (result.aborted === true) return { aborted: true }
     const stdout = typeof result.stdout?.text === 'string' ? result.stdout.text : ''
@@ -239,6 +264,8 @@ function prepareCommand(ctx, condition, exec, cwd) {
     }
     return {
       satisfied: clauses.every(Boolean),
+      timedOut: result.timedOut === true,
+      probeTimeout,
       last: {
         exitCode: result.exitCode,
         signal: result.signal ?? null,
@@ -428,6 +455,8 @@ export function apply(ctx) {
         satisfied: value.satisfied,
         waitedMs: value.waitedMs,
         attempts: value.attempts,
+        timedOut: value.timedOut,
+        aborted: value.aborted,
       }),
     },
     presentCall(args) {
@@ -449,12 +478,15 @@ export function apply(ctx) {
       if (result.isError) return undefined
       const meta = result.meta ?? {}
       const satisfied = meta.satisfied === true
+      const aborted = meta.aborted === true
+      const timedOut = meta.timedOut === true && !aborted
       return {
         card: 'generic',
-        title: satisfied ? 'Wait satisfied' : 'Wait ended unsatisfied',
+        title: satisfied ? 'Wait satisfied' : aborted ? 'Wait aborted' : 'Wait timed out',
         content: [{ type: 'text', text: renderValue({
           satisfied,
-          aborted: false,
+          aborted,
+          timedOut,
           waitedMs: typeof meta.waitedMs === 'number' ? meta.waitedMs : 0,
           attempts: typeof meta.attempts === 'number' ? meta.attempts : 0,
           last: undefined,
@@ -495,6 +527,8 @@ export function apply(ctx) {
         attempts = 1
         const ms = condition.ms
         last = { ms }
+        // A pre-aborted call is an abort, not a satisfied zero-length sleep.
+        if (exec.signal?.aborted === true) return result(false, { aborted: true })
         // Re-wait on the remainder: a timer may fire a fraction early, and the
         // sleep is satisfied by elapsed wall clock, not by one timer callback.
         for (;;) {
@@ -503,20 +537,41 @@ export function apply(ctx) {
           const outcome = await delay(remaining, exec.signal)
           if (outcome === 'aborted' || exec.signal?.aborted === true) return result(false, { aborted: true })
         }
+        if (exec.signal?.aborted === true) return result(false, { aborted: true })
         if (Date.now() - started >= ms) return result(true)
+        return result(false, { timedOut: true })
+      }
+
+      if (timeoutMs === 0) {
+        // No budget: take one observation so the caller still sees the state,
+        // then report the timeout.
+        if (exec.signal?.aborted === true) return result(false, { aborted: true })
+        attempts += 1
+        const observation = await probe(0)
+        if (observation.aborted === true) return result(false, { aborted: true })
+        if (observation.last !== undefined) last = observation.last
         return result(false, { timedOut: true })
       }
 
       for (;;) {
         if (exec.signal?.aborted === true) return result(false, { aborted: true })
-        attempts += 1
-        const observation = await probe()
-        if (observation.aborted === true) return result(false, { aborted: true })
-        if (observation.last !== undefined) last = observation.last
-        if (observation.satisfied) return result(true)
         const remaining = timeoutMs - (Date.now() - started)
         if (remaining <= 0) return result(false, { timedOut: true })
-        const outcome = await delay(Math.min(intervalMs, remaining), exec.signal)
+        attempts += 1
+        const observation = await probe(remaining)
+        if (observation.aborted === true) return result(false, { aborted: true })
+        if (observation.last !== undefined) last = observation.last
+        // A probe that consumed its whole budget, or one that finished late, is
+        // the outer timeout even when its own observation looked satisfied.
+        const overBudget = Date.now() - started > timeoutMs
+        const probeUsedBudget = observation.probeTimeout !== undefined
+          && observation.timedOut === true
+          && observation.probeTimeout >= remaining
+        if (overBudget || probeUsedBudget) return result(false, { timedOut: true })
+        if (observation.satisfied === true) return result(true)
+        const left = timeoutMs - (Date.now() - started)
+        if (left <= 0) return result(false, { timedOut: true })
+        const outcome = await delay(Math.min(intervalMs, left), exec.signal)
         if (outcome === 'aborted') return result(false, { aborted: true })
       }
     },

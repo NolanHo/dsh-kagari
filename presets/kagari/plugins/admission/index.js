@@ -14,6 +14,10 @@
  * The plugin also rewrites the native bash promotion warning to the kagari
  * wording. The native wait deadline remains the executor default (120s); the
  * preset cannot make it one minute without shadowing bash.
+ *
+ * The compiled rules are also exposed as the `kagariAdmission` service, so
+ * kagari-owned probes that run commands outside the bash tool (`wait_for`
+ * command conditions) apply the same judgement the tool hook applies.
  */
 
 export const name = 'kagari-admission'
@@ -88,6 +92,12 @@ function heldText(record) {
 function statusOf(proc) {
   if (proc.exitCode === null) return `signal ${proc.signal ?? 'unknown'}`
   return `exit code: ${proc.exitCode}`
+}
+
+/** Test one compiled rule; a stateful `g`/`y` flag must not skip the next check. */
+function matches(rule, command) {
+  rule.regex.lastIndex = 0
+  return rule.regex.test(command)
 }
 
 async function hold(ctx, exec, command, rule, held, ttlMs) {
@@ -207,11 +217,28 @@ export function apply(ctx, config = {}) {
   /** jobId -> held record. */
   const held = new Map()
 
+  // `wait_for` command probes run outside the bash tool, so the tool hook never
+  // sees them; this service gives them the same rules and the same verdict.
+  ctx.provide('kagariAdmission', Object.freeze({
+    /**
+     * Judge one command against the compiled admission rules.
+     * @param {string} command - the command line about to run.
+     * @returns {{policy: string, id: string, reason: string} | undefined}
+     */
+    judge(command) {
+      if (typeof command !== 'string' || command === '') return undefined
+      const rule = compiled.find(candidate => matches(candidate, command))
+      return rule === undefined
+        ? undefined
+        : { policy: rule.policy, id: rule.id, reason: rule.reason }
+    },
+  }))
+
   ctx.effect(() => ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name !== 'bash' && exec.name !== 'pwsh') return next()
     const command = exec.arguments?.command
     if (typeof command !== 'string' || command === '') return next()
-    const rule = compiled.find(candidate => candidate.regex.test(command))
+    const rule = compiled.find(candidate => matches(candidate, command))
     if (rule === undefined) return next()
 
     if (rule.policy === 'forbidden') {

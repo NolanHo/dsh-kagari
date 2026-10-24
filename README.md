@@ -65,7 +65,7 @@ presets/kagari/
     ├── read/index.js            # subagent_read 工具
     ├── heartbeat/index.js       # 长时间子会话心跳
     ├── runner/index.js          # python / node 落盘执行
-    ├── admission/index.js       # forbidden / held / job_bypass
+    ├── admission/index.js       # forbidden / held / job_bypass + kagariAdmission 判定
     ├── notify/index.js           # job 输出触发器与 job_notify
     ├── wait/index.js            # wait_for：调度器负责的 file/command/pid/sleep 等待
     ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
@@ -157,18 +157,21 @@ presets/kagari/
 - 需要别的角色模型时，在角色里加 `model: <alias>`；调用方临时换模型就传
   `spawn({ model })`，但必须与角色解析到同一个 backend，否则 fail loud。
 
-external 角色要同时写 `backend` 与 `model`，两者必须指向同一个 backend：
+external 角色的 `model` 必须是 external alias。`backend` 可省略（由 alias 决定），
+也可显式写出，但两者必须指向同一个 backend：
 
 ```yaml
       reviewer_claude:
         source: subagents/reviewer
-        backend: agentport:omp        # 或 agentport:omp:<harness>
+        backend: agentport:omp        # 可省略；写了就必须与 alias 的 backend 一致
         model: claude-opus-5.5        # models 表里的 external alias
         reasoningEffort: high
         channel: appendSystem
 ```
 
-`model` 只写 alias（表内条目），不写 adapter model id；`skillFilter.allow`
+`model` 只写 alias（表内条目），不写 adapter model id；external alias 的产品
+model id 还必须落在部署 profile 的 `agentport.providers.<adapter>.allowedModels`
+内（AgentPort 在 provider 侧仍会校验该白名单）。`skillFilter.allow`
 会变成 per-call `skills`。external 子级进入 native catalog，`subagent_read` /
 `interrupt` / `list` 可直接使用；`name` 映射为 AgentPort label。
 
@@ -188,9 +191,11 @@ job、每条都发完成通知的轮询。等待期间不产生额外对话轮�
 - `file`：`path` 相对 session cwd 解析；`exists`（默认 true）、`minLines`
   （完整行数，`wc -l` 语义）、`contains`（字面子串），写出的子句必须全部满足；
   `exists: false` 等待路径消失，不能与另外两者组合。
-- `command`：每轮通过 `ctx.shell` 执行一次探测命令，单轮有独立超时（30s）；
-  `expectRegex` 匹配 stdout；没有 `expectRegex` 时 `expectExit` 默认 0，两个都写
-  则都要满足。
+- `command`：每轮通过 `ctx.shell` 执行一次探测命令，单轮超时取
+  `min(30s, 剩余等待预算)`，探测超出预算即按外层超时返回；`expectRegex` 匹配
+  stdout；没有 `expectRegex` 时 `expectExit` 默认 0，两个都写则都要满足。
+  探测命令同样过 kagari admission（`kagariAdmission` 服务）：forbidden 规则
+  直接拒绝、不执行；held 规则也拒绝（等待探针里没有 job 可 bypass）。
 - `pid`：进程不存在即满足（`EPERM` 视为仍存在）。
 - `sleep`：调度器自己的等待，同样受 timeout 约束。
 - 默认 timeout 600000ms（上限 1800000），interval 5000ms（最小 250，上限
@@ -251,7 +256,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   `capabilities.systemPrompt`），external 角色默认 `appendSystem`，经
   AgentPort prompt envelope 注入；`consult` 使用内联的只读专家顾问 prompt
 - **`wait_for`**：`file` / `command` / `pid` / `sleep` 四类条件，调度器内部
-  轮询，不建 job、不发完成通知；超时与中断都是结果而不是错误
+  轮询，不建 job、不发完成通知；command 探针受剩余预算约束并复用
+  `kagariAdmission` 判定；超时与中断都是结果而不是错误
 - **plan / ralph / workflow**：官方 `planning` group（`dsh-plan-mode` +
   `exit_plan_mode`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
   `tool-ralph`，provider `spawn`，`maxRounds: 64`）
@@ -270,7 +276,9 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - **会话复用软提示**：`kagari-discipline` prompt 写明"同一 workspace 的后续
   任务优先 `send_message` 复用已结算会话"，不做机制默认
 - `kagari-runner`：`python` / `node` 落盘脚本，前台有界执行，后台走 jobs
-- `kagari-admission`：forbidden / held / TTL / `job_bypass`，并覆写原生
+- `kagari-admission`：forbidden / held / TTL / `job_bypass`，并把编译后的规则
+  以 `kagariAdmission` 服务暴露给 kagari 自有探针（`wait_for` command 条件），
+  并覆写原生
   promote 警示文案；在支持 `ctx.tools.supportsHeldDecision` 的 host 上返回
   成功的 held 结果（无 `Error:` 包络）；在支持 `ctx.jobs.supportsHeldJobs`
   的 host 上 held job 不占 per-owner 并发槽，`job_bypass` 通过

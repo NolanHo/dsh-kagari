@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  describeEntry,
   externalModelOptions,
   internalModelOptions,
   loadModelCatalog,
@@ -137,7 +136,4 @@ test('shapes internal and external options with the effective effort', () => {
     model: 'gpt-6.1-sol',
     reasoningEffort: 'low',
   })
-  assert.equal(describeEntry(undefined), 'internal (provider default)')
-  assert.equal(describeEntry(external), 'agentport:omp gpt-6.1-sol, effort high')
-  assert.equal(describeEntry(internal, 'low'), 'internal model-a, effort low')
 })

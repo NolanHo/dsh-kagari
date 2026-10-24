@@ -165,15 +165,3 @@ export function externalModelOptions(entry, reasoningEffort = entry.reasoningEff
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   }
 }
-
-/**
- * Render one resolved dispatch as `backend model, effort <id>`.
- * @param {Readonly<object> | undefined} entry - a resolved alias entry.
- * @param {string | undefined} reasoningEffort - effective effort; defaults to the alias effort.
- * @returns {string} a one-line dispatch description.
- */
-export function describeEntry(entry, reasoningEffort = entry?.reasoningEffort) {
-  if (entry === undefined) return `${INTERNAL_BACKEND} (provider default)`
-  const effort = reasoningEffort === undefined ? '' : `, effort ${reasoningEffort}`
-  return `${entry.backend} ${entry.model}${effort}`
-}
