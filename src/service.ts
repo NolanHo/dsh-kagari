@@ -412,6 +412,10 @@ export class AgentPortService {
 			await this.#refreshTerminal(child);
 			await child.stored?.flush().catch(() => undefined);
 			this.#settleActivity(child);
+			// A read-only wait can be the call that materializes a released child
+			// whose release was requested while it was resuming; honour it here
+			// because no send turn will arrive to do so.
+			if (child.releaseRequested === true) await this.#releaseIfIdle(child);
 			const terminal = child.record.terminal;
 			return {
 				settled: true,
@@ -431,6 +435,7 @@ export class AgentPortService {
 			if (settled) await this.#refreshTerminal(child);
 			if (settled) await child.stored?.flush().catch(() => undefined);
 			if (settled) this.#settleActivity(child);
+			if (settled && child.releaseRequested === true) await this.#releaseIfIdle(child);
 			const terminal = settled ? child.record.terminal : undefined;
 			return {
 				settled,

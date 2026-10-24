@@ -576,3 +576,23 @@ describe("release during a cold resume", () => {
 		await h.service.disposeAll();
 	});
 });
+
+describe("standing release on a read-only wait", () => {
+	it("releases a resident child whose release was requested before the wait settled", async () => {
+		const h = await harness(2, 0);
+		const childId = await delegate(h, "wait release");
+		await h.service.get(childId)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(childId)?.terminal !== undefined)).toBe(true);
+		// A wait-triggered cold resume cannot attach a send settlement handler;
+		// its own settlement must consume the standing release instead of
+		// leaving the process to the idle timer.
+		Object.assign(h.service.get(childId)!, { releaseRequested: true });
+
+		const result = await h.service.wait(h.parent, childId, 0);
+		expect(result.settled).toBe(true);
+		expect(h.service.get(childId)).toBeUndefined();
+		expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+		expect(h.registry.get(childId)?.terminal?.output).toBe("done");
+		await h.service.disposeAll();
+	});
+});
