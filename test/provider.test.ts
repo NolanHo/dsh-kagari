@@ -140,7 +140,7 @@ describe("AgentPortProvider", () => {
 		).rejects.toThrow("agentport/label-invalid");
 	});
 
-	it("trusts a catalog-resolved model but still gates a caller-selected one", async () => {
+	it("trusts a deployment model when no allowlist is configured but rejects a bare caller model", async () => {
 		const startManaged = vi.fn(async () => ({
 			childId: "child-4",
 			remoteId: "remote-4",
@@ -165,8 +165,7 @@ describe("AgentPortProvider", () => {
 			} as ResolvedSubagentStartRequest["agentOptions"],
 		} as ResolvedSubagentStartRequest;
 
-		// Config.models validated this model at load, so the provider does not
-		// require a per-call allowlist for AgentPort's own channel.
+		// No allowlist is configured, so deployment models are trusted.
 		await provider.start(request);
 		expect(startManaged).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -174,10 +173,48 @@ describe("AgentPortProvider", () => {
 			}),
 		);
 
-		// A caller-selected model has no config validation behind it.
+		// A bare caller-selected model has no deployment validation behind it.
 		await expect(
 			provider.start({ ...request, agentOptions: { model: "caller-model" } }),
 		).rejects.toThrow('agentport/model-not-allowed: model "caller-model" is not allowed for adapter "omp"');
+		expect(startManaged).toHaveBeenCalledOnce();
+	});
+
+	it("enforces a configured allowlist on deployment models too", async () => {
+		const startManaged = vi.fn(async () => ({
+			childId: "child-5",
+			remoteId: "remote-5",
+			result: Promise.resolve({ output: [], stopReason: "completed" as const }),
+			dispose: async () => undefined,
+		}));
+		const service = { startManaged } as unknown as AgentPortService;
+		const parent = { id: SessionId("parent-1") } as Agent;
+		const ompAdapter = { ...adapter, id: "omp" } as ExternalAdapter;
+		const provider = new AgentPortProvider(
+			service,
+			ompAdapter,
+			{ command: "fake", args: [], env: {} },
+			["gpt-6.1-sol"],
+		);
+		const request = {
+			parent,
+			prompt: [{ type: "text", text: "work" }],
+			cwd: "/tmp",
+			signal: new AbortController().signal,
+			agentOptions: {
+				agentport: { model: "gpt-6.1-sol" },
+			} as ResolvedSubagentStartRequest["agentOptions"],
+		} as ResolvedSubagentStartRequest;
+
+		await provider.start(request);
+		await expect(
+			provider.start({
+				...request,
+				agentOptions: { agentport: { model: "gpt-6-luna" } } as ResolvedSubagentStartRequest["agentOptions"],
+			}),
+		).rejects.toThrow(
+			'agentport/model-not-allowed: model "gpt-6-luna" is not allowed for adapter "omp" (allowed: gpt-6.1-sol)',
+		);
 		expect(startManaged).toHaveBeenCalledOnce();
 	});
 })

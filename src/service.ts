@@ -96,6 +96,13 @@ export class AgentPortService {
 	readonly #restoring = new Map<string, Promise<LiveChild>>();
 	/** Per-child count of sends that have not cleared the previous terminal yet. */
 	readonly #pendingSends = new Map<string, number>();
+	/** Slots held by starts and cold resumes that have not registered a child yet. */
+	readonly #reservations = new Set<number>();
+	/** Release requests that arrived while a cold resume was in flight. */
+	readonly #releaseAfterRestore = new Set<string>();
+	/** Serializes admission so concurrent starts cannot oversubscribe the pool. */
+	#admission: Promise<void> = Promise.resolve();
+	#nextReservation = 0;
 	#disposed = false;
 
 	constructor(
@@ -133,7 +140,23 @@ export class AgentPortService {
 	}
 
 	async start(request: AgentPortStartRequest): Promise<AgentPortStartResult> {
-		if (!(await this.#ensureCapacity())) throw this.#capacityError();
+		const reservation = await this.#admit();
+		try {
+			return await this.#start(request, reservation);
+		} finally {
+			this.#releaseReservation(reservation);
+		}
+	}
+
+	/**
+	 * Start one external child while holding an admission slot. The slot becomes a
+	 * resident entry as soon as the child is registered, so the product-process
+	 * start never holds the admission lock.
+	 */
+	async #start(
+		request: AgentPortStartRequest,
+		reservation: number,
+	): Promise<AgentPortStartResult> {
 		const parentCwd = request.parent.session.header.cwd;
 		const cwd = resolveCwd(request.cwd ?? parentCwd, "agentport");
 		const session = this.#createChildSession(request.parent, cwd);
@@ -207,6 +230,8 @@ export class AgentPortService {
 			lastActivityAt: Date.now(),
 		};
 		this.#children.set(session.id, live);
+		// The child now counts as resident; the admission slot is redundant.
+		this.#releaseReservation(reservation);
 		if (request.appendCatalog !== false) {
 			this.#appendCatalog(request.parent.session, session, label, mode);
 		}
@@ -465,7 +490,12 @@ export class AgentPortService {
 		if (releasing !== undefined) await releasing;
 		const child = this.#children.get(childId);
 		if (child === undefined) {
-			if (this.#restoring.has(childId)) return { released: false, state: "starting" };
+			if (this.#restoring.has(childId)) {
+				// The cold resume has not registered the child yet; the restore
+				// consumes this request and the pending turn's settlement releases it.
+				this.#releaseAfterRestore.add(childId);
+				return { released: false, state: "starting" };
+			}
 			return { released: false, state: "released" };
 		}
 		if (!child.published) {
@@ -532,10 +562,11 @@ export class AgentPortService {
 	/**
 	 * Admission clock: a child that the parent may follow up on counts as active
 	 * until its idle timer fires, at which point only the durable record remains.
+	 * A release request is a standing request for the child's work, so follow-up
+	 * activity does not cancel it; it fires when the work next settles.
 	 */
 	#touch(child: LiveChild): void {
 		child.lastActivityAt = Date.now();
-		child.releaseRequested = false;
 		this.#clearIdleTimer(child);
 	}
 
@@ -621,13 +652,43 @@ export class AgentPortService {
 		return await this.#release(candidate);
 	}
 
+	/** Resident processes plus slots reserved by starts and cold resumes. */
+	#residentCount(): number {
+		return this.#children.size + this.#reservations.size;
+	}
+
+	/**
+	 * Serialize admission and reserve one slot. Starting a product process awaits
+	 * I/O, so the slot must be held before the child exists; otherwise two
+	 * concurrent starts both observe the same free slot.
+	 */
+	async #admit(): Promise<number> {
+		const previous = this.#admission;
+		const gate = Promise.withResolvers<void>();
+		this.#admission = gate.promise;
+		await previous;
+		try {
+			if (!(await this.#ensureCapacity())) throw this.#capacityError();
+			const reservation = ++this.#nextReservation;
+			this.#reservations.add(reservation);
+			return reservation;
+		} finally {
+			gate.resolve();
+		}
+	}
+
+	/** Drop one admission slot; safe to call twice and after registration. */
+	#releaseReservation(reservation: number): void {
+		this.#reservations.delete(reservation);
+	}
+
 	/** Free one slot per attempt; a candidate may turn busy between scan and release. */
 	async #ensureCapacity(): Promise<boolean> {
 		for (let attempt = 0; attempt <= this.#children.size; attempt += 1) {
-			if (this.#children.size < this.#maxConcurrent) return true;
+			if (this.#residentCount() < this.#maxConcurrent) return true;
 			if (!(await this.#evictIdleChild())) break;
 		}
-		return this.#children.size < this.#maxConcurrent;
+		return this.#residentCount() < this.#maxConcurrent;
 	}
 
 	/**
@@ -637,6 +698,7 @@ export class AgentPortService {
 	 */
 	#capacityError(): Error {
 		const residents = [...this.#children.values()];
+		const starting = this.#reservations.size;
 		const lines = residents.length === 0
 			? ["  (no resident children)"]
 			: residents.map((child) => {
@@ -648,7 +710,7 @@ export class AgentPortService {
 		return new Error(
 			[
 				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
-				`resident children (${residents.length} of ${this.#maxConcurrent}):`,
+				`resident children (${residents.length} of ${this.#maxConcurrent}${starting === 0 ? "" : `, ${starting} starting`}):`,
 				...lines,
 				"call agentport_release({ childId }) to stop a resident process now; a released child keeps its transcript and terminal fact, and agentport_send cold-resumes it.",
 				...(hint === "" ? [] : [hint]),
@@ -734,73 +796,88 @@ export class AgentPortService {
 		if (adapter.resume === undefined) {
 			throw new Error(`agentport: adapter "${record.adapter}" cannot resume`);
 		}
-		// A cold resume starts a product process too, so it competes for the same
-		// resident slots as a fresh start.
-		if (!(await this.#ensureCapacity())) throw this.#capacityError();
-		const stored = await this.#ctx.sessionPersistence.open(SessionId(childId), "write");
-		const read = await stored.read(0);
-		const events: SessionEvent[] = [...read.events];
-		const session = this.#ctx.sessions.prepare(SessionId(childId), {
-			eventState: read.eventState,
-			seed: events,
-			meta: stored.header,
-			inheritedEventCount: stored.inheritedEventCount,
-		});
-		const baseRuntime = this.#runtimeFor(record.adapter, record.harness);
-		const runtime: ProviderRuntimeOptions = {
-			...baseRuntime,
-			...(record.model === undefined ? {} : { model: record.model }),
-			...(record.reasoningEffort === undefined ? {} : { reasoningEffort: record.reasoningEffort }),
-			...(record.runtime ?? {}),
-		};
-		const remote = await adapter.resume(
-			runtime,
-			record.remoteId,
-			record.cwd,
-		).catch(async (error: unknown) => {
-			await stored.close().catch(() => undefined);
-			throw error;
-		});
-		if (this.#disposed) {
-			await adapter.dispose(remote).catch(() => undefined);
-			await stored.close().catch(() => undefined);
-			throw new Error("agentport: service is disposed");
-		}
-		const agent = new BridgeAgent(
-			this.#ctx,
-			session,
-			adapter,
-			remote,
-			runtime,
-		);
-		const detachSession = agent.ctx.sessions.enter(session);
-		let detachAgent: () => void;
+		// A cold resume starts a product process too, so it reserves the same slot
+		// as a fresh start until the restored child is registered.
+		let reservation: number | undefined;
 		try {
-			agent.ctx.sessions.announce(session);
-			detachAgent = this.#ctx.agents.register(agent);
+			const admitted = await this.#admit();
+			reservation = admitted;
+			const stored = await this.#ctx.sessionPersistence.open(SessionId(childId), "write");
+			const read = await stored.read(0);
+			const events: SessionEvent[] = [...read.events];
+			const session = this.#ctx.sessions.prepare(SessionId(childId), {
+				eventState: read.eventState,
+				seed: events,
+				meta: stored.header,
+				inheritedEventCount: stored.inheritedEventCount,
+			});
+			const baseRuntime = this.#runtimeFor(record.adapter, record.harness);
+			const runtime: ProviderRuntimeOptions = {
+				...baseRuntime,
+				...(record.model === undefined ? {} : { model: record.model }),
+				...(record.reasoningEffort === undefined ? {} : { reasoningEffort: record.reasoningEffort }),
+				...(record.runtime ?? {}),
+			};
+			const remote = await adapter.resume(
+				runtime,
+				record.remoteId,
+				record.cwd,
+			).catch(async (error: unknown) => {
+				await stored.close().catch(() => undefined);
+				throw error;
+			});
+			if (this.#disposed) {
+				await adapter.dispose(remote).catch(() => undefined);
+				await stored.close().catch(() => undefined);
+				throw new Error("agentport: service is disposed");
+			}
+			const agent = new BridgeAgent(
+				this.#ctx,
+				session,
+				adapter,
+				remote,
+				runtime,
+			);
+			const detachSession = agent.ctx.sessions.enter(session);
+			let detachAgent: () => void;
+			try {
+				agent.ctx.sessions.announce(session);
+				detachAgent = this.#ctx.agents.register(agent);
+			} catch (error) {
+				await adapter.dispose(remote).catch(() => undefined);
+				await stored.close().catch(() => undefined);
+				detachSession();
+				throw error;
+			}
+			const restoredRecord: AgentPortChildRecord = remote.remoteId === record.remoteId
+				? record
+				: { ...record, remoteId: remote.remoteId };
+			if (restoredRecord !== record) await this.#registry.set(restoredRecord).catch(() => undefined);
+			const restored: LiveChild = {
+				agent,
+				record: restoredRecord,
+				detachAgent,
+				detachSession,
+				stored,
+				ready: Promise.resolve(),
+				published: true,
+				lastActivityAt: Date.now(),
+			};
+			agent.setTerminalFact(restoredRecord.terminal);
+			this.#children.set(childId, restored);
+			this.#releaseReservation(admitted);
+			if (this.#releaseAfterRestore.delete(childId)) {
+				// Release was requested while the product session was still resuming;
+				// honour it when the pending turn settles.
+				restored.releaseRequested = true;
+			}
+			return restored;
 		} catch (error) {
-			await adapter.dispose(remote).catch(() => undefined);
-			await stored.close().catch(() => undefined);
-			detachSession();
+			this.#releaseAfterRestore.delete(childId);
 			throw error;
+		} finally {
+			if (reservation !== undefined) this.#releaseReservation(reservation);
 		}
-		const restoredRecord: AgentPortChildRecord = remote.remoteId === record.remoteId
-			? record
-			: { ...record, remoteId: remote.remoteId };
-		if (restoredRecord !== record) await this.#registry.set(restoredRecord).catch(() => undefined);
-		const restored: LiveChild = {
-			agent,
-			record: restoredRecord,
-			detachAgent,
-			detachSession,
-			stored,
-			ready: Promise.resolve(),
-			published: true,
-			lastActivityAt: Date.now(),
-		};
-		agent.setTerminalFact(restoredRecord.terminal);
-		this.#children.set(childId, restored);
-		return restored;
 	}
 
 	async #refreshTerminal(child: LiveChild): Promise<void> {

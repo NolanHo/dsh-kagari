@@ -35,8 +35,10 @@ class FakeAdapter implements ExternalAdapter {
 	readonly disposeCalls: string[] = [];
 	readonly prompts: ContentBlock[][] = [];
 	holdOpen = false;
+	holdResume = false;
 	#next = 0;
 	#pending: Array<() => void> = [];
+	#pendingResume: Array<() => void> = [];
 
 	async available(): Promise<boolean> {
 		return true;
@@ -48,7 +50,21 @@ class FakeAdapter implements ExternalAdapter {
 
 	async resume(_options: ProviderRuntimeOptions, remoteId: string): Promise<ExternalSession> {
 		this.resumeCalls.push(remoteId);
+		if (this.holdResume) {
+			await new Promise<void>((resolve) => {
+				this.#pendingResume.push(resolve);
+			});
+		}
 		return { remoteId, cwd: "/tmp" };
+	}
+
+	get pendingResumes(): number {
+		return this.#pendingResume.length;
+	}
+
+	finishResume(): void {
+		this.holdResume = false;
+		for (const resolve of this.#pendingResume.splice(0)) resolve();
 	}
 
 	async *prompt(
@@ -477,6 +493,86 @@ describe("capacity failure", () => {
 		const second = await delegate(h, "second");
 		expect(h.service.get(second) !== undefined).toBe(true);
 		await h.service.get(second)!.agent.whenIdle();
+		await h.service.disposeAll();
+	});
+});
+
+describe("concurrent admission", () => {
+	it("admits exactly one of two concurrent starts at the cap", async () => {
+		const h = await harness(1, 0);
+		// Keep the admitted child busy so nothing is evictable during the race.
+		h.adapter.holdOpen = true;
+		const results = await Promise.allSettled([delegate(h, "first"), delegate(h, "second")]);
+		const fulfilled = results.filter(
+			(result): result is PromiseFulfilledResult<string> => result.status === "fulfilled",
+		);
+		expect(fulfilled).toHaveLength(1);
+		expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+		// The loser never created a child session or a registry record, so the pool
+		// holds one product process, not two.
+		expect(h.sessions.size).toBe(1);
+		expect(h.registry.list()).toHaveLength(1);
+		expect(h.service.get(fulfilled[0].value) !== undefined).toBe(true);
+
+		await expect(delegate(h, "third")).rejects.toThrow(
+			/agentport: concurrency limit reached \(1 live children\)/,
+		);
+		h.adapter.finishPending();
+		await h.service.get(fulfilled[0].value)!.agent.whenIdle();
+		await h.service.disposeAll();
+	});
+
+	it("counts an in-flight cold resume against the cap", async () => {
+		const h = await harness(1, 0);
+		const first = await delegate(h, "first");
+		await h.service.get(first)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(first)?.terminal !== undefined)).toBe(true);
+		expect(await h.service.release(h.parent, first)).toEqual({
+			released: true,
+			state: "released",
+		});
+		expect(h.service.get(first)).toBeUndefined();
+
+		h.adapter.holdResume = true;
+		const sending = h.service.send(h.parent, first, [{ type: "text", text: "again" }]);
+		expect(await until(() => h.adapter.pendingResumes === 1)).toBe(true);
+		// The resume owns the only slot while it runs, so a fresh start must not
+		// slip past it and end up as a second resident.
+		await expect(delegate(h, "second")).rejects.toThrow(/concurrency limit reached/);
+		expect(h.sessions.size).toBe(1);
+		h.adapter.finishResume();
+		await sending;
+		await h.service.get(first)!.agent.whenIdle();
+		expect(h.service.get(first) !== undefined).toBe(true);
+		await h.service.disposeAll();
+	});
+});
+
+describe("release during a cold resume", () => {
+	it("applies a release requested while the product session was resuming", async () => {
+		const h = await harness(2, 0);
+		const childId = await delegate(h, "restored child");
+		await h.service.get(childId)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(childId)?.terminal !== undefined)).toBe(true);
+		expect(await h.service.release(h.parent, childId)).toEqual({
+			released: true,
+			state: "released",
+		});
+		expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+
+		h.adapter.holdResume = true;
+		const sending = h.service.send(h.parent, childId, [{ type: "text", text: "again" }]);
+		expect(await until(() => h.adapter.pendingResumes === 1)).toBe(true);
+		expect(await h.service.release(h.parent, childId)).toEqual({
+			released: false,
+			state: "starting",
+		});
+
+		h.adapter.finishResume();
+		await sending;
+		expect(await until(() => h.service.get(childId) === undefined)).toBe(true);
+		expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1"]);
+		expect(h.registry.get(childId)?.terminal?.output).toBe("done");
 		await h.service.disposeAll();
 	});
 });

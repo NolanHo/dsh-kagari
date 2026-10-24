@@ -260,6 +260,11 @@ Release is explicit and reclaims capacity without destroying the child:
   (first turn and every follow-up) stops the process once the turn settles.
 - Idle timers and LRU admission call the same release path, so every route
   leaves the same durable state.
+- Admission is serialized and reserves the slot before a product process
+  starts, so concurrent starts and cold resumes cannot exceed `maxConcurrent`;
+  the reservation becomes the resident entry once the child is registered.
+- A release requested while a cold resume is in flight is recorded and applied
+  when the resumed child's pending turn settles.
 - A capacity failure is diagnostic: it names the limit, every resident
   (`childId`, `status`, `idleMs`, `label`, `adapter`), the release command, and
   the configured adapter and harness ids.

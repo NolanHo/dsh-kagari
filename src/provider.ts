@@ -72,10 +72,21 @@ export class AgentPortProvider implements SubagentProvider {
 			directModel !== undefined &&
 			(this.allowedModels === undefined || !this.allowedModels.includes(directModel))
 		) {
-			// A caller-selected model is authorized here; a catalog model arrives
-			// through agentport.model and was authorized at load by Config.models.
+			// A bare caller-selected model is authorized here; a deployment model
+			// (AgentPort catalog or a role alias) carries its authorization in the
+			// per-call envelope, but the provider still enforces a configured
+			// allowlist so an alias cannot escape it.
 			throw new Error(
 				`agentport/model-not-allowed: model "${directModel}" is not allowed for adapter "${this.adapter.id}"`,
+			);
+		}
+		if (
+			runModel !== undefined &&
+			this.allowedModels !== undefined &&
+			!this.allowedModels.includes(runModel)
+		) {
+			throw new Error(
+				`agentport/model-not-allowed: model "${runModel}" is not allowed for adapter "${this.adapter.id}" (allowed: ${this.allowedModels.join(", ")})`,
 			);
 		}
 		const model = runModel ?? directModel;

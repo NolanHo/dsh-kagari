@@ -73,10 +73,11 @@ DSH parent session
 
 ## Residency and capacity
 
-`maxConcurrent` bounds resident product processes, not durable children. The
-bound is best-effort: admission is serialized per call, so concurrent starts and
-processes that are still shutting down can briefly push the resident count over
-it. A child releases its process in four cases:
+`maxConcurrent` bounds resident product processes, not durable children.
+Admission is serialized and reserves a slot before a product process starts, so
+concurrent starts and cold resumes cannot oversubscribe the pool; a process that
+is still shutting down can briefly overlap its replacement. A child releases its
+process in four cases:
 
 - its host-managed activation closes (the host disposes the run after the turn
   settles);
@@ -108,7 +109,9 @@ configured adapters: omp, dsh; harnesses: reviewer
 `agentport_release` returns `{ childId, released, state }` where `state` is
 `released` (no resident process remains), `running` (release armed; it happens
 when the turn settles), `starting` (publication or a cold resume is still in
-flight), or `native` (no AgentPort record — nothing to release).
+flight), or `native` (no AgentPort record — nothing to release). The request is
+standing: it fires when the child's current work settles, and a release
+requested while a cold resume is in flight applies once that resume's turn ends.
 
 `idleTimeoutMs: 0` disables the idle timer. Managed runs still stop their
 process when the activation closes, but direct `agentport_delegate` children
@@ -195,10 +198,12 @@ dispatch resolves the backend from `models`.
 
 Per-call model gating still exists on the native provider path: add
 `allowedModels: [...]` under a provider entry to permit a `subagent` tool row's
-model override. External providers reject a model when the list is absent or
-does not include it. `allowedReasoningEfforts` is reserved for adapters that
-support per-call effort; `dsh` passes effort through the host's native
-`agentOptions`.
+bare model override. A deployment model — an AgentPort catalog entry or a role
+alias passed through `agentOptions.agentport.model` — must also stay inside a
+configured `allowedModels` list; when a provider declares no list, deployment
+models are trusted while a bare caller-selected model is rejected.
+`allowedReasoningEfforts` is reserved for adapters that support per-call effort;
+`dsh` passes effort through the host's native `agentOptions`.
 
 `harnesses` are named external execution profiles. A catalog entry selects one
 with `harness`; the native `subagent` provider path can still pass

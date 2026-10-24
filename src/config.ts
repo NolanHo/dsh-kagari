@@ -121,11 +121,6 @@ export function adapterEnabled(id: string, config: Config): boolean {
 	return config.providers[id]?.enabled ?? DEFAULT_ENABLED[id] ?? false;
 }
 
-/** The configured default external adapter, falling back to OMP. */
-export function defaultAdapter(config: Config): string {
-	return config.defaultAdapter ?? "omp";
-}
-
 const DEFAULTS: Record<string, { command: string; args: string[] }> = {
 	omp: { command: "omp", args: ["--mode", "rpc"] },
 	codex: { command: "codex", args: ["app-server", "--stdio"] },
