@@ -479,18 +479,27 @@ test('shares one admission judgement between the bash hook and wait probes', asy
 test('aborting during a file scan is an abort, not a satisfied wait', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'kagari-wait-abort-'))
   try {
-    // Large enough that the bounded scan yields between chunks; the signal is
-    // aborted while the scan is in flight.
-    writeFileSync(join(dir, 'big.log'), `${'x'.repeat(1024 * 1024)}\n`.repeat(16) + 'READY\n')
+    writeFileSync(join(dir, 'scan.log'), 'first\nsecond\n')
     const h = harness({ cwd: dir })
-    const controller = new AbortController()
-    const pending = h.tools.get('wait_for').execute({
-      condition: { kind: 'file', path: 'big.log', contains: 'READY' },
+    // Deterministic signal double: the wait loop checks `aborted` before the
+    // next scan chunk; the fourth check is the scan's second loop iteration,
+    // which can only be reached after the first chunk was read.
+    let checks = 0
+    let abortedAt
+    const signal = {
+      get aborted() {
+        checks += 1
+        if (checks < 4) return false
+        abortedAt ??= checks
+        return true
+      },
+    }
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'file', path: 'scan.log', contains: 'READY' },
       timeout_ms: 5_000,
       interval_ms: 250,
-    }, exec(controller.signal))
-    setTimeout(() => controller.abort(), 2)
-    const out = await pending
+    }, exec(signal))
+    assert.equal(abortedAt, 4, 'abort must land inside the scan, after its first read')
     assert.equal(out.aborted, true)
     assert.equal(out.satisfied, false)
     assert.equal(out.timedOut, false)
