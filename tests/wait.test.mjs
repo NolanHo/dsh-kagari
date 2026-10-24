@@ -195,6 +195,196 @@ test('waits for a probe command stdout regex', async () => {
   assert.equal(out.last.exitCode, 3)
 })
 
+test('matches an anchored pattern against newline-terminated stdout', async () => {
+  // Repro: `print()`/`echo` end the stream with a newline, and `^200$` is the
+  // natural way to say "exactly this value" — it must not need a whitespace
+  // escape hatch to match a healthy probe.
+  const h = harness({ results: [{ exitCode: 0, stdout: '200\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'probe healthz', expectRegex: '^200$' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(out.attempts, 1)
+  assert.equal(out.last.stdoutTail, '200\n', 'the observation keeps the raw output')
+})
+
+test('folds whitespace before matching a literal substring', async () => {
+  const h = harness({
+    results: [
+      { exitCode: 0, stdout: 'warming\n' },
+      { exitCode: 0, stdout: 'status:\n  ready\n' },
+    ],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', contains: 'status: ready' },
+    timeout_ms: 2_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(out.attempts, 2)
+})
+
+test('folds the expected substring the same way as the output', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'status: ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', contains: '  status:\n ready  ' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+})
+
+test('folding the needle does not turn a miss into a match', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'status\nready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', contains: '  status:\n ready  ' },
+    timeout_ms: 300,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, false, 'the folded needle is "status: ready", not "status ready"')
+  assert.equal(out.timedOut, true)
+})
+
+test('keeps the needle edge whitespace as a boundary', async () => {
+  const delimited = harness({ results: [{ exitCode: 0, stdout: 'HTTP 1200\n' }] })
+  const missed = await delimited.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'curl -s -o /dev/null -w "%{http_code}" http://x/', contains: ' 200 ' },
+    timeout_ms: 300,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(missed.satisfied, false, 'the tail of "1200" must not satisfy a delimited 200')
+  assert.equal(missed.timedOut, true)
+
+  const edge = harness({ results: [{ exitCode: 0, stdout: '200\n' }] })
+  const hit = await edge.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'curl -s -o /dev/null -w "%{http_code}" http://x/', contains: ' 200 ' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(hit.satisfied, true, 'the edge of the output still counts as a delimiter')
+})
+
+test('keeps a pattern that targets raw whitespace matching', async () => {
+  // Backward compatibility: a caller's pattern may describe the text as printed
+  // (its own newline, tab, or run of spaces) rather than the folded form.
+  const newline = harness({ results: [{ exitCode: 0, stdout: 'ready\n' }] })
+  const rawNewline = await newline.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', expectRegex: 'ready\n' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(rawNewline.satisfied, true)
+  assert.equal(rawNewline.attempts, 1)
+
+  const columns = harness({ results: [{ exitCode: 0, stdout: 'READY   1\n' }] })
+  const rawColumns = await columns.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'kubectl get pod -o wide', expectRegex: 'READY {3}1' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(rawColumns.satisfied, true, 'a run of spaces in the pattern still matches the printed columns')
+
+  const tabbed = harness({ results: [{ exitCode: 0, stdout: 'a\tb\n' }] })
+  const rawTab = await tabbed.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', expectRegex: 'a\tb' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(rawTab.satisfied, true)
+})
+
+test('does not let a pattern cross a line break', async () => {
+  // The trim covers the trailing newline only: collapsing line breaks inside the
+  // text would let `.` reach the next line and release a pending wait early.
+  const h = harness({ results: [{ exitCode: 0, stdout: 'status: pending\nnode ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', expectRegex: '^status: .*ready' },
+    timeout_ms: 300,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, false, '".*" must not reach across the line break')
+  assert.equal(out.timedOut, true)
+})
+
+test('matches a multi-line pattern while ignoring the trailing newline', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'status:\n  ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', expectRegex: '^status:\n  ready$' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(out.attempts, 1)
+})
+
+test('keeps literal matching case-sensitive', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'READY\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', contains: 'ready' },
+    timeout_ms: 300,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, false)
+  assert.equal(out.timedOut, true)
+})
+
+test('treats a lone exit code as the whole predicate', async () => {
+  const ok = harness({ results: [{ exitCode: 0, stdout: 'noise\n' }] })
+  const satisfied = await ok.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -q ready state' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(satisfied.satisfied, true)
+  assert.equal(satisfied.attempts, 1)
+
+  const notOk = harness({ results: [{ exitCode: 3, stdout: 'ready\n' }] })
+  const timedOut = await notOk.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -q ready state' },
+    timeout_ms: 300,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(timedOut.satisfied, false)
+  assert.equal(timedOut.timedOut, true)
+  assert.equal(timedOut.last.exitCode, 3)
+})
+
+test('requires every stated command clause to hold, including contains', async () => {
+  const h = harness({ results: [{ exitCode: 1, stdout: 'ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: {
+      kind: 'command',
+      command: 'cat state',
+      expectExit: 1,
+      expectRegex: '^ready$',
+      contains: 'ready',
+    },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(out.attempts, 1)
+})
+
+test('a satisfied pattern does not excuse an unsatisfied literal clause', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: {
+      kind: 'command',
+      command: 'cat state',
+      expectExit: 0,
+      expectRegex: '^ready$',
+      contains: 'healthy',
+    },
+    timeout_ms: 300,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, false, 'every stated clause must hold, not just one of them')
+  assert.equal(out.timedOut, true)
+})
+
 test('requires every stated command clause to hold', async () => {
   const h = harness({ results: [{ exitCode: 1, stdout: 'ready\n' }] })
   const out = await h.tools.get('wait_for').execute({
@@ -277,6 +467,14 @@ test('rejects malformed conditions and options before polling', async () => {
   await assert.rejects(
     wait.execute({ condition: { kind: 'command', command: 'true', expectRegex: '(' } }, exec()),
     /not a valid regular expression/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true', contains: '   ' } }, exec()),
+    /condition.contains must be a non-empty string/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true', contains: 200 } }, exec()),
+    /condition.contains must be a non-empty string/,
   )
   await assert.rejects(wait.execute({ condition: { kind: 'pid', pid: 0 } }, exec()), /condition.pid/)
   await assert.rejects(wait.execute({ condition: { kind: 'sleep', ms: -1 } }, exec()), /condition.ms/)

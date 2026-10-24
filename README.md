@@ -214,17 +214,31 @@ job、每条都发完成通知的轮询。等待期间不产生额外对话轮�
 
 ```json
 {"condition": {"kind": "file", "path": "/tmp/run.log", "minLines": 12}, "timeout_ms": 1800000}
+{"condition": {"kind": "command", "command": "grep -q 'step: 12' /tmp/run.log", "expectExit": 0}}
+{"condition": {"kind": "command", "command": "ssh node 'journalctl -u app -n 20 --no-pager'", "contains": "listening on"}}
 {"condition": {"kind": "command", "command": "grep -c step: /tmp/run.log", "expectRegex": "^[1-9]"}}
 {"condition": {"kind": "pid", "pid": 12345}}
 {"condition": {"kind": "sleep", "ms": 30000}}
 ```
 
 - `file`：`path` 相对 session cwd 解析；`exists`（默认 true）、`minLines`
-  （完整行数，`wc -l` 语义）、`contains`（字面子串），写出的子句必须全部满足；
+  （完整行数，`wc -l` 语义）、`contains`（字面子串，匹配**原始文件内容**、
+  区分大小写，不做空白归一化），写出的子句必须全部满足；
   `exists: false` 等待路径消失，不能与另外两者组合。
 - `command`：每轮通过 `ctx.shell` 执行一次探测命令，单轮超时取
-  `min(30s, 剩余等待预算)`，探测超出预算即按外层超时返回；`expectRegex` 匹配
-  stdout；没有 `expectRegex` 时 `expectExit` 默认 0，两个都写则都要满足。
+  `min(30s, 剩余等待预算)`，探测超出预算即按外层超时返回。
+  stdout 的**尾部空白**（含 `print()` / `echo` 补的换行、CR）在匹配时忽略，
+  文本内部原样保留，所以 `^200$` 能命中 `200\n`，而 `.` 不会跨行；`last` 观察里
+  保存的是原始输出，供诊断。
+  三个子句写出的都必须满足：`expectExit`（退出码）、`contains`（字面子串，
+  区分大小写；needle 与 stdout 都做**内部**空白折叠——连续空白含换行折叠成一个
+  空格，所以跨行片段也能命中；needle **自身的首尾空白保留为边界**，`" 200 "`
+  命中被空格隔开的 200，不会命中 `HTTP 1200` 的尾部）、`expectRegex`（JS 正则，
+  **原样或去掉尾随空白的 stdout 任一匹配即可**——写 `\n`、`\t`、连续空格的旧
+  正则照旧有效，多行正则内部的换行也不会被折叠）；
+  一个都不写时只要求退出码为 0。**推荐让探测命令自己判断**（`grep -q`、
+  `curl -sf`、`test -f`），用 `expectExit` 收口；需要匹配输出时优先 `contains`，
+  正则只用于真正需要分支的情况。
   探测命令同样过 kagari admission（注入 `kagariAdmission` 服务的同一份判定）：
   forbidden 规则直接拒绝、不执行；held 规则也拒绝（等待探针里没有 job 可
   bypass）。

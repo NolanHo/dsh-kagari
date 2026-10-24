@@ -105,6 +105,37 @@ function boundedTail(text) {
   return text.length <= TAIL_CHARS ? text : text.slice(-TAIL_CHARS)
 }
 
+/**
+ * Fold text to a whitespace-neutral form for literal matching.
+ *
+ * Probe output is a display of state, not data: `print()`/`echo` end the stream
+ * with a newline, and a status word may sit on its own indented line. Runs of
+ * whitespace (newlines, the CR of a CRLF terminal, tabs) collapse to one space
+ * and both ends are trimmed, so a literal segment means the same thing whatever
+ * line endings and indentation the probe produces. Regular-expression clauses
+ * deliberately do not use this fold: collapsing line breaks would let `.` cross
+ * them and release a wait early. The observation keeps the raw text either way.
+ * @param text - captured stdout.
+ * @returns the folded text.
+ */
+function foldWhitespace(text) {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Fold whitespace runs while keeping the text's own edges.
+ *
+ * A caller's literal needle may use leading or trailing whitespace as a
+ * boundary (" 200 " is not the tail of "HTTP 1200"). Folding without trimming
+ * keeps that intent, and the observation is padded with one space on each side
+ * when matched so an edge occurrence still counts.
+ * @param text - the caller's literal needle.
+ * @returns the folded text with its edge whitespace intact.
+ */
+function foldWhitespaceKeepingEdges(text) {
+  return text.replace(/\s+/g, ' ')
+}
+
 /** True while the pid exists (EPERM still proves the process exists). */
 function processAlive(pid) {
   try {
@@ -211,6 +242,9 @@ async function probeFile(condition, cwd, signal) {
 function prepareCommand(ctx, condition, exec, cwd) {
   const command = requireString(condition, 'command')
   const expectExit = optionalInteger(condition, 'expectExit', 0)
+  const contains = condition.contains === undefined
+    ? undefined
+    : foldWhitespaceKeepingEdges(requireString(condition, 'contains'))
   const expectRegex = condition.expectRegex
   if (expectRegex !== undefined && (typeof expectRegex !== 'string' || expectRegex === '')) {
     throw invalid('condition.expectRegex must be a non-empty string')
@@ -262,12 +296,20 @@ function prepareCommand(ctx, condition, exec, cwd) {
     const stdout = typeof result.stdout?.text === 'string' ? result.stdout.text : ''
     const stderr = typeof result.stderr?.text === 'string' ? result.stderr.text : ''
     const clauses = []
-    if (regex === undefined) {
-      clauses.push(result.exitCode === (expectExit ?? 0))
-    } else {
-      if (expectExit !== undefined) clauses.push(result.exitCode === expectExit)
-      clauses.push(regex.test(stdout))
-    }
+    if (expectExit !== undefined) clauses.push(result.exitCode === expectExit)
+    // The padding keeps a needle's own edge whitespace meaningful: " 200 "
+    // matches a delimited 200 at either end of the output, not the tail of
+    // "HTTP 1200".
+    if (contains !== undefined) clauses.push(` ${foldWhitespace(stdout)} `.includes(contains))
+    // Trailing whitespace is not part of the text, but text INSIDE it stays
+    // literal: trimming the end lets `^200$` match `200\n` without folding line
+    // breaks, which would let `.` cross them and release a wait early. A pattern
+    // may also target the printed text (its own trailing newline); the trim can
+    // only add matches for an existing caller.
+    if (regex !== undefined) clauses.push(regex.test(stdout) || regex.test(stdout.trimEnd()))
+    // No clause means the exit code alone decides: a probe that answers with a
+    // status ("grep -q", "curl -sf", "test -f") needs no output parsing at all.
+    if (clauses.length === 0) clauses.push(result.exitCode === 0)
     return {
       satisfied: clauses.every(Boolean),
       timedOut: result.timedOut === true,
@@ -364,7 +406,7 @@ function parameters() {
               path: { type: 'string', description: 'File path; a relative path resolves from the session working directory.' },
               exists: { type: 'boolean', description: 'Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains.' },
               minLines: { type: 'integer', description: 'Minimum completed-line count (newline characters, wc -l semantics).' },
-              contains: { type: 'string', description: 'Literal substring that must appear in the file.' },
+              contains: { type: 'string', description: 'Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding).' },
             },
           },
           {
@@ -374,8 +416,9 @@ function parameters() {
             properties: {
               kind: { type: 'string', const: 'command' },
               command: { type: 'string', description: 'Probe command, run through the host shell once per poll.' },
-              expectExit: { type: 'integer', description: 'Expected exit code. Defaults to 0 when expectRegex is absent; with expectRegex, both must hold.' },
-              expectRegex: { type: 'string', description: 'Regular expression that must match stdout; with expectExit both must hold.' },
+              expectExit: { type: 'integer', description: 'Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate.' },
+              contains: { type: 'string', description: 'Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring\'s own leading/trailing whitespace stays a boundary: " 200 " matches a delimited 200, not the tail of "HTTP 1200". Prefer this over a regular expression.' },
+              expectRegex: { type: 'string', description: 'Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals.' },
             },
           },
           {
@@ -450,6 +493,7 @@ export function apply(ctx) {
     name: 'wait_for',
     description:
       'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
+      + 'A probe command answers through its exit code (let the probe decide: `grep -q`, `curl -sf`, `test -f`) or through stdout: trailing whitespace is ignored for matching, so `^200$` matches `200\\n`, and `contains` also ignores the whitespace layout inside. '
       + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
       + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
     parameters: parameters(),
