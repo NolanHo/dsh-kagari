@@ -118,7 +118,7 @@ function processAlive(pid) {
  * clause holds; the scan itself is bounded.
  * @returns {Promise<{lineCount: number, bytes: number, truncated: boolean, contains: boolean}>}
  */
-async function scanFile(target, minLines, needle) {
+async function scanFile(target, minLines, needle, signal) {
   let lineCount = 0
   let bytes = 0
   let found = needle === undefined
@@ -129,6 +129,7 @@ async function scanFile(target, minLines, needle) {
   try {
     const buffer = Buffer.allocUnsafe(SCAN_CHUNK_BYTES)
     for (;;) {
+      if (signal?.aborted === true) return { aborted: true }
       const remaining = SCAN_LIMIT_BYTES - bytes
       if (remaining <= 0) {
         truncated = true
@@ -160,7 +161,7 @@ async function scanFile(target, minLines, needle) {
 }
 
 /** Probe a file condition once. */
-async function probeFile(condition, cwd) {
+async function probeFile(condition, cwd, signal) {
   const target = isAbsolute(condition.path) ? condition.path : resolve(cwd, condition.path)
   let info
   try {
@@ -169,6 +170,7 @@ async function probeFile(condition, cwd) {
     if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error
     return { satisfied: condition.exists === false, last: { path: target, exists: false } }
   }
+  if (signal?.aborted === true) return { aborted: true }
   if (condition.exists === false) {
     return { satisfied: false, last: { path: target, exists: true, bytes: info.size } }
   }
@@ -178,7 +180,8 @@ async function probeFile(condition, cwd) {
   if (!info.isFile()) {
     return { satisfied: false, last: { path: target, exists: true, bytes: info.size, lineCount: 0 } }
   }
-  const scanned = await scanFile(target, condition.minLines, condition.contains)
+  const scanned = await scanFile(target, condition.minLines, condition.contains, signal)
+  if (scanned.aborted === true) return { aborted: true }
   const satisfied = (condition.minLines === undefined || scanned.lineCount >= condition.minLines)
     && (condition.contains === undefined || scanned.contains)
   return {
@@ -293,7 +296,7 @@ function prepareWaiter(ctx, condition, exec, cwd) {
       if (exists === false && (minLines !== undefined || condition.contains !== undefined)) {
         throw invalid('condition.exists:false cannot be combined with "minLines" or "contains"')
       }
-      return () => probeFile(condition, cwd)
+      return () => probeFile(condition, cwd, exec.signal)
     }
     case 'command':
       return prepareCommand(ctx, condition, exec, cwd)
@@ -548,7 +551,9 @@ export function apply(ctx) {
         if (exec.signal?.aborted === true) return result(false, { aborted: true })
         attempts += 1
         const observation = await probe(0)
-        if (observation.aborted === true) return result(false, { aborted: true })
+        if (exec.signal?.aborted === true || observation.aborted === true) {
+          return result(false, { aborted: true })
+        }
         if (observation.last !== undefined) last = observation.last
         return result(false, { timedOut: true })
       }
@@ -559,7 +564,11 @@ export function apply(ctx) {
         if (remaining <= 0) return result(false, { timedOut: true })
         attempts += 1
         const observation = await probe(remaining)
-        if (observation.aborted === true) return result(false, { aborted: true })
+        // Abort wins over a satisfied observation: a cancelled probe must never
+        // report success or timeout.
+        if (exec.signal?.aborted === true || observation.aborted === true) {
+          return result(false, { aborted: true })
+        }
         if (observation.last !== undefined) last = observation.last
         // A probe that consumed its whole budget, or one that finished late, is
         // the outer timeout even when its own observation looked satisfied.

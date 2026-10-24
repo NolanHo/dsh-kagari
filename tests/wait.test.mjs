@@ -475,3 +475,27 @@ test('shares one admission judgement between the bash hook and wait probes', asy
   assert.deepEqual(executions, [], 'a forbidden probe must never reach the shell')
   assert.deepEqual(started, [])
 })
+
+test('aborting during a file scan is an abort, not a satisfied wait', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-wait-abort-'))
+  try {
+    // Large enough that the bounded scan yields between chunks; the signal is
+    // aborted while the scan is in flight.
+    writeFileSync(join(dir, 'big.log'), `${'x'.repeat(1024 * 1024)}\n`.repeat(16) + 'READY\n')
+    const h = harness({ cwd: dir })
+    const controller = new AbortController()
+    const pending = h.tools.get('wait_for').execute({
+      condition: { kind: 'file', path: 'big.log', contains: 'READY' },
+      timeout_ms: 5_000,
+      interval_ms: 250,
+    }, exec(controller.signal))
+    setTimeout(() => controller.abort(), 2)
+    const out = await pending
+    assert.equal(out.aborted, true)
+    assert.equal(out.satisfied, false)
+    assert.equal(out.timedOut, false)
+    assert.deepEqual(h.jobs, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
