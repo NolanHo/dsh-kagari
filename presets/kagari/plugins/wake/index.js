@@ -59,7 +59,9 @@ export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
       parent.followup(notice)
     } catch {
       // A failed enqueue is retried under backoff and eventually escalated.
+      ledger.markDirty()
       try { ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 }) } catch { /* retried by flush */ }
+      if (ledger.dirty) break
       continue
     }
     // One successful enqueue is terminal: the message is durable in the
@@ -170,12 +172,13 @@ export function apply(ctx, config = {}) {
           }
           if (settledAt === undefined || now - settledAt > windowMs) continue
           if (ledger.hasSettlement(id, turn, settledAt)) continue
+          const before = ledger.all().length
           ledger.recordPending({
             parentId, childId: id, settledAt,
             ...(turn === undefined ? {} : { turn }),
             outcome: 'unknown', stopReason: 'unknown',
           })
-          seeded += 1
+          if (ledger.all().length > before) seeded += 1
         } catch {
           // Unreadable session: skip; the ordinary read path still applies.
         } finally {

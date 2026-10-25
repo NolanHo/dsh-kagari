@@ -127,23 +127,13 @@ export class WakeLedger {
     const key = `${parentId}/${childId}/${turn ?? settledAt}`
     const existing = this.entries.get(key)
     if (existing !== undefined) return existing
-    {
+    if (turn === undefined) {
       // Ordering race: read() may confirm collection before a turn-less end
-      // event is indexed. A collection watermark (with a small grace) keeps
-      // already-read settlements from reopening.
+      // event is indexed. The watermark keeps already-read settlements from
+      // reopening; a genuine later settlement (beyond the grace) still lands.
       const watermark = this.watermarks.get(childId)
       if (typeof watermark === 'number' && settledAt <= watermark + 5_000) {
         return { parentId, childId, settledAt, status: 'collected', watermarkSkipped: true }
-      }
-      if (turn === undefined) {
-        const now = this.now()
-        for (const candidate of this.entries.values()) {
-          if (candidate.parentId === parentId && candidate.childId === childId
-            && candidate.status === 'collected' && typeof candidate.collectedAt === 'number'
-            && now - candidate.collectedAt <= 60_000) {
-            return candidate
-          }
-        }
       }
     }
     const entry = {

@@ -226,3 +226,41 @@ test('startup scan seeds a new turn even when an older entry exists', async () =
   const seeded = await h.api.scan(24 * 60 * 60 * 1000)
   assert.equal(seeded, 1)
 })
+
+test('a turn-keyed settlement is not suppressed by the watermark', () => {
+  const ledger = ledgerFor('turn-watermark')
+  ledger.markCollected('parent-1', 'child-1', 1)
+  const entry = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: Date.now(), turn: 2 })
+  assert.equal(entry.status, 'pending')
+  assert.ok(ledger.all().some(candidate => candidate.turn === 2 && candidate.status === 'pending'))
+})
+
+test('scan seeds a new turn and does not over-report skipped entries', async () => {
+  const ledger = ledgerFor('scan-count')
+  ledger.recordPending({ parentId: 'parent-1', childId: 'orphan-4', settledAt: 1, turn: 1 })
+  ledger.markCollected('parent-1', 'orphan-4', 1)
+  const h = harness()
+  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-4', parentSession: 'parent-1', createdAt: Date.now() } }]
+  h.ctx.sessionPersistence.open = async () => ({
+    header: { parentSession: 'parent-1' },
+    read: async () => ({ events: [{ type: 'turn/end', time: Date.now() - 1000, data: { turn: 2 } }] }),
+    close: async () => {},
+  })
+  const first = await h.api.scan(24 * 60 * 60 * 1000)
+  assert.equal(first, 1)
+  assert.equal(ledger.all().filter(entry => entry.turn === 2 && entry.status === 'pending').length, 1)
+  const second = await h.api.scan(24 * 60 * 60 * 1000)
+  assert.equal(second, 0)
+})
+
+test('an enqueue failure whose save also fails stops the rest of the tick', async () => {
+  const ledger = ledgerFor('fail-barrier')
+  const h = harness({ failDelivery: true })
+  await settle(h, ledger)
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-2', settledAt: Date.now() })
+  const realSave = ledger.save.bind(ledger)
+  ledger.save = () => { throw new Error('disk full') }
+  await wakeTick(h.ctx, ledger, { graceMs: 0 })
+  assert.equal(ledger.dirty, true)
+  ledger.save = realSave
+})
