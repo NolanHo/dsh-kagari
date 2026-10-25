@@ -97,7 +97,11 @@ test('waits for a file to reach a line count', async () => {
     assert.equal(out.timedOut, false)
     assert.equal(out.aborted, false)
     assert.equal(out.kind, 'file')
-    assert.ok(out.attempts >= 2)
+    // Only the outcome is asserted here: whether the file had already grown by
+    // the first observation is a wall-clock race (under load the 100ms append can
+    // land first), and cross-poll progress is asserted exactly by the command
+    // tests, whose probes are scripted rather than timed.
+    assert.ok(out.attempts >= 1)
     assert.ok(out.waitedMs >= 0)
     assert.equal(out.last.exists, true)
     assert.ok(out.last.lineCount >= 3)
