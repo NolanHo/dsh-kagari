@@ -33,18 +33,26 @@ function harness(options = {}) {
         runs.push(spec)
         const planned = options.results?.[Math.min(index, options.results.length - 1)]
         index += 1
-        if (options.throwOnExecute === true) throw new Error('probe failed to start')
+        if (options.throwOnExecute === true || options.throwOnExecuteIndex === index - 1) {
+          throw new Error('probe failed to start')
+        }
         const value = planned ?? { exitCode: 0, stdout: '', stderr: '' }
         const delay = value.delayMs ?? 0
         // Emulate the executor: a probe still running at its resolved deadline
-        // is killed and reports timedOut instead of its planned output.
-        const killed = delay > spec.timeoutMs
-        if (delay > 0) await new Promise(resolve => setTimeout(resolve, Math.min(delay, spec.timeoutMs)))
+        // is killed and reports timedOut instead of its planned output. A probe
+        // marked `ignoreTimeout` answers anyway, which is how a real executor can
+        // hand back output a moment after the deadline.
+        const killed = delay > spec.timeoutMs && value.ignoreTimeout !== true
+        if (options.clock !== undefined) {
+          options.clock.advance(delay)
+        } else if (delay > 0) {
+          await new Promise(resolve => setTimeout(resolve, Math.min(delay, spec.timeoutMs)))
+        }
         return {
           result: async () => ({
             exitCode: killed ? null : value.exitCode ?? 0,
             signal: killed ? 'SIGTERM' : value.signal ?? null,
-            timedOut: killed || value.timedOut === true,
+            timedOut: killed || value.timedOut === true || value.forceTimedOut === true,
             aborted: value.aborted === true,
             timeoutMs: spec.timeoutMs,
             stdout: { text: killed ? '' : value.stdout ?? '', truncated: false },
@@ -56,6 +64,23 @@ function harness(options = {}) {
   }
   applyWait(ctx)
   return { tools, jobs, runs }
+}
+
+/** Run `body` with `Date.now` following an explicit clock, so the probe loop's
+ * budget arithmetic is exact instead of raced against real timers. */
+async function withClock(body) {
+  const base = Date.now()
+  const realNow = Date.now
+  const clock = {
+    elapsed: 0,
+    advance(ms) { clock.elapsed += ms },
+  }
+  Date.now = () => base + clock.elapsed
+  try {
+    return await body(clock)
+  } finally {
+    Date.now = realNow
+  }
 }
 
 test('waits for a file to reach a line count', async () => {
@@ -74,7 +99,10 @@ test('waits for a file to reach a line count', async () => {
     assert.equal(out.timedOut, false)
     assert.equal(out.aborted, false)
     assert.equal(out.kind, 'file')
-    assert.ok(out.attempts >= 2)
+    // Only the outcome is asserted here: whether the file had already grown by
+    // the first observation is a wall-clock race (under load the 100ms append can
+    // land first), and cross-poll progress is asserted exactly by the command
+    // tests, whose probes are scripted rather than timed.
     assert.ok(out.waitedMs >= 0)
     assert.equal(out.last.exists, true)
     assert.ok(out.last.lineCount >= 3)
@@ -453,6 +481,313 @@ test('sleeps through a scheduler-owned delay', async () => {
   assert.equal(boundedOut.satisfied, false)
   assert.equal(boundedOut.timedOut, true)
   assert.ok(boundedOut.waitedMs < 1_000)
+})
+
+test('stops when the unless guard is satisfied before the condition', async () => {
+  // The producer dies while the awaited log line never appears: the wait must
+  // end with that fact instead of burning the whole budget.
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60)'], { stdio: 'ignore' })
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'pid', pid: child.pid },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.satisfied, false)
+  assert.equal(out.unlessMatched, true)
+  assert.equal(out.timedOut, false)
+  assert.equal(out.aborted, false)
+  assert.equal(out.unlessLast.pid, child.pid)
+  assert.equal(out.unlessLast.alive, false)
+  assert.ok(out.waitedMs < 5_000)
+  assert.equal(out.last.exitCode, 1, 'the condition observation survives next to the guard observation')
+  assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /unless/)
+  assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessMatched, true)
+})
+
+test('stops when an unless file appears', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-wait-unless-'))
+  try {
+    const h = harness({ cwd: dir, results: [{ exitCode: 1, stdout: '' }] })
+    const pending = h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'grep -q ready state' },
+      unless: { kind: 'file', path: 'stop.flag' },
+      timeout_ms: 5_000,
+      interval_ms: 40,
+    }, exec())
+    setTimeout(() => writeFileSync(join(dir, 'stop.flag'), 'stop\n'), 80)
+    const out = await pending
+    assert.equal(out.unlessMatched, true)
+    assert.equal(out.satisfied, false)
+    assert.equal(out.unlessLast.exists, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('lets a satisfied condition win over a guard that holds in the same poll', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-wait-tie-'))
+  try {
+    // The guard already holds, so only the ordering decides the outcome. The
+    // second scripted result is what a re-read would see if the guard ran first:
+    // unsatisfied, so a wrong order reports `unlessMatched` instead of success.
+    writeFileSync(join(dir, 'stop.flag'), 'stop\n')
+    const h = harness({
+      cwd: dir,
+      results: [
+        { exitCode: 0, stdout: 'ready\n' },
+        { exitCode: 1, stdout: '' },
+      ],
+    })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'cat state', contains: 'ready' },
+      unless: { kind: 'file', path: 'stop.flag' },
+      timeout_ms: 5_000,
+      interval_ms: 40,
+    }, exec())
+    assert.equal(out.satisfied, true)
+    assert.equal(out.unlessMatched, false)
+    assert.equal(out.unlessLast, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('does not consult the guard without a budget', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'ready\n' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cat state', contains: 'ready' },
+    unless: { kind: 'command', command: 'guard', expectExit: 0 },
+    timeout_ms: 0,
+  }, exec())
+  assert.equal(out.timedOut, true, 'the documented one-observation timeout still decides')
+  assert.equal(out.unlessMatched, false)
+  assert.equal(h.runs.length, 1, 'a zero budget runs the condition probe once and no guard')
+  assert.equal(h.runs[0].command, 'cat state')
+})
+
+test('charges the guard against the budget the condition left', async () => {
+  await withClock(async clock => {
+    const h = harness({
+      clock,
+      results: [
+        { delayMs: 400, exitCode: 1, stdout: '' },
+        { delayMs: 400, exitCode: 0, stdout: 'stop\n' },
+      ],
+    })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'cond', expectExit: 0 },
+      unless: { kind: 'command', command: 'guard', contains: 'stop' },
+      timeout_ms: 500,
+      interval_ms: 100,
+    }, exec())
+    assert.equal(out.unlessMatched, false, 'a guard hit that arrives past the deadline is the timeout')
+    assert.equal(out.timedOut, true)
+    assert.equal(h.runs.length, 2, 'exactly one condition probe and one guard probe')
+    assert.equal(h.runs[0].timeoutMs, 500)
+    assert.equal(h.runs[1].timeoutMs, 100, 'the guard gets exactly what the condition left')
+  })
+})
+
+test('treats a guard answer that lands past the deadline as the timeout', async () => {
+  await withClock(async clock => {
+    const h = harness({
+      clock,
+      results: [
+        { delayMs: 400, exitCode: 1, stdout: '' },
+        { delayMs: 200, exitCode: 0, stdout: 'stop\n', ignoreTimeout: true },
+      ],
+    })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'cond', expectExit: 0 },
+      unless: { kind: 'command', command: 'guard', contains: 'stop' },
+      timeout_ms: 500,
+      interval_ms: 100,
+    }, exec())
+    assert.equal(out.unlessMatched, false, 'a late answer is the timeout, not a stop')
+    assert.equal(out.timedOut, true)
+  })
+})
+
+test('stops on a command guard that succeeds inside the budget', async () => {
+  const h = harness({
+    results: [
+      { exitCode: 1, stdout: '' },
+      { exitCode: 0, stdout: 'gone\n' },
+      { exitCode: 1, stdout: '' },
+    ],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'cond', expectExit: 0 },
+    unless: { kind: 'command', command: 'guard', expectExit: 0 },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.unlessMatched, true)
+  assert.equal(out.attempts, 1)
+  assert.equal(h.runs[1].command, 'guard')
+})
+
+test('re-reads the condition once the guard fires', async () => {
+  // The producer can write the awaited line and exit between the condition poll
+  // and the guard poll; the guard then holds while the state was in fact reached.
+  const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await new Promise(resolve => exited.once('exit', resolve))
+  const h = harness({
+    results: [
+      { exitCode: 1, stdout: '' },
+      { exitCode: 0, stdout: 'step: 12\n' },
+    ],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -q "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'pid', pid: exited.pid },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.satisfied, true, 'a state reached before the producer died still wins')
+  assert.equal(out.unlessMatched, false)
+  assert.equal(h.runs.length, 2, 'one condition poll plus its post-guard re-read')
+  assert.equal(out.last.exitCode, 0)
+})
+
+test('does not let an unanswered re-read confirm the state', async () => {
+  const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await new Promise(resolve => exited.once('exit', resolve))
+  const h = harness({
+    results: [
+      { exitCode: 1, stdout: '' },
+      // Matches, but the executor reports that the probe hit its deadline.
+      { exitCode: 0, stdout: 'step: 12\n', forceTimedOut: true },
+    ],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -q "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'pid', pid: exited.pid },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.satisfied, false, 'a read that timed out cannot confirm the state')
+  assert.equal(out.unlessMatched, true)
+})
+
+test('does not let a late re-read confirm the state', async () => {
+  const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await new Promise(resolve => exited.once('exit', resolve))
+  await withClock(async clock => {
+    const h = harness({
+      clock,
+      results: [
+        { delayMs: 100, exitCode: 1, stdout: '' },
+        // Matches, but only after the outer deadline has passed.
+        { delayMs: 1200, exitCode: 0, stdout: 'step: 12\n', ignoreTimeout: true },
+      ],
+    })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'grep -q "step: 12" run.log', expectExit: 0 },
+      unless: { kind: 'pid', pid: exited.pid },
+      timeout_ms: 1_000,
+      interval_ms: 40,
+    }, exec())
+    assert.equal(out.satisfied, false, 'a re-read that lands past the deadline cannot confirm the state')
+    assert.equal(out.unlessMatched, true)
+  })
+})
+
+test('keeps the last observation when the re-read cannot start', async () => {
+  const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await new Promise(resolve => exited.once('exit', resolve))
+  const h = harness({
+    results: [{ exitCode: 1, stdout: 'previous observation\n' }],
+    throwOnExecuteIndex: 1,
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -q "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'pid', pid: exited.pid },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.unlessMatched, true)
+  assert.equal(out.last.stdoutTail, 'previous observation\n', 'the answered observation survives a failed re-read')
+})
+
+test('keeps the guard observation out of a wait the condition won', async () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5_000)'], { stdio: 'ignore' })
+  try {
+    const h = harness({
+      results: [
+        { exitCode: 1, stdout: '' },
+        { exitCode: 0, stdout: 'ready\n' },
+      ],
+    })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'cat state', contains: 'ready' },
+      unless: { kind: 'pid', pid: child.pid },
+      timeout_ms: 5_000,
+      interval_ms: 40,
+    }, exec())
+    assert.equal(out.satisfied, true)
+    assert.equal(out.unlessMatched, false)
+    assert.equal(out.unlessLast, undefined, 'the guard ran but did not hold, so it has no observation to report')
+  } finally {
+    child.kill('SIGKILL')
+  }
+})
+
+test('renders a guard stop as its own outcome', async () => {
+  const wait = harness().tools.get('wait_for')
+  const meta = wait.output.presentationMeta({}, {
+    kind: 'file', satisfied: false, aborted: false, unlessMatched: true, waitedMs: 12, attempts: 1, timedOut: false,
+  })
+  const card = wait.presentResult({}, { content: [], isError: false, meta })
+  assert.equal(card.title, 'Wait stopped by unless')
+  assert.match(card.content[0].text, /unless/)
+  assert.doesNotMatch(card.content[0].text, /timed out/)
+})
+
+test('rejects an unusable unless guard before polling', async () => {
+  const h = harness({ cwd: tmpdir() })
+  const wait = h.tools.get('wait_for')
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true' }, unless: 'nope' }, exec()),
+    /"unless" must be a condition object/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true' }, unless: { kind: 'sleep', ms: 10 } }, exec()),
+    /"unless" cannot be a sleep/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true' }, unless: { kind: 'bogus' } }, exec()),
+    /"unless.kind" must be one of/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true' }, unless: { kind: 'file' } }, exec()),
+    /unless\.path must be a non-empty string/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'command', command: 'true' }, unless: { kind: 'pid', pid: 0 } }, exec()),
+    /unless\.pid must be an integer >= 1/,
+  )
+  await assert.rejects(
+    wait.execute({ condition: { kind: 'sleep', ms: 10 }, unless: { kind: 'file', path: 'stop.flag' } }, exec()),
+    /"unless" cannot guard a sleep condition/,
+  )
+  assert.deepEqual(h.runs, [])
+})
+
+test('judges an unless command through admission', async () => {
+  const h = harness({
+    judge: command => (command.includes('marker') ? { policy: 'forbidden', id: 'guard-rule', reason: 'test rule' } : undefined),
+  })
+  await assert.rejects(
+    h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'true' },
+      unless: { kind: 'command', command: 'printf marker' },
+    }, exec()),
+    /forbidden by admission \(rule "guard-rule"\)/,
+  )
+  assert.deepEqual(h.runs, [])
 })
 
 test('rejects malformed conditions and options before polling', async () => {
