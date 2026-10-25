@@ -291,6 +291,7 @@ function prepareCommand(ctx, condition, exec, cwd, owner = 'condition') {
       // A probe that cannot start is an unsatisfied observation, not a failed wait.
       return {
         satisfied: false,
+        unanswered: true,
         probeTimeout,
         last: { stderrTail: boundedTail(error instanceof Error ? error.message : String(error)) },
       }
@@ -481,7 +482,7 @@ function parameters() {
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
       unless: {
-        description: 'Optional guard: a file, command, or pid condition checked after every poll in which `condition` is still unsatisfied. When the guard holds, the condition is re-read once with the budget left: if that read satisfies it the wait succeeds (the producer may have written the state just before it died), otherwise the wait stops with `unlessMatched: true` — the shape to use when a dead producer makes further waiting pointless. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
+        description: 'Optional guard: a file, command, or pid condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
@@ -544,7 +545,7 @@ export function apply(ctx) {
     description:
       'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
       + 'A probe command answers through its exit code (let the probe decide: `grep -q`, `curl -sf`, `test -f`) or through stdout: trailing whitespace is ignored for matching, so `^200$` matches `200\\n`, and `contains` also ignores the whitespace layout inside. '
-      + 'An optional `unless` guard (file, command, or pid) ends the wait when it holds — after re-reading the condition once, so a state reached just before the producer died still counts — and reports `unlessMatched`, so a dead producer returns that fact instead of a timeout. '
+      + 'An optional `unless` guard (file, command, or pid) matches when the producer is gone and ends the wait; the condition is re-read once and only an answered, in-budget match still counts as satisfied, otherwise the result is `unlessMatched` instead of a timeout. '
       + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
       + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
     parameters: parameters(),
@@ -721,8 +722,13 @@ export function apply(ctx) {
             if (exec.signal?.aborted === true || recheck.aborted === true) {
               return result(false, { aborted: true })
             }
-            if (recheck.timedOut !== true && recheck.last !== undefined) last = recheck.last
-            if (recheck.satisfied === true) return result(true)
+            // Only an answered, in-budget read can confirm the state; a probe
+            // that could not answer must not overwrite the observation either.
+            const answered = recheck.unanswered !== true
+              && recheck.timedOut !== true
+              && Date.now() - started <= timeoutMs
+            if (answered && recheck.last !== undefined) last = recheck.last
+            if (answered && recheck.satisfied === true) return result(true)
             return result(false, { unlessMatched: true })
           }
         }
