@@ -7,6 +7,7 @@
  */
 
 import { peekActivity, usageBrief } from '../lib/activity.js'
+import { sharedLedger } from '../lib/wake-ledger.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
 import { readChildName } from '../lib/name.js'
 
@@ -40,6 +41,7 @@ async function project(ctx, entry, position, signal) {
     ...(name === undefined ? {} : { name }),
     status: statusOf(ctx, entry.id),
     settled: statusOf(ctx, entry.id) !== 'running',
+    pendingSettlements: sharedLedger().pendingCount(entry.id),
     ...(brief === undefined ? {} : { briefComplete: brief }),
     ...(activity?.lastActivityAt === undefined ? {} : { lastActivityAt: activity.lastActivityAt }),
     ...(briefText === undefined ? {} : { usageBrief: briefText }),
@@ -71,6 +73,7 @@ const itemSchema = {
     name: { type: 'string' },
     status: { type: 'string' },
     settled: { type: 'boolean' },
+    pendingSettlements: { type: 'number' },
     lastActivityAt: { type: 'number' },
     usageBrief: { type: 'string' },
     briefComplete: {

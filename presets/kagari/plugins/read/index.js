@@ -17,6 +17,7 @@
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
 import { lastReadAt, lastSnapshotAt, markRead, markSnapshot } from '../lib/state.js'
+import { sharedLedger } from '../lib/wake-ledger.js'
 
 export const name = 'kagari-read'
 

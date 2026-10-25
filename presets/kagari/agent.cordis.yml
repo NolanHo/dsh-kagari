@@ -235,6 +235,9 @@
 - id: kagari-read
   name: ./plugins/read/index.js
 
+- id: kagari-wake
+  name: ./plugins/wake/index.js
+
 - id: kagari-heartbeat
   name: ./plugins/heartbeat/index.js
 
