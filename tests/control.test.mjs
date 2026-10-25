@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/control/index.js'
+import { WakeLedger, __setSharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
@@ -109,4 +112,25 @@ test('list filters by status and carries the brief audit', async () => {
   assert.equal(dormant[0].settled, true)
   const running = await list.execute({ status: 'running' }, exec())
   assert.deepEqual(running.map(entry => entry.id), ['child-1'])
+})
+
+test('list include=pending returns uncollected settlements', async () => {
+  const ledger = new WakeLedger(join(tmpdir(), `control-wake-${process.pid}.json`))
+  __setSharedLedger(ledger)
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-9', settledAt: 123, outcome: 'success', stopReason: 'completed' })
+  const h = harness()
+  const out = await h.tools.get('list').execute({ include: 'pending' }, exec())
+  assert.deepEqual(out, [{
+    kind: 'pending', id: 'child-9', childId: 'child-9', settledAt: 123, status: 'pending', attempts: 0,
+  }])
+})
+
+test('pending render shows status and attempts', () => {
+  const h = harness()
+  const list = h.tools.get('list')
+  const text = list.output.render({}, [{
+    kind: 'pending', childId: 'child-9', status: 'escalated', settledAt: 0, attempts: 3,
+  }])[0].text
+  assert.match(text, /child-9 \[escalated\]/)
+  assert.match(text, /attempts=3/)
 })

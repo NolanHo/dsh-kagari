@@ -6,6 +6,9 @@ import {
   textOf,
 } from '../presets/kagari/plugins/read/index.js'
 import { forgetRead, lastReadAt } from '../presets/kagari/plugins/lib/state.js'
+import { WakeLedger, __setSharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const exec = () => ({ agent: { id: 'parent' }, signal: new AbortController().signal })
 
@@ -426,4 +429,38 @@ test('keeps the spawn brief when a follow-up message arrives', async () => {
   assert.deepEqual(out.results[0].briefComplete, {
     goal: true, acceptance: true, constraints: true, scope: true, interaction: true,
   })
+})
+
+test('a successful read marks the pending settlement collected', async () => {
+  const ledger = new WakeLedger(join(tmpdir(), `read-wake-${process.pid}.json`))
+  __setSharedLedger(ledger)
+  ledger.recordPending({ parentId: 'parent', childId: 'child', settledAt: 42 })
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'done' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].outcome, 'success')
+  assert.equal(ledger.pendingCount('parent'), 0)
+})
+
+test('an unreadable log does not confirm collection', async () => {
+  const ledger = new WakeLedger(join(tmpdir(), `read-unreadable-${process.pid}.json`))
+  __setSharedLedger(ledger)
+  ledger.recordPending({ parentId: 'parent', childId: 'child', settledAt: 42 })
+  const h = harness({
+    sessionPersistence: { open: async () => { throw new Error('disk gone') } },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].outcome, 'failure')
+  assert.equal(ledger.pendingCount('parent'), 1, 'synthetic failure keeps the settlement pending')
 })

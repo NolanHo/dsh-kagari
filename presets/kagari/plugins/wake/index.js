@@ -26,7 +26,18 @@ const DEFAULTS = {
 
 /** One data-only wake pass; exported for tests and for a caller-owned tick. */
 export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
-  ledger.prune()
+  try {
+    ledger.flush()
+  } catch {
+    // Disk still unavailable: do not enqueue wakes we cannot record.
+    return []
+  }
+  try {
+    ledger.prune()
+    ledger.escalateStale(Date.now(), settings.escalateAfterMs ?? 24 * 60 * 60 * 1000)
+  } catch {
+    return []
+  }
   const now = Date.now()
   const delivered = []
   for (const entry of ledger.due(now)) {
@@ -46,11 +57,21 @@ export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
     }
     try {
       parent.followup(notice)
-      ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 })
-      delivered.push(entry.childId)
     } catch {
-      // Failed delivery stays pending; the next tick retries under backoff.
+      // A failed enqueue is retried under backoff and eventually escalated.
+      try { ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 }) } catch { /* retried by flush */ }
+      continue
     }
+    // One successful enqueue is terminal: the message is durable in the
+    // parent's inbox and host dedupe only covers still-pending messages.
+    // A persistence failure here must NOT be counted as an enqueue failure;
+    // keep the in-memory `delivered` state and let flush retry the write.
+    try {
+      ledger.markDelivered(entry)
+    } catch {
+      ledger.markDirty()
+    }
+    delivered.push(entry.childId)
   }
   return delivered
 }
@@ -94,13 +115,19 @@ export function apply(ctx, config = {}) {
     if (typeof childId !== 'string') return
     Promise.resolve(parentOf(childId)).then((parentId) => {
       if (typeof parentId !== 'string') return
-      ledger.recordPending({
-        parentId,
-        childId,
-        settledAt: Date.now(),
-        outcome: info?.stopReason === 'completed' ? 'success' : 'failure',
-        stopReason: info?.stopReason,
-      })
+      try {
+        ledger.recordPending({
+          parentId,
+          childId,
+          settledAt: Date.now(),
+          ...(typeof info?.turn === 'number' ? { turn: info.turn } : {}),
+          outcome: info?.stopReason === 'completed' ? 'success' : 'failure',
+          stopReason: info?.stopReason,
+        })
+      } catch (error) {
+        // Keep the in-memory entry; flush retries on the next tick.
+        ctx.logger?.warn?.('kagari-wake: pending settlement not persisted yet', error)
+      }
     }).catch(() => {})
   }), 'kagari-wake.end')
 
@@ -108,10 +135,63 @@ export function apply(ctx, config = {}) {
     return await wakeTick(ctx, ledger, settings)
   }
 
+  const scan = async (windowMs = 24 * 60 * 60 * 1000) => {
+    if (typeof ctx.sessionPersistence?.list !== 'function') return 0
+    let seeded = 0
+    try {
+      const snapshots = await ctx.sessionPersistence.list({ scope: 'all' })
+      const recent = snapshots
+        .slice()
+        .sort((a, b) => (b.header?.createdAt ?? 0) - (a.header?.createdAt ?? 0))
+        .slice(0, settings.scanLimit ?? 200)
+      const now = Date.now()
+      for (const snapshot of recent) {
+        const id = snapshot?.header?.id ?? snapshot?.id
+        if (typeof id !== 'string' || ledger.hasChild(id)) continue
+        const handle = await ctx.sessionPersistence.open(id, 'read').catch(() => undefined)
+        if (handle === undefined) continue
+        try {
+          const parentId = handle.header?.parentSession
+          if (typeof parentId !== 'string') continue
+          const inherited = typeof handle.inheritedEventCount === 'number' ? handle.inheritedEventCount : 0
+          const { events } = await handle.read(0, undefined).catch(() => ({ events: [] }))
+          let settledAt
+          let turn
+          for (let index = 0; index < events.length; index += 1) {
+            const event = events[index]
+            // Forked children inherit the parent's history: only the child's
+            // own suffix can carry its settlement.
+            if (index < inherited) continue
+            if (event.type === 'turn/end' && typeof event.time === 'number') {
+              settledAt = event.time
+              if (typeof event.data?.turn === 'number') turn = event.data.turn
+            }
+          }
+          if (settledAt === undefined || now - settledAt > windowMs) continue
+          ledger.recordPending({
+            parentId, childId: id, settledAt,
+            ...(turn === undefined ? {} : { turn }),
+            outcome: 'unknown', stopReason: 'unknown',
+          })
+          seeded += 1
+        } catch {
+          // Unreadable session: skip; the ordinary read path still applies.
+        } finally {
+          await handle.close().catch(() => {})
+        }
+      }
+    } catch {
+      // Scan is best effort; the live listener and read still cover the rest.
+    }
+    return seeded
+  }
+  Promise.resolve(scan(settings.scanWindowMs)).catch(() => {})
+
   const timer = setInterval(() => { tick().catch(() => {}) }, settings.tickMs)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer), 'kagari-wake.timer')
   ctx.effect(() => () => ledger.prune(), 'kagari-wake.prune')
+  return { scan, tick }
 }
 
 export const __test = { tickOnce: undefined }

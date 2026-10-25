@@ -240,6 +240,9 @@ function terminalFact(terminal, id) {
   }
 }
 
+/** Marks facts synthesized from an unreadable log; they must not confirm collection. */
+const SYNTHETIC = Symbol('kagari.synthetic')
+
 /** Terminal fact for a non-running child whose log has no readable completed turn. */
 function noTerminalFact(id, error) {
   return {
@@ -247,6 +250,7 @@ function noTerminalFact(id, error) {
     outcome: 'failure',
     stopReason: 'error',
     output: '',
+    [SYNTHETIC]: true,
     failure: {
       message: error === undefined
         ? 'no terminal turn in the session log'
@@ -500,7 +504,13 @@ export function apply(ctx) {
         delete value.pendingFacts
         const elapsed = Date.now() - waitStartedAt
         if (waited || elapsed >= 50) value.waitMs = elapsed
-        return collected(value)
+        const collectedValue = collected(value)
+        const ledger = sharedLedger()
+        for (const result of collectedValue.results) {
+          if (result[SYNTHETIC] === true) continue
+          ledger.markCollected(parent.id, result.sessionId, result.turn)
+        }
+        return collectedValue
       }
       const enrichNames = async (results) => {
         for (const result of results) {

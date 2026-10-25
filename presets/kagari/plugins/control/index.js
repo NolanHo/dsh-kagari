@@ -53,6 +53,9 @@ function render(entries) {
   if (entries.length === 0) return '(no sessions)'
   return entries.map(entry => {
     const at = entry.parent === undefined ? '' : ` parent=${entry.parent} depth=${entry.depth}`
+    if (entry.kind === 'pending') {
+      return `${entry.childId} [${entry.status}] settled ${new Date(entry.settledAt).toISOString()} attempts=${entry.attempts}`
+    }
     if (entry.kind !== 'child') return `${entry.id} [diagnostic: ${entry.reason}]${at}`
     const brief = entry.usageBrief === undefined ? '' : ` · ${entry.usageBrief}`
     const active = entry.lastActivityAt === undefined
@@ -90,6 +93,9 @@ const itemSchema = {
     parent: { type: 'string' },
     depth: { type: 'number' },
     reason: { type: 'string' },
+    childId: { type: 'string' },
+    settledAt: { type: 'number' },
+    attempts: { type: 'number' },
   },
 }
 
@@ -156,6 +162,11 @@ export function apply(ctx) {
           enum: ['running', 'inactive', 'dormant', 'settled'],
           description: 'Optional status filter; dormant/settled are aliases for inactive.',
         },
+        include: {
+          type: 'string',
+          enum: ['pending'],
+          description: 'include=pending returns your uncollected settlements instead of session rows.',
+        },
       },
     },
     output: {
@@ -175,6 +186,16 @@ export function apply(ctx) {
     async execute(args, exec) {
       const parent = exec.agent
       if (parent === undefined) throw new Error('list requires a calling agent')
+      if (args.include === 'pending') {
+        return sharedLedger().entriesFor(parent.id).map(entry => ({
+          kind: 'pending',
+          id: entry.childId,
+          childId: entry.childId,
+          settledAt: entry.settledAt,
+          status: entry.status,
+          attempts: entry.attempts,
+        }))
+      }
       if (args.scope === 'descendants') {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal)
         return (await Promise.all(entries.map(entry => project(ctx, entry, entry, exec.signal))))

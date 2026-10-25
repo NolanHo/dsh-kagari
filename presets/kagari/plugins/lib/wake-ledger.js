@@ -21,7 +21,7 @@ export function defaultLedgerPath(env = process.env) {
 }
 
 function keyOf(entry) {
-  return `${entry.parentId}/${entry.childId}/${entry.settledAt}`
+  return `${entry.parentId}/${entry.childId}/${entry.turn ?? entry.settledAt}`
 }
 
 /** In-memory ledger with atomic file persistence. */
@@ -30,19 +30,35 @@ export class WakeLedger {
     this.path = path
     this.now = now
     this.entries = new Map()
+    this.dirty = false
   }
 
   load() {
+    let raw
     try {
-      const raw = JSON.parse(readFileSync(this.path, 'utf8'))
-      for (const entry of Array.isArray(raw?.entries) ? raw.entries : []) {
+      raw = readFileSync(this.path, 'utf8')
+    } catch {
+      // Missing ledger: start empty. The child logs still hold the facts and
+      // the startup scan seeds settlements that happened while we were down.
+      return this
+    }
+    try {
+      const parsed = JSON.parse(raw)
+      for (const entry of Array.isArray(parsed?.entries) ? parsed.entries : []) {
         if (typeof entry?.parentId === 'string' && typeof entry?.childId === 'string') {
           this.entries.set(keyOf(entry), entry)
         }
       }
-    } catch {
-      // Missing or unreadable ledger: start empty. The child logs still hold
-      // the terminal facts; read() remains the collection point.
+    } catch (error) {
+      // A corrupt ledger must not be overwritten silently: keep a copy for
+      // forensics and start from the logs-derived state.
+      try {
+        const backup = `${this.path}.corrupt-${Date.now()}`
+        writeFileSync(backup, raw)
+        this.loadError = `corrupt ledger backed up to ${backup}`
+      } catch {
+        this.loadError = `corrupt ledger and backup failed: ${error.message}`
+      }
     }
     return this
   }
@@ -50,29 +66,74 @@ export class WakeLedger {
   save() {
     mkdirSync(dirname(this.path), { recursive: true })
     const tmp = `${this.path}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify({ version: 1, entries: [...this.entries.values()] }))
-    renameSync(tmp, this.path)
+    try {
+      writeFileSync(tmp, JSON.stringify({ version: 1, entries: [...this.entries.values()] }))
+      renameSync(tmp, this.path)
+      this.dirty = false
+    } catch (error) {
+      // Keep the in-memory state; the next tick retries the write so a
+      // transient disk error cannot silently drop a settlement.
+      this.dirty = true
+      throw error
+    }
+  }
+
+  /** Retry a failed write; no-op when the last save succeeded. */
+  flush() {
+    if (this.dirty) this.save()
+  }
+
+  /** Mark the ledger dirty after an external write failure. */
+  markDirty() {
+    this.dirty = true
   }
 
   all() {
     return [...this.entries.values()]
   }
 
+  /** Uncollected settlements (pending, delivered, escalated) for a parent. */
   pendingCount(parentId) {
     let count = 0
     for (const entry of this.entries.values()) {
-      if (entry.parentId === parentId && entry.status === 'pending') count += 1
+      if (entry.parentId === parentId && entry.status !== 'collected') count += 1
     }
     return count
   }
 
+  /** Uncollected entries for a parent (for list include=pending). */
+  entriesFor(parentId) {
+    return this.all().filter(entry => entry.parentId === parentId && entry.status !== 'collected')
+  }
+
+  /** Whether any entry exists for a child (used by the startup scan). */
+  hasChild(childId) {
+    for (const entry of this.entries.values()) {
+      if (entry.childId === childId) return true
+    }
+    return false
+  }
+
   /** Record a settlement the parent has not collected yet. */
-  recordPending({ parentId, childId, settledAt, outcome, stopReason }) {
-    const key = `${parentId}/${childId}/${settledAt}`
+  recordPending({ parentId, childId, settledAt, turn, outcome, stopReason }) {
+    const key = `${parentId}/${childId}/${turn ?? settledAt}`
     const existing = this.entries.get(key)
     if (existing !== undefined) return existing
+    if (turn === undefined) {
+      // Ordering race: read() may confirm collection before a turn-less end
+      // event is indexed. Treat a just-collected child as already collected.
+      const now = this.now()
+      for (const candidate of this.entries.values()) {
+        if (candidate.parentId === parentId && candidate.childId === childId
+          && candidate.status === 'collected' && typeof candidate.collectedAt === 'number'
+          && now - candidate.collectedAt <= 60_000) {
+          return candidate
+        }
+      }
+    }
     const entry = {
       parentId, childId, settledAt,
+      ...(turn === undefined ? {} : { turn }),
       outcome: outcome ?? 'unknown',
       stopReason: stopReason ?? 'unknown',
       status: 'pending',
@@ -86,14 +147,37 @@ export class WakeLedger {
     return entry
   }
 
-  /** Mark collected (idempotent); keeps the entry for audit. */
-  markCollected(parentId, childId) {
+  /**
+   * Mark collected (idempotent). With a turn, writes a tombstone even when the
+   * settlement has not been indexed yet, so a late `subagent/end` cannot turn
+   * an already-read result back into pending.
+   */
+  markCollected(parentId, childId, turn) {
     let changed = false
-    for (const entry of this.entries.values()) {
-      if (entry.parentId === parentId && entry.childId === childId && entry.status !== 'collected') {
-        entry.status = 'collected'
-        entry.collectedAt = this.now()
+    if (turn !== undefined) {
+      const key = `${parentId}/${childId}/${turn}`
+      const existing = this.entries.get(key)
+      if (existing === undefined) {
+        this.entries.set(key, {
+          parentId, childId, turn,
+          settledAt: this.now(),
+          outcome: 'unknown', stopReason: 'unknown',
+          status: 'collected', collectedAt: this.now(),
+          attempts: 0, lastAttemptAt: null, nextAttemptAt: Number.POSITIVE_INFINITY, escalatedAt: null,
+        })
         changed = true
+      } else if (existing.status !== 'collected') {
+        existing.status = 'collected'
+        existing.collectedAt = this.now()
+        changed = true
+      }
+    } else {
+      for (const entry of this.entries.values()) {
+        if (entry.parentId === parentId && entry.childId === childId && entry.status !== 'collected') {
+          entry.status = 'collected'
+          entry.collectedAt = this.now()
+          changed = true
+        }
       }
     }
     if (changed) this.save()
@@ -103,6 +187,29 @@ export class WakeLedger {
   /** Entries due for a wake attempt at `now`. */
   due(now = this.now()) {
     return this.all().filter(entry => entry.status === 'pending' && entry.nextAttemptAt <= now)
+  }
+
+  /** One successful enqueue: no further wake for this settlement. */
+  markDelivered(entry) {
+    entry.status = 'delivered'
+    entry.deliveredAt = this.now()
+    entry.nextAttemptAt = Number.POSITIVE_INFINITY
+    this.save()
+    return entry
+  }
+
+  /** Escalate pending settlements older than maxAgeMs (parent never came back). */
+  escalateStale(now = this.now(), maxAgeMs = 24 * 60 * 60 * 1000) {
+    let changed = false
+    for (const entry of this.entries.values()) {
+      if (entry.status === 'pending' && now - entry.settledAt > maxAgeMs) {
+        entry.status = 'escalated'
+        entry.escalatedAt = now
+        entry.nextAttemptAt = Number.POSITIVE_INFINITY
+        changed = true
+      }
+    }
+    if (changed) this.save()
   }
 
   /** Record one wake attempt; escalate after maxAttempts. */
