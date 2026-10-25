@@ -61,8 +61,9 @@ export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
       // A failed enqueue is retried under backoff and eventually escalated.
       ledger.markDirty()
       try { ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 }) } catch { /* retried by flush */ }
-      if (ledger.dirty) break
-      continue
+      // A failed enqueue ends this tick: do not enqueue more wakes behind a
+      // delivery error, even if the backoff write itself succeeded.
+      break
     }
     // One successful enqueue is terminal: the message is durable in the
     // parent's inbox and host dedupe only covers still-pending messages.

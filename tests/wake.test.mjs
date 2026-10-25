@@ -15,10 +15,12 @@ function ledgerFor(name) {
 function harness({ failDelivery = false } = {}) {
   const handlers = new Map()
   const delivered = []
+  let enqueueCalls = 0
   const parent = {
     id: 'parent-1',
     status: 'idle',
     followup(message) {
+      enqueueCalls += 1
       if (failDelivery) throw new Error('inbox rejected')
       delivered.push(message)
     },
@@ -34,7 +36,7 @@ function harness({ failDelivery = false } = {}) {
     },
   }
   const api = apply(ctx, { tickMs: 1e9, graceMs: 0 })
-  return { ctx, api, handlers, delivered, parent, fire: (name, info) => handlers.get(name)?.(info) }
+  return { ctx, api, handlers, delivered, parent, enqueueCalls: () => enqueueCalls, fire: (name, info) => handlers.get(name)?.(info) }
 }
 
 async function settle(h, ledger) {
@@ -253,7 +255,17 @@ test('scan seeds a new turn and does not over-report skipped entries', async () 
   assert.equal(second, 0)
 })
 
-test('an enqueue failure whose save also fails stops the rest of the tick', async () => {
+test('a failed enqueue stops the rest of the tick even when backoff saves', async () => {
+  const ledger = ledgerFor('fail-barrier-ok')
+  const h = harness({ failDelivery: true })
+  await settle(h, ledger)
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-2', settledAt: Date.now() })
+  await wakeTick(h.ctx, ledger, { graceMs: 0 })
+  assert.equal(h.enqueueCalls(), 1, 'only one enqueue attempt per tick after a failure')
+  assert.equal(ledger.all().filter(entry => entry.status === 'pending').length, 2)
+})
+
+test('an enqueue failure whose save also fails stops and stays dirty', async () => {
   const ledger = ledgerFor('fail-barrier')
   const h = harness({ failDelivery: true })
   await settle(h, ledger)
