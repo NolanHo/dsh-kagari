@@ -85,6 +85,7 @@ export function factOfEnd(info) {
     outcome: stopReason === 'completed' && output !== '' ? 'success' : 'failure',
     stopReason,
     output,
+    ...(typeof info?.turn === 'number' ? { turn: info.turn } : {}),
   }
 }
 
@@ -126,6 +127,9 @@ export async function readTerminal(ctx, id, signal, options = {}) {
       if (typeof event.time === 'number' && (lastActivityAt === undefined || event.time > lastActivityAt)) {
         lastActivityAt = event.time
       }
+      // Forked children inherit the parent's history. Only the child's own
+      // suffix can produce its terminal fact, usage, or brief.
+      if (index < inherited) continue
       if (event.type === 'tool/call') {
         if (since === undefined || (typeof event.time === 'number' && event.time > since)) {
           toolCallsSinceLastRead += 1

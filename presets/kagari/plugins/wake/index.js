@@ -72,6 +72,7 @@ export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
       ledger.markDirty()
     }
     delivered.push(entry.childId)
+    if (ledger.dirty) break
   }
   return delivered
 }
@@ -147,7 +148,7 @@ export function apply(ctx, config = {}) {
       const now = Date.now()
       for (const snapshot of recent) {
         const id = snapshot?.header?.id ?? snapshot?.id
-        if (typeof id !== 'string' || ledger.hasChild(id)) continue
+        if (typeof id !== 'string') continue
         const handle = await ctx.sessionPersistence.open(id, 'read').catch(() => undefined)
         if (handle === undefined) continue
         try {
@@ -168,6 +169,7 @@ export function apply(ctx, config = {}) {
             }
           }
           if (settledAt === undefined || now - settledAt > windowMs) continue
+          if (ledger.hasSettlement(id, turn, settledAt)) continue
           ledger.recordPending({
             parentId, childId: id, settledAt,
             ...(turn === undefined ? {} : { turn }),

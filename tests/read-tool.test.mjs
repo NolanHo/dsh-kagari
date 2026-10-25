@@ -464,3 +464,27 @@ test('an unreadable log does not confirm collection', async () => {
   assert.equal(out.results[0].outcome, 'failure')
   assert.equal(ledger.pendingCount('parent'), 1, 'synthetic failure keeps the settlement pending')
 })
+
+test('read ignores inherited history when selecting the terminal turn', async () => {
+  const ledger = new WakeLedger(join(tmpdir(), `read-inherited-${process.pid}.json`))
+  __setSharedLedger(ledger)
+  ledger.recordPending({ parentId: 'parent', childId: 'child', settledAt: 42 })
+  const h = harness({
+    sessionPersistence: {
+      open: async () => ({
+        inheritedEventCount: 3,
+        read: async () => ({
+          events: [
+            { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'inherited' }] } } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' }, turn: 41 } },
+            { type: 'turn/end', data: { reason: { kind: 'completed' }, turn: 41 } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['child'] }, exec())
+  assert.equal(out.results[0].outcome, 'failure', 'no own terminal turn')
+  assert.equal(ledger.pendingCount('parent'), 1, 'inherited terminal cannot confirm collection')
+})

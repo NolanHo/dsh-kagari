@@ -30,6 +30,7 @@ export class WakeLedger {
     this.path = path
     this.now = now
     this.entries = new Map()
+    this.watermarks = new Map()
     this.dirty = false
   }
 
@@ -49,6 +50,9 @@ export class WakeLedger {
           this.entries.set(keyOf(entry), entry)
         }
       }
+      for (const [childId, at] of Object.entries(parsed?.watermarks ?? {})) {
+        if (typeof at === 'number') this.watermarks.set(childId, at)
+      }
     } catch (error) {
       // A corrupt ledger must not be overwritten silently: keep a copy for
       // forensics and start from the logs-derived state.
@@ -64,10 +68,14 @@ export class WakeLedger {
   }
 
   save() {
-    mkdirSync(dirname(this.path), { recursive: true })
     const tmp = `${this.path}.${process.pid}.tmp`
     try {
-      writeFileSync(tmp, JSON.stringify({ version: 1, entries: [...this.entries.values()] }))
+      mkdirSync(dirname(this.path), { recursive: true })
+      writeFileSync(tmp, JSON.stringify({
+        version: 1,
+        entries: [...this.entries.values()],
+        watermarks: Object.fromEntries(this.watermarks),
+      }))
       renameSync(tmp, this.path)
       this.dirty = false
     } catch (error) {
@@ -119,15 +127,22 @@ export class WakeLedger {
     const key = `${parentId}/${childId}/${turn ?? settledAt}`
     const existing = this.entries.get(key)
     if (existing !== undefined) return existing
-    if (turn === undefined) {
+    {
       // Ordering race: read() may confirm collection before a turn-less end
-      // event is indexed. Treat a just-collected child as already collected.
-      const now = this.now()
-      for (const candidate of this.entries.values()) {
-        if (candidate.parentId === parentId && candidate.childId === childId
-          && candidate.status === 'collected' && typeof candidate.collectedAt === 'number'
-          && now - candidate.collectedAt <= 60_000) {
-          return candidate
+      // event is indexed. A collection watermark (with a small grace) keeps
+      // already-read settlements from reopening.
+      const watermark = this.watermarks.get(childId)
+      if (typeof watermark === 'number' && settledAt <= watermark + 5_000) {
+        return { parentId, childId, settledAt, status: 'collected', watermarkSkipped: true }
+      }
+      if (turn === undefined) {
+        const now = this.now()
+        for (const candidate of this.entries.values()) {
+          if (candidate.parentId === parentId && candidate.childId === childId
+            && candidate.status === 'collected' && typeof candidate.collectedAt === 'number'
+            && now - candidate.collectedAt <= 60_000) {
+            return candidate
+          }
         }
       }
     }
@@ -153,35 +168,74 @@ export class WakeLedger {
    * an already-read result back into pending.
    */
   markCollected(parentId, childId, turn) {
+    const now = this.now()
     let changed = false
+    const collect = (entry) => {
+      if (entry.status !== 'collected') {
+        entry.status = 'collected'
+        entry.collectedAt = now
+        changed = true
+      }
+    }
     if (turn !== undefined) {
       const key = `${parentId}/${childId}/${turn}`
       const existing = this.entries.get(key)
       if (existing === undefined) {
         this.entries.set(key, {
           parentId, childId, turn,
-          settledAt: this.now(),
+          settledAt: now,
           outcome: 'unknown', stopReason: 'unknown',
-          status: 'collected', collectedAt: this.now(),
+          status: 'collected', collectedAt: now,
           attempts: 0, lastAttemptAt: null, nextAttemptAt: Number.POSITIVE_INFINITY, escalatedAt: null,
         })
         changed = true
-      } else if (existing.status !== 'collected') {
-        existing.status = 'collected'
-        existing.collectedAt = this.now()
-        changed = true
+      } else {
+        collect(existing)
       }
-    } else {
+      // A turn-less end event may already have indexed the same settlement
+      // under a timestamp key; the read's turn confirms it.
       for (const entry of this.entries.values()) {
-        if (entry.parentId === parentId && entry.childId === childId && entry.status !== 'collected') {
-          entry.status = 'collected'
-          entry.collectedAt = this.now()
-          changed = true
+        if (entry.parentId === parentId && entry.childId === childId
+          && entry.turn === undefined && entry.settledAt <= now) {
+          collect(entry)
         }
       }
+    } else {
+      // No turn in the fallback fact: collect only the newest uncollected
+      // settlement; older pending epochs must stay pending.
+      let newest
+      for (const entry of this.entries.values()) {
+        if (entry.parentId === parentId && entry.childId === childId && entry.status !== 'collected') {
+          if (newest === undefined || entry.settledAt > newest.settledAt) newest = entry
+        }
+      }
+      if (newest !== undefined) collect(newest)
+    }
+    const previous = this.watermarks.get(childId) ?? 0
+    if (now > previous) {
+      this.watermarks.set(childId, now)
+      changed = true
     }
     if (changed) this.save()
     return changed
+  }
+
+  /** Whether this settlement key is already known (for the startup scan). */
+  hasSettlement(childId, turn, settledAt) {
+    if (turn !== undefined) {
+      // A new turn is a new settlement; the watermark only covers turn-less
+      // end events that cannot identify their epoch.
+      for (const entry of this.entries.values()) {
+        if (entry.childId === childId && entry.turn === turn) return true
+      }
+      return false
+    }
+    const watermark = this.watermarks.get(childId)
+    if (typeof watermark === 'number' && settledAt <= watermark + 5_000) return true
+    for (const entry of this.entries.values()) {
+      if (entry.childId === childId && entry.turn === undefined && entry.settledAt === settledAt) return true
+    }
+    return false
   }
 
   /** Entries due for a wake attempt at `now`. */

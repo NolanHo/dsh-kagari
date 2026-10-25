@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WakeLedger, __setSharedLedger, wakeMessageId } from '../presets/kagari/plugins/lib/wake-ledger.js'
 import { apply, wakeTick } from '../presets/kagari/plugins/wake/index.js'
@@ -160,4 +161,68 @@ test('startup scan ignores inherited turn/end history', async () => {
   })
   const seeded = await h.api.scan(24 * 60 * 60 * 1000)
   assert.equal(seeded, 0)
+})
+
+test('turn-less end after a read is suppressed by the collection watermark', async () => {
+  const ledger = ledgerFor('watermark')
+  const h = harness()
+  ledger.markCollected('parent-1', 'child-1', 5)
+  await settle(h, ledger)  // end event without turn, right after the read
+  const entry = ledger.all().find(candidate => candidate.childId === 'child-1' && candidate.turn === undefined)
+  assert.ok(entry === undefined || entry.status === 'collected')
+  const delivered = await wakeTick(h.ctx, ledger, { graceMs: 0 })
+  assert.deepEqual(delivered, [])
+})
+
+test('a read with a turn also collects an existing turn-less entry', async () => {
+  const ledger = ledgerFor('merge-turnless')
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: 10 })
+  ledger.markCollected('parent-1', 'child-1', 9)
+  assert.equal(ledger.pendingCount('parent-1'), 0)
+})
+
+test('turn-less collection removes only the newest pending settlement', () => {
+  const ledger = ledgerFor('newest')
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: 10 })
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: 20 })
+  ledger.markCollected('parent-1', 'child-1')
+  const remaining = ledger.all().filter(entry => entry.status !== 'collected')
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].settledAt, 10)
+})
+
+test('a dirty ledger stops further wakes in the same tick', async () => {
+  const ledger = ledgerFor('barrier')
+  const h = harness()
+  const first = await settle(h, ledger)
+  ledger.recordPending({ parentId: 'parent-1', childId: 'child-2', settledAt: Date.now() })
+  void first
+  const realSave = ledger.save.bind(ledger)
+  ledger.save = () => { throw new Error('disk full') }
+  await wakeTick(h.ctx, ledger, { graceMs: 0 })
+  assert.equal(h.delivered.length, 1, 'only the first delivery happens before the barrier')
+  ledger.save = realSave
+})
+
+test('mkdir failure marks the ledger dirty instead of silently succeeding', () => {
+  const path = join(tmpdir(), `wake-blocked-${process.pid}`)
+  writeFileSync(path, 'not a directory')
+  const ledger = new WakeLedger(join(path, 'ledger.json'))
+  assert.throws(() => ledger.recordPending({ parentId: 'p', childId: 'c', settledAt: 1 }))
+  assert.equal(ledger.dirty, true)
+})
+
+test('startup scan seeds a new turn even when an older entry exists', async () => {
+  const ledger = ledgerFor('scan-newturn')
+  ledger.recordPending({ parentId: 'parent-1', childId: 'orphan-3', settledAt: 1, turn: 1 })
+  ledger.markCollected('parent-1', 'orphan-3', 1)
+  const h = harness()
+  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-3', parentSession: 'parent-1', createdAt: Date.now() } }]
+  h.ctx.sessionPersistence.open = async () => ({
+    header: { parentSession: 'parent-1' },
+    read: async () => ({ events: [{ type: 'turn/end', time: Date.now() - 1000, data: { turn: 2 } }] }),
+    close: async () => {},
+  })
+  const seeded = await h.api.scan(24 * 60 * 60 * 1000)
+  assert.equal(seeded, 1)
 })
