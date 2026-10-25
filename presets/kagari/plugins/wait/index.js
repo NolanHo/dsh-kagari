@@ -29,6 +29,9 @@ export const inject = ['tools', 'shell', 'shellEnv', 'workingDirectory', 'kagari
 
 const CONDITION_KINDS = Object.freeze(['file', 'command', 'pid', 'sleep'])
 
+/** Condition kinds a guard may use: everything except the scheduler's own delay. */
+const GUARD_KINDS = Object.freeze(['file', 'command', 'pid'])
+
 const DEFAULT_TIMEOUT_MS = 600_000
 const MAX_TIMEOUT_MS = 1_800_000
 const DEFAULT_INTERVAL_MS = 5_000
@@ -49,26 +52,26 @@ function invalid(message) {
   return new Error(`wait_for: ${message}`)
 }
 
-function requireString(condition, field) {
+function requireString(condition, field, owner = 'condition') {
   const value = condition[field]
   if (typeof value !== 'string' || value.trim() === '') {
-    throw invalid(`condition.${field} must be a non-empty string`)
+    throw invalid(`${owner}.${field} must be a non-empty string`)
   }
   return value
 }
 
-function optionalBoolean(condition, field) {
+function optionalBoolean(condition, field, owner = 'condition') {
   const value = condition[field]
   if (value === undefined) return undefined
-  if (typeof value !== 'boolean') throw invalid(`condition.${field} must be a boolean`)
+  if (typeof value !== 'boolean') throw invalid(`${owner}.${field} must be a boolean`)
   return value
 }
 
-function optionalInteger(condition, field, minimum) {
+function optionalInteger(condition, field, minimum, owner = 'condition') {
   const value = condition[field]
   if (value === undefined) return undefined
   if (!Number.isSafeInteger(value) || value < minimum) {
-    throw invalid(`condition.${field} must be an integer >= ${minimum}`)
+    throw invalid(`${owner}.${field} must be an integer >= ${minimum}`)
   }
   return value
 }
@@ -239,22 +242,22 @@ async function probeFile(condition, cwd, signal) {
  * passes kagari admission here, because probes run outside the bash tool and
  * the tool hook never sees them.
  */
-function prepareCommand(ctx, condition, exec, cwd) {
-  const command = requireString(condition, 'command')
-  const expectExit = optionalInteger(condition, 'expectExit', 0)
+function prepareCommand(ctx, condition, exec, cwd, owner = 'condition') {
+  const command = requireString(condition, 'command', owner)
+  const expectExit = optionalInteger(condition, 'expectExit', 0, owner)
   const contains = condition.contains === undefined
     ? undefined
-    : foldWhitespaceKeepingEdges(requireString(condition, 'contains'))
+    : foldWhitespaceKeepingEdges(requireString(condition, 'contains', owner))
   const expectRegex = condition.expectRegex
   if (expectRegex !== undefined && (typeof expectRegex !== 'string' || expectRegex === '')) {
-    throw invalid('condition.expectRegex must be a non-empty string')
+    throw invalid(`${owner}.expectRegex must be a non-empty string`)
   }
   let regex
   if (expectRegex !== undefined) {
     try {
       regex = new RegExp(expectRegex)
     } catch (error) {
-      throw invalid(`condition.expectRegex is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
+      throw invalid(`${owner}.expectRegex is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   const rule = ctx.kagariAdmission.judge(command)
@@ -324,6 +327,28 @@ function prepareCommand(ctx, condition, exec, cwd) {
   }
 }
 
+/**
+ * Validate the optional guard and return its probe.
+ *
+ * The guard shares the condition validators on purpose: it is an ordinary
+ * condition whose satisfaction ends the wait, so file/command/pid keep one
+ * meaning everywhere (a command guard passes admission exactly as the main
+ * probe does). `sleep` is rejected: a scheduler delay always satisfies, so it
+ * would end every wait immediately.
+ */
+function prepareGuard(ctx, guard, exec, cwd) {
+  if (guard === null || typeof guard !== 'object' || Array.isArray(guard)) {
+    throw invalid('"unless" must be a condition object')
+  }
+  if (!CONDITION_KINDS.includes(guard.kind)) {
+    throw invalid(`"unless.kind" must be one of ${GUARD_KINDS.join(', ')}`)
+  }
+  if (guard.kind === 'sleep') {
+    throw invalid('"unless" cannot be a sleep: a scheduler delay would end the wait immediately')
+  }
+  return prepareWaiter(ctx, guard, exec, cwd, 'unless')
+}
+
 /** Probe a pid condition once: satisfied when the process no longer exists. */
 function probePid(pid) {
   const alive = processAlive(pid)
@@ -331,33 +356,33 @@ function probePid(pid) {
 }
 
 /** Validate one condition and return its probe function. */
-function prepareWaiter(ctx, condition, exec, cwd) {
+function prepareWaiter(ctx, condition, exec, cwd, owner = 'condition') {
   switch (condition.kind) {
     case 'file': {
-      requireString(condition, 'path')
-      const exists = optionalBoolean(condition, 'exists')
-      const minLines = optionalInteger(condition, 'minLines', 1)
-      if (condition.contains !== undefined) requireString(condition, 'contains')
+      requireString(condition, 'path', owner)
+      const exists = optionalBoolean(condition, 'exists', owner)
+      const minLines = optionalInteger(condition, 'minLines', 1, owner)
+      if (condition.contains !== undefined) requireString(condition, 'contains', owner)
       if (exists === false && (minLines !== undefined || condition.contains !== undefined)) {
-        throw invalid('condition.exists:false cannot be combined with "minLines" or "contains"')
+        throw invalid(`${owner}.exists:false cannot be combined with "minLines" or "contains"`)
       }
       return () => probeFile(condition, cwd, exec.signal)
     }
     case 'command':
-      return prepareCommand(ctx, condition, exec, cwd)
+      return prepareCommand(ctx, condition, exec, cwd, owner)
     case 'pid': {
-      const pid = optionalInteger(condition, 'pid', 1)
-      if (pid === undefined) throw invalid('condition.pid must be a positive integer')
+      const pid = optionalInteger(condition, 'pid', 1, owner)
+      if (pid === undefined) throw invalid(`${owner}.pid must be a positive integer`)
       return () => probePid(pid)
     }
     case 'sleep': {
-      const ms = optionalInteger(condition, 'ms', 0)
-      if (ms === undefined) throw invalid('condition.ms must be a non-negative integer')
+      const ms = optionalInteger(condition, 'ms', 0, owner)
+      if (ms === undefined) throw invalid(`${owner}.ms must be a non-negative integer`)
       return undefined
     }
     /* c8 ignore next 2 -- callers validate the kind from CONDITION_KINDS first. */
     default:
-      throw invalid(`"condition.kind" must be one of ${CONDITION_KINDS.join(', ')}`)
+      throw invalid(`"${owner}.kind" must be one of ${CONDITION_KINDS.join(', ')}`)
   }
 }
 
@@ -384,62 +409,80 @@ function describeLast(last) {
 }
 
 function renderValue(value) {
-  const status = value.satisfied ? 'satisfied' : value.aborted === true ? 'aborted' : 'timed out'
+  const status = value.satisfied
+    ? 'satisfied'
+    : value.aborted === true
+      ? 'aborted'
+      : value.unlessMatched === true ? 'stopped by the unless condition' : 'timed out'
   const attempts = `${value.attempts} attempt${value.attempts === 1 ? '' : 's'}`
   const detail = describeLast(value.last)
-  return `${status} after ${value.waitedMs}ms (${attempts})${detail === '' ? '' : `; last: ${detail}`}`
+  const guard = value.unlessMatched === true ? describeLast(value.unlessLast) : ''
+  return `${status} after ${value.waitedMs}ms (${attempts})`
+    + `${detail === '' ? '' : `; last: ${detail}`}`
+    + `${guard === '' ? '' : `; unless: ${guard}`}`
+}
+
+/** One schema variant per condition kind, shared by `condition` and `unless`. */
+function conditionVariants() {
+  const variants = {
+    file: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'path'],
+      properties: {
+        kind: { type: 'string', const: 'file' },
+        path: { type: 'string', description: 'File path; a relative path resolves from the session working directory.' },
+        exists: { type: 'boolean', description: 'Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains.' },
+        minLines: { type: 'integer', description: 'Minimum completed-line count (newline characters, wc -l semantics).' },
+        contains: { type: 'string', description: 'Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding).' },
+      },
+    },
+    command: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'command'],
+      properties: {
+        kind: { type: 'string', const: 'command' },
+        command: { type: 'string', description: 'Probe command, run through the host shell once per poll.' },
+        expectExit: { type: 'integer', description: 'Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate.' },
+        contains: { type: 'string', description: 'Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring\'s own leading/trailing whitespace stays a boundary: " 200 " matches a delimited 200, not the tail of "HTTP 1200". Prefer this over a regular expression.' },
+        expectRegex: { type: 'string', description: 'Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals.' },
+      },
+    },
+    pid: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'pid'],
+      properties: {
+        kind: { type: 'string', const: 'pid' },
+        pid: { type: 'integer', description: 'Process id; satisfied when the process no longer exists.' },
+      },
+    },
+    sleep: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'ms'],
+      properties: {
+        kind: { type: 'string', const: 'sleep' },
+        ms: { type: 'integer', description: 'Scheduler-owned delay in milliseconds, bounded by the timeout.' },
+      },
+    },
+  }
+  return variants
 }
 
 function parameters() {
+  const variants = conditionVariants()
   return {
     type: 'object',
     properties: {
       condition: {
         description: 'The external state to reach. Every stated clause must hold.',
-        oneOf: [
-          {
-            type: 'object',
-            additionalProperties: false,
-            required: ['kind', 'path'],
-            properties: {
-              kind: { type: 'string', const: 'file' },
-              path: { type: 'string', description: 'File path; a relative path resolves from the session working directory.' },
-              exists: { type: 'boolean', description: 'Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains.' },
-              minLines: { type: 'integer', description: 'Minimum completed-line count (newline characters, wc -l semantics).' },
-              contains: { type: 'string', description: 'Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding).' },
-            },
-          },
-          {
-            type: 'object',
-            additionalProperties: false,
-            required: ['kind', 'command'],
-            properties: {
-              kind: { type: 'string', const: 'command' },
-              command: { type: 'string', description: 'Probe command, run through the host shell once per poll.' },
-              expectExit: { type: 'integer', description: 'Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate.' },
-              contains: { type: 'string', description: 'Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring\'s own leading/trailing whitespace stays a boundary: " 200 " matches a delimited 200, not the tail of "HTTP 1200". Prefer this over a regular expression.' },
-              expectRegex: { type: 'string', description: 'Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals.' },
-            },
-          },
-          {
-            type: 'object',
-            additionalProperties: false,
-            required: ['kind', 'pid'],
-            properties: {
-              kind: { type: 'string', const: 'pid' },
-              pid: { type: 'integer', description: 'Process id; satisfied when the process no longer exists.' },
-            },
-          },
-          {
-            type: 'object',
-            additionalProperties: false,
-            required: ['kind', 'ms'],
-            properties: {
-              kind: { type: 'string', const: 'sleep' },
-              ms: { type: 'integer', description: 'Scheduler-owned delay in milliseconds, bounded by the timeout.' },
-            },
-          },
-        ],
+        oneOf: CONDITION_KINDS.map(kind => variants[kind]),
+      },
+      unless: {
+        description: 'Optional guard: a file, command, or pid condition checked after every poll in which `condition` is still unsatisfied. As soon as the guard holds the wait stops and returns `unlessMatched: true` — use it to abandon a wait that can no longer succeed, e.g. when the producer process has exited. A satisfied `condition` wins over a guard that holds in the same poll. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
+        oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
         type: 'integer',
@@ -454,11 +497,33 @@ function parameters() {
   }
 }
 
+/** One bounded observation, shared by the condition and its guard. */
+function observationSchema() {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      path: { type: 'string' },
+      exists: { type: 'boolean' },
+      lineCount: { type: 'integer' },
+      bytes: { type: 'integer' },
+      truncated: { type: 'boolean' },
+      exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+      signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+      stdoutTail: { type: 'string' },
+      stderrTail: { type: 'string' },
+      pid: { type: 'integer' },
+      alive: { type: 'boolean' },
+      ms: { type: 'integer' },
+    },
+  }
+}
+
 function outputSchema() {
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['satisfied', 'kind', 'waitedMs', 'attempts', 'timedOut', 'aborted', 'last'],
+    required: ['satisfied', 'kind', 'waitedMs', 'attempts', 'timedOut', 'aborted', 'unlessMatched', 'last'],
     properties: {
       satisfied: { type: 'boolean' },
       kind: { type: 'string' },
@@ -466,24 +531,9 @@ function outputSchema() {
       attempts: { type: 'integer' },
       timedOut: { type: 'boolean' },
       aborted: { type: 'boolean' },
-      last: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          path: { type: 'string' },
-          exists: { type: 'boolean' },
-          lineCount: { type: 'integer' },
-          bytes: { type: 'integer' },
-          truncated: { type: 'boolean' },
-          exitCode: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
-          signal: { oneOf: [{ type: 'string' }, { type: 'null' }] },
-          stdoutTail: { type: 'string' },
-          stderrTail: { type: 'string' },
-          pid: { type: 'integer' },
-          alive: { type: 'boolean' },
-          ms: { type: 'integer' },
-        },
-      },
+      unlessMatched: { type: 'boolean' },
+      last: observationSchema(),
+      unlessLast: observationSchema(),
     },
   }
 }
@@ -494,6 +544,7 @@ export function apply(ctx) {
     description:
       'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
       + 'A probe command answers through its exit code (let the probe decide: `grep -q`, `curl -sf`, `test -f`) or through stdout: trailing whitespace is ignored for matching, so `^200$` matches `200\\n`, and `contains` also ignores the whitespace layout inside. '
+      + 'An optional `unless` guard (file, command, or pid) ends the wait as soon as it holds and reports `unlessMatched`, so a wait whose producer died returns that fact instead of a timeout; a condition reached in the same poll still wins. '
       + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
       + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
     parameters: parameters(),
@@ -507,6 +558,7 @@ export function apply(ctx) {
         attempts: value.attempts,
         timedOut: value.timedOut,
         aborted: value.aborted,
+        unlessMatched: value.unlessMatched === true,
       }),
     },
     presentCall(args) {
@@ -529,14 +581,18 @@ export function apply(ctx) {
       const meta = result.meta ?? {}
       const satisfied = meta.satisfied === true
       const aborted = meta.aborted === true
-      const timedOut = meta.timedOut === true && !aborted
+      const unlessMatched = meta.unlessMatched === true && !satisfied && !aborted
+      const timedOut = meta.timedOut === true && !aborted && !unlessMatched
       return {
         card: 'generic',
-        title: satisfied ? 'Wait satisfied' : aborted ? 'Wait aborted' : 'Wait timed out',
+        title: satisfied
+          ? 'Wait satisfied'
+          : aborted ? 'Wait aborted' : unlessMatched ? 'Wait stopped by unless' : 'Wait timed out',
         content: [{ type: 'text', text: renderValue({
           satisfied,
           aborted,
           timedOut,
+          unlessMatched,
           waitedMs: typeof meta.waitedMs === 'number' ? meta.waitedMs : 0,
           attempts: typeof meta.attempts === 'number' ? meta.attempts : 0,
           last: undefined,
@@ -562,17 +618,27 @@ export function apply(ctx) {
       const started = Date.now()
       let attempts = 0
       let last = {}
-      const result = (satisfied, extra = {}) => ({
-        satisfied,
-        kind,
-        waitedMs: Date.now() - started,
-        attempts,
-        timedOut: extra.timedOut === true,
-        aborted: extra.aborted === true,
-        last,
-      })
+      let unlessLast
+      const result = (satisfied, extra = {}) => {
+        const unlessMatched = extra.unlessMatched === true
+        return {
+          satisfied,
+          kind,
+          waitedMs: Date.now() - started,
+          attempts,
+          timedOut: extra.timedOut === true,
+          aborted: extra.aborted === true,
+          unlessMatched,
+          last,
+          ...(unlessMatched && unlessLast !== undefined ? { unlessLast } : {}),
+        }
+      }
 
+      if (args.unless !== undefined && kind === 'sleep') {
+        throw invalid('"unless" cannot guard a sleep condition: a sleep has no polls to check it against')
+      }
       const probe = prepareWaiter(ctx, condition, exec, cwd)
+      const guard = args.unless === undefined ? undefined : prepareGuard(ctx, args.unless, exec, cwd)
       if (probe === undefined) {
         attempts = 1
         const ms = condition.ms
@@ -594,7 +660,9 @@ export function apply(ctx) {
 
       if (timeoutMs === 0) {
         // No budget: take one observation so the caller still sees the state,
-        // then report the timeout.
+        // then report the timeout. A guard is not consulted here: this path has
+        // no poll loop, and its probe deadline is the 1ms minimum, so a command
+        // guard could not answer at all.
         if (exec.signal?.aborted === true) return result(false, { aborted: true })
         attempts += 1
         const observation = await probe(0)
@@ -625,6 +693,25 @@ export function apply(ctx) {
           && observation.probeTimeout >= remaining
         if (overBudget || probeUsedBudget) return result(false, { timedOut: true })
         if (observation.satisfied === true) return result(true)
+        if (guard !== undefined) {
+          // The condition probe already spent part of the outer budget; the
+          // guard gets what is left and inherits the same late-answer rule, so a
+          // guard hit that arrives after the deadline is the timeout instead.
+          const guardBudget = timeoutMs - (Date.now() - started)
+          if (guardBudget <= 0) return result(false, { timedOut: true })
+          const stop = await guard(guardBudget)
+          if (exec.signal?.aborted === true || stop.aborted === true) {
+            return result(false, { aborted: true })
+          }
+          if (stop.last !== undefined) unlessLast = stop.last
+          const guardUsedBudget = stop.probeTimeout !== undefined
+            && stop.timedOut === true
+            && stop.probeTimeout >= guardBudget
+          if (Date.now() - started > timeoutMs || guardUsedBudget) {
+            return result(false, { timedOut: true })
+          }
+          if (stop.satisfied === true) return result(false, { unlessMatched: true })
+        }
         const left = timeoutMs - (Date.now() - started)
         if (left <= 0) return result(false, { timedOut: true })
         const outcome = await delay(Math.min(intervalMs, left), exec.signal)

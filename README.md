@@ -208,7 +208,7 @@ spawn({ role: "reviewer", model: "claude-opus-5.5", prompt: brief })
 
 ## 等待（wait_for）
 
-`wait_for(condition, timeout_ms?, interval_ms?)` 由调度器负责等待，替代
+`wait_for(condition, unless?, timeout_ms?, interval_ms?)` 由调度器负责等待，替代
 `sleep 700; ssh node 'grep -c step: /tmp/run.log'` 这类会被提升为 background
 job、每条都发完成通知的轮询。等待期间不产生额外对话轮次。
 
@@ -217,6 +217,7 @@ job、每条都发完成通知的轮询。等待期间不产生额外对话轮�
 {"condition": {"kind": "command", "command": "grep -q 'step: 12' /tmp/run.log", "expectExit": 0}}
 {"condition": {"kind": "command", "command": "ssh node 'journalctl -u app -n 20 --no-pager'", "contains": "listening on"}}
 {"condition": {"kind": "command", "command": "grep -c step: /tmp/run.log", "expectRegex": "^[1-9]"}}
+{"condition": {"kind": "file", "path": "/tmp/run.log", "contains": "step: 12"}, "unless": {"kind": "pid", "pid": 12345}}
 {"condition": {"kind": "pid", "pid": 12345}}
 {"condition": {"kind": "sleep", "ms": 30000}}
 ```
@@ -242,13 +243,26 @@ job、每条都发完成通知的轮询。等待期间不产生额外对话轮�
   探测命令同样过 kagari admission（注入 `kagariAdmission` 服务的同一份判定）：
   forbidden 规则直接拒绝、不执行；held 规则也拒绝（等待探针里没有 job 可
   bypass）。
+- `unless`（可选）：**护栏条件**，取 `file` / `command` / `pid`（`sleep` 不行——它一定满足，
+  会立刻结束等待）。每轮先看 `condition`：未满足时再查护栏；护栏一旦成立就立即返回
+  `unlessMatched: true` 并带上 `unlessLast` 观察，用于「生产者已经死了，再等也没意义」——
+  例如 `{"kind": "file", "path": "/tmp/run.log", "contains": "step: 12"}` 配
+  `{"kind": "pid", "pid": 12345}`。同一轮里 `condition` 满足优先于护栏成立（不会把已经
+  到达的状态判成放弃）。command 护栏同样过 kagari admission，判定方式和其它 command
+  条件一样（默认退出码 0 即成立），所以「已经结束」的信号要写成**成功**——用
+  `! kill -0 <pid>`，或显式 `expectExit`——否则生产者还活着时护栏就成立，等待会被
+  立刻放弃。
 - `pid`：进程不存在即满足（`EPERM` 视为仍存在）。
-- `sleep`：调度器自己的等待，同样受 timeout 约束。
+- `sleep`：调度器自己的等待，同样受 timeout 约束；它没有轮询，所以不接受 `unless`。
 - 默认 timeout 600000ms（上限 1800000），interval 5000ms（最小 250，上限
   60000）。超时返回 `{satisfied: false, timedOut: true}`（不是错误）；调用被
   中断返回 `{satisfied: false, aborted: true}`；结果固定带 `waitedMs` /
   `attempts` 与一个有界的 `last` 观察（路径/行数/退出码/stdout 尾部/pid）。
 - 它**不创建 job、不发完成通知**，也不走 jobs registry。
+- 长等待前先干跑一次：给 20s 左右的短预算跑一遍，看 `last` 里的真实输出。探针本身跑
+  不起来（命令不存在、文件不存在、输出形状不对）会立刻暴露，而不是拖到 20 分钟超时才
+  看见。（`timeout_ms: 0` 是「一次观测后按超时返回」，不查 `unless`；它给 command 探针
+  的截止时间只有 1ms，探针很可能直接被杀，不适合当干跑。）
 
 
 ## 安装与生效
