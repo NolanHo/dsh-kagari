@@ -101,7 +101,6 @@ test('waits for a file to reach a line count', async () => {
     // the first observation is a wall-clock race (under load the 100ms append can
     // land first), and cross-poll progress is asserted exactly by the command
     // tests, whose probes are scripted rather than timed.
-    assert.ok(out.attempts >= 1)
     assert.ok(out.waitedMs >= 0)
     assert.equal(out.last.exists, true)
     assert.ok(out.last.lineCount >= 3)
@@ -606,6 +605,7 @@ test('stops on a command guard that succeeds inside the budget', async () => {
     results: [
       { exitCode: 1, stdout: '' },
       { exitCode: 0, stdout: 'gone\n' },
+      { exitCode: 1, stdout: '' },
     ],
   })
   const out = await h.tools.get('wait_for').execute({
@@ -617,6 +617,29 @@ test('stops on a command guard that succeeds inside the budget', async () => {
   assert.equal(out.unlessMatched, true)
   assert.equal(out.attempts, 1)
   assert.equal(h.runs[1].command, 'guard')
+})
+
+test('re-reads the condition once the guard fires', async () => {
+  // The producer can write the awaited line and exit between the condition poll
+  // and the guard poll; the guard then holds while the state was in fact reached.
+  const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  await new Promise(resolve => exited.once('exit', resolve))
+  const h = harness({
+    results: [
+      { exitCode: 1, stdout: '' },
+      { exitCode: 0, stdout: 'step: 12\n' },
+    ],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -q "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'pid', pid: exited.pid },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.satisfied, true, 'a state reached before the producer died still wins')
+  assert.equal(out.unlessMatched, false)
+  assert.equal(h.runs.length, 2, 'one condition poll plus its post-guard re-read')
+  assert.equal(out.last.exitCode, 0)
 })
 
 test('keeps the guard observation out of a wait the condition won', async () => {

@@ -248,10 +248,13 @@ job、每条都发完成通知的轮询。等待期间不产生额外对话轮�
   `unlessMatched: true` 并带上 `unlessLast` 观察，用于「生产者已经死了，再等也没意义」——
   例如 `{"kind": "file", "path": "/tmp/run.log", "contains": "step: 12"}` 配
   `{"kind": "pid", "pid": 12345}`。同一轮里 `condition` 满足优先于护栏成立（不会把已经
-  到达的状态判成放弃）。command 护栏同样过 kagari admission，判定方式和其它 command
-  条件一样（默认退出码 0 即成立），所以「已经结束」的信号要写成**成功**——用
-  `! kill -0 <pid>`，或显式 `expectExit`——否则生产者还活着时护栏就成立，等待会被
-  立刻放弃。
+  到达的状态判成放弃）：护栏成立后还会用剩余预算**再读一次条件**，证实条件已满足就按
+  成功返回（生产者可能刚好在两次探测之间写完再退出），只有再读仍不满足才报
+  `unlessMatched`。
+  command 护栏同样过 kagari admission，判定方式和其它 command 条件一样（默认退出码 0
+  即成立），所以「已经结束」的信号要写成**成功**——本地进程直接用 `{"kind": "pid"}`；
+  远端进程用 `ssh host kill -0 <pid>` 配 `expectExit: 1`，只把「进程不存在」当作成立。
+  不要写 `! kill -0 <pid>`：ssh 断连返回 255、`kill -0` 遇到 EPERM 都会让它错误成立。
 - `pid`：进程不存在即满足（`EPERM` 视为仍存在）。
 - `sleep`：调度器自己的等待，同样受 timeout 约束；它没有轮询，所以不接受 `unless`。
 - 默认 timeout 600000ms（上限 1800000），interval 5000ms（最小 250，上限

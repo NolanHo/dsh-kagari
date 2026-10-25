@@ -481,7 +481,7 @@ function parameters() {
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
       unless: {
-        description: 'Optional guard: a file, command, or pid condition checked after every poll in which `condition` is still unsatisfied. As soon as the guard holds the wait stops and returns `unlessMatched: true` — use it to abandon a wait that can no longer succeed, e.g. when the producer process has exited. A satisfied `condition` wins over a guard that holds in the same poll. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
+        description: 'Optional guard: a file, command, or pid condition checked after every poll in which `condition` is still unsatisfied. When the guard holds, the condition is re-read once with the budget left: if that read satisfies it the wait succeeds (the producer may have written the state just before it died), otherwise the wait stops with `unlessMatched: true` — the shape to use when a dead producer makes further waiting pointless. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
@@ -544,7 +544,7 @@ export function apply(ctx) {
     description:
       'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
       + 'A probe command answers through its exit code (let the probe decide: `grep -q`, `curl -sf`, `test -f`) or through stdout: trailing whitespace is ignored for matching, so `^200$` matches `200\\n`, and `contains` also ignores the whitespace layout inside. '
-      + 'An optional `unless` guard (file, command, or pid) ends the wait as soon as it holds and reports `unlessMatched`, so a wait whose producer died returns that fact instead of a timeout; a condition reached in the same poll still wins. '
+      + 'An optional `unless` guard (file, command, or pid) ends the wait when it holds — after re-reading the condition once, so a state reached just before the producer died still counts — and reports `unlessMatched`, so a dead producer returns that fact instead of a timeout. '
       + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
       + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
     parameters: parameters(),
@@ -710,7 +710,21 @@ export function apply(ctx) {
           if (Date.now() - started > timeoutMs || guardUsedBudget) {
             return result(false, { timedOut: true })
           }
-          if (stop.satisfied === true) return result(false, { unlessMatched: true })
+          if (stop.satisfied === true) {
+            // A guard only proves the producer can make no further progress; the
+            // awaited state may have been written between the two probes. Re-read
+            // the condition once within what budget is left, so a reached state
+            // is still reported as satisfied.
+            const recheckBudget = timeoutMs - (Date.now() - started)
+            if (recheckBudget <= 0) return result(false, { unlessMatched: true })
+            const recheck = await probe(recheckBudget)
+            if (exec.signal?.aborted === true || recheck.aborted === true) {
+              return result(false, { aborted: true })
+            }
+            if (recheck.timedOut !== true && recheck.last !== undefined) last = recheck.last
+            if (recheck.satisfied === true) return result(true)
+            return result(false, { unlessMatched: true })
+          }
         }
         const left = timeoutMs - (Date.now() - started)
         if (left <= 0) return result(false, { timedOut: true })
