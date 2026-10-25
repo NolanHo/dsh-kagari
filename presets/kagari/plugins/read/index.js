@@ -298,6 +298,17 @@ function render(value) {
 export function apply(ctx) {
   /** Latest terminal observation received while this plugin has been mounted. */
   const settled = new Map()
+  /**
+   * Terminal fact -> the child session id the caller asked for. An AgentPort
+   * child reports its remote transcript path as `sessionId`, while the wake
+   * ledger and the watch registry are keyed by the child session id, so
+   * collection must use the id the caller named.
+   */
+  const requestedIds = new WeakMap()
+  const remember = (value, id) => {
+    requestedIds.set(value, id)
+    return value
+  }
   /** Mark only the children whose terminal fact this call actually returns. */
   const collected = (value) => {
     for (const result of value.results) {
@@ -512,7 +523,9 @@ export function apply(ctx) {
         const ledger = sharedLedger()
         for (const result of collectedValue.results) {
           if (result[SYNTHETIC] === true) continue
-          ledger.markCollected(parent.id, result.sessionId, result.turn)
+          // An external child reports its remote transcript path as the fact
+          // id; the ledger is keyed by the child session the caller asked for.
+          ledger.markCollected(parent.id, requestedIds.get(result) ?? result.sessionId, result.turn)
         }
         return collectedValue
       }
@@ -563,7 +576,7 @@ export function apply(ctx) {
         }
         const catalog = catalogFact(id)
         if (catalog !== undefined) {
-          results.push(await withBrief({ ...catalog, settled: true }))
+          results.push(remember(await withBrief({ ...catalog, settled: true }), id))
           settled.delete(id)
           continue
         }
@@ -576,7 +589,7 @@ export function apply(ctx) {
             continue
           }
           const terminal = scan ?? { found: false }
-          results.push(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }))
+          results.push(remember(await withBrief({ ...(terminal.found ? terminal.fact : observed), settled: true }), id))
           settled.delete(id)
           continue
         }
@@ -587,8 +600,8 @@ export function apply(ctx) {
           continue
         }
         const terminal = scan ?? { found: false }
-        if (terminal.found) results.push(await withBrief({ ...terminal.fact, settled: true }))
-        else results.push({ ...noTerminalFact(id, terminal.error), settled: true })
+        if (terminal.found) results.push(remember(await withBrief({ ...terminal.fact, settled: true }), id))
+        else results.push(remember({ ...noTerminalFact(id, terminal.error), settled: true }, id))
       }
 
       if (budgetLeft <= 0 || unresolved.size > 0) {
@@ -653,7 +666,7 @@ export function apply(ctx) {
                 .catch(() => factOfEnd(info))
             : Promise.resolve(catalog)
           factPromise.then(async fact => {
-            const withSettled = await withBrief({ ...fact, settled: true })
+            const withSettled = remember(await withBrief({ ...fact, settled: true }), id)
             settled.delete(id)
             pending.delete(id)
             inFlight.delete(id)
@@ -673,7 +686,7 @@ export function apply(ctx) {
             if (catalog !== undefined) {
               pending.delete(id)
               settled.delete(id)
-              results.push(await withBrief({ ...catalog, settled: true }))
+              results.push(remember(await withBrief({ ...catalog, settled: true }), id))
               continue
             }
             const observed = settled.get(id)
@@ -683,7 +696,7 @@ export function apply(ctx) {
             if (fact === undefined) continue
             pending.delete(id)
             settled.delete(id)
-            results.push(await withBrief({ ...fact, settled: true }))
+            results.push(remember(await withBrief({ ...fact, settled: true }), id))
           }
         }
 

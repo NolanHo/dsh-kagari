@@ -1,17 +1,23 @@
 /**
  * `kagari-heartbeat` — periodic fact notices for long-running children.
  *
- * A running child gets one heartbeat per interval (default 1h) when the parent
- * has not collected it recently (default quiet window 10min). The notice is
+ * A running child gets one heartbeat per interval (first after 10min, then
+ * every 30min) when the parent has not collected it recently (default quiet
+ * window 10min). The notice is
  * facts only: elapsed time, last activity, last tool, last assistant line and
  * accumulated usage. The first N notices wake the parent (followup when idle,
  * steer when running); after the wake budget they are injected without a wake.
  *
  * The plugin cannot suppress the framework's settlement notice; the heartbeat
- * covers the window before settlement.
+ * covers the window before settlement. It reads the child's own session log
+ * rather than the process-local agent registry: spawn delivers to the caller,
+ * and a continuable child's later turns publish no manager lifecycle edge, so
+ * the log is the only source every child shares (internal, AgentPort, resumed).
  */
 
+import { lastTurnStart, readSuffix, settleTail } from '../lib/child-log.js'
 import { lastReadAt } from '../lib/state.js'
+import { sharedWatches, turnPhase } from '../lib/watch.js'
 
 export const name = 'kagari-heartbeat'
 
@@ -106,84 +112,136 @@ export function buildHeartbeat(record, folded, now, randomId) {
   }
 }
 
-async function readFacts(ctx, childId, signal) {
-  const handle = await ctx.sessionPersistence.open(childId, 'read', { signal })
-  try {
-    const { events } = await handle.read({ signal })
-    return foldHeartbeat(events)
-  } finally {
-    await handle.close()
+/** Fold one observation window into the accumulated facts of a child. */
+export function mergeFacts(previous, next) {
+  const usage = { ...(previous?.usage ?? {}) }
+  for (const [key, value] of Object.entries(next?.usage ?? {})) {
+    if (typeof value === 'number' && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value
+  }
+  return {
+    ...(next?.lastTime === undefined && previous?.lastTime === undefined ? {} : { lastTime: next?.lastTime ?? previous?.lastTime }),
+    ...(next?.lastTool === undefined && previous?.lastTool === undefined ? {} : { lastTool: next?.lastTool ?? previous?.lastTool }),
+    ...((next?.lastAssistant ?? '') === '' && (previous?.lastAssistant ?? '') === ''
+      ? {}
+      : { lastAssistant: (next?.lastAssistant ?? '') === '' ? previous.lastAssistant : next.lastAssistant }),
+    ...(Object.keys(usage).length === 0 ? {} : { usage }),
   }
 }
 
+/**
+ * The settlement this observation window carries, if the child finished a turn.
+ * @returns the settlement time, its turn, and the recorded stop reason.
+ */
+export const settlementOf = settleTail
+
+/** One check per process at a time: a second preset revision shares the registry. */
+let checking = false
+
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
-  /** childId -> heartbeat record. */
-  const children = new Map()
-  let checking = false
+  const watches = sharedWatches()
 
+  // A lifecycle start edge is a cheap hint, not the source of truth: it never
+  // fires for every child and is absent for AgentPort children entirely. The
+  // spawn tool registers the authoritative record.
   ctx.effect(() => ctx.on('subagent/start', (info) => {
-    const id = info?.id
-    if (typeof id !== 'string') return
-    const child = ctx.agents.get(id)
+    const childId = info?.id
+    if (typeof childId !== 'string') return
+    const child = ctx.agents.get(childId)
     const parentId = child?.session?.header?.parentSession
     if (typeof parentId !== 'string') return
-    children.set(id, {
-      childId: id,
-      parentId,
-      startedAt: Date.now(),
-      lastBeatAt: 0,
-      beats: 0,
-    })
+    try {
+      watches.open({ parentId, childId, startedAt: Date.now(), provider: info?.provider })
+    } catch {
+      // Observation is best effort; the wake scan still covers settlements.
+    }
   }), 'kagari-heartbeat.start')
-
-  ctx.effect(() => ctx.on('subagent/end', (info) => {
-    if (typeof info?.id === 'string') children.delete(info.id)
-  }), 'kagari-heartbeat.end')
 
   const check = async () => {
     if (checking) return
     checking = true
+    let changed = false
     try {
+      // Retry a persist that failed on an earlier tick before reading again.
+      try {
+        watches.flush()
+      } catch {
+        return
+      }
       const now = Date.now()
-      for (const record of [...children.values()]) {
-        const child = ctx.agents.get(record.childId)
-        if (child === undefined) {
-          children.delete(record.childId)
+      for (const record of watches.all()) {
+        // A settled child is the wake tick's business, not the heartbeat's.
+        if (record.settledAt !== undefined) continue
+        let observed
+        try {
+          observed = await readSuffix(ctx, record.childId, record.beatOffset)
+        } catch {
+          // The child log may not be listable yet; retry on the next tick.
           continue
         }
+        const events = observed.events
+        if (events.length > 0) {
+          record.beatOffset = observed.next
+          record.lastSeenAt = now
+          const phase = turnPhase(events)
+          if (phase === 'running' && record.phase !== 'running') {
+            // A continued turn starts its own heartbeat clock: elapsed time and
+            // the first interval count from this turn, not from the spawn.
+            const started = lastTurnStart(events)
+            if (started !== undefined) record.startedAt = started
+          }
+          if (phase !== undefined) record.phase = phase
+          record.facts = mergeFacts(record.facts, foldHeartbeat(events))
+          const settled = settlementOf(events, record.since ?? 0)
+          if (settled !== undefined) {
+            record.settledAt = settled.settledAt
+            if (settled.turn !== undefined) record.settledTurn = settled.turn
+            if (settled.stopReason !== undefined) record.settledStopReason = settled.stopReason
+            changed = true
+            continue
+          }
+          changed = true
+        }
+        // An idle child is never "running": a settlement ends the turn, and only
+        // a later `turn/start` reopens it.
+        if (record.phase !== 'running') continue
+        // A parent that read the child recently is already watching it.
         const readAt = lastReadAt(record.childId)
         if (readAt !== undefined && readAt >= record.lastBeatAt) record.beats = 0
         if (!heartbeatDue(record, now, settings, readAt)) continue
         const parent = ctx.agents.get(record.parentId)
         if (parent === undefined) continue
-        let folded
+        const notice = buildHeartbeat(record, record.facts ?? {}, now, crypto.randomUUID())
         try {
-          folded = await readFacts(ctx, record.childId)
+          if (record.beats < settings.wakeBudget) {
+            if (parent.status === 'idle') parent.followup(notice)
+            else parent.steer(notice)
+          } else {
+            parent.inject(notice)
+          }
         } catch {
+          // A parent that cannot take the notice now gets the next beat.
           continue
-        }
-        const notice = buildHeartbeat(
-          record,
-          folded,
-          now,
-          crypto.randomUUID(),
-        )
-        if (record.beats < settings.wakeBudget) {
-          if (parent.status === 'idle') parent.followup(notice)
-          else parent.steer(notice)
-        } else {
-          parent.inject(notice)
         }
         record.lastBeatAt = now
         record.beats += 1
+        changed = true
       }
+      if (changed) watches.save()
+      // Only stragglers this observer never settled are retired here. A settled
+      // record waits for the wake tick to record it; deleting it first would
+      // drop the settlement.
+      watches.pruneUnsettled(now)
+    } catch {
+      // A failed persist keeps the in-memory state; the next tick retries.
+      watches.dirty = true
     } finally {
       checking = false
     }
   }
 
-  const timer = setInterval(check, settings.checkMs)
+  const timer = setInterval(() => { void check() }, settings.checkMs)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer), 'kagari-heartbeat.timer')
+  return { check }
 }

@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/control/index.js'
-import { WakeLedger, __setSharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { WakeLedger, __setSharedLedger, sharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
+import { ChildWatchStore, __setSharedWatches, sharedWatches } from '../presets/kagari/plugins/lib/watch.js'
+import { tempPath } from './tmp-path.mjs'
+
+__setSharedWatches(new ChildWatchStore(tempPath('kagari-watches-control.json')))
+__setSharedLedger(new WakeLedger(tempPath('kagari-ledger-control.json')))
 
 const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
 
 function harness(options = {}) {
   const tools = new Map()
+  const handlers = new Map()
   let sent
   const children = options.children ?? [
     { id: 'child-1', mode: 'continuable', label: 'worker' },
@@ -17,6 +21,8 @@ function harness(options = {}) {
   ]
   const ctx = {
     tools: { register(definition) { tools.set(definition.name, definition) } },
+    effect(run) { run(); return () => {} },
+    on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name) },
     subagents: {
       async sendMessage(sender, id, content, options) {
         sent = { sender, id, content, options }
@@ -35,8 +41,9 @@ function harness(options = {}) {
       async open(id) {
         const name = options.names?.[id]
         return {
+          header: { parentSession: options.parents?.[id] ?? (id === 'child-1' ? 'parent-1' : 'child-1') },
           read: async () => ({
-            events: name === undefined ? [] : [{ type: 'session/title', data: { title: name } }],
+            events: options.events ?? (name === undefined ? [] : [{ type: 'session/title', data: { title: name } }]),
           }),
           close: async () => {},
         }
@@ -44,15 +51,81 @@ function harness(options = {}) {
     },
   }
   apply(ctx)
-  return { tools, getSent: () => sent }
+  return { tools, handlers, getSent: () => sent }
 }
 
 test('send_message delegates to the continuation manager', async () => {
+  const before = sharedWatches().all().length
   const h = harness()
   const out = await h.tools.get('send_message').execute({ agent_id: 'child-1', message: 'continue' }, exec())
   assert.deepEqual(out, { messageId: 'message-1' })
   assert.deepEqual(h.getSent().content, [{ type: 'text', text: 'continue' }])
   assert.equal(h.getSent().id, 'child-1')
+  // A continuable child emits no lifecycle edge for a follow-up turn, so the
+  // delivery itself must open observation.
+  const watches = sharedWatches().all()
+  assert.equal(watches.length, before + 1, 'send_message watches the child')
+  assert.equal(watches.at(-1).childId, 'child-1')
+  assert.equal(watches.at(-1).parentId, 'parent-1')
+})
+
+test('a follow-up on a settled child starts a fresh observation epoch', async () => {
+  const ledger = new WakeLedger(tempPath('control-epoch.json'))
+  __setSharedLedger(ledger)
+  const watches = sharedWatches()
+  watches.open({ parentId: 'parent-1', childId: 'child-epoch', startedAt: 1, since: 0 })
+  const settled = watches.get('child-epoch')
+  settled.settledAt = 5
+  settled.beats = 3
+  watches.save()
+
+  const h = harness({
+    parents: { 'child-epoch': 'parent-1' },
+    events: [{ type: 'turn/end', time: 100, data: { turn: 1, reason: { kind: 'completed' } } }],
+  })
+  await h.tools.get('send_message').execute({ agent_id: 'child-epoch', message: 'continue' }, exec())
+
+  const record = sharedWatches().get('child-epoch')
+  assert.equal(record.settledAt, undefined, 'the new turn is not already settled')
+  assert.equal(record.beats, 0, 'the wake budget restarts with the turn')
+  assert.equal(record.since, 5, 'only a settlement newer than the previous turn counts')
+  const preserved = ledger.all().find(entry => entry.childId === 'child-epoch')
+  assert.equal(preserved?.status, 'pending', 'the observed settlement survives the epoch change')
+})
+
+test('a follow-up on a running child keeps the current watch', async () => {
+  const watches = sharedWatches()
+  watches.open({ parentId: 'parent-1', childId: 'child-1', startedAt: 1, since: 0 })
+  const record = watches.get('child-1')
+  record.beatOffset = 7
+  watches.save()
+
+  const h = harness()
+  await h.tools.get('send_message').execute({ agent_id: 'child-1', message: 'continue' }, exec())
+
+  const after = sharedWatches().get('child-1')
+  assert.equal(after, record, 'a mid-turn child keeps its observation epoch')
+  assert.equal(after.beatOffset, 7, 'offsets survive the delivery')
+})
+
+test('watches a child created by the AgentPort tools', async () => {
+  const h = harness()
+  const handler = h.handlers.get('tools/post-execute')
+  const decision = await handler(
+    { name: 'agentport_delegate', agent: parent },
+    { value: { childId: 'ext-1', accepted: true } },
+    async () => ({ kind: 'accept', value: { childId: 'ext-1', accepted: true } }),
+  )
+  assert.equal(decision.kind, 'accept')
+  const record = sharedWatches().get('ext-1')
+  assert.equal(record?.parentId, 'parent-1', 'the delegating session owns the watch')
+})
+
+test('a resident child messaging its parent opens no reverse watch', async () => {
+  const before = sharedWatches().all().length
+  const h = harness({ parents: { 'parent-1': 'child-1' } })
+  await h.tools.get('send_message').execute({ agent_id: 'parent-1', message: 'status?' }, exec())
+  assert.equal(sharedWatches().all().length, before, 'only a direct child is watched')
 })
 
 test('list hides one-shot children and reports running status', async () => {
@@ -115,7 +188,7 @@ test('list filters by status and carries the brief audit', async () => {
 })
 
 test('list include=pending returns uncollected settlements', async () => {
-  const ledger = new WakeLedger(join(tmpdir(), `control-wake-${process.pid}.json`))
+  const ledger = new WakeLedger(tempPath('control-wake.json'))
   __setSharedLedger(ledger)
   ledger.recordPending({ parentId: 'parent-1', childId: 'child-9', settledAt: 123, outcome: 'success', stopReason: 'completed' })
   const h = harness()

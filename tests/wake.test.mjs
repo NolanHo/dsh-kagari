@@ -1,18 +1,27 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { tmpdir } from 'node:os'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WakeLedger, __setSharedLedger, wakeMessageId } from '../presets/kagari/plugins/lib/wake-ledger.js'
+import { ChildWatchStore, __setSharedWatches, sharedWatches } from '../presets/kagari/plugins/lib/watch.js'
+import { ScanIndex, __setSharedScanIndex, sharedScanIndex } from '../presets/kagari/plugins/lib/scan-index.js'
 import { apply, wakeTick } from '../presets/kagari/plugins/wake/index.js'
+import { tempPath } from './tmp-path.mjs'
+
+__setSharedWatches(new ChildWatchStore(tempPath('kagari-watches-wake.json')))
 
 function ledgerFor(name) {
-  const ledger = new WakeLedger(join(tmpdir(), `wake-${process.pid}-${name}.json`))
+  const ledger = new WakeLedger(tempPath(`wake-${name}.json`))
   __setSharedLedger(ledger)
   return ledger
 }
 
-function harness({ failDelivery = false } = {}) {
+let storeSeq = 0
+
+function harness({ failDelivery = false, events = [] } = {}) {
+  storeSeq += 1
+  __setSharedWatches(new ChildWatchStore(tempPath(`kagari-watches-wake-${storeSeq}.json`)))
+  __setSharedScanIndex(new ScanIndex(tempPath(`kagari-scan-${storeSeq}.json`)))
   const handlers = new Map()
   const delivered = []
   let enqueueCalls = 0
@@ -31,7 +40,12 @@ function harness({ failDelivery = false } = {}) {
     effect(run) { run(); return () => {} },
     agents: { get: id => id === 'parent-1' ? parent : id === 'child-1' ? child : undefined },
     sessionPersistence: {
-      open: async () => ({ header: { parentSession: 'parent-1' }, read: async () => ({ events: [] }), close: async () => {} }),
+      open: async () => ({
+        header: { parentSession: 'parent-1' },
+        inheritedEventCount: 0,
+        read: async (offset = 0) => ({ events: events.slice(offset) }),
+        close: async () => {},
+      }),
       list: async () => [],
     },
   }
@@ -45,6 +59,58 @@ async function settle(h, ledger) {
   await new Promise(resolve => setImmediate(resolve))
   return ledger.all()[0]
 }
+
+test('records an AgentPort child settlement from its own session log', async () => {
+  // An external child emits no per-turn `subagent/end`: its watch, plus the
+  // `turn/end` in its own log, is the only durable settlement statement.
+  const ledger = ledgerFor('watch-external')
+  // Real clock values: the ledger escalates settlements older than 24h, and a
+  // synthetic epoch would look ancient.
+  const now = Date.now()
+  const events = [
+    { type: 'turn/start', time: now - 60_000, data: { turn: 1 } },
+    { type: 'turn/end', time: now - 1_000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const h = harness({ events })
+  const watches = sharedWatches()
+  watches.open({ parentId: 'parent-1', childId: 'external-1', startedAt: now - 120_000, provider: 'agentport:omp' })
+
+  await h.api.observeWatches()
+
+  const entries = ledger.all().filter(entry => entry.childId === 'external-1')
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].status, 'pending')
+  assert.equal(entries[0].turn, 1)
+  assert.equal(entries[0].outcome, 'success')
+  const record = watches.get('external-1')
+  assert.notEqual(record, undefined, 'the record survives for a later turn')
+  assert.equal(record.since, entries[0].settledAt, 'the next epoch starts after this settlement')
+  assert.equal(record.settledAt, undefined, 'the epoch advanced')
+
+  // A second pass over the same log must not record the settlement twice.
+  await h.api.observeWatches()
+  assert.equal(ledger.all().filter(entry => entry.childId === 'external-1').length, 1)
+
+  const delivered = await wakeTick(h.ctx, ledger, { graceMs: 0 })
+  assert.deepEqual(delivered, ['external-1'])
+})
+
+test('keeps watching a child whose log carries no settlement yet', async () => {
+  const ledger = ledgerFor('watch-running')
+  const events = [
+    { type: 'turn/start', time: 100, data: { turn: 1 } },
+    { type: 'tool/call', time: 150, data: { name: 'bash' } },
+  ]
+  const h = harness({ events })
+  const watches = sharedWatches()
+  watches.open({ parentId: 'parent-1', childId: 'running-1', startedAt: 0 })
+
+  await h.api.observeWatches()
+
+  assert.deepEqual(ledger.all().filter(entry => entry.childId === 'running-1'), [])
+  assert.notEqual(watches.get('running-1'), undefined, 'an unsettled child stays watched')
+  assert.equal(watches.get('running-1').wakeOffset, 2, 'the next pass reads only the new suffix')
+})
 
 test('records pending and delivers one deterministic wake', async () => {
   const ledger = ledgerFor('deliver')
@@ -103,8 +169,10 @@ test('stale pending entries escalate when the parent never returns', async () =>
 test('startup scan seeds settlements persisted while the listener was absent', async () => {
   const ledger = ledgerFor('scan')
   const settledAt = Date.now() - 1_000
-  const snapshots = [{ header: { id: 'orphan-1', parentSession: 'parent-1', createdAt: Date.now() } }]
+  const snapshots = [{ header: { id: 'orphan-1', parentSession: 'parent-1', createdAt: Date.now() }, revision: 'r2' }]
   const h = harness()
+  await h.api.ready
+  sharedScanIndex().set('orphan-1', 'r1')
   h.ctx.sessionPersistence.list = async () => snapshots
   h.ctx.sessionPersistence.open = async (id) => {
     if (id !== 'orphan-1') return { header: {}, read: async () => ({ events: [] }), close: async () => {} }
@@ -114,6 +182,7 @@ test('startup scan seeds settlements persisted while the listener was absent', a
       close: async () => {},
     }
   }
+  ledger.floor = 0
   const seeded = await h.api.scan(24 * 60 * 60 * 1000)
   assert.equal(seeded, 1)
   const entry = ledger.all().find(candidate => candidate.childId === 'orphan-1')
@@ -161,6 +230,7 @@ test('startup scan ignores inherited turn/end history', async () => {
     ] }),
     close: async () => {},
   })
+  ledger.floor = 0
   const seeded = await h.api.scan(24 * 60 * 60 * 1000)
   assert.equal(seeded, 0)
 })
@@ -182,6 +252,53 @@ test('a read with a turn also collects an existing turn-less entry', async () =>
   ledger.markCollected('parent-1', 'child-1', 9)
   assert.equal(ledger.pendingCount('parent-1'), 0)
 })
+
+test('a delivered settlement never absorbs the next turn', () => {
+  const ledger = ledgerFor('next-turn')
+  const now = Date.now()
+  const first = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now })
+  ledger.markDelivered(first)
+  const second = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now + 3_000, turn: 2 })
+  assert.notEqual(second, first, 'a later turn wakes the parent again')
+  assert.equal(second.status, 'pending')
+  assert.equal(second.turn, 2)
+})
+
+
+test('the same turn never wakes twice', () => {
+  const ledger = ledgerFor('dupe')
+  const now = Date.now()
+  const first = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now, turn: 1 })
+  const second = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now + 500, turn: 1 })
+  assert.equal(second, first)
+  assert.equal(ledger.all().length, 1)
+  const other = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now + 60_000, turn: 2 })
+  assert.notEqual(other, first, 'a later turn is a new settlement')
+})
+
+test('a turn-less edge never absorbs a different turn by proximity', () => {
+  // A turn-less entry can only come from an unreadable log; guessing that a
+  // turn that lands moments later is the same settlement could swallow it, so
+  // the two stay separate and the parent may see a second wake instead.
+  const ledger = ledgerFor('edge-turn')
+  const now = Date.now()
+  const edge = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now })
+  const keyed = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now + 200, turn: 3 })
+  assert.notEqual(keyed, edge)
+  assert.equal(ledger.all().length, 2)
+})
+
+test('a delivered settlement never absorbs the next turn', () => {
+  const ledger = ledgerFor('next-turn')
+  const now = Date.now()
+  const first = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now })
+  ledger.markDelivered(first)
+  const second = ledger.recordPending({ parentId: 'parent-1', childId: 'child-1', settledAt: now + 3_000, turn: 2 })
+  assert.notEqual(second, first, 'a later turn wakes the parent again')
+  assert.equal(second.status, 'pending')
+  assert.equal(second.turn, 2)
+})
+
 
 test('turn-less collection removes only the newest pending settlement', () => {
   const ledger = ledgerFor('newest')
@@ -207,9 +324,9 @@ test('a dirty ledger stops further wakes in the same tick', async () => {
 })
 
 test('mkdir failure marks the ledger dirty instead of silently succeeding', () => {
-  const path = join(tmpdir(), `wake-blocked-${process.pid}`)
+  const path = tempPath('wake-blocked-dir')
   writeFileSync(path, 'not a directory')
-  const ledger = new WakeLedger(join(path, 'ledger.json'))
+  const ledger = new WakeLedger(`${path}/ledger.json`)
   assert.throws(() => ledger.recordPending({ parentId: 'p', childId: 'c', settledAt: 1 }))
   assert.equal(ledger.dirty, true)
 })
@@ -219,12 +336,15 @@ test('startup scan seeds a new turn even when an older entry exists', async () =
   ledger.recordPending({ parentId: 'parent-1', childId: 'orphan-3', settledAt: 1, turn: 1 })
   ledger.markCollected('parent-1', 'orphan-3', 1)
   const h = harness()
-  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-3', parentSession: 'parent-1', createdAt: Date.now() } }]
+  await h.api.ready
+  sharedScanIndex().set('orphan-3', 'r1')
+  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-3', parentSession: 'parent-1', createdAt: Date.now() }, revision: 'r2' }]
   h.ctx.sessionPersistence.open = async () => ({
     header: { parentSession: 'parent-1' },
     read: async () => ({ events: [{ type: 'turn/end', time: Date.now() - 1000, data: { turn: 2 } }] }),
     close: async () => {},
   })
+  ledger.floor = 0
   const seeded = await h.api.scan(24 * 60 * 60 * 1000)
   assert.equal(seeded, 1)
 })
@@ -237,17 +357,108 @@ test('a turn-keyed settlement is not suppressed by the watermark', () => {
   assert.ok(ledger.all().some(candidate => candidate.turn === 2 && candidate.status === 'pending'))
 })
 
+test('a settlement whose record failed keeps its scan token stale', async () => {
+  const ledger = ledgerFor('scan-fail')
+  const h = harness()
+  await h.api.ready
+  sharedScanIndex().set('orphan-9', 'r1')
+  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-9', parentSession: 'parent-1' }, revision: 'r2' }]
+  h.ctx.sessionPersistence.open = async () => ({
+    header: { parentSession: 'parent-1' },
+    inheritedEventCount: 0,
+    read: async () => ({ events: [{ type: 'turn/end', time: Date.now() - 1_000, data: { turn: 1 } }] }),
+    close: async () => {},
+  })
+  ledger.floor = 0
+  const save = ledger.save.bind(ledger)
+  ledger.save = () => { throw new Error('disk full') }
+  const seeded = await h.api.scan(24 * 60 * 60 * 1000)
+  ledger.save = save
+  assert.equal(seeded, 0)
+  assert.equal(sharedScanIndex().get('orphan-9'), 'r1', 'an unpersisted settlement stays visible to the next pass')
+})
+
+test('the scan rotates its start so a failing child cannot starve the rest', async () => {
+  const ledger = ledgerFor('scan-rotate')
+  const h = harness()
+  await h.api.ready
+  const ids = ['a-1', 'b-1', 'c-1']
+  for (const id of ids) sharedScanIndex().set(id, 'r1')
+  h.ctx.sessionPersistence.list = async () => ids.map(id => ({
+    header: { id, parentSession: 'parent-1' }, revision: 'r2',
+  }))
+  h.ctx.sessionPersistence.open = async () => ({
+    header: { parentSession: 'parent-1' },
+    inheritedEventCount: 0,
+    read: async () => ({ events: [] }),
+    close: async () => {},
+  })
+  ledger.floor = 0
+  const scanned = []
+  for (let pass = 0; pass < 3; pass += 1) {
+    const before = ids.filter(id => sharedScanIndex().get(id) === 'r2')
+    await h.api.scan(24 * 60 * 60 * 1000, 1)
+    const after = ids.filter(id => sharedScanIndex().get(id) === 'r2')
+    scanned.push(after.length - before.length)
+  }
+  assert.deepEqual(scanned, [1, 1, 1], 'each pass covers one child and moves on')
+})
+
+test('a complete scan persists the floor it covered', async () => {
+  const ledger = ledgerFor('floor-persist')
+  const h = harness()
+  await h.api.ready
+  h.ctx.sessionPersistence.list = async () => []
+  ledger.floor = undefined
+  await h.api.scan(24 * 60 * 60 * 1000)
+  assert.equal(typeof ledger.floor, 'number', 'the covered window is recorded')
+  const persisted = JSON.parse((await import('node:fs')).readFileSync(ledger.path, 'utf8'))
+  assert.equal(typeof persisted.scanFloor, 'number')
+})
+
+test('a settlement at or before the epoch baseline does not re-settle', async () => {
+  const ledger = ledgerFor('epoch-baseline')
+  const now = Date.now()
+  const h = harness({ events: [{ type: 'turn/end', time: now - 5_000, data: { turn: 1 } }] })
+  const watches = sharedWatches()
+  watches.open({ parentId: 'parent-1', childId: 'resumed-1', startedAt: now, since: now - 5_000 })
+  await h.api.observeWatches()
+  assert.deepEqual(ledger.all().filter(entry => entry.childId === 'resumed-1'), [])
+  assert.notEqual(watches.get('resumed-1'), undefined, 'the new epoch keeps watching')
+})
+
+test('the reconcile scan never replays settlements older than its floor', async () => {
+  const ledger = ledgerFor('floor')
+  const h = harness()
+  await h.api.ready
+  const historical = Date.now() - 3 * 60 * 60 * 1000
+  sharedScanIndex().set('historical-1', 'r1')
+  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'historical-1', parentSession: 'parent-1' }, revision: 'r2' }]
+  h.ctx.sessionPersistence.open = async () => ({
+    header: { parentSession: 'parent-1' },
+    inheritedEventCount: 0,
+    read: async () => ({ events: [{ type: 'turn/end', time: historical, data: { turn: 1 } }] }),
+    close: async () => {},
+  })
+  ledger.floor = Date.now() - 60_000
+  const seeded = await h.api.scan(24 * 60 * 60 * 1000)
+  assert.equal(seeded, 0, 'a settlement collected days ago is not replayed as a wake')
+})
+
 test('scan seeds a new turn and does not over-report skipped entries', async () => {
   const ledger = ledgerFor('scan-count')
   ledger.recordPending({ parentId: 'parent-1', childId: 'orphan-4', settledAt: 1, turn: 1 })
   ledger.markCollected('parent-1', 'orphan-4', 1)
   const h = harness()
-  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-4', parentSession: 'parent-1', createdAt: Date.now() } }]
+  await h.api.ready
+  sharedScanIndex().set('orphan-4', 'r1')
+  h.ctx.sessionPersistence.list = async () => [{ header: { id: 'orphan-4', parentSession: 'parent-1', createdAt: Date.now() }, revision: 'r2' }]
   h.ctx.sessionPersistence.open = async () => ({
     header: { parentSession: 'parent-1' },
     read: async () => ({ events: [{ type: 'turn/end', time: Date.now() - 1000, data: { turn: 2 } }] }),
     close: async () => {},
   })
+  ledger.floor = 0
   const first = await h.api.scan(24 * 60 * 60 * 1000)
   assert.equal(first, 1)
   assert.equal(ledger.all().filter(entry => entry.turn === 2 && entry.status === 'pending').length, 1)

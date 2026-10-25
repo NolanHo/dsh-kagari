@@ -6,6 +6,11 @@
  * to wake the parent. This plugin keeps a durable ledger of settled-but-
  * uncollected children and a data-only tick that wakes the parent with a
  * deterministic message id. No model call is made to decide whether to wake.
+ *
+ * The tally cannot rely on `subagent/end` alone: spawn delivers to the caller,
+ * and a continuable child's later turns publish no manager lifecycle edge. Each
+ * tick also reads the unread suffix of every watched child's own session log
+ * (see `lib/watch.js`); `turn/end` there is the durable settlement statement.
  */
 
 import {
@@ -13,6 +18,9 @@ import {
   wakeMessageId,
   wakeText,
 } from '../lib/wake-ledger.js'
+import { lastSettlement, readSuffix, settleTail } from '../lib/child-log.js'
+import { sharedScanIndex } from '../lib/scan-index.js'
+import { advanceEpoch, sharedWatches } from '../lib/watch.js'
 
 export const name = 'kagari-wake'
 
@@ -80,9 +88,14 @@ export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
   return delivered
 }
 
+/** One observation and one reconcile per process: revisions share both stores. */
+let observing = false
+let scanning = false
+
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config }
   const ledger = sharedLedger()
+  const watches = sharedWatches()
   /** childId -> parentId learned from live start events. */
   const parents = new Map()
 
@@ -90,8 +103,100 @@ export function apply(ctx, config = {}) {
     const id = info?.id
     if (typeof id !== 'string') return
     const parentId = ctx.agents.get(id)?.session?.header?.parentSession
-    if (typeof parentId === 'string') parents.set(id, parentId)
+    if (typeof parentId !== 'string') return
+    parents.set(id, parentId)
+    try {
+      watches.open({ parentId, childId: id, startedAt: Date.now(), provider: info?.provider })
+    } catch {
+      // The spawn tool registers the authoritative watch; this edge is a hint.
+    }
   }), 'kagari-wake.start')
+
+  /**
+   * Record the settlements the watched children carry.
+   *
+   * A continuable child's later turns publish no manager lifecycle edge, so the
+   * only durable statement that such a turn finished is the `turn/end` in the
+   * child's own log. This pass reads each watch's unread suffix and records
+   * what it finds, then advances the record to its next epoch — a continuable
+   * child keeps being observed instead of losing its watch at the first
+   * settlement.
+   * The `subagent/end` edge remains the fallback for a child nobody watched.
+   */
+  const observeWatches = async () => {
+    if (observing) return
+    observing = true
+    let recorded = false
+    let touched = false
+    try {
+      for (const record of watches.all()) {
+        let settledAt = record.settledAt
+        let settledTurn = record.settledTurn
+        if (settledAt === undefined) {
+          let read
+          try {
+            read = await readSuffix(ctx, record.childId, record.wakeOffset ?? 0)
+          } catch {
+            // The child log may not be readable yet; the next tick retries.
+            continue
+          }
+          if (read.events.length === 0) continue
+          record.wakeOffset = read.next
+          record.lastSeenAt = Date.now()
+          touched = true
+          const tail = settleTail(read.events, record.since ?? 0)
+          if (tail === undefined) continue
+          settledAt = tail.settledAt
+          settledTurn = tail.turn
+          record.settledStopReason = tail.stopReason
+          // The heartbeat may observe the same settlement; publish it here so
+          // the ledger stays the single record either way.
+          record.settledAt = settledAt
+          if (settledTurn !== undefined) record.settledTurn = settledTurn
+        }
+        const stopReason = typeof record.settledStopReason === 'string' ? record.settledStopReason : 'unknown'
+        try {
+          ledger.recordPending({
+            parentId: record.parentId,
+            childId: record.childId,
+            settledAt,
+            ...(settledTurn === undefined ? {} : { turn: settledTurn }),
+            outcome: stopReason === 'completed' ? 'success' : 'failure',
+            stopReason,
+          })
+          // A previous tick may have left the entry memory-only; retry the
+          // write here so a settlement is never dropped ahead of the record.
+          ledger.flush()
+          recorded = true
+        } catch {
+          // Persistence failure: keep the record settled so the next tick retries.
+          continue
+        }
+        // The record survives its settlement: a continuable child may be
+        // messaged again, and a running next turn must keep its observation.
+        if (watches.get(record.childId) === record) {
+          advanceEpoch(record, settledAt)
+          touched = true
+        }
+      }
+      if (recorded) {
+        try {
+          ledger.save()
+        } catch {
+          ledger.markDirty()
+        }
+      }
+      if (touched) {
+        try {
+          watches.save()
+        } catch {
+          // The next tick retries; the offsets only cost a re-read.
+        }
+      }
+    } finally {
+      observing = false
+    }
+  }
 
   const parentOf = async (childId) => {
     const known = parents.get(childId)
@@ -117,87 +222,219 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.on('subagent/end', (info) => {
     const childId = info?.id
     if (typeof childId !== 'string') return
-    Promise.resolve(parentOf(childId)).then((parentId) => {
+    Promise.resolve(parentOf(childId)).then(async (parentId) => {
       if (typeof parentId !== 'string') return
+      // The edge says "a settlement exists"; the log says which turn it is.
+      // Recording the log's identity keeps one key per settlement whichever
+      // source reports it first.
+      const fact = await lastSettlement(ctx, childId)
+      const settledAt = fact?.settledAt ?? Date.now()
+      const stopReason = fact?.stopReason ?? info?.stopReason
+      let recorded = true
       try {
         ledger.recordPending({
           parentId,
           childId,
-          settledAt: Date.now(),
-          ...(typeof info?.turn === 'number' ? { turn: info.turn } : {}),
-          outcome: info?.stopReason === 'completed' ? 'success' : 'failure',
-          stopReason: info?.stopReason,
+          settledAt,
+          ...(fact?.turn === undefined
+            ? typeof info?.turn === 'number' ? { turn: info.turn } : {}
+            : { turn: fact.turn }),
+          outcome: stopReason === 'completed' ? 'success' : 'failure',
+          stopReason,
         })
+        ledger.flush()
       } catch (error) {
         // Keep the in-memory entry; flush retries on the next tick.
+        recorded = false
         ctx.logger?.warn?.('kagari-wake: pending settlement not persisted yet', error)
+      }
+      if (!recorded) return
+      try {
+        const current = watches.get(childId)
+        // Only a log-derived settlement newer than the epoch advances it; the
+        // Date.now() fallback has no identity and must not move `since`.
+        if (current !== undefined && fact !== undefined && settledAt > (current.since ?? 0)) {
+          advanceEpoch(current, settledAt)
+        }
+      } catch {
+        // A stale watch only costs one more unread log pass on the next tick.
       }
     }).catch(() => {})
   }), 'kagari-wake.end')
 
   const tick = async () => {
+    // Observe before delivering: a child that settled without a lifecycle edge
+    // must enter the ledger on the same tick that could wake its parent.
+    try {
+      watches.flush()
+    } catch {
+      // Disk still unavailable: deliver existing entries, retry the write next tick.
+    }
+    try {
+      await observeWatches()
+    } catch {
+      // Observation is best effort; delivery of existing entries still runs.
+    }
+    try {
+      // Records survive their settlement (a continuable child may run again),
+      // so retirement is by age since the last epoch, never by settlement.
+      watches.pruneUnsettled(Date.now())
+    } catch {
+      // Pruning is housekeeping; the next tick retries.
+    }
     return await wakeTick(ctx, ledger, settings)
   }
 
-  const scan = async (windowMs = 24 * 60 * 60 * 1000) => {
+  /**
+   * Seed settlements the live observers could not see (a restart, a torn-down
+   * listener, a child that was never watched).
+   *
+   * The pass is bounded twice: by a read budget per run and by a per-child
+   * revision check, so an unchanged session costs one metadata comparison
+   * instead of a log read. Only the newest events are read for a snapshot that
+   * reports its event count; older settlements stay out of reach by design.
+   */
+  const index = sharedScanIndex()
+  const scan = async (windowMs = 24 * 60 * 60 * 1000, budget = settings.scanReadBudget ?? 50) => {
     if (typeof ctx.sessionPersistence?.list !== 'function') return 0
+    if (scanning) return 0
+    scanning = true
+    // The floor covers the window before this pass started, not after the
+    // listing: a settlement that lands mid-scan is the next pass's business.
+    const startedAt = Date.now()
+    const floor = Math.max(ledger.scanFloor(startedAt), startedAt - windowMs)
     let seeded = 0
+    let reads = 0
+    let complete = true
     try {
       const snapshots = await ctx.sessionPersistence.list({ scope: 'all' })
-      const recent = snapshots
-        .slice()
-        .sort((a, b) => (b.header?.createdAt ?? 0) - (a.header?.createdAt ?? 0))
-        .slice(0, settings.scanLimit ?? 200)
-      const now = Date.now()
-      for (const snapshot of recent) {
+      const children = []
+      for (const snapshot of snapshots) {
         const id = snapshot?.header?.id ?? snapshot?.id
-        if (typeof id !== 'string') continue
-        const handle = await ctx.sessionPersistence.open(id, 'read').catch(() => undefined)
-        if (handle === undefined) continue
+        const parentId = snapshot?.header?.parentSession
+        if (typeof id !== 'string' || typeof parentId !== 'string') continue
+        children.push({ id, parentId, snapshot })
+      }
+      index.retain(children.map(child => child.id))
+      // A first pass (fresh install, lost index) records change tokens without
+      // reading a single log: history before the floor is not replayed, and the
+      // next pass sees only what changed after it.
+      const baseline = index.entries.size === 0 && !ledger.hasScanFloor()
+    // A lost index (not a fresh install) must rebuild its coverage quickly;
+    // give that pass the startup budget instead of the steady-state one.
+    const readBudget = !baseline && index.entries.size === 0 ? (settings.scanLimit ?? 200) : budget
+      const start = index.cursor(children.length)
+      let processed = 0
+      for (let offset = 0; offset < children.length; offset += 1) {
+        const child = children[(start + offset) % children.length]
+        const revision = child.snapshot.revision === undefined ? undefined : String(child.snapshot.revision)
+        if (baseline) {
+          if (revision !== undefined) index.set(child.id, revision)
+          processed += 1
+          continue
+        }
+        if (revision !== undefined && index.get(child.id) === revision) {
+          processed += 1
+          continue
+        }
+        if (reads >= readBudget) {
+          complete = false
+          break
+        }
+        reads += 1
+        processed += 1
+        const handle = await ctx.sessionPersistence.open(child.id, 'read').catch(() => undefined)
+        if (handle === undefined) {
+          // The log could not be opened: this window is not covered. Keep the
+          // stale token and the floor so the next pass retries.
+          complete = false
+          continue
+        }
         try {
-          const parentId = handle.header?.parentSession
-          if (typeof parentId !== 'string') continue
           const inherited = typeof handle.inheritedEventCount === 'number' ? handle.inheritedEventCount : 0
-          const { events } = await handle.read(0, undefined).catch(() => ({ events: [] }))
-          let settledAt
-          let turn
-          for (let index = 0; index < events.length; index += 1) {
-            const event = events[index]
-            // Forked children inherit the parent's history: only the child's
-            // own suffix can carry its settlement.
-            if (index < inherited) continue
-            if (event.type === 'turn/end' && typeof event.time === 'number') {
-              settledAt = event.time
-              if (typeof event.data?.turn === 'number') turn = event.data.turn
-            }
+          const tail = settings.scanTailEvents ?? 400
+          const from = typeof child.snapshot.eventCount === 'number'
+            ? Math.max(inherited, child.snapshot.eventCount - tail)
+            : 0
+          const read = await handle.read(from).then(result => result.events, () => undefined)
+          if (read === undefined) {
+            // A failed read is not an empty log: retry this child next pass.
+            complete = false
+            continue
           }
-          if (settledAt === undefined || now - settledAt > windowMs) continue
-          if (ledger.hasSettlement(id, turn, settledAt)) continue
-          const before = ledger.all().length
-          ledger.recordPending({
-            parentId, childId: id, settledAt,
-            ...(turn === undefined ? {} : { turn }),
-            outcome: 'unknown', stopReason: 'unknown',
-          })
-          if (ledger.all().length > before) seeded += 1
+          // A fork inherits its parent's history; only the child's own suffix
+          // can carry its settlement.
+          const owned = from === 0 && inherited > 0 ? read.slice(inherited) : read
+          const tailFact = settleTail(owned, floor)
+          if (tailFact === undefined) {
+            if (revision !== undefined) index.set(child.id, revision)
+            continue
+          }
+          if (ledger.hasSettlement(child.id, tailFact.turn, tailFact.settledAt)) {
+            // A settlement may be memory-only after a failed write; commit the
+            // token only once it is durable, or the next pass would skip it.
+            try {
+              ledger.flush()
+            } catch {
+              complete = false
+              continue
+            }
+            if (revision !== undefined) index.set(child.id, revision)
+            continue
+          }
+          try {
+            const before = ledger.all().length
+            ledger.recordPending({
+              parentId: child.parentId,
+              childId: child.id,
+              settledAt: tailFact.settledAt,
+              ...(tailFact.turn === undefined ? {} : { turn: tailFact.turn }),
+              outcome: tailFact.stopReason === 'completed' ? 'success' : tailFact.stopReason === 'unknown' ? 'unknown' : 'failure',
+              stopReason: tailFact.stopReason,
+            })
+            if (ledger.all().length > before) seeded += 1
+            // The token is committed only once the settlement is recorded:
+            // an unpersisted settlement must stay visible to the next pass.
+            if (revision !== undefined) index.set(child.id, revision)
+          } catch {
+            complete = false
+          }
         } catch {
-          // Unreadable session: skip; the ordinary read path still applies.
+          // Unreadable session: leave its token stale so the next pass retries.
+          complete = false
         } finally {
           await handle.close().catch(() => {})
         }
       }
+      index.setCursor(children.length === 0 ? 0 : (start + processed) % children.length)
+      if (complete) {
+        ledger.setScanFloor(startedAt)
+      }
     } catch {
-      // Scan is best effort; the live listener and read still cover the rest.
+      complete = false
+    } finally {
+      try {
+        index.save()
+      } catch {
+        // A failed write costs one extra full pass, never a settlement.
+      }
+      scanning = false
     }
     return seeded
   }
-  Promise.resolve(scan(settings.scanWindowMs)).catch(() => {})
+  const ready = Promise.resolve(scan(settings.scanWindowMs, settings.scanLimit ?? 200)).catch(() => {})
+  // The startup scan is not enough on its own: a child whose watch was lost
+  // (restart, eviction) settles afterwards. Reconcile periodically, bounded by
+  // the same window and deduplicated by settlement key.
+  const reconcile = setInterval(() => { void scan(settings.scanWindowMs).catch(() => {}) }, settings.reconcileMs ?? 10 * 60 * 1000)
+  reconcile.unref?.()
+  ctx.effect(() => () => clearInterval(reconcile), 'kagari-wake.reconcile')
 
   const timer = setInterval(() => { tick().catch(() => {}) }, settings.tickMs)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer), 'kagari-wake.timer')
   ctx.effect(() => () => ledger.prune(), 'kagari-wake.prune')
-  return { scan, tick }
+  return { scan, tick, observeWatches, ready }
 }
 
 export const __test = { tickOnce: undefined }

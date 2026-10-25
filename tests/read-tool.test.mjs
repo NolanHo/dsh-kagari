@@ -7,8 +7,11 @@ import {
 } from '../presets/kagari/plugins/read/index.js'
 import { forgetRead, lastReadAt } from '../presets/kagari/plugins/lib/state.js'
 import { WakeLedger, __setSharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { tempPath } from './tmp-path.mjs'
+
+// The read path touches the shared settlement ledger; keep the deployment's
+// $DSH_HOME ledger out of the test run.
+__setSharedLedger(new WakeLedger(tempPath('read-default.json')))
 
 const exec = () => ({ agent: { id: 'parent' }, signal: new AbortController().signal })
 
@@ -196,6 +199,33 @@ test('waits for a live child and returns the first settlement', async () => {
     stalled: false,
     timedOut: false,
   })
+})
+
+test('marks the requested child collected when the fact reports a remote id', async () => {
+  // An AgentPort terminal fact carries the remote transcript path as its
+  // sessionId; the wake ledger is keyed by the child session the caller named.
+  const ledger = new WakeLedger(tempPath('read-collect.json'))
+  __setSharedLedger(ledger)
+  ledger.recordPending({ parentId: 'parent', childId: 'ext-1', settledAt: Date.now(), turn: 1 })
+
+  const h = harness({
+    subagents: {
+      listChildren: async () => [{
+        id: 'ext-1',
+        terminal: {
+          sessionId: '/root/.omp/agent/sessions/x.jsonl',
+          outcome: 'success',
+          stopReason: 'completed',
+          output: 'done',
+          turn: 1,
+        },
+      }],
+    },
+  })
+  const out = await h.tool().execute({ subagent_ids: ['ext-1'] }, exec())
+  assert.equal(out.results.length, 1)
+  assert.equal(out.results[0].sessionId, '/root/.omp/agent/sessions/x.jsonl', 'the fact keeps its remote id')
+  assert.equal(ledger.pendingCount('parent'), 0, 'the requested child id is what gets collected')
 })
 
 test('times out with the running ids intact', async () => {
@@ -432,7 +462,7 @@ test('keeps the spawn brief when a follow-up message arrives', async () => {
 })
 
 test('a successful read marks the pending settlement collected', async () => {
-  const ledger = new WakeLedger(join(tmpdir(), `read-wake-${process.pid}.json`))
+  const ledger = new WakeLedger(tempPath(`read-wake.json`))
   __setSharedLedger(ledger)
   ledger.recordPending({ parentId: 'parent', childId: 'child', settledAt: 42 })
   const h = harness({
@@ -454,7 +484,7 @@ test('a successful read marks the pending settlement collected', async () => {
 })
 
 test('an unreadable log does not confirm collection', async () => {
-  const ledger = new WakeLedger(join(tmpdir(), `read-unreadable-${process.pid}.json`))
+  const ledger = new WakeLedger(tempPath(`read-unreadable.json`))
   __setSharedLedger(ledger)
   ledger.recordPending({ parentId: 'parent', childId: 'child', settledAt: 42 })
   const h = harness({
@@ -466,7 +496,7 @@ test('an unreadable log does not confirm collection', async () => {
 })
 
 test('read ignores inherited history when selecting the terminal turn', async () => {
-  const ledger = new WakeLedger(join(tmpdir(), `read-inherited-${process.pid}.json`))
+  const ledger = new WakeLedger(tempPath(`read-inherited.json`))
   __setSharedLedger(ledger)
   ledger.recordPending({ parentId: 'parent', childId: 'child', settledAt: 42 })
   const h = harness({

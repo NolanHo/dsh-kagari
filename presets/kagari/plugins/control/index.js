@@ -7,9 +7,11 @@
  */
 
 import { peekActivity, usageBrief } from '../lib/activity.js'
+import { lastSettlement } from '../lib/child-log.js'
 import { sharedLedger } from '../lib/wake-ledger.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
 import { readChildName } from '../lib/name.js'
+import { sharedWatches } from '../lib/watch.js'
 
 export const name = 'kagari-control'
 
@@ -104,6 +106,72 @@ function resultCard(title, text) {
 }
 
 export function apply(ctx) {
+  /** Baseline captured before an AgentPort follow-up is delivered. */
+  const sendBaselines = new Map()
+
+  // A follow-up must be measured before delivery: the new turn can finish
+  // before a post-execute hook runs, and its settlement would become the
+  // baseline that excludes it.
+  ctx.effect(() => ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.name === 'agentport_send') {
+      const childId = exec.arguments?.childId
+      if (typeof childId === 'string') {
+        const baseline = await lastSettlement(ctx, childId).catch(() => undefined)
+        sendBaselines.set(exec.callId, baseline)
+        while (sendBaselines.size > 100) sendBaselines.delete(sendBaselines.keys().next().value)
+      }
+    }
+    return next()
+  }), 'kagari-control.agentport-baseline')
+
+  // The AgentPort tools create or continue an external child without going
+  // through kagari's spawn, so nothing else would observe those turns. Their
+  // results carry the child id; watch it like a spawned child.
+  ctx.effect(() => ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    if (decision.kind !== 'accept') return decision
+    if (exec.name !== 'agentport_delegate' && exec.name !== 'agentport_send') return decision
+    const childId = decision.value?.childId ?? result?.value?.childId
+    const parent = exec.agent
+    if (typeof childId !== 'string' || parent === undefined) return decision
+    try {
+      const baseline = sendBaselines.get(exec.callId)
+      sendBaselines.delete(exec.callId)
+      const watches = sharedWatches()
+      const watched = watches.get(childId)
+      const settledSinceEpoch = watched !== undefined
+        && baseline !== undefined
+        && baseline.settledAt > (watched.since ?? 0)
+      if (watched !== undefined && watched.settledAt === undefined && !settledSinceEpoch) {
+        // The child is mid-turn; the follow-up joins it and the record covers it.
+      } else if (watched !== undefined) {
+        // The observed settlement must reach the ledger before its epoch moves.
+        const observedAt = watched.settledAt ?? baseline.settledAt
+        const observedTurn = watched.settledTurn ?? baseline?.turn
+        const observedStop = watched.settledStopReason ?? baseline?.stopReason
+        try {
+          sharedLedger().recordPending({
+            parentId: watched.parentId,
+            childId: watched.childId,
+            settledAt: observedAt,
+            ...(observedTurn === undefined ? {} : { turn: observedTurn }),
+            outcome: observedStop === 'completed' ? 'success' : observedStop === undefined ? 'unknown' : 'failure',
+            stopReason: observedStop,
+          })
+          sharedLedger().flush()
+          watches.open({ parentId: parent.id, childId, startedAt: Date.now(), since: observedAt, restart: true })
+        } catch {
+          // Keep the settled record; the wake tick retries the write.
+        }
+      } else {
+        watches.open({ parentId: parent.id, childId, startedAt: Date.now(), since: baseline?.settledAt ?? 0 })
+      }
+    } catch {
+      // Observation is best effort; the wake scan still covers the settlement.
+    }
+    return decision
+  }), 'kagari-control.agentport-watch')
+
   ctx.tools.register({
     name: 'send_message',
     description:
@@ -135,12 +203,77 @@ export function apply(ctx) {
     async execute(args, exec) {
       const sender = exec.agent
       if (sender === undefined) throw new Error('send_message requires a calling agent')
+      // Read the child's last settlement before delivering: everything at or
+      // before it belongs to an earlier turn, and the new epoch must wait for a
+      // newer one.
+      const baseline = await lastSettlement(ctx, args.agent_id).catch(() => undefined)
       const messageId = await ctx.subagents.sendMessage(
         sender,
         args.agent_id,
         [{ type: 'text', text: args.message }],
         { signal: exec.signal },
       )
+      // A follow-up message opens a new turn on the same continuable child, and
+      // that turn publishes no manager lifecycle edge. Watch it from this
+      // delivery. Only a direct child is watched: a resident child may message
+      // its parent, and that direction has no settlement to observe.
+      try {
+        const target = await ctx.sessionPersistence.open(args.agent_id, 'read')
+        try {
+          if (target.header?.parentSession === sender.id) {
+            const watches = sharedWatches()
+            const watched = watches.get(args.agent_id)
+            const settledSinceEpoch = watched !== undefined
+              && baseline !== undefined
+              && baseline.settledAt > (watched.since ?? 0)
+            if (watched !== undefined && watched.settledAt === undefined && !settledSinceEpoch) {
+              // The child is mid-turn: the message joins that turn and the
+              // existing watch already covers it.
+            } else if (watched !== undefined) {
+              // A settlement the observers saw but the ledger has not recorded
+              // yet must survive the epoch change; otherwise it is lost with
+              // the replaced record.
+              let preserved = true
+              const observedAt = watched.settledAt ?? baseline.settledAt
+              const observedTurn = watched.settledTurn ?? baseline?.turn
+              const observedStop = watched.settledStopReason ?? baseline?.stopReason
+              try {
+                sharedLedger().recordPending({
+                  parentId: watched.parentId,
+                  childId: watched.childId,
+                  settledAt: observedAt,
+                  ...(observedTurn === undefined ? {} : { turn: observedTurn }),
+                  outcome: observedStop === 'completed' ? 'success' : observedStop === undefined ? 'unknown' : 'failure',
+                  stopReason: observedStop,
+                })
+                sharedLedger().flush()
+              } catch {
+                preserved = false
+              }
+              if (preserved) {
+                watches.open({
+                  parentId: sender.id,
+                  childId: args.agent_id,
+                  startedAt: Date.now(),
+                  since: watched.settledAt ?? baseline?.settledAt ?? 0,
+                  restart: true,
+                })
+              }
+            } else {
+              watches.open({
+                parentId: sender.id,
+                childId: args.agent_id,
+                startedAt: Date.now(),
+                since: baseline?.settledAt ?? 0,
+              })
+            }
+          }
+        } finally {
+          await target.close()
+        }
+      } catch (error) {
+        ctx.logger?.warn?.('kagari-control: child watch not persisted', error)
+      }
       return { messageId }
     },
   })

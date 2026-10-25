@@ -22,6 +22,7 @@
 
 import { briefAudit, setBrief } from '../lib/brief.js'
 import { appendChildName } from '../lib/name.js'
+import { sharedWatches } from '../lib/watch.js'
 import {
   INTERNAL_BACKEND,
   externalModelOptions,
@@ -319,6 +320,20 @@ export function apply(ctx, config = {}) {
       // The caller owns collection; the activation result must not surface as
       // an unhandled rejection when the child settles.
       started.result.then(() => {}, () => {})
+      // Heartbeat and the wake tick observe the child through its own session
+      // log. A caller-delivered spawn gets no settlement push, and an AgentPort
+      // child emits no per-turn lifecycle edge at all, so this registration is
+      // the only reliable statement that the child is open (dsh-kagari#4).
+      try {
+        sharedWatches().open({
+          parentId: parent.id,
+          childId: started.childId,
+          startedAt: Date.now(),
+          provider: providerName,
+        })
+      } catch (error) {
+        ctx.logger?.warn?.('kagari-spawn: child watch not persisted', error)
+      }
       const audit = briefAudit(args.prompt)
       setBrief(started.childId, audit)
       const persistedName = childName === undefined || external

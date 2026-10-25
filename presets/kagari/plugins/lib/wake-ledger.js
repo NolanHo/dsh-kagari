@@ -53,6 +53,7 @@ export class WakeLedger {
       for (const [childId, at] of Object.entries(parsed?.watermarks ?? {})) {
         if (typeof at === 'number') this.watermarks.set(childId, at)
       }
+      if (typeof parsed?.scanFloor === 'number') this.floor = parsed.scanFloor
     } catch (error) {
       // A corrupt ledger must not be overwritten silently: keep a copy for
       // forensics and start from the logs-derived state.
@@ -75,6 +76,7 @@ export class WakeLedger {
         version: 1,
         entries: [...this.entries.values()],
         watermarks: Object.fromEntries(this.watermarks),
+        ...(typeof this.floor === 'number' ? { scanFloor: this.floor } : {}),
       }))
       renameSync(tmp, this.path)
       this.dirty = false
@@ -98,6 +100,32 @@ export class WakeLedger {
 
   all() {
     return [...this.entries.values()]
+  }
+
+  /**
+   * Lower bound for settlements the reconcile scan may seed.
+   *
+   * The scan exists to cover the window this process was blind (a restart, a
+   * torn-down listener), never to backfill history: every settlement recorded
+   * before that window was either collected by its parent already or is
+   * unrecoverable data. Backfilling instead wakes parents for settlements they
+   * collected days ago (dsh-kagari#4 review B1).
+   * @param now - the current time, used when no floor was persisted yet.
+   * @returns the timestamp the next scan starts from.
+   */
+  scanFloor(now = this.now()) {
+    return typeof this.floor === 'number' ? this.floor : now
+  }
+
+  /** Whether a scan floor has ever been persisted for this ledger. */
+  hasScanFloor() {
+    return typeof this.floor === 'number'
+  }
+
+  /** Advance the scan floor after a scan that covered its whole budget. */
+  setScanFloor(at = this.now()) {
+    this.floor = at
+    this.save()
   }
 
   /** Uncollected settlements (pending, delivered, escalated) for a parent. */
@@ -127,6 +155,20 @@ export class WakeLedger {
     const key = `${parentId}/${childId}/${turn ?? settledAt}`
     const existing = this.entries.get(key)
     if (existing !== undefined) return existing
+    // Dedupe by identity, not by proximity. A turn names its settlement
+    // exactly, so it matches at any status. A lifecycle edge carries no turn:
+    // it folds only into a turn-keyed entry recorded moments earlier by the log
+    // observer. It never claims a settlement of its own, because a turn-less
+    // record cannot prove which turn it describes.
+    for (const entry of this.entries.values()) {
+      if (entry.parentId !== parentId || entry.childId !== childId) continue
+      if (turn === undefined) {
+        if (entry.turn === undefined || entry.status === 'collected') continue
+        if (Math.abs(entry.settledAt - settledAt) <= 60_000) return entry
+        continue
+      }
+      if (entry.turn === turn) return entry
+    }
     if (turn === undefined) {
       // Ordering race: read() may confirm collection before a turn-less end
       // event is indexed. The watermark keeps already-read settlements from
@@ -183,12 +225,15 @@ export class WakeLedger {
         collect(existing)
       }
       // A turn-less end event may already have indexed the same settlement
-      // under a timestamp key; the read's turn confirms it.
+      // under a timestamp key; the read's turn confirms it. Every earlier turn
+      // of this child is collected too: the parent has seen at least as far.
       for (const entry of this.entries.values()) {
-        if (entry.parentId === parentId && entry.childId === childId
-          && entry.turn === undefined && entry.settledAt <= now) {
-          collect(entry)
+        if (entry.parentId !== parentId || entry.childId !== childId) continue
+        if (entry.turn === undefined) {
+          if (entry.settledAt <= now) collect(entry)
+          continue
         }
+        if (entry.turn <= turn) collect(entry)
       }
     } else {
       // No turn in the fallback fact: collect only the newest uncollected

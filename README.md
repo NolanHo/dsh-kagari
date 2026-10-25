@@ -64,6 +64,7 @@ presets/kagari/
     ├── discipline/index.js      # kagari 运行纪律 prompt section
     ├── read/index.js            # subagent_read 工具
     ├── heartbeat/index.js       # 长时间子会话心跳
+    ├── wake/index.js            # 结算必达：账本 + 数据化唤醒 tick
     ├── runner/index.js          # python / node 落盘执行
     ├── admission/index.js       # forbidden / held / job_bypass + wait 探针共用判定
     ├── notify/index.js           # job 输出触发器与 job_notify
@@ -71,7 +72,11 @@ presets/kagari/
     ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
     ├── spawn/models.js          # 模型别名表：backend + 产品 model + effort 校验
     ├── spawn/roles.js           # 角色注册表：prompt source、通道、别名/effort/spawn 默认值
-    └── lib/state.js             # read 与 heartbeat 共享的读取时间
+    ├── lib/state.js             # read 与 heartbeat 共享的读取时间
+    ├── lib/child-log.js         # 子会话日志：增量读取、结算判定、epoch 基线
+    ├── lib/watch.js             # 在观察中的子会话注册表（心跳与 wake 共用）
+    ├── lib/wake-ledger.js       # 未收割结算的持久账本
+    └── lib/scan-index.js        # reconcile 的 revision 索引与轮转游标
 ```
 
 `agent.cordis.yml` 是预设组合的唯一事实源。`!!js` 标量在加载时求值；本地插件名
@@ -335,7 +340,16 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   `pending[]` 与 `stalled`（等待可观测与止损）；`waitMs` 记录本次等待时长；
   usage 增加 `contextPeak` / `contextMean`（注意力账单）
 - `kagari-heartbeat`：首次 10min、之后 30min 的事实心跳，10min 静默窗口，
-  wake budget
+  wake budget；事实从子会话自己的日志增量折叠，不依赖生命周期事件——spawn 是
+  caller-delivered，续轮（`send_message`）不发布 manager 的生命周期边，日志是
+  唯一对所有子会话都成立的观察面（`plugins/lib/watch.js` 记录观察位点）
+- `kagari-wake`：结算账本 + 数据化 tick。`spawn` / `send_message` / AgentPort 工具
+  把子会话登记进 `watch` 注册表，tick 读子会话日志的 `turn/end` 作为结算事实（唯一
+  权威来源），`subagent/end` 只做触发；结算后 watch 留在原处进入下一 epoch（续轮
+  仍被观察），只有长时间无活动的记录才被回收。另有按 `scanFloor` 补盲的 reconcile
+  （只覆盖进程看不见的窗口，不回填历史）。心跳只对运行中的轮发送（`turn/end` 后
+  静默，续轮从该轮起点重新计时）。**边界**：父会话未物化时收不到唤醒，只能在下次
+  物化后用 `list(include='pending')` 看到；escalated 条目保留 7 天
 - **brief 软结构**：spawn 首条消息按 `GLOBAL GOAL / ACCEPTANCE / CONSTRAINTS /
   SCOPE / INTERACTION` 五段引导（prompt 模板，不强制）；spawn 返回并在
   read/list 结果里带 `briefComplete` 五元组（只做存在性审计，不阻塞）
