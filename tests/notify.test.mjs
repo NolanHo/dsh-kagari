@@ -193,6 +193,24 @@ test('a held job starts its clock when job_bypass releases it', async t => {
   assert.match(h.notices[0].text, /trigger: stalled/)
 })
 
+test('overdue is one-shot until the duration is extended', async t => {
+  enableClock(t)
+  const h = harness({ durationMs: 30_000, quietMs: 60 * 60_000 })
+  await running(h)
+  mock.timers.tick(30_000)
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0].text, /trigger: overdue/)
+  mock.timers.tick(5 * 60_000)
+  assert.equal(h.notices.length, 1)
+  const out = await h.notify({ job_id: 'bash-1', expect: { duration: '60s' } })
+  assert.equal(out.expect.durationMs, 60_000)
+  // Extending the lifetime also pulled the silence tolerance down to it, so
+  // read once to keep this assertion about the overdue state machine.
+  await h.post('job_output', { job_id: 'bash-1' }, { text: '', job: { id: 'bash-1' } })
+  mock.timers.tick(30_000)
+  assert.equal(h.notices.filter(notice => /trigger: overdue/.test(notice.text)).length, 2)
+})
+
 test('the 15s tick is the quiet floor', async t => {
   enableClock(t)
   const h = harness({ quietMs: 15_000 })
