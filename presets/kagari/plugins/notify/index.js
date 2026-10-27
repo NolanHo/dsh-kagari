@@ -433,11 +433,11 @@ export function apply(ctx, config = {}) {
           description: 'Expected total runtime and longest silence; overrides this job\'s defaults.',
           properties: {
             duration: {
-              type: 'json',
+              oneOf: [{ type: 'string' }, { type: 'number' }],
               description: 'Expected total runtime, e.g. "90m" or milliseconds. An extension is capped at 2x the current value and 4h.',
             },
             quiet: {
-              type: 'json',
+              oneOf: [{ type: 'string' }, { type: 'number' }],
               description: 'Expected longest silence, e.g. "2m" or milliseconds. Range 15s-1h, at most the duration.',
             },
           },

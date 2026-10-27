@@ -304,4 +304,6 @@ test('the old every_ms parameter is gone', async t => {
   const parameters = h.tools.get('job_notify').parameters.properties
   assert.equal('every_ms' in parameters, false)
   assert.equal('expect' in parameters, true)
+  assert.deepEqual(parameters.expect.properties.duration.oneOf, [{ type: 'string' }, { type: 'number' }])
+  assert.deepEqual(parameters.expect.properties.quiet.oneOf, [{ type: 'string' }, { type: 'number' }])
 })
