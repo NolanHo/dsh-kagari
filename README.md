@@ -357,6 +357,14 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   `usageBrief`（`ctxNk outNk`）；`briefComplete` 随行展示
 - **会话复用软提示**：`kagari-discipline` prompt 写明"同一 workspace 的后续
   任务优先 `send_message` 复用已结算会话"，不做机制默认
+- **并行准则（`kagari-discipline` 的 Parallelism 节）**：并行只由"独立"决定——
+  ① 必须独立的角色永远单独跑：`tdd-tester`、subagent review（作者不得是审查者）、
+  `scout`/调研/搜索/代码阅读；② 多模块编写与自己并行：两件以上工作且 brief 能承载
+  上下文时两件都外派、`subagent_read` 收集；其中一件依赖无法转交的上下文时，
+  自己做信息损失大的那件、外派另一件，两者同时运行；只有一件工作时，在干活期间
+  派出不阻塞的后续（预研、侦察、下一步注定要用的 review）；③ 明确"不要空转、
+  不要当传话员"：需要上下文的活自己做，需要独立性的活外派。token 预算只决定
+  同时跑多少，不决定该不该并行
 - `kagari-runner`：`python` / `node` 落盘脚本，前台有界执行，后台走 jobs
 - `kagari-admission`：forbidden / held / TTL / `job_bypass`，并把编译后的规则
   以 `kagariAdmission` 服务发布给 kagari 自有探针（`wait_for` command 条件）；
