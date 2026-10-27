@@ -69,6 +69,14 @@ test('send_message delegates to the continuation manager', async () => {
   assert.equal(watches.at(-1).parentId, 'parent-1')
 })
 
+test('send_message carries the marker dsh needs to inject parent guidance', () => {
+  const h = harness()
+  // Without this symbol dsh skips withContinuableReturnGuidance, so a child
+  // never learns its parent's id and has to reconstruct it from the catalog.
+  const marker = Symbol.for('dsh.subagent.adjacentAgentSendMessageTool')
+  assert.equal(h.tools.get('send_message')[marker], true)
+})
+
 test('a child addresses its parent with the "parent" symbol', async () => {
   const h = harness()
   // A running child sees its parent's id in its own prompt, but not necessarily
