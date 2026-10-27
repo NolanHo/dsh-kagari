@@ -108,19 +108,6 @@ test('a follow-up on a running child keeps the current watch', async () => {
   assert.equal(after.beatOffset, 7, 'offsets survive the delivery')
 })
 
-test('watches a child created by the AgentPort tools', async () => {
-  const h = harness()
-  const handler = h.handlers.get('tools/post-execute')
-  const decision = await handler(
-    { name: 'agentport_delegate', agent: parent },
-    { value: { childId: 'ext-1', accepted: true } },
-    async () => ({ kind: 'accept', value: { childId: 'ext-1', accepted: true } }),
-  )
-  assert.equal(decision.kind, 'accept')
-  const record = sharedWatches().get('ext-1')
-  assert.equal(record?.parentId, 'parent-1', 'the delegating session owns the watch')
-})
-
 test('a resident child messaging its parent opens no reverse watch', async () => {
   const before = sharedWatches().all().length
   const h = harness({ parents: { 'parent-1': 'child-1' } })

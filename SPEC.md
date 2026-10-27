@@ -13,9 +13,9 @@
 ## 2. 术语
 
 - **internal child**: native spawn provider 创建的子会话；有 DSH session log；`subagent_read`/`interrupt`/`list` 可见。
-- **external child**: `agentport:<adapter>[:<harness>]` provider 创建的子会话；由 AgentPort registry 拥有；当前不在 native catalog。
+- **external child**: `agentport:<adapter>[:<harness>]` provider 创建的子会话；由 AgentPort registry 拥有；通过 catalog bridge 出现在 native child listing（`source: external`），并可用 `subagent_read` / `send_message` / `interrupt` / `list` 访问。
 - **TerminalFact**: `{ sessionId, outcome, stopReason, output, failure?, turn?, usage?, wallClockMs? }`；`outcome === 'success'` 仅当 completed 且最终输出非空。
-- **directed error**: 对 external child 的 native 操作返回明确提示 `collect with agentport_wait`，而不是 `not a direct child`。
+- **directed routing**: external child 由 composer/control bridge 路由回 AgentPort；`send_message` 可继续，`subagent_read` 读取结算，`interrupt` 中止当前回合。AgentPort 不注册模型工具。
 
 ## 3. 需求
 

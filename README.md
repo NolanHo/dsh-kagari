@@ -75,13 +75,15 @@ backend + 产品 model id + reasoning effort，`spawn` 结果如实回报解析�
 ```yaml
 - id: kagari-spawn
   config:
-    providerPreference: [agentport, native]   # 默认值；family 允许列表与优先级
+    providerPreference: [agentport, native]   # 默认值；native family 开关
     allowNative: true                         # 默认值；false 时硬屏蔽 native
 ```
 
 - alias/role 的 backend 仍然钉死 family：internal 走 host native provider，
-  `agentport:<adapter>` 走该 adapter。显式 external backend 不会被偏好覆盖。
-- `providerPreference` 只接受 `agentport` / `native`，不能为空、不能重复；
+  `agentport:<adapter>` 走该 adapter。显式 external backend 不会被这个列表覆盖。
+- `providerPreference` 是 **native family 的闸门**，不是跨 family 的自动选路：
+  它只接受 `agentport` / `native`，不能为空、不能重复；`agentport` 让
+  external-only 配置保持合法，列表顺序不改变任何已解析的 backend。
   `allowNative: false` 从候选中硬剔除 native spawn/fork。两者同时把 native
   关掉会让 `spawn` 在加载期报「no delegation provider is enabled」。
 - `spawn` 在调用时做能力探测：目标 provider 未注册就 fail loud，并列出实际
@@ -95,7 +97,7 @@ backend + 产品 model id + reasoning effort，`spawn` 结果如实回报解析�
 
 | 参数 | internal（native） | external（AgentPort） |
 |---|---|---|
-| `mode` | `spawn`（默认）或 `fork`；`fork` 继承父会话已完成回合 | 不接受，传了就 fail loud |
+| `mode` | `spawn`（默认）或 `fork`；`fork` 继承父会话已完成回合；non-`user` 角色 prompt 折进 user 消息（fork provider 没有 system slot） | 不接受，传了就 fail loud |
 | `tools` | 不接受：host 没有 per-call tool allowlist，用 Agent Preset 固定工具面 | `agentOptions.agentport.tools` allowlist |
 | `skills` | `request.skillFilter = { allow }` | `agentOptions.agentport.skills` |
 | `images` | 不接受 | 作为 prompt content block 交给 adapter（需 host attachment service） |

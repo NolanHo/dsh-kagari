@@ -36,6 +36,16 @@ function harness(options = {}) {
           savedImages.push({ data, mediaType, name })
           return { type: 'image', mediaType, name, bytes: data.length }
         },
+        ...(options.attachmentsBatch === false
+          ? {}
+          : {
+              async saveImages(inputs) {
+                return inputs.map(({ data, mediaType, name }) => {
+                  savedImages.push({ data, mediaType, name })
+                  return { type: 'image', mediaType, name, bytes: data.length }
+                })
+              },
+            }),
       }
   const sessionTitle = options.sessionTitle === true
     ? {
@@ -1003,6 +1013,20 @@ test('mode fork selects the native fork provider', async () => {
   )
 })
 
+test('fork folds a non-user role channel into the user message', async () => {
+  const h = harness({
+    roles: { worker: { prompt: 'Role rules', channel: 'system' } },
+  })
+  await h.tools.get('spawn').execute({ role: 'worker', prompt: 'task', mode: 'fork' }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.provider, 'fork')
+  assert.deepEqual(activation.request.prompt, [
+    { type: 'text', text: 'Role rules\n\ntask' },
+  ])
+  assert.equal('systemPrompt' in activation.request, false)
+  assert.equal('appendSystemPrompt' in activation.request, false)
+})
+
 test('providerPreference and allowNative gate the native family', async () => {
   const noNative = harness({ providerPreference: ['agentport'] })
   await assert.rejects(
@@ -1024,6 +1048,12 @@ test('providerPreference and allowNative gate the native family', async () => {
   const external = harness({ childId: 'ext-child', allowNative: false })
   await external.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex' }, exec())
   assert.equal(external.getActivation().provider, 'agentport:codex')
+
+  // providerPreference only gates the native family; an explicit external
+  // backend is never overridden by the list.
+  const explicit = harness({ childId: 'ext-child', providerPreference: ['native'] })
+  await explicit.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex' }, exec())
+  assert.equal(explicit.getActivation().provider, 'agentport:codex')
 })
 
 test('provider detection rejects an unregistered native provider', async () => {
@@ -1063,6 +1093,22 @@ test('external tools and skills ride the AgentPort envelope', async () => {
   assert.deepEqual(agentport.skills, ['git-review'])
 })
 
+test('external skills override the role skillFilter', async () => {
+  const h = harness({
+    childId: 'ext-child',
+    roles: {
+      remote: {
+        prompt: 'r',
+        model: 'remote-codex',
+        channel: 'user',
+        skillFilter: { allow: ['role-skill'] },
+      },
+    },
+  })
+  await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', skills: ['caller-skill'] }, exec())
+  assert.deepEqual(h.getActivation().request.agentOptions.agentport.skills, ['caller-skill'])
+})
+
 test('external images travel as prompt content', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'kagari-image-'))
   try {
@@ -1077,8 +1123,19 @@ test('external images travel as prompt content', async () => {
     const activation = h.getActivation()
     assert.equal(activation.request.prompt.length, 2)
     assert.equal(activation.request.prompt[1].type, 'image')
+    assert.equal(activation.request.prompt[1].attachment.name, 'shot.png')
     assert.deepEqual(h.getSavedImages().map(image => image.mediaType), ['image/png'])
     assert.equal(h.getSavedImages()[0].name, 'shot.png')
+
+    // Older hosts without the batch entry keep the per-image path.
+    const fallback = harness({ childId: 'ext-child', attachmentsBatch: false })
+    await fallback.tools.get('spawn').execute({
+      prompt: 'task',
+      model: 'remote-codex',
+      images: [file],
+    }, exec())
+    assert.equal(fallback.getActivation().request.prompt[1].type, 'image')
+    assert.equal(fallback.getSavedImages()[0].name, 'shot.png')
 
     await assert.rejects(
       h.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', images: ['relative.png'] }, exec()),
@@ -1112,6 +1169,14 @@ test('external mode and native tools/images fail loud instead of being dropped',
   await assert.rejects(
     native.tools.get('spawn').execute({ prompt: 'task', tools: [] }, exec()),
     /"tools" must be a non-empty array/,
+  )
+  await assert.rejects(
+    native.tools.get('spawn').execute({ prompt: 'task', skills: [] }, exec()),
+    /"skills" must be a non-empty array/,
+  )
+  await assert.rejects(
+    native.tools.get('spawn').execute({ prompt: 'task', images: [] }, exec()),
+    /"images" must be a non-empty array/,
   )
 })
 
