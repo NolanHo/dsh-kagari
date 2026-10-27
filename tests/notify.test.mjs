@@ -323,7 +323,7 @@ test('a duration-only change still clamps quiet and reports it', async t => {
   const out = await h.notify({ job_id: 'bash-1', expect: { duration: '1m' } })
   assert.equal(out.expect.durationMs, 60_000)
   assert.equal(out.expect.quietMs, 60_000)
-  assert.ok(out.expect.notes.some(note => note.includes('quiet clamped from 5m to 1m (duration)')))
+  assert.ok(out.expect.notes.some(note => note.includes('quiet clamped from 5m to 1m (job duration)')))
 })
 
 test('an initial declaration is capped at 10 minutes even when observation is disabled', async t => {
