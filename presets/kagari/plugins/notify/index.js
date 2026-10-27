@@ -34,8 +34,9 @@ const MAX_QUIET_MS = 60 * 60 * 1000
 const MIN_DURATION_MS = 10_000
 /** First look is never later than this, whatever the declared expectation. */
 const INITIAL_DURATION_MAX_MS = 10 * 60 * 1000
-/** Attention floor: no single expectation may exceed this. */
+/** Attention floor: no single expectation may exceed this, and no job may go this long unnoticed. */
 const MAX_DURATION_MS = 4 * 60 * 60 * 1000
+const MIN_ATTENTION_FLOOR_MS = 60 * 1000
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }
 
 const DEFAULTS = {
@@ -44,6 +45,7 @@ const DEFAULTS = {
   minLines: 20,
   quietMs: 5 * 60 * 1000,
   durationMs: 30 * 60 * 1000,
+  attentionFloorMs: MAX_DURATION_MS,
   wakeBudget: 5,
 }
 
@@ -130,9 +132,16 @@ function buildNotice(policy, job, trigger) {
   if (trigger === 'overdue') {
     lines.push(`running: ${formatDuration(now - policy.startedAt)} (expected ${formatDuration(policy.durationMs)})`)
   }
+  if (trigger === 'attention floor') {
+    lines.push(`unattended: ${formatDuration(now - policy.lastAttentionAt)} (floor ${formatDuration(policy.attentionFloorMs)})`)
+  }
   lines.push(`unread: ${policy.unreadChars} chars / ${policy.unreadLines} lines`)
+  if (job.detail !== undefined) lines.push(`detail: ${job.detail}`)
   if (policy.tail !== '') lines.push('', bound(policy.tail))
-  lines.push('', `job_output("${job.id}") to read; job_kill("${job.id}") to stop`)
+  const live = job.status === 'running' || job.status === 'stopping'
+  lines.push('', live
+    ? `job_output("${job.id}") to read; job_kill("${job.id}") to stop`
+    : `job_output("${job.id}") to read the output`)
   const text = lines.join('\n')
   return {
     role: 'user',
@@ -152,7 +161,10 @@ export function apply(ctx, config = {}) {
     ...config,
     quietMs: settingMs(config.quietMs, DEFAULTS.quietMs, MIN_QUIET_MS, MAX_QUIET_MS),
     durationMs: settingMs(config.durationMs, DEFAULTS.durationMs, MIN_DURATION_MS, MAX_DURATION_MS),
+    attentionFloorMs: settingMs(config.attentionFloorMs, DEFAULTS.attentionFloorMs, MIN_ATTENTION_FLOOR_MS, MAX_DURATION_MS),
   }
+  // The deployment can still violate the pair; keep the invariant.
+  settings.quietMs = Math.min(settings.quietMs, settings.durationMs)
   /** jobId -> policy. */
   const policies = new Map()
 
@@ -174,6 +186,8 @@ export function apply(ctx, config = {}) {
     policy.unreadLines = 0
     policy.tail = ''
     policy.wakes += 1
+    // Any delivered notice is an attempt to make the model look at the job.
+    policy.lastAttentionAt = Date.now()
     return true
   }
 
@@ -198,6 +212,8 @@ export function apply(ctx, config = {}) {
       durationMs: settings.durationMs,
       startedAt: job.startedAt,
       lastActivityAt: Date.now(),
+      lastAttentionAt: Date.now(),
+      attentionFloorMs: settings.attentionFloorMs,
       unreadChars: 0,
       unreadLines: 0,
       tail: '',
@@ -275,19 +291,48 @@ export function apply(ctx, config = {}) {
       policy.announced.overdue = false
     }
     if (typeof expect.quietMs === 'number') {
-      policy.quietMs = Math.min(clamp(expect.quietMs, MIN_QUIET_MS, MAX_QUIET_MS), policy.durationMs)
+      policy.quietMs = clamp(expect.quietMs, MIN_QUIET_MS, MAX_QUIET_MS)
     }
+    // The declared pair may arrive one-sided; the invariant still holds.
+    if (policy.quietMs > policy.durationMs) policy.quietMs = policy.durationMs
+  }
+
+  /**
+   * A held decision is a successful policy result, not a started job: the
+   * tool body never ran, so normalize its `expect` here without arming. The
+   * release (`job_bypass`) starts the clock.
+   */
+  const applyHeldExpect = (jobId, expect) => {
+    const policy = policies.get(jobId)
+    if (policy === undefined || expect === null || typeof expect !== 'object') return
+    try {
+      if (expect.duration !== undefined) {
+        policy.durationMs = resolveDuration(expect.duration, undefined, true).value
+      }
+      if (expect.quiet !== undefined) {
+        policy.quietMs = resolveQuiet(expect.quiet, policy.durationMs).value
+      }
+    } catch {
+      // The held result was already answered; an invalid declaration leaves
+      // the deployment defaults instead of turning the held result into an error.
+      return
+    }
+    if (policy.quietMs > policy.durationMs) policy.quietMs = policy.durationMs
   }
 
   /** Arm a policy whose creating call has returned the job id. */
-  const onBashResult = value => {
+  const onBashResult = (value, args) => {
     if (value === null || typeof value !== 'object' || typeof value.jobId !== 'string') return
     const policy = policies.get(value.jobId)
     if (policy === undefined) return
+    if (value.kind === 'held') {
+      applyHeldExpect(value.jobId, args?.expect)
+      return
+    }
     policy.armed = true
-    skipBacklog(policy)
     if (value.kind === 'promoted') {
       // The promoted result already carried the output so far.
+      skipBacklog(policy)
       policy.lastActivityAt = Date.now()
       policy.announced.stalled = false
       policy.unreadChars = 0
@@ -297,7 +342,7 @@ export function apply(ctx, config = {}) {
     if (value.expect !== null && typeof value.expect === 'object') applyExpectResult(policy, value.expect)
   }
 
-  /** A read through `job_output` is attention: reset the stall clock. */
+  /** A read through `job_output` is attention: reset both clocks. */
   const onRead = value => {
     if (value === null || typeof value !== 'object') return
     const job = value.job
@@ -305,6 +350,7 @@ export function apply(ctx, config = {}) {
     const policy = policies.get(job.id)
     if (policy === undefined) return
     policy.lastActivityAt = Date.now()
+    policy.lastAttentionAt = Date.now()
     policy.announced.stalled = false
     policy.unreadChars = 0
     policy.unreadLines = 0
@@ -322,6 +368,7 @@ export function apply(ctx, config = {}) {
     skipBacklog(policy)
     policy.startedAt = Date.now()
     policy.lastActivityAt = Date.now()
+    policy.lastAttentionAt = Date.now()
     policy.announced = { stalled: false, overdue: false }
   }
 
@@ -337,6 +384,15 @@ export function apply(ctx, config = {}) {
     if (event.type === 'output') {
       const policy = policies.get(event.id)
       if (policy !== undefined) onOutput(policy)
+      return
+    }
+    if (event.type === 'progress') {
+      // A producer that only narrates progress is still alive and working.
+      const policy = policies.get(event.job.id)
+      if (policy !== undefined) {
+        policy.lastActivityAt = Date.now()
+        policy.announced.stalled = false
+      }
       return
     }
     if (event.type === 'settled') {
@@ -363,7 +419,7 @@ export function apply(ctx, config = {}) {
     // observe before delegating.
     if (result.isError !== true) {
       if (exec.name === 'job_output') onRead(result.value)
-      else if (exec.name === 'bash') onBashResult(result.value)
+      else if (exec.name === 'bash') onBashResult(result.value, exec.arguments)
       else if (exec.name === 'job_bypass') onBypass(result.value)
     }
     return next()
@@ -376,20 +432,31 @@ export function apply(ctx, config = {}) {
       try {
         job = ctx.jobs.get(policy.jobId, policy.owner)
       } catch {
+        policy.abort?.abort()
         policies.delete(policy.jobId)
         continue
       }
       if (job.status !== 'running' && job.status !== 'stopping') {
+        policy.abort?.abort()
         policies.delete(policy.jobId)
         continue
       }
       if (!policy.armed) continue
+      // At most one notice per tick: the remaining conditions keep their
+      // unannounced state and surface on a later tick, not as a burst.
       // No cooldown: each type fires once, then waits for a state change.
       if (now - policy.startedAt >= policy.durationMs && !policy.announced.overdue) {
         if (deliver(policy, job, 'overdue')) policy.announced.overdue = true
+        continue
       }
       if (now - policy.lastActivityAt >= policy.quietMs && !policy.announced.stalled) {
         if (deliver(policy, job, 'stalled')) policy.announced.stalled = true
+        continue
+      }
+      // Attention floor (W13): no running job may go unattended this long.
+      // It is periodic by design, not one-shot: every delivery restarts it.
+      if (now - policy.lastAttentionAt >= policy.attentionFloorMs) {
+        deliver(policy, job, 'attention floor')
       }
     }
   }
@@ -485,9 +552,11 @@ export function apply(ctx, config = {}) {
       }
       const existing = policies.get(job.id)
       const policy = existing ?? createPolicy(job, owner, true)
-      if (!policy.armed) skipBacklog(policy)
+      // A fresh explicit policy is armed now. An existing unarmed policy is a
+      // bash job whose creating result has not returned (or a held job): its
+      // result/job_bypass owns the arming, so it does not alert early.
+      if (existing === undefined) policy.armed = true
       policy.explicit = true
-      policy.armed = true
       policy.target = args.notify_target ?? policy.target ?? owner
       if (Array.isArray(args.keywords)) {
         policy.keywords = args.keywords.filter(word => typeof word === 'string')
@@ -498,11 +567,14 @@ export function apply(ctx, config = {}) {
       const notes = []
       const expect = args.expect !== null && typeof args.expect === 'object' ? args.expect : undefined
       if (expect?.duration !== undefined) {
-        // A first declaration is capped at 10m; later ones are extensions
-        // capped at 2x the current value.
+        // Every registered job already has a default policy, so this is
+        // normally an extension (2x the current value). The initial 10m cap
+        // applies only when observation is disabled and this call creates the
+        // first policy.
         const resolved = resolveDuration(expect.duration, existing?.durationMs, existing === undefined)
+        const previousDuration = policy.durationMs
         policy.durationMs = resolved.value
-        policy.announced.overdue = false
+        if (resolved.value > previousDuration) policy.announced.overdue = false
         notes.push(...resolved.notes)
         if (policy.quietMs > policy.durationMs) {
           const previousQuiet = policy.quietMs

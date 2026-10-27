@@ -180,35 +180,79 @@ test('a foreground call is not observed until its tool result returns', async t 
   assert.match(h.notices[0].text, /trigger: output threshold/)
 })
 
-test('a held job starts its clock when job_bypass releases it', async t => {
+test('a held job stays unobserved until job_bypass releases it', async t => {
   enableClock(t)
-  const h = harness()
+  const h = harness({ quietMs: 15_000, durationMs: 2 * 60_000 })
   const job = h.addJob('bash-1', { startedAt: Date.now() - 8 * 60_000 })
   h.register(job)
-  mock.timers.tick(5 * 60_000)
+  // The held decision reaches post-execute as a successful result carrying
+  // the job id; it is not a started job and must not arm the policy.
+  await h.post(
+    'bash',
+    { command: 'rm -r /tmp/x', description: 'held', expect: { duration: '2m', quiet: '15s' } },
+    { kind: 'held', jobId: 'bash-1' },
+  )
+  // job_notify likewise must not arm the held policy early.
+  await h.notify({ job_id: 'bash-1' })
+  mock.timers.tick(60_000)
   assert.equal(h.notices.length, 0)
   await h.post('job_bypass', { job_id: 'bash-1' }, { accepted: true, jobId: 'bash-1' })
-  mock.timers.tick(5 * 60_000)
+  mock.timers.tick(15_000)
   assert.equal(h.notices.length, 1)
   assert.match(h.notices[0].text, /trigger: stalled/)
+  assert.match(h.notices[0].text, /quiet 15s/)
 })
 
 test('overdue is one-shot until the duration is extended', async t => {
   enableClock(t)
-  const h = harness({ durationMs: 30_000, quietMs: 60 * 60_000 })
+  const h = harness({ durationMs: 60_000, quietMs: 30_000 })
   await running(h)
-  mock.timers.tick(30_000)
-  assert.equal(h.notices.length, 1)
-  assert.match(h.notices[0].text, /trigger: overdue/)
-  mock.timers.tick(5 * 60_000)
-  assert.equal(h.notices.length, 1)
-  const out = await h.notify({ job_id: 'bash-1', expect: { duration: '60s' } })
-  assert.equal(out.expect.durationMs, 60_000)
-  // Extending the lifetime also pulled the silence tolerance down to it, so
-  // read once to keep this assertion about the overdue state machine.
+  const tick = ms => { for (let left = ms; left > 0; left -= 15_000) mock.timers.tick(Math.min(15_000, left)) }
+  tick(30_000)
+  assert.equal(h.notices.filter(notice => /trigger: stalled/.test(notice.text)).length, 1)
+  tick(30_000)
+  const overdue = () => h.notices.filter(notice => /trigger: overdue/.test(notice.text))
+  assert.equal(overdue().length, 1)
+  tick(60_000)
+  assert.equal(overdue().length, 1)
+  const out = await h.notify({ job_id: 'bash-1', expect: { duration: '2m' } })
+  assert.equal(out.expect.durationMs, 120_000)
+  // The read keeps this assertion about the overdue state machine.
   await h.post('job_output', { job_id: 'bash-1' }, { text: '', job: { id: 'bash-1' } })
-  mock.timers.tick(30_000)
-  assert.equal(h.notices.filter(notice => /trigger: overdue/.test(notice.text)).length, 2)
+  tick(15_000)
+  assert.equal(overdue().length, 2)
+  // Re-declaring the same value is not an extension and must not re-arm.
+  await h.notify({ job_id: 'bash-1', expect: { duration: '2m' } })
+  tick(15_000)
+  assert.equal(overdue().length, 2)
+})
+
+test('the attention floor fires periodically until a read', async t => {
+  enableClock(t)
+  const h = harness({ attentionFloorMs: 60_000, quietMs: 60 * 60_000, durationMs: 2 * 60 * 60_000 })
+  await running(h)
+  mock.timers.tick(60_000)
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0].text, /trigger: attention floor/)
+  assert.match(h.notices[0].text, /floor 1m/)
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 1)
+  mock.timers.tick(60_000)
+  assert.equal(h.notices.length, 2)
+})
+
+test('progress events count as activity for the stall clock', async t => {
+  enableClock(t)
+  const h = harness({ quietMs: 30_000, durationMs: 10 * 60_000 })
+  await running(h)
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 0)
+  h.fire({ type: 'progress', job: { id: 'bash-1' } })
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 0)
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 1)
+  assert.match(h.notices[0].text, /trigger: stalled/)
 })
 
 test('the 15s tick is the quiet floor', async t => {
@@ -259,6 +303,16 @@ test('job_notify clamps an extension to 2x and reports it', async t => {
   assert.equal(third.expect.durationMs, 4 * 60 * 60_000)
 })
 
+test('a duration-only change still clamps quiet and reports it', async t => {
+  enableClock(t)
+  const h = harness()
+  await running(h)
+  const out = await h.notify({ job_id: 'bash-1', expect: { duration: '1m' } })
+  assert.equal(out.expect.durationMs, 60_000)
+  assert.equal(out.expect.quietMs, 60_000)
+  assert.ok(out.expect.notes.some(note => note.includes('quiet clamped from 5m to 1m (duration)')))
+})
+
 test('an initial declaration is capped at 10 minutes even when observation is disabled', async t => {
   enableClock(t)
   const h = harness({ enabled: false })
@@ -282,10 +336,17 @@ test('an explicit policy owns the settlement notice', async t => {
   const h = harness()
   const job = await running(h)
   await h.notify({ job_id: 'bash-1' })
-  h.fire({ type: 'settled', job: { ...job, status: 'completed' }, cause: 'producer', awaited: false })
+  h.fire({
+    type: 'settled',
+    job: { ...job, status: 'completed', detail: 'exit code: 3' },
+    cause: 'producer',
+    awaited: false,
+  })
   assert.equal(h.notices.length, 1)
   assert.match(h.notices[0].text, /trigger: settled/)
   assert.match(h.notices[0].text, /bash-1.*completed/)
+  assert.match(h.notices[0].text, /detail: exit code: 3/)
+  assert.doesNotMatch(h.notices[0].text, /job_kill/)
 })
 
 test('redirection and unknown jobs are handled', async t => {

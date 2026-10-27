@@ -331,14 +331,16 @@ export function apply(ctx, config = {}) {
       }],
     },
     isConcurrencySafe: () => true,
-    async execute(args) {
+    async execute(args, exec) {
       const record = held.get(args.job_id)
       if (record === undefined) {
         return { accepted: false, jobId: args.job_id, reason: `no held job ${args.job_id}` }
       }
       if (record.heldByJobs) {
         try {
-          ctx.jobs.release(args.job_id)
+          // `release` is owner-fenced: an owned held job rejects a caller-less
+          // release with "belongs to another session".
+          ctx.jobs.release(args.job_id, exec.agent?.id)
         } catch (error) {
           return {
             accepted: false,
