@@ -83,16 +83,23 @@ function parseDuration(value, field) {
 function resolveDuration(value, previousMs, initial) {
   const requested = parseDuration(value, 'duration')
   let effective = clamp(requested, MIN_DURATION_MS, MAX_DURATION_MS)
+  let reason = requested > MAX_DURATION_MS
+    ? '4h ceiling'
+    : requested < MIN_DURATION_MS ? '10s floor' : undefined
   if (initial) {
-    effective = Math.min(effective, INITIAL_DURATION_MAX_MS)
+    const capped = Math.min(effective, INITIAL_DURATION_MAX_MS)
+    if (capped !== effective) reason = '10min first look'
+    effective = capped
   } else if (previousMs !== undefined && effective > previousMs) {
-    effective = Math.min(effective, previousMs * 2)
+    const capped = Math.min(effective, previousMs * 2)
+    if (capped !== effective) reason = '2x extension step'
+    effective = capped
   }
   return {
     value: effective,
     notes: effective === requested
       ? []
-      : [`duration clamped from ${formatDuration(requested)} to ${formatDuration(effective)}`],
+      : [`duration clamped from ${formatDuration(requested)} to ${formatDuration(effective)}${reason === undefined ? '' : ` (${reason})`}`],
   }
 }
 
@@ -100,12 +107,18 @@ function resolveDuration(value, previousMs, initial) {
 function resolveQuiet(value, durationMs) {
   const requested = parseDuration(value, 'quiet')
   let effective = clamp(requested, MIN_QUIET_MS, MAX_QUIET_MS)
-  if (durationMs !== undefined && effective > durationMs) effective = durationMs
+  let reason = requested > MAX_QUIET_MS
+    ? '1h ceiling'
+    : requested < MIN_QUIET_MS ? '15s floor' : undefined
+  if (durationMs !== undefined && effective > durationMs) {
+    effective = durationMs
+    reason = 'job duration'
+  }
   return {
     value: effective,
     notes: effective === requested
       ? []
-      : [`quiet clamped from ${formatDuration(requested)} to ${formatDuration(effective)}`],
+      : [`quiet clamped from ${formatDuration(requested)} to ${formatDuration(effective)}${reason === undefined ? '' : ` (${reason})`}`],
   }
 }
 
@@ -336,7 +349,7 @@ export function apply(ctx, config = {}) {
       if (expect.quiet !== undefined) {
         const resolved = resolveQuiet(expect.quiet, policy.durationMs)
         policy.quietMs = resolved.value
-        if (resolved.notes.length > 0) note = `[expect] ${resolved.notes.join('; ')} (job duration)`
+        if (resolved.notes.length > 0) note = `[expect] ${resolved.notes.join('; ')}`
       }
     } catch {
       // The held result was already answered; an invalid declaration leaves
@@ -625,7 +638,7 @@ export function apply(ctx, config = {}) {
         if (policy.quietMs > policy.durationMs) {
           const previousQuiet = policy.quietMs
           policy.quietMs = policy.durationMs
-          notes.push(`quiet clamped from ${formatDuration(previousQuiet)} to ${formatDuration(policy.quietMs)} (duration)`)
+          notes.push(`quiet clamped from ${formatDuration(previousQuiet)} to ${formatDuration(policy.quietMs)} (job duration)`)
         }
       }
       if (expect?.quiet !== undefined) {
