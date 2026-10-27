@@ -85,7 +85,6 @@ describe("validateHarnesses", () => {
 		permission: "reject",
 		providers: {},
 		harnesses: {},
-		models: {},
 	};
 
 	it("rejects a harness without an adapter", () => {
@@ -105,7 +104,6 @@ describe("resolveHarness", () => {
 			reviewer: { adapter: "omp", systemPrompt: "review" },
 			coder: { adapter: "codex" },
 		},
-		models: {},
 	};
 
 	it("selects no harness when none was requested", () => {

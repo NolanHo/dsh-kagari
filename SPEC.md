@@ -1,11 +1,19 @@
 # Native Subagent Control Plane — Implementation Spec
 
+> **Superseded model-visible surface (2026-10-27).** AgentPort now registers
+> only `ctx.subagents` providers; it exposes no model-facing tools. The
+> scheduler owns `spawn` / `send_message` / `read` / `interrupt` / `list`, and
+> native children use the host's spawn/fork providers without AgentPort. The
+> tool sections below are retained as design history for the external runtime,
+> registry, and cold-resume mechanics; [`README.md`](README.md) is the current
+> surface contract.
+
 ## Status
 
-Implemented contract. This document defines the current AgentPort control
-plane for both external child runtimes and the host's in-process child tier.
-It preserves the host's native spawn/fork semantics and the external runtimes'
-own configuration.
+Implemented contract for the provider implementation. The model-visible tool
+surface described in the historical sections is no longer registered; see the
+note above and `README.md`. The external child-session, registry, capacity, and
+cold-resume mechanics remain current.
 
 ## Documentation and provenance policy
 

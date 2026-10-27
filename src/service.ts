@@ -717,7 +717,7 @@ export class AgentPortService {
 				`agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
 				`resident children (${residents.length} of ${this.#maxConcurrent}${starting === 0 ? "" : `, ${starting} starting`}):`,
 				...lines,
-				"call agentport_release({ childId }) to stop a resident process now; a released child keeps its transcript and terminal fact, and agentport_send cold-resumes it.",
+				"stop a resident child (interrupt it, or close its host activation) to release that process; a released child keeps its transcript and terminal fact and cold-resumes on its next message.",
 				...(hint === "" ? [] : [hint]),
 			].join("\n"),
 		);

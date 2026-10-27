@@ -30,7 +30,7 @@ describe("adapter enablement", () => {
 				codex: { enabled: true },
 				claude: { enabled: false },
 			},
-			// Accepted for older rows; dispatch resolves the backend from `models`.
+			// Accepted for older rows; providers are selected by registration.
 			defaultAdapter: "codex",
 		} as never);
 		expect(adapterEnabled("omp", config)).toBe(false);
