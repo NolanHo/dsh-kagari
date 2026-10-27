@@ -67,6 +67,23 @@ const DEFAULT_RULES = [
     reason: 'recursive delete',
   },
   {
+    // A pattern kill can match processes the caller never considered; the rule
+    // asks for an exact PID instead, which is also what a human would do.
+    id: 'pattern-kill',
+    pattern: '\\b(?:pkill|killall)\\b',
+    policy: 'forbidden',
+    reason: 'pattern-based process kill; locate the PID with pgrep -a, verify it, then kill <PID>',
+  },
+  {
+    // Detaching leaves a process nothing observes; a managed job settles, streams
+    // and survives the turn. Held rather than forbidden: a deployment may have a
+    // legitimate reason and can release it with job_bypass.
+    id: 'detached-process',
+    pattern: '\\b(?:nohup|disown)\\b',
+    policy: 'held',
+    reason: 'detaching a background process; use run_in_background (a managed job) instead',
+  },
+  {
     id: 'pipe-to-shell',
     pattern: '\\bcurl\\b[^\\n]*\\|\\s*(?:ba|z)?sh\\b',
     policy: 'held',

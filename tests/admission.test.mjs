@@ -110,6 +110,38 @@ test('denies forbidden commands before dispatch', async () => {
   assert.equal(decision.info.code, 'KAGARI_FORBIDDEN')
 })
 
+test('a pattern kill is refused before dispatch', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('pkill -9 -f "verl.trainer"'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'deny')
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/)
+  // The refusal names the replacement: an exact PID, not a pattern.
+  assert.match(decision.reason, /pgrep -a/)
+})
+
+test('kill for an exact pid stays allowed', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('kill -TERM 41233'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.deepEqual(decision, { kind: 'allow' })
+})
+
+test('detaching a process is held rather than run', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('nohup bash /tmp/launch.sh > /tmp/out.log 2>&1 &'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'held')
+  assert.equal(decision.meta.rule, 'detached-process')
+  assert.match(decision.content[0].text, /run_in_background/)
+})
+
 test('passes ordinary commands through to next', async () => {
   const { handlers } = harness()
   const decision = await handlers.get('tools/pre-execute')(
