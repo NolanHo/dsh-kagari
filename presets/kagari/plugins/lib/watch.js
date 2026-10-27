@@ -1,11 +1,11 @@
 /**
  * Durable registry of children kagari is still observing.
  *
- * kagari's spawn is caller-delivered, so the framework pushes no settlement to
- * the parent, and an AgentPort (external) child emits no per-turn lifecycle
- * edge at all. Both the heartbeat and the wake tick therefore read the child's
- * own session log; this registry remembers which children are open, how far
- * each observer has read, and what the heartbeat has already reported.
+ * kagari's spawn uses parent delivery, which covers only final states, and an
+ * AgentPort (external) child emits no per-turn lifecycle edge at all. Both the
+ * heartbeat and the wake tick therefore read the child's own session log; this
+ * registry remembers which children are open, how far each observer has read,
+ * and what the heartbeat has already reported.
  *
  * Records are keyed by child session id and carry no owner: opening is
  * idempotent, closing is idempotent, and each observer advances only its own

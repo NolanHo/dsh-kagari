@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/spawn/index.js'
+import { resetWaitByDefault } from '../presets/kagari/plugins/lib/delegation.js'
 import { appendChildName } from '../presets/kagari/plugins/lib/name.js'
 import { ChildWatchStore, __setSharedWatches } from '../presets/kagari/plugins/lib/watch.js'
 import { tempPath } from './tmp-path.mjs'
@@ -16,6 +17,7 @@ const parent = { id: 'parent-1' }
 const exec = () => ({ agent: parent, signal: new AbortController().signal })
 
 function harness(options = {}) {
+  resetWaitByDefault()
   const tools = new Map()
   const appends = []
   const renames = []
@@ -114,6 +116,7 @@ function harness(options = {}) {
     ...(options.roles === undefined ? {} : { roles: options.roles }),
     ...(options.providerPreference === undefined ? {} : { providerPreference: options.providerPreference }),
     ...(options.allowNative === undefined ? {} : { allowNative: options.allowNative }),
+    ...(options.delegation === undefined ? {} : { delegation: options.delegation }),
   })
   return {
     tools,
@@ -125,7 +128,7 @@ function harness(options = {}) {
   }
 }
 
-test('spawns a caller-delivered native activation', async () => {
+test('spawns a parent-delivered native activation', async () => {
   const h = harness()
   const out = await h.tools.get('spawn').execute({ prompt: 'do work', description: 'worker' }, exec())
   assert.deepEqual(out, {
@@ -137,11 +140,26 @@ test('spawns a caller-delivered native activation', async () => {
   })
   const activation = h.getActivation()
   assert.equal(activation.provider, 'spawn')
-  assert.equal(activation.delivery, 'caller')
+  assert.equal(activation.delivery, 'parent')
   assert.equal(activation.label, 'worker')
   assert.equal(activation.request.parent, parent)
   assert.equal(activation.request.maxDepth, 3)
   assert.deepEqual(activation.request.prompt, [{ type: 'text', text: 'do work' }])
+})
+
+test('delegation.waitByDefault changes no tool schema', () => {
+  resetWaitByDefault()
+  const waiting = harness({ delegation: { waitByDefault: true } })
+  resetWaitByDefault()
+  const async = harness({ delegation: { waitByDefault: false } })
+  const face = h => JSON.stringify({
+    parameters: h.tools.get('spawn').parameters,
+    output: h.tools.get('spawn').output.schema,
+    description: h.tools.get('spawn').description,
+  })
+  assert.equal(face(waiting), face(async))
+  assert.throws(() => harness({ delegation: { waitByDefault: 'yes' } }), /"delegation.waitByDefault" must be a boolean/)
+  assert.throws(() => harness({ delegation: [] }), /"delegation" must be an object/)
 })
 
 test('resolves a model alias and rejects unknown aliases', async () => {
@@ -314,6 +332,7 @@ test('spawns an external role through AgentPort prompt channels', async () => {
   assert.equal(out.model, 'codex-product')
   assert.equal(out.reasoningEffort, 'high')
   assert.equal(activation.provider, 'agentport:codex')
+  assert.equal(activation.delivery, 'parent', 'external activations receive the same manager-level policy')
   assert.equal(activation.label, 'remote')
   assert.deepEqual(activation.request.prompt, [{ type: 'text', text: 'task' }])
   assert.deepEqual(activation.request.agentOptions, {
@@ -691,6 +710,7 @@ test('an external alias with no role backend makes the role external', async () 
   assert.equal(out.model, 'codex-product')
   assert.equal(out.reasoningEffort, 'high')
   assert.equal(activation.provider, 'agentport:codex')
+  assert.equal(activation.delivery, 'parent')
   assert.deepEqual(activation.request.prompt, [
     { type: 'text', text: 'Role rules\n\ntask' },
   ])

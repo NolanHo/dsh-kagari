@@ -1,11 +1,14 @@
 /**
  * `kagari-spawn` — the scheduler's spawn and interrupt operations.
  *
- * Spawn uses the native spawn provider with `delivery: 'caller'`: the child
- * runs as a managed activation, but the manager does not push a settlement
- * notice to the parent. `subagent_read` is the collection point for internal
- * and external children; external AgentPort children appear in the native
- * catalog with their catalog terminal fact and label.
+ * Spawn uses the native spawn provider with `delivery: 'parent'`: the child
+ * runs as a managed activation, and the manager pushes one settlement notice
+ * to the parent when the child reaches a final state. The same policy makes
+ * the manager inject the parent session id and the `send_message` return
+ * guidance into the child's prompt. `subagent_read` remains the explicit
+ * harvest when the caller needs the child's verbatim closing text or must
+ * block; external AgentPort children appear in the native catalog with their
+ * catalog terminal fact and label.
  *
  * A caller selects a role or a model alias; it never selects a backend. The
  * alias/role configuration resolves the backend, the product model id, and the
@@ -23,6 +26,7 @@
 import { readFile } from 'node:fs/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 import { briefAudit, setBrief } from '../lib/brief.js'
+import { setWaitByDefault } from '../lib/delegation.js'
 import { appendChildName } from '../lib/name.js'
 import { sharedWatches } from '../lib/watch.js'
 import {
@@ -320,11 +324,16 @@ export function apply(ctx, config = {}) {
     )
   }
   const providerPolicy = { providerPreference, allowNative }
+  const delegation = config.delegation ?? {}
+  if (delegation === null || typeof delegation !== 'object' || Array.isArray(delegation)) {
+    throw new Error('kagari-spawn: "delegation" must be an object')
+  }
+  if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault)
 
   ctx.tools.register({
     name: 'spawn',
     description:
-      'Create a child session and deliver its first message. The child runs as a managed activation; no settlement notice is pushed to you. Collect an internal or external child with subagent_read; external AgentPort children appear in the native catalog with their label and terminal fact. '
+      'Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child\'s verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. '
       + 'Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. '
       + 'External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. '
       + 'For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. '
@@ -391,7 +400,7 @@ export function apply(ctx, config = {}) {
         ].filter(fact => fact !== undefined)
         return [{
           type: 'text',
-          text: `spawned ${value.childId} (${facts.join(', ')}); collect with subagent_read`,
+          text: `spawned ${value.childId} (${facts.join(', ')}); a settlement notice will arrive, or collect with subagent_read`,
         }]
       },
     },
@@ -528,15 +537,15 @@ export function apply(ctx, config = {}) {
         label,
         request,
         signal: exec.signal,
-        delivery: 'caller',
+        delivery: 'parent',
       })
-      // The caller owns collection; the activation result must not surface as
-      // an unhandled rejection when the child settles.
+      // The manager owns settlement notification through parent delivery; the
+      // activation result must not surface as an unhandled rejection.
       started.result.then(() => {}, () => {})
       // Heartbeat and the wake tick observe the child through its own session
-      // log. A caller-delivered spawn gets no settlement push, and an AgentPort
-      // child emits no per-turn lifecycle edge at all, so this registration is
-      // the only reliable statement that the child is open (dsh-kagari#4).
+      // log. A continuable child's later turns publish no per-turn lifecycle
+      // edge, and an AgentPort child emits none at all, so this registration is
+      // the durable statement that the child is open (dsh-kagari#4).
       try {
         sharedWatches().open({
           parentId: parent.id,

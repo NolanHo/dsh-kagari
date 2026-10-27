@@ -78,7 +78,7 @@
 
 新增端到端测试（真实 spawn/read 插件 + fake host）：
 
-1. spawn caller-delivered child；
+1. spawn a child (parent delivery)；
 2. `subagent_read` 等到第一轮 end；
 3. `send_message` 发第二轮；
 4. 第二轮 end 前再次 read，必须继续等待，不能返回第一轮旧事实；

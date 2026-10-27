@@ -2,15 +2,19 @@
  * `kagari-wake` — durable wake guarantee for pending settlements.
  *
  * The host notification path is memory-only: a restart, a torn-down listener,
- * or a caller-delivered spawn can leave a settlement uncollected with nothing
- * to wake the parent. This plugin keeps a durable ledger of settled-but-
- * uncollected children and a data-only tick that wakes the parent with a
- * deterministic message id. No model call is made to decide whether to wake.
+ * or a settled child whose notice never reached the parent can leave a
+ * settlement uncollected with nothing to wake the parent. Spawn uses parent
+ * delivery, so the manager normally pushes the notice itself; this plugin
+ * keeps a durable ledger for the miss and a data-only tick that wakes the
+ * parent with a deterministic message id. A delivered host notice marks the
+ * settlement collected, so the fallback never repeats it; when the parent is
+ * blocked in `subagent_read` for that child, the read result is the harvest and
+ * the duplicate notice is removed from the inbox before the next step.
  *
- * The tally cannot rely on `subagent/end` alone: spawn delivers to the caller,
- * and a continuable child's later turns publish no manager lifecycle edge. Each
- * tick also reads the unread suffix of every watched child's own session log
- * (see `lib/watch.js`); `turn/end` there is the durable settlement statement.
+ * The tally cannot rely on `subagent/end` alone: a continuable child's later
+ * turns publish no manager lifecycle edge. Each tick also reads the unread
+ * suffix of every watched child's own session log (see `lib/watch.js`);
+ * `turn/end` there is the durable settlement statement.
  */
 
 import {
@@ -98,6 +102,14 @@ export function apply(ctx, config = {}) {
   const watches = sharedWatches()
   /** childId -> parentId learned from live start events. */
   const parents = new Map()
+  /**
+   * In-flight `subagent_read` calls. A settlement notice inserted during the
+   * call is redundant once that call returns the child's fact: the read result
+   * is the harvest. The notice is removed at post-execute only for the ids the
+   * call actually returned, so a timeout still leaves it in the inbox.
+   * callId -> { parentId, childIds, notices: childId -> messageIds }
+   */
+  const reads = new Map()
 
   ctx.effect(() => ctx.on('subagent/start', (info) => {
     const id = info?.id
@@ -111,6 +123,80 @@ export function apply(ctx, config = {}) {
       // The spawn tool registers the authoritative watch; this edge is a hint.
     }
   }), 'kagari-wake.start')
+
+  /**
+   * A host settlement notice proves the parent was told. Record that delivery
+   * as collected so the durable fallback cannot repeat the same settlement.
+   * The notice insertion time is the delivery boundary; the child's own log
+   * observations at or before it are skipped.
+   */
+  ctx.effect(() => ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+    const source = message?.source
+    if (source?.kind !== 'subagent-settled') return
+    const childId = source.senderSessionId
+    const parentId = agent?.id
+    if (typeof childId !== 'string' || typeof parentId !== 'string') return
+    for (const call of reads.values()) {
+      if (call.parentId !== parentId || !call.childIds.has(childId)) continue
+      const queued = call.notices.get(childId) ?? []
+      queued.push(message.id)
+      call.notices.set(childId, queued)
+    }
+    try {
+      ledger.recordHostNotice(parentId, childId)
+    } catch (error) {
+      // The notice itself reached the parent; losing the ledger update only
+      // risks one redundant fallback wake, which the next read clears.
+      ctx.logger?.warn?.('kagari-wake: host notice could not be recorded', error)
+    }
+  }), 'kagari-wake.host-notice')
+
+  ctx.effect(() => ctx.on('tools/pre-execute', async (exec, next) => {
+    const decision = await next()
+    if (decision.kind !== 'allow') return decision
+    if (exec.name !== 'subagent_read' || exec.agent === undefined) return decision
+    const ids = Array.isArray(exec.arguments?.subagent_ids) ? exec.arguments.subagent_ids : []
+    const now = Date.now()
+    for (const [callId, call] of reads) {
+      // A call whose post-execute never arrived must not capture a later
+      // notice; the read ceiling is 600s.
+      if (now - call.startedAt > 11 * 60_000) reads.delete(callId)
+    }
+    reads.set(exec.callId, {
+      parentId: exec.agent.id,
+      childIds: new Set(ids.filter(id => typeof id === 'string')),
+      notices: new Map(),
+      startedAt: now,
+    })
+    return decision
+  }), 'kagari-wake.read-start')
+
+  ctx.effect(() => ctx.on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    if (exec.name !== 'subagent_read') return decision
+    const call = reads.get(exec.callId)
+    reads.delete(exec.callId)
+    if (call === undefined || decision.kind !== 'accept') return decision
+    if (result?.isError === true) return decision
+    const parent = ctx.agents.get(call.parentId)
+    if (parent === undefined) return decision
+    const value = decision.value ?? result?.value
+    const returned = Array.isArray(value?.results)
+      ? new Set(value.results.flatMap(item => typeof item?.sessionId === 'string' ? [item.sessionId] : []))
+      : new Set()
+    for (const childId of returned) {
+      for (const messageId of call.notices.get(childId) ?? []) {
+        try {
+          // The read returned this child's fact; the notice says the same
+          // thing. Removing it is the awaited mutual exclusion the host lacks.
+          parent.inbox?.remove?.(messageId)
+        } catch {
+          // A claimed notice stays; the read result is still the harvest.
+        }
+      }
+    }
+    return decision
+  }), 'kagari-wake.read-harvest')
 
   /**
    * Record the settlements the watched children carry.
@@ -155,6 +241,16 @@ export function apply(ctx, config = {}) {
           if (settledTurn !== undefined) record.settledTurn = settledTurn
         }
         const stopReason = typeof record.settledStopReason === 'string' ? record.settledStopReason : 'unknown'
+        if (ledger.wasHostNotified(record.childId, settledAt)) {
+          // The manager already pushed this settlement to the parent. Advance
+          // the epoch so the same turn is not re-read on every tick, but keep
+          // the child watched for a later turn.
+          if (watches.get(record.childId) === record) {
+            advanceEpoch(record, settledAt)
+            touched = true
+          }
+          continue
+        }
         try {
           ledger.recordPending({
             parentId: record.parentId,
@@ -230,6 +326,18 @@ export function apply(ctx, config = {}) {
       const fact = await lastSettlement(ctx, childId)
       const settledAt = fact?.settledAt ?? Date.now()
       const stopReason = fact?.stopReason ?? info?.stopReason
+      const hostNotice = ledger.hostNotifiedAt(childId)
+      // Without a readable fact, only a recent notice can be this edge's pair;
+      // an older marker belongs to an earlier activation and must not hide a
+      // missed settlement.
+      const pairedNotice = hostNotice !== undefined
+        && (fact === undefined ? Date.now() - hostNotice < 30_000 : fact.settledAt <= hostNotice)
+      if (pairedNotice) {
+        // The manager inserts its notice immediately before publishing this
+        // edge, so the paired delivery already happened. The watch observer
+        // also skips that settlement; creating an entry here would duplicate.
+        return
+      }
       let recorded = true
       try {
         ledger.recordPending({
@@ -367,6 +475,12 @@ export function apply(ctx, config = {}) {
           const owned = from === 0 && inherited > 0 ? read.slice(inherited) : read
           const tailFact = settleTail(owned, floor)
           if (tailFact === undefined) {
+            if (revision !== undefined) index.set(child.id, revision)
+            continue
+          }
+          if (ledger.wasHostNotified(child.id, tailFact.settledAt)) {
+            // The host notice already delivered this settlement; only record
+            // the change token, without creating a fallback wake.
             if (revision !== undefined) index.set(child.id, revision)
             continue
           }

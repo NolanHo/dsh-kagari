@@ -2,7 +2,7 @@
 #
 # kagari treats the Session as the durable source of truth. The model-facing
 # surface is the scheduler's five operations, all owned by this repo:
-#   spawn          -> kagari spawn (delivery caller; no settlement push)
+#   spawn          -> kagari spawn (delivery parent; one settlement notice)
 #   send_message   -> kagari control
 #   read           -> kagari subagent_read
 #   interrupt      -> kagari interrupt (keepInbox)
@@ -117,6 +117,11 @@
     # then fails loud rather than silently falling back).
     providerPreference: [agentport, native]
     allowNative: true
+    # Default wait posture rendered by kagari-discipline. It selects prompt
+    # wording only: spawn still returns immediately, and subagent_read stays an
+    # explicit call. No tool schema or behavior reads this value.
+    delegation:
+      waitByDefault: true
     # An alias pins the dispatch backend, the product model id, and the effort.
     # No backend (or `internal`) is a native LLM alias and requires `provider`;
     # `agentport:<adapter>[:<harness>]` is an external alias and must not set

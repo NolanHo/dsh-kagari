@@ -71,6 +71,9 @@ test('loads the kagari preset definition from the YAML sources', () => {
   assert.ok(spawn)
   assert.match(spawn.name, /plugins\/spawn\/index\.js$/)
   assert.equal(spawn.config.maxDepth, 3)
+  assert.deepEqual(spawn.config.delegation, { waitByDefault: true })
+  const discipline = preset.plugins.find(row => row.id === 'kagari-discipline')
+  assert.equal('config' in discipline, false, 'the posture lives on the spawn row only')
 
   const ids = preset.plugins.map(row => row.id)
   assert.ok(ids.includes('command-goal'))

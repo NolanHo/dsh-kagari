@@ -12,18 +12,37 @@
 
 | 操作 | 当前工具名 | 说明 |
 |---|---|---|
-| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: caller`；role 或 model alias 解析 backend/产品 model/effort，结果回报解析后的三元组；name 独立于 label |
+| spawn | `spawn` | 创建子会话并投递首条消息；自研工具，`delivery: parent`（final 状态推一条结算通知）；role 或 model alias 解析 backend/产品 model/effort，结果回报解析后的三元组；name 独立于 label |
 | send_message | `send_message` | 按 id 投递后续消息 |
 | read | `subagent_read` | 等待任一目标结算，返回结束原因、子会话原文与持久 name；已结算目标立即返回 |
 | interrupt | `interrupt` | 中止当前回合并保留 queued messages（keepInbox） |
 | list | `list` | 查询 native + external 会话目录（children / descendants）；external 行带 AgentPort label |
 | wait | `wait_for` | 阻塞到外部状态成立（file/command/pid/sleep）；调度器内部轮询，不建 job、不发完成通知 |
 
-`spawn` 使用 `delivery: caller`：管理器不向父会话推送结算通知。
+`spawn` 使用 `delivery: parent`：子会话进入 final 状态时，管理器向父会话推送
+一条结算通知（含终态措辞与子会话自己的收尾文本）；同一策略还把父 session id
+与 `send_message` 的回话指引注入子会话 prompt。`subagent_read` 仍保留为显式
+收割面——需要子会话的 verbatim terminal fact 或必须阻塞时使用。
 internal 与 external 子会话都由 `subagent_read` / `interrupt` / `list` 访问；
 external 的 terminal fact 与 label 由 AgentPort catalog 提供。
+`kagari-wake` 的账本退回兜底：host 通知已插入父 inbox 时，同一结算不再由 tick
+重复唤醒；崩溃、监听丢失或跨重启的结算仍会被 tick 覆盖。
 已结束的子会话从持久日志读取，运行中的子会话通过 scoped `subagent/end`
 事件观察。
+
+### delegation.waitByDefault
+
+```yaml
+- id: kagari-spawn
+  config:
+    delegation:
+      waitByDefault: true    # true = 建议阻塞；false = 建议异步
+```
+
+只影响 `kagari-discipline` 注入的**建议**措辞：`true` 时「没有可独立推进的
+工作就用 `subagent_read` 等」，`false` 时「派完继续推进，下一步真依赖结果才
+read」。`spawn` 仍然立即返回，`subagent_read` 仍是显式调用，任何工具 schema
+都不随该值变化。
 
 ## 模型别名（models）
 
@@ -103,9 +122,10 @@ presets/kagari/
     ├── admission/index.js       # forbidden / held / job_bypass + wait 探针共用判定
     ├── notify/index.js           # job 默认观测与 job_notify
     ├── wait/index.js            # wait_for：调度器负责的 file/command/pid/sleep 等待
-    ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
+    ├── spawn/index.js           # spawn（delivery parent）与 interrupt（keepInbox）
     ├── spawn/models.js          # 模型别名表：backend + 产品 model + effort 校验
     ├── spawn/roles.js           # 角色注册表：prompt source、通道、别名/effort/spawn 默认值
+    ├── lib/delegation.js        # delegation.waitByDefault 的共享姿态
     ├── lib/state.js             # read 与 heartbeat 共享的读取时间
     ├── lib/child-log.js         # 子会话日志：增量读取、结算判定、epoch 基线
     ├── lib/watch.js             # 在观察中的子会话注册表（心跳与 wake 共用）
@@ -342,7 +362,8 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 - preset 组合与五操作面全部由本仓库实现：`spawn` / `send_message` /
   `subagent_read` / `interrupt` / `list`，外加调度器自己的 `wait_for`
-- `spawn`：`delivery: caller`（无结算推送）、preset/role/model alias/cwd、
+- `spawn`：`delivery: parent`（final 状态一条结算通知）、preset/role/model
+  alias/cwd、
   `mode` / `tools` / `skills` / `images`；provider 解析做能力探测，
   `providerPreference` / `allowNative` 让部署选择 family 与是否屏蔽 native；
   `name` 是写入子会话日志的独立持久 name，`description` 是展示 label；
@@ -378,13 +399,19 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   `pending[]` 与 `stalled`（等待可观测与止损）；`waitMs` 记录本次等待时长；
   usage 增加 `contextPeak` / `contextMean`（注意力账单）
 - `kagari-heartbeat`：首次 10min、之后 30min 的事实心跳，10min 静默窗口，
-  wake budget；事实从子会话自己的日志增量折叠，不依赖生命周期事件——spawn 是
-  caller-delivered，续轮（`send_message`）不发布 manager 的生命周期边，日志是
-  唯一对所有子会话都成立的观察面（`plugins/lib/watch.js` 记录观察位点）
+  wake budget；事实从子会话自己的日志增量折叠，不依赖生命周期事件——spawn 的
+  parent delivery 只为 final 状态推通知，续轮（`send_message`）不发布 manager
+  的生命周期边，日志是唯一对所有子会话都成立的观察面（`plugins/lib/watch.js`
+  记录观察位点）
 - `kagari-wake`：结算账本 + 数据化 tick。`spawn` / `send_message` / AgentPort 工具
   把子会话登记进 `watch` 注册表，tick 读子会话日志的 `turn/end` 作为结算事实（唯一
   权威来源），`subagent/end` 只做触发；结算后 watch 留在原处进入下一 epoch（续轮
-  仍被观察），只有长时间无活动的记录才被回收。另有按 `scanFloor` 补盲的 reconcile
+  仍被观察），只有长时间无活动的记录才被回收。host 结算通知插入父 inbox 时
+  （`agent/inbox/inserted` + `source.kind === 'subagent-settled'`），账本把该
+  child 记为已通知，tick 不再为同一结算发第二条；通知丢失时才由账本兜底。
+  父会话正在 `subagent_read` 等这个 child 时，read 的返回值就是收割：post-execute
+  只在本次 read 实际返回该 child 时移除那条重复通知；超时/未返回则保留。
+  另有按 `scanFloor` 补盲的 reconcile
   （只覆盖进程看不见的窗口，不回填历史）。心跳只对运行中的轮发送（`turn/end` 后
   静默，续轮从该轮起点重新计时）。**边界**：父会话未物化时收不到唤醒，只能在下次
   物化后用 `list(include='pending')` 看到；escalated 条目保留 7 天

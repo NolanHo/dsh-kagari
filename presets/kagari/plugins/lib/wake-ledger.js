@@ -31,6 +31,9 @@ export class WakeLedger {
     this.now = now
     this.entries = new Map()
     this.watermarks = new Map()
+    // childId -> last time the host pushed a settlement notice for it. A log
+    // observation at or before that instant was already delivered.
+    this.hostNotices = new Map()
     this.dirty = false
   }
 
@@ -52,6 +55,9 @@ export class WakeLedger {
       }
       for (const [childId, at] of Object.entries(parsed?.watermarks ?? {})) {
         if (typeof at === 'number') this.watermarks.set(childId, at)
+      }
+      for (const [childId, at] of Object.entries(parsed?.hostNotices ?? {})) {
+        if (typeof at === 'number') this.hostNotices.set(childId, at)
       }
       if (typeof parsed?.scanFloor === 'number') this.floor = parsed.scanFloor
     } catch (error) {
@@ -76,6 +82,7 @@ export class WakeLedger {
         version: 1,
         entries: [...this.entries.values()],
         watermarks: Object.fromEntries(this.watermarks),
+        hostNotices: Object.fromEntries(this.hostNotices),
         ...(typeof this.floor === 'number' ? { scanFloor: this.floor } : {}),
       }))
       renameSync(tmp, this.path)
@@ -255,6 +262,50 @@ export class WakeLedger {
     return changed
   }
 
+  /**
+   * Record that the host pushed a settlement notice for this child.
+   *
+   * The host notice is the primary delivery channel; the ledger is only the
+   * fallback for a miss. Everything this child settled at or before the notice
+   * was delivered, so pending entries up to that instant are collected and a
+   * later log observation cannot reopen them. A later turn settles after the
+   * notice and is still recorded normally.
+   * @param parentId - parent that received the notice.
+   * @param childId - child whose settlement the parent was told about.
+   * @param at - notice insertion time; newer notices win.
+   */
+  recordHostNotice(parentId, childId, at = this.now()) {
+    const previous = this.hostNotices.get(childId) ?? 0
+    const effective = Math.max(at, previous)
+    let changed = at > previous
+    if (changed) this.hostNotices.set(childId, effective)
+    for (const entry of this.entries.values()) {
+      if (entry.parentId !== parentId || entry.childId !== childId) continue
+      if (entry.status === 'collected' || entry.settledAt > effective) continue
+      entry.status = 'collected'
+      entry.collectedAt = effective
+      changed = true
+    }
+    const watermark = this.watermarks.get(childId) ?? 0
+    if (effective > watermark) {
+      this.watermarks.set(childId, effective)
+      changed = true
+    }
+    if (changed) this.save()
+    return changed
+  }
+
+  /** Latest host-notice time for one child, or undefined when none arrived. */
+  hostNotifiedAt(childId) {
+    return this.hostNotices.get(childId)
+  }
+
+  /** Whether a log settlement was already delivered by the host. */
+  wasHostNotified(childId, settledAt) {
+    const at = this.hostNotices.get(childId)
+    return typeof at === 'number' && settledAt <= at
+  }
+
   /** Whether this settlement key is already known (for the startup scan). */
   hasSettlement(childId, turn, settledAt) {
     if (turn !== undefined) {
@@ -327,6 +378,12 @@ export class WakeLedger {
         changed = true
       } else if (entry.status === 'escalated' && age > ESCALATED_RETENTION_MS) {
         this.entries.delete(key)
+        changed = true
+      }
+    }
+    for (const [childId, at] of this.hostNotices) {
+      if (now - at > ESCALATED_RETENTION_MS) {
+        this.hostNotices.delete(childId)
         changed = true
       }
     }

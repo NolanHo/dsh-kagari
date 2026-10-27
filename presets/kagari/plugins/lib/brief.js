@@ -14,6 +14,16 @@ const SECTIONS = [
   ['interaction', /\bINTERACTION\s*:/i],
 ]
 
+/**
+ * The executable clause the brief template puts after `INTERACTION:`.
+ *
+ * The channel exists in the host (`send_message` to the parent); this text
+ * states only when to use it, so it does not repeat the host's how-to guidance.
+ */
+export const INTERACTION_GUIDANCE = 'on ambiguity, a conflict with the GLOBAL GOAL, or a needed scope expansion,'
+  + ' report `QUESTION:` or `CONFLICT:` to the parent with `send_message` and wait for its reply;'
+  + ' never guess silently or widen the scope'
+
 /** childId -> { goal, acceptance, constraints, scope, interaction } */
 const briefs = new Map()
 
