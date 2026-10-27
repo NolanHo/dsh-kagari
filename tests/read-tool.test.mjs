@@ -518,3 +518,10 @@ test('read ignores inherited history when selecting the terminal turn', async ()
   assert.equal(out.results[0].outcome, 'failure', 'no own terminal turn')
   assert.equal(ledger.pendingCount('parent'), 1, 'inherited terminal cannot confirm collection')
 })
+
+test('advertises the settlement notice and the explicit-harvest role', () => {
+  const description = harness().tool().description
+  assert.match(description, /Spawn pushes one settlement notice at a final state/)
+  assert.match(description, /duplicate notice is suppressed/)
+  assert.doesNotMatch(description, /pushes no settlement notice|collection point/)
+})

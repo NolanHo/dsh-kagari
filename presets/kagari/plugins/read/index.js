@@ -7,11 +7,13 @@
  * scoped `subagent/end` event. One call is bounded (default and maximum
  * 600000 ms) and returns the ids still running.
  *
- * The kagari spawn path is caller-delivered, so no settlement notification is
- * pushed; this tool is the collection point for internal and external children.
- * External terminal facts and labels come from the AgentPort catalog; the
- * AgentPort tools remain available for raw send/wait. The host's own
- * notification path remains independent and is not suppressed by this tool.
+ * Spawn uses parent delivery, so the manager pushes one settlement notice per
+ * final state. This tool is the explicit harvest: it returns a child's terminal
+ * fact and verbatim closing output when the caller needs them, and it is also
+ * the blocking wait. External terminal facts and labels come from the AgentPort
+ * catalog; the AgentPort tools remain available for raw send/wait. The host's
+ * notice remains independent; the wake plugin removes the duplicate notice when
+ * this call returns the same child.
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
@@ -336,7 +338,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'subagent_read',
     description:
-      'Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child\'s own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 600000 ms). The caller-delivered kagari spawn pushes no settlement notice; this tool is the collection point.',
+      'Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child\'s own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 600000 ms). Spawn pushes one settlement notice at a final state; call this tool for the child\'s verbatim terminal fact or when you must block. When this call returns a child, its duplicate notice is suppressed.',
     parameters: {
       type: 'object',
       properties: {
