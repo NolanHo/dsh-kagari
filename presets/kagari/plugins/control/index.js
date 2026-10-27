@@ -105,8 +105,22 @@ function resultCard(title, text) {
   return { card: 'generic', title, content: [{ type: 'text', text }] }
 }
 
+/**
+ * dsh injects the child-side parent guidance ("Your parent agent id is …") only
+ * when the child's own send_message carries this marker. A composition that
+ * registers its own send_message without it leaves every child unable to learn
+ * its parent's id. Same world-readable symbol dsh looks for.
+ */
+const ADJACENT_SEND_MESSAGE = Symbol.for('dsh.subagent.adjacentAgentSendMessageTool')
+
+/** @param {object} definition - the tool definition to mark. @returns {object} the same definition. */
+function withAdjacentMarker(definition) {
+  Object.defineProperty(definition, ADJACENT_SEND_MESSAGE, { value: true })
+  return definition
+}
+
 export function apply(ctx) {
-  ctx.tools.register({
+  ctx.tools.register(withAdjacentMarker({
     name: 'send_message',
     description:
       'Send a message to a session by id. A working session receives it at its next step; an idle session starts a new turn. Returns delivery confirmation, not the answer.',
@@ -220,7 +234,7 @@ export function apply(ctx) {
       }
       return { messageId }
     },
-  })
+  }))
 
   ctx.tools.register({
     name: 'list',
