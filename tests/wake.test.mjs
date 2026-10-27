@@ -24,10 +24,16 @@ function harness({ failDelivery = false, events = [] } = {}) {
   __setSharedScanIndex(new ScanIndex(tempPath(`kagari-scan-${storeSeq}.json`)))
   const handlers = new Map()
   const delivered = []
+  const removed = []
   let enqueueCalls = 0
   const parent = {
     id: 'parent-1',
     status: 'idle',
+    inbox: {
+      nextStep: [],
+      nextTurn: [],
+      remove(messageId) { removed.push(messageId); return true },
+    },
     followup(message) {
       enqueueCalls += 1
       if (failDelivery) throw new Error('inbox rejected')
@@ -50,7 +56,16 @@ function harness({ failDelivery = false, events = [] } = {}) {
     },
   }
   const api = apply(ctx, { tickMs: 1e9, graceMs: 0 })
-  return { ctx, api, handlers, delivered, parent, enqueueCalls: () => enqueueCalls, fire: (name, info) => handlers.get(name)?.(info) }
+  return {
+    ctx,
+    api,
+    handlers,
+    delivered,
+    removed,
+    parent,
+    enqueueCalls: () => enqueueCalls,
+    fire: (name, ...args) => handlers.get(name)?.(...args),
+  }
 }
 
 async function settle(h, ledger) {
@@ -486,4 +501,156 @@ test('an enqueue failure whose save also fails stops and stays dirty', async () 
   await wakeTick(h.ctx, ledger, { graceMs: 0 })
   assert.equal(ledger.dirty, true)
   ledger.save = realSave
+})
+
+const settlementNotice = (childId, id = 'notice-1') => ({
+  role: 'user',
+  id,
+  content: [{ type: 'text', text: 'Background subagent settled.' }],
+  source: { kind: 'subagent-settled', form: 'notice', summary: 'settled', senderSessionId: childId },
+})
+
+test('a host settlement notice suppresses the fallback wake', async () => {
+  const ledger = ledgerFor('host-notice')
+  const now = Date.now()
+  const h = harness({ events: [
+    { type: 'turn/start', time: now - 60_000, data: { turn: 1 } },
+    { type: 'turn/end', time: now - 1_000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ] })
+  sharedWatches().open({ parentId: 'parent-1', childId: 'child-1', startedAt: now - 120_000 })
+
+  await h.api.observeWatches()
+  assert.equal(ledger.pendingCount('parent-1'), 1)
+
+  h.fire('agent/inbox/inserted', { agent: h.parent, message: settlementNotice('child-1') })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  assert.equal(ledger.hostNotifiedAt('child-1') !== undefined, true)
+  assert.equal(ledger.pendingCount('parent-1'), 0, 'the delivered notice collects the fallback entry')
+  assert.deepEqual(await wakeTick(h.ctx, ledger, { graceMs: 0 }), [])
+  assert.equal(h.delivered.length, 0)
+})
+
+test('a notice that arrives before the log observation still prevents a duplicate', async () => {
+  const ledger = ledgerFor('host-notice-first')
+  const now = Date.now()
+  const h = harness({ events: [
+    { type: 'turn/start', time: now - 60_000, data: { turn: 1 } },
+    { type: 'turn/end', time: now - 1_000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ] })
+  sharedWatches().open({ parentId: 'parent-1', childId: 'child-1', startedAt: now - 120_000 })
+
+  h.fire('agent/inbox/inserted', { agent: h.parent, message: settlementNotice('child-1') })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  await h.api.observeWatches()
+  assert.equal(ledger.pendingCount('parent-1'), 0, 'the host notice is authoritative for that epoch')
+  assert.deepEqual(await wakeTick(h.ctx, ledger, { graceMs: 0 }), [])
+
+  // A later turn ends after the notice and must still reach the ledger.
+  const later = Date.now()
+  h.ctx.sessionPersistence.open = async () => ({
+    header: { parentSession: 'parent-1' },
+    inheritedEventCount: 0,
+    read: async () => ({ events: [
+      { type: 'turn/start', time: later, data: { turn: 2 } },
+      { type: 'turn/end', time: later + 1, data: { turn: 2, reason: { kind: 'completed' } } },
+    ] }),
+    close: async () => {},
+  })
+  const record = sharedWatches().get('child-1')
+  record.wakeOffset = 0
+  await h.api.observeWatches()
+  assert.equal(ledger.all().filter(entry => entry.turn === 2 && entry.status === 'pending').length, 1)
+})
+
+test('every final state produces one fallback notice with its terminal wording', async () => {
+  // The host notice is the primary channel for the states the manager emits.
+  // This asserts the durable fallback never drops any designed terminal reason,
+  // including the merge-extensible `evicted` / `held-expired` variants that no
+  // current provider produces; `turn/end.reason.kind` passes through verbatim.
+  for (const [kind, expected] of [
+    ['completed', '(success/completed)'],
+    ['error', '(failure/error)'],
+    ['aborted', '(failure/aborted)'],
+    ['evicted', '(failure/evicted)'],
+    ['held-expired', '(failure/held-expired)'],
+  ]) {
+    const ledger = ledgerFor(`final-${kind}`)
+    const now = Date.now()
+    const h = harness({ events: [
+      { type: 'turn/start', time: now - 60_000, data: { turn: 1 } },
+      { type: 'turn/end', time: now - 1_000, data: { turn: 1, reason: { kind } } },
+    ] })
+    sharedWatches().open({ parentId: 'parent-1', childId: 'child-1', startedAt: now - 120_000 })
+
+    await h.api.observeWatches()
+    const delivered = await wakeTick(h.ctx, ledger, { graceMs: 0 })
+    assert.deepEqual(delivered, ['child-1'], `missing notice for ${kind}`)
+    assert.equal(h.delivered.length, 1, `duplicate notice for ${kind}`)
+    const text = h.delivered[0].content.map(block => block.text).join('\n')
+    assert.ok(text.includes(expected), `notification for ${kind} lacked ${expected}: ${text}`)
+    assert.match(text, /collect it with subagent_read/i)
+  }
+})
+
+test('host notice markers survive a ledger reload', () => {
+  const path = tempPath('host-reload.json')
+  const first = new WakeLedger(path)
+  first.recordHostNotice('parent-1', 'child-1', 1_234)
+  const reloaded = new WakeLedger(path).load()
+  assert.equal(reloaded.hostNotifiedAt('child-1'), 1_234)
+  assert.equal(reloaded.wasHostNotified('child-1', 1_200), true)
+  assert.equal(reloaded.wasHostNotified('child-1', 1_300), false)
+})
+
+test('a read that returns the child harvests the notice instead of duplicating it', async () => {
+  const ledger = ledgerFor('read-harvest')
+  const h = harness()
+  const exec = {
+    name: 'subagent_read',
+    callId: 'call-1',
+    agent: h.parent,
+    arguments: { subagent_ids: ['child-1'] },
+  }
+  await h.fire('tools/pre-execute', exec, async () => ({ kind: 'allow' }))
+  h.fire('agent/inbox/inserted', { agent: h.parent, message: settlementNotice('child-1', 'notice-1') })
+  assert.equal(ledger.pendingCount('parent-1'), 0, 'the host notice already delivered the settlement')
+
+  const value = { results: [{ sessionId: 'child-1' }], running: [] }
+  await h.fire('tools/post-execute', exec, { isError: false, value }, async () => ({ kind: 'accept', value }))
+  assert.deepEqual(h.removed, ['notice-1'], 'the read result is the harvest; the duplicate notice is gone')
+})
+
+test('a read that does not return the child leaves its notice in the inbox', async () => {
+  const ledger = ledgerFor('read-timeout')
+  const h = harness()
+  const exec = {
+    name: 'subagent_read',
+    callId: 'call-1',
+    agent: h.parent,
+    arguments: { subagent_ids: ['child-1'] },
+  }
+  await h.fire('tools/pre-execute', exec, async () => ({ kind: 'allow' }))
+  h.fire('agent/inbox/inserted', { agent: h.parent, message: settlementNotice('child-1', 'notice-1') })
+
+  const value = { results: [], running: ['child-1'], pending: [{ sessionId: 'child-1' }], stalled: false, timedOut: true }
+  await h.fire('tools/post-execute', exec, { isError: false, value }, async () => ({ kind: 'accept', value }))
+  assert.deepEqual(h.removed, [], 'a timed-out read must not swallow the notice')
+  assert.equal(ledger.pendingCount('parent-1'), 0, 'the notice is delivered and needs no fallback')
+})
+
+test('a delivered host notice also suppresses the lifecycle-edge fallback', async () => {
+  const ledger = ledgerFor('host-end')
+  const now = Date.now()
+  const h = harness({ events: [
+    { type: 'turn/start', time: now - 60_000, data: { turn: 1 } },
+    { type: 'turn/end', time: now - 1_000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ] })
+  h.fire('subagent/start', { id: 'child-1' })
+  h.fire('agent/inbox/inserted', { agent: h.parent, message: settlementNotice('child-1') })
+  h.fire('subagent/end', { id: 'child-1', stopReason: 'completed' })
+  await new Promise(resolve => setTimeout(resolve, 10))
+
+  assert.equal(ledger.pendingCount('parent-1'), 0, 'the end edge must not re-open a notified settlement')
+  assert.deepEqual(await wakeTick(h.ctx, ledger, { graceMs: 0 }), [])
 })

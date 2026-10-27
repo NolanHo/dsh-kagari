@@ -19,6 +19,7 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   const hooksByJob = new Map()
   let jobSpec
   let hooks
+  const releaseCalls = []
   const jobs = {
     supportsHeldJobs: heldJobsSupported,
     start(spec) {
@@ -27,7 +28,8 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
       hooksByJob.set('bash-held', hooks)
       return 'bash-held'
     },
-    release(id) {
+    release(id, caller) {
+      releaseCalls.push(caller)
       if (!heldJobsSupported) throw new Error('held jobs are not supported')
       const jobHooks = hooksByJob.get(id)
       if (jobHooks === undefined) return 'not-held'
@@ -71,6 +73,7 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
     tools,
     getJobSpec: () => jobSpec,
     getHooks: () => hooks,
+    getReleaseCalls: () => releaseCalls,
     getAdmission: () => services.get('kagariAdmission'),
   }
 }
@@ -132,8 +135,9 @@ test('registers a held job and returns a successful held result', async () => {
   assert.equal(h.getJobSpec().owner, 'agent-1')
   assert.equal(h.getJobSpec().held, true)
 
-  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' })
+  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' }, { agent })
   assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
+  assert.deepEqual(h.getReleaseCalls(), ['agent-1'])
   assert.deepEqual(await h.getHooks().done, { status: 'completed', detail: 'exit code: 0' })
 })
 

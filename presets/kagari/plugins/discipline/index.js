@@ -5,6 +5,9 @@
  * live in the tools and the host. The text is original to dsh-kagari.
  */
 
+import { INTERACTION_GUIDANCE } from '../lib/brief.js'
+import { getWaitByDefault } from '../lib/delegation.js'
+
 export const name = 'kagari-discipline'
 
 export const inject = ['systemPrompt']
@@ -16,9 +19,10 @@ const TEXT = [
   'it is materialized. The model-visible operations are:',
   '',
   '- `spawn` — create a child session and deliver its first message. Optional',
-  '  preset, model alias, cwd, and name. No settlement notice is pushed; collect',
-  '  internal and external children with `subagent_read`; AgentPort children also',
-  '  appear in the native catalog with their label and terminal fact.',
+  '  preset, model alias, cwd, and name. One settlement notice reaches you when',
+  '  the child reaches a final state; `subagent_read` remains the explicit',
+  '  harvest for its verbatim terminal fact. AgentPort children also appear in',
+  '  the native catalog with their label and terminal fact.',
   '- `send_message` — deliver a follow-up message to a session by id.',
   '- `subagent_read` — collect a child\'s terminal fact and its own verbatim',
   '  closing output. It returns on the first settlement; pass the remaining',
@@ -39,6 +43,12 @@ const TEXT = [
   '  `job_output` with `wait` only when the next step truly depends on it.',
   '  When nothing independent is left, see Parallelism: either do the blocking',
   '  work yourself or dispatch the step after next before waiting.',
+  '  The deployment default wait posture says: WAIT_POSTURE',
+  '- **Escalate before guessing:** when your task is ambiguous, conflicts with',
+  '  the GLOBAL GOAL you were given, or would take you outside your SCOPE,',
+  '  report `QUESTION:` or `CONFLICT:` to the session that spawned you with',
+  '  `send_message`, then wait for its reply before continuing. Sending does not',
+  '  end your turn; do not silently guess and do not widen the scope yourself.',
   '- **Dry-run a wait before a long budget:** call `wait_for` once with ~20s',
   '  and read `last`. A probe that cannot work — missing binary, missing file,',
   '  unexpected output shape — shows up in seconds instead of at the end of a',
@@ -55,9 +65,9 @@ const TEXT = [
   '- **Do not poll:** external state waits through `wait_for`, which polls',
   '  internally and never creates a job or fires a completion notice. Never',
   '  write `sleep N` + probe loops, and never repeat a background command to',
-  '  check state. Session and job settlement still arrives exactly once through',
-  '  `subagent_read` or `job_output`; the scheduler owns delivery, not your',
-  '  polling.',
+  '  check state. Session and job settlement arrives exactly once, by notice or',
+  '  by an explicit `subagent_read` / `job_output` harvest; the scheduler owns',
+  '  delivery, not your polling.',
   '- **Facts, not conclusions:** read and notifications carry the child\'s own',
   '  output. Do not summarize another agent\'s conclusion as if it were your',
   '  observation; quote or reference it.',
@@ -117,7 +127,7 @@ const TEXT = [
 
   '- `SCOPE:` what the child owns, and what it must not touch.',
 
-  '- `INTERACTION:` ask with `QUESTION:` or report `CONFLICT:` instead of guessing.',
+  '- `INTERACTION:` ' + INTERACTION_GUIDANCE + '.',
 
   '',
 
@@ -197,10 +207,24 @@ const TEXT = [
   'decides how much runs at once. Simple facts stay inline.',
 ].join('\n')
 
+/** Advisory wording selected by `delegation.waitByDefault`; never a command. */
+const WAIT_POSTURE = {
+  true: 'when a spawn leaves no independent work to advance, wait with'
+    + '\n  `subagent_read`; otherwise keep working and let the settlement notice'
+    + '\n  reach you.',
+  false: 'after a spawn, continue independent work immediately; reserve'
+    + '\n  `subagent_read` for the next step that truly depends on that child.',
+}
+
+/** The prompt text for one deployment posture. */
+export function disciplineText(waitByDefault = getWaitByDefault()) {
+  return TEXT.replace('WAIT_POSTURE', WAIT_POSTURE[waitByDefault])
+}
+
 export function apply(ctx) {
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'kagari:discipline',
     order: 1,
-    text: TEXT,
+    text: () => disciplineText(getWaitByDefault()),
   }), 'kagari-discipline.section()')
 }

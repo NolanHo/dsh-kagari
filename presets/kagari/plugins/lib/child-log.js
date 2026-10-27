@@ -2,10 +2,10 @@
  * Reading a child's own session log.
  *
  * The child log is the one observation surface every child shares: kagari's
- * spawn delivers to the caller (no settlement push), and a continuable child's
- * later turns publish no manager lifecycle edge. Heartbeat and the wake tick
- * therefore both fold this log, and both need the same two primitives: an
- * incremental suffix read and "what settlement does this window leave behind".
+ * spawn uses parent delivery, which notifies only final states and does not
+ * expose a continuable child's later turns, so heartbeat and the wake tick
+ * both fold this log. They need the same two primitives: an incremental suffix
+ * read and "what settlement does this window leave behind".
  */
 
 /**

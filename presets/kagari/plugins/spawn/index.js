@@ -1,11 +1,14 @@
 /**
  * `kagari-spawn` — the scheduler's spawn and interrupt operations.
  *
- * Spawn uses the native spawn provider with `delivery: 'caller'`: the child
- * runs as a managed activation, but the manager does not push a settlement
- * notice to the parent. `subagent_read` is the collection point for internal
- * and external children; external AgentPort children appear in the native
- * catalog with their catalog terminal fact and label.
+ * Spawn uses the native spawn provider with `delivery: 'parent'`: the child
+ * runs as a managed activation, and the manager pushes one settlement notice
+ * to the parent when the child reaches a final state. The same policy makes
+ * the manager inject the parent session id and the `send_message` return
+ * guidance into the child's prompt. `subagent_read` remains the explicit
+ * harvest when the caller needs the child's verbatim closing text or must
+ * block; external AgentPort children appear in the native catalog with their
+ * catalog terminal fact and label.
  *
  * A caller selects a role or a model alias; it never selects a backend. The
  * alias/role configuration resolves the backend, the product model id, and the
@@ -20,7 +23,10 @@
  * spawn provider advertises `systemPrompt` / `appendSystemPrompt`.
  */
 
+import { readFile } from 'node:fs/promises'
+import { basename, extname, isAbsolute } from 'node:path'
 import { briefAudit, setBrief } from '../lib/brief.js'
+import { setWaitByDefault } from '../lib/delegation.js'
 import { appendChildName } from '../lib/name.js'
 import { sharedWatches } from '../lib/watch.js'
 import {
@@ -37,6 +43,185 @@ export const name = 'kagari-spawn'
 export const inject = ['tools', 'subagents', 'agents', 'sessionTitle']
 
 const DEFAULT_MAX_DEPTH = 3
+const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(['agentport', 'native'])
+const PROVIDER_FAMILIES = Object.freeze(['agentport', 'native'])
+const MAX_IMAGES = 8
+const IMAGE_TYPES = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+})
+
+/**
+ * Validate the provider family order. The alias backend still pins a family;
+ * this list states which families the deployment allows, in preference order,
+ * and `allowNative` is the hard mask that removes the native family.
+ * @param {unknown} raw - the configured `providerPreference`.
+ * @returns {ReadonlyArray<'agentport' | 'native'>}
+ */
+function loadProviderPreference(raw) {
+  if (raw === undefined) return DEFAULT_PROVIDER_PREFERENCE
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('kagari-spawn: "providerPreference" must be a non-empty array')
+  }
+  const preference = []
+  for (const value of raw) {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new Error('kagari-spawn: "providerPreference" entries must be non-empty strings')
+    }
+    const family = value.trim()
+    if (!PROVIDER_FAMILIES.includes(family)) {
+      throw new Error(`kagari-spawn: "providerPreference" entry "${family}" must be "agentport" or "native"`)
+    }
+    if (preference.includes(family)) {
+      throw new Error(`kagari-spawn: duplicate "providerPreference" entry "${family}"`)
+    }
+    preference.push(family)
+  }
+  return Object.freeze(preference)
+}
+
+/**
+ * Validate the native-provider mask.
+ * @param {unknown} raw - the configured `allowNative`.
+ * @returns {boolean}
+ */
+function loadAllowNative(raw) {
+  if (raw === undefined) return true
+  if (typeof raw !== 'boolean') throw new Error('kagari-spawn: "allowNative" must be a boolean')
+  return raw
+}
+
+/**
+ * Validate a caller allowlist argument. A missing argument stays missing; an
+ * explicitly empty one is rejected because it would select zero tools, zero
+ * skills, or zero images rather than inherit the configured default.
+ * @param {string} field - argument name for diagnostics.
+ * @param {unknown} raw - the caller value.
+ * @returns {ReadonlyArray<string> | undefined}
+ */
+function optionalStringList(field, raw) {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`spawn: "${field}" must be a non-empty array when provided`)
+  }
+  const values = []
+  for (const value of raw) {
+    if (typeof value !== 'string' || value.trim() === '') {
+      throw new Error(`spawn: "${field}" entries must be non-empty strings`)
+    }
+    values.push(value.trim())
+  }
+  return values
+}
+
+/**
+ * Registered provider names for diagnostics.
+ * @param {object} ctx - plugin context.
+ * @returns {string}
+ */
+function availableProviders(ctx) {
+  const names = typeof ctx.subagents.list === 'function' ? ctx.subagents.list() : []
+  return names.length === 0 ? '(none registered)' : names.join(', ')
+}
+
+/**
+ * Resolve the registered provider for one dispatch.
+ *
+ * The alias backend pins the family: an external alias names its AgentPort
+ * adapter, and an internal alias runs on the host native provider. Explicit
+ * external backends are never overridden by `providerPreference`; the
+ * preference list is an allowlist for families the deployment permits, and
+ * `allowNative: false` removes the native family outright.
+ * @param {object} ctx - plugin context.
+ * @param {object} dispatch - result of `resolveDispatch`.
+ * @param {'spawn' | 'fork' | undefined} requestedMode - caller mode.
+ * @param {{providerPreference: ReadonlyArray<string>, allowNative: boolean}} policy - provider policy.
+ * @returns {{providerName: string, provider: object | undefined, mode?: 'spawn' | 'fork'}}
+ */
+function resolveProvider(ctx, dispatch, requestedMode, policy) {
+  const providerFor = name => (typeof ctx.subagents.getProvider === 'function'
+    ? ctx.subagents.getProvider(name)
+    : undefined)
+  if (dispatch.external) {
+    if (requestedMode !== undefined) {
+      throw new Error(
+        `spawn: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
+      )
+    }
+    const providerName = `agentport:${dispatch.entry.adapter}`
+    const provider = providerFor(providerName)
+    if (provider === undefined) {
+      throw new Error(
+        `spawn: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered `
+        + `(registered: ${availableProviders(ctx)})`,
+      )
+    }
+    return { providerName, provider }
+  }
+  const mode = requestedMode ?? 'spawn'
+  if (!policy.providerPreference.includes('native')) {
+    throw new Error(
+      'spawn: this deployment excludes the native provider family; configure an external model alias '
+      + 'or add "native" to providerPreference',
+    )
+  }
+  if (!policy.allowNative) {
+    throw new Error(mode === 'fork'
+      ? 'spawn: mode "fork" requires the native fork provider, but allowNative is false'
+      : 'spawn: the native spawn provider is disabled by allowNative: false; use an external model alias')
+  }
+  const providerName = mode === 'fork' ? 'fork' : 'spawn'
+  const provider = providerFor(providerName)
+  if (provider === undefined) {
+    throw new Error(
+      `spawn: internal backend requires the "${providerName}" provider, but it is not registered `
+      + `(registered: ${availableProviders(ctx)})`,
+    )
+  }
+  return { providerName, provider, mode }
+}
+
+/**
+ * Build prompt content blocks for external image inputs.
+ *
+ * Images reach an external child as ordinary prompt content, which is the
+ * adapter-neutral path every product adapter already converts; there is no
+ * per-call image channel in the AgentPort runtime envelope.
+ * @param {object} ctx - plugin context.
+ * @param {ReadonlyArray<string>} paths - absolute image paths.
+ * @param {AbortSignal | undefined} signal - caller cancellation.
+ * @returns {Promise<ReadonlyArray<object>>} image content blocks.
+ */
+async function imageBlocks(ctx, paths, signal) {
+  if (paths.length > MAX_IMAGES) {
+    throw new Error(`spawn: at most ${MAX_IMAGES} images are supported`)
+  }
+  const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : ctx.attachments
+  if (attachments === undefined || typeof attachments.saveImage !== 'function') {
+    throw new Error('spawn: "images" requires the host attachment service')
+  }
+  const blocks = []
+  for (const path of paths) {
+    if (!isAbsolute(path)) throw new Error(`spawn: image path "${path}" is not absolute`)
+    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()]
+    if (mediaType === undefined) {
+      throw new Error(`spawn: unsupported image type "${path}"`)
+    }
+    signal?.throwIfAborted()
+    const data = await readFile(path).catch(error => {
+      throw new Error(
+        `spawn: cannot read image "${path}": ${error instanceof Error ? error.message : String(error)}`,
+      )
+    })
+    signal?.throwIfAborted()
+    const attachment = await attachments.saveImage({ data, mediaType, name: basename(path) })
+    blocks.push({ type: 'image', attachment })
+  }
+  return blocks
+}
 
 /**
  * Build AgentPort's per-call options for an external dispatch.
@@ -47,7 +232,7 @@ const DEFAULT_MAX_DEPTH = 3
  * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
  * travel inside the AgentPort envelope.
  */
-function externalAgentOptions(entry, reasoningEffort, rendered, skillFilter, label) {
+function externalAgentOptions(entry, reasoningEffort, rendered, skillFilter, label, tools) {
   const agentport = {
     ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
     ...(rendered.appendSystemPrompt === undefined
@@ -59,6 +244,7 @@ function externalAgentOptions(entry, reasoningEffort, rendered, skillFilter, lab
     ...(Array.isArray(skillFilter?.allow) && skillFilter.allow.length > 0
       ? { skills: [...skillFilter.allow] }
       : {}),
+    ...(tools === undefined ? {} : { tools: [...tools] }),
   }
   return Object.keys(agentport).length === 0 ? undefined : { agentport }
 }
@@ -128,12 +314,28 @@ export function apply(ctx, config = {}) {
     models: catalog,
     ...(defaultModel === undefined ? {} : { defaultModel }),
   })
+  const providerPreference = loadProviderPreference(config.providerPreference)
+  const allowNative = loadAllowNative(config.allowNative)
+  if (!providerPreference.includes('agentport')
+    && (!providerPreference.includes('native') || !allowNative)) {
+    throw new Error(
+      'kagari-spawn: no delegation provider is enabled; providerPreference must include "agentport", '
+      + 'or "native" with allowNative: true',
+    )
+  }
+  const providerPolicy = { providerPreference, allowNative }
+  const delegation = config.delegation ?? {}
+  if (delegation === null || typeof delegation !== 'object' || Array.isArray(delegation)) {
+    throw new Error('kagari-spawn: "delegation" must be an object')
+  }
+  if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault)
 
   ctx.tools.register({
     name: 'spawn',
     description:
-      'Create a child session and deliver its first message. The child runs as a managed native activation; no settlement notice is pushed to you. Collect an internal or external child with subagent_read; external AgentPort children appear in the native catalog with their label and terminal fact. '
-      + 'Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that resolved tuple. '
+      'Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child\'s verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. '
+      + 'Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. '
+      + 'External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. '
       + 'For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. '
       + describeRoles(roles),
     parameters: {
@@ -146,6 +348,10 @@ export function apply(ctx, config = {}) {
         preset: { type: 'string', description: 'Preset id for an internal child composition; omission joins the parent preset. External roles reject it.' },
         model: { type: 'string', description: 'Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
+        mode: { type: 'string', enum: ['spawn', 'fork'], description: 'Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.' },
+        tools: { type: 'array', items: { type: 'string' }, description: 'Per-call tool allowlist for an external AgentPort child. Native children reject it; use an Agent Preset to fix their tool face.' },
+        skills: { type: 'array', items: { type: 'string' }, description: 'Per-call skill allowlist. Native children receive it as skillFilter.allow; external children receive it as AgentPort skills. Overrides the role skillFilter.' },
+        images: { type: 'array', items: { type: 'string' }, description: 'Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.' },
       },
       required: ['prompt'],
     },
@@ -194,7 +400,7 @@ export function apply(ctx, config = {}) {
         ].filter(fact => fact !== undefined)
         return [{
           type: 'text',
-          text: `spawned ${value.childId} (${facts.join(', ')}); collect with subagent_read`,
+          text: `spawned ${value.childId} (${facts.join(', ')}); a settlement notice will arrive, or collect with subagent_read`,
         }]
       },
     },
@@ -248,6 +454,21 @@ export function apply(ctx, config = {}) {
         : undefined
       const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel)
       const external = dispatch.external
+      if (args.mode !== undefined && args.mode !== 'spawn' && args.mode !== 'fork') {
+        throw new Error('spawn: "mode" must be "spawn" or "fork"')
+      }
+      const tools = optionalStringList('tools', args.tools)
+      const skills = optionalStringList('skills', args.skills)
+      const images = optionalStringList('images', args.images)
+      if (!external && tools !== undefined) {
+        throw new Error(
+          'spawn: "tools" is external-only; the native provider has no per-call tool allowlist. '
+          + 'Select an Agent Preset that composes the tool face, or use an external model alias.',
+        )
+      }
+      if (!external && images !== undefined) {
+        throw new Error('spawn: "images" is external-only; the native provider does not accept image inputs')
+      }
       if (external && args.preset !== undefined) {
         const owner = role === undefined ? 'an external model alias' : `role "${role.id}"`
         throw new Error(`spawn: ${owner} is external; "preset" is not supported`)
@@ -258,16 +479,12 @@ export function apply(ctx, config = {}) {
         // falling back to the native provider here would silently misroute the child.
         throw new Error(`spawn: external backend "${dispatch.backend}" resolved no model alias`)
       }
-      const providerName = externalEntry === undefined ? 'spawn' : `agentport:${externalEntry.adapter}`
-      const provider = typeof ctx.subagents.getProvider === 'function'
-        ? ctx.subagents.getProvider(providerName)
-        : undefined
-      if (external && provider === undefined) {
-        throw new Error(`spawn: ${role === undefined ? `model alias "${requestedAlias}"` : `role "${role.id}"`} targets "${providerName}", but that provider is not registered`)
-      }
+      const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy)
+      const providerName = resolved.providerName
+      const provider = resolved.provider
       if (!external && role?.channel === 'appendSystem'
         && provider?.capabilities?.appendSystemPrompt !== true) {
-        throw new Error(`spawn: role "${role.id}" uses appendSystem, but provider "spawn" exposes no append slot`)
+        throw new Error(`spawn: role "${role.id}" uses appendSystem, but provider "${providerName}" exposes no append slot`)
       }
       const rendered = role === undefined
         ? { prompt: args.prompt }
@@ -290,13 +507,18 @@ export function apply(ctx, config = {}) {
       const selectedMaxDepth = role?.maxDepth === undefined
         ? maxDepth
         : Math.min(role.maxDepth, maxDepth)
+      const skillFilter = skills === undefined ? role?.skillFilter : { allow: [...skills] }
       const agentOptions = externalEntry !== undefined
-        ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, role?.skillFilter, childName)
+        ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, skillFilter, childName, tools)
         : dispatch.entry === undefined
           ? undefined
           : internalModelOptions(dispatch.entry, dispatch.reasoningEffort)
+      const prompt = [{ type: 'text', text: rendered.prompt }]
+      if (external && images !== undefined) {
+        prompt.push(...await imageBlocks(ctx, images, exec.signal))
+      }
       const request = {
-        prompt: [{ type: 'text', text: rendered.prompt }],
+        prompt,
         parent,
         ...(selectedPreset === undefined ? {} : { agentPreset: selectedPreset }),
         ...(agentOptions === undefined ? {} : { agentOptions }),
@@ -307,7 +529,7 @@ export function apply(ctx, config = {}) {
         ...(external || rendered.appendSystemPrompt === undefined
           ? {}
           : { appendSystemPrompt: rendered.appendSystemPrompt }),
-        ...(external || role?.skillFilter === undefined ? {} : { skillFilter: role.skillFilter }),
+        ...(external || skillFilter === undefined ? {} : { skillFilter }),
         ...(external ? {} : { maxDepth: selectedMaxDepth }),
       }
       const started = await ctx.subagents.startActivation({
@@ -315,15 +537,15 @@ export function apply(ctx, config = {}) {
         label,
         request,
         signal: exec.signal,
-        delivery: 'caller',
+        delivery: 'parent',
       })
-      // The caller owns collection; the activation result must not surface as
-      // an unhandled rejection when the child settles.
+      // The manager owns settlement notification through parent delivery; the
+      // activation result must not surface as an unhandled rejection.
       started.result.then(() => {}, () => {})
       // Heartbeat and the wake tick observe the child through its own session
-      // log. A caller-delivered spawn gets no settlement push, and an AgentPort
-      // child emits no per-turn lifecycle edge at all, so this registration is
-      // the only reliable statement that the child is open (dsh-kagari#4).
+      // log. A continuable child's later turns publish no per-turn lifecycle
+      // edge, and an AgentPort child emits none at all, so this registration is
+      // the durable statement that the child is open (dsh-kagari#4).
       try {
         sharedWatches().open({
           parentId: parent.id,
