@@ -110,6 +110,13 @@
   config:
     maxDepth: 3
     defaultModel: deepseek-flash
+    # Provider policy. The alias backend still pins the family: an internal
+    # alias runs on the host native provider, and `agentport:<adapter>` pins
+    # that adapter. This list is the family allowlist/preference order, and
+    # `allowNative: false` hard-masks the native spawn/fork providers (fork
+    # then fails loud rather than silently falling back).
+    providerPreference: [agentport, native]
+    allowNative: true
     # An alias pins the dispatch backend, the product model id, and the effort.
     # No backend (or `internal`) is a native LLM alias and requires `provider`;
     # `agentport:<adapter>[:<harness>]` is an external alias and must not set
@@ -263,6 +270,12 @@
 
 - id: kagari-notify
   name: ./plugins/notify/index.js
+  config:
+    # Deployment defaults for every job's observation policy. A model-declared
+    # `expect` (on bash) or `job_notify` overrides them per job; `enabled` is
+    # the deployment-only switch, never a model-facing one.
+    quietMs: 300000
+    durationMs: 1800000
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 

@@ -51,6 +51,40 @@ backend + 产品 model id + reasoning effort，`spawn` 结果如实回报解析�
 - 没有 role 时，external alias 直接路由到该 alias 的 AgentPort provider；
   `spawn` 仍回报 `backend` / `model` / `reasoningEffort`。
 
+### provider 策略
+
+```yaml
+- id: kagari-spawn
+  config:
+    providerPreference: [agentport, native]   # 默认值；family 允许列表与优先级
+    allowNative: true                         # 默认值；false 时硬屏蔽 native
+```
+
+- alias/role 的 backend 仍然钉死 family：internal 走 host native provider，
+  `agentport:<adapter>` 走该 adapter。显式 external backend 不会被偏好覆盖。
+- `providerPreference` 只接受 `agentport` / `native`，不能为空、不能重复；
+  `allowNative: false` 从候选中硬剔除 native spawn/fork。两者同时把 native
+  关掉会让 `spawn` 在加载期报「no delegation provider is enabled」。
+- `spawn` 在调用时做能力探测：目标 provider 未注册就 fail loud，并列出实际
+  注册的 provider；不会静默回落到另一条路径。
+- `mode: fork` 只能走 native fork provider；`allowNative: false` 时明确报错
+  「fork requires the native fork provider」。
+- agentport 是可选的 peer。没有 agentport 的部署里，`providerPreference`
+  保持默认也能用 internal alias 照常委派。
+
+### spawn 参数
+
+| 参数 | internal（native） | external（AgentPort） |
+|---|---|---|
+| `mode` | `spawn`（默认）或 `fork`；`fork` 继承父会话已完成回合 | 不接受，传了就 fail loud |
+| `tools` | 不接受：host 没有 per-call tool allowlist，用 Agent Preset 固定工具面 | `agentOptions.agentport.tools` allowlist |
+| `skills` | `request.skillFilter = { allow }` | `agentOptions.agentport.skills` |
+| `images` | 不接受 | 作为 prompt content block 交给 adapter（需 host attachment service） |
+
+四个参数都是**缺失即不产生键**：显式空数组会被拒绝，避免把「没配置」误读成
+「允许零个」。`skills` 显式传入时覆盖角色的 `skillFilter`。`tools` / `images`
+在 native 路径上不会被静默丢弃，而是直接报错。
+
 ## 结构
 
 ```
@@ -67,7 +101,7 @@ presets/kagari/
     ├── wake/index.js            # 结算必达：账本 + 数据化唤醒 tick
     ├── runner/index.js          # python / node 落盘执行
     ├── admission/index.js       # forbidden / held / job_bypass + wait 探针共用判定
-    ├── notify/index.js           # job 输出触发器与 job_notify
+    ├── notify/index.js           # job 默认观测与 job_notify
     ├── wait/index.js            # wait_for：调度器负责的 file/command/pid/sleep 等待
     ├── spawn/index.js           # spawn（delivery caller）与 interrupt（keepInbox）
     ├── spawn/models.js          # 模型别名表：backend + 产品 model + effort 校验
@@ -143,9 +177,9 @@ presets/kagari/
   的 provider：角色 prompt 的 `system`/`appendSystem` 通过
   `agentOptions.agentport` 注入外部 runtime，`skillFilter.allow` 变成 per-call
   skills，`model`/`reasoningEffort` 也在这个 envelope 里。external 子级
-  进入 native catalog（`source: external`），`subagent_read` / `interrupt` /
-  `list` 直接可访问；AgentPort 的 `agentport_send` / `agentport_wait` /
-  `agentport_interrupt` 仍可用于原始控制。
+  进入 native catalog（`source: external`），`subagent_read` / `send_message`
+  / `interrupt` / `list` 直接可访问——AgentPort 不再注册任何 `agentport_*`
+  模型工具，控制面只有 kagari 这一套。
   external 角色不接受 `preset` / `maxDepth`（AgentPort harness 拥有组装与
   depth），`skillFilter` 只支持 `allow`。
 - 角色 id 与它的 backend/产品 model/effort 会出现在 `spawn` 的工具描述中
@@ -187,8 +221,10 @@ external 角色的 `model` 必须是 external alias。`backend` 可省略（由 
 `model` 只写 alias（表内条目），不写 adapter model id；external alias 的产品
 model id 还必须落在部署 profile 的 `agentport.providers.<adapter>.allowedModels`
 内（AgentPort 在 provider 侧仍会校验该白名单）。`skillFilter.allow`
-会变成 per-call `skills`。external 子级进入 native catalog，`subagent_read` /
-`interrupt` / `list` 可直接使用；`name` 映射为 AgentPort label。
+会变成 per-call `skills`；`spawn({ skills })` 显式覆盖它。external 子级进入
+native catalog，`subagent_read` / `send_message` / `interrupt` / `list` 可
+直接使用；`name` 映射为 AgentPort label。图片走 `spawn({ images })`，作为
+prompt content block 交给 adapter。
 
 ### 双塔（double-tower）审查
 
@@ -292,12 +328,12 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 - **kagari 依赖 AgentPort，AgentPort 不依赖 kagari。** `dsh-kagari` 声明
   `dsh-agentport` peer dependency；profile 的 `dsh.profile.bundles` 必须把
   `dsh-agentport` 放在 `dsh-kagari` 之前。AgentPort 可以单独存在于 profile。
-- AgentPort 是 **host bundle**（provider + `agentport_*` 工具），不是 kagari
-  agent preset 的一行；agent preset 只组合 agent 面，不能挂 host plugin。
+- AgentPort 是 **host bundle**（只注册 `agentport:<adapter>` provider），不是
+  kagari agent preset 的一行；agent preset 只组合 agent 面，不能挂 host plugin。
+  AgentPort 不注册模型工具，控制面只有 kagari 的 `spawn` / `send_message` /
+  `subagent_read` / `interrupt` / `list`。
 - internal 角色只走 native spawn，不依赖 AgentPort；external 角色需要
-  AgentPort provider，缺失时 `spawn` 会 fail loud。external 的
-  `agentport_send` / `agentport_wait` / `agentport_interrupt` 由 AgentPort
-  bundle 提供。
+  AgentPort provider，缺失时 `spawn` 会 fail loud，并列出实际注册的 provider。
 - 本部署 profile 的顺序已经是 `dsh-agentport` → `dsh-kagari`。
 
 ## 当前切片与未实现项
@@ -306,7 +342,9 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
 
 - preset 组合与五操作面全部由本仓库实现：`spawn` / `send_message` /
   `subagent_read` / `interrupt` / `list`，外加调度器自己的 `wait_for`
-- `spawn`：`delivery: caller`（无结算推送）、preset/role/model alias/cwd；
+- `spawn`：`delivery: caller`（无结算推送）、preset/role/model alias/cwd、
+  `mode` / `tools` / `skills` / `images`；provider 解析做能力探测，
+  `providerPreference` / `allowNative` 让部署选择 family 与是否屏蔽 native；
   `name` 是写入子会话日志的独立持久 name，`description` 是展示 label；
   `interrupt` 保留 inbox；`send_message` / `list` 为本地控制工具
 - **model alias 驱动 dispatch**：`models` 条目带 backend（internal 或
@@ -375,9 +413,14 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   成功的 held 结果（无 `Error:` 包络）；在支持 `ctx.jobs.supportsHeldJobs`
   的 host 上 held job 不占 per-owner 并发槽，`job_bypass` 通过
   `ctx.jobs.release` 启动；否则各自回退旧行为
-- `kagari-notify`：输出阈值/关键词/静默时间触发、`job_notify` 重定向与
-  wake budget；附加策略时持有一个 live wait，让 tool-jobs 在结算时跳过自己的
-  完成通知，由 kagari-notify 发送最终 settlement 通知
+- `kagari-notify`：job 观测默认开启——每个 job 注册即建 policy，内容阈值/关键词、
+  `quiet` 停滞（默认 5m）与 `duration` 超期（初值上限 10min，2× 延长至 4h）分别判定；
+  `job_output` 读取即重置停滞计时器；同一 job 的同类告警一次性 + 重新武装，无
+  cooldown，连续未读按 wake budget 降级为注入。`job_notify` 覆盖单个 job 的
+  `expect` / 关键词 / 阈值；`bash` 接受 `expect: { duration, quiet }` 并在越界时
+  clamp 后回显。显式策略持有一个 live wait，让 tool-jobs 在结算时跳过自己的
+  完成通知，由 kagari-notify 发送最终 settlement 通知；默认策略的完成通知
+  仍由宿主 tool-jobs 负责
 - skill surface：`skill-filesystem` + `tool-skill`；技能正文在
   `nolanho-harness`
 - job settlement 的 log-only 记录：jobs registry 已自动写

@@ -24,6 +24,17 @@ function harness(options = {}) {
   let childStatus = options.childStatus ?? 'running'
   const childId = options.childId ?? 'child-1'
   const capabilities = options.capabilities ?? {}
+  const forkCapabilities = options.forkCapabilities ?? {}
+  const registered = options.registeredProviders ?? ['spawn', 'fork', 'agentport:codex']
+  const savedImages = []
+  const attachments = options.attachments === false
+    ? undefined
+    : {
+        async saveImage({ data, mediaType, name }) {
+          savedImages.push({ data, mediaType, name })
+          return { type: 'image', mediaType, name, bytes: data.length }
+        },
+      }
   const sessionTitle = options.sessionTitle === true
     ? {
         rename(session, title) {
@@ -33,13 +44,19 @@ function harness(options = {}) {
       }
     : undefined
   const ctx = {
+    ...(attachments === undefined ? {} : { attachments }),
     get(name) {
-      return name === 'sessionTitle' ? sessionTitle : undefined
+      if (name === 'sessionTitle') return sessionTitle
+      if (name === 'attachments') return attachments
+      return undefined
     },
     tools: { register(definition) { tools.set(definition.name, definition) } },
     subagents: {
+      list() { return [...registered] },
       getProvider(name) {
+        if (!registered.includes(name)) return undefined
         if (name === 'spawn') return { capabilities }
+        if (name === 'fork') return { capabilities: forkCapabilities }
         if (name === 'agentport:codex') {
           return {
             capabilities: {
@@ -95,8 +112,17 @@ function harness(options = {}) {
     ...(options.defaultModel === undefined ? {} : { defaultModel: options.defaultModel }),
     ...(options.models === undefined ? {} : { models: options.models }),
     ...(options.roles === undefined ? {} : { roles: options.roles }),
+    ...(options.providerPreference === undefined ? {} : { providerPreference: options.providerPreference }),
+    ...(options.allowNative === undefined ? {} : { allowNative: options.allowNative }),
   })
-  return { tools, getActivation: () => activation, getCancelled: () => cancelled, getAppends: () => appends, getRenames: () => renames }
+  return {
+    tools,
+    getActivation: () => activation,
+    getCancelled: () => cancelled,
+    getAppends: () => appends,
+    getRenames: () => renames,
+    getSavedImages: () => savedImages,
+  }
 }
 
 test('spawns a caller-delivered native activation', async () => {
@@ -942,4 +968,140 @@ test('the spawn description lists allowed overrides and the review rule', () => 
   assert.match(description, /when the role declares `allowedModels`, the override must be one of its listed aliases/)
   assert.match(description, /dispatch two independent reviews in parallel/)
   assert.match(h.tools.get('spawn').parameters.properties.model.description, /allowedModels/)
+})
+
+test('mode fork selects the native fork provider', async () => {
+  const h = harness()
+  await h.tools.get('spawn').execute({ prompt: 'task', mode: 'fork' }, exec())
+  const activation = h.getActivation()
+  assert.equal(activation.provider, 'fork')
+  assert.equal('maxDepth' in activation.request, true)
+
+  await assert.rejects(
+    h.tools.get('spawn').execute({ prompt: 'task', mode: 'sideways' }, exec()),
+    /"mode" must be "spawn" or "fork"/,
+  )
+})
+
+test('providerPreference and allowNative gate the native family', async () => {
+  const noNative = harness({ providerPreference: ['agentport'] })
+  await assert.rejects(
+    noNative.tools.get('spawn').execute({ prompt: 'task' }, exec()),
+    /excludes the native provider family/,
+  )
+
+  const masked = harness({ allowNative: false })
+  await assert.rejects(
+    masked.tools.get('spawn').execute({ prompt: 'task' }, exec()),
+    /native spawn provider is disabled by allowNative: false/,
+  )
+  await assert.rejects(
+    masked.tools.get('spawn').execute({ prompt: 'task', mode: 'fork' }, exec()),
+    /mode "fork" requires the native fork provider, but allowNative is false/,
+  )
+
+  // An explicit external alias still pins its AgentPort adapter when native is masked.
+  const external = harness({ childId: 'ext-child', allowNative: false })
+  await external.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex' }, exec())
+  assert.equal(external.getActivation().provider, 'agentport:codex')
+})
+
+test('provider detection rejects an unregistered native provider', async () => {
+  const h = harness({ registeredProviders: ['fork', 'agentport:codex'] })
+  await assert.rejects(
+    h.tools.get('spawn').execute({ prompt: 'task' }, exec()),
+    /internal backend requires the "spawn" provider, but it is not registered/,
+  )
+})
+
+test('native skills become skillFilter.allow and explicit skills override the role filter', async () => {
+  const h = harness({
+    roles: {
+      worker: { prompt: 'r', channel: 'user', skillFilter: { deny: ['secret'] } },
+    },
+  })
+  await h.tools.get('spawn').execute({ role: 'worker', prompt: 'task' }, exec())
+  assert.deepEqual(h.getActivation().request.skillFilter, { deny: ['secret'] })
+
+  await h.tools.get('spawn').execute({ role: 'worker', prompt: 'task', skills: ['git-review'] }, exec())
+  assert.deepEqual(h.getActivation().request.skillFilter, { allow: ['git-review'] })
+
+  await h.tools.get('spawn').execute({ prompt: 'task' }, exec())
+  assert.equal('skillFilter' in h.getActivation().request, false)
+})
+
+test('external tools and skills ride the AgentPort envelope', async () => {
+  const h = harness({ childId: 'ext-child' })
+  await h.tools.get('spawn').execute({
+    prompt: 'task',
+    model: 'remote-codex',
+    tools: ['read', 'grep'],
+    skills: ['git-review'],
+  }, exec())
+  const agentport = h.getActivation().request.agentOptions.agentport
+  assert.deepEqual(agentport.tools, ['read', 'grep'])
+  assert.deepEqual(agentport.skills, ['git-review'])
+})
+
+test('external images travel as prompt content', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-image-'))
+  try {
+    const file = join(dir, 'shot.png')
+    writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    const h = harness({ childId: 'ext-child' })
+    await h.tools.get('spawn').execute({
+      prompt: 'task',
+      model: 'remote-codex',
+      images: [file],
+    }, exec())
+    const activation = h.getActivation()
+    assert.equal(activation.request.prompt.length, 2)
+    assert.equal(activation.request.prompt[1].type, 'image')
+    assert.deepEqual(h.getSavedImages().map(image => image.mediaType), ['image/png'])
+    assert.equal(h.getSavedImages()[0].name, 'shot.png')
+
+    await assert.rejects(
+      h.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', images: ['relative.png'] }, exec()),
+      /is not absolute/,
+    )
+    await assert.rejects(
+      h.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', images: [join(dir, 'shot.txt')] }, exec()),
+      /unsupported image type/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('external mode and native tools/images fail loud instead of being dropped', async () => {
+  const external = harness({ childId: 'ext-child' })
+  await assert.rejects(
+    external.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', mode: 'fork' }, exec()),
+    /"mode" is native-only/,
+  )
+
+  const native = harness()
+  await assert.rejects(
+    native.tools.get('spawn').execute({ prompt: 'task', tools: ['read'] }, exec()),
+    /"tools" is external-only/,
+  )
+  await assert.rejects(
+    native.tools.get('spawn').execute({ prompt: 'task', images: ['/tmp/a.png'] }, exec()),
+    /"images" is external-only/,
+  )
+  await assert.rejects(
+    native.tools.get('spawn').execute({ prompt: 'task', tools: [] }, exec()),
+    /"tools" must be a non-empty array/,
+  )
+})
+
+test('validates provider policy at load', () => {
+  assert.throws(() => harness({ providerPreference: [] }), /"providerPreference" must be a non-empty array/)
+  assert.throws(() => harness({ providerPreference: ['bogus'] }), /must be "agentport" or "native"/)
+  assert.throws(() => harness({ providerPreference: ['agentport', 'agentport'] }), /duplicate "providerPreference"/)
+  assert.throws(() => harness({ allowNative: 'no' }), /"allowNative" must be a boolean/)
+  assert.throws(
+    () => harness({ providerPreference: ['native'], allowNative: false }),
+    /no delegation provider is enabled/,
+  )
 })
