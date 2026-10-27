@@ -113,7 +113,7 @@ export function apply(ctx) {
     parameters: {
       type: 'object',
       properties: {
-        agent_id: { type: 'string', description: 'Direct child session id (or the parent for a resident child).' },
+        agent_id: { type: 'string', description: 'Direct child session id, or the literal "parent" to address this session\'s own parent (a running child may message its parent).' },
         message: { type: 'string', description: 'Message to deliver.' },
       },
       required: ['agent_id', 'message'],
@@ -137,13 +137,23 @@ export function apply(ctx) {
     async execute(args, exec) {
       const sender = exec.agent
       if (sender === undefined) throw new Error('send_message requires a calling agent')
+      // A running child addresses its parent by symbol: the exact id format a
+      // child can see in its own prompt is not the id this tool accepts.
+      let targetId = args.agent_id
+      if (targetId === 'parent') {
+        const parentId = sender.session?.header?.parentSession
+        if (typeof parentId !== 'string' || parentId === '') {
+          throw new Error('send_message: this session has no parent to address')
+        }
+        targetId = parentId
+      }
       // Read the child's last settlement before delivering: everything at or
       // before it belongs to an earlier turn, and the new epoch must wait for a
       // newer one.
-      const baseline = await lastSettlement(ctx, args.agent_id).catch(() => undefined)
+      const baseline = await lastSettlement(ctx, targetId).catch(() => undefined)
       const messageId = await ctx.subagents.sendMessage(
         sender,
-        args.agent_id,
+        targetId,
         [{ type: 'text', text: args.message }],
         { signal: exec.signal },
       )
@@ -152,11 +162,11 @@ export function apply(ctx) {
       // delivery. Only a direct child is watched: a resident child may message
       // its parent, and that direction has no settlement to observe.
       try {
-        const target = await ctx.sessionPersistence.open(args.agent_id, 'read')
+        const target = await ctx.sessionPersistence.open(targetId, 'read')
         try {
           if (target.header?.parentSession === sender.id) {
             const watches = sharedWatches()
-            const watched = watches.get(args.agent_id)
+            const watched = watches.get(targetId)
             const settledSinceEpoch = watched !== undefined
               && baseline !== undefined
               && baseline.settledAt > (watched.since ?? 0)
@@ -187,7 +197,7 @@ export function apply(ctx) {
               if (preserved) {
                 watches.open({
                   parentId: sender.id,
-                  childId: args.agent_id,
+                  childId: targetId,
                   startedAt: Date.now(),
                   since: watched.settledAt ?? baseline?.settledAt ?? 0,
                   restart: true,
@@ -196,7 +206,7 @@ export function apply(ctx) {
             } else {
               watches.open({
                 parentId: sender.id,
-                childId: args.agent_id,
+                childId: targetId,
                 startedAt: Date.now(),
                 since: baseline?.settledAt ?? 0,
               })

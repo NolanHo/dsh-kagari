@@ -69,6 +69,32 @@ test('send_message delegates to the continuation manager', async () => {
   assert.equal(watches.at(-1).parentId, 'parent-1')
 })
 
+test('a child addresses its parent with the "parent" symbol', async () => {
+  const h = harness()
+  // A running child sees its parent's id in its own prompt, but not necessarily
+  // in the exact form send_message accepts; the symbol removes the guesswork.
+  const child = { id: 'child-1', session: { header: { parentSession: 'parent-1' } } }
+  const out = await h.tools.get('send_message').execute(
+    { agent_id: 'parent', message: 'need input' },
+    { agent: child, signal: new AbortController().signal },
+  )
+  assert.deepEqual(out, { messageId: 'message-1' })
+  assert.equal(h.getSent().id, 'parent-1', 'the symbol resolved to the parent session id')
+  assert.equal(h.getSent().sender, child)
+})
+
+test('the "parent" symbol fails loud when the session has no parent', async () => {
+  const h = harness()
+  const orphan = { id: 'orphan-1', session: { header: {} } }
+  await assert.rejects(
+    () => h.tools.get('send_message').execute(
+      { agent_id: 'parent', message: 'x' },
+      { agent: orphan, signal: new AbortController().signal },
+    ),
+    /has no parent to address/,
+  )
+})
+
 test('a follow-up on a settled child starts a fresh observation epoch', async () => {
   const ledger = new WakeLedger(tempPath('control-epoch.json'))
   __setSharedLedger(ledger)
