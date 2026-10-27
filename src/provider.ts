@@ -17,9 +17,9 @@ const CAPABILITIES: SubagentCapabilities = {
 };
 
 /**
- * Native `ctx.subagents` start provider for one AgentPort adapter. It creates
- * the same real child Session as `agentport_delegate`, so native `subagent`
- * calls get progress, while the native service owns the one-shot catalog entry.
+ * `ctx.subagents` start provider for one AgentPort adapter. The scheduler's
+ * delegation tool starts it like any other provider; the child is a real DSH
+ * Session with live progress, while the host owns the activation lifecycle.
  */
 export class AgentPortProvider implements SubagentProvider {
 	readonly name: string;

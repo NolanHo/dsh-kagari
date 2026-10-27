@@ -474,8 +474,8 @@ describe("capacity failure", () => {
 		expect(message).toMatch(/idleMs=\d+/);
 		expect(message).toContain('label="busy child"');
 		expect(message).toContain("adapter=fake");
-		expect(message).toContain("agentport_release({ childId })");
-		expect(message).toContain("agentport_send cold-resumes it");
+		expect(message).toContain("interrupt a running child and retry");
+		expect(message).toContain("cold-resumes on its next message");
 		expect(message).toContain("configured adapters: fake, dsh; harnesses: reviewer");
 
 		h.adapter.finishPending();
