@@ -55,9 +55,10 @@ const IMAGE_TYPES = Object.freeze({
 })
 
 /**
- * Validate the provider family order. The alias backend still pins a family;
- * this list states which families the deployment allows, in preference order,
- * and `allowNative` is the hard mask that removes the native family.
+ * Validate the provider-family allowlist. The alias backend pins the family,
+ * so this list only gates the native family: `agentport` keeps an
+ * external-only deployment valid, while an explicit `agentport:<adapter>`
+ * alias is never overridden by the list. `allowNative` is the hard mask.
  * @param {unknown} raw - the configured `providerPreference`.
  * @returns {ReadonlyArray<'agentport' | 'native'>}
  */
@@ -132,9 +133,9 @@ function availableProviders(ctx) {
  *
  * The alias backend pins the family: an external alias names its AgentPort
  * adapter, and an internal alias runs on the host native provider. Explicit
- * external backends are never overridden by `providerPreference`; the
- * preference list is an allowlist for families the deployment permits, and
- * `allowNative: false` removes the native family outright.
+ * external backends are never overridden by `providerPreference`; the list is
+ * the native-family gate, and `allowNative: false` removes that family
+ * outright.
  * @param {object} ctx - plugin context.
  * @param {object} dispatch - result of `resolveDispatch`.
  * @param {'spawn' | 'fork' | undefined} requestedMode - caller mode.
@@ -200,10 +201,12 @@ async function imageBlocks(ctx, paths, signal) {
     throw new Error(`spawn: at most ${MAX_IMAGES} images are supported`)
   }
   const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : ctx.attachments
-  if (attachments === undefined || typeof attachments.saveImage !== 'function') {
+  const canSaveBatch = typeof attachments?.saveImages === 'function'
+  if (attachments === undefined
+    || (!canSaveBatch && typeof attachments.saveImage !== 'function')) {
     throw new Error('spawn: "images" requires the host attachment service')
   }
-  const blocks = []
+  const inputs = []
   for (const path of paths) {
     if (!isAbsolute(path)) throw new Error(`spawn: image path "${path}" is not absolute`)
     const mediaType = IMAGE_TYPES[extname(path).toLowerCase()]
@@ -217,10 +220,14 @@ async function imageBlocks(ctx, paths, signal) {
       )
     })
     signal?.throwIfAborted()
-    const attachment = await attachments.saveImage({ data, mediaType, name: basename(path) })
-    blocks.push({ type: 'image', attachment })
+    inputs.push({ data, mediaType, name: basename(path) })
   }
-  return blocks
+  // The batch entry enforces the deployment's count and byte limits; the
+  // per-image fallback keeps older hosts working.
+  const refs = canSaveBatch
+    ? await attachments.saveImages(inputs)
+    : await Promise.all(inputs.map(input => attachments.saveImage(input)))
+  return refs.map(attachment => ({ type: 'image', attachment }))
 }
 
 /**
@@ -482,19 +489,27 @@ export function apply(ctx, config = {}) {
       const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy)
       const providerName = resolved.providerName
       const provider = resolved.provider
-      if (!external && role?.channel === 'appendSystem'
+      // The fork provider has no start-time system/append channel: it inherits
+      // the parent's system prompt and seeds only conversation history. A role
+      // that normally renders into system/appendSystem therefore joins the user
+      // message instead, rather than failing the whole fork.
+      const forkRoleFallback = !external && resolved.mode === 'fork'
+        && role !== undefined && role.channel !== 'user'
+      if (!external && !forkRoleFallback && role?.channel === 'appendSystem'
         && provider?.capabilities?.appendSystemPrompt !== true) {
         throw new Error(`spawn: role "${role.id}" uses appendSystem, but provider "${providerName}" exposes no append slot`)
       }
       const rendered = role === undefined
         ? { prompt: args.prompt }
-        : renderRolePrompt(
-          role,
-          args.prompt,
-          // The AgentPort provider carries both channels through agentOptions.agentport;
-          // its adapter/harness validates support before the external process starts.
-          external ? { systemPrompt: true, appendSystemPrompt: true } : provider?.capabilities ?? {},
-        )
+        : forkRoleFallback
+          ? { prompt: `${role.prompt}\n\n${args.prompt}` }
+          : renderRolePrompt(
+            role,
+            args.prompt,
+            // The AgentPort provider carries both channels through agentOptions.agentport;
+            // its adapter/harness validates support before the external process starts.
+            external ? { systemPrompt: true, appendSystemPrompt: true } : provider?.capabilities ?? {},
+          )
       const requestedLabel = args.description ?? role?.description ?? role?.name ?? childName ?? role?.id
       const label = external && childName !== undefined
         ? childName

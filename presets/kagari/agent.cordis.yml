@@ -110,11 +110,12 @@
   config:
     maxDepth: 3
     defaultModel: deepseek-flash
-    # Provider policy. The alias backend still pins the family: an internal
-    # alias runs on the host native provider, and `agentport:<adapter>` pins
-    # that adapter. This list is the family allowlist/preference order, and
-    # `allowNative: false` hard-masks the native spawn/fork providers (fork
-    # then fails loud rather than silently falling back).
+    # Provider policy. The alias backend pins the family: an internal alias
+    # runs on the host native provider, and `agentport:<adapter>` pins that
+    # adapter. This list gates the native family (`agentport` keeps an
+    # external-only config valid) and never overrides an explicit external
+    # backend; `allowNative: false` hard-masks native spawn/fork (fork then
+    # fails loud rather than silently falling back).
     providerPreference: [agentport, native]
     allowNative: true
     # Default wait posture rendered by kagari-discipline. It selects prompt
