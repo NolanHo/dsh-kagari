@@ -172,10 +172,18 @@ export function apply(ctx, config = {}) {
     // A job the creating tool call is still waiting on is observed, not
     // forgotten: its tool result is the delivery, so hold every notice.
     if (!policy.armed) return false
+    // Displacement suppression (W13): while the target has not consumed the
+    // previous notice, skip the next one and keep accumulating unread content.
+    // Settlement is the terminal fact and must never be displaced.
+    if (trigger !== 'settled' && policy.pendingNoticeId !== undefined) return false
     const target = ctx.agents.get(policy.target)
       ?? (policy.owner === undefined ? undefined : ctx.agents.get(policy.owner))
     if (target === undefined) return false
     const notice = buildNotice(policy, job, trigger)
+    // Record before handing off: an idle target can claim the message during
+    // the same turn, and the claim handler must find the pending id.
+    policy.pendingNoticeId = notice.id
+    policy.pendingNoticeTarget = target.id
     if (policy.wakes < settings.wakeBudget) {
       if (target.status === 'idle') target.followup(notice)
       else target.steer(notice)
@@ -218,6 +226,8 @@ export function apply(ctx, config = {}) {
       unreadLines: 0,
       tail: '',
       wakes: 0,
+      pendingNoticeId: undefined,
+      pendingNoticeTarget: undefined,
       announced: { stalled: false, overdue: false },
       explicit: false,
       // A bash job's tool result delivers its output until the call returns;
@@ -284,8 +294,18 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** Apply the normalized `expect` a bash result carries. */
+  /** Append an observer-side clamp note to the final tool decision. */
+  const appendExpectNote = (decision, result, note) => {
+    if (note === undefined || decision.kind !== 'accept') return decision
+    // A value decision cannot also carry content; bash results use content.
+    if (decision.value !== undefined) return decision
+    const content = decision.content ?? result.content
+    return { ...decision, content: [...content, { type: 'text', text: note }] }
+  }
+
+  /** Apply the normalized `expect` a bash result carries; return a visible clamp note. */
   const applyExpectResult = (policy, expect) => {
+    const previousQuiet = policy.quietMs
     if (typeof expect.durationMs === 'number') {
       policy.durationMs = clamp(expect.durationMs, MIN_DURATION_MS, MAX_DURATION_MS)
       policy.announced.overdue = false
@@ -293,8 +313,10 @@ export function apply(ctx, config = {}) {
     if (typeof expect.quietMs === 'number') {
       policy.quietMs = clamp(expect.quietMs, MIN_QUIET_MS, MAX_QUIET_MS)
     }
-    // The declared pair may arrive one-sided; the invariant still holds.
-    if (policy.quietMs > policy.durationMs) policy.quietMs = policy.durationMs
+    if (policy.quietMs <= policy.durationMs) return undefined
+    policy.quietMs = policy.durationMs
+    const declared = typeof expect.quietMs === 'number' ? expect.quietMs : previousQuiet
+    return `[expect] quiet clamped from ${formatDuration(declared)} to ${formatDuration(policy.quietMs)} (job duration)`
   }
 
   /**
@@ -304,31 +326,38 @@ export function apply(ctx, config = {}) {
    */
   const applyHeldExpect = (jobId, expect) => {
     const policy = policies.get(jobId)
-    if (policy === undefined || expect === null || typeof expect !== 'object') return
+    if (policy === undefined || expect === null || typeof expect !== 'object') return undefined
+    const previousQuiet = policy.quietMs
+    let note
     try {
       if (expect.duration !== undefined) {
         policy.durationMs = resolveDuration(expect.duration, undefined, true).value
       }
       if (expect.quiet !== undefined) {
-        policy.quietMs = resolveQuiet(expect.quiet, policy.durationMs).value
+        const resolved = resolveQuiet(expect.quiet, policy.durationMs)
+        policy.quietMs = resolved.value
+        if (resolved.notes.length > 0) note = `[expect] ${resolved.notes.join('; ')} (job duration)`
       }
     } catch {
       // The held result was already answered; an invalid declaration leaves
       // the deployment defaults instead of turning the held result into an error.
-      return
+      return undefined
     }
-    if (policy.quietMs > policy.durationMs) policy.quietMs = policy.durationMs
+    if (policy.quietMs > policy.durationMs) {
+      policy.quietMs = policy.durationMs
+      if (note === undefined) {
+        note = `[expect] quiet clamped from ${formatDuration(previousQuiet)} to ${formatDuration(policy.quietMs)} (job duration)`
+      }
+    }
+    return note
   }
 
   /** Arm a policy whose creating call has returned the job id. */
   const onBashResult = (value, args) => {
-    if (value === null || typeof value !== 'object' || typeof value.jobId !== 'string') return
+    if (value === null || typeof value !== 'object' || typeof value.jobId !== 'string') return undefined
     const policy = policies.get(value.jobId)
-    if (policy === undefined) return
-    if (value.kind === 'held') {
-      applyHeldExpect(value.jobId, args?.expect)
-      return
-    }
+    if (policy === undefined) return undefined
+    if (value.kind === 'held') return applyHeldExpect(value.jobId, args?.expect)
     policy.armed = true
     if (value.kind === 'promoted') {
       // The promoted result already carried the output so far.
@@ -339,7 +368,8 @@ export function apply(ctx, config = {}) {
       policy.unreadLines = 0
       policy.tail = ''
     }
-    if (value.expect !== null && typeof value.expect === 'object') applyExpectResult(policy, value.expect)
+    if (value.expect !== null && typeof value.expect === 'object') return applyExpectResult(policy, value.expect)
+    return undefined
   }
 
   /** A read through `job_output` is attention: reset both clocks. */
@@ -356,6 +386,8 @@ export function apply(ctx, config = {}) {
     policy.unreadLines = 0
     policy.tail = ''
     policy.wakes = 0
+    policy.pendingNoticeId = undefined
+    policy.pendingNoticeTarget = undefined
   }
 
   /** A released held job starts its command now, not when it was registered. */
@@ -370,6 +402,8 @@ export function apply(ctx, config = {}) {
     policy.lastActivityAt = Date.now()
     policy.lastAttentionAt = Date.now()
     policy.announced = { stalled: false, overdue: false }
+    policy.pendingNoticeId = undefined
+    policy.pendingNoticeTarget = undefined
   }
 
   ctx.effect(() => ctx.jobs.events.subscribe({ owners: 'scope' }, event => {
@@ -415,15 +449,27 @@ export function apply(ctx, config = {}) {
   }), 'kagari-notify.events')
 
   ctx.effect(() => ctx.on('tools/post-execute', async (exec, result, next) => {
-    // The effect happened even if a later policy replaces the result, so
-    // observe before delegating.
+    let note
     if (result.isError !== true) {
       if (exec.name === 'job_output') onRead(result.value)
-      else if (exec.name === 'bash') onBashResult(result.value, exec.arguments)
+      else if (exec.name === 'bash') note = onBashResult(result.value, exec.arguments)
       else if (exec.name === 'job_bypass') onBypass(result.value)
     }
-    return next()
-  }), 'kagari-notify.post-execute')
+    // Prepending makes this hook the outermost policy: every inner content
+    // replacement (notably admission's promoted text) runs first, then the
+    // observer-side clamp note is appended to the final decision.
+    const decision = await next()
+    return appendExpectNote(decision, result, note)
+  }, { prepend: true }), 'kagari-notify.post-execute')
+
+  ctx.effect(() => ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+    for (const policy of policies.values()) {
+      if (policy.pendingNoticeId !== message.id) continue
+      if (policy.pendingNoticeTarget !== agent.id && policy.target !== agent.id && policy.owner !== agent.id) continue
+      policy.pendingNoticeId = undefined
+      policy.pendingNoticeTarget = undefined
+    }
+  }), 'kagari-notify.claimed')
 
   const check = () => {
     const now = Date.now()

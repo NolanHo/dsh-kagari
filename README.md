@@ -443,13 +443,14 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   的 host 上 held job 不占 per-owner 并发槽，`job_bypass` 通过
   `ctx.jobs.release` 启动；否则各自回退旧行为
 - `kagari-notify`：job 观测默认开启——每个 job 注册即建 policy，内容阈值/关键词、
-  `quiet` 停滞（默认 5m）与 `duration` 超期（初值上限 10min，2× 延长至 4h）分别判定；
-  `job_output` 读取即重置停滞计时器；同一 job 的同类告警一次性 + 重新武装，无
-  cooldown，连续未读按 wake budget 降级为注入。`job_notify` 覆盖单个 job 的
-  `expect` / 关键词 / 阈值；`bash` 接受 `expect: { duration, quiet }` 并在越界时
-  clamp 后回显。显式策略持有一个 live wait，让 tool-jobs 在结算时跳过自己的
-  完成通知，由 kagari-notify 发送最终 settlement 通知；默认策略的完成通知
-  仍由宿主 tool-jobs 负责
+  `quiet` 停滞（默认 5m）与 `duration` 超期（初值上限 10min，2× 延长至 4h）分别判定，
+  另有距上次关注 4h 的注意力兜底；`job_output` 读取即重置停滞计时器与待消费标记。
+  同一 job 的同类告警一次性 + 重新武装，无 cooldown；上一条通知未被消费时跳过新通知
+  并累计内容（结算通知不受挤占），连续未读按 wake budget 降级为注入。`job_notify`
+  覆盖单个 job 的 `expect` / 关键词 / 阈值；`bash` 接受 `expect: { duration, quiet }`
+  并在越界或 observer 二次 clamp 时把生效值回显进工具结果（含 held/promoted）。
+  显式策略持有一个 live wait，让 tool-jobs 在结算时跳过自己的完成通知，由
+  kagari-notify 发送最终 settlement 通知；默认策略的完成通知仍由宿主 tool-jobs 负责
 - skill surface：`skill-filesystem` + `tool-skill`；技能正文在
   `nolanho-harness`
 - job settlement 的 log-only 记录：jobs registry 已自动写

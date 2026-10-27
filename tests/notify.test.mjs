@@ -22,10 +22,11 @@ function harness(config) {
   const agents = new Map()
   let listener
   const agent = {
+    id: 'owner',
     status: 'idle',
-    followup(message) { notices.push({ kind: 'followup', text: textOf(message) }) },
-    steer(message) { notices.push({ kind: 'steer', text: textOf(message) }) },
-    inject(message) { notices.push({ kind: 'inject', text: textOf(message) }) },
+    followup(message) { notices.push({ kind: 'followup', text: textOf(message), id: message.id }) },
+    steer(message) { notices.push({ kind: 'steer', text: textOf(message), id: message.id }) },
+    inject(message) { notices.push({ kind: 'inject', text: textOf(message), id: message.id }) },
   }
   agents.set('owner', agent)
   const ctx = {
@@ -97,9 +98,14 @@ function harness(config) {
       assert.ok(handler, 'notify registered a post-execute hook')
       return handler(
         { name, arguments: args, agent: { id: 'owner' } },
-        { isError: false, value },
+        { isError: false, content: [{ type: 'text', text: 'tool result' }], value },
         async () => ({ kind: 'accept' }),
       )
+    },
+    claim(id) {
+      const handler = handlers.get('agent/inbox/claimed')
+      assert.ok(handler, 'notify registered an inbox-claimed hook')
+      handler({ agent, message: { id } })
     },
     notify(args) {
       return tools.get('job_notify').execute(args, { agent: { id: 'owner' } })
@@ -133,7 +139,8 @@ test('a background job is observed by default and stalls exactly once', async t 
   // only thing preventing a notice every tick.
   mock.timers.tick(15 * 60_000)
   assert.equal(h.notices.length, 1)
-  // New output re-arms it.
+  // New output re-arms it; the previous notice must be consumed first.
+  h.claim(h.notices[0].id)
   h.output('bash-1', 'still working\n')
   mock.timers.tick(5 * 60_000)
   assert.equal(h.notices.length, 2)
@@ -210,6 +217,7 @@ test('overdue is one-shot until the duration is extended', async t => {
   const tick = ms => { for (let left = ms; left > 0; left -= 15_000) mock.timers.tick(Math.min(15_000, left)) }
   tick(30_000)
   assert.equal(h.notices.filter(notice => /trigger: stalled/.test(notice.text)).length, 1)
+  h.claim(h.notices[0].id)
   tick(30_000)
   const overdue = () => h.notices.filter(notice => /trigger: overdue/.test(notice.text))
   assert.equal(overdue().length, 1)
@@ -221,6 +229,7 @@ test('overdue is one-shot until the duration is extended', async t => {
   await h.post('job_output', { job_id: 'bash-1' }, { text: '', job: { id: 'bash-1' } })
   tick(15_000)
   assert.equal(overdue().length, 2)
+  h.claim(overdue()[1].id)
   // Re-declaring the same value is not an extension and must not re-arm.
   await h.notify({ job_id: 'bash-1', expect: { duration: '2m' } })
   tick(15_000)
@@ -237,6 +246,7 @@ test('the attention floor fires periodically until a read', async t => {
   assert.match(h.notices[0].text, /floor 1m/)
   mock.timers.tick(15_000)
   assert.equal(h.notices.length, 1)
+  h.claim(h.notices[0].id)
   mock.timers.tick(60_000)
   assert.equal(h.notices.length, 2)
 })
@@ -270,7 +280,10 @@ test('the wake budget degrades repeated notices to injection', async t => {
   enableClock(t)
   const h = harness({ wakeBudget: 2 })
   await running(h)
-  for (let index = 0; index < 3; index += 1) h.output('bash-1', 'x'.repeat(300))
+  for (let index = 0; index < 3; index += 1) {
+    h.output('bash-1', 'x'.repeat(300))
+    h.claim(h.notices[index].id)
+  }
   assert.deepEqual(h.notices.map(notice => notice.kind), ['followup', 'followup', 'inject'])
 })
 
@@ -357,6 +370,99 @@ test('redirection and unknown jobs are handled', async t => {
   assert.equal(out.target, 'monitor')
   const missing = await h.notify({ job_id: 'bash-404' })
   assert.deepEqual(missing, { accepted: false, jobId: 'bash-404', target: '' })
+})
+
+test('a quiet-only declaration above the policy duration is reported in the result', async t => {
+  enableClock(t)
+  const h = harness()
+  h.register(h.addJob('bash-1'))
+  const decision = await h.post(
+    'bash',
+    { command: 'sleep 60', description: 'x', run_in_background: true, expect: { quiet: '1h' } },
+    { kind: 'background', jobId: 'bash-1', cwd: '/w', expect: { quietMs: 60 * 60_000 } },
+  )
+  const text = decision.content.map(block => block.text).join('\n')
+  assert.match(text, /\[expect\] quiet clamped from 1h to 30m \(job duration\)/)
+})
+
+test('a duration-only change reports the quiet it pulls down', async t => {
+  enableClock(t)
+  const h = harness()
+  h.register(h.addJob('bash-1'))
+  const decision = await h.post(
+    'bash',
+    { command: 'sleep 60', description: 'x', run_in_background: true, expect: { duration: '1m' } },
+    { kind: 'background', jobId: 'bash-1', cwd: '/w', expect: { durationMs: 60_000 } },
+  )
+  const text = decision.content.map(block => block.text).join('\n')
+  assert.match(text, /\[expect\] quiet clamped from 5m to 1m \(job duration\)/)
+})
+
+test('a held decision reports the quiet clamp and stays unarmed', async t => {
+  enableClock(t)
+  const h = harness()
+  h.register(h.addJob('bash-1'))
+  const decision = await h.post(
+    'bash',
+    { command: 'rm -r /tmp/x', description: 'x', expect: { quiet: '1h' } },
+    { kind: 'held', jobId: 'bash-1' },
+  )
+  const text = decision.content.map(block => block.text).join('\n')
+  assert.match(text, /\[expect\] quiet clamped from 1h to 30m \(job duration\)/)
+  mock.timers.tick(60_000)
+  assert.equal(h.notices.length, 0)
+})
+
+test('displacement suppression accumulates content until the notice is claimed', async t => {
+  enableClock(t)
+  const h = harness()
+  await running(h)
+  h.output('bash-1', 'a'.repeat(300))
+  assert.equal(h.notices.length, 1)
+  h.output('bash-1', 'b'.repeat(300))
+  assert.equal(h.notices.length, 1)
+  h.claim(h.notices[0].id)
+  h.output('bash-1', 'c'.repeat(300))
+  assert.equal(h.notices.length, 2)
+  assert.match(h.notices[1].text, /unread: 600 chars/)
+})
+
+test('a stalled notice waits for the pending notice to be consumed', async t => {
+  enableClock(t)
+  const h = harness({ quietMs: 15_000 })
+  await running(h)
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 1)
+  h.output('bash-1', 'still working\n')
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 1)
+  h.claim(h.notices[0].id)
+  mock.timers.tick(15_000)
+  assert.equal(h.notices.length, 2)
+  assert.match(h.notices[1].text, /trigger: stalled/)
+})
+
+test('a settlement notice bypasses displacement suppression', async t => {
+  enableClock(t)
+  const h = harness()
+  const job = await running(h)
+  await h.notify({ job_id: 'bash-1' })
+  h.output('bash-1', 'a'.repeat(300))
+  assert.equal(h.notices.length, 1)
+  h.fire({ type: 'settled', job: { ...job, status: 'completed' }, cause: 'producer', awaited: false })
+  assert.equal(h.notices.length, 2)
+  assert.match(h.notices[1].text, /trigger: settled/)
+})
+
+test('a job_output read releases a pending notice', async t => {
+  enableClock(t)
+  const h = harness()
+  await running(h)
+  h.output('bash-1', 'a'.repeat(300))
+  assert.equal(h.notices.length, 1)
+  await h.post('job_output', { job_id: 'bash-1' }, { text: '', job: { id: 'bash-1' } })
+  h.output('bash-1', 'b'.repeat(300))
+  assert.equal(h.notices.length, 2)
 })
 
 test('the old every_ms parameter is gone', async t => {
