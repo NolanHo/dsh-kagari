@@ -160,18 +160,17 @@ test('a job_output read resets the stall clock and the unread counters', async t
   assert.match(h.notices[1].text, /trigger: stalled/)
 })
 
-test('default policies raise the output threshold without an explicit job_notify', async t => {
+test('content thresholds stay silent until a caller asks for them', async t => {
   enableClock(t)
   const h = harness()
   await running(h)
   h.output('bash-1', 'x'.repeat(300))
-  assert.equal(h.notices.length, 1)
-  assert.match(h.notices[0].text, /trigger: output threshold/)
+  assert.equal(h.notices.length, 0, 'a job that reports every 300 chars is noise')
 })
 
 test('a foreground call is not observed until its tool result returns', async t => {
   enableClock(t)
-  const h = harness()
+  const h = harness({ minChars: 300, minLines: 20 })
   const job = h.addJob('bash-1')
   h.register(job)
   h.output('bash-1', 'y'.repeat(400))
@@ -278,7 +277,7 @@ test('the 15s tick is the quiet floor', async t => {
 
 test('the wake budget degrades repeated notices to injection', async t => {
   enableClock(t)
-  const h = harness({ wakeBudget: 2 })
+  const h = harness({ wakeBudget: 2 , minChars: 300, minLines: 20 })
   await running(h)
   for (let index = 0; index < 3; index += 1) {
     h.output('bash-1', 'x'.repeat(300))
@@ -415,7 +414,7 @@ test('a held decision reports the quiet clamp and stays unarmed', async t => {
 
 test('displacement suppression accumulates content until the notice is claimed', async t => {
   enableClock(t)
-  const h = harness()
+  const h = harness({ minChars: 300, minLines: 20 })
   await running(h)
   h.output('bash-1', 'a'.repeat(300))
   assert.equal(h.notices.length, 1)
@@ -444,7 +443,7 @@ test('a stalled notice waits for the pending notice to be consumed', async t => 
 
 test('a settlement notice bypasses displacement suppression', async t => {
   enableClock(t)
-  const h = harness()
+  const h = harness({ minChars: 300, minLines: 20 })
   const job = await running(h)
   await h.notify({ job_id: 'bash-1' })
   h.output('bash-1', 'a'.repeat(300))
@@ -456,7 +455,7 @@ test('a settlement notice bypasses displacement suppression', async t => {
 
 test('a job_output read releases a pending notice', async t => {
   enableClock(t)
-  const h = harness()
+  const h = harness({ minChars: 300, minLines: 20 })
   await running(h)
   h.output('bash-1', 'a'.repeat(300))
   assert.equal(h.notices.length, 1)

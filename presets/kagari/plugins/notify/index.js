@@ -41,8 +41,11 @@ const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }
 
 const DEFAULTS = {
   enabled: true,
-  minChars: 300,
-  minLines: 20,
+  // Content thresholds are OFF unless a caller asks for them: a job that pings
+  // the model every 300 characters is noise. Stall, overdue and the attention
+  // floor are what makes a forgotten job visible.
+  minChars: Number.POSITIVE_INFINITY,
+  minLines: Number.POSITIVE_INFINITY,
   quietMs: 5 * 60 * 1000,
   durationMs: 30 * 60 * 1000,
   attentionFloorMs: MAX_DURATION_MS,
@@ -551,8 +554,8 @@ export function apply(ctx, config = {}) {
           items: { type: 'string' },
           description: 'Immediate triggers when the new output contains one of these strings.',
         },
-        min_chars: { type: 'integer', description: 'Unread character threshold (default 300).' },
-        min_lines: { type: 'integer', description: 'Unread line threshold (default 20).' },
+        min_chars: { type: 'integer', description: 'Unread character threshold. Content notices are off by default; setting this or min_lines turns them on.' },
+        min_lines: { type: 'integer', description: 'Unread line threshold. Content notices are off by default; setting this or min_chars turns them on.' },
         expect: {
           type: 'object',
           additionalProperties: false,
