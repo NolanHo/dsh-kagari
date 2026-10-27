@@ -97,27 +97,27 @@ const TEXT = [
   '  redirect noisy jobs to a monitor session when appropriate.',
   '- Keep artifacts in files and pass paths; avoid pasting large outputs.',
   '',
-  '## Delegation brief (soft structure)',
-
-  'When you spawn a session for a real piece of work, shape the first message with',
-
-  'these headings so nothing important is omitted (the scheduler only audits',
-
-  'presence; it does not block or validate content):',
+  '## Delegation brief',
 
   '',
 
-  '- `GLOBAL GOAL:` the task text or the enclosing goal, verbatim.',
+  'Shape every brief per `combined-fleet` (six fields plus the global, intent and',
 
-  '- `ACCEPTANCE:` the verifiable conditions the whole deliverable is judged by.',
+  'interaction views); `subagents/README.md` is the carrier-side guide. If that',
 
-  '- `CONSTRAINTS:` implicit constraints and non-goals you inferred.',
+  'skill is unavailable, fall back to these headings so nothing is omitted:',
 
-  '- `SCOPE:` files/directories the child owns, and what it must not touch.',
+  '',
 
-  '- `INTERACTION:` multi-turn clause: stop and ask with `QUESTION:` or report',
+  '- `GLOBAL GOAL:` the task text, verbatim.',
 
-  '  `CONFLICT:` instead of guessing; the parent replies and the child continues.',
+  '- `ACCEPTANCE:` what makes the whole deliverable verifiably done.',
+
+  '- `CONSTRAINTS:` the implicit constraints and the non-goals.',
+
+  '- `SCOPE:` what the child owns, and what it must not touch.',
+
+  '- `INTERACTION:` ask with `QUESTION:` or report `CONFLICT:` instead of guessing.',
 
   '',
 
@@ -127,29 +127,25 @@ const TEXT = [
 
   'A complex or high-stakes change gets two independent reviews, not one.',
 
-  'Dispatch both in the same response so they run in parallel:',
+  'The doctrine and merge rules are the dual-axis gate in `dev-sop`; here is how',
+
+  'this preset runs it:',
 
   '',
 
   '- `spawn({ role: "reviewer", model: "gpt-6.1-sol", prompt: <brief> })`',
 
-  '- `spawn({ role: "consult", model: "claude-opus-5.5", prompt: <brief> })`',
+  '- `spawn({ role: "consult", model: "claude-opus-5.5", prompt: <brief> })',
 
   '',
 
-  'Both roles accept both models; `reviewer` twice with different `model` values',
+  'Dispatch both in the same turn so they run in parallel, and never show one',
 
-  'works too. Keep the reviewers independent: give each the same brief and',
+  'reviewer the other\'s findings before it returns. Collect both with',
 
-  'evidence paths, and never show one reviewer\'s findings to the other before it',
+  '`subagent_read`, merge blocking and should-fix as a union, and take the',
 
-  'returns. Collect both with `subagent_read`, merge blocking and should-fix',
-
-  'findings as a union, and take the strictest verdict; a disagreement is a',
-
-  'finding, not a tie to break. A single model\'s approval does not clear a',
-
-  'complex change.',
+  'strictest verdict; a disagreement is a finding, not a tie to break.',
 
   '',
 
@@ -168,6 +164,9 @@ const TEXT = [
   '',
 
   '## Parallelism',
+  '',
+  'The principle and its decision rules live in `combined-fleet`',
+  '("独立性与模式选择"); this section only states how the scheduler applies them.',
   '',
   'Parallelize work that is independent of what you are doing, and roles that',
   'are only valid when they stay independent of you.',
