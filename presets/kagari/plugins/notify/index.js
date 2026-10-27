@@ -300,7 +300,7 @@ export function apply(ctx, config = {}) {
     // A value decision cannot also carry content; bash results use content.
     if (decision.value !== undefined) return decision
     const content = decision.content ?? result.content
-    return { ...decision, content: [...content, { type: 'text', text: note }] }
+    return { ...decision, content: [...content, { type: 'text', text: `\n${note}` }] }
   }
 
   /** Apply the normalized `expect` a bash result carries; return a visible clamp note. */
