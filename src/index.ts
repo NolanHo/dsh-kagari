@@ -30,6 +30,15 @@ export const inject = ["sessions", "agents", "sessionPersistence", "subagents", 
  */
 export async function apply(ctx: Context, config: AgentPortConfig): Promise<void> {
 	const resolved = Config(config) as AgentPortConfig;
+	const legacy = config as AgentPortConfig & {
+		readonly models?: unknown;
+		readonly defaultModel?: unknown;
+	};
+	if (legacy.models !== undefined || legacy.defaultModel !== undefined) {
+		ctx.logger?.warn?.(
+			"agentport: config.models/config.defaultModel are ignored; model aliases now live in the scheduler",
+		);
+	}
 	validateHarnesses(resolved);
 	const adapters = new Map<string, ExternalAdapter>();
 	const configured = new Set(configuredProviderIds(resolved));

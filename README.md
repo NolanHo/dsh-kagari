@@ -54,10 +54,12 @@ scheduler tool surface (spawn / send_message / subagent_read / interrupt / list)
   termination grace, and process-tree teardown. Claude Code additionally uses
   the SDK's custom-spawn hook with `ManagedClaudeCodeProcess`.
 - **Host-managed lifecycle.** External starts go through
-  `ctx.subagents.startActivation`, so the host owns the catalog entry,
-  `subagent/start` / `subagent/end`, capacity, and settlement. When the
-  activation closes, AgentPort stops the resident product process and keeps
-  only the durable child; a later follow-up cold-resumes it.
+  `ctx.subagents.startActivation`, so the host owns the activation lifecycle,
+  capacity, and settlement. The catalog bridge merges AgentPort rows into
+  `ctx.subagents.listChildren`; see the durable-projection note in
+  [DSH integration](#dsh-integration). When the activation closes, AgentPort
+  stops the resident product process and keeps only the durable child; a later
+  follow-up cold-resumes it.
 - **Live assistant stream.** Adapter deltas are published as
   `agent/assistant-stream` frames and embedded in the durable
   `assistant/message.stream`, so the child transcript grows while the turn
@@ -97,8 +99,8 @@ with an error that names the limit, every resident (`childId`, `status`,
 agentport: concurrency limit reached (1 live children)
 resident children (1 of 1):
   - childId=… status=running idleMs=4 label="busy child" adapter=omp
-stop a resident child (interrupt it, or close its host activation) to release that process; …
-configured adapters: omp, dsh; harnesses: reviewer
+interrupt a running child and retry; an idle child is released by its activation, the idle timeout, …
+configured adapters: omp; harnesses: reviewer
 ```
 
 `idleTimeoutMs: 0` disables the idle timer. Managed runs still stop their
@@ -232,12 +234,15 @@ AgentPort participates in the existing DSH subagent surfaces:
 
 - **Catalog and transcript:** AgentPort wraps `ctx.subagents.listChildren` so
   external children appear beside native rows with `source`, `adapter`,
-  `status`, and the terminal fact. AgentPort external children are cataloged as
-  `continuable` because they own a real DSH child Session, so the native child
-  view can open their transcript; `source: "external"` still distinguishes
-  them. `ctx.agents.get(externalId)` exposes the BridgeAgent; its
-  `terminalFact()` and `cancel()` map to the durable fact and interrupt
-  operation.
+  `status`, and the terminal fact. AgentPort external children are reported as
+  `continuable` because they own a real DSH child Session, so a direct-listing
+  reader can open their transcript; `source: "external"` still distinguishes
+  them. The provider start path does not append a durable `subagent/catalog`
+  event, so a reader that folds only the parent's durable
+  `subagentCatalog` projection (for example web lineage) may omit an external
+  child started with caller delivery. `ctx.agents.get(externalId)` exposes the
+  BridgeAgent; its `terminalFact()` and `cancel()` map to the durable fact and
+  interrupt operation.
 - **Composer / Stop:** `subagents/prompt` and `subagents/interruptByParent`.
 - **Agent controls:** the global continuable-child `send_message`,
   `interrupt_agent`, and `list_agents` (when enabled) use

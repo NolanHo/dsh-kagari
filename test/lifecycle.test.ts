@@ -474,7 +474,7 @@ describe("capacity failure", () => {
 		expect(message).toMatch(/idleMs=\d+/);
 		expect(message).toContain('label="busy child"');
 		expect(message).toContain("adapter=fake");
-		expect(message).toContain("stop a resident child (interrupt it, or close its host activation)");
+		expect(message).toContain("interrupt a running child and retry");
 		expect(message).toContain("cold-resumes on its next message");
 		expect(message).toContain("configured adapters: fake, dsh; harnesses: reviewer");
 

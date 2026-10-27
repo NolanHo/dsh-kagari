@@ -16,6 +16,7 @@ afterEach(async () => {
 
 interface Mounted {
 	readonly providers: string[];
+	readonly warnings: string[];
 }
 
 async function mount(overrides: Record<string, unknown> = {}): Promise<Mounted> {
@@ -23,6 +24,7 @@ async function mount(overrides: Record<string, unknown> = {}): Promise<Mounted> 
 	cleanup.push(home);
 	vi.stubEnv("DSH_HOME", home);
 	const providers: string[] = [];
+	const warnings: string[] = [];
 	const subagents = {
 		async prompt() {
 			return { messageId: "m" };
@@ -46,6 +48,9 @@ async function mount(overrides: Record<string, unknown> = {}): Promise<Mounted> 
 		},
 	};
 	const ctx = new Context();
+	vi.spyOn(ctx.logger, "warn").mockImplementation((message) => {
+		warnings.push(String(message));
+	});
 	ctx.provide("tools", {
 		register() {
 			throw new Error("agentport must not register a model-facing tool");
@@ -63,7 +68,7 @@ async function mount(overrides: Record<string, unknown> = {}): Promise<Mounted> 
 		harnesses: {},
 		...overrides,
 	} as never);
-	return { providers };
+	return { providers, warnings };
 }
 
 describe("agentport plugin", () => {
@@ -77,6 +82,16 @@ describe("agentport plugin", () => {
 		});
 
 		expect(providers).toEqual(["agentport:omp"]);
+	});
+
+	it("warns when the removed model-catalog keys are still configured", async () => {
+		const { warnings } = await mount({
+			providers: { omp: { enabled: false }, codex: { enabled: false }, claude: { enabled: false } },
+			models: { native: { adapter: "dsh", model: "deepseek-flash" } },
+			defaultModel: "native",
+		});
+
+		expect(warnings.some((message) => message.includes("config.models"))).toBe(true);
 	});
 
 	it("registers nothing when every configured adapter is unavailable", async () => {

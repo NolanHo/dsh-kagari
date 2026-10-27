@@ -2,7 +2,7 @@
   "name": "dsh-agentport",
   "version": "0.1.0",
   "private": true,
-  "description": "One control plane for DeepSeek Harness subagents: external Codex, Claude Code, and OMP children plus native spawn/fork children, with live progress, follow-ups, interrupt, and resume.",
+  "description": "External-provider implementation for DeepSeek Harness subagents: Codex, Claude Code, and OMP children with live progress, follow-ups, interrupt, and resume. Registers ctx.subagents providers only; the scheduler owns the model-facing tools.",
   "type": "module",
   "license": "MIT",
   "main": "lib/index.js",
