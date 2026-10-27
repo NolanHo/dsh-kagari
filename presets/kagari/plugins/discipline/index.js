@@ -210,10 +210,10 @@ const TEXT = [
 /** Advisory wording selected by `delegation.waitByDefault`; never a command. */
 const WAIT_POSTURE = {
   true: 'when a spawn leaves no independent work to advance, wait with'
-    + ' `subagent_read`; otherwise keep working and let the settlement notice'
-    + ' reach you.',
+    + '\n  `subagent_read`; otherwise keep working and let the settlement notice'
+    + '\n  reach you.',
   false: 'after a spawn, continue independent work immediately; reserve'
-    + ' `subagent_read` for the next step that truly depends on that child.',
+    + '\n  `subagent_read` for the next step that truly depends on that child.',
 }
 
 /** The prompt text for one deployment posture. */

@@ -67,7 +67,7 @@ test('tells a child when to report QUESTION/CONFLICT without repeating the how',
   resetWaitByDefault()
   const text = body().replace(/\s+/g, ' ')
   assert.match(text, /Escalate before guessing/i)
-  assert.ok(text.includes(INTERACTION_GUIDANCE))
+  assert.ok(text.includes(INTERACTION_GUIDANCE.replace(/\s+/g, ' ')))
   assert.match(text, /report `QUESTION:` or `CONFLICT:` to the session that spawned you with `send_message`/i)
   assert.match(text, /wait for its reply before continuing/i)
 })
