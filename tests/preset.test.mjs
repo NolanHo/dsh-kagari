@@ -83,6 +83,11 @@ test('loads the kagari preset definition from the YAML sources', () => {
   assert.ok(planning)
   assert.equal(planning.name, 'cordis:group')
   assert.ok(planning.config.some(row => row.id === 'plan-mode'))
+  // The owner-only exit lives in the same isolation realm as planMode; a
+  // consumer mounted outside it resolves an absent service.
+  assert.deepEqual(planning.isolate, { planMode: true })
+  assert.ok(planning.config.some(row => row.id === 'kagari-plan'))
+  assert.ok(planning.config.some(row => row.id === 'kagari-plan' && row.name.endsWith('/plugins/plan/index.js')))
 
   const workflows = preset.plugins.find(row => row.id === 'workflows')
   assert.ok(workflows)
@@ -106,7 +111,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 10)
+  assert.equal(local.length, 11)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
@@ -118,6 +123,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
   assert.ok(local.some(url => url.endsWith('/plugins/wait/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/spawn/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/control/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/plan/index.js')))
 })
 
 test('evaluates !!js scalars in the preset source', () => {
@@ -142,6 +148,11 @@ test('local plugins import and declare their names', async () => {
   assert.equal(read.name, 'kagari-read')
   assert.ok(read.inject.includes('subagents'))
   assert.equal(typeof read.apply, 'function')
+  const plan = await import('../presets/kagari/plugins/plan/index.js')
+  assert.equal(plan.name, 'kagari-plan')
+  assert.ok(plan.inject.includes('tools'))
+  assert.ok(plan.inject.includes('planMode'))
+  assert.equal(typeof plan.apply, 'function')
   const wait = await import('../presets/kagari/plugins/wait/index.js')
   assert.equal(wait.name, 'kagari-wait')
   assert.ok(wait.inject.includes('tools'))
@@ -185,6 +196,7 @@ test('repository text carries no derived-package references', () => {
     'presets/kagari/plugins/spawn/models.js',
     'presets/kagari/plugins/spawn/roles.js',
     'presets/kagari/plugins/control/index.js',
+    'presets/kagari/plugins/plan/index.js',
     'presets/kagari/plugins/lib/state.js',
   ]
   for (const rel of files) {
