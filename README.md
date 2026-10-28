@@ -124,6 +124,7 @@ presets/kagari/
     ├── admission/index.js       # forbidden / held / job_bypass + wait 探针共用判定
     ├── notify/index.js           # job 默认观测与 job_notify
     ├── wait/index.js            # wait_for：调度器负责的 file/command/pid/sleep 等待
+    ├── plan/index.js            # 模型不能退出 plan 模式；owner 的 /go 退出并授权执行
     ├── spawn/index.js           # spawn（delivery parent）与 interrupt（keepInbox）
     ├── spawn/models.js          # 模型别名表：backend + 产品 model + effort 校验
     ├── spawn/roles.js           # 角色注册表：prompt source、通道、别名/effort/spawn 默认值
@@ -393,8 +394,14 @@ dsh plugin --profile web add 'github:NolanHo/dsh-kagari'
   admission 判定（`kagariAdmission` 服务，两行同处一个 isolate realm）；
   超时与中断都是结果而不是错误
 - **plan / ralph / workflow**：官方 `planning` group（`dsh-plan-mode` +
-  `exit_plan_mode`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
+  `kagari-plan`）与 `workflows` group（`workflow-ptc` + `tool-workflow` +
   `tool-ralph`，provider `spawn`，`maxRounds: 64`）
+- **plan 模式由 owner 退出**：`kagari-plan` 在 plan 模式下拦截
+  `exit_plan_mode` 并拒绝——模型对"我讲完了"的判断不等于 owner 的"我理解了、
+  可以做"；owner 的 `/go` 通过 `ctx.planMode.set(agent, false)` 真正退出并授权
+  执行，同时 steer 一条通知要求模型自己 `create_goal`（objective 取自动机层，
+  不硬建），`plan` 提示词也据此改写（不再要求 call `exit_plan_mode`）。插件与
+  `plan-mode` 同处一个 `planMode` isolate realm
 - `subagent_read`：已结算/运行中子会话、TerminalFact（turn、failure、
   usage、wall clock）、批量任一返回、600s 上限；结果带 `lastActivityAt` /
   `idleMs` / `toolCallsSinceLastRead`，超时或 `stall_after_ms` 触发时返回
