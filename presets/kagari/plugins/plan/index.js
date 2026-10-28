@@ -45,6 +45,7 @@ function goalNotice() {
         'kagari plan: the owner ran /go — plan mode is over and execution is authorized.',
         "- Create the goal now: call create_goal with an objective taken from the plan's motivation — what the work is for and what not doing it costs — not a restatement of the task line.",
         '- Then execute the plan. The goal carries the work forward without the owner prompting each round; return to them on completion or a real blocker.',
+        '- Record as you go. Keep a worklog.md beside the spec: one entry per decision, datum, piece of knowledge, insight or artifact, each opening with a minute-precision timestamp and a one-line title, append-only. Figures stay inline, tables under ten rows stay inline, anything longer becomes a referenced file. The owner reads it months later to answer "why did we decide this" — write for that reader, not for a progress bar.',
       ].join('\n'),
     }],
     source: {
