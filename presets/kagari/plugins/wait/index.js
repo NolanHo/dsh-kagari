@@ -27,10 +27,10 @@ export const name = 'kagari-wait'
 
 export const inject = ['tools', 'shell', 'shellEnv', 'workingDirectory', 'kagariAdmission']
 
-const CONDITION_KINDS = Object.freeze(['file', 'command', 'pid', 'sleep'])
+const CONDITION_KINDS = Object.freeze(['file', 'command', 'pid', 'process', 'sleep'])
 
 /** Condition kinds a guard may use: everything except the scheduler's own delay. */
-const GUARD_KINDS = Object.freeze(['file', 'command', 'pid'])
+const GUARD_KINDS = Object.freeze(['file', 'command', 'pid', 'process'])
 
 const DEFAULT_TIMEOUT_MS = 600_000
 const MAX_TIMEOUT_MS = 1_800_000
@@ -139,6 +139,60 @@ function foldWhitespaceKeepingEdges(text) {
   return text.replace(/\s+/g, ' ')
 }
 
+/** Quote one argument for a POSIX shell. */
+function shellQuote(value) {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * Validate an optional ssh target on a command or process condition.
+ *
+ * The host comes from the model, so it is narrowed to what ssh accepts as a
+ * destination. A leading dash would parse as an option and could route the
+ * connection through an arbitrary ProxyCommand.
+ */
+function optionalHost(condition, owner) {
+  if (condition.host === undefined) return undefined
+  const host = requireString(condition, 'host', owner)
+  if (!/^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$/.test(host)) {
+    throw invalid(`${owner}.host must be "host" or "user@host"`)
+  }
+  return host
+}
+
+/**
+ * Run one probe command on a remote host.
+ *
+ * The command is quoted as a single argument so the remote shell receives it
+ * verbatim: nesting it by hand inside the outer string is where the escaping
+ * goes wrong. BatchMode keeps a probe from ever blocking on a passphrase.
+ */
+function remoteCommand(command, host) {
+  if (host === undefined) return command
+  return `ssh -o BatchMode=yes -o ConnectTimeout=10 ${shellQuote(host)} ${shellQuote(command)}`
+}
+
+/** Marker that identifies the probe's own command line. */
+const PROBE_MARKER = 'KAGARI_PROCESS_PROBE'
+
+/**
+ * Probe script reporting MATCH when a live process matches the pattern.
+ *
+ * `pgrep` never matches itself, but its parent shell carries the whole script
+ * text — which contains the pattern — and command substitution keeps that text
+ * on inherited command lines. The probe therefore stamps a marker into its own
+ * script and skips any process whose command line carries it; walking /proc for
+ * an ancestor chain does not work, because the shell running the probe is not
+ * always reachable from `$$`.
+ */
+function processProbe(pattern) {
+  return `m=${PROBE_MARKER}; pat=${shellQuote(pattern)}; `
+    + 'for h in $(pgrep -f -- "$pat" 2>/dev/null); do '
+    + "line=$(tr '\\0' ' ' < \"/proc/$h/cmdline\" 2>/dev/null); "
+    + 'case "$line" in *"$m"*) continue ;; esac; '
+    + 'echo "MATCH $h"; exit 0; done; echo NONE'
+}
+
 /** True while the pid exists (EPERM still proves the process exists). */
 function processAlive(pid) {
   try {
@@ -244,6 +298,7 @@ async function probeFile(condition, cwd, signal) {
  */
 function prepareCommand(ctx, condition, exec, cwd, owner = 'condition') {
   const command = requireString(condition, 'command', owner)
+  const host = optionalHost(condition, owner)
   const expectExit = optionalInteger(condition, 'expectExit', 0, owner)
   const contains = condition.contains === undefined
     ? undefined
@@ -260,6 +315,8 @@ function prepareCommand(ctx, condition, exec, cwd, owner = 'condition') {
       throw invalid(`${owner}.expectRegex is not a valid regular expression: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  // Judge the command that actually runs, not the local ssh wrapper: a probe
+  // must not sneak a forbidden command onto another host.
   const rule = ctx.kagariAdmission.judge(command)
   if (rule !== undefined) {
     if (rule.policy === 'forbidden') {
@@ -275,7 +332,7 @@ function prepareCommand(ctx, condition, exec, cwd, owner = 'condition') {
   return async remainingMs => {
     const probeTimeout = Math.max(1, Math.min(POLL_COMMAND_TIMEOUT_MS, remainingMs))
     const spec = ctx.shell.resolve({
-      command,
+      command: remoteCommand(command, host),
       workdir: cwd,
       dshEnv,
       timeoutMs: probeTimeout,
@@ -371,6 +428,18 @@ function prepareWaiter(ctx, condition, exec, cwd, owner = 'condition') {
     }
     case 'command':
       return prepareCommand(ctx, condition, exec, cwd, owner)
+    case 'process': {
+      const pattern = requireString(condition, 'pattern', owner)
+      const host = optionalHost(condition, owner)
+      // "No such process" is the satisfied state, and the probe prints the
+      // absence as one literal so the command validator reads it directly.
+      return prepareCommand(ctx, {
+        kind: 'command',
+        command: processProbe(pattern),
+        ...(host === undefined ? {} : { host }),
+        contains: 'NONE',
+      }, exec, cwd, owner)
+    }
     case 'pid': {
       const pid = optionalInteger(condition, 'pid', 1, owner)
       if (pid === undefined) throw invalid(`${owner}.pid must be a positive integer`)
@@ -444,10 +513,21 @@ function conditionVariants() {
       required: ['kind', 'command'],
       properties: {
         kind: { type: 'string', const: 'command' },
-        command: { type: 'string', description: 'Probe command, run through the host shell once per poll.' },
+        command: { type: 'string', description: 'Probe command, run through the host shell once per poll. With "host", this is the remote command: it is quoted as one argument, so nested escaping is unnecessary.' },
+        host: { type: 'string', description: 'Run the probe over ssh on this host ("host" or "user@host"), with BatchMode and a 10s connect timeout. Admission judges the remote command, not the wrapper.' },
         expectExit: { type: 'integer', description: 'Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate.' },
         contains: { type: 'string', description: 'Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring\'s own leading/trailing whitespace stays a boundary: " 200 " matches a delimited 200, not the tail of "HTTP 1200". Prefer this over a regular expression.' },
         expectRegex: { type: 'string', description: 'Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals.' },
+      },
+    },
+    process: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind', 'pattern'],
+      properties: {
+        kind: { type: 'string', const: 'process' },
+        pattern: { type: 'string', description: 'Extended regular expression matched against each process command line (pgrep -f). Satisfied when no process matches. The probe excludes its own process chain, so a pattern that also matches the probe text does not satisfy itself.' },
+        host: { type: 'string', description: 'Probe this host over ssh instead of the local machine.' },
       },
     },
     pid: {
@@ -482,7 +562,7 @@ function parameters() {
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
       unless: {
-        description: 'Optional guard: a file, command, or pid condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
+        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
