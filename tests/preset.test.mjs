@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { loadPreset } from '../src/preset.js'
@@ -203,5 +205,37 @@ test('repository text carries no derived-package references', () => {
     const text = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
     assert.doesNotMatch(text, /apollo/i, rel)
     assert.doesNotMatch(text, /工程模式/, rel)
+  }
+})
+
+test('KAGARI_ROLES_ROOT relocates the harness content for a worktree or CI checkout', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-roles-'))
+  mkdirSync(join(dir, 'roles', 'probe'), { recursive: true })
+  writeFileSync(join(dir, 'roles', 'probe', 'PERSONA.md'), '---\nname: probe\n---\nprobe prompt\n')
+  const saved = process.env.KAGARI_ROLES_ROOT
+  process.env.KAGARI_ROLES_ROOT = join(dir, 'roles')
+  try {
+    const roles = loadRoles({ probe: { source: 'probe' } })
+    assert.equal(roles.get('probe').prompt, 'probe prompt')
+  } finally {
+    if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT
+    else process.env.KAGARI_ROLES_ROOT = saved
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('an explicit rolesRoot still wins over KAGARI_ROLES_ROOT', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-roles-'))
+  mkdirSync(join(dir, 'roles', 'probe'), { recursive: true })
+  writeFileSync(join(dir, 'roles', 'probe', 'PERSONA.md'), '---\nname: probe\n---\nexplicit root prompt\n')
+  const saved = process.env.KAGARI_ROLES_ROOT
+  process.env.KAGARI_ROLES_ROOT = '/nonexistent-from-env'
+  try {
+    const roles = loadRoles({ probe: { source: 'probe' } }, { root: join(dir, 'roles') })
+    assert.equal(roles.get('probe').prompt, 'explicit root prompt')
+  } finally {
+    if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT
+    else process.env.KAGARI_ROLES_ROOT = saved
+    rmSync(dir, { recursive: true, force: true })
   }
 })
