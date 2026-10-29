@@ -188,9 +188,11 @@ export class OmpAdapter implements ExternalAdapter {
 			this.#accept(frame, ready, live);
 		});
 		managed.handle.done.then(
-			(outcome) => {
+			async (outcome) => {
+				const detail = await managed.stderrTail().catch(() => "");
 				const error = new Error(
-					`agentport/omp: child exited (code ${outcome.exitCode ?? "null"}, signal ${outcome.signal ?? "null"})`,
+					`agentport/omp: child exited (code ${outcome.exitCode ?? "null"}, signal ${outcome.signal ?? "null"})`
+					+ (detail === "" ? "" : `: ${detail}`),
 				);
 				ready.reject(error);
 				for (const pending of this.#pending.values()) pending.reject(error);
