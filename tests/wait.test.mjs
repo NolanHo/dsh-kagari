@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1040,5 +1040,138 @@ test('aborting during a file scan is an abort, not a satisfied wait', async () =
     assert.deepEqual(h.jobs, [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('runs a command probe on a remote host through one quoted ssh call', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'DONE' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', host: 'build@worker-1', command: 'test -f /tmp/x && echo DONE' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(
+    h.runs[0].command,
+    "ssh -o BatchMode=yes -o ConnectTimeout=10 'build@worker-1' 'test -f /tmp/x && echo DONE'",
+  )
+})
+
+test('escapes a single quote inside the remote command instead of nesting', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'hi' }] })
+  await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', host: 'h1', command: "echo 'hi'" },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(
+    h.runs[0].command,
+    String.raw`ssh -o BatchMode=yes -o ConnectTimeout=10 'h1' 'echo '\''hi'\'''`,
+  )
+})
+
+test('admission judges the remote command rather than the ssh wrapper', async () => {
+  const judged = []
+  const h = harness({
+    judge: command => { judged.push(command); return undefined },
+    results: [{ exitCode: 0, stdout: 'NONE' }],
+  })
+  await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', host: 'h1', command: 'touch /tmp/marker' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.deepEqual(judged, ['touch /tmp/marker'])
+})
+
+test('rejects an ssh target that would parse as an option', async () => {
+  const h = harness()
+  await assert.rejects(
+    () => h.tools.get('wait_for').execute({
+      condition: { kind: 'command', host: '-oProxyCommand=evil', command: 'true' },
+      timeout_ms: 500,
+      interval_ms: 250,
+    }, exec()),
+    /host must be/,
+  )
+})
+
+test('a process condition is satisfied when nothing matches', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'NONE' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'process', pattern: 'verl.trainer.sft_trainer' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(out.kind, 'process')
+  const probe = h.runs[0].command
+  assert.match(probe, /pat='verl\.trainer\.sft_trainer'/)
+  // The probe stamps a marker and skips command lines carrying it, which is what
+  // keeps the probe's own shell text from satisfying the condition.
+  assert.match(probe, /KAGARI_PROCESS_PROBE/)
+  assert.match(probe, /pgrep -f -- "\$pat"/)
+})
+
+test('a process condition keeps waiting while a match is reported', async () => {
+  const h = harness({
+    results: [
+      { exitCode: 0, stdout: 'MATCH 4242' },
+      { exitCode: 0, stdout: 'NONE' },
+    ],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'process', pattern: 'worker' },
+    timeout_ms: 5_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.equal(out.attempts, 2)
+})
+
+test('a process condition probes a remote host when one is named', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'NONE' }] })
+  await h.tools.get('wait_for').execute({
+    condition: { kind: 'process', pattern: 'worker', host: 'worker-1' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  assert.match(h.runs[0].command, /^ssh -o BatchMode=yes -o ConnectTimeout=10 'worker-1' '/)
+})
+
+test('the generated process probe is valid shell and never matches itself', async () => {
+  const h = harness({ results: [{ exitCode: 0, stdout: 'NONE' }] })
+  await h.tools.get('wait_for').execute({
+    condition: { kind: 'process', pattern: 'kagari-self-match-probe' },
+    timeout_ms: 1_000,
+    interval_ms: 250,
+  }, exec())
+  // Executed for real: the probe inherits its pattern through the script text,
+  // so a shell-quoting or separator mistake would either fail to parse or make
+  // the probe satisfy itself. Both are silent in the substring assertions.
+  const printed = execFileSync('sh', ['-c', h.runs[0].command], { encoding: 'utf8' })
+  assert.equal(printed.trim(), 'NONE')
+})
+
+test('the generated process probe reports a live match', async () => {
+  const child = spawn('bash', ['-c', 'sleep 30; :', 'kagari-probe-target'], { stdio: 'ignore' })
+  try {
+    // Poll instead of sleeping a fixed span: under load the child may not have
+    // its command line up yet, and a fixed wait makes the test flaky.
+    for (let waited = 0; waited < 5_000; waited += 100) {
+      const seen = execFileSync('sh', ['-c', "pgrep -f kagari-probe-target || true"], { encoding: 'utf8' })
+      if (seen.trim() !== '') break
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    const h = harness({ results: [{ exitCode: 0, stdout: 'MATCH 1' }] })
+    await h.tools.get('wait_for').execute({
+      condition: { kind: 'process', pattern: 'kagari-probe-target' },
+      timeout_ms: 1_000,
+      interval_ms: 250,
+    }, exec())
+    const printed = execFileSync('sh', ['-c', h.runs[0].command], { encoding: 'utf8' })
+    assert.match(printed.trim(), /^MATCH \d+$/)
+  } finally {
+    child.kill()
   }
 })
