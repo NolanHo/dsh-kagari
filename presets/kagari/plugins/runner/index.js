@@ -1,16 +1,33 @@
 /**
  * `kagari-runner` — python/node script execution with a durable scratch file.
  *
- * The script is written under `<cwd>/.kagari/scratch/<session>/<call>.<ext>`
- * before execution, so it is reproducible and auditable. Foreground calls are
- * bounded (default 60s, max 10min); `background: true` routes the process
- * through the jobs registry, where job_output/job_kill and the registry's
- * log-only settlement record apply.
+ * The script is written under `<dsh-home>/scratch/<session>/<call>.<ext>` before
+ * execution, so it is reproducible and auditable, and it never lands in the
+ * directory being worked on: writing it beside the project left an untracked
+ * `.kagari/` in every repository the runner touched. Execution keeps the
+ * session working directory unless `cwd` says otherwise, so relative paths in a
+ * script resolve where the caller expects.
+ *
+ * Foreground calls are bounded (default 60s, max 10min); `background: true`
+ * routes the process through the jobs registry, where job_output/job_kill and
+ * the registry's log-only settlement record apply.
  */
 
 export const name = 'kagari-runner'
 
+import { mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
 export const inject = ['tools', 'fs', 'shell', 'shellEnv', 'workingDirectory']
+
+/** Root for durable scratch scripts: never inside a working directory. */
+function scratchRoot() {
+  const home = typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME !== ''
+    ? process.env.DSH_HOME
+    : join(homedir(), '.dsh')
+  return join(home, 'scratch')
+}
 
 const DEFAULT_TIMEOUT_MS = 60_000
 const MAX_TIMEOUT_MS = 600_000
@@ -154,10 +171,16 @@ function toolDefinition(ctx, language) {
       const label = typeof args.description === 'string' && args.description.trim() !== ''
         ? args.description.trim()
         : `${language} script`
-      const path = `${cwd}/.kagari/scratch/${safeSegment(agent.session.header.id)}/${safeSegment(exec.callId)}.${ext}`
-      const target = await ctx.fs.resolve(path, { cwd, signal: exec.signal })
+      const dir = join(scratchRoot(), safeSegment(agent.session.header.id))
+      await mkdir(dir, { recursive: true })
+      const target = await ctx.fs.resolve(
+        join(dir, `${safeSegment(exec.callId)}.${ext}`),
+        { cwd, signal: exec.signal },
+      )
       const sandboxPolicy = ctx.get('sandboxPolicy')
       const policy = sandboxPolicy === undefined ? undefined : sandboxPolicy.resolve({ session: agent.session })
+      // Written through the filesystem seam so the sandbox policy still governs
+      // it; only the location moved out of the working directory.
       await ctx.fs.writeText(target, args.code, undefined, exec.signal, policy)
       const processPath = ctx.fs.processPath(target)
 
