@@ -54,13 +54,16 @@ test('states the independence-first parallelism policy', () => {
   assert.match(text, /do it yourself/i)
 })
 
-test('advertises the settlement notice and judges the harvest explicitly', () => {
+test('keeps the settlement guarantee and points at the tool contract', () => {
   resetWaitByDefault()
   const text = body().replace(/\s+/g, ' ')
   assert.doesNotMatch(text, /No settlement notice is pushed/)
-  assert.match(text, /One settlement notice reaches you when the child reaches a final state/i)
-  assert.match(text, /`subagent_read` remains the explicit harvest/i)
-  assert.match(text, /arrives exactly once, by notice or by an explicit `subagent_read`/i)
+  // The per-tool wording (one notice, subagent_read as the explicit harvest)
+  // lives in the spawn and subagent_read descriptions, which reach the model on
+  // every request; repeating it here paid twice for one fact. The sentence that
+  // survives is the one that changes behaviour rather than restating a schema.
+  assert.match(text, /Each session tool carries its own contract in its description/i)
+  assert.match(text, /settlement arrives exactly once, by notice or by an explicit `subagent_read`/i)
 })
 
 test('tells a child when to report QUESTION/CONFLICT without repeating the how', () => {
