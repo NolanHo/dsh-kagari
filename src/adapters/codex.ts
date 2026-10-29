@@ -61,6 +61,7 @@ export class CodexAdapter implements ExternalAdapter {
 				ephemeral: false,
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
+				...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
 				...(options.systemPrompt === undefined ? {} : { baseInstructions: options.systemPrompt }),
 				...(developerInstructions === undefined ? {} : { developerInstructions }),
 			});
@@ -89,6 +90,7 @@ export class CodexAdapter implements ExternalAdapter {
 				cwd,
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
+				...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
 				...(options.systemPrompt === undefined ? {} : { baseInstructions: options.systemPrompt }),
 				...(developerInstructions === undefined ? {} : { developerInstructions }),
 			});

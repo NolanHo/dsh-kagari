@@ -28,7 +28,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessAdapter, HarnessCapabi
 		skills: false,
 		tools: false,
 		model: true,
-		reasoningEffort: false,
+		reasoningEffort: true,
 	},
 	claude: {
 		systemPrompt: true,
