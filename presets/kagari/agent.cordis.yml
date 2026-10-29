@@ -346,6 +346,15 @@
   config:
     - id: compaction-basic
       name: '@deepseek-ai/dsh-compaction-basic'
+      config:
+        # Start deepseek-flash compaction at 600K tokens on its 1,048,576-token
+        # window (600000 / 1048576). The default 0.8 would wait for the
+        # output-reservation cap instead: 1,048,576 - 262,144 output - 65,536
+        # headroom = 720,896.
+        modelPolicies:
+          - provider: pai-ds
+            model: deepseek-flash
+            thresholdRatio: 0.57220458984375
 
     - id: command-compact
       name: '@deepseek-ai/dsh-command-compact'

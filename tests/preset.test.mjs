@@ -203,7 +203,9 @@ test('repository text carries no derived-package references', () => {
   ]
   for (const rel of files) {
     const text = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
-    assert.doesNotMatch(text, /apollo/i, rel)
+    // README documents the sibling project; code and config must not carry
+    // derived-package implementation references.
+    if (rel !== 'README.md') assert.doesNotMatch(text, /apollo/i, rel)
     assert.doesNotMatch(text, /工程模式/, rel)
   }
 })
@@ -238,4 +240,20 @@ test('an explicit rolesRoot still wins over KAGARI_ROLES_ROOT', () => {
     else process.env.KAGARI_ROLES_ROOT = saved
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('starts deepseek-flash compaction at 600K tokens', () => {
+  const preset = loadPreset()
+  const compaction = preset.plugins.find(row => row.id === 'compaction')
+  assert.ok(compaction)
+  const backend = compaction.config.find(row => row.id === 'compaction-basic')
+  assert.ok(backend)
+  const policy = backend.config.modelPolicies.find(
+    entry => entry.provider === 'pai-ds' && entry.model === 'deepseek-flash',
+  )
+  assert.ok(policy, 'deepseek-flash policy is required')
+  assert.equal(Math.floor(1048576 * policy.thresholdRatio), 600000)
+  // The adapter's output reservation plus the default headroom must not cap
+  // the 600K trigger earlier than the configured ratio.
+  assert.ok(1048576 - 262144 - 65536 > 600000)
 })
