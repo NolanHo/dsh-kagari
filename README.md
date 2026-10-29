@@ -26,7 +26,13 @@
 
 ## 这是什么
 
-kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）上的一个 **agent preset**——不是 host 插件，不是技能包，也不是插件集合。安装它得到的是会话里的一整套工作方式：
+kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）上的一个 **agent preset**——不是 host 插件，不是技能包，也不是插件集合。
+
+> *名字取自 Key 的《Rewrite》Moon 线的女主角「篝」（かがり）：月球上的「键」把地球文明放进箱庭里反复演算，推演无数种可能，只为找到一条人类与星球都不会毁灭的路，以及能说服她的「美好记忆」。*
+>
+> *“Bon Voyage, humanity.”* —— Kagari，Moon 线结尾
+
+安装它得到的是会话里的一整套工作方式：
 
 - **五个操作面**：`spawn` / `send_message` / `subagent_read` / `interrupt` / `list`，全部由本仓库实现；
 - **执行与观测**：命令准入（forbidden / held）、job 默认观测、脚本落盘执行、调度器自己的外部状态等待（`wait_for`）；
@@ -386,3 +392,5 @@ SPEC.md                          # 调度器残余收口规格（R1–R8）
 ## 许可与致谢
 
 本包采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。预设里的官方行来自 DeepSeek Harness（MIT）；角色 prompt 与技能正文来自 `nolanho-harness`，版权与许可归该仓库；AgentPort 按其自身许可使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
+
+名字致敬：`kagari` 取自 Key《Rewrite》Moon 线的女主角「篝」，仅借用意象，与 Key 无关联。
