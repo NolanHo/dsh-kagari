@@ -21,12 +21,10 @@ const TEXT = [
   '',
   '## Work discipline',
   '',
-  '- **Asynchronous first:** after `spawn` or a background job, continue work',
-  '  that does not depend on the result. Call `subagent_read` or',
-  '  `job_output` with `wait` only when the next step truly depends on it.',
-  '  When nothing independent is left, see Parallelism: either do the blocking',
-  '  work yourself or dispatch the step after next before waiting.',
-  '  The deployment default wait posture says: WAIT_POSTURE',
+  '- **Asynchronous first:** after `spawn` or a background job, keep working on',
+  '  what does not depend on the result; take a result only when the next step',
+  '  truly depends on it. When nothing independent is left, see Parallelism.',
+  '  Deployment posture: WAIT_POSTURE',
   '- **Escalate before guessing:** when your task is ambiguous, conflicts with',
   '  the GLOBAL GOAL you were given, or would take you outside your SCOPE,',
   '  report `QUESTION:` or `CONFLICT:` to the session that spawned you with',
@@ -40,16 +38,15 @@ const TEXT = [
   '- **Do not poll:** settlement arrives exactly once, by notice or by an',
   '  explicit `subagent_read` / `job_output` harvest. The scheduler owns',
   '  delivery, not your polling.',
-  '- **Facts, not conclusions:** read and notifications carry the child\'s own',
-  '  output. Do not summarize another agent\'s conclusion as if it were your',
-  '  observation; quote or reference it.',
-  '- **Backpressure is normal:** messages to a dormant session queue. Do not',
-  '  interpret a delivery receipt as an answer.',
-  '- **Interrupt is the only out-of-band action:** messages are consumed at',
-  '  step boundaries; an interrupt takes effect immediately and leaves the',
+  '- **Output is evidence:** a read or a notice carries the child\'s own output —',
+  '  quote it; never restate another agent\'s conclusion as your observation.',
+  '- **Backpressure is normal:** messages to a dormant session queue. A delivery',
+  '  receipt is not an answer.',
+  '- **Session mechanics:** messages are consumed at step boundaries; `interrupt`',
+  '  is the only out-of-band action, takes effect immediately, and leaves the',
   '  session addressable.',
   '- **Heartbeats are facts:** a long-running child sends periodic progress',
-  '  notices. Reading the child stops them; no reply is required.',
+  '  notices; reading the child stops them and no reply is required.',
   '',
   '## Background work',
   '',
@@ -87,29 +84,15 @@ const TEXT = [
   '  plumbing. Want a second filter? Write a second statement.',
   '',
   '## Delegation brief',
-
   '',
-
   'Shape every brief per `combined-fleet` (six fields plus the global, intent and',
-
   'interaction views); `subagents/README.md` is the carrier-side guide. If that',
-
-  'skill is unavailable, fall back to these headings so nothing is omitted:',
-
+  'skill is unavailable, fall back to `GLOBAL GOAL` (the task, verbatim),',
+  '`ACCEPTANCE` (what makes the deliverable verifiably done), `CONSTRAINTS`',
+  '(implicit limits and non-goals), `SCOPE` (owned, and must-not-touch), and:',
   '',
-
-  '- `GLOBAL GOAL:` the task text, verbatim.',
-
-  '- `ACCEPTANCE:` what makes the whole deliverable verifiably done.',
-
-  '- `CONSTRAINTS:` the implicit constraints and the non-goals.',
-
-  '- `SCOPE:` what the child owns, and what it must not touch.',
-
   '- `INTERACTION:` ' + INTERACTION_GUIDANCE + '.',
-
   '',
-
   '## Complex review',
   '',
   'A complex or high-stakes change gets two independent reviews, not one. Send',
