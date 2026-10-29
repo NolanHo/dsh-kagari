@@ -32,6 +32,23 @@ const PRESET_ROOT = fileURLToPath(new URL('../../', import.meta.url))
 /** Prompt channels a role may render into. */
 export const ROLE_CHANNELS = Object.freeze(['user', 'system', 'appendSystem'])
 
+/**
+ * Base directory that relative role sources resolve against.
+ *
+ * The preset root is right when kagari sits in its usual checkout. A git
+ * worktree, a CI checkout, or any layout where the harness content lives
+ * elsewhere sets `KAGARI_ROLES_ROOT` to an absolute path, which then wins over
+ * the preset-relative default. An explicit `rolesRoot` in the composition still
+ * takes precedence over both.
+ * @param configured - the composition's `rolesRoot`, absolute or preset-relative.
+ * @returns an absolute directory.
+ */
+function resolveRolesRoot(configured) {
+  if (configured !== undefined) return resolve(PRESET_ROOT, configured)
+  const fromEnv = process.env.KAGARI_ROLES_ROOT
+  return fromEnv === undefined || fromEnv === '' ? PRESET_ROOT : resolve(fromEnv)
+}
+
 /** Internal roles become the child persona; external roles append by default. */
 function defaultChannel(backend) {
   return backend === INTERNAL_BACKEND ? 'system' : 'appendSystem'
@@ -80,7 +97,7 @@ function readRolePrompt(id, spec, root) {
     return text
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('kagari-spawn role ')) throw error
-    throw roleError(id, `cannot read source "${source}": ${error instanceof Error ? error.message : String(error)}`)
+    throw roleError(id, `cannot read source "${source}": ${error instanceof Error ? error.message : String(error)} (relative sources resolve against "${root}"; set KAGARI_ROLES_ROOT to an absolute path when the harness content lives elsewhere)`)
   }
 }
 
@@ -170,7 +187,7 @@ export function loadRoles(raw, options = {}) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('kagari-spawn: "roles" must be an object keyed by role id')
   }
-  const root = options.root === undefined ? PRESET_ROOT : resolve(PRESET_ROOT, options.root)
+  const root = resolveRolesRoot(options.root)
   const models = options.models === undefined ? new Map() : options.models
   const roles = new Map()
   for (const [id, spec] of Object.entries(raw)) {
