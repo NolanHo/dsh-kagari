@@ -69,14 +69,14 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 |---|---|---|
 | 工程纪律 | `eng` / `eng-ptc` 预设内置 | `kagari-discipline` + `delegation.waitByDefault` |
 | 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission、wake 账本 |
-| 压缩 | better-compact：native / goal / handoff 三种模式 | `kagari-compaction`：手动 `/compact` 接持久 goal |
+| 压缩 | better-compact：native / goal / handoff 三种模式 | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
 | 长期目标 | better-goal：目标、暂停、轮数策略 | `goal` 行：`/goal` + 最小轮次 |
 
 两边实现独立：不共享代码、不互为依赖；装在同一 profile 时不抢行 id。
 
 ```mermaid
 flowchart TB
-    B["bundle<br/>kagari · kagari-compaction"] --> R["agent preset：kagari"]
+    B["bundle<br/>kagari · better-compact engine"] --> R["agent preset：kagari"]
     R --> O["官方行<br/>文件 · 执行 · jobs · skills · goal · plan · 压缩"]
     R --> K["kagari 插件<br/>调度 · 准入 · 观测 · 等待 · 心跳 · 唤醒"]
     O --> S["子会话"]
@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`，不是设置页。host 侧只有两行：`kagari` 注册 preset，`kagari-compaction` 接手 kagari 会话里的手动 `/compact`；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
+配置的落点是 `presets/kagari/agent.cordis.yml`，不是设置页。host 侧只有两行：`kagari` 注册 preset，`kagari-compaction` 现在指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上）；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
 
 ## 依赖方向
 

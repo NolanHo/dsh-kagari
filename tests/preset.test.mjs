@@ -240,18 +240,19 @@ test('an explicit rolesRoot still wins over KAGARI_ROLES_ROOT', () => {
   }
 })
 
-test('starts deepseek-flash compaction at 600K tokens', () => {
+test('mounts the goal-aware compaction engine', () => {
   const preset = loadPreset()
   const compaction = preset.plugins.find(row => row.id === 'compaction')
   assert.ok(compaction)
-  const backend = compaction.config.find(row => row.id === 'compaction-basic')
-  assert.ok(backend)
-  const policy = backend.config.modelPolicies.find(
-    entry => entry.provider === 'pai-ds' && entry.model === 'deepseek-flash',
+  const backend = compaction.config.find(row => row.id === 'dsh-better-compact-engine')
+  assert.ok(backend, 'the compaction group mounts dsh-better-compact/engine')
+  assert.equal(backend.name, 'dsh-better-compact/engine')
+  // The engine reads its configuration from the host companion row, so the
+  // threshold policy lives in the profile patch, not here. Asserting it from
+  // this repo would only ever test a copy.
+  assert.equal(
+    compaction.config.some(row => row.id === 'compaction-basic'),
+    false,
+    'the native backend must not also be mounted',
   )
-  assert.ok(policy, 'deepseek-flash policy is required')
-  assert.equal(Math.floor(1048576 * policy.thresholdRatio), 600000)
-  // The adapter's output reservation plus the default headroom must not cap
-  // the 600K trigger earlier than the configured ratio.
-  assert.ok(1048576 - 262144 - 65536 > 600000)
 })
