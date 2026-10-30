@@ -343,6 +343,33 @@ async function codexPromptInput(parts: readonly ResolvedPromptPart[]): Promise<C
 	};
 }
 
+/** Longest label the shell row keeps before it truncates. */
+const COMMAND_LABEL_LIMIT = 80;
+
+/** A command line another shell wrapper owns, so the label shows what ran inside it. */
+const SHELL_WRAPPER = /^\/(?:\S*\/)?(?:zsh|bash|sh|dash)\s+-l?c\s+([\s\S]*)$/;
+
+/**
+ * Derive the one-line label a shell row shows for a product command.
+ * The host separates a foreground command from a persistent shell by the
+ * presence of `description`, so a command projected without one falls back to
+ * the generic card; this label therefore always exists for a reported command.
+ * It strips the wrapper the product runs commands through and never alters the
+ * command itself, which the card still shows verbatim.
+ * @param command - product-reported command line.
+ * @returns the first line without a shell wrapper or surrounding quotes, truncated.
+ */
+export function commandLabel(command: string): string {
+	const trimmed = command.trim();
+	const inner = SHELL_WRAPPER.exec(trimmed)?.[1]?.trim() ?? trimmed;
+	const unquoted = /^(['"])([\s\S]*)\1$/.exec(inner)?.[2] ?? inner;
+	const firstLine = unquoted.split(/\r?\n/, 1)[0] ?? "";
+	const collapsed = firstLine.replace(/\s+/g, " ").trim();
+	return collapsed.length > COMMAND_LABEL_LIMIT
+		? `${collapsed.slice(0, COMMAND_LABEL_LIMIT - 1)}…`
+		: collapsed;
+}
+
 /**
  * Project one app-server item into the external tool-start event.
  * A `commandExecution` names no Tool of its own, so it is announced as the
@@ -356,16 +383,19 @@ export function codexToolStart(item: JsonObject): ExternalEvent | undefined {
 	const id = readString(item, "id");
 	if (id === undefined) return undefined;
 	switch (readString(item, "type")) {
-		case "commandExecution":
+		case "commandExecution": {
+			const command = readString(item, "command");
 			return {
 				kind: "tool_start",
 				id,
 				name: "bash",
 				input: {
-					command: readString(item, "command"),
+					command,
+					description: command === undefined ? undefined : commandLabel(command),
 					workdir: readString(item, "cwd"),
 				},
 			};
+		}
 		case "fileChange":
 			return { kind: "tool_start", id, name: "fileChange", input: item.changes };
 		case "mcpToolCall":

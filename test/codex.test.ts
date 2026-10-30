@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codexToolEnd, codexToolStart } from "../src/adapters/codex.ts";
+import { codexToolEnd, codexToolStart, commandLabel } from "../src/adapters/codex.ts";
 
 describe("Codex item projection", () => {
 	it("announces a command execution as the host bash Tool with its command and workdir", () => {
@@ -13,13 +13,26 @@ describe("Codex item projection", () => {
 			kind: "tool_start",
 			id: "exec-1",
 			name: "bash",
-			input: { command: "/usr/bin/zsh -lc 'rg -n bootstrap'", workdir: "/repo" },
+			// The host renders a shell card only for a call that carries a
+			// description; a bare `bash` call is read as a persistent shell.
+			input: { command: "/usr/bin/zsh -lc 'rg -n bootstrap'", description: "rg -n bootstrap", workdir: "/repo" },
 		});
 	});
 
 	it("keeps the bash Tool name when the product omits the command", () => {
 		const event = codexToolStart({ id: "exec-2", type: "commandExecution" });
-		expect(event).toMatchObject({ name: "bash", input: { command: undefined, workdir: undefined } });
+		expect(event).toMatchObject({ name: "bash", input: { command: undefined, description: undefined, workdir: undefined } });
+	});
+
+	it("labels a command without its shell wrapper, quotes, extra lines, or unbounded length", () => {
+		expect(commandLabel("/usr/bin/zsh -lc 'cat AGENTS.md'")).toBe("cat AGENTS.md");
+		expect(commandLabel('/bin/bash -c "git status --short"')).toBe("git status --short");
+		expect(commandLabel("python3 -m pytest -q")).toBe("python3 -m pytest -q");
+		expect(commandLabel("/usr/bin/zsh -lc 'df -h /tmp\ndu -sh /repo'")).toBe("df -h /tmp");
+		const long = commandLabel(`/usr/bin/zsh -lc '${"x".repeat(120)}'`);
+		expect(long).toHaveLength(80);
+		expect(long.endsWith("…")).toBe(true);
+		expect(commandLabel("   ")).toBe("");
 	});
 
 	it("projects file changes, MCP calls, and dynamic calls under their own names", () => {
