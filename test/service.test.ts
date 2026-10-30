@@ -163,6 +163,227 @@ describe("AgentPortService", () => {
 		expect(disposers).toHaveLength(1);
 	});
 
+	it("advertises every external tool call before its tool/call and resolves it before step/end", async () => {
+		const home = await mkdtemp(join(tmpdir(), "agentport-tool-order-"));
+		cleanup.push(home);
+		vi.stubEnv("DSH_HOME", home);
+		const parentSession = new FakeSession();
+		const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
+		const childSession = Session.create(SessionId("child-tool-order"));
+		const ctx = new Context();
+		ctx.provide("sessions", {
+			prepare: () => childSession,
+			enter: () => () => undefined,
+			announce: () => undefined,
+		});
+		ctx.provide("sessionPersistence", {
+			async create() {
+				return { async close() {}, async flush() {} };
+			},
+		});
+		ctx.provide("agents", { register: () => () => undefined });
+		const adapter = fakeAdapter([
+			{ kind: "text_delta", text: "checking the tree" },
+			{ kind: "tool_start", id: "call-ok", name: "bash", input: { command: "ls" } },
+			{ kind: "tool_end", id: "call-ok", output: "README.md", isError: false },
+			{ kind: "tool_start", id: "call-err", name: "read", input: { path: "missing.txt" } },
+			{ kind: "tool_end", id: "call-err", output: "no such file", isError: true },
+			{ kind: "turn_end", stopReason: "end_turn" },
+		]);
+		const service = new AgentPortService(
+			ctx,
+			4,
+			new Map([["fake", adapter]]),
+			() => ({ command: "fake", args: [], env: {} }),
+		);
+		await service.init();
+		const started = await service.start({
+			adapter,
+			runtime: { command: "fake", args: [], env: {} },
+			parent,
+			task: "check the tree",
+			label: "tool order",
+		});
+		const child = service.get(started.childId);
+		expect(child).toBeDefined();
+		await child!.agent.whenIdle();
+
+		const events = childSession.snapshotEvents();
+		const calls = events.flatMap((event, index) =>
+			event.type === "tool/call" ? [{ index, call: event.data }] : []);
+		const results = events.flatMap((event, index) =>
+			event.type === "tool/result" ? [{ index, callId: event.data.message.toolCallId }] : []);
+		const stepEnds = events.flatMap((event, index) => (event.type === "step/end" ? [index] : []));
+		const advertised = events.flatMap((event, index) =>
+			event.type === "assistant/message"
+				? event.data.message.content.flatMap((block) =>
+					block.type === "tool-call" ? [{ index, block }] : [])
+				: []);
+		expect(calls.map((entry) => entry.call.callId)).toEqual(["call-ok", "call-err"]);
+		expect(stepEnds.length).toBeGreaterThan(0);
+
+		for (const entry of calls) {
+			const earlier = advertised.find(
+				(candidate) =>
+					candidate.index < entry.index &&
+					candidate.block.id === entry.call.callId &&
+					candidate.block.name === entry.call.name &&
+					candidate.block.arguments === entry.call.arguments,
+			);
+			expect(
+				earlier,
+				`tool/call ${entry.call.callId} is not advertised by an earlier assistant/message`,
+			).toBeDefined();
+		}
+
+		for (const entry of results) {
+			const call = calls.find((candidate) => candidate.call.callId === entry.callId);
+			expect(call, `tool/result ${entry.callId} answers no tool/call`).toBeDefined();
+			expect(
+				call!.index,
+				`tool/result ${entry.callId} does not follow its tool/call`,
+			).toBeLessThan(entry.index);
+		}
+
+		for (const stepEnd of stepEnds) {
+			for (const entry of calls.filter((candidate) => candidate.index < stepEnd)) {
+				const resolved = results.some(
+					(candidate) =>
+						candidate.callId === entry.call.callId &&
+						candidate.index > entry.index &&
+						candidate.index < stepEnd,
+				);
+				expect(resolved, `tool/call ${entry.call.callId} is unresolved at step/end`).toBe(true);
+			}
+		}
+
+		const blocks = events.flatMap((event) =>
+			event.type === "assistant/message" ? event.data.message.content : []);
+		expect(blocks.flatMap((block) => (block.type === "text" ? [block.text] : []))).toContain(
+			"checking the tree",
+		);
+		expect(blocks.flatMap((block) => (block.type === "tool-call" ? [block.id] : []))).toEqual([
+			"call-ok",
+			"call-err",
+		]);
+	});
+
+	it("leaves no unresolved tool call at step/end when a turn is interrupted between tool start and tool end", async () => {
+		const home = await mkdtemp(join(tmpdir(), "agentport-interrupt-tool-"));
+		cleanup.push(home);
+		vi.stubEnv("DSH_HOME", home);
+		const parentSession = new FakeSession();
+		const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
+		const childSession = Session.create(SessionId("child-interrupt-tool"));
+		const ctx = new Context();
+		ctx.provide("sessions", {
+			prepare: () => childSession,
+			enter: () => () => undefined,
+			announce: () => undefined,
+		});
+		ctx.provide("sessionPersistence", {
+			async create() { return { async close() {}, async flush() {} }; },
+		});
+		ctx.provide("agents", { register: () => () => undefined });
+		const adapter: ExternalAdapter = {
+			id: "hanging",
+			label: "Hanging",
+			async available() { return true; },
+			async start() { return { remoteId: "remote-hanging", cwd: "/tmp" }; },
+			async *prompt(_session, _content, signal) {
+				yield { kind: "text_delta", text: "partial" };
+				yield { kind: "tool_start", id: "call-hang", name: "bash", input: { command: "sleep 600" } };
+				await new Promise<void>((resolve) => {
+					if (signal.aborted) resolve();
+					else signal.addEventListener("abort", () => resolve(), { once: true });
+				});
+			},
+			async cancel() {},
+			async dispose() {},
+		};
+		const service = new AgentPortService(
+			ctx,
+			2,
+			new Map([["hanging", adapter]]),
+			() => ({ command: "hanging", args: [], env: {} }),
+		);
+		await service.init();
+		const started = await service.start({
+			adapter,
+			runtime: { command: "hanging", args: [], env: {} },
+			parent,
+			task: "hang",
+			label: "hang",
+		});
+		const child = service.get(started.childId);
+		expect(child).toBeDefined();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(service.interrupt(parent, started.childId)).toBe(true);
+		await child!.agent.whenIdle();
+
+		const events = childSession.snapshotEvents();
+		const calls = events.flatMap((event, index) =>
+			event.type === "tool/call" ? [{ index, call: event.data }] : []);
+		const results = events.flatMap((event, index) =>
+			event.type === "tool/result" ? [{ index, callId: event.data.message.toolCallId }] : []);
+		const stepEnds = events.flatMap((event, index) => (event.type === "step/end" ? [index] : []));
+		const advertised = events.flatMap((event, index) =>
+			event.type === "assistant/message"
+				? event.data.message.content.flatMap((block) =>
+					block.type === "tool-call" ? [{ index, block }] : [])
+				: []);
+		expect(stepEnds.length).toBeGreaterThan(0);
+
+		for (const stepEnd of stepEnds) {
+			for (const entry of calls.filter((candidate) => candidate.index < stepEnd)) {
+				const resolved = results.some(
+					(candidate) =>
+						candidate.callId === entry.call.callId &&
+						candidate.index > entry.index &&
+						candidate.index < stepEnd,
+				);
+				expect(resolved, `tool/call ${entry.call.callId} is unresolved at step/end`).toBe(true);
+			}
+		}
+
+		for (const entry of calls) {
+			const earlier = advertised.find(
+				(candidate) =>
+					candidate.index < entry.index &&
+					candidate.block.id === entry.call.callId &&
+					candidate.block.name === entry.call.name &&
+					candidate.block.arguments === entry.call.arguments,
+			);
+			expect(
+				earlier,
+				`tool/call ${entry.call.callId} is not advertised by an earlier assistant/message`,
+			).toBeDefined();
+		}
+
+		for (const stepEnd of stepEnds) {
+			for (const entry of advertised.filter((candidate) => candidate.index < stepEnd)) {
+				const closed = results.some(
+					(candidate) =>
+						candidate.callId === entry.block.id &&
+						candidate.index > entry.index &&
+						candidate.index < stepEnd,
+				);
+				expect(
+					closed,
+					`advertised tool call ${entry.block.id} is never closed before step/end`,
+				).toBe(true);
+			}
+		}
+
+		const blocks = events.flatMap((event) =>
+			event.type === "assistant/message" ? event.data.message.content : []);
+		expect(blocks.flatMap((block) => (block.type === "text" ? [block.text] : []))).toContain(
+			"partial",
+		);
+		const turnEnds = events.flatMap((event) => (event.type === "turn/end" ? [event.data] : []));
+		expect(turnEnds.at(-1)?.reason).toMatchObject({ kind: "aborted" });
+	});
+
 	it("reports interrupt as a boolean and terminal failure for an active turn", async () => {
 		const home = await mkdtemp(join(tmpdir(), "agentport-interrupt-"));
 		cleanup.push(home);

@@ -40,6 +40,14 @@ interface ActiveTurn {
 }
 
 /**
+ * Closing output for a tool call the product harness never settled. A cancelled
+ * turn must still close every advertised call before `step/end`; the real
+ * output is unavailable because the adapter never emitted `tool_end`.
+ */
+const UNSETTLED_TOOL_OUTPUT =
+	"The tool call was interrupted before the external harness reported a result.";
+
+/**
  * DSH-native Agent backed by an external product runtime. The session log is
  * the durable transcript; the adapter supplies the product's live events.
  */
@@ -215,6 +223,7 @@ export class BridgeAgent implements Agent {
 		let reasoning = "";
 		let usage: TokenUsage | undefined;
 		const toolCalls = new Map<string, { id: string; name: string; arguments: string }>();
+		const toolResults = new Map<string, { output: string; isError: boolean }>();
 		let failure: LlmFailure | undefined;
 
 		try {
@@ -245,13 +254,6 @@ export class BridgeAgent implements Agent {
 							name: event.name,
 							arguments: args,
 						});
-						this.session.append("tool/call", {
-							turn,
-							step: active.step,
-							callId: ToolCallId(event.id),
-							name: event.name,
-							arguments: args,
-						});
 						const index = ensureBlock(`tool:${event.id}`, "tool-call");
 						stream.chunk({
 							type: "tool-call-delta",
@@ -265,27 +267,7 @@ export class BridgeAgent implements Agent {
 					case "tool_update":
 						break;
 					case "tool_end": {
-						this.session.append(
-							"tool/result",
-							{
-								turn,
-								step: active.step,
-								message: createToolResultMessage({
-									callId: ToolCallId(event.id),
-									content: [{ type: "text", text: event.output }],
-									isError: event.isError,
-								}),
-								...(event.isError
-									? {
-											error: {
-												name: "ToolExecutionError",
-												code: "TOOL_ERROR",
-											},
-										}
-									: {}),
-							},
-							{ surfaceOp: "append" },
-						);
+						toolResults.set(event.id, { output: event.output, isError: event.isError });
 						break;
 					}
 					case "usage":
@@ -386,6 +368,44 @@ export class BridgeAgent implements Agent {
 				stream.settle(event.seq);
 			} else {
 				stream.abandon();
+			}
+
+			// The tool lifecycle is written only here, after the assistant/message
+			// that announces it: session-format V4 refuses a tool/call no earlier
+			// assistant/message advertised, and rejects a step that closes with an
+			// unresolved call. A call the product never settled (the turn was
+			// cancelled mid-tool) therefore still gets one closing error result.
+			for (const call of toolCalls.values()) {
+				this.session.append("tool/call", {
+					turn,
+					step: active.step,
+					callId: ToolCallId(call.id),
+					name: call.name,
+					arguments: call.arguments,
+				});
+				const result = toolResults.get(call.id);
+				const isError = result?.isError ?? true;
+				this.session.append(
+					"tool/result",
+					{
+						turn,
+						step: active.step,
+						message: createToolResultMessage({
+							callId: ToolCallId(call.id),
+							content: [{ type: "text", text: result?.output ?? UNSETTLED_TOOL_OUTPUT }],
+							isError,
+						}),
+						...(isError
+							? {
+									error: {
+										name: "ToolExecutionError",
+										code: "TOOL_ERROR",
+									},
+								}
+							: {}),
+					},
+					{ surfaceOp: "append" },
+				);
 			}
 
 			this.#closeStep(active);
