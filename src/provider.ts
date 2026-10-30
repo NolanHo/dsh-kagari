@@ -93,7 +93,6 @@ export class AgentPortProvider implements SubagentProvider {
 		if (model !== undefined) runtime = { ...runtime, model };
 		const content = request.prompt;
 		const prompt = {
-			...(runOptions?.systemPrompt === undefined ? {} : { system: runOptions.systemPrompt }),
 			...(runOptions?.appendSystemPrompt === undefined
 				? {}
 				: { appendSystem: runOptions.appendSystemPrompt }),

@@ -28,21 +28,13 @@ describe("harnessRuntime", () => {
 	it("maps every supported OMP field into an immutable run runtime", () => {
 		const harness: HarnessConfig = {
 			adapter: "omp",
-			systemPrompt: "system",
 			appendSystemPrompt: "append",
-			persona: "persona",
-			skills: ["git"],
-			tools: ["read"],
 			model: "model-a",
 			reasoningEffort: "high",
 		};
 		const runtime = harnessRuntime("reviewer", harness, adapter, base);
 		expect(runtime).toMatchObject({
-			systemPrompt: "system",
 			appendSystemPrompt: "append",
-			persona: "persona",
-			skills: ["git"],
-			tools: ["read"],
 			model: "model-a",
 			reasoningEffort: "high",
 		});
@@ -53,27 +45,22 @@ describe("harnessRuntime", () => {
 	it("applies inline runtime overrides over a harness base", () => {
 		const runtime = applyRunOptions(
 			"inline",
-			{ systemPrompt: "inline", skills: ["a"], tools: ["b"], reasoningEffort: "low" },
+			{ appendSystemPrompt: "inline", reasoningEffort: "low" },
 			adapter,
-			{ ...base, systemPrompt: "harness", model: "base-model" },
+			{ ...base, appendSystemPrompt: "harness", model: "base-model" },
 		);
 		expect(runtime).toMatchObject({
-			systemPrompt: "inline",
-			skills: ["a"],
-			tools: ["b"],
+			appendSystemPrompt: "inline",
 			reasoningEffort: "low",
 			model: "base-model",
 		});
 	});
-	it("rejects unsupported fields, adapter mismatch, and empty prompts", () => {
-		expect(() =>
-			harnessRuntime("codex-review", { adapter: "codex", skills: ["git"] }, { ...adapter, id: "codex" }, base),
-		).toThrow("agentport/harness-unsupported");
+	it("rejects an adapter mismatch and an empty prompt channel", () => {
 		expect(() =>
 			harnessRuntime("mismatch", { adapter: "claude" }, adapter, base),
 		).toThrow("agentport/harness-adapter-mismatch");
 		expect(() =>
-			harnessRuntime("empty", { adapter: "omp", systemPrompt: "  " }, adapter, base),
+			harnessRuntime("empty", { adapter: "omp", appendSystemPrompt: "  " }, adapter, base),
 		).toThrow("agentport/harness-unsupported");
 	});
 });

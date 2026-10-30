@@ -9,16 +9,12 @@ describe("OMP launch arguments", () => {
 			env: {},
 			model: "gpt-6.1-sol",
 			reasoningEffort: "high",
-			systemPrompt: "system",
 			appendSystemPrompt: "append",
 		});
-		expect(args).toEqual(
-			expect.arrayContaining([
-				"--model=gpt-6.1-sol",
-				"--thinking=high",
-				"--system-prompt=system",
-				"--append-system-prompt=append",
-			]),
-		);
+		expect(args).toEqual([
+			"--append-system-prompt=append",
+			"--model=gpt-6.1-sol",
+			"--thinking=high",
+		]);
 	});
 });

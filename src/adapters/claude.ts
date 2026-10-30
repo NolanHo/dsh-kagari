@@ -118,8 +118,6 @@ export class ClaudeAdapter implements ExternalAdapter {
 					}),
 			...(options.model === undefined ? {} : { model: options.model }),
 			...(systemPrompt === undefined ? {} : { systemPrompt }),
-			...(options.skills === undefined ? {} : { skills: [...options.skills] }),
-			...(options.tools === undefined ? {} : { allowedTools: [...options.tools] }),
 			...(options.reasoningEffort === undefined
 				? {}
 				: { effort: options.reasoningEffort as Options["effort"] }),
@@ -248,14 +246,9 @@ async function claudePromptInput(
 }
 
 function claudeSystemPrompt(options: ProviderRuntimeOptions): Options["systemPrompt"] | undefined {
-	const appended = [options.appendSystemPrompt, options.persona]
-		.filter((value): value is string => value !== undefined && value.trim() !== "")
-		.join("\n\n");
-	if (options.systemPrompt !== undefined) {
-		const text = [options.systemPrompt, appended].filter((value) => value !== "").join("\n\n");
-		return text;
-	}
-	return appended === "" ? undefined : { type: "preset", preset: "claude_code", append: appended };
+	const appended = options.appendSystemPrompt;
+	if (appended === undefined || appended.trim() === "") return undefined;
+	return { type: "preset", preset: "claude_code", append: appended };
 }
 
 function claudePermission(mode: string | undefined): Options["permissionMode"] {

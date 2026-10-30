@@ -34,11 +34,7 @@ export interface AgentPortTerminalFact {
 
 /** Runtime fields that are durable for a child and re-applied on resume. */
 export interface AgentPortRuntimeSnapshot {
-	readonly systemPrompt?: string;
 	readonly appendSystemPrompt?: string;
-	readonly persona?: string;
-	readonly skills?: readonly string[];
-	readonly tools?: readonly string[];
 	readonly model?: string;
 	readonly reasoningEffort?: string;
 }
@@ -95,11 +91,7 @@ export interface ProviderRuntimeOptions {
 	readonly cwd?: string;
 	readonly model?: string;
 	readonly reasoningEffort?: string;
-	readonly systemPrompt?: string;
 	readonly appendSystemPrompt?: string;
-	readonly persona?: string;
-	readonly skills?: readonly string[];
-	readonly tools?: readonly string[];
 	readonly permissionMode?: string;
 	readonly timeoutMs?: number;
 	readonly disposeGraceMs?: number;

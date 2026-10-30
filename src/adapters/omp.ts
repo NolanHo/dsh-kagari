@@ -477,13 +477,9 @@ async function canExecute(path: string): Promise<boolean> {
 
 export function ompHarnessArgs(options: ProviderRuntimeOptions): string[] {
 	const args: string[] = [];
-	if (options.systemPrompt !== undefined) args.push(`--system-prompt=${options.systemPrompt}`);
-	const appended = [options.appendSystemPrompt, options.persona]
-		.filter((value): value is string => value !== undefined && value.trim() !== "")
-		.join("\n\n");
-	if (appended !== "") args.push(`--append-system-prompt=${appended}`);
-	if (options.skills !== undefined) args.push(`--skills=${options.skills.join(",")}`);
-	if (options.tools !== undefined) args.push(`--tools=${options.tools.join(",")}`);
+	if (options.appendSystemPrompt !== undefined && options.appendSystemPrompt.trim() !== "") {
+		args.push(`--append-system-prompt=${options.appendSystemPrompt}`);
+	}
 	if (options.model !== undefined) args.push(`--model=${options.model}`);
 	if (options.reasoningEffort !== undefined) args.push(`--thinking=${options.reasoningEffort}`);
 	return args;

@@ -62,7 +62,6 @@ export class CodexAdapter implements ExternalAdapter {
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
 				...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-				...(options.systemPrompt === undefined ? {} : { baseInstructions: options.systemPrompt }),
 				...(developerInstructions === undefined ? {} : { developerInstructions }),
 			});
 			const threadId = readThreadId(response);
@@ -91,7 +90,6 @@ export class CodexAdapter implements ExternalAdapter {
 				...codexPolicy(options.permissionMode),
 				...(options.model === undefined ? {} : { model: options.model }),
 				...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-				...(options.systemPrompt === undefined ? {} : { baseInstructions: options.systemPrompt }),
 				...(developerInstructions === undefined ? {} : { developerInstructions }),
 			});
 			this.#live.set(remoteId, { peer, process: launched.process, threadId: remoteId, cwd });
@@ -419,10 +417,8 @@ function toolEnd(item: JsonObject): ExternalEvent | undefined {
 }
 
 function codexDeveloperInstructions(options: ProviderRuntimeOptions): string | undefined {
-	const text = [options.appendSystemPrompt, options.persona]
-		.filter((value): value is string => value !== undefined && value.trim() !== "")
-		.join("\n\n");
-	return text === "" ? undefined : text;
+	const text = options.appendSystemPrompt;
+	return text === undefined || text.trim() === "" ? undefined : text;
 }
 
 function readThreadId(value: unknown): string {

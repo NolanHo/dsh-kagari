@@ -2,40 +2,24 @@ import type { AgentPortRunOptions, ExternalAdapter, ProviderRuntimeOptions } fro
 import type { Config, HarnessAdapter, HarnessConfig } from "./config.ts";
 
 export interface HarnessCapabilities {
-	readonly systemPrompt: boolean;
 	readonly appendSystemPrompt: boolean;
-	readonly persona: boolean;
-	readonly skills: boolean;
-	readonly tools: boolean;
 	readonly model: boolean;
 	readonly reasoningEffort: boolean;
 }
 
 export const HARNESS_CAPABILITIES: Readonly<Record<HarnessAdapter, HarnessCapabilities>> = {
 	omp: {
-		systemPrompt: true,
 		appendSystemPrompt: true,
-		persona: true,
-		skills: true,
-		tools: true,
 		model: true,
 		reasoningEffort: true,
 	},
 	codex: {
-		systemPrompt: true,
 		appendSystemPrompt: true,
-		persona: true,
-		skills: false,
-		tools: false,
 		model: true,
 		reasoningEffort: true,
 	},
 	claude: {
-		systemPrompt: true,
 		appendSystemPrompt: true,
-		persona: true,
-		skills: true,
-		tools: true,
 		model: true,
 		reasoningEffort: true,
 	},
@@ -53,11 +37,7 @@ export function applyRunOptions(
 	}
 	const capabilities = HARNESS_CAPABILITIES[adapter.id as HarnessAdapter];
 	for (const field of [
-		"systemPrompt",
 		"appendSystemPrompt",
-		"persona",
-		"skills",
-		"tools",
 		"model",
 		"reasoningEffort",
 	] as const) {
@@ -69,22 +49,14 @@ export function applyRunOptions(
 			);
 		}
 	}
-	if (options.systemPrompt !== undefined && options.systemPrompt.trim() === "") {
-		throw new Error("agentport/harness-unsupported: empty systemPrompt");
+	if (options.appendSystemPrompt !== undefined && options.appendSystemPrompt.trim() === "") {
+		throw new Error("agentport/harness-unsupported: empty appendSystemPrompt");
 	}
 	return {
 		...base,
-		...(options.systemPrompt === undefined ? {} : { systemPrompt: options.systemPrompt }),
 		...(options.appendSystemPrompt === undefined
 			? {}
 			: { appendSystemPrompt: options.appendSystemPrompt }),
-		...(options.persona === undefined ? {} : { persona: options.persona }),
-		...(options.skills === undefined || options.skills.length === 0
-			? {}
-			: { skills: [...options.skills] }),
-		...(options.tools === undefined || options.tools.length === 0
-			? {}
-			: { tools: [...options.tools] }),
 		...(options.model === undefined ? {} : { model: options.model }),
 		...(options.reasoningEffort === undefined
 			? {}

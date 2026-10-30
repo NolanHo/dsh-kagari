@@ -1043,13 +1043,9 @@ function resolveCwd(value: string | undefined, name: string): string {
 
 function runtimeSnapshot(runtime: ProviderRuntimeOptions): AgentPortRuntimeSnapshot {
 	return {
-		...(runtime.systemPrompt === undefined ? {} : { systemPrompt: runtime.systemPrompt }),
 		...(runtime.appendSystemPrompt === undefined
 			? {}
 			: { appendSystemPrompt: runtime.appendSystemPrompt }),
-		...(runtime.persona === undefined ? {} : { persona: runtime.persona }),
-		...(runtime.skills === undefined ? {} : { skills: [...runtime.skills] }),
-		...(runtime.tools === undefined ? {} : { tools: [...runtime.tools] }),
 		...(runtime.model === undefined ? {} : { model: runtime.model }),
 		...(runtime.reasoningEffort === undefined
 			? {}

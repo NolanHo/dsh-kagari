@@ -67,11 +67,7 @@ export const Config: z<Config> = z.object({
 		.dict(
 			z.object({
 				adapter: z.union(["omp", "codex", "claude"] as const),
-				systemPrompt: z.string(),
 				appendSystemPrompt: z.string(),
-				persona: z.string(),
-				skills: z.array(z.string()),
-				tools: z.array(z.string()),
 				model: z.string(),
 				reasoningEffort: z.string(),
 			}),
