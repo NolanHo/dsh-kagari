@@ -257,14 +257,14 @@ export class CodexAdapter implements ExternalAdapter {
 			case "item/started": {
 				const item = isObject(params.item) ? params.item : undefined;
 				if (item === undefined) return;
-				const event = toolStart(item);
+				const event = codexToolStart(item);
 				if (event !== undefined) sink.queue.push(event);
 				return;
 			}
 			case "item/completed": {
 				const item = isObject(params.item) ? params.item : undefined;
 				if (item === undefined) return;
-				const event = toolEnd(item);
+				const event = codexToolEnd(item);
 				if (event !== undefined) {
 					sink.queue.push(event);
 					return;
@@ -343,7 +343,16 @@ async function codexPromptInput(parts: readonly ResolvedPromptPart[]): Promise<C
 	};
 }
 
-function toolStart(item: JsonObject): ExternalEvent | undefined {
+/**
+ * Project one app-server item into the external tool-start event.
+ * A `commandExecution` names no Tool of its own, so it is announced as the
+ * host's `bash` Tool with the command line as its input: the transcript then
+ * renders a shell card instead of a Tool whose name is the whole command, and
+ * the product's workdir travels where the shell card reads it.
+ * @param item - app-server thread item.
+ * @returns the tool-start event, or undefined for item kinds without one.
+ */
+export function codexToolStart(item: JsonObject): ExternalEvent | undefined {
 	const id = readString(item, "id");
 	if (id === undefined) return undefined;
 	switch (readString(item, "type")) {
@@ -351,10 +360,10 @@ function toolStart(item: JsonObject): ExternalEvent | undefined {
 			return {
 				kind: "tool_start",
 				id,
-				name: readString(item, "command") ?? "commandExecution",
+				name: "bash",
 				input: {
 					command: readString(item, "command"),
-					cwd: readString(item, "cwd"),
+					workdir: readString(item, "cwd"),
 				},
 			};
 		case "fileChange":
@@ -378,7 +387,12 @@ function toolStart(item: JsonObject): ExternalEvent | undefined {
 	}
 }
 
-function toolEnd(item: JsonObject): ExternalEvent | undefined {
+/**
+ * Project one completed app-server item into the external tool-end event.
+ * @param item - app-server thread item.
+ * @returns the tool-end event, or undefined for item kinds that carry no result.
+ */
+export function codexToolEnd(item: JsonObject): ExternalEvent | undefined {
 	const id = readString(item, "id");
 	if (id === undefined) return undefined;
 	const type = readString(item, "type");
