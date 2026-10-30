@@ -7,8 +7,7 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./package.json": "./package.json",
-    "./compaction": "./src/compaction.js"
+    "./package.json": "./package.json"
   },
   "files": [
     "src",
@@ -29,10 +28,8 @@
     "yaml": "^2.9.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-compaction-basic": "^0.2.1-rc.2",
-    "@deepseek-ai/dsh-llm": "^0.2.1-rc.2",
-    "@deepseek-ai/dsh-util-values": "^0.2.1-rc.2",
-    "dsh-agentport": "^0.1.0"
+    "dsh-agentport": "^0.1.0",
+    "dsh-better-compact": "^0.2.0"
   },
   "peerDependenciesMeta": {
     "dsh-agentport": {
@@ -41,10 +38,8 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "link:../deepseek-harness/vendor/cordis",
-    "@deepseek-ai/dsh-compaction-basic": "link:../deepseek-harness/packages/compaction/compaction-basic",
-    "@deepseek-ai/dsh-llm": "link:../deepseek-harness/packages/llm/llm",
-    "@deepseek-ai/dsh-util-values": "link:../deepseek-harness/packages/util/values",
-    "dsh-agentport": "link:../dsh-agentport"
+    "dsh-agentport": "link:../dsh-agentport",
+    "dsh-better-compact": "^0.2.0"
   },
   "scripts": {
     "test": "node --test"

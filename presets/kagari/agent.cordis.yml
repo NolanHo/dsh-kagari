@@ -344,17 +344,13 @@
     compaction: true
     toolResultPruner: true
   config:
-    - id: compaction-basic
-      name: '@deepseek-ai/dsh-compaction-basic'
-      config:
-        # Start deepseek-flash compaction at 600K tokens on its 1,048,576-token
-        # window (600000 / 1048576). The default 0.8 would wait for the
-        # output-reservation cap instead: 1,048,576 - 262,144 output - 65,536
-        # headroom = 720,896.
-        modelPolicies:
-          - provider: pai-ds
-            model: deepseek-flash
-            thresholdRatio: 0.57220458984375
+    # Goal-aware compaction: same native engine and transaction, but the summary
+    # is built from the authoritative goal/todo/questions/jobs/children so a
+    # compacted session continues instead of restarting. The threshold policy
+    # lives on the host companion row (`dsh-better-compact` in the profile
+    # patch), because the engine reads its configuration from that service.
+    - id: dsh-better-compact-engine
+      name: dsh-better-compact/engine
 
     - id: command-compact
       name: '@deepseek-ai/dsh-command-compact'
