@@ -224,7 +224,7 @@ test('KAGARI_ROLES_ROOT relocates the harness content for a worktree or CI check
   }
 })
 
-test('an explicit rolesRoot still wins over KAGARI_ROLES_ROOT', () => {
+test('an absolute rolesRoot wins over KAGARI_ROLES_ROOT', () => {
   const dir = mkdtempSync(join(tmpdir(), 'kagari-roles-'))
   mkdirSync(join(dir, 'roles', 'probe'), { recursive: true })
   writeFileSync(join(dir, 'roles', 'probe', 'PERSONA.md'), '---\nname: probe\n---\nexplicit root prompt\n')
@@ -255,4 +255,23 @@ test('mounts the goal-aware compaction engine', () => {
     false,
     'the native backend must not also be mounted',
   )
+})
+
+test('a relative rolesRoot yields to KAGARI_ROLES_ROOT', () => {
+  // The composition always ships a relative default, so without this the
+  // variable could never take effect — and a worktree checkout is exactly the
+  // case it exists for.
+  const dir = mkdtempSync(join(tmpdir(), 'kagari-roles-'))
+  mkdirSync(join(dir, 'roles', 'probe'), { recursive: true })
+  writeFileSync(join(dir, 'roles', 'probe', 'PERSONA.md'), '---\nname: probe\n---\nenv root prompt\n')
+  const saved = process.env.KAGARI_ROLES_ROOT
+  process.env.KAGARI_ROLES_ROOT = join(dir, 'roles')
+  try {
+    const roles = loadRoles({ probe: { source: 'probe' } }, { root: '../../../does-not-exist' })
+    assert.equal(roles.get('probe').prompt, 'env root prompt')
+  } finally {
+    if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT
+    else process.env.KAGARI_ROLES_ROOT = saved
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
