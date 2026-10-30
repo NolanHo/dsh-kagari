@@ -40,12 +40,12 @@ interface ActiveTurn {
 }
 
 /**
- * Closing output for a tool call the product harness never settled. A cancelled
- * turn must still close every advertised call before `step/end`; the real
- * output is unavailable because the adapter never emitted `tool_end`.
+ * Closing output for a tool call whose result the turn never observed. A turn
+ * must still close every advertised call before `step/end`; the real output is
+ * unavailable because no `tool_end` reached the bridge before the turn ended.
  */
 const UNSETTLED_TOOL_OUTPUT =
-	"The tool call was interrupted before the external harness reported a result.";
+	"The tool call reported no result before the turn ended.";
 
 /**
  * DSH-native Agent backed by an external product runtime. The session log is

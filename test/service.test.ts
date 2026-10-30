@@ -57,6 +57,80 @@ function fakeAdapter(events: ExternalEvent[]): ExternalAdapter {
 	};
 }
 
+interface ToolLifecycleEntry {
+	readonly index: number;
+	readonly call: { readonly callId: string; readonly name: string; readonly arguments: string };
+}
+
+interface ToolResultEntry {
+	readonly index: number;
+	readonly callId: string;
+	readonly isError: boolean;
+}
+
+interface AdvertisedToolCall {
+	readonly index: number;
+	readonly block: { readonly id: string; readonly name: string; readonly arguments: string };
+}
+
+/**
+ * Assert the session-format V4 tool lifecycle over one child transcript: every
+ * call is advertised by an earlier `assistant/message`, every result follows
+ * its own call, and no advertised call stays unresolved at `step/end`.
+ */
+function expectToolLifecycle(events: readonly SessionEvent[]): {
+	readonly calls: ToolLifecycleEntry[];
+	readonly results: ToolResultEntry[];
+	readonly advertised: AdvertisedToolCall[];
+} {
+	const calls = events.flatMap((event, index) =>
+		event.type === "tool/call" ? [{ index, call: event.data }] : []);
+	const results = events.flatMap((event, index) =>
+		event.type === "tool/result"
+			? [{ index, callId: event.data.message.toolCallId, isError: event.data.message.isError === true }]
+			: []);
+	const stepEnds = events.flatMap((event, index) => (event.type === "step/end" ? [index] : []));
+	const advertised = events.flatMap((event, index) =>
+		event.type === "assistant/message"
+			? event.data.message.content.flatMap((block) =>
+				block.type === "tool-call" ? [{ index, block }] : [])
+			: []);
+	expect(stepEnds.length).toBeGreaterThan(0);
+
+	for (const entry of calls) {
+		const earlier = advertised.find(
+			(candidate) =>
+				candidate.index < entry.index &&
+				candidate.block.id === entry.call.callId &&
+				candidate.block.name === entry.call.name &&
+				candidate.block.arguments === entry.call.arguments,
+		);
+		expect(
+			earlier,
+			`tool/call ${entry.call.callId} is not advertised by an earlier assistant/message`,
+		).toBeDefined();
+	}
+
+	for (const entry of results) {
+		const call = calls.find((candidate) => candidate.call.callId === entry.callId);
+		expect(call, `tool/result ${entry.callId} answers no tool/call`).toBeDefined();
+		expect(call!.index, `tool/result ${entry.callId} does not follow its tool/call`)
+			.toBeLessThan(entry.index);
+	}
+
+	for (const stepEnd of stepEnds) {
+		for (const entry of advertised.filter((candidate) => candidate.index < stepEnd)) {
+			const closed = results.some((candidate) =>
+				candidate.callId === entry.block.id
+				&& candidate.index > entry.index
+				&& candidate.index < stepEnd);
+			expect(closed, `advertised call ${entry.block.id} is never closed before step/end`).toBe(true);
+		}
+	}
+
+	return { calls, results, advertised };
+}
+
 describe("AgentPortService", () => {
 	it("writes a native child transcript for a delegate and a follow-up", async () => {
 		const home = await mkdtemp(join(tmpdir(), "agentport-service-"));
@@ -209,53 +283,8 @@ describe("AgentPortService", () => {
 		await child!.agent.whenIdle();
 
 		const events = childSession.snapshotEvents();
-		const calls = events.flatMap((event, index) =>
-			event.type === "tool/call" ? [{ index, call: event.data }] : []);
-		const results = events.flatMap((event, index) =>
-			event.type === "tool/result" ? [{ index, callId: event.data.message.toolCallId }] : []);
-		const stepEnds = events.flatMap((event, index) => (event.type === "step/end" ? [index] : []));
-		const advertised = events.flatMap((event, index) =>
-			event.type === "assistant/message"
-				? event.data.message.content.flatMap((block) =>
-					block.type === "tool-call" ? [{ index, block }] : [])
-				: []);
+		const { calls } = expectToolLifecycle(events);
 		expect(calls.map((entry) => entry.call.callId)).toEqual(["call-ok", "call-err"]);
-		expect(stepEnds.length).toBeGreaterThan(0);
-
-		for (const entry of calls) {
-			const earlier = advertised.find(
-				(candidate) =>
-					candidate.index < entry.index &&
-					candidate.block.id === entry.call.callId &&
-					candidate.block.name === entry.call.name &&
-					candidate.block.arguments === entry.call.arguments,
-			);
-			expect(
-				earlier,
-				`tool/call ${entry.call.callId} is not advertised by an earlier assistant/message`,
-			).toBeDefined();
-		}
-
-		for (const entry of results) {
-			const call = calls.find((candidate) => candidate.call.callId === entry.callId);
-			expect(call, `tool/result ${entry.callId} answers no tool/call`).toBeDefined();
-			expect(
-				call!.index,
-				`tool/result ${entry.callId} does not follow its tool/call`,
-			).toBeLessThan(entry.index);
-		}
-
-		for (const stepEnd of stepEnds) {
-			for (const entry of calls.filter((candidate) => candidate.index < stepEnd)) {
-				const resolved = results.some(
-					(candidate) =>
-						candidate.callId === entry.call.callId &&
-						candidate.index > entry.index &&
-						candidate.index < stepEnd,
-				);
-				expect(resolved, `tool/call ${entry.call.callId} is unresolved at step/end`).toBe(true);
-			}
-		}
 
 		const blocks = events.flatMap((event) =>
 			event.type === "assistant/message" ? event.data.message.content : []);
@@ -285,6 +314,12 @@ describe("AgentPortService", () => {
 			async create() { return { async close() {}, async flush() {} }; },
 		});
 		ctx.provide("agents", { register: () => () => undefined });
+		// Readiness signal: the generator resumes after a `yield` only once the
+		// bridge has consumed that event, so this resolves after `tool_start`.
+		let toolStartConsumed: () => void = () => undefined;
+		const consumed = new Promise<void>((resolve) => {
+			toolStartConsumed = resolve;
+		});
 		const adapter: ExternalAdapter = {
 			id: "hanging",
 			label: "Hanging",
@@ -293,6 +328,7 @@ describe("AgentPortService", () => {
 			async *prompt(_session, _content, signal) {
 				yield { kind: "text_delta", text: "partial" };
 				yield { kind: "tool_start", id: "call-hang", name: "bash", input: { command: "sleep 600" } };
+				toolStartConsumed();
 				await new Promise<void>((resolve) => {
 					if (signal.aborted) resolve();
 					else signal.addEventListener("abort", () => resolve(), { once: true });
@@ -317,63 +353,18 @@ describe("AgentPortService", () => {
 		});
 		const child = service.get(started.childId);
 		expect(child).toBeDefined();
-		await new Promise((resolve) => setTimeout(resolve, 20));
+		await consumed;
 		expect(service.interrupt(parent, started.childId)).toBe(true);
 		await child!.agent.whenIdle();
 
 		const events = childSession.snapshotEvents();
-		const calls = events.flatMap((event, index) =>
-			event.type === "tool/call" ? [{ index, call: event.data }] : []);
-		const results = events.flatMap((event, index) =>
-			event.type === "tool/result" ? [{ index, callId: event.data.message.toolCallId }] : []);
-		const stepEnds = events.flatMap((event, index) => (event.type === "step/end" ? [index] : []));
-		const advertised = events.flatMap((event, index) =>
-			event.type === "assistant/message"
-				? event.data.message.content.flatMap((block) =>
-					block.type === "tool-call" ? [{ index, block }] : [])
-				: []);
-		expect(stepEnds.length).toBeGreaterThan(0);
-
-		for (const stepEnd of stepEnds) {
-			for (const entry of calls.filter((candidate) => candidate.index < stepEnd)) {
-				const resolved = results.some(
-					(candidate) =>
-						candidate.callId === entry.call.callId &&
-						candidate.index > entry.index &&
-						candidate.index < stepEnd,
-				);
-				expect(resolved, `tool/call ${entry.call.callId} is unresolved at step/end`).toBe(true);
-			}
-		}
-
-		for (const entry of calls) {
-			const earlier = advertised.find(
-				(candidate) =>
-					candidate.index < entry.index &&
-					candidate.block.id === entry.call.callId &&
-					candidate.block.name === entry.call.name &&
-					candidate.block.arguments === entry.call.arguments,
-			);
-			expect(
-				earlier,
-				`tool/call ${entry.call.callId} is not advertised by an earlier assistant/message`,
-			).toBeDefined();
-		}
-
-		for (const stepEnd of stepEnds) {
-			for (const entry of advertised.filter((candidate) => candidate.index < stepEnd)) {
-				const closed = results.some(
-					(candidate) =>
-						candidate.callId === entry.block.id &&
-						candidate.index > entry.index &&
-						candidate.index < stepEnd,
-				);
-				expect(
-					closed,
-					`advertised tool call ${entry.block.id} is never closed before step/end`,
-				).toBe(true);
-			}
-		}
+		const { calls, results } = expectToolLifecycle(events);
+		// The interrupted call must survive the turn: dropping it would also make
+		// every lifecycle loop above vacuous.
+		expect(calls.map((entry) => entry.call.callId)).toEqual(["call-hang"]);
+		expect(results).toEqual([
+			{ index: expect.any(Number), callId: "call-hang", isError: true },
+		]);
 
 		const blocks = events.flatMap((event) =>
 			event.type === "assistant/message" ? event.data.message.content : []);
