@@ -239,19 +239,14 @@ async function imageBlocks(ctx, paths, signal) {
  * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
  * travel inside the AgentPort envelope.
  */
-function externalAgentOptions(entry, reasoningEffort, rendered, skillFilter, label, tools) {
+function externalAgentOptions(entry, reasoningEffort, rendered, label) {
   const agentport = {
-    ...(rendered.systemPrompt === undefined ? {} : { systemPrompt: rendered.systemPrompt }),
     ...(rendered.appendSystemPrompt === undefined
       ? {}
       : { appendSystemPrompt: rendered.appendSystemPrompt }),
     ...(entry.harness === undefined ? {} : { harness: entry.harness }),
     ...(label === undefined ? {} : { label }),
     ...externalModelOptions(entry, reasoningEffort),
-    ...(Array.isArray(skillFilter?.allow) && skillFilter.allow.length > 0
-      ? { skills: [...skillFilter.allow] }
-      : {}),
-    ...(tools === undefined ? {} : { tools: [...tools] }),
   }
   return Object.keys(agentport).length === 0 ? undefined : { agentport }
 }
@@ -356,8 +351,7 @@ export function apply(ctx, config = {}) {
         model: { type: 'string', description: 'Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.' },
         cwd: { type: 'string', description: 'Absolute working directory for the child.' },
         mode: { type: 'string', enum: ['spawn', 'fork'], description: 'Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.' },
-        tools: { type: 'array', items: { type: 'string' }, description: 'Per-call tool allowlist for an external AgentPort child. Native children reject it; use an Agent Preset to fix their tool face.' },
-        skills: { type: 'array', items: { type: 'string' }, description: 'Per-call skill allowlist. Native children receive it as skillFilter.allow; external children receive it as AgentPort skills. Overrides the role skillFilter.' },
+        skills: { type: 'array', items: { type: 'string' }, description: 'Per-call skill allowlist for a native child (skillFilter.allow); overrides the role skillFilter. An external child rejects it: it runs its own CLI, so name the skill in the prompt to load it.' },
         images: { type: 'array', items: { type: 'string' }, description: 'Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.' },
       },
       required: ['prompt'],
@@ -464,13 +458,18 @@ export function apply(ctx, config = {}) {
       if (args.mode !== undefined && args.mode !== 'spawn' && args.mode !== 'fork') {
         throw new Error('spawn: "mode" must be "spawn" or "fork"')
       }
-      const tools = optionalStringList('tools', args.tools)
       const skills = optionalStringList('skills', args.skills)
       const images = optionalStringList('images', args.images)
-      if (!external && tools !== undefined) {
+      if (external && role !== undefined && role.channel === 'system') {
         throw new Error(
-          'spawn: "tools" is external-only; the native provider has no per-call tool allowlist. '
-          + 'Select an Agent Preset that composes the tool face, or use an external model alias.',
+          `spawn: role "${role.id}" renders into the child system prompt, which an external child cannot replace; `
+          + 'give the role channel "appendSystem" or "user".',
+        )
+      }
+      if (external && skills !== undefined) {
+        throw new Error(
+          'spawn: "skills" applies to native children only; an external child runs its own CLI, '
+          + 'so name the skill in the prompt instead.',
         )
       }
       if (!external && images !== undefined) {
@@ -524,7 +523,7 @@ export function apply(ctx, config = {}) {
         : Math.min(role.maxDepth, maxDepth)
       const skillFilter = skills === undefined ? role?.skillFilter : { allow: [...skills] }
       const agentOptions = externalEntry !== undefined
-        ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, skillFilter, childName, tools)
+        ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, childName)
         : dispatch.entry === undefined
           ? undefined
           : internalModelOptions(dispatch.entry, dispatch.reasoningEffort)
