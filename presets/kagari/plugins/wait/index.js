@@ -469,6 +469,10 @@ function describeLast(last) {
     return `${last.path} ${parts.join(' ')}`
   }
   if (typeof last.pid === 'number') return `pid ${last.pid} alive=${last.alive}`
+  // A probe that never started has no exit code, only what the executor said.
+  if (last.exitCode === undefined && typeof last.stderrTail === 'string') {
+    return `probe failed: ${JSON.stringify(last.stderrTail)}`
+  }
   if (last.exitCode !== undefined) {
     const parts = [`exit=${last.exitCode === null ? 'none' : last.exitCode}`]
     if (typeof last.signal === 'string') parts.push(`signal=${last.signal}`)
@@ -804,24 +808,33 @@ export function apply(ctx) {
             return result(false, { aborted: true })
           }
           if (stop.last !== undefined) unlessLast = stop.last
-          // A guard that cannot answer proves nothing about the producer: without
-          // this the wait silently degrades to its full budget while the exit
-          // condition is unobservable.
-          if (stop.unanswered === true || stop.timedOut === true) {
-            guardUnanswered += 1
-            if (guardUnanswered >= GUARD_UNANSWERED_LIMIT) {
-              return result(false, { unlessUnanswered: true })
-            }
-          } else {
-            guardUnanswered = 0
-          }
+          // Budget exhaustion outranks any guard verdict: a probe that already
+          // spent the remaining budget is the timeout, whatever it reported.
           const guardUsedBudget = stop.probeTimeout !== undefined
             && stop.timedOut === true
             && stop.probeTimeout >= guardBudget
           if (Date.now() - started > timeoutMs || guardUsedBudget) {
             return result(false, { timedOut: true })
           }
-          if (stop.satisfied === true) {
+          // A guard proves the producer is gone; it proves nothing when its own
+          // probe could not run. A failed start, an expired probe, and the shell
+          // and transport statuses (126 not executable, 127 not found, 255 ssh
+          // transport) all mean "cannot answer" — a check that simply says no
+          // reports 1 instead, so this never swallows a normal negative.
+          const guardExit = stop.last?.exitCode
+          const guardBroken = stop.unanswered === true
+            || stop.timedOut === true
+            || (typeof guardExit === 'number' && guardExit >= 126)
+          if (guardBroken) {
+            guardUnanswered += 1
+            if (guardUnanswered >= GUARD_UNANSWERED_LIMIT) {
+              return result(false, { unlessUnanswered: true })
+            }
+          }
+          if (!guardBroken) guardUnanswered = 0
+          // A broken probe must not reach the match path, even when it emitted a
+          // matching line before it died.
+          if (!guardBroken && stop.satisfied === true) {
             // A guard only proves the producer can make no further progress; the
             // awaited state may have been written between the two probes. Re-read
             // the condition once within what budget is left, so a reached state

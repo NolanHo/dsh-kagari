@@ -533,21 +533,74 @@ test('gives up when the unless guard cannot answer', async () => {
   assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessUnanswered, true)
 })
 
-test('an answered guard resets the unanswered streak', async () => {
-  // A guard that answers "not yet" is not a failing probe: two dead probes, one
-  // real answer, then two more must not add up to a give-up.
+test('counts a transport failure as a guard that cannot answer', async () => {
+  // The reported case: the guard shells out to ssh and the host is unreachable.
+  // ssh exits 255 with empty stdout, which is not a check saying "not yet".
+  const h = harness({ results: [{ exitCode: 255, stdout: '', stderr: 'ssh: connect to host failed' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
+    timeout_ms: 60_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.unlessUnanswered, true)
+  assert.equal(out.unlessMatched, false)
+  assert.equal(out.timedOut, false)
+  assert.equal(out.attempts, 3)
+  assert.ok(out.waitedMs < 60_000, 'it stops long before the budget')
+  assert.equal(out.unlessLast.exitCode, 255)
+  assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /stderr/)
+})
+
+test('never counts an ordinary negative as a guard that cannot answer', async () => {
+  // A guard that answers "no, still running" exits 1. Swallowing that would end
+  // healthy waits early, which is worse than waiting.
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
+    timeout_ms: 700,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.unlessUnanswered, false)
+  assert.equal(out.timedOut, true)
+  assert.ok(out.attempts >= 3, 'it kept polling with an answering guard')
+})
+
+test('an answering guard breaks the streak', async () => {
+  // broken, broken, answered, broken, broken: the peak run is two, so the wait
+  // must keep going. Without the reset the third broken probe would end it.
+  const no = { exitCode: 1, stdout: '' }
+  const broken = { exitCode: 255, stdout: '' }
   const h = harness({
-    results: [{ exitCode: 1, stdout: '' }],
-    throwOnExecuteIndices: [1, 3, 7, 9],
+    results: [no, broken, no, broken, no, no, no, broken, no, broken, no, no],
   })
   const out = await h.tools.get('wait_for').execute({
     condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
     unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
-    timeout_ms: 40,
-    interval_ms: 10,
+    timeout_ms: 1_200,
+    interval_ms: 250,
   }, exec())
-  assert.equal(out.unlessUnanswered, false, 'the streak restarted at the answered probe')
+  assert.equal(out.unlessUnanswered, false, 'the answering probe restarted the streak')
   assert.equal(out.timedOut, true)
+})
+
+test('a guard that expired does not match on the output it left behind', async () => {
+  // printf GONE; sleep 60 — the line is there, but the probe died before it could
+  // be called an answer, so it must not end the wait as a guard hit.
+  // One entry per probe, condition then guard: a two-entry plan would hand the
+  // condition probe the guard's plan once the index passes the end of the list.
+  const no = { exitCode: 1, stdout: '' }
+  const deadGuard = { exitCode: 0, stdout: 'GONE', timedOut: true }
+  const h = harness({ results: [no, deadGuard, no, deadGuard, no, deadGuard] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'printf GONE; sleep 60', contains: 'GONE' },
+    timeout_ms: 60_000,
+    interval_ms: 250,
+  }, exec())
+  assert.equal(out.unlessMatched, false, 'a dead probe never reports a match')
+  assert.equal(out.unlessUnanswered, true)
 })
 
 test('caps the wait budget at ten minutes', async () => {
