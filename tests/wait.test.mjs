@@ -33,7 +33,10 @@ function harness(options = {}) {
         runs.push(spec)
         const planned = options.results?.[Math.min(index, options.results.length - 1)]
         index += 1
-        if (options.throwOnExecute === true || options.throwOnExecuteIndex === index - 1) {
+        const throws = options.throwOnExecute === true
+          || options.throwOnExecuteIndex === index - 1
+          || options.throwOnExecuteIndices?.includes(index - 1) === true
+        if (throws) {
           throw new Error('probe failed to start')
         }
         const value = planned ?? { exitCode: 0, stdout: '', stderr: '' }
@@ -504,6 +507,53 @@ test('stops when the unless guard is satisfied before the condition', async () =
   assert.equal(out.last.exitCode, 1, 'the condition observation survives next to the guard observation')
   assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /unless/)
   assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessMatched, true)
+})
+
+test('gives up when the unless guard cannot answer', async () => {
+  // An unreachable host answers nothing. Three dead guard probes must end the
+  // wait: an unobservable exit condition must not consume the whole budget.
+  const h = harness({
+    results: [{ exitCode: 1, stdout: '' }],
+    throwOnExecuteIndices: [1, 3, 5],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
+    timeout_ms: 600_000,
+    interval_ms: 10,
+  }, exec())
+  assert.equal(out.satisfied, false)
+  assert.equal(out.unlessUnanswered, true)
+  assert.equal(out.unlessMatched, false)
+  assert.equal(out.timedOut, false)
+  assert.equal(out.aborted, false)
+  assert.equal(out.attempts, 3, 'it stops on the third dead guard probe')
+  assert.ok(out.waitedMs < 600_000, 'the wait does not run to its budget')
+  assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /could not answer/)
+  assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessUnanswered, true)
+})
+
+test('an answered guard resets the unanswered streak', async () => {
+  // A guard that answers "not yet" is not a failing probe: two dead probes, one
+  // real answer, then two more must not add up to a give-up.
+  const h = harness({
+    results: [{ exitCode: 1, stdout: '' }],
+    throwOnExecuteIndices: [1, 3, 7, 9],
+  })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
+    timeout_ms: 40,
+    interval_ms: 10,
+  }, exec())
+  assert.equal(out.unlessUnanswered, false, 'the streak restarted at the answered probe')
+  assert.equal(out.timedOut, true)
+})
+
+test('caps the wait budget at ten minutes', async () => {
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }] })
+  const schema = h.tools.get('wait_for').parameters.properties.timeout_ms
+  assert.match(schema.description, /capped at 600000/)
 })
 
 test('stops when an unless file appears', async () => {

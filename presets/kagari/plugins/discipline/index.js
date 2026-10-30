@@ -32,7 +32,7 @@ const TEXT = [
   '  end your turn; do not silently guess and do not widen the scope yourself.',
   '- **Dry-run a wait before a long budget:** call `wait_for` once with ~20s',
   '  and read `last` — a probe that cannot work shows up in seconds instead of at',
-  '  the end of a 20-minute timeout. Prefer `{kind: "pid"}` for a local producer,',
+  '  the end of a 10-minute timeout. Prefer `{kind: "pid"}` for a local producer,',
   '  and a terminal signal the producer writes itself for a remote one: `kill -0`',
   '  cannot tell "gone" from EPERM.',
   '- **Do not poll:** settlement arrives exactly once, by notice or by an',
