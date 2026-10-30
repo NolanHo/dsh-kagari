@@ -121,6 +121,7 @@ async function harness(
 	maxConcurrent: number,
 	idleTimeoutMs: number,
 	capacityHint?: () => string,
+	options?: { flushDelayMs?: readonly number[] },
 ): Promise<Harness> {
 	const home = await mkdtemp(join(tmpdir(), "agentport-lifecycle-"));
 	cleanup.push(home);
@@ -128,6 +129,8 @@ async function harness(
 	const parentSession = new FakeParentSession();
 	const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
 	const sessions = new Map<string, Session>();
+	// One handle per created child, in creation order, for per-child flush delays.
+	let handles = 0;
 	const ctx = new Context();
 	ctx.provide("sessions", {
 		prepare: (id: SessionId) => {
@@ -142,11 +145,14 @@ async function harness(
 	});
 	ctx.provide("sessionPersistence", {
 		async create(header: Session["header"]) {
+			const delayMs = options?.flushDelayMs?.[handles++] ?? 0;
 			return {
 				header,
 				inheritedEventCount: 0,
 				async close() {},
-				async flush() {},
+				async flush() {
+					if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+				},
 			};
 		},
 		async open(id: SessionId) {
@@ -329,6 +335,33 @@ describe("AgentPortService residency", () => {
 		expect(h.service.get(older) !== undefined).toBe(true);
 		expect(h.service.get(newer) === undefined).toBe(true);
 		expect(h.adapter.disposeCalls.includes("remote-2")).toBe(true);
+		await h.service.disposeAll();
+	});
+
+	it("stamps activity when the turn ends, not when a slow settlement tail finishes", async () => {
+		// A settlement tail persists the terminal fact and flushes the store before
+		// it used to stamp the activity clock. With a slow flush that stamp lands
+		// after a follow-up the caller already sent to the other child, which makes
+		// the finished child look more recently active and evicts the wrong one.
+		const h = await harness(2, 0, undefined, { flushDelayMs: [0, 150] });
+		const older = await delegate(h, "older");
+		await h.service.get(older)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(older)?.terminal !== undefined)).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const newer = await delegate(h, "newer");
+		await h.service.get(newer)!.agent.whenIdle();
+		expect(await until(() => h.registry.get(newer)?.terminal !== undefined)).toBe(true);
+
+		await h.service.send(h.parent, older, [{ type: "text", text: "again" }]);
+		await h.service.get(older)!.agent.whenIdle();
+		// Let the newer child's flush-bound tail finish: a stamp taken there is
+		// later than the send above and would invert the LRU order.
+		await new Promise((resolve) => setTimeout(resolve, 150));
+
+		await delegate(h, "third");
+		expect(h.service.get(older) !== undefined).toBe(true);
+		expect(h.service.get(newer) === undefined).toBe(true);
+		await new Promise((resolve) => setTimeout(resolve, 150));
 		await h.service.disposeAll();
 	});
 

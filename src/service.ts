@@ -254,6 +254,7 @@ export class AgentPortService {
 			});
 			agent.ctx.sessions.announce(session);
 			live.detachAgent = this.#ctx.agents.register(agent);
+			this.#watchActivity(live);
 			live.published = true;
 			ready.resolve();
 			agent.followup(
@@ -263,7 +264,9 @@ export class AgentPortService {
 				}),
 			);
 			void agent.whenIdle().catch(() => undefined).then(async () => {
-				await this.#afterSettlement(live);
+				// Capture the activity moment before the tail's persistence I/O.
+				const settledAt = Date.now();
+				await this.#afterSettlement(live, settledAt);
 			}).catch((error: unknown) => {
 				this.#warn(`agentport: settlement handler for "${session.id}" failed`, error);
 			});
@@ -409,9 +412,10 @@ export class AgentPortService {
 		await child.ready;
 		if (timeoutMs <= 0) {
 			await child.agent.whenIdle();
+			const settledAt = Date.now();
 			await this.#refreshTerminal(child);
 			await child.stored?.flush().catch(() => undefined);
-			this.#settleActivity(child);
+			this.#settleActivity(child, settledAt);
 			// A read-only wait can be the call that materializes a released child
 			// whose release was requested while it was resuming; honour it here
 			// because no send turn will arrive to do so.
@@ -428,13 +432,17 @@ export class AgentPortService {
 		const timeout = Promise.withResolvers<boolean>();
 		const timer = setTimeout(() => timeout.resolve(false), timeoutMs);
 		try {
+			let settledAt = 0;
 			const settled = await Promise.race([
-				child.agent.whenIdle().then(() => true),
+				child.agent.whenIdle().then(() => {
+					settledAt = Date.now();
+					return true;
+				}),
 				timeout.promise,
 			]);
 			if (settled) await this.#refreshTerminal(child);
 			if (settled) await child.stored?.flush().catch(() => undefined);
-			if (settled) this.#settleActivity(child);
+			if (settled) this.#settleActivity(child, settledAt);
 			if (settled && child.releaseRequested === true) await this.#releaseIfIdle(child);
 			const terminal = settled ? child.record.terminal : undefined;
 			return {
@@ -575,9 +583,36 @@ export class AgentPortService {
 		this.#clearIdleTimer(child);
 	}
 
-	#settleActivity(child: LiveChild): void {
+	/**
+	 * Stamp each turn's activity at the moment the turn ends.
+	 * The settlement tail persists the terminal fact and flushes the store
+	 * first; stamping after that I/O lets a follow-up the caller sent meanwhile
+	 * land in the same millisecond, and the LRU scan then breaks the tie by
+	 * insertion order and evicts the child that was just used.
+	 * @param child - resident child whose turn ends are observed.
+	 */
+	#watchActivity(child: LiveChild): void {
+		// The agent scope owns the subscription, so release and disposal drop it.
+		child.agent.ctx.on("agent/status", (payload) => {
+			if (payload.status === "idle") this.#settleActivity(child, Date.now());
+		});
+	}
+
+	/**
+	 * Record that a turn settled, with the moment the turn ended rather than the
+	 * moment this bookkeeping ran. The settlement tail persists the terminal fact
+	 * and flushes the store first, and on a loaded machine that I/O outlives a
+	 * follow-up the caller already sent to another child: stamping afterwards
+	 * would make the earlier child look more recently active and invert the LRU
+	 * order at the next admission.
+	 * @param child - resident child whose turn settled.
+	 * @param settledAt - the activity moment; defaults to now for a caller that
+	 * has no earlier observation of it.
+	 */
+	#settleActivity(child: LiveChild, settledAt: number = Date.now()): void {
 		if (this.#children.get(child.record.childId) !== child) return;
-		child.lastActivityAt = Date.now();
+		// A message sent while the tail was running is newer than the settlement.
+		child.lastActivityAt = Math.max(child.lastActivityAt, settledAt);
 		this.#scheduleIdleRelease(child);
 	}
 
@@ -606,7 +641,9 @@ export class AgentPortService {
 	 */
 	#trackSettlement(child: LiveChild): void {
 		void child.agent.whenIdle().catch(() => undefined).then(async () => {
-			await this.#afterSettlement(child);
+			// Capture the activity moment here, before the tail's persistence I/O.
+			const settledAt = Date.now();
+			await this.#afterSettlement(child, settledAt);
 		}).catch((error: unknown) => {
 			this.#warn(`agentport: settlement tracking for "${child.record.childId}" failed`, error);
 		});
@@ -615,8 +652,11 @@ export class AgentPortService {
 	/**
 	 * Shared settlement tail for every turn: persist the terminal fact, arm the
 	 * idle timer, and honour a release the caller requested while the turn ran.
+	 * @param child - resident child whose turn settled.
+	 * @param settledAt - the moment the turn ended, stamped by the caller before
+	 * this tail's persistence I/O.
 	 */
-	async #afterSettlement(child: LiveChild): Promise<void> {
+	async #afterSettlement(child: LiveChild, settledAt: number): Promise<void> {
 		if (this.#children.get(child.record.childId) !== child) return;
 		const remoteId = child.agent.remote.remoteId;
 		if (remoteId !== child.record.remoteId) {
@@ -625,7 +665,7 @@ export class AgentPortService {
 		await this.#refreshTerminal(child);
 		await child.stored?.flush().catch(() => undefined);
 		if (this.#children.get(child.record.childId) !== child) return;
-		this.#settleActivity(child);
+		this.#settleActivity(child, settledAt);
 		if (child.releaseRequested === true) {
 			await this.#releaseIfIdle(child);
 		}
