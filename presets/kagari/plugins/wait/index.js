@@ -33,13 +33,15 @@ const CONDITION_KINDS = Object.freeze(['file', 'command', 'pid', 'process', 'sle
 const GUARD_KINDS = Object.freeze(['file', 'command', 'pid', 'process'])
 
 const DEFAULT_TIMEOUT_MS = 600_000
-const MAX_TIMEOUT_MS = 1_800_000
+const MAX_TIMEOUT_MS = 600_000
 const DEFAULT_INTERVAL_MS = 5_000
 const MIN_INTERVAL_MS = 250
 const MAX_INTERVAL_MS = 60_000
 
 /** One probe command keeps a bounded budget inside the outer wait. */
 const POLL_COMMAND_TIMEOUT_MS = 30_000
+/** Consecutive guard probes that cannot answer before the wait gives up. */
+const GUARD_UNANSWERED_LIMIT = 3
 
 /** Per-poll file scan bounds: chunk size and total bytes read. */
 const SCAN_CHUNK_BYTES = 256 * 1024
@@ -483,10 +485,16 @@ function renderValue(value) {
     ? 'satisfied'
     : value.aborted === true
       ? 'aborted'
-      : value.unlessMatched === true ? 'stopped by the unless condition' : 'timed out'
+      : value.unlessMatched === true
+        ? 'stopped by the unless condition'
+        : value.unlessUnanswered === true
+          ? 'gave up: the unless condition could not answer'
+          : 'timed out'
   const attempts = `${value.attempts} attempt${value.attempts === 1 ? '' : 's'}`
   const detail = describeLast(value.last)
-  const guard = value.unlessMatched === true ? describeLast(value.unlessLast) : ''
+  const guard = value.unlessMatched === true || value.unlessUnanswered === true
+    ? describeLast(value.unlessLast)
+    : ''
   return `${status} after ${value.waitedMs}ms (${attempts})`
     + `${detail === '' ? '' : `; last: ${detail}`}`
     + `${guard === '' ? '' : `; unless: ${guard}`}`
@@ -562,7 +570,7 @@ function parameters() {
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
       unless: {
-        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls.',
+        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A guard that cannot answer — its probe fails to start or runs out of time — proves nothing about the producer, so after three such probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
@@ -604,7 +612,7 @@ function outputSchema() {
   return {
     type: 'object',
     additionalProperties: false,
-    required: ['satisfied', 'kind', 'waitedMs', 'attempts', 'timedOut', 'aborted', 'unlessMatched', 'last'],
+    required: ['satisfied', 'kind', 'waitedMs', 'attempts', 'timedOut', 'aborted', 'unlessMatched', 'unlessUnanswered', 'last'],
     properties: {
       satisfied: { type: 'boolean' },
       kind: { type: 'string' },
@@ -613,6 +621,7 @@ function outputSchema() {
       timedOut: { type: 'boolean' },
       aborted: { type: 'boolean' },
       unlessMatched: { type: 'boolean' },
+      unlessUnanswered: { type: 'boolean' },
       last: observationSchema(),
       unlessLast: observationSchema(),
     },
@@ -625,7 +634,7 @@ export function apply(ctx) {
     description:
       'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
       + 'A probe command answers through its exit code (let the probe decide: `grep -q`, `curl -sf`, `test -f`) or through stdout: trailing whitespace is ignored for matching, so `^200$` matches `200\\n`, and `contains` also ignores the whitespace layout inside. '
-      + 'An optional `unless` guard (file, command, or pid) matches when the producer is gone and ends the wait; the condition is re-read once and only an answered, in-budget match still counts as satisfied, otherwise the result is `unlessMatched` instead of a timeout. '
+      + 'An optional `unless` guard (file, command, or pid) matches when the producer is gone and ends the wait; the condition is re-read once and only an answered, in-budget match still counts as satisfied, otherwise the result is `unlessMatched` instead of a timeout. A guard that cannot answer three times in a row ends the wait as `unlessUnanswered`, because an unobservable exit condition must not consume the whole budget. '
       + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
       + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
     parameters: parameters(),
@@ -640,6 +649,7 @@ export function apply(ctx) {
         timedOut: value.timedOut,
         aborted: value.aborted,
         unlessMatched: value.unlessMatched === true,
+        unlessUnanswered: value.unlessUnanswered === true,
       }),
     },
     presentCall(args) {
@@ -663,17 +673,23 @@ export function apply(ctx) {
       const satisfied = meta.satisfied === true
       const aborted = meta.aborted === true
       const unlessMatched = meta.unlessMatched === true && !satisfied && !aborted
-      const timedOut = meta.timedOut === true && !aborted && !unlessMatched
+      const unlessUnanswered = meta.unlessUnanswered === true && !satisfied && !aborted
+      const timedOut = meta.timedOut === true && !aborted && !unlessMatched && !unlessUnanswered
       return {
         card: 'generic',
         title: satisfied
           ? 'Wait satisfied'
-          : aborted ? 'Wait aborted' : unlessMatched ? 'Wait stopped by unless' : 'Wait timed out',
+          : aborted
+            ? 'Wait aborted'
+            : unlessMatched
+              ? 'Wait stopped by unless'
+              : unlessUnanswered ? 'Wait gave up: unless could not answer' : 'Wait timed out',
         content: [{ type: 'text', text: renderValue({
           satisfied,
           aborted,
           timedOut,
           unlessMatched,
+          unlessUnanswered,
           waitedMs: typeof meta.waitedMs === 'number' ? meta.waitedMs : 0,
           attempts: typeof meta.attempts === 'number' ? meta.attempts : 0,
           last: undefined,
@@ -700,8 +716,10 @@ export function apply(ctx) {
       let attempts = 0
       let last = {}
       let unlessLast
+      let guardUnanswered = 0
       const result = (satisfied, extra = {}) => {
         const unlessMatched = extra.unlessMatched === true
+        const unlessUnanswered = extra.unlessUnanswered === true
         return {
           satisfied,
           kind,
@@ -710,8 +728,9 @@ export function apply(ctx) {
           timedOut: extra.timedOut === true,
           aborted: extra.aborted === true,
           unlessMatched,
+          unlessUnanswered,
           last,
-          ...(unlessMatched && unlessLast !== undefined ? { unlessLast } : {}),
+          ...((unlessMatched || unlessUnanswered) && unlessLast !== undefined ? { unlessLast } : {}),
         }
       }
 
@@ -785,6 +804,17 @@ export function apply(ctx) {
             return result(false, { aborted: true })
           }
           if (stop.last !== undefined) unlessLast = stop.last
+          // A guard that cannot answer proves nothing about the producer: without
+          // this the wait silently degrades to its full budget while the exit
+          // condition is unobservable.
+          if (stop.unanswered === true || stop.timedOut === true) {
+            guardUnanswered += 1
+            if (guardUnanswered >= GUARD_UNANSWERED_LIMIT) {
+              return result(false, { unlessUnanswered: true })
+            }
+          } else {
+            guardUnanswered = 0
+          }
           const guardUsedBudget = stop.probeTimeout !== undefined
             && stop.timedOut === true
             && stop.probeTimeout >= guardBudget
