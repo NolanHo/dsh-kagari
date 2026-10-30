@@ -350,7 +350,6 @@ test('spawns an external role through AgentPort prompt channels', async () => {
       appendSystemPrompt: 'Role rules',
       model: 'codex-product',
       reasoningEffort: 'high',
-      skills: ['git-review'],
     },
   })
   assert.equal('maxDepth' in activation.request, false)
@@ -360,7 +359,7 @@ test('spawns an external role through AgentPort prompt channels', async () => {
   assert.equal('skillFilter' in activation.request, false)
 })
 
-test('external roles support system and user channels', async () => {
+test('external roles accept appendSystem and user channels; system fails loud', async () => {
   const system = harness({
     childId: 'ext-child',
     roles: {
@@ -373,10 +372,10 @@ test('external roles support system and user channels', async () => {
       },
     },
   })
-  await system.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
-  assert.deepEqual(system.getActivation().request.agentOptions, {
-    agentport: { systemPrompt: 'Role rules', model: 'codex-product', reasoningEffort: 'low' },
-  })
+  await assert.rejects(
+    system.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec()),
+    /external child cannot replace/,
+  )
 
   const user = harness({
     childId: 'ext-child',
@@ -1080,20 +1079,19 @@ test('native skills become skillFilter.allow and explicit skills override the ro
   assert.equal('skillFilter' in h.getActivation().request, false)
 })
 
-test('external tools and skills ride the AgentPort envelope', async () => {
+test('an external child rejects per-call tools and skills', async () => {
   const h = harness({ childId: 'ext-child' })
-  await h.tools.get('spawn').execute({
-    prompt: 'task',
-    model: 'remote-codex',
-    tools: ['read', 'grep'],
-    skills: ['git-review'],
-  }, exec())
-  const agentport = h.getActivation().request.agentOptions.agentport
-  assert.deepEqual(agentport.tools, ['read', 'grep'])
-  assert.deepEqual(agentport.skills, ['git-review'])
+  await assert.rejects(
+    h.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', skills: ['git-review'] }, exec()),
+    /"skills" applies to native children only/,
+  )
+  // "tools" is not a parameter at all any more: an external CLI owns its own
+  // tool face, so there is nothing for the caller to narrow.
+  const schema = h.tools.get('spawn').parameters.properties
+  assert.equal('tools' in schema, false)
 })
 
-test('external skills override the role skillFilter', async () => {
+test('a role skillFilter stays out of the external envelope', async () => {
   const h = harness({
     childId: 'ext-child',
     roles: {
@@ -1105,8 +1103,8 @@ test('external skills override the role skillFilter', async () => {
       },
     },
   })
-  await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task', skills: ['caller-skill'] }, exec())
-  assert.deepEqual(h.getActivation().request.agentOptions.agentport.skills, ['caller-skill'])
+  await h.tools.get('spawn').execute({ role: 'remote', prompt: 'task' }, exec())
+  assert.equal('skills' in h.getActivation().request.agentOptions.agentport, false)
 })
 
 test('external images travel as prompt content', async () => {
@@ -1150,7 +1148,7 @@ test('external images travel as prompt content', async () => {
   }
 })
 
-test('external mode and native tools/images fail loud instead of being dropped', async () => {
+test('external mode and native images fail loud instead of being dropped', async () => {
   const external = harness({ childId: 'ext-child' })
   await assert.rejects(
     external.tools.get('spawn').execute({ prompt: 'task', model: 'remote-codex', mode: 'fork' }, exec()),
@@ -1159,16 +1157,8 @@ test('external mode and native tools/images fail loud instead of being dropped',
 
   const native = harness()
   await assert.rejects(
-    native.tools.get('spawn').execute({ prompt: 'task', tools: ['read'] }, exec()),
-    /"tools" is external-only/,
-  )
-  await assert.rejects(
     native.tools.get('spawn').execute({ prompt: 'task', images: ['/tmp/a.png'] }, exec()),
     /"images" is external-only/,
-  )
-  await assert.rejects(
-    native.tools.get('spawn').execute({ prompt: 'task', tools: [] }, exec()),
-    /"tools" must be a non-empty array/,
   )
   await assert.rejects(
     native.tools.get('spawn').execute({ prompt: 'task', skills: [] }, exec()),
