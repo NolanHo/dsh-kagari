@@ -35,18 +35,20 @@ export const ROLE_CHANNELS = Object.freeze(['user', 'system', 'appendSystem'])
 /**
  * Base directory that relative role sources resolve against.
  *
- * The preset root is right when kagari sits in its usual checkout. A git
- * worktree, a CI checkout, or any layout where the harness content lives
- * elsewhere sets `KAGARI_ROLES_ROOT` to an absolute path, which then wins over
- * the preset-relative default. An explicit `rolesRoot` in the composition still
- * takes precedence over both.
+ * An absolute `rolesRoot` in the composition is a deliberate site choice and
+ * wins. A relative one is resolved against the preset root, which is precisely
+ * what breaks when the preset is checked out somewhere else — a git worktree, a
+ * CI clone — so in that case `KAGARI_ROLES_ROOT` takes over: the composition
+ * always ships a relative default, which would otherwise make the variable
+ * unreachable.
  * @param configured - the composition's `rolesRoot`, absolute or preset-relative.
  * @returns an absolute directory.
  */
 function resolveRolesRoot(configured) {
-  if (configured !== undefined) return resolve(PRESET_ROOT, configured)
+  if (configured !== undefined && isAbsolute(configured)) return resolve(configured)
   const fromEnv = process.env.KAGARI_ROLES_ROOT
-  return fromEnv === undefined || fromEnv === '' ? PRESET_ROOT : resolve(fromEnv)
+  if (fromEnv !== undefined && fromEnv !== '') return resolve(fromEnv)
+  return configured === undefined ? PRESET_ROOT : resolve(PRESET_ROOT, configured)
 }
 
 /** Internal roles become the child persona; external roles append by default. */
