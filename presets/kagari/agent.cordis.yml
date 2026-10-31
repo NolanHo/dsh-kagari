@@ -297,12 +297,11 @@
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 
-# Disabled: the PTC backend needs a chain this preset does not carry — the engine
-# injects ptcRuntime, the runtime node injects sandbox, and none of those is
-# reachable inside the preset realm. Left enabled, the group never activates and
-# the whole preset fails to compose ("agent-preset/invalid"), which blocks new
-# sessions. Mount the runtime and its sandbox provider inside this group before
-# turning these rows back on.
+# The PTC backend provides the workflow engine and the two tools resolve it.
+# The chain underneath runs through the host plane: ptc-runtime-node injects
+# `sandbox`, and the home patch turns that row off by default. With it off the
+# group never activates and the preset is declared invalid, so new sessions fail
+# outright — keep the `sandbox` row enabled wherever these rows are.
 - id: workflows
   name: cordis:group
   group: true
@@ -311,15 +310,12 @@
   config:
     - id: workflow-ptc
       name: '@deepseek-ai/dsh-workflow-ptc'
-      disabled: true
       config:
         provider: spawn
     - id: tool-workflow
       name: '@deepseek-ai/dsh-tool-workflow'
-      disabled: true
     - id: tool-ralph
       name: '@deepseek-ai/dsh-tool-ralph'
-      disabled: true
       config:
         subagentProvider: spawn
         maxRounds: 64
