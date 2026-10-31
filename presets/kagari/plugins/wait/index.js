@@ -574,7 +574,7 @@ function parameters() {
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
       unless: {
-        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A guard answers with exit 0 or 1 and nothing else: a probe that fails to start, runs out of time, or exits at or above 2 is a broken probe, not a negative. A broken probe proves nothing about the producer — it never counts as a match — and after three broken probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.',
+        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A command guard answers when it exits 0 or 1, or when it exits with the status declared in `expectExit`; a signal-death status is not an answer. A probe that fails to start, runs out of time, or answers none of those is a broken probe, not a negative. A broken probe proves nothing about the producer — it never counts as a match — and after three broken probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
@@ -745,6 +745,13 @@ export function apply(ctx) {
       }
       const probe = prepareWaiter(ctx, condition, exec, cwd)
       const guard = args.unless === undefined ? undefined : prepareGuard(ctx, args.unless, exec, cwd)
+      // A command guard may declare the status it treats as its answer; that
+      // declaration decides whether the probe answered (curl 7 for a refused
+      // connection is a verdict when the guard says so).
+      const guardExpectedExit = args.unless?.kind === 'command'
+        && typeof args.unless.expectExit === 'number'
+        ? args.unless.expectExit
+        : undefined
       if (probe === undefined) {
         attempts = 1
         const ms = condition.ms
@@ -819,14 +826,20 @@ export function apply(ctx) {
             return result(false, { timedOut: true })
           }
           // A guard proves the producer is gone; it proves nothing when its own
-          // probe could not run. Only 0 and 1 are answers — a check that says no
-          // exits 1 — so every other status is the probe failing: 2 and up from
-          // the check itself, 126 not executable, 127 not found, 128+N killed by
-          // signal N, 255 ssh transport.
+          // probe could not run. It answered when it reached a verdict: exit 0,
+          // exit 1 (the ordinary "no"), the status it declared in `expectExit`,
+          // or — for file and pid guards — no exit status at all. Everything
+          // else is the probe failing: 2 and up from the check itself, 126 not
+          // executable, 127 not found, 255 ssh transport, and null when a signal
+          // killed it before it could report.
           const guardExit = stop.last?.exitCode
+          const guardVerdict = guardExit === undefined
+            || guardExit === 0
+            || guardExit === 1
+            || guardExit === guardExpectedExit
           const guardBroken = stop.unanswered === true
             || stop.timedOut === true
-            || (typeof guardExit === 'number' && guardExit >= 2)
+            || !guardVerdict
           if (guardBroken) {
             guardUnanswered += 1
             if (guardUnanswered >= GUARD_UNANSWERED_LIMIT) {

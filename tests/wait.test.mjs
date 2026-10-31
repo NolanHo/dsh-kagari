@@ -53,7 +53,7 @@ function harness(options = {}) {
         }
         return {
           result: async () => ({
-            exitCode: killed ? null : value.exitCode ?? 0,
+            exitCode: killed || value.exitCode === null ? null : value.exitCode ?? 0,
             signal: killed ? 'SIGTERM' : value.signal ?? null,
             timedOut: killed || value.timedOut === true || value.forceTimedOut === true,
             aborted: value.aborted === true,
@@ -627,6 +627,55 @@ test('a guard that ate the remaining budget is the timeout, not a give-up', asyn
     assert.equal(out.unlessUnanswered, false)
     assert.equal(out.attempts, 3)
   })
+})
+
+test('counts a plain non-zero guard status as a broken probe', async () => {
+  // grep exits 2 on a path it cannot read: that is the check failing, not a "no".
+  const no = { exitCode: 1, stdout: '' }
+  const badPath = { exitCode: 2, stdout: '', stderr: 'grep: no such file' }
+  const h = harness({ results: [no, badPath, no, badPath, no, badPath] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'grep -q DONE /absent/path', contains: 'GONE' },
+    timeout_ms: 5_000,
+    interval_ms: 10,
+  }, exec())
+  assert.equal(out.unlessUnanswered, true)
+  assert.equal(out.timedOut, false)
+  assert.equal(out.unlessLast.exitCode, 2)
+})
+
+test('honours the status a guard declares as its answer', async () => {
+  // curl 7 is "connection refused" — a guard that declares it means the producer
+  // is gone, so the declaration decides, not the band.
+  const no = { exitCode: 1, stdout: '' }
+  const refused = { exitCode: 7, stdout: '' }
+  const h = harness({ results: [no, refused] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'curl -sf http://127.0.0.1:9/health', expectExit: 7 },
+    timeout_ms: 5_000,
+    interval_ms: 10,
+  }, exec())
+  assert.equal(out.unlessMatched, true, 'the declared status is a verdict, not a broken probe')
+  assert.equal(out.unlessUnanswered, false)
+})
+
+test('a signal-killed guard never answers and never matches', async () => {
+  // SIGKILL leaves no exit status. Treating that as "no" would report the
+  // producer gone on the strength of a probe that said nothing.
+  const no = { exitCode: 1, stdout: '' }
+  const killed = { exitCode: null, signal: 'SIGKILL', stdout: 'GONE' }
+  const h = harness({ results: [no, killed, no, killed, no, killed] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    unless: { kind: 'command', command: 'pgrep -f trainer', contains: 'GONE' },
+    timeout_ms: 5_000,
+    interval_ms: 10,
+  }, exec())
+  assert.equal(out.unlessMatched, false, 'a probe with no exit status cannot claim a match')
+  assert.equal(out.unlessUnanswered, true)
+  assert.equal(out.unlessLast.exitCode, null)
 })
 
 test('renders a guard give-up as its own card outcome', async () => {
