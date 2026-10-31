@@ -574,7 +574,7 @@ function parameters() {
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
       unless: {
-        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A guard that cannot answer — its probe fails to start or runs out of time — proves nothing about the producer, so after three such probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.',
+        description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A guard answers with exit 0 or 1 and nothing else: a probe that fails to start, runs out of time, or exits at or above 2 is a broken probe, not a negative. A broken probe proves nothing about the producer — it never counts as a match — and after three broken probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
       },
       timeout_ms: {
@@ -687,7 +687,9 @@ export function apply(ctx) {
             ? 'Wait aborted'
             : unlessMatched
               ? 'Wait stopped by unless'
-              : unlessUnanswered ? 'Wait gave up: unless could not answer' : 'Wait timed out',
+              : unlessUnanswered
+                ? 'Wait gave up: unless could not answer'
+                : 'Wait timed out',
         content: [{ type: 'text', text: renderValue({
           satisfied,
           aborted,
@@ -817,14 +819,14 @@ export function apply(ctx) {
             return result(false, { timedOut: true })
           }
           // A guard proves the producer is gone; it proves nothing when its own
-          // probe could not run. A failed start, an expired probe, and the shell
-          // and transport statuses (126 not executable, 127 not found, 255 ssh
-          // transport) all mean "cannot answer" — a check that simply says no
-          // reports 1 instead, so this never swallows a normal negative.
+          // probe could not run. Only 0 and 1 are answers — a check that says no
+          // exits 1 — so every other status is the probe failing: 2 and up from
+          // the check itself, 126 not executable, 127 not found, 128+N killed by
+          // signal N, 255 ssh transport.
           const guardExit = stop.last?.exitCode
           const guardBroken = stop.unanswered === true
             || stop.timedOut === true
-            || (typeof guardExit === 'number' && guardExit >= 126)
+            || (typeof guardExit === 'number' && guardExit >= 2)
           if (guardBroken) {
             guardUnanswered += 1
             if (guardUnanswered >= GUARD_UNANSWERED_LIMIT) {

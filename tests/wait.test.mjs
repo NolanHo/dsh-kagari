@@ -519,7 +519,9 @@ test('gives up when the unless guard cannot answer', async () => {
   const out = await h.tools.get('wait_for').execute({
     condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
     unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
-    timeout_ms: 600_000,
+    // Only long enough to outlast three polls: with the classification broken
+    // the case fails in seconds instead of burning the ceiling.
+    timeout_ms: 5_000,
     interval_ms: 10,
   }, exec())
   assert.equal(out.satisfied, false)
@@ -528,15 +530,29 @@ test('gives up when the unless guard cannot answer', async () => {
   assert.equal(out.timedOut, false)
   assert.equal(out.aborted, false)
   assert.equal(out.attempts, 3, 'it stops on the third dead guard probe')
-  assert.ok(out.waitedMs < 600_000, 'the wait does not run to its budget')
-  assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /could not answer/)
+  assert.ok(out.waitedMs < 5_000, 'the wait does not run to its budget')
+  const rendered = h.tools.get('wait_for').output.render({}, out)[0].text
+  assert.match(rendered, /could not answer/)
+  assert.match(rendered, /unless: probe failed:/, 'a start failure keeps the reason it failed')
+  const tool = h.tools.get('wait_for')
+  assert.ok(
+    tool.output.schema.required.includes('unlessUnanswered'),
+    'the new outcome is part of the enforced contract, not just the payload',
+  )
+  for (const key of tool.output.schema.required) {
+    assert.ok(Object.hasOwn(out, key), `result carries the required field ${key}`)
+  }
   assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessUnanswered, true)
 })
 
 test('counts a transport failure as a guard that cannot answer', async () => {
   // The reported case: the guard shells out to ssh and the host is unreachable.
   // ssh exits 255 with empty stdout, which is not a check saying "not yet".
-  const h = harness({ results: [{ exitCode: 255, stdout: '', stderr: 'ssh: connect to host failed' }] })
+  // One entry per probe, so the stderr can only come from the guard: a single
+  // reused entry would let the condition probe satisfy the assertion.
+  const no = { exitCode: 1, stdout: '' }
+  const sshDown = { exitCode: 255, stdout: '', stderr: 'ssh: connect to host failed' }
+  const h = harness({ results: [no, sshDown, no, sshDown, no, sshDown] })
   const out = await h.tools.get('wait_for').execute({
     condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
     unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
@@ -549,7 +565,10 @@ test('counts a transport failure as a guard that cannot answer', async () => {
   assert.equal(out.attempts, 3)
   assert.ok(out.waitedMs < 60_000, 'it stops long before the budget')
   assert.equal(out.unlessLast.exitCode, 255)
-  assert.match(h.tools.get('wait_for').output.render({}, out)[0].text, /stderr/)
+  assert.match(
+    h.tools.get('wait_for').output.render({}, out)[0].text,
+    /unless: exit=255 stderr="ssh: connect to host failed"/,
+  )
 })
 
 test('never counts an ordinary negative as a guard that cannot answer', async () => {
@@ -570,19 +589,64 @@ test('never counts an ordinary negative as a guard that cannot answer', async ()
 test('an answering guard breaks the streak', async () => {
   // broken, broken, answered, broken, broken: the peak run is two, so the wait
   // must keep going. Without the reset the third broken probe would end it.
-  const no = { exitCode: 1, stdout: '' }
-  const broken = { exitCode: 255, stdout: '' }
-  const h = harness({
-    results: [no, broken, no, broken, no, no, no, broken, no, broken, no, no],
+  // Advances a fake clock instead of racing real timers, so the five-poll
+  // sequence is exact rather than depending on scheduler drift.
+  await withClock(async clock => {
+    const no = { delayMs: 100, exitCode: 1, stdout: '' }
+    const broken = { delayMs: 100, exitCode: 255, stdout: '' }
+    const h = harness({
+      clock,
+      results: [no, broken, no, broken, no, no, no, broken, no, broken, no, no],
+    })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+      unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
+      timeout_ms: 2_000,
+      interval_ms: 100,
+    }, exec())
+    assert.equal(out.unlessUnanswered, false, 'the answering probe restarted the streak')
+    assert.equal(out.timedOut, true)
   })
-  const out = await h.tools.get('wait_for').execute({
-    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
-    unless: { kind: 'command', command: 'ssh host "pgrep trainer"', contains: 'GONE' },
-    timeout_ms: 1_200,
-    interval_ms: 250,
-  }, exec())
-  assert.equal(out.unlessUnanswered, false, 'the answering probe restarted the streak')
-  assert.equal(out.timedOut, true)
+})
+
+test('a guard that ate the remaining budget is the timeout, not a give-up', async () => {
+  // The budget check outranks the streak: without that order the third dead
+  // probe reports unlessUnanswered on a wait that simply ran out of time.
+  await withClock(async clock => {
+    const no = { exitCode: 1, stdout: '' }
+    const dead = { exitCode: 255, stdout: '' }
+    const slow = { delayMs: 600, exitCode: 255, stdout: '' }
+    const h = harness({ clock, results: [no, dead, no, dead, no, slow] })
+    const out = await h.tools.get('wait_for').execute({
+      condition: { kind: 'command', command: 'cond', expectExit: 0 },
+      unless: { kind: 'command', command: 'guard', contains: 'GONE' },
+      timeout_ms: 500,
+      interval_ms: 100,
+    }, exec())
+    assert.equal(out.timedOut, true)
+    assert.equal(out.unlessUnanswered, false)
+    assert.equal(out.attempts, 3)
+  })
+})
+
+test('renders a guard give-up as its own card outcome', async () => {
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }] })
+  const card = h.tools.get('wait_for').presentResult({}, {
+    content: [],
+    isError: false,
+    meta: {
+      kind: 'command',
+      satisfied: false,
+      unlessUnanswered: true,
+      unlessMatched: false,
+      timedOut: false,
+      aborted: false,
+      waitedMs: 1_200,
+      attempts: 3,
+    },
+  })
+  assert.equal(card.title, 'Wait gave up: unless could not answer')
+  assert.match(card.content[0].text, /could not answer/)
 })
 
 test('a guard that expired does not match on the output it left behind', async () => {
