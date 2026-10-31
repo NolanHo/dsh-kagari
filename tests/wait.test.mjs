@@ -1365,7 +1365,10 @@ test('the generated process probe is valid shell and never matches itself', asyn
   // Executed for real: the probe inherits its pattern through the script text,
   // so a shell-quoting or separator mistake would either fail to parse or make
   // the probe satisfy itself. Both are silent in the substring assertions.
-  const printed = execFileSync('sh', ['-c', h.runs[0].command], { encoding: 'utf8' })
+  // bash, not sh: bash-local is the production executor, and bash forks a
+  // command-substitution subshell that carries this script on its own command
+  // line. Under bash that subshell used to surface as a match on a dead pid.
+  const printed = execFileSync('bash', ['-c', h.runs[0].command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   assert.equal(printed.trim(), 'NONE')
 })
 
@@ -1385,7 +1388,7 @@ test('the generated process probe reports a live match', async () => {
       timeout_ms: 1_000,
       interval_ms: 250,
     }, exec())
-    const printed = execFileSync('sh', ['-c', h.runs[0].command], { encoding: 'utf8' })
+    const printed = execFileSync('bash', ['-c', h.runs[0].command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
     assert.match(printed.trim(), /^MATCH \d+$/)
   } finally {
     child.kill()

@@ -186,11 +186,20 @@ const PROBE_MARKER = 'KAGARI_PROCESS_PROBE'
  * script and skips any process whose command line carries it; walking /proc for
  * an ancestor chain does not work, because the shell running the probe is not
  * always reachable from `$$`.
+ *
+ * A process whose command line cannot be read is skipped rather than reported:
+ * the command-substitution subshell matches the pattern and exits before the
+ * read, which used to surface as a match on a dead pid under bash.
  */
 function processProbe(pattern) {
   return `m=${PROBE_MARKER}; pat=${shellQuote(pattern)}; `
     + 'for h in $(pgrep -f -- "$pat" 2>/dev/null); do '
     + "line=$(tr '\\0' ' ' < \"/proc/$h/cmdline\" 2>/dev/null); "
+    // An unreadable command line proves nothing: bash forks a subshell to run
+    // the command substitution above, that subshell carries this script on its
+    // own command line, and it is usually gone by the time the read happens.
+    // Reporting it would be a match on a pid that does not exist.
+    + '[ -n "$line" ] || continue; '
     + 'case "$line" in *"$m"*) continue ;; esac; '
     + 'echo "MATCH $h"; exit 0; done; echo NONE'
 }
