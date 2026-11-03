@@ -91,6 +91,25 @@ export function factOfEnd(info) {
   }
 }
 
+const RECENT_LIMIT = 4
+
+/** One line of a Tool call's arguments, for a peek summary. */
+function condenseArguments(raw) {
+  if (typeof raw !== 'string' || raw === '') return ''
+  let text = raw
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object') {
+      const hint = parsed.command ?? parsed.description ?? parsed.path ?? parsed.file_path
+      if (typeof hint === 'string') text = hint
+    }
+  } catch {
+    // Not JSON: the first line of the raw text still describes the call.
+  }
+  const line = text.split('\\n').find(part => part.trim() !== '') ?? ''
+  return line.length > 160 ? `${line.slice(0, 160)}…` : line
+}
+
 /**
  * Read a child's durable log for its latest terminal turn.
  * @returns `{ found, fact }`; `found` is false when no turn has ended yet.
@@ -112,6 +131,8 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     let firstUserText
     let sawAssistant = false
     let toolCallsSinceLastRead = 0
+    /** Last few things this child did, so a peek says what it is doing. */
+    const recent = []
     let toolCalls = 0
     let contextPeak = 0
     let contextSum = 0
@@ -137,6 +158,15 @@ export async function readTerminal(ctx, id, signal, options = {}) {
           toolCallsSinceLastRead += 1
         }
         toolCalls += 1
+        if (index >= inherited) {
+          recent.push({
+            ...(typeof event.time === 'number' ? { at: event.time } : {}),
+            kind: 'tool',
+            ...(typeof event.data?.name === 'string' ? { name: event.data.name } : {}),
+            text: condenseArguments(event.data?.arguments),
+          })
+          if (recent.length > RECENT_LIMIT) recent.shift()
+        }
       }
       if (typeof event.type === 'string' && event.type.startsWith('user/')) {
         if (index >= inherited && !sawAssistant && firstUserText === undefined && !isNotice(event)) {
@@ -164,6 +194,14 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         if (index >= inherited) sawAssistant = true
         const text = textOf(event.data?.message?.content)
         if (text !== '') currentOutput = text
+        if (index >= inherited && text !== '') {
+          recent.push({
+            ...(typeof event.time === 'number' ? { at: event.time } : {}),
+            kind: 'assistant',
+            text: text.length > 240 ? `${text.slice(0, 240)}…` : text,
+          })
+          if (recent.length > RECENT_LIMIT) recent.shift()
+        }
         currentUsage = mergeUsage(currentUsage, event.data?.usage)
         const record = event.data?.usage
         if (record !== null && typeof record === 'object') {
@@ -192,6 +230,7 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     const activity = {
       ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
       toolCallsSinceLastRead,
+      recent,
     }
     if (lastEnd === undefined) return { found: false, fact: undefined, activity }
     const reason = lastEnd.data?.reason ?? {}
@@ -338,7 +377,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'subagent_read',
     description:
-      'Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child\'s own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 600000 ms). Spawn pushes one settlement notice at a final state; call this tool for the child\'s verbatim terminal fact or when you must block. When this call returns a child, its duplicate notice is suppressed.',
+      'Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child\'s own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 600000 ms). Spawn pushes one settlement notice at a final state; call this tool for the child\'s verbatim terminal fact or when you must block. When this call returns a child, its duplicate notice is suppressed. Pass peek: true to return at once with what each running child is doing instead of waiting.',
     parameters: {
       type: 'object',
       properties: {
@@ -355,6 +394,10 @@ export function apply(ctx) {
         stall_after_ms: {
           type: 'integer',
           description: 'Optional idle threshold in milliseconds (default 300000): when every still-running target has been idle at least this long, return early with stalled=true and per-target idle facts.',
+        },
+        peek: {
+          type: 'boolean',
+          description: 'Return immediately with what each running child is doing — its recent tool calls and assistant text — instead of waiting for it to settle.',
         },
       },
       required: ['subagent_ids'],
@@ -428,6 +471,19 @@ export function apply(ctx) {
             items: {
               type: 'object',
               additionalProperties: false,
+              recentActivity: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    at: { type: 'number' },
+                    kind: { type: 'string' },
+                    name: { type: 'string' },
+                    text: { type: 'string' },
+                  },
+                },
+              },
               required: ['sessionId', 'toolCallsSinceLastRead', 'settled'],
               properties: {
                 sessionId: { type: 'string' },
@@ -487,6 +543,9 @@ export function apply(ctx) {
           settled: false,
           ...(lastActivityAt === undefined ? {} : { lastActivityAt, idleMs: Math.max(0, Date.now() - lastActivityAt) }),
           toolCallsSinceLastRead: activity.toolCallsSinceLastRead ?? 0,
+          ...(Array.isArray(activity.recent) && activity.recent.length > 0
+            ? { recentActivity: activity.recent }
+            : {}),
         }
       }
       const pendingList = async (pending) => Promise.all([...pending].map(activityOf))
@@ -558,6 +617,10 @@ export function apply(ctx) {
         : MAX_WAIT_MS
       const scanBudget = Math.max(20, Math.min(300, timeoutMs))
       let budgetLeft = timeoutMs
+      if (args.peek === true) {
+        // No waiting: answer with what each child is doing right now.
+        return await collect([], new Set(ids))
+      }
       const take = async (promise) => {
         const started = Date.now()
         const value = await bounded(promise, Math.max(10, Math.min(scanBudget, budgetLeft)))
