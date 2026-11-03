@@ -31,22 +31,33 @@ const EXIT_TOOL = 'exit_plan_mode'
 const EXIT_REFUSED = [
   'KAGARI_PLAN_OWNER_ONLY: exit_plan_mode is refused — in this session the owner ends plan mode, not the model.',
   '- Present the plan as a reply (or keep it in the spec file) and name what is still open and what you need the owner to decide; do not call this tool again.',
-  '- The owner ends plan mode with /go once they have read and approved the plan. That command is the authorization to execute.',
-  '- After /go, create the goal with create_goal before the first executing step.',
+  '- The owner ends plan mode with /go (or /goplus to run this session codex-primary) once they have read and approved the plan.'
+  + ' That command is the authorization to execute.',
+  '- After it, create the goal with create_goal before the first executing step.',
 ].join('\n')
 
-function goalNotice() {
+function goalNotice(codexPrimary = false) {
   return {
     role: 'user',
     id: `kagari-plan:go:${crypto.randomUUID()}`,
     content: [{
       type: 'text',
       text: [
-        'kagari plan: the owner ran /go — plan mode is over and execution is authorized.',
+        codexPrimary
+          ? 'kagari plan: the owner ran /goplus — plan mode is over, execution is authorized, and this session runs codex-primary.'
+          : 'kagari plan: the owner ran /go — plan mode is over and execution is authorized.',
         "- Create the goal now: call create_goal with an objective taken from the plan's motivation — what the work is for and what not doing it costs — not a restatement of the task line.",
-        '- Then execute the plan. The goal carries the work forward without the owner prompting each round; return to them on completion or a real blocker.',
+        codexPrimary
+          ? '- Implementation goes to codex, not to you: hand each piece over with spawn(model: "gpt-6.1-sol") and a self-contained brief — it sees none of this conversation and has no kagari tools.'
+          : '- Then execute the plan. The goal carries the work forward without the owner prompting each round; return to them on completion or a real blocker.',
+        codexPrimary
+          ? '- Your three jobs in this mode: talk with the owner and get the target settled, turn it into one dispatch-ready prompt, and carry codex questions back — answer what you can, escalate real decisions to the owner.'
+          : null,
+        codexPrimary
+          ? '- Keep the goal and worklog discipline: the goal carries the work across rounds; record decisions, data and artifacts in worklog.md beside the spec.'
+          : null,
         '- Record as you go. Keep a worklog.md beside the spec: one entry per decision, datum, piece of knowledge, insight or artifact, each opening with a minute-precision timestamp and a one-line title, append-only. Figures stay inline, tables under ten rows stay inline, anything longer becomes a referenced file. The owner reads it months later to answer "why did we decide this" — write for that reader, not for a progress bar.',
-      ].join('\n'),
+      ].filter(line => line !== null).join('\n'),
     }],
     // The owner ran /go: this instruction carries their authority, and the goal
     // tool only accepts `create_goal` from a turn holding a human-authored
@@ -74,29 +85,38 @@ export function apply(ctx) {
   }), 'kagari-plan.exit-refusal')
 
   ctx.inject(['commands'], commandCtx => {
+    const authorize = (agent, rawInput, name, codexPrimary) => {
+      if (rawInput.trim() !== '') {
+        return { kind: 'error', text: `Usage: /${name} (no arguments).` }
+      }
+      if (!inPlanMode(ctx, agent)) {
+        return {
+          kind: 'error',
+          text: `Not in plan mode: /${name} ends a plan-mode session and authorizes execution. Nothing changed.`,
+        }
+      }
+      // The notice below is the only account of this transition the model needs.
+      const outcome = ctx.planMode.set(agent, false, { narrate: false })
+      agent.steer(goalNotice(codexPrimary))
+      const suffix = codexPrimary
+        ? ' Execution authorized; this session runs codex-primary — codex implements, the model briefs and verifies.'
+        : ' Execution authorized — the model creates the goal from the plan.'
+      return {
+        kind: 'success',
+        text: outcome === 'queued'
+          ? `Leaving plan mode from the next step.${suffix}`
+          : `Plan mode off.${suffix}`,
+      }
+    }
     commandCtx.commands.register({
       name: 'go',
       description: 'Owner: end plan mode and authorize execution',
-      handler: ({ agent, rawInput }) => {
-        if (rawInput.trim() !== '') {
-          return { kind: 'error', text: 'Usage: /go (no arguments).' }
-        }
-        if (!inPlanMode(ctx, agent)) {
-          return {
-            kind: 'error',
-            text: 'Not in plan mode: /go ends a plan-mode session and authorizes execution. Nothing changed.',
-          }
-        }
-        // The notice below is the only account of this transition the model needs.
-        const outcome = ctx.planMode.set(agent, false, { narrate: false })
-        agent.steer(goalNotice())
-        return {
-          kind: 'success',
-          text: outcome === 'queued'
-            ? 'Leaving plan mode from the next step. Execution authorized — the model creates the goal from the plan.'
-            : 'Plan mode off. Execution authorized — the model creates the goal from the plan.',
-        }
-      },
+      handler: ({ agent, rawInput }) => authorize(agent, rawInput, 'go', false),
+    })
+    commandCtx.commands.register({
+      name: 'goplus',
+      description: 'Owner: end plan mode and run this session codex-primary',
+      handler: ({ agent, rawInput }) => authorize(agent, rawInput, 'goplus', true),
     })
   })
 }
