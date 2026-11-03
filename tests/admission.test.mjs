@@ -131,6 +131,39 @@ test('kill for an exact pid stays allowed', async () => {
   assert.deepEqual(decision, { kind: 'allow' })
 })
 
+test('a long silent sleep is held and names what to use instead', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('curl -s -m 300 .../create_model; sleep 120; curl -s .../retrieve_future'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'held')
+  assert.equal(decision.meta.rule, 'silent-wait')
+  // The result must say which replacement covers the wait, not just refuse.
+  assert.match(decision.content[0].text, /wait_for/)
+  assert.match(decision.content[0].text, /run_in_background/)
+})
+
+test('a long sleep expressed in minutes is held too', async () => {
+  const { handlers } = harness()
+  const decision = await handlers.get('tools/pre-execute')(
+    execution('sleep 2m && echo done'),
+    async () => ({ kind: 'allow' }),
+  )
+  assert.equal(decision.kind, 'held')
+})
+
+test('a short sleep stays allowed', async () => {
+  const { handlers } = harness()
+  for (const command of ['sleep 5', 'sleep 30; echo tick', 'sleep 0.5']) {
+    const decision = await handlers.get('tools/pre-execute')(
+      execution(command),
+      async () => ({ kind: 'allow' }),
+    )
+    assert.deepEqual(decision, { kind: 'allow' }, command)
+  }
+})
+
 test('detaching a process is held rather than run', async () => {
   const { handlers } = harness()
   const decision = await handlers.get('tools/pre-execute')(
