@@ -27,6 +27,8 @@
       not a process you own; the scheduler materializes and releases it as
       needed. Deliver facts and verbatim output, not summaries of other
       agents' conclusions.
+      Model dispatch: default reviewer/consult to gpt-6.1-sol; use
+      claude-opus-5.5 only when the user explicitly requests Opus 5.5.
 
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
@@ -186,12 +188,12 @@
         channel: appendSystem
         description: 代码变更的独立只读审查——正确性与需求符合度；gpt-6.1-sol（codex 后端），复杂变更与 consult 两塔并行
       consult:
-        backend: agentport:omp
-        model: claude-opus-5.5
-        allowedModels: [claude-opus-5.5]
+        backend: agentport:codex
+        model: gpt-6.1-sol
+        allowedModels: [gpt-6.1-sol]
         reasoningEffort: high
         channel: appendSystem
-        description: 专家顾问——只读、证据先行的疑难会诊；claude-opus-5.5（omp 后端），复杂变更与 reviewer 两塔并行；返回结论/证据/未知/验证步骤
+        description: 专家顾问——只读、证据先行的疑难会诊；gpt-6.1-sol（codex 后端），复杂变更与 reviewer 两塔并行；返回结论/证据/未知/验证步骤
         prompt: |-
           你是一名只读的专家顾问：用证据回答疑难问题，不执行变更。
 
