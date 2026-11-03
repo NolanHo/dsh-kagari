@@ -51,6 +51,7 @@ function harness({ active = true, pending, outcome } = {}) {
     steered,
     exitCall,
     go: input => commands.get('go').handler({ agent, rawInput: input, attachments: [], signal: new AbortController().signal }),
+    goplus: input => commands.get('goplus').handler({ agent, rawInput: input, attachments: [], signal: new AbortController().signal }),
   }
 }
 
@@ -107,6 +108,30 @@ test('/go ends plan mode and hands the goal to the model', async () => {
   assert.equal(h.steered[0].source.kind, 'user')
 })
 
+test('/goplus authorizes execution and puts the session on codex as the implementer', async () => {
+  const h = harness({ active: true })
+  const result = await h.goplus('')
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /codex-primary/)
+  assert.equal(h.setCalls.length, 1)
+  assert.deepEqual(h.setCalls[0].options, { narrate: false })
+  const text = h.steered[0].content[0].text
+  assert.match(text, /owner ran \/goplus/)
+  assert.match(text, /gpt-6.1-sol/)
+  // The delegation boundary is stated, not implied.
+  assert.match(text, /Implementation goes to codex/)
+  assert.equal(h.steered[0].source.kind, 'user')
+})
+
+test('/goplus outside plan mode changes nothing', async () => {
+  const h = harness({ active: false })
+  const result = await h.goplus('')
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /Not in plan mode/)
+  assert.equal(h.setCalls.length, 0)
+  assert.equal(h.steered.length, 0)
+})
+
 test('/go reports an exit that applies from the next step', async () => {
   const h = harness({ active: true, outcome: 'queued' })
   const result = await h.go('')
@@ -133,8 +158,8 @@ test('/go refuses arguments instead of dropping them', async () => {
   assert.equal(h.steered.length, 0)
 })
 
-test('/go is registered as an owner command', () => {
+test('/go and /goplus are registered owner commands', () => {
   const h = harness({ active: true })
-  assert.deepEqual([...h.commands.keys()], ['go'])
+  assert.deepEqual([...h.commands.keys()], ['go', 'goplus'])
   assert.match(h.commands.get('go').description, /end plan mode/)
 })
