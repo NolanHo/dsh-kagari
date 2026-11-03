@@ -84,6 +84,17 @@ const DEFAULT_RULES = [
     reason: 'detaching a background process; use run_in_background (a managed job) instead',
   },
   {
+    // A long sleep prints nothing, so a live wait renders exactly like a dead
+    // one: neither the owner nor the model can tell "still working" from
+    // "hung" until it ends, and the owner's only recourse is to interrupt.
+    // Held rather than forbidden: a deliberate wait can still be released.
+    id: 'silent-wait',
+    pattern: '\\bsleep\\s+(?:[6-9]\\d|\\d{3,})(?:\\.\\d+)?\\b|\\bsleep\\s+\\d+[smh]\\b',
+    policy: 'held',
+    reason: 'a long silent sleep is indistinguishable from a hung command; '
+      + 'use wait_for for a remote state, or run_in_background + job_output when the wait itself must be watchable',
+  },
+  {
     id: 'pipe-to-shell',
     pattern: '\\bcurl\\b[^\\n]*\\|\\s*(?:ba|z)?sh\\b',
     policy: 'held',
