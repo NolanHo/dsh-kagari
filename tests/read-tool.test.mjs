@@ -201,6 +201,31 @@ test('waits for a live child and returns the first settlement', async () => {
   })
 })
 
+test('peek returns at once with what a running child is doing', async () => {
+  const events = [
+    { type: 'turn/start', seq: 1, time: 1_000, data: { turn: 1 } },
+    { type: 'tool/call', seq: 2, time: 2_000, data: { turn: 1, step: 1, name: 'bash', arguments: '{"command":"pnpm test"}' } },
+    { type: 'assistant/message', seq: 3, time: 3_000, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'running the suite' }] } } },
+  ]
+  const h = harness({
+    agents: { get: () => ({ status: 'running' }) },
+    sessionPersistence: {
+      open: async () => ({ read: async () => ({ events }), close: async () => {} }),
+    },
+  })
+  const started = Date.now()
+  const out = await h.tool().execute({ subagent_ids: ['child'], peek: true }, exec())
+  // No settlement is coming: a peek must not block on one.
+  assert.ok(Date.now() - started < 2_000)
+  assert.deepEqual(out.running, ['child'])
+  assert.equal(out.results.length, 0)
+  assert.equal(out.timedOut, false)
+  const recent = out.pending[0].recentActivity
+  assert.equal(recent.at(-1).kind, 'assistant')
+  assert.equal(recent.find(entry => entry.kind === 'tool').name, 'bash')
+  assert.match(recent.find(entry => entry.kind === 'tool').text, /pnpm test/)
+})
+
 test('marks the requested child collected when the fact reports a remote id', async () => {
   // An AgentPort terminal fact carries the remote transcript path as its
   // sessionId; the wake ledger is keyed by the child session the caller named.
