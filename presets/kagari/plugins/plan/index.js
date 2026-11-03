@@ -87,7 +87,8 @@ export function apply(ctx) {
             text: 'Not in plan mode: /go ends a plan-mode session and authorizes execution. Nothing changed.',
           }
         }
-        const outcome = ctx.planMode.set(agent, false)
+        // The notice below is the only account of this transition the model needs.
+        const outcome = ctx.planMode.set(agent, false, { narrate: false })
         agent.steer(goalNotice())
         return {
           kind: 'success',
