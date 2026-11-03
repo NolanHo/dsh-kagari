@@ -28,8 +28,8 @@ function harness({ active = true, pending, outcome } = {}) {
         assert.equal(caller, agent)
         return pending === undefined ? { active } : { active, pending }
       },
-      set(caller, next) {
-        setCalls.push({ agent: caller, active: next })
+      set(caller, next, options) {
+        setCalls.push({ agent: caller, active: next, options })
         return outcome ?? 'committed'
       },
     },
@@ -97,6 +97,9 @@ test('/go ends plan mode and hands the goal to the model', async () => {
   assert.equal(h.setCalls.length, 1)
   assert.equal(h.setCalls[0].agent, h.agent)
   assert.equal(h.setCalls[0].active, false)
+  // The goal notice the command steers already accounts for the transition,
+  // so the plan-mode service must not narrate the same switch a second time.
+  assert.deepEqual(h.setCalls[0].options, { narrate: false })
   assert.equal(h.steered.length, 1)
   assert.match(h.steered[0].content[0].text, /create_goal/)
   assert.match(h.steered[0].content[0].text, /execution is authorized/)
