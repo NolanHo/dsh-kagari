@@ -100,6 +100,8 @@ test('/go ends plan mode and hands the goal to the model', async () => {
   assert.equal(h.steered.length, 1)
   assert.match(h.steered[0].content[0].text, /create_goal/)
   assert.match(h.steered[0].content[0].text, /execution is authorized/)
+  // create_goal is refused unless its turn holds a human-authored message.
+  assert.equal(h.steered[0].source.kind, 'user')
 })
 
 test('/go reports an exit that applies from the next step', async () => {

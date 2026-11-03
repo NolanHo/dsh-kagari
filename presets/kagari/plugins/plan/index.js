@@ -48,11 +48,11 @@ function goalNotice() {
         '- Record as you go. Keep a worklog.md beside the spec: one entry per decision, datum, piece of knowledge, insight or artifact, each opening with a minute-precision timestamp and a one-line title, append-only. Figures stay inline, tables under ten rows stay inline, anything longer becomes a referenced file. The owner reads it months later to answer "why did we decide this" — write for that reader, not for a progress bar.',
       ].join('\n'),
     }],
-    source: {
-      kind: 'plugin:kagari-plan',
-      form: 'notice',
-      summary: 'kagari plan: owner ran /go — create a goal and start execution',
-    },
+    // The owner ran /go: this instruction carries their authority, and the goal
+    // tool only accepts `create_goal` from a turn holding a human-authored
+    // message. Attributing it to the owner is what makes that turn human, the
+    // same way DSH marks the text that `/plan on <message>` carries.
+    source: { kind: 'user' },
   }
 }
 
