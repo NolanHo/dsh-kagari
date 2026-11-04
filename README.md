@@ -53,7 +53,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 |---|---|
 | 命令准入 | forbidden 直接拒跑；held 注册成 job 等释放；判定同时供等待探针复用 |
 | Job 观测 | 每个 job 注册即有策略：内容、停滞、超期；模型也可以显式声明预期 |
-| 心跳与结算 | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达 |
+| 心跳与结算 | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达；父会话未物化时由宿主行恢复它并唤醒 |
 | 脚本执行 | `python` / `node` 先落盘再执行，前台有界，后台进 jobs |
 | Plan 模式 | 模型不能退出；owner 的 `/go` 退出并授权执行，同时要求维护 worklog |
 | 长期目标 | `/goal` 与 goal 工具，跨轮次推进，轮次预算有下限 |
@@ -141,7 +141,7 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`，不是设置页。host 侧只有两行：`kagari` 注册 preset，`kagari-compaction` 现在指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上）；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
+配置的落点是 `presets/kagari/agent.cordis.yml`，不是设置页。host 侧有三行：`kagari` 注册 preset，`kagari-wake-supervisor` 负责未物化父会话的自动恢复，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上）；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
 
 ## 依赖方向
 
@@ -153,7 +153,7 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 ## 边界与未实现
 
 - **native 子会话没有 `appendSystem` 槽**：external 角色有，旧 host 上的 internal 角色用 `channel: user`。
-- **父会话未物化时收不到唤醒**：结算留在账本里，下次物化后用 `list(include='pending')` 看到。
+- **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list(include='pending')` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
 - **目录 / retention / 并发 cursor 预算**：上游没有 kagari 需要的一等公民面。
 
@@ -161,10 +161,10 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 
 只写实际跑过的命令与观察到的状态。
 
-- `pnpm test`：267 个测试全部通过（2026-10-29，`node --test`）。
+- `node --test`：296 个测试全部通过（2026-11-04）。其中 `tests/wake-supervisor.test.mjs` 覆盖未物化父会话的恢复、已物化时跳过、无 Session controller 时的回退、并发 tick 去重与恢复失败退避。
 - 本机 `web` profile 把 kagari 选为默认预设，`dsh-agentport` 排在 `dsh-kagari` 之前。
 
-**未验证**：安装烟雾、其它机器与其它 DSH 版本、真实模型质量、Web 卡片截图。
+**未验证**：真实宿主中的自动恢复与唤醒（改动需重启 dsh 后验证）、安装烟雾、其它机器与其它 DSH 版本、真实模型质量、Web 卡片截图。
 
 ## 开发
 

@@ -36,8 +36,42 @@ const DEFAULTS = {
   maxAttempts: 3,
 }
 
+/**
+ * Whether the Session log acknowledged an enqueued wake.
+ *
+ * The host's inbox splice is visible to the model as soon as the loop claims
+ * it; only the persistence flush proves it survives a crash. A composition
+ * without the `sessions` service cannot acknowledge, so it proceeds.
+ */
+async function acknowledge(ctx, parent) {
+  const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
+  if (typeof sessions?.flush !== 'function') return true
+  try {
+    return await sessions.flush(parent.session) !== false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Serialize delivery across the ticks one process runs: the preset mounts this
+ * plugin per Agent and the host supervisor runs a second tick, so two loops
+ * must never both enqueue the same settlement.
+ */
+let delivering = false
+
 /** One data-only wake pass; exported for tests and for a caller-owned tick. */
 export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
+  if (delivering) return []
+  delivering = true
+  try {
+    return await deliverDue(ctx, ledger, settings)
+  } finally {
+    delivering = false
+  }
+}
+
+async function deliverDue(ctx, ledger, settings) {
   try {
     ledger.flush()
   } catch {
@@ -77,10 +111,19 @@ export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
       // delivery error, even if the backoff write itself succeeded.
       break
     }
-    // One successful enqueue is terminal: the message is durable in the
-    // parent's inbox and host dedupe only covers still-pending messages.
-    // A persistence failure here must NOT be counted as an enqueue failure;
-    // keep the in-memory `delivered` state and let flush retry the write.
+    // The ledger records `delivered` only once the Session log acknowledges
+    // the message. A crash in between re-delivers the settlement on the next
+    // boot (at-least-once); recording it earlier would lose the wake instead.
+    if (!await acknowledge(ctx, parent)) {
+      try {
+        ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 })
+      } catch {
+        ledger.markDirty()
+      }
+      // The message is already in the inbox; stop before its retry could race
+      // the next delivery pass.
+      break
+    }
     try {
       ledger.markDelivered(entry)
     } catch {
