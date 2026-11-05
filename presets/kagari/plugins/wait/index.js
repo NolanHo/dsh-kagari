@@ -770,6 +770,8 @@ export function apply(ctx) {
       }
       const timeoutMs = boundedInteger(args.timeout_ms, DEFAULT_TIMEOUT_MS, 0, MAX_TIMEOUT_MS, 'timeout_ms')
       const intervalMs = boundedInteger(args.interval_ms, DEFAULT_INTERVAL_MS, MIN_INTERVAL_MS, MAX_INTERVAL_MS, 'interval_ms')
+      /** Current poll delay; starts at the floor and backs off to `intervalMs`. */
+      let pollMs = Math.min(intervalMs, MIN_INTERVAL_MS)
       const agent = exec.agent
       if (agent === undefined) throw invalid('requires a calling agent')
       const cwd = await ctx.workingDirectory.ensure(agent, exec.signal)
@@ -939,8 +941,12 @@ export function apply(ctx) {
         }
         const left = timeoutMs - (Date.now() - started)
         if (left <= 0) return result(false, { timedOut: true })
-        const outcome = await delay(Math.min(intervalMs, left), exec.signal)
+        const outcome = await delay(Math.min(pollMs, left), exec.signal)
         if (outcome === 'aborted') return result(false, { aborted: true })
+        // Back off from the floor to the caller's interval: a condition that
+        // becomes true shortly after a poll should not wait a full default
+        // interval, and a long wait should not poll at the floor either.
+        pollMs = Math.min(intervalMs, pollMs * 2)
       }
     },
   })

@@ -509,6 +509,21 @@ test('stops when the unless guard is satisfied before the condition', async () =
   assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessMatched, true)
 })
 
+test('a condition that becomes true shortly after a poll does not wait the full interval', async () => {
+  // The default interval is 5s. Polling at the floor first and backing off means
+  // a short wait resolves in a few hundred milliseconds instead of five seconds.
+  const dir = mkdtempSync(join(tmpdir(), 'wait-adaptive-'))
+  const target = join(dir, 'ready')
+  setTimeout(() => writeFileSync(target, 'ok'), 400)
+  const h = harness()
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'file', path: target, exists: true },
+  }, exec())
+  assert.equal(out.satisfied, true)
+  assert.ok(out.waitedMs < 2_000, `expected a fast resolve, waited ${out.waitedMs}ms`)
+  rmSync(dir, { recursive: true, force: true })
+})
+
 test('producer declares liveness with the natural polarity', async () => {
   // A wait on a dead producer can never be satisfied: `producer` states what
   // must stay alive, so the wait ends as soon as that thing is gone.
