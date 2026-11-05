@@ -384,8 +384,7 @@ export function apply(ctx) {
         subagent_ids: {
           type: 'array',
           items: { type: 'string' },
-          minItems: 1,
-          description: 'Direct child session ids to read; watched concurrently, first settlement returns.',
+          description: 'Direct child session ids to read (at least one); watched concurrently, first settlement returns.',
         },
         timeout_ms: {
           type: 'integer',
@@ -471,19 +470,6 @@ export function apply(ctx) {
             items: {
               type: 'object',
               additionalProperties: false,
-              recentActivity: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    at: { type: 'number' },
-                    kind: { type: 'string' },
-                    name: { type: 'string' },
-                    text: { type: 'string' },
-                  },
-                },
-              },
               required: ['sessionId', 'toolCallsSinceLastRead', 'settled'],
               properties: {
                 sessionId: { type: 'string' },
@@ -491,6 +477,19 @@ export function apply(ctx) {
                 idleMs: { type: 'integer' },
                 toolCallsSinceLastRead: { type: 'integer' },
                 settled: { type: 'boolean' },
+                recentActivity: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      at: { type: 'number' },
+                      kind: { type: 'string' },
+                      name: { type: 'string' },
+                      text: { type: 'string' },
+                    },
+                  },
+                },
               },
             },
           },
