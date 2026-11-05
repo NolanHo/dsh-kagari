@@ -405,6 +405,39 @@ function prepareCommand(ctx, condition, exec, cwd, owner = 'condition') {
  * probe does). `sleep` is rejected: a scheduler delay always satisfies, so it
  * would end every wait immediately.
  */
+/**
+ * Turn a `producer` declaration into the `unless` guard the poll loop already
+ * understands. `producer` states what must stay ALIVE, which is the natural
+ * reading of a liveness check; `unless` states when to stop, which for a
+ * command means writing the negation by hand. The process and pid forms map
+ * directly (their probe is already satisfied by absence), a command form is
+ * inverted here, and a missing `host` is inherited from the condition so a
+ * remote wait declares the machine once.
+ * @param condition - the primary condition, source of the inherited host.
+ * @param producer - the caller's liveness declaration.
+ * @returns the equivalent `unless` condition.
+ */
+function normalizeProducer(condition, producer) {
+  if (producer === null || typeof producer !== 'object' || Array.isArray(producer)) {
+    throw invalid('"producer" must be a condition object')
+  }
+  if (producer.kind !== 'process' && producer.kind !== 'pid' && producer.kind !== 'command') {
+    throw invalid('"producer.kind" must be one of process, pid, command')
+  }
+  const host = producer.host ?? condition.host
+  const withHost = value => (host === undefined ? value : { ...value, host })
+  if (producer.kind === 'command') {
+    const command = requireString(producer, 'command', 'producer')
+    // Alive is exit 0; the guard must be satisfied by the opposite, so the
+    // wrapper flips the status rather than asking the model to.
+    return withHost({
+      kind: 'command',
+      command: `if ${command}\n then false; else true; fi`,
+    })
+  }
+  return withHost({ ...producer })
+}
+
 function prepareGuard(ctx, guard, exec, cwd) {
   if (guard === null || typeof guard !== 'object' || Array.isArray(guard)) {
     throw invalid('"unless" must be a condition object')
@@ -582,6 +615,19 @@ function parameters() {
         description: 'The external state to reach. Every stated clause must hold.',
         oneOf: CONDITION_KINDS.map(kind => variants[kind]),
       },
+      producer: {
+        description: 'Preferred liveness declaration: the thing whose death makes further waiting pointless. Supply `{kind: "process", pattern}` or `{kind: "pid", pid}` for a process that must stay alive, or `{kind: "command", command}` where exit 0 means STILL ALIVE. `host` is inherited from `condition`, so a remote wait names the machine once. When the producer disappears the wait stops at once instead of burning the budget, reports `unlessMatched: true` (and `unlessLast`), and re-reads the condition once so state written just before the death still counts. A producer that cannot answer three times in a row stops the wait with `unlessUnanswered: true`. Mutually exclusive with `unless`, which declares the same exit condition with the opposite polarity.',
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          kind: { type: 'string', enum: ['process', 'pid', 'command'] },
+          pattern: { type: 'string' },
+          pid: { type: 'integer' },
+          command: { type: 'string' },
+          host: { type: 'string' },
+        },
+        required: ['kind'],
+      },
       unless: {
         description: 'Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A command guard answers when it exits 0 or 1, or when it exits with the status declared in `expectExit`; a signal-death status is not an answer. A command guard whose probe fails to start, runs out of time, or answers none of those is a broken probe, not a negative. A broken probe proves nothing about the producer — it never counts as a match — and after three broken probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.',
         oneOf: GUARD_KINDS.map(kind => variants[kind]),
@@ -647,7 +693,8 @@ export function apply(ctx) {
     description:
       'Block one call until external state holds, polling internally: a file appears/grows/contains text, a probe command exits or matches, a process exits, or a fixed delay elapses. '
       + 'A probe command answers through its exit code (let the probe decide: `grep -q`, `curl -sf`, `test -f`) or through stdout: trailing whitespace is ignored for matching, so `^200$` matches `200\\n`, and `contains` also ignores the whitespace layout inside. '
-      + 'An optional `unless` guard (file, command, pid, or process) matches when the producer is gone and ends the wait; the condition is re-read once and only an answered, in-budget match still counts as satisfied, otherwise the result is `unlessMatched` instead of a timeout. A guard that cannot answer three times in a row ends the wait as `unlessUnanswered`, because an unobservable exit condition must not consume the whole budget. '
+      + 'Name what must stay alive with `producer` (`{kind:"process",pattern}`, `{kind:"pid",pid}`, or `{kind:"command",command}` where exit 0 means alive), which inherits `condition.host`: the wait then stops the moment that thing dies instead of burning the budget, because a wait on a dead producer can never be satisfied. '
+      + 'An optional `unless` guard (file, command, pid, or process) is the same mechanism with the inverted polarity — it matches when the producer is gone and ends the wait; the condition is re-read once and only an answered, in-budget match still counts as satisfied, otherwise the result is `unlessMatched` instead of a timeout. A guard that cannot answer three times in a row ends the wait as `unlessUnanswered`, because an unobservable exit condition must not consume the whole budget. '
       + 'The scheduler owns the wait: this creates no background job and sends no completion notice. Use it instead of `sleep` + probe loops or repeated background commands. '
       + 'A timeout is a normal result (`satisfied:false`, `timedOut:true`), and every result carries the bounded last observation.',
     parameters: parameters(),
@@ -749,17 +796,28 @@ export function apply(ctx) {
         }
       }
 
+      if (args.unless !== undefined && args.producer !== undefined) {
+        throw invalid('supply either "producer" or "unless", not both: they declare the same exit condition')
+      }
+      // `producer` is the natural form of the liveness guard; normalize it into
+      // the shape the poll loop already runs so there is one implementation.
+      const guardSpec = args.producer === undefined
+        ? args.unless
+        : normalizeProducer(condition, args.producer)
       if (args.unless !== undefined && kind === 'sleep') {
         throw invalid('"unless" cannot guard a sleep condition: a sleep has no polls to check it against')
       }
+      if (args.producer !== undefined && kind === 'sleep') {
+        throw invalid('"producer" cannot guard a sleep condition: a sleep has no polls to check it against')
+      }
       const probe = prepareWaiter(ctx, condition, exec, cwd)
-      const guard = args.unless === undefined ? undefined : prepareGuard(ctx, args.unless, exec, cwd)
+      const guard = guardSpec === undefined ? undefined : prepareGuard(ctx, guardSpec, exec, cwd)
       // A command guard may declare the status it treats as its answer; that
       // declaration decides whether the probe answered (curl 7 for a refused
       // connection is a verdict when the guard says so).
-      const guardExpectedExit = args.unless?.kind === 'command'
-        && typeof args.unless.expectExit === 'number'
-        ? args.unless.expectExit
+      const guardExpectedExit = guardSpec?.kind === 'command'
+        && typeof guardSpec.expectExit === 'number'
+        ? guardSpec.expectExit
         : undefined
       if (probe === undefined) {
         attempts = 1
