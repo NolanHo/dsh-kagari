@@ -509,6 +509,64 @@ test('stops when the unless guard is satisfied before the condition', async () =
   assert.equal(h.tools.get('wait_for').output.presentationMeta({}, out).unlessMatched, true)
 })
 
+test('producer declares liveness with the natural polarity', async () => {
+  // A wait on a dead producer can never be satisfied: `producer` states what
+  // must stay alive, so the wait ends as soon as that thing is gone.
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60)'], { stdio: 'ignore' })
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'grep -c "step: 12" run.log', expectExit: 0 },
+    producer: { kind: 'pid', pid: child.pid },
+    timeout_ms: 5_000,
+    interval_ms: 40,
+  }, exec())
+  assert.equal(out.satisfied, false)
+  assert.equal(out.unlessMatched, true, 'reported through the guard fields it maps to')
+  assert.equal(out.timedOut, false)
+  assert.ok(out.waitedMs < 5_000)
+})
+
+test('a command producer is inverted, so exit 0 means still alive', async () => {
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }, { exitCode: 0, stdout: 'ALIVE' }] })
+  const out = await h.tools.get('wait_for').execute({
+    condition: { kind: 'file', path: 'never-appears.log', exists: true },
+    producer: { kind: 'command', command: 'pgrep -f tinker-gateway', host: 'mint-dev-2900x-worker-1' },
+    timeout_ms: 300,
+    interval_ms: 20,
+  }, exec())
+  const guardRun = h.runs.at(-1)
+  // The wrapper flips the status, so the caller never writes the negation.
+  assert.match(guardRun.command, /then false; else true; fi/)
+  assert.match(guardRun.command, /pgrep -f tinker-gateway/)
+  assert.equal(out.unlessMatched, true, 'exit 0 meant alive, which is not a match')
+  assert.equal(out.satisfied, false)
+})
+
+test('producer inherits the condition host so the machine is named once', async () => {
+  const h = harness({ results: [{ exitCode: 1, stdout: '' }, { exitCode: 0, stdout: 'ALIVE' }] })
+  await h.tools.get('wait_for').execute({
+    condition: { kind: 'command', command: 'true', host: 'mint-dev-2900x-worker-1' },
+    producer: { kind: 'process', pattern: 'tinker-gateway' },
+    timeout_ms: 300,
+    interval_ms: 20,
+  }, exec())
+  const guardRun = h.runs.at(-1)
+  assert.match(guardRun.command, /mint-dev-2900x-worker-1/, 'the producer probe runs on the condition host')
+})
+
+test('producer and unless cannot both be supplied', async () => {
+  const h = harness()
+  await assert.rejects(
+    () => h.tools.get('wait_for').execute({
+      condition: { kind: 'pid', pid: 1 },
+      unless: { kind: 'pid', pid: 2 },
+      producer: { kind: 'pid', pid: 3 },
+      timeout_ms: 100,
+    }, exec()),
+    /either "producer" or "unless"/,
+  )
+})
+
 test('gives up when the unless guard cannot answer', async () => {
   // An unreachable host answers nothing. Three dead guard probes must end the
   // wait: an unobservable exit condition must not consume the whole budget.
