@@ -37,7 +37,9 @@ function harness({ resolve, hasController = true, live = false } = {}) {
       return { agent: parent }
     },
   }
+  const handlers = new Map()
   const ctx = {
+    on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name) },
     effect(run) { run(); return () => {} },
     agents: { get: id => liveAgents.get(id) },
     sessionPersistence: {},
@@ -48,7 +50,10 @@ function harness({ resolve, hasController = true, live = false } = {}) {
     logger: { warn() {} },
   }
   const api = apply(ctx, { tickMs: 1e9, graceMs: 0 })
-  return { ledger, api, ctx, resolved, delivered, liveAgents, parent }
+  return {
+    ledger, api, ctx, resolved, delivered, liveAgents, parent,
+    fire: (name, ...args) => handlers.get(name)?.(...args),
+  }
 }
 
 function pending(ledger, settledAt = Date.now() - 60_000) {
@@ -126,6 +131,23 @@ test('joins one in-flight resume across concurrent ticks', async () => {
 
   assert.deepEqual(h.resolved, ['parent-1'])
   assert.equal(results.flat().filter(id => id === 'child-1').length, 1, 'one delivery for one settlement')
+})
+
+test('records a host settlement notice for a Session no preset listener covers', async () => {
+  const h = harness()
+  const entry = pending(h.ledger)
+  const notice = {
+    role: 'user',
+    id: 'notice-1',
+    content: [{ type: 'text', text: 'settled' }],
+    source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'child-1' },
+  }
+
+  h.fire('agent/inbox/inserted', { agent: h.parent, message: notice })
+
+  assert.equal(entry.status, 'collected', 'the host notice collects the fallback entry')
+  assert.deepEqual(await h.api.tick(), [], 'the fallback wake is suppressed')
+  assert.equal(h.delivered.length, 0)
 })
 
 test('backs off after a failed resume instead of retrying every tick', async () => {

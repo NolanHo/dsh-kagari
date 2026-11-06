@@ -153,7 +153,7 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 ## 边界与未实现
 
 - **native 子会话没有 `appendSystem` 槽**：external 角色有，旧 host 上的 internal 角色用 `channel: user`。
-- **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list(include='pending')` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。
+- **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list(include='pending')` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。宿主对结算通知的去重记账也在这条宿主行上完成：会话即使之后切换到别的 preset，兜底唤醒也不会与已送达的通知重复。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
 - **目录 / retention / 并发 cursor 预算**：上游没有 kagari 需要的一等公民面。
 

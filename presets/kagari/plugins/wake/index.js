@@ -6,10 +6,11 @@
  * settlement uncollected with nothing to wake the parent. Spawn uses parent
  * delivery, so the manager normally pushes the notice itself; this plugin
  * keeps a durable ledger for the miss and a data-only tick that wakes the
- * parent with a deterministic message id. A delivered host notice marks the
- * settlement collected, so the fallback never repeats it; when the parent is
- * blocked in `subagent_read` for that child, the read result is the harvest and
- * the duplicate notice is removed from the inbox before the next step.
+ * parent with a deterministic message id. The host supervisor records every
+ * delivered host notice in the same ledger, so the fallback never repeats it
+ * even when the parent's preset was switched away from kagari; when the parent
+ * is blocked in `subagent_read` for that child, the read result is the harvest
+ * and the duplicate notice is removed from the inbox before the next step.
  *
  * The tally cannot rely on `subagent/end` alone: a continuable child's later
  * turns publish no manager lifecycle edge. Each tick also reads the unread
@@ -168,10 +169,11 @@ export function apply(ctx, config = {}) {
   }), 'kagari-wake.start')
 
   /**
-   * A host settlement notice proves the parent was told. Record that delivery
-   * as collected so the durable fallback cannot repeat the same settlement.
-   * The notice insertion time is the delivery boundary; the child's own log
-   * observations at or before it are skipped.
+   * A settlement notice inserted while a `subagent_read` is in flight is
+   * redundant once that call returns the child: remember its ids so the
+   * post-execute step can harvest them. Recording the delivery itself belongs
+   * to the host supervisor, which also sees notices for a Session whose preset
+   * was switched away from kagari.
    */
   ctx.effect(() => ctx.on('agent/inbox/inserted', ({ agent, message }) => {
     const source = message?.source
@@ -184,13 +186,6 @@ export function apply(ctx, config = {}) {
       const queued = call.notices.get(childId) ?? []
       queued.push(message.id)
       call.notices.set(childId, queued)
-    }
-    try {
-      ledger.recordHostNotice(parentId, childId)
-    } catch (error) {
-      // The notice itself reached the parent; losing the ledger update only
-      // risks one redundant fallback wake, which the next read clears.
-      ctx.logger?.warn?.('kagari-wake: host notice could not be recorded', error)
     }
   }), 'kagari-wake.host-notice')
 

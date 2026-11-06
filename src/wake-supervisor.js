@@ -97,6 +97,30 @@ export function apply(ctx, config = {}) {
     return await wakeTick(ctx, ledger, settings)
   }
 
+  /**
+   * Record every host settlement notice process-wide.
+   *
+   * The preset-local listener exists only while the parent's current preset is
+   * kagari. A Session switched to another preset still owns ledger entries and
+   * still receives this supervisor's fallback wake, so recording here keeps
+   * "the host already told the parent" true for every composition and stops
+   * the duplicate wake.
+   */
+  ctx.effect(() => ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+    const source = message?.source
+    if (source?.kind !== 'subagent-settled') return
+    const childId = source.senderSessionId
+    const parentId = agent?.id
+    if (typeof childId !== 'string' || typeof parentId !== 'string') return
+    try {
+      ledger.recordHostNotice(parentId, childId)
+    } catch (error) {
+      // The notice itself reached the parent; losing the ledger update only
+      // risks one redundant fallback wake, which the next read clears.
+      ctx.logger?.warn?.('kagari-wake-supervisor: host notice could not be recorded', error)
+    }
+  }), 'kagari-wake-supervisor.host-notice')
+
   const timer = setInterval(() => { tick().catch(() => {}) }, settings.tickMs)
   timer.unref?.()
   ctx.effect(() => () => clearInterval(timer), 'kagari-wake-supervisor.timer')

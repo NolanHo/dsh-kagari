@@ -6,6 +6,7 @@ import { WakeLedger, __setSharedLedger, wakeMessageId } from '../presets/kagari/
 import { ChildWatchStore, __setSharedWatches, sharedWatches } from '../presets/kagari/plugins/lib/watch.js'
 import { ScanIndex, __setSharedScanIndex, sharedScanIndex } from '../presets/kagari/plugins/lib/scan-index.js'
 import { apply, wakeTick } from '../presets/kagari/plugins/wake/index.js'
+import { apply as applyWakeSupervisor } from '../src/wake-supervisor.js'
 import { tempPath } from './tmp-path.mjs'
 
 __setSharedWatches(new ChildWatchStore(tempPath('kagari-watches-wake.json')))
@@ -42,7 +43,16 @@ function harness({ failDelivery = false, events = [] } = {}) {
   }
   const child = { id: 'child-1', session: { header: { parentSession: 'parent-1' } } }
   const ctx = {
-    on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name) },
+    on(name, handler) {
+      const list = handlers.get(name) ?? []
+      list.push(handler)
+      handlers.set(name, list)
+      return () => {
+        const current = handlers.get(name)
+        const index = current === undefined ? -1 : current.indexOf(handler)
+        if (index >= 0) current.splice(index, 1)
+      }
+    },
     effect(run) { run(); return () => {} },
     agents: { get: id => id === 'parent-1' ? parent : id === 'child-1' ? child : undefined },
     sessionPersistence: {
@@ -56,6 +66,9 @@ function harness({ failDelivery = false, events = [] } = {}) {
     },
   }
   const api = apply(ctx, { tickMs: 1e9, graceMs: 0 })
+  // The host row records every settlement notice; the preset keeps only the
+  // read-harvest queue. Mount both, as the shipped composition does.
+  applyWakeSupervisor(ctx, { tickMs: 1e9, graceMs: 0 })
   return {
     ctx,
     api,
@@ -64,7 +77,11 @@ function harness({ failDelivery = false, events = [] } = {}) {
     removed,
     parent,
     enqueueCalls: () => enqueueCalls,
-    fire: (name, ...args) => handlers.get(name)?.(...args),
+    fire: (name, ...args) => {
+      let result
+      for (const handler of handlers.get(name) ?? []) result = handler(...args)
+      return result
+    },
   }
 }
 
