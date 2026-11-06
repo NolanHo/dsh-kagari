@@ -29,6 +29,10 @@
       agents' conclusions.
       Model dispatch: default reviewer/consult to gpt-6.1-sol; use
       claude-opus-5.5 only when the user explicitly requests Opus 5.5.
+      Spawn modes: named role, or role-less spawn({ prompt, model? }). A
+      role's model is a default; override it with any same-backend alias
+      unless the role declares allowedModels. The role backend is fixed;
+      use role-less spawn or a separate role for another backend.
 
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
@@ -79,6 +83,9 @@
   name: '@deepseek-ai/dsh-tool-goal'
   config:
     minGoalRounds: 200
+- id: kagari-goal-resume
+  name: ./plugins/goal-resume/index.js
+
 
 # ── plan mode ───────────────────────────────────────────────────────────────
 
@@ -154,6 +161,7 @@
       - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: high }
       - { alias: macaron-v1-venti, provider: macaronai, model: macaron-v1.1-venti, reasoningEffort: high }
       - { alias: gpt-6.1-sol, backend: agentport:codex, model: gpt-6.1-sol, reasoningEffort: high }
+      - { alias: gpt-6-astra, backend: agentport:codex, model: gpt-6-astra, reasoningEffort: high }
       - { alias: claude-opus-5.5, backend: agentport:omp, model: claude-opus-5.5, reasoningEffort: high }
     # Role sources resolve against rolesRoot; the prompt content lives in the
     # fork spawn provider's systemPrompt capability, `channel: user` works on
@@ -189,14 +197,12 @@
         source: subagents/reviewer
         backend: agentport:codex
         model: gpt-6.1-sol
-        allowedModels: [gpt-6.1-sol]
         reasoningEffort: high
         channel: appendSystem
         description: 代码变更的独立只读审查——正确性与需求符合度；gpt-6.1-sol（codex 后端），复杂变更与 consult 两塔并行
       consult:
         backend: agentport:codex
         model: gpt-6.1-sol
-        allowedModels: [gpt-6.1-sol]
         reasoningEffort: high
         channel: appendSystem
         description: 专家顾问——只读、证据先行的疑难会诊；gpt-6.1-sol（codex 后端），复杂变更与 reviewer 两塔并行；返回结论/证据/未知/验证步骤

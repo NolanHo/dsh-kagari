@@ -31,7 +31,7 @@ test('loads the shipped role registry from relative sources', { skip: !existsSyn
   assert.equal(reviewer.reasoningEffort, 'high')
   assert.equal(roles.has('reviewer_claude'), false)
 
-  assert.deepEqual(reviewer.allowedModels, ['gpt-6.1-sol'])
+  assert.equal(reviewer.allowedModels, undefined)
   assert.match(reviewer.description, /gpt-6\.1-sol/)
   assert.match(reviewer.description, /两塔并行/)
 
@@ -40,13 +40,14 @@ test('loads the shipped role registry from relative sources', { skip: !existsSyn
   assert.equal(consult.channel, 'appendSystem')
   assert.equal(consult.model, 'gpt-6.1-sol')
   assert.equal(consult.reasoningEffort, 'high')
-  assert.deepEqual(consult.allowedModels, ['gpt-6.1-sol'])
+  assert.equal(consult.allowedModels, undefined)
   assert.match(consult.description, /gpt-6\.1-sol/)
   assert.match(consult.description, /两塔并行/)
   assert.match(consult.prompt, /只读/)
   assert.match(consult.prompt, /证据/)
 
   assert.equal(models.get('gpt-6.1-sol').backend, 'agentport:codex')
+  assert.equal(models.get('gpt-6-astra').backend, 'agentport:codex')
   assert.equal(models.get('claude-opus-5.5').backend, 'agentport:omp')
   assert.equal(roles.get('roundtable').model, 'deepseek-v4-pro')
 
@@ -111,7 +112,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 11)
+  assert.equal(local.length, 12)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
@@ -124,6 +125,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
   assert.ok(local.some(url => url.endsWith('/plugins/spawn/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/control/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/plan/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/goal-resume/index.js')))
 })
 
 test('evaluates !!js scalars in the preset source', () => {
