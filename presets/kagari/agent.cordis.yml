@@ -57,6 +57,10 @@
 
 - id: tool-fs
   name: '@deepseek-ai/dsh-tool-fs'
+  config:
+    # Codex-style multi-file patches beside edit. The observation policy still
+    # requires a prior read and an unchanged version for every operation.
+    applyPatch: true
 
 - id: tool-fs-search
   name: '@deepseek-ai/dsh-tool-fs-search'
