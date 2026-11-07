@@ -57,6 +57,7 @@ export class BridgeAgent implements Agent {
 	readonly session: Session;
 	readonly inbox: AgentPortInbox;
 	readonly ctx: Context;
+	readonly model: Agent["model"];
 
 	#adapter: ExternalAdapter;
 	#remote: ExternalSession;
@@ -84,7 +85,25 @@ export class BridgeAgent implements Agent {
 		this.#adapter = adapter;
 		this.#remote = remote;
 		this.#runtime = runtime;
-		this.options = { provider: "agentport", model: adapter.id };
+		this.options = { provider: "agentport", model: runtime.model ?? adapter.id };
+		this.model = {
+			current: () => {
+				const { provider, model, reasoningEffort } = this.options;
+				return provider !== undefined && model !== undefined
+					? {
+						provider,
+						model,
+						...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+					}
+					: undefined;
+			},
+			select: (selection) => {
+				this.options.provider = selection.provider;
+				this.options.model = selection.model;
+				this.options.reasoningEffort = selection.reasoningEffort;
+				this.session.append("model/selection", selection);
+			},
+		};
 		this.inbox = new AgentPortInbox();
 		this.#scope = createScope(base, this);
 		this.ctx = this.#scope.ctx.extend({ agent: this });
