@@ -243,6 +243,7 @@ export class AgentPortService {
 				throw new Error(`agentport: child "${session.id}" was disposed before publication`);
 			}
 			live.detachSession = agent.ctx.sessions.enter(session);
+			agent.ctx.sessions.announce(session);
 			session.append("subagent/descriptor", descriptor);
 			const prompt: AgentPortPromptSnapshot = request.prompt ?? {
 				user: request.content ?? [{ type: "text", text: request.task }],
@@ -252,7 +253,6 @@ export class AgentPortService {
 				runtime: runtimeSnapshot(request.runtime),
 				...(request.harness === undefined ? {} : { harness: request.harness }),
 			});
-			agent.ctx.sessions.announce(session);
 			live.detachAgent = this.#ctx.agents.register(agent);
 			this.#watchActivity(live);
 			live.published = true;
