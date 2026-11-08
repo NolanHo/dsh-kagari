@@ -70,6 +70,11 @@
 - id: tool-jobs
   name: '@deepseek-ai/dsh-tool-jobs'
 
+# Scheduled follow-ups: the host `schedule` service is mounted by the Web bundle;
+# this row is the model-facing surface (schedule_create/edit/list/view).
+- id: tool-schedule
+  name: '@deepseek-ai/dsh-tool-schedule'
+
 # ── skills (surface only; content lives in the harness) ─────────────────────
 
 - id: skill-filesystem

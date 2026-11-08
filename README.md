@@ -54,6 +54,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 命令准入 | forbidden 直接拒跑；held 注册成 job 等释放；判定同时供等待探针复用 |
 | Job 观测 | 每个 job 注册即有策略：内容、停滞、超期；模型也可以显式声明预期 |
 | 心跳与结算 | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达；父会话未物化时由宿主行恢复它并唤醒 |
+| 定时任务 | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存 |
 | 脚本执行 | `python` / `node` 先落盘再执行，前台有界，后台进 jobs |
 | Plan 模式 | 模型不能退出；owner 的 `/go` 退出并授权执行，同时要求维护 worklog |
 | 长期目标 | `/goal` 与 goal 工具，跨轮次推进，轮次预算有下限 |
