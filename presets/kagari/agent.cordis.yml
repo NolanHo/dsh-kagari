@@ -91,9 +91,14 @@
 - id: tool-goal
   name: '@deepseek-ai/dsh-tool-goal'
   config:
-    minGoalRounds: 200
+    minGoalRounds: 256
 - id: kagari-goal-resume
   name: ./plugins/goal-resume/index.js
+
+# The host driver owns goal continuation and renders `Round: N/M` into it;
+# this row rewrites that message so the model sees the objective, not the budget.
+- id: kagari-goal-prompt
+  name: ./plugins/goal-prompt/index.js
 
 
 # ── plan mode ───────────────────────────────────────────────────────────────
