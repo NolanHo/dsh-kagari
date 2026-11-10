@@ -56,7 +56,7 @@ function goalNotice(codexPrimary = false) {
         codexPrimary
           ? '- Keep the goal and worklog discipline: the goal carries the work across rounds; record decisions, data and artifacts in worklog.md beside the spec.'
           : null,
-        '- Record as you go. Keep a worklog.md beside the spec: one entry per decision, datum, piece of knowledge, insight or artifact, each opening with a minute-precision timestamp and a one-line title, append-only. Figures stay inline, tables under ten rows stay inline, anything longer becomes a referenced file. The owner reads it months later to answer "why did we decide this" — write for that reader, not for a progress bar.',
+        '- Record as you go in a worklog.md beside the spec: one entry per decision, datum, piece of knowledge, insight or artifact, each opening with a minute-precision timestamp and a one-line title. It is the retrospective and audit trail the owner reads later, so the file is append-only: never rewrite it, and the harness refuses a write or edit that would drop existing text — a correction is a new entry. Figures stay inline, tables under ten rows stay inline, anything longer becomes a referenced file. The owner reads it months later to answer "why did we decide this" — write for that reader, not for a progress bar.',
       ].filter(line => line !== null).join('\n'),
     }],
     // The owner ran /go: this instruction carries their authority, and the goal

@@ -112,7 +112,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 13)
+  assert.equal(local.length, 14)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
@@ -123,6 +123,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
   assert.ok(local.some(url => url.endsWith('/plugins/notify/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/wait/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/goal-prompt/index.js')))
+  assert.ok(local.some(url => url.endsWith('/plugins/worklog-guard/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/spawn/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/control/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/plan/index.js')))
