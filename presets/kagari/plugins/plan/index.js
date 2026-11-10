@@ -46,7 +46,7 @@ function goalNotice(codexPrimary = false) {
         codexPrimary
           ? 'kagari plan: the owner ran /goplus — plan mode is over, execution is authorized, and this session runs codex-primary.'
           : 'kagari plan: the owner ran /go — plan mode is over and execution is authorized.',
-        "- Create the goal now: call create_goal with an objective that opens with the spec file's path, names the spec as the governing contract to follow and re-read at the start of every round, and then states the motivation — what the work is for and what not doing it costs. The objective is replayed in every automatic round, so that path is how the contract survives compaction.",
+        "- Create the goal now: call create_goal with an objective that opens with the spec file's path, names the spec as the governing contract to follow and to consult whenever you are unsure rather than trusting your memory of it, and then states the motivation — what the work is for and what not doing it costs. The objective is replayed in every automatic round, so that path is how the contract survives compaction.",
         codexPrimary
           ? '- Implementation goes to codex, not to you: hand each piece over with spawn(model: "gpt-6.1-sol") and a self-contained brief — it sees none of this conversation and has no kagari tools.'
           : '- Then execute the plan. The goal carries the work forward without the owner prompting each round; return to them on completion or a real blocker.',

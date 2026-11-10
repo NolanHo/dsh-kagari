@@ -105,7 +105,9 @@ test('/go ends plan mode and hands the goal to the model', async () => {
   assert.match(h.steered[0].content[0].text, /create_goal/)
   assert.match(h.steered[0].content[0].text, /execution is authorized/)
   assert.match(h.steered[0].content[0].text, /spec file's path/, 'the objective must carry the contract path')
-  assert.match(h.steered[0].content[0].text, /governing contract/) 
+  assert.match(h.steered[0].content[0].text, /governing contract/)
+  assert.match(h.steered[0].content[0].text, /whenever you are unsure/, 'the spec is consulted on doubt, not on a cadence')
+  assert.doesNotMatch(h.steered[0].content[0].text, /re-read at the start of every round/)
   // create_goal is refused unless its turn holds a human-authored message.
   assert.equal(h.steered[0].source.kind, 'user')
 })
