@@ -33,7 +33,7 @@ const EXIT_REFUSED = [
   '- Present the plan as a reply (or keep it in the spec file) and name what is still open and what you need the owner to decide; do not call this tool again.',
   '- The owner ends plan mode with /go (or /goplus to run this session codex-primary) once they have read and approved the plan.'
   + ' That command is the authorization to execute.',
-  '- After it, create the goal with create_goal before the first executing step.',
+  '- After it, create the goal with `goal(action: "set")` before the first executing step.',
 ].join('\n')
 
 function goalNotice(codexPrimary = false) {
@@ -46,7 +46,7 @@ function goalNotice(codexPrimary = false) {
         codexPrimary
           ? 'kagari plan: the owner ran /goplus — plan mode is over, execution is authorized, and this session runs codex-primary.'
           : 'kagari plan: the owner ran /go — plan mode is over and execution is authorized.',
-        "- Create the goal now: call create_goal with an objective that opens with the spec file's path, names the spec as the governing contract to follow and to consult whenever you are unsure rather than trusting your memory of it, and then states the motivation — what the work is for and what not doing it costs. The objective is replayed in every automatic round, so that path is how the contract survives compaction.",
+        "- Create the goal now: call `goal` with action `set` and an objective that opens with the spec file's path, names the spec as the governing contract to follow and to consult whenever you are unsure rather than trusting your memory of it, and then states the motivation — what the work is for and what not doing it costs. The objective is replayed in every automatic round, so that path is how the contract survives compaction.",
         codexPrimary
           ? '- Implementation goes to codex, not to you: hand each piece over with spawn(model: "gpt-6.1-sol") and a self-contained brief — it sees none of this conversation and has no kagari tools.'
           : '- Then execute the plan. The goal carries the work forward without the owner prompting each round; return to them on completion or a real blocker.',
@@ -59,10 +59,10 @@ function goalNotice(codexPrimary = false) {
         '- Record as you go in a worklog.md beside the spec: one entry per decision, datum, piece of knowledge, insight or artifact, each opening with a minute-precision timestamp and a one-line title. It is the retrospective and audit trail the owner reads later, so the file is append-only: never rewrite it, and the harness refuses a write or edit that would drop existing text — a correction is a new entry. Figures stay inline, tables under ten rows stay inline, anything longer becomes a referenced file. The owner reads it months later to answer "why did we decide this" — write for that reader, not for a progress bar.',
       ].filter(line => line !== null).join('\n'),
     }],
-    // The owner ran /go: this instruction carries their authority, and the goal
-    // tool only accepts `create_goal` from a turn holding a human-authored
-    // message. Attributing it to the owner is what makes that turn human, the
-    // same way DSH marks the text that `/plan on <message>` carries.
+    // The owner ran /go: this notice is the authorization record. The goal tool
+    // accepts `goal` from any live turn, so the human-attributed source gates
+    // nothing on the tool side; it stays `user` because the owner issued the
+    // transition and the transcript should read that way.
     source: { kind: 'user' },
   }
 }

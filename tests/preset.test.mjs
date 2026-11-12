@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 import { loadPreset } from '../src/preset.js'
 import { loadModelCatalog } from '../presets/kagari/plugins/spawn/models.js'
 import { loadRoles } from '../presets/kagari/plugins/spawn/roles.js'
@@ -77,8 +78,12 @@ test('loads the kagari preset definition from the YAML sources', () => {
   assert.equal('config' in discipline, false, 'the posture lives on the spawn row only')
 
   const ids = preset.plugins.map(row => row.id)
-  assert.ok(ids.includes('command-goal'))
-  assert.ok(ids.includes('tool-goal'))
+  // The goal domain is host-plane (dsh-better-goal): the preset contributes no
+  // goal row and no resume adapter, only the round-line rewriter.
+  assert.equal(ids.includes('command-goal'), false)
+  assert.equal(ids.includes('tool-goal'), false)
+  assert.equal(ids.includes('kagari-goal-resume'), false)
+  assert.ok(ids.includes('kagari-goal-prompt'))
 
   const planning = preset.plugins.find(row => row.id === 'planning')
   assert.ok(planning)
@@ -112,7 +117,7 @@ test('resolves the local discipline and read plugins to existing files', () => {
     }
   }
   walk(preset.plugins)
-  assert.equal(local.length, 14)
+  assert.equal(local.length, 13)
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url)
   assert.ok(local.some(url => url.endsWith('/plugins/discipline/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/read/index.js')))
@@ -127,7 +132,11 @@ test('resolves the local discipline and read plugins to existing files', () => {
   assert.ok(local.some(url => url.endsWith('/plugins/spawn/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/control/index.js')))
   assert.ok(local.some(url => url.endsWith('/plugins/plan/index.js')))
-  assert.ok(local.some(url => url.endsWith('/plugins/goal-resume/index.js')))
+  assert.equal(
+    local.some(url => url.endsWith('/plugins/goal-resume/index.js')),
+    false,
+    'the human-turn resume adapter retired with the native goal rows',
+  )
 })
 
 test('evaluates !!js scalars in the preset source', () => {
@@ -259,6 +268,26 @@ test('mounts the goal-aware compaction engine', () => {
     false,
     'the native backend must not also be mounted',
   )
+})
+
+test('hands the goal domain to dsh-better-goal', () => {
+  const patch = parse(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'))
+  const disabled = patch.filter(row => row.disabled === true).map(row => row.id)
+  for (const id of ['goal', 'goal-round-driver', 'command-goal', 'tool-goal', 'ui-goal']) {
+    // The plugin refuses to mount beside the native goal service, so a missing
+    // disable is a start-up failure, not a degraded mode.
+    assert.ok(disabled.includes(id), `the native goal row ${id} must stay disabled`)
+  }
+
+  const inserted = patch.flatMap(row => row.insert ?? [])
+  const goal = inserted.find(row => row.id === 'dsh-better-goal')
+  assert.ok(goal, 'the bundle inserts the better-goal row')
+  assert.equal(goal.name, 'dsh-better-goal')
+  assert.equal(goal.config.implementation, 'enhanced')
+  // Fixed resolution keeps `max_goal_rounds` out of the model's schema: the cap
+  // stays scheduler state, which is the property kagari's posture needs.
+  assert.equal(goal.config.roundLimitMode, 'fixed')
+  assert.equal(goal.config.roundLimit, 256)
 })
 
 test('a relative rolesRoot yields to KAGARI_ROLES_ROOT', () => {

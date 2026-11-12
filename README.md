@@ -7,7 +7,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <a href="package.json"><img alt="Node ^22.19.0 || >=24.0.0" src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24-339933?logo=node.js&amp;logoColor=white"></a>
-  <a href="package.json"><img alt="DSH >=0.2.1-rc.2" src="https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.2-4B32C3"></a>
+  <a href="package.json"><img alt="DSH 0.2.2-rc.1" src="https://img.shields.io/badge/DSH-0.2.2--rc.1-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -57,7 +57,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 定时任务 | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存 |
 | 脚本执行 | `python` / `node` 先落盘再执行，前台有界，后台进 jobs |
 | Plan 模式 | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
-| 长期目标 | `/goal` 与 goal 工具，跨轮次推进；轮次预算下限 256，自动续跑提示不把轮次写进模型上下文 |
+| 长期目标 | `dsh-better-goal` 提供域：单一 `goal` 工具与 `/goal`，跨轮次推进；轮次上限由宿主固定（`roundLimitMode: fixed`，256），续跑提示不把轮次写进模型上下文 |
 | Workflow / Ralph | 两者都以 `spawn` 作为 provider |
 | 压缩 | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标 |
 | 技能 | 只暴露目录与按需加载；正文在 harness 仓库 |
@@ -71,14 +71,14 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 工程纪律 | `eng` / `eng-ptc` 预设内置 | `kagari-discipline` + `delegation.waitByDefault` |
 | 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission、wake 账本 |
 | 压缩 | better-compact：native / goal / handoff 三种模式 | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
-| 长期目标 | better-goal：目标、暂停、轮数策略 | `goal` 行：`/goal` + 最小轮次 |
+| 长期目标 | better-goal：目标、暂停、轮数策略 | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限 |
 
-两边实现独立：不共享代码、不互为依赖；装在同一 profile 时不抢行 id。
+两边实现独立，但 kagari 复用同一族的两个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-compact` 提供压缩引擎）；两者不共享 kagari 的代码，装在同一 profile 时不抢行 id。
 
 ```mermaid
 flowchart TB
-    B["bundle<br/>kagari · better-compact engine"] --> R["agent preset：kagari"]
-    R --> O["官方行<br/>文件 · 执行 · jobs · skills · goal · plan · 压缩"]
+    B["bundle<br/>kagari · better-compact engine · better-goal"] --> R["agent preset：kagari"]
+    R --> O["官方行<br/>文件 · 执行 · jobs · skills · plan · 压缩"]
     R --> K["kagari 插件<br/>调度 · 准入 · 观测 · 等待 · 心跳 · 唤醒"]
     O --> S["子会话"]
     K --> S
@@ -122,7 +122,7 @@ flowchart TB
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.1-rc.2`。包本身 `private: true`，尚未发布 npm。
+需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `0.2.2-rc.1`。包本身 `private: true`，尚未发布 npm。
 
 ```sh
 # external 角色需要 AgentPort；只用 internal 角色可跳过
@@ -136,23 +136,31 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 ```
 
 > **安装、升级或换包都改变运行的代码，必须重启对应 profile 的 DSH 进程**；只刷新网页不够。
+>
+> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.3`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/256。它的 `engines.dsh` 精确钉在 `0.2.2-rc.1`，DSH 版本不符时它会拒绝加载。
 
 - profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`，不是设置页。host 侧有三行：`kagari` 注册 preset，`kagari-wake-supervisor` 负责未物化父会话的自动恢复，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上）；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
+配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-wake-supervisor` 负责未物化父会话的自动恢复，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
 
 ## 依赖方向
 
 - **kagari 依赖 AgentPort，AgentPort 不依赖 kagari。**
+- **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 把 `engines.dsh` 精确钉在 `0.2.2-rc.1`，DSH 升级后要等它发版；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
 - 角色 prompt 与技能正文在 `nolanho-harness`，本仓库只解析路径。
 
 ## 边界与未实现
 
+- **续轮会先等后台任务**：better-goal 的驱动在准入下一轮之前等本会话的后台 job，最多 `jobWaitSeconds`（默认 2400 秒），超时后在续跑提示里点名任务要求收割；原生驱动没有这一步。与「异步优先」一致，代价是长任务期间续轮被推迟。
+- **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent，所以模型可以自己 `set`/`pause`/`resume`/`complete`——原生时代 `edit`/`pause`/`resume` 需要 direct human 的硬闸没了。`/go` 的授权仍由 kagari 自己的 notice 记录，但它现在是叙事，不是工具侧闸门。
+- **既有 goal 的轮次上限会被压到 256**：`roundLimitMode: fixed` 下每次准入都解析成 256，原生时代显式设过更高 cap 的 goal 会被对齐到 256；已跑过 256 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
+- **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`，模型表达“需要人”用 `pause`；带原因的阻塞由人类 `/goal fail <reason>` 写入。
+- **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
 - **native 子会话没有 `appendSystem` 槽**：external 角色有，旧 host 上的 internal 角色用 `channel: user`。
 - **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list(include='pending')` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。宿主对结算通知的去重记账也在这条宿主行上完成：会话即使之后切换到别的 preset，兜底唤醒也不会与已送达的通知重复。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
@@ -162,10 +170,11 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 
 只写实际跑过的命令与观察到的状态。
 
-- `node --test`：296 个测试全部通过（2026-11-04）。其中 `tests/wake-supervisor.test.mjs` 覆盖未物化父会话的恢复、已物化时跳过、无 Session controller 时的回退、并发 tick 去重与恢复失败退避。
+- `node --test`：314 个测试，312 通过、2 跳过（2026-11-12，worktree 中角色根不在原位）。新增用例覆盖 goal 域交接：五行原生 goal 行关闭、`dsh-better-goal` 行插入且轮次策略为 `fixed`/256。
+- 隔离实例（独立 `DSH_HOME`、端口 3097，hardlink 复制的既有 web profile，已按 PID 停止）：`--dump-config` 的组合树里五行 goal 关闭、`dsh-better-goal` 行按上述 config 出现，实例启动到 HTTP 200 且无 goal 相关挂载错误。
 - 本机 `web` profile 把 kagari 选为默认预设，`dsh-agentport` 排在 `dsh-kagari` 之前。
 
-**未验证**：真实宿主中的自动恢复与唤醒（改动需重启 dsh 后验证）、安装烟雾、其它机器与其它 DSH 版本、真实模型质量、Web 卡片截图。
+**未验证**：生产 profile 重启后的表现、真实会话里的 `goal` 工具与 `/goal` 卡片、旧会话 goal 的重放；真实宿主中的自动恢复与唤醒、安装烟雾、其它机器与其它 DSH 版本、真实模型质量、Web 卡片截图。
 
 ## 开发
 

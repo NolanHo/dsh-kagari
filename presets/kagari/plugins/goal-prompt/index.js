@@ -10,7 +10,12 @@
  */
 export const name = 'kagari-goal-prompt'
 
-const ROUND_LINE = /^Round: \d+\/\d+\r?\n(?:\r?\n)?/m
+// The driver renders `Round: N/M`, or `Round: N/unlimited` when the cap is the
+// unlimited sentinel, so both forms must match: switching `roundLimitMode` to
+// `unlimited` must not silently leak the counter back into the prompt. Only the
+// first match is dropped, which is the rendered line — an objective is
+// JSON-encoded on a single line, so it cannot introduce a line start.
+const ROUND_LINE = /^Round: \d+\/(?:\d+|unlimited)\r?\n(?:\r?\n)?/m
 
 /** Drop the round line from one goal-round prompt; anything else is untouched. */
 function withoutRoundLine(text) {

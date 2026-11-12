@@ -20,3 +20,34 @@
       name: 'dsh-kagari/wake-supervisor'
     - id: kagari-compaction
       name: 'dsh-better-compact/engine'
+
+# ── goals: dsh-better-goal owns the domain ──────────────────────────────────
+# One `goal` tool, one round driver, one GoalBar — a single owner for the goal
+# domain instead of kagari's own adapters around the native rows. The plugin
+# refuses to mount while the native goal service is live, so the five native
+# rows stay disabled here (the same set dsh-better-goal's own bundle patch
+# disables). DSH does not apply a transitive dependency's bundle patch, which is
+# why this package repeats them.
+#
+# `roundLimitMode: fixed` is what kagari's posture needs from that ownership:
+# the cap is resolved by the host at every admission, and the tool schema carries
+# no `max_goal_rounds` parameter for the model to estimate against. The value
+# stays readable through `goal(action: "get")`, exactly as the native record was.
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: ui-goal
+  disabled: true
+
+- insert:
+    - id: dsh-better-goal
+      name: 'dsh-better-goal'
+      config:
+        implementation: enhanced
+        roundLimitMode: fixed
+        roundLimit: 256

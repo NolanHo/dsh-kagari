@@ -102,13 +102,15 @@ test('/go ends plan mode and hands the goal to the model', async () => {
   // so the plan-mode service must not narrate the same switch a second time.
   assert.deepEqual(h.setCalls[0].options, { narrate: false })
   assert.equal(h.steered.length, 1)
-  assert.match(h.steered[0].content[0].text, /create_goal/)
+  assert.match(h.steered[0].content[0].text, /`goal` with action `set`/)
   assert.match(h.steered[0].content[0].text, /execution is authorized/)
   assert.match(h.steered[0].content[0].text, /spec file's path/, 'the objective must carry the contract path')
   assert.match(h.steered[0].content[0].text, /governing contract/)
   assert.match(h.steered[0].content[0].text, /whenever you are unsure/, 'the spec is consulted on doubt, not on a cadence')
   assert.doesNotMatch(h.steered[0].content[0].text, /re-read at the start of every round/)
-  // create_goal is refused unless its turn holds a human-authored message.
+  // The notice is the owner's authorization record. The goal tool accepts a
+  // call from any live turn, so human authorship gates nothing on the tool
+  // side; the transcript still says who authorized the work.
   assert.equal(h.steered[0].source.kind, 'user')
 })
 

@@ -47,6 +47,15 @@ test('leaves a goal message without the round line untouched', async () => {
   assert.deepEqual(out.messages, [message])
 })
 
+test('strips the round line when the cap renders as unlimited', async () => {
+  const h = harness()
+  const prompt = '<goal_round>\nObjective: "Ship it"\nRound: 12/unlimited\n\nContinue working.\n</goal_round>'
+  const out = await h.fire('agent/pre-step', {}, async () => ({ kind: 'enter', messages: [goalMessage(prompt)] }))
+  const text = out.messages[0].content[0].text
+  assert.equal(text.includes('Round:'), false)
+  assert.match(text, /Continue working\./)
+})
+
 test('passes a rejected step through unchanged', async () => {
   const h = harness()
   assert.deepEqual(await h.fire('agent/pre-step', {}, async () => ({ kind: 'reject' })), { kind: 'reject' })

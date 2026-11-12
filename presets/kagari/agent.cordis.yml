@@ -83,20 +83,16 @@
 - id: tool-skill
   name: '@deepseek-ai/dsh-tool-skill'
 
-# ── goals (official host goal service; create_goal/get_goal/update_goal) ────
+# ── goals (dsh-better-goal owns the domain; rows live in ../cordis.patch.yml) ─
+#
+# The goal row is host-plane: it registers one `goal` tool and the round driver
+# that serves every agent, and it refuses to mount beside the native goal
+# service. The preset therefore contributes no goal row of its own — no `command-goal`, no
+# `tool-goal`, no resume adapter: that plugin accepts `resume` from any live
+# turn and needs no help.
 
-- id: command-goal
-  name: '@deepseek-ai/dsh-command-goal'
-
-- id: tool-goal
-  name: '@deepseek-ai/dsh-tool-goal'
-  config:
-    minGoalRounds: 256
-- id: kagari-goal-resume
-  name: ./plugins/goal-resume/index.js
-
-# The host driver owns goal continuation and renders `Round: N/M` into it;
-# this row rewrites that message so the model sees the objective, not the budget.
+# The driver renders `Round: N/M` into every continuation; this row rewrites
+# that message so the model sees the objective, not the budget.
 - id: kagari-goal-prompt
   name: ./plugins/goal-prompt/index.js
 
@@ -136,7 +132,7 @@
 
           Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
-          When the owner starts execution with /go — or /goplus, which additionally makes codex the implementer — plan mode ends and execution is authorized, possibly after the owner compacts this session, so the spec rather than the transcript is what carries the work: create the goal yourself with create_goal — its objective opens with the spec file's path, names the spec as the governing contract to follow and to consult whenever you are unsure rather than trusting your memory of it, and takes the rest from the motivation layer instead of restating the task; the objective is replayed every round, so the path is what keeps the contract alive after compaction, then push the work forward without asking the owner each round. Record decisions, data, knowledge, insights, and artifacts as they appear in `worklog.md` next to the spec — one timestamp to the minute plus a one-line title per entry, images inline and tables of ten rows or fewer inline, anything larger referenced by path. The worklog is the owner's retrospective and audit trail: it is append-only. The first write creates it, later writes may only add, and a correction is a new entry rather than a rewrite; the harness refuses any mutation that would drop existing text. Write it for the question "why did we decide this" a month later.
+          When the owner starts execution with /go — or /goplus, which additionally makes codex the implementer — plan mode ends and execution is authorized, possibly after the owner compacts this session, so the spec rather than the transcript is what carries the work: create the goal yourself with `goal(action: "set")` — its objective opens with the spec file's path, names the spec as the governing contract to follow and to consult whenever you are unsure rather than trusting your memory of it, and takes the rest from the motivation layer instead of restating the task; the objective is replayed every round, so the path is what keeps the contract alive after compaction, then push the work forward without asking the owner each round. Record decisions, data, knowledge, insights, and artifacts as they appear in `worklog.md` next to the spec — one timestamp to the minute plus a one-line title per entry, images inline and tables of ten rows or fewer inline, anything larger referenced by path. The worklog is the owner's retrospective and audit trail: it is append-only. The first write creates it, later writes may only add, and a correction is a new entry rather than a rewrite; the harness refuses any mutation that would drop existing text. Write it for the question "why did we decide this" a month later.
 
     # Same isolation realm as planMode: cordis keys an isolated service per
     # scope, so a consumer outside this group resolves an absent instance and
