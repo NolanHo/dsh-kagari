@@ -12,6 +12,7 @@ import { sharedLedger } from '../lib/wake-ledger.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
 import { readChildName } from '../lib/name.js'
 import { sharedWatches } from '../lib/watch.js'
+import { directChildren } from '../lib/subagents.js'
 
 export const name = 'kagari-control'
 
@@ -295,7 +296,7 @@ export function apply(ctx) {
         || entry.status === args.status
         || (entry.status === 'inactive' && (args.status === 'dormant' || args.status === 'settled')))
       }
-      const entries = await ctx.subagents.listChildren(parent.id, exec.signal)
+      const entries = await directChildren(ctx, parent.id, exec.signal)
       return (await Promise.all(entries.map(entry => project(ctx, entry, undefined, exec.signal))))
         .filter(entry => entry !== undefined)
         .filter(entry => args.status === undefined

@@ -20,6 +20,7 @@ import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
 import { lastReadAt, lastSnapshotAt, markRead, markSnapshot } from '../lib/state.js'
 import { sharedLedger } from '../lib/wake-ledger.js'
+import { directChildren } from '../lib/subagents.js'
 
 export const name = 'kagari-read'
 
@@ -519,7 +520,7 @@ export function apply(ctx) {
       const parent = exec.agent
       if (parent === undefined) throw new Error('subagent_read requires a calling agent')
 
-      const children = await ctx.subagents.listChildren(parent.id, exec.signal)
+      const children = await directChildren(ctx, parent.id, exec.signal)
       const entries = new Map(children.map(entry => [entry.id, entry]))
       const known = new Set(entries.keys())
       const unknown = ids.filter(id => !known.has(id))

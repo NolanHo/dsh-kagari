@@ -37,6 +37,7 @@ import {
   resolveModel,
 } from './models.js'
 import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
+import { directChildren, startActivation } from '../lib/subagents.js'
 
 export const name = 'kagari-spawn'
 
@@ -546,7 +547,7 @@ export function apply(ctx, config = {}) {
         ...(external || skillFilter === undefined ? {} : { skillFilter }),
         ...(external ? {} : { maxDepth: selectedMaxDepth }),
       }
-      const started = await ctx.subagents.startActivation({
+      const started = await startActivation(ctx, {
         provider: providerName,
         label,
         request,
@@ -554,8 +555,9 @@ export function apply(ctx, config = {}) {
         delivery: 'parent',
       })
       // The manager owns settlement notification through parent delivery; the
-      // activation result must not surface as an unhandled rejection.
-      started.result.then(() => {}, () => {})
+      // activation result must not surface as an unhandled rejection. A host that
+      // reports settlement only through the watch ledger returns no result promise.
+      started.result?.then(() => {}, () => {})
       // Heartbeat and the wake tick observe the child through its own session
       // log. A continuable child's later turns publish no per-turn lifecycle
       // edge, and an AgentPort child emits none at all, so this registration is
@@ -616,7 +618,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const parent = exec.agent
       if (parent === undefined) throw new Error('interrupt requires a calling agent')
-      const children = await ctx.subagents.listChildren(parent.id, exec.signal)
+      const children = await directChildren(ctx, parent.id, exec.signal)
       if (!children.some(child => child.id === args.subagent_id)) {
         throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`)
       }
