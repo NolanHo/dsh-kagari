@@ -125,8 +125,9 @@ flowchart TB
 需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `0.2.2-rc.2`。包本身 `private: true`，尚未发布 npm。
 
 ```sh
-# external 角色需要 AgentPort；先用 TypeScript 构建它（lib/ 不入库）
-pnpm -C packages/agentport install && pnpm -C packages/agentport build
+# 根 workspace 安装会同时构建 AgentPort 的 lib/（lib/ 不入库）
+pnpm install
+pnpm -C packages/agentport build
 
 # external 角色：链接本仓库里的子包；只用 internal 角色可跳过
 dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
@@ -137,7 +138,7 @@ dsh plugin --profile <profile> add 'link:<repo>'
 
 > **安装、升级或换包都改变运行的代码，必须重启对应 profile 的 DSH 进程**；只刷新网页不够。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.3`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/256。它的 `engines.dsh` 精确钉在 `0.2.2-rc.1`，DSH `0.2.2-rc.2` 下会拒绝加载；在 better-goal 发布 rc.2 版本前，需为其安装副本放行精确版本。
+> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.4`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/256。`0.4.4` 的 `engines.dsh` 已对齐 `0.2.2-rc.2`。
 
 - profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
@@ -149,7 +150,7 @@ dsh plugin --profile <profile> add 'link:<repo>'
 ## 依赖方向
 
 - **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，kagari 通过 peer 关系使用它；两者发布与装载互不替代。
-- **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 把 `engines.dsh` 精确钉在 `0.2.2-rc.1`，DSH 升级后要等它发版；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
+- **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.4` 已对齐 `0.2.2-rc.2`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
 - 角色 prompt 与技能正文在 `nolanho-harness`，本仓库只解析路径。
@@ -170,7 +171,7 @@ dsh plugin --profile <profile> add 'link:<repo>'
 
 只写实际跑过的命令与观察到的状态。
 
-- `node --test`：314 个测试，312 通过、2 跳过（2026-11-12，worktree 中角色根不在原位）。新增用例覆盖 goal 域交接：五行原生 goal 行关闭、`dsh-better-goal` 行插入且轮次策略为 `fixed`/256。
+- `pnpm test`：315 个测试全部通过（2026-11-14）；`packages/agentport` 的 58 个 vitest 用例单独通过，根 `test` 不再把子包的 vitest 当 node:test 收集。
 - 隔离实例（独立 `DSH_HOME`、端口 3097，hardlink 复制的既有 web profile，已按 PID 停止）：`--dump-config` 的组合树里五行 goal 关闭、`dsh-better-goal` 行按上述 config 出现，实例启动到 HTTP 200 且无 goal 相关挂载错误。
 - 本机 `web` profile 把 kagari 选为默认预设，`dsh-agentport` 排在 `dsh-kagari` 之前。
 
@@ -181,6 +182,8 @@ dsh plugin --profile <profile> add 'link:<repo>'
 ```sh
 pnpm install
 pnpm test
+pnpm -C packages/agentport test
+pnpm -C packages/agentport typecheck
 ```
 
 代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `packages/agentport/`（external 子会话 provider，TypeScript，需 `pnpm -C packages/agentport build`）；残余收口规格见 [SPEC.md](SPEC.md)，目标形态的设计正文在 harness 仓库，本仓库只实现当前切片。

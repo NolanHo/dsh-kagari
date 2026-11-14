@@ -39,7 +39,6 @@ describe("installCatalogBridge", () => {
 			id: nativeId,
 			parentId,
 			depth: 1,
-			createdAt: 1,
 			activity: "inactive",
 			mode: "continuable",
 			label: "native task",

@@ -35,7 +35,7 @@ test('the host settlement notice names every final state and carries the closing
     ['held-expired', /held-expired/],
   ]
   for (const [stopReason, wording] of cases) {
-    const message = createSettlementMessage('child-1', {
+    const message = createSettlementMessage('child-1', 'child', {
       stopReason,
       output: [{ type: 'text', text: 'closing words' }],
     })
@@ -47,6 +47,6 @@ test('the host settlement notice names every final state and carries the closing
     assert.match(textOf(message), /Its closing message:\nclosing words/, `host notice lost ${stopReason} output`)
   }
 
-  const empty = createSettlementMessage('child-1', { stopReason: 'held-expired', output: [] })
+  const empty = createSettlementMessage('child-1', 'child', { stopReason: 'held-expired', output: [] })
   assert.match(textOf(empty), /It left no closing message\./)
 })

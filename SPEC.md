@@ -70,7 +70,7 @@
 - `peerDependencies.dsh-agentport` 使用实际兼容范围，不再用 `*`。
 - 仅使用 internal role 的 profile 允许不安装 AgentPort：`peerDependenciesMeta.dsh-agentport.optional = true`，external role 在 provider 缺失时仍 fail loud。
 - `engines.dsh` 指向支持 `sessionTitle` 与 AgentPort provider 的最低 host 版本。
-- `devDependencies` 保持相对 `link:../dsh-agentport`；`pnpm-lock.yaml` 同步；`pnpm install --frozen-lockfile` 可通过。
+- `devDependencies` 使用 `workspace:*` 指向 `packages/agentport`；`pnpm-lock.yaml` 同步；`pnpm install --frozen-lockfile` 可通过。
 
 **验收**: `pnpm install --frozen-lockfile` 成功；无 AgentPort 的 internal profile 可启动；external role 在缺 provider 时报错。
 

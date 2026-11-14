@@ -116,10 +116,12 @@ process when the activation closes.
 
 ## Install
 
-The repository is private. Install it by linking a checkout into a DSH profile:
+AgentPort ships inside the `dsh-kagari` repository as `packages/agentport`.
+Build the subpackage from the repository root, then link it into a DSH profile:
 
 ```sh
-dsh plugin --profile <profile> add link:/root/code/dsh-agentport
+pnpm -C packages/agentport build
+dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
 ```
 
 For a regular package install later, the bundle patch is declared in

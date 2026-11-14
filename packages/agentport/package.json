@@ -44,8 +44,7 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.302",
-    "@deepseek-ai/dsh-typert-protocol": "link:/root/dsh-web/app/packages/typert/protocol"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.302"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
@@ -119,7 +118,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/NolanHo/dsh-agentport"
+    "url": "https://github.com/NolanHo/dsh-kagari",
+    "directory": "packages/agentport"
   },
   "keywords": [
     "dsh",

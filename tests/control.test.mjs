@@ -31,8 +31,10 @@ function harness(options = {}) {
       async listChildren() { return children },
       async listDescendants() {
         return [
-          { id: 'child-1', mode: 'continuable', label: 'worker', parentId: 'parent-1', depth: 1 },
-          { id: 'grand-1', mode: 'continuable', label: 'grand', parentId: 'child-1', depth: 2 },
+          ...children.map(child => ({ ...child, parentId: 'parent-1', depth: 1 })),
+          ...(options.children === undefined
+            ? [{ id: 'grand-1', mode: 'continuable', label: 'grand', parentId: 'child-1', depth: 2 }]
+            : []),
         ]
       },
     },

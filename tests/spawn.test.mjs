@@ -25,8 +25,9 @@ function harness(options = {}) {
   let cancelled
   let childStatus = options.childStatus ?? 'running'
   const childId = options.childId ?? 'child-1'
-  const capabilities = options.capabilities ?? {}
-  const forkCapabilities = options.forkCapabilities ?? {}
+  // The native host advertises the depth gate; a test may narrow it explicitly.
+  const capabilities = { depthLimit: true, skillFilter: true, ...options.capabilities }
+  const forkCapabilities = { depthLimit: true, ...options.forkCapabilities }
   const registered = options.registeredProviders ?? ['spawn', 'fork', 'agentport:codex']
   const savedImages = []
   const attachments = options.attachments === false
@@ -82,7 +83,9 @@ function harness(options = {}) {
         return undefined
       },
       async startActivation(spec) {
-        activation = spec
+        // The current host takes a flat activation spec; keep `request` as an
+        // assertion alias so the tests name the request fields once.
+        activation = { ...spec, request: spec }
         return {
           childId,
           messageId: 'message-1',
