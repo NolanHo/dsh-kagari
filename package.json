@@ -30,7 +30,7 @@
     "yaml": "^2.9.0"
   },
   "peerDependencies": {
-    "dsh-agentport": "^0.1.0",
+    "dsh-agentport": "workspace:^",
     "dsh-better-compact": "^0.2.0"
   },
   "peerDependenciesMeta": {
@@ -40,11 +40,11 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "link:../deepseek-harness/vendor/cordis",
-    "dsh-agentport": "link:../dsh-agentport",
+    "dsh-agentport": "workspace:*",
     "dsh-better-compact": "^0.2.0"
   },
   "scripts": {
     "test": "node --test"
   },
-  "license": "GPL-3.0-or-later"
+  "license": "Apache-2.0"
 }

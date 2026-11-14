@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+  <a href="LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="package.json"><img alt="Node ^22.19.0 || >=24.0.0" src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24-339933?logo=node.js&amp;logoColor=white"></a>
   <a href="package.json"><img alt="DSH 0.2.2-rc.2" src="https://img.shields.io/badge/DSH-0.2.2--rc.2-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
@@ -43,7 +43,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 邻居 | 关系 |
 |---|---|
 | DSH 本体 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造 |
-| [dsh-agentport](https://github.com/NolanHo/dsh-agentport) | external 子会话的 provider；可选 peer，只用 internal 角色可以不装 |
+| `packages/agentport`（本仓库） | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装 |
 | [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立 |
 | `nolanho-harness` | 角色 prompt 与技能正文所在仓库；kagari 只挂表面，不携带正文 |
 
@@ -84,7 +84,7 @@ flowchart TB
     K --> S
     S --> I["internal<br/>native spawn / fork"]
     S --> E["external<br/>AgentPort runtime"]
-    A["dsh-agentport"] -. provider .-> E
+    A["packages/agentport"] -. provider .-> E
     H["nolanho-harness"] -. 角色与技能正文 .-> K
     P["dsh-apollo"] -.->|同源 · 互相借鉴| K
 ```
@@ -125,14 +125,14 @@ flowchart TB
 需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `0.2.2-rc.2`。包本身 `private: true`，尚未发布 npm。
 
 ```sh
-# external 角色需要 AgentPort；只用 internal 角色可跳过
-dsh plugin --profile <profile> add 'github:NolanHo/dsh-agentport'
+# external 角色需要 AgentPort；先用 TypeScript 构建它（lib/ 不入库）
+pnpm -C packages/agentport install && pnpm -C packages/agentport build
 
-# 再装 kagari
-dsh plugin --profile <profile> add 'github:NolanHo/dsh-kagari'
+# external 角色：链接本仓库里的子包；只用 internal 角色可跳过
+dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
 
-# 本地开发：链接工作副本
-dsh plugin --profile <profile> add link:/root/code/dsh-kagari
+# 再装 kagari（本仓库根就是 preset bundle）
+dsh plugin --profile <profile> add 'link:<repo>'
 ```
 
 > **安装、升级或换包都改变运行的代码，必须重启对应 profile 的 DSH 进程**；只刷新网页不够。
@@ -148,7 +148,7 @@ dsh plugin --profile <profile> add link:/root/code/dsh-kagari
 
 ## 依赖方向
 
-- **kagari 依赖 AgentPort，AgentPort 不依赖 kagari。**
+- **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，kagari 通过 peer 关系使用它；两者发布与装载互不替代。
 - **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 把 `engines.dsh` 精确钉在 `0.2.2-rc.1`，DSH 升级后要等它发版；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
@@ -183,10 +183,10 @@ pnpm install
 pnpm test
 ```
 
-代码在 `src/`（preset 注册与压缩后端）与 `presets/kagari/`（组合与插件）；残余收口规格见 [SPEC.md](SPEC.md)，目标形态的设计正文在 harness 仓库，本仓库只实现当前切片。
+代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `packages/agentport/`（external 子会话 provider，TypeScript，需 `pnpm -C packages/agentport build`）；残余收口规格见 [SPEC.md](SPEC.md)，目标形态的设计正文在 harness 仓库，本仓库只实现当前切片。
 
 ## 许可与致谢
 
-本包采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。预设里的官方行来自 DeepSeek Harness（MIT）；角色 prompt 与技能正文来自 `nolanho-harness`，版权与许可归该仓库；AgentPort 按其自身许可使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
+本仓库采用 **Apache-2.0**，见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；角色 prompt 与技能正文来自 `nolanho-harness`，版权与许可归该仓库；`dsh-better-goal` / `dsh-better-compact` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
 
 名字致敬：`kagari` 取自 Key《Rewrite》Moon 线的女主角「篝」，仅借用意象，与 Key 无关联。
