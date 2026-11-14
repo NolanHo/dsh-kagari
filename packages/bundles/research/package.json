@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "description": "读论文并生成 MDX 可视化笔记的研究 Agent：具备标准模式的全部能力，附学习页创作（learning-page）、统一搜索（search）、社交/网页调研（agent-reach）与深研编排（deep-research）技能。",
+  "license": "Apache-2.0",
+  "files": [
+    "preset.patch.yml",
+    "skills",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "0.2.2-rc.2"
+  },
   "dsh": {
     "bundle": {
       "patch": "./preset.patch.yml"
