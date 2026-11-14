@@ -1,10 +1,9 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ContentBlock, MessageId } from "@deepseek-ai/dsh-llm";
-import type { SessionId } from "@deepseek-ai/dsh-session";
+import { SessionId, type SessionId as SessionIdType } from "@deepseek-ai/dsh-session";
 import type {
 	SubagentInterruptAuthority,
-	SubagentInterruptReceipt,
 	SubagentPromptReceipt,
 	SubagentPromptRequest,
 	SubagentSendMessageOptions,
@@ -26,14 +25,17 @@ export interface ComposerTarget {
 }
 
 /**
- * Route the native DSH subagent composer (`subagents/prompt` and
- * `subagents/interruptByParent`) to AgentPort children. Non-AgentPort children
- * keep the original official continuation behavior.
+ * Route the native DSH subagent composer (`subagents/prompt`, `sendMessage` and
+ * `interrupt`) to AgentPort children. Non-AgentPort children keep the original
+ * official continuation behavior.
+ *
+ * `SubagentPromptRequest` carries no parent identity: the bridge resolves the
+ * parent from the AgentPort record and requires that Agent to be live, because
+ * delivery and interruption both authorize through it.
  */
 export function installComposerBridge(ctx: Context, target: ComposerTarget): void {
 	const runtime = ctx.subagents;
 	const originalPrompt = runtime.prompt;
-	const originalInterruptByParent = runtime.interruptByParent;
 	const originalSendMessage = runtime.sendMessage;
 	const originalInterrupt = runtime.interrupt;
 
@@ -47,19 +49,19 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 			if (!target.owns(request.childSessionId)) {
 				return await originalPrompt.call(this, request, signal);
 			}
-			const parent = ctx.agents.get(request.parentSessionId);
-			if (parent === undefined) {
-				throw new RemoteError(
-					"subagent/parent-unavailable",
-					`parent session "${request.parentSessionId}" is not live`,
-					{ parentSessionId: request.parentSessionId },
-				);
-			}
 			const record = target.record(request.childSessionId);
-			if (record === undefined || record.parentId !== request.parentSessionId) {
+			if (record === undefined) {
 				throw new RemoteError(
 					"subagent/unauthorized",
-					"subagent does not belong to this parent",
+					`unknown AgentPort child "${request.childSessionId}"`,
+					{ childSessionId: request.childSessionId },
+				);
+			}
+			const parent = ctx.agents.get(SessionId(record.parentId));
+			if (parent === undefined) {
+				throw new RemoteError(
+					"subagent/delivery-unavailable",
+					`parent session "${record.parentId}" is not live`,
 					{ childSessionId: request.childSessionId },
 				);
 			}
@@ -73,44 +75,12 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 		},
 	});
 
-	Object.defineProperty(runtime, "interruptByParent", {
-		configurable: true,
-		value: function (
-			this: typeof runtime,
-			childSessionId: SubagentPromptRequest["childSessionId"],
-			parentSessionId: SubagentPromptRequest["parentSessionId"],
-			mode: "continuable",
-		): SubagentInterruptReceipt {
-			if (!target.owns(childSessionId)) {
-				return originalInterruptByParent.call(this, childSessionId, parentSessionId, mode);
-			}
-			const parent = ctx.agents.get(parentSessionId);
-			if (parent === undefined) {
-				throw new RemoteError(
-					"subagent/parent-unavailable",
-					`parent session "${parentSessionId}" is not live`,
-					{ parentSessionId },
-				);
-			}
-			const record = target.record(childSessionId);
-			if (record === undefined || record.parentId !== parentSessionId) {
-				throw new RemoteError(
-					"subagent/unauthorized",
-					"subagent does not belong to this parent",
-					{ childSessionId },
-				);
-			}
-			target.interrupt(parent, childSessionId);
-			return { accepted: true };
-		},
-	});
-
 	Object.defineProperty(runtime, "sendMessage", {
 		configurable: true,
 		value: async function (
 			this: typeof runtime,
 			sender: Agent,
-			targetId: SessionId,
+			targetId: SessionIdType,
 			content: ContentBlock[],
 			options: SubagentSendMessageOptions,
 		): Promise<MessageId> {
@@ -133,37 +103,30 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 		configurable: true,
 		value: function (
 			this: typeof runtime,
-			targetSessionId: SessionId,
+			targetSessionId: SessionIdType,
 			authority: SubagentInterruptAuthority,
 		): void {
 			if (!target.owns(targetSessionId)) {
 				originalInterrupt.call(this, targetSessionId, authority);
 				return;
 			}
+			const record = target.record(targetSessionId);
 			let parent: Agent | undefined;
 			if (authority.kind === "ancestor") {
-				parent =
-					ctx.agents.get(authority.agent.id) === authority.agent
-						? authority.agent
-						: undefined;
-				if (parent === undefined) {
-					throw new RemoteError(
-						"subagent/unauthorized",
-						"interrupt authority is not live",
-						{ childSessionId: targetSessionId },
-					);
-				}
-			} else {
-				parent = ctx.agents.get(authority.parentSessionId);
-				if (parent === undefined) {
-					throw new RemoteError(
-						"subagent/parent-unavailable",
-						"parent session is not live",
-						{ parentSessionId: authority.parentSessionId },
-					);
-				}
+				parent = ctx.agents.get(authority.agent.id) === authority.agent
+					? authority.agent
+					: undefined;
+			} else if (record !== undefined) {
+				// A user interrupt carries no Agent; the record names the parent.
+				parent = ctx.agents.get(SessionId(record.parentId));
 			}
-			const record = target.record(targetSessionId);
+			if (parent === undefined) {
+				throw new RemoteError(
+					"subagent/unauthorized",
+					"interrupt authority is not live",
+					{ childSessionId: targetSessionId },
+				);
+			}
 			if (record === undefined || record.parentId !== parent.id) {
 				throw new RemoteError(
 					"subagent/unauthorized",
@@ -180,10 +143,6 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 			Object.defineProperty(runtime, "prompt", {
 				configurable: true,
 				value: originalPrompt,
-			});
-			Object.defineProperty(runtime, "interruptByParent", {
-				configurable: true,
-				value: originalInterruptByParent,
 			});
 			Object.defineProperty(runtime, "sendMessage", {
 				configurable: true,

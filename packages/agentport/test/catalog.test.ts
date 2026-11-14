@@ -1,6 +1,6 @@
 import { Context } from "@deepseek-ai/cordis";
 import { SessionId } from "@deepseek-ai/dsh-session";
-import type { SubagentCatalogEntry } from "@deepseek-ai/dsh-subagent";
+import type { SubagentDescendantListEntry } from "@deepseek-ai/dsh-subagent";
 import { describe, expect, it, vi } from "vitest";
 import { installCatalogBridge } from "../src/catalog.ts";
 import type { AgentPortService } from "../src/service.ts";
@@ -34,15 +34,20 @@ function record(): AgentPortChildRecord {
 
 describe("installCatalogBridge", () => {
 	it("merges external records with native catalog rows", async () => {
-		const nativeRow: SubagentCatalogEntry = {
+		const nativeRow: SubagentDescendantListEntry = {
+			kind: "child",
 			id: nativeId,
+			parentId,
+			depth: 1,
 			createdAt: 1,
+			activity: "inactive",
 			mode: "continuable",
 			label: "native task",
+			hasChildren: false,
 		};
-		const listChildren = vi.fn(async () => [nativeRow]);
+		const listDescendants = vi.fn(async () => [nativeRow]);
 		const ctx = new Context();
-		ctx.provide("subagents", { listChildren } as never);
+		ctx.provide("subagents", { listDescendants } as never);
 		ctx.provide("agents", {
 			get: vi.fn((id: string) => ({
 				status: id === externalId ? "running" : "idle",
@@ -51,15 +56,15 @@ describe("installCatalogBridge", () => {
 		const service = { listByParent: vi.fn(() => [record()]) } as unknown as AgentPortService;
 
 		installCatalogBridge(ctx, service);
-		const rows = await ctx.subagents.listChildren(parentId);
+		const rows = await ctx.subagents.listDescendants(parentId);
 
 		expect(rows).toEqual([
-			expect.objectContaining({ id: nativeId, source: "native", status: "idle" }),
+			expect.objectContaining({ id: nativeId, source: "native", activity: "inactive" }),
 			expect.objectContaining({
 				id: externalId,
 				source: "external",
 				adapter: "omp",
-				status: "running",
+				activity: "running",
 				label: "external task",
 				terminal,
 			}),

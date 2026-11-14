@@ -208,13 +208,17 @@ async function claudePromptInput(
 		}
 		return { prompt: text, cleanup: async () => undefined };
 	}
-	type ClaudeContent = Exclude<SDKUserMessage["message"]["content"], string>;
-	const blocks: ClaudeContent = [];
+	type PromptBlock =
+		| { type: "text"; text: string }
+		| { type: "image"; source: { type: "base64"; media_type: string; data: string } };
+	const blocks: PromptBlock[] = [];
 	let tempDir: string | undefined;
 	for (const part of parts) {
 		if (part.type === "text") {
 			blocks.push({ type: "text", text: part.text });
 		} else if (part.type === "image") {
+			// The pinned SDK narrows this union to text; it still accepts image
+			// blocks at runtime and the CLI is given them below.
 			blocks.push({
 				type: "image",
 				source: { type: "base64", media_type: part.mediaType, data: part.data },
@@ -231,7 +235,7 @@ async function claudePromptInput(
 	}
 	const message: SDKUserMessage = {
 		type: "user",
-		message: { role: "user", content: blocks },
+		message: { role: "user", content: blocks as SDKUserMessage["message"]["content"] },
 		parent_tool_use_id: null,
 	};
 	async function* prompt(): AsyncGenerator<SDKUserMessage> {

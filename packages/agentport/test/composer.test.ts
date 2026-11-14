@@ -26,9 +26,7 @@ const record: AgentPortChildRecord = {
 function promptRequest(target: string): SubagentPromptRequest {
 	return {
 		requestId: "req-1" as never,
-		parentSessionId: parentId as never,
 		childSessionId: target as never,
-		mode: "continuable",
 		delivery: "queue",
 		content: [{ type: "text", text: "hello" }],
 	};
@@ -79,7 +77,7 @@ describe("installComposerBridge", () => {
 		await ctx.subagents.prompt(promptRequest(childId), new AbortController().signal);
 		expect(sent).toEqual([childId]);
 		expect(official).toEqual([]);
-		ctx.subagents.interruptByParent(childId as never, parentId as never, "continuable");
+		ctx.subagents.interrupt(childId as never, { kind: "user" });
 		expect(interrupted).toEqual([childId]);
 		const sentId = await ctx.subagents.sendMessage(
 			parent,
@@ -88,10 +86,7 @@ describe("installComposerBridge", () => {
 			{ signal: new AbortController().signal },
 		);
 		expect(sentId).toBe("message-1");
-		ctx.subagents.interrupt(childId as never, {
-			kind: "user",
-			parentSessionId: parentId as never,
-		});
+		ctx.subagents.interrupt(childId as never, { kind: "user" });
 		expect(interrupted).toEqual([childId, childId]);
 		await ctx.subagents.prompt(promptRequest("official-child"), new AbortController().signal);
 		expect(official).toEqual(["official-child"]);
