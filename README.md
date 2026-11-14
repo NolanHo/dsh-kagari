@@ -22,7 +22,8 @@ pnpm build      # every package's build script
 pnpm typecheck  # every package's typecheck script
 ```
 
-`pnpm test` runs kagari's `node:test` suite and AgentPort's Vitest suite.
+`pnpm test` fans out to every package test: kagari and eng use `node:test`,
+AgentPort uses Vitest.
 
 ## Install into a profile
 
