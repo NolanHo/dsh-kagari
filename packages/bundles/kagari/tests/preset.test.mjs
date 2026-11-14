@@ -8,20 +8,21 @@ import { parse } from 'yaml'
 import { loadPreset } from '../src/preset.js'
 import { loadModelCatalog } from '../presets/kagari/plugins/spawn/models.js'
 import { loadRoles } from '../presets/kagari/plugins/spawn/roles.js'
+import { findSibling } from './paths.mjs'
 
 function shippedRoles() {
   const preset = loadPreset()
   const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
   const models = loadModelCatalog(spawn.config.models)
   const roles = loadRoles(spawn.config.roles, {
-    root: spawn.config.rolesRoot,
+    root: process.env.KAGARI_ROLES_ROOT ?? findSibling('nolanho-harness'),
     models,
     defaultModel: spawn.config.defaultModel,
   })
   return { preset, spawn, models, roles }
 }
 
-test('loads the shipped role registry from relative sources', { skip: !existsSync(new URL('../../nolanho-harness', import.meta.url)) }, () => {
+test('loads the shipped role registry from relative sources', { skip: !existsSync(findSibling('nolanho-harness')) }, () => {
   const { roles, models } = shippedRoles()
   assert.equal(roles.size, 9)
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id)

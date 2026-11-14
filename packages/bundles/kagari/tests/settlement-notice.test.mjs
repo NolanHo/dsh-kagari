@@ -13,11 +13,13 @@
 
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
+import { findSibling } from './paths.mjs'
 
-const noticeModule = new URL(
-  '../../deepseek-harness/packages/subagent/subagent/src/continuation-messages.ts',
-  import.meta.url,
+const noticeModule = join(
+  findSibling('deepseek-harness'),
+  'packages/subagent/subagent/src/continuation-messages.ts',
 )
 const skip = !existsSync(noticeModule)
 

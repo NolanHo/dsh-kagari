@@ -187,7 +187,7 @@
     # caller may pass for that role; every entry must resolve to the role
     # backend and the role's default model must be listed.
     # The generic `spawn({ prompt })` covers the old general/subagent carrier.
-    rolesRoot: ../../../nolanho-harness
+    rolesRoot: ../../../../../../nolanho-harness
     roles:
       researcher:
         source: subagents/researcher

@@ -59,7 +59,7 @@
 ### R5 roles root
 
 - 新增 `rolesRoot` 配置（绝对路径，或相对 preset root）；`loadRoles(raw, { root })` 用它解析相对 `source`。
-- shipped `agent.cordis.yml` 使用 `rolesRoot: ../../../nolanho-harness`，role `source` 写成 `subagents/<role>`。
+- shipped `agent.cordis.yml` 使用 `rolesRoot: ../../../../../../nolanho-harness`，role `source` 写成 `subagents/<role>`。
 - root 缺失或 source 不可读时 fail loud，错误包含配置的 root。
 - 角色内容仍只存在于 `nolanho-harness`，本仓库不复制正文。
 
@@ -70,7 +70,7 @@
 - `peerDependencies.dsh-agentport` 使用实际兼容范围，不再用 `*`。
 - 仅使用 internal role 的 profile 允许不安装 AgentPort：`peerDependenciesMeta.dsh-agentport.optional = true`，external role 在 provider 缺失时仍 fail loud。
 - `engines.dsh` 指向支持 `sessionTitle` 与 AgentPort provider 的最低 host 版本。
-- `devDependencies` 使用 `workspace:*` 指向 `packages/agentport`；`pnpm-lock.yaml` 同步；`pnpm install --frozen-lockfile` 可通过。
+- `devDependencies` 使用 `workspace:*` 指向 `packages/subagent/agentport`；`pnpm-lock.yaml` 同步；`pnpm install --frozen-lockfile` 可通过。
 
 **验收**: `pnpm install --frozen-lockfile` 成功；无 AgentPort 的 internal profile 可启动；external role 在缺 provider 时报错。
 
