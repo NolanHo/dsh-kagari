@@ -32,7 +32,7 @@
   },
   "peerDependencies": {
     "dsh-agentport": "workspace:^",
-    "dsh-better-compact": "^0.2.0"
+    "dsh-better-compact": "^0.4.1"
   },
   "peerDependenciesMeta": {
     "dsh-agentport": {
@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "dsh-agentport": "workspace:*",
-    "dsh-better-compact": "^0.2.0"
+    "dsh-better-compact": "^0.4.1"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs"
