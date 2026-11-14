@@ -50,7 +50,7 @@ test('loads the shipped role registry from relative sources', { skip: !existsSyn
   assert.equal(models.get('gpt-6.1-sol').backend, 'agentport:codex')
   assert.equal(models.get('gpt-6-astra').backend, 'agentport:codex')
   assert.equal(models.get('claude-opus-5.5').backend, 'agentport:omp')
-  assert.equal(roles.get('roundtable').model, 'deepseek-v4-pro')
+  assert.equal(roles.get('roundtable').model, 'glm-5.3')
 
   assert.throws(
     () => loadRoles({ bad: { source: 'subagents/missing' } }, { root: '/nonexistent-root' }),

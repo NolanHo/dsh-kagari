@@ -200,8 +200,9 @@
               #   the ordinary faces for the roundtable pool on 10-08; mol then left
               #   the roundtable too on 10-09 (dead upstream, see below).
               # - roundtable tier (advisor): the roundtable row alone carries the
-              #   premium cross-provider advisors — deepseek-v4-pro (default),
-              #   gpt-5.6-sol, glm-5.3, plus grok-4.6, gemini-3.8-flash,
+              #   premium cross-provider advisors — glm-5.3 (default since
+              #   deepseek-v4-pro was retired on 2026-11-13), gpt-6-sol, plus
+              #   grok-4.6, gemini-4-argon,
               #   claude-opus-5, claude-sonnet-5 (new 2026-10-08) — and the two cheap
               #   worker votes for low-cost roundtable ballots. Ordinary dispatches
               #   cannot reach them (fail loud).
@@ -243,13 +244,12 @@
                 config:
                   provider: spawn
                   toolName: roundtable
-                  defaultModel: deepseek-v4-pro
+                  defaultModel: glm-5.3
                   models:
                     # 2026-10-09: newest-generation policy — gpt-6-sol replaces
                     # gpt-5.6-sol, claude-opus-5-5/-sonnet-5-5 replace the 5-series,
                     # and macaron rejoins via the mintcn route (provider macaronai,
                     # MINT_CN_API_KEY) — upgraded to macaron-v1.1-venti on 2026-10-11.
-                    - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: xhigh }
                     - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: xhigh }
                     - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: max }
                     - { alias: grok-4.6, provider: pai-grok, model: grok-4.6, reasoningEffort: xhigh }

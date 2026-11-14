@@ -171,7 +171,6 @@
     models:
       - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: high }
       - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: high }
-      - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: high }
       - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: high }
       - { alias: macaron-v1-venti, provider: macaronai, model: macaron-v1.1-venti, reasoningEffort: high }
       - { alias: gpt-6.1-sol, backend: agentport:codex, model: gpt-6.1-sol, reasoningEffort: high }
@@ -279,7 +278,7 @@
       roundtable:
         source: skills/collective-intel/SKILL.md
         channel: system
-        model: deepseek-v4-pro
+        model: glm-5.3
         description: 圆桌多视角审议——用多个模型/视角对同一问题做去相关判断
 
 - id: kagari-control

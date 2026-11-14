@@ -215,9 +215,8 @@
                 config:
                   provider: spawn
                   toolName: roundtable
-                  defaultModel: deepseek-v4-pro
+                  defaultModel: glm-5.3
                   models:
-                    - { alias: deepseek-v4-pro, provider: pai-ds, model: deepseek-v4-pro, reasoningEffort: xhigh }
                     - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: xhigh }
                     - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: max }
                     - { alias: grok-4.6, provider: pai-grok, model: grok-4.6, reasoningEffort: xhigh }
