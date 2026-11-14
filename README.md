@@ -20,6 +20,9 @@ pnpm install
 pnpm test       # every package's test script
 pnpm build      # every package's build script
 pnpm typecheck  # every package's typecheck script
+pnpm lint       # oxlint
+pnpm fmt        # oxfmt
+just check      # frozen install + peers + lint + test + build + typecheck
 ```
 
 `pnpm test` fans out to every package test: kagari and eng use `node:test`,
@@ -37,4 +40,6 @@ For the eng and research presets, link `packages/bundles/eng` and
 `packages/bundles/research`. Bundle names and load order stay unchanged.
 
 The layout decision and acceptance criteria are in
-[`docs/repo-layout.md`](docs/repo-layout.md).
+[`docs/repo-layout.md`](docs/repo-layout.md). Repository working rules are in
+[`AGENTS.md`](AGENTS.md); decisions and standards live under
+[`.agents/`](.agents/README.md).

@@ -1,0 +1,4 @@
+[tools]
+node = "24"
+pnpm = "11.20.0"
+just = "latest"
