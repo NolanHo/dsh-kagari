@@ -1,0 +1,135 @@
+{
+  "name": "dsh-agentport",
+  "version": "0.1.0",
+  "private": true,
+  "description": "External-provider implementation for DeepSeek Harness subagents: Codex, Claude Code, and OMP children with live progress, follow-ups, interrupt, and resume. Registers ctx.subagents providers only; the scheduler owns the model-facing tools.",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "compatibility": {
+      "node": ">=20",
+      "dsh": ">=0.2.2-rc.1",
+      "dshReleases": {
+        "0.2.2-rc.1": "compatible"
+      }
+    }
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepare": "tsc -p tsconfig.build.json",
+    "prepack": "pnpm build"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.302",
+    "@deepseek-ai/dsh-typert-protocol": "link:/root/dsh-web/app/packages/typert/protocol"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.4",
+    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-session": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-session-persistence": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-subagent": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-subprocess": ">=0.2.2-rc.1 <0.3.0",
+    "@deepseek-ai/dsh-attachment": ">=0.2.2-rc.1 <0.3.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-scope": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-persistence": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subagent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subprocess": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-attachment": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.302",
+    "@deepseek-ai/cordis": "link:/root/dsh-web/app/vendor/cordis",
+    "@deepseek-ai/dsh-agent": "link:/root/dsh-web/app/packages/core/agent",
+    "@deepseek-ai/dsh-llm": "link:/root/dsh-web/app/packages/llm/llm",
+    "@deepseek-ai/dsh-scope": "link:/root/dsh-web/app/packages/core/scope",
+    "@deepseek-ai/dsh-session": "link:/root/dsh-web/app/packages/core/session",
+    "@deepseek-ai/dsh-session-persistence": "link:/root/dsh-web/app/packages/session/session-persistence",
+    "@deepseek-ai/dsh-subagent": "link:/root/dsh-web/app/packages/subagent/subagent",
+    "@deepseek-ai/dsh-tools": "link:/root/dsh-web/app/packages/core/tools",
+    "@deepseek-ai/schemastery": "link:/root/dsh-web/app/vendor/schemastery",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0",
+    "@deepseek-ai/dsh-typert-protocol": "link:/root/dsh-web/app/packages/typert/protocol",
+    "@deepseek-ai/dsh-subprocess": "link:/root/dsh-web/app/packages/subprocess/subprocess",
+    "@deepseek-ai/dsh-attachment": "link:/root/dsh-web/app/packages/attachment/attachment"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-agentport"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "cordis",
+    "subagent",
+    "rpc",
+    "codex",
+    "claude-code",
+    "omp",
+    "agentport"
+  ]
+}
