@@ -415,7 +415,7 @@
           # without giving up send_message continuations. The module resolves relative
           # to this preset directory; it has zero bare imports on purpose.
           - id: tool-wait-subagent
-            name: file:///root/.dsh/local-bundles/dsh-preset-eng/plugins/wait-subagent/index.js
+            name: !!js "new URL('plugins/wait-subagent/index.js', baseUrl).href"
 
           # Preset-local plugin: 子代理失败原因推送。框架的结算通知只带 stopReason
           # （`ActivationTerminal = {stopReason, output?}`），父代理只看到 "Background
@@ -425,7 +425,7 @@
           # status/requestId）并作为一条 notice 推给直接父代理；不替代框架通知，只补原因。
           # 同样零 bare import。
           - id: eng-subagent-failure-notice
-            name: file:///root/.dsh/local-bundles/dsh-preset-eng/plugins/subagent-failure-notice/index.js
+            name: !!js "new URL('plugins/subagent-failure-notice/index.js', baseUrl).href"
 
           # ── exit guard ───────────────────────────────────────────────────────────────
           #
@@ -436,7 +436,7 @@
           # （默认开启，每次事件前重读；旧名 atlas.json 仍被回退读取）。监听器注册型
           # 插件，无服务发布，无需 realm。
           - id: eng-exit-guard
-            name: file:///root/.dsh/local-bundles/dsh-preset-eng/plugins/exit-guard/index.js
+            name: !!js "new URL('plugins/exit-guard/index.js', baseUrl).href"
 
           # ── mode instructions ────────────────────────────────────────────────────────
 
@@ -451,5 +451,5 @@
           # boot-time copy (src/preset-sync.js). `node --test` fails when the copy is
           # stale, so run it after editing here — it refreshes the copy in place.
           - id: eng-mode-instructions
-            name: file:///root/.dsh/local-bundles/dsh-preset-eng/plugins/mode-instructions/index.js
+            name: !!js "new URL('plugins/mode-instructions/index.js', baseUrl).href"
 
