@@ -23,7 +23,9 @@ migration would strand existing sessions.
 - The repository now has one preset bundle and one capability package.
 - The standard preset owns these sessions; their historical tool/persona
   context is history, not a future composition.
-- A session active at migration time is skipped until it closes; it must be
-  migrated before the preset package is deleted.
+- A header `agentPreset` is a creation fact; the last
+  `agent-preset/selected` event is the effective preset. The one session whose
+  header still says `eng` had already selected `kagari`, so it needed no
+  migration. Active sessions are never rewritten while they hold their lock.
 - Production must restart under owner authorization before the profile removal
   takes effect for new sessions.
