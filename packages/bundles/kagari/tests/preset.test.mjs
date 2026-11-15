@@ -15,7 +15,7 @@ function shippedRoles() {
   const spawn = preset.plugins.find(row => row.id === 'kagari-spawn')
   const models = loadModelCatalog(spawn.config.models)
   const roles = loadRoles(spawn.config.roles, {
-    root: process.env.KAGARI_ROLES_ROOT ?? findSibling('nolanho-harness'),
+    root: process.env.KAGARI_ROLES_ROOT ?? spawn.config.rolesRoot,
     models,
     defaultModel: spawn.config.defaultModel,
   })

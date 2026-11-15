@@ -31,6 +31,10 @@ AgentPort uses Vitest.
 ## Install into a profile
 
 ```sh
+# install the workspace and build AgentPort's ignored lib/ entrypoint first
+pnpm install
+pnpm --filter dsh-agentport build
+
 # external roles need AgentPort; internal-only profiles may skip it
 dsh plugin --profile <profile> add 'link:<repo>/packages/subagent/agentport'
 dsh plugin --profile <profile> add 'link:<repo>/packages/bundles/kagari'
