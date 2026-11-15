@@ -68,8 +68,8 @@ historical sessions use it; only the default preset is kagari.
 ## Acceptance
 
 - `pnpm install --frozen-lockfile` succeeds from a clean checkout.
-- `pnpm test` runs the kagari `node:test` suite and the AgentPort Vitest suite
-  from their package scripts; all tests pass.
+- `pnpm test` runs the kagari and eng `node:test` suites and the AgentPort
+  Vitest suite from their package scripts; all tests pass.
 - `pnpm build` builds AgentPort; `pnpm typecheck` passes for packages that
   declare it.
 - The kagari package still exposes `./wake-supervisor`, resolves its preset

@@ -190,6 +190,6 @@ pnpm --filter dsh-agentport typecheck
 
 ## 许可与致谢
 
-本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/subagent/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；角色 prompt 与技能正文来自 `nolanho-harness`，版权与许可归该仓库；`dsh-better-goal` / `dsh-better-compact` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
+本仓库采用 **Apache-2.0**，见 [LICENSE](../../../LICENSE) 与 [NOTICE](../../../NOTICE)。`packages/subagent/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；角色 prompt 与技能正文来自 `nolanho-harness`，版权与许可归该仓库；`dsh-better-goal` / `dsh-better-compact` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
 
 名字致敬：`kagari` 取自 Key《Rewrite》Moon 线的女主角「篝」，仅借用意象，与 Key 无关联。
