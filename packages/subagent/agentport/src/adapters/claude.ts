@@ -5,25 +5,31 @@ import { randomUUID } from "node:crypto";
 import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { query, type Options, type Query, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  query,
+  type Options,
+  type Query,
+  type SDKMessage,
+  type SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts } from "../attachments.ts";
 import { EventQueue } from "../event-queue.ts";
 import { claudeSpawnSpec, ManagedClaudeCodeProcess } from "../claude-process.ts";
 import type {
-	ExternalAdapter,
-	ResolvedPromptPart,
-	ExternalEvent,
-	ExternalSession,
-	ProviderRuntimeOptions,
+  ExternalAdapter,
+  ResolvedPromptPart,
+  ExternalEvent,
+  ExternalSession,
+  ProviderRuntimeOptions,
 } from "../types.ts";
 
 interface LiveClaude {
-	readonly session: ExternalSession;
-	realSessionId?: string;
-	abort?: AbortController;
-	query?: Query;
-	child?: SubprocessHandle;
+  readonly session: ExternalSession;
+  realSessionId?: string;
+  abort?: AbortController;
+  query?: Query;
+  child?: SubprocessHandle;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -33,357 +39,351 @@ type JsonObject = Record<string, unknown>;
  * process; one query per turn reattaches the persisted Claude session.
  */
 export class ClaudeAdapter implements ExternalAdapter {
-	readonly id = "claude";
-	readonly label = "Claude Code";
-	readonly supportsModel = true;
-	readonly #ctx: Context;
-	readonly #live = new Map<string, LiveClaude>();
+  readonly id = "claude";
+  readonly label = "Claude Code";
+  readonly supportsModel = true;
+  readonly #ctx: Context;
+  readonly #live = new Map<string, LiveClaude>();
 
-	constructor(ctx: Context) {
-		this.#ctx = ctx;
-	}
+  constructor(ctx: Context) {
+    this.#ctx = ctx;
+  }
 
-	async available(options: ProviderRuntimeOptions): Promise<boolean> {
-		return await executableExists(options.command);
-	}
+  async available(options: ProviderRuntimeOptions): Promise<boolean> {
+    return await executableExists(options.command);
+  }
 
-	async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
-		this.#warnUnattendedPermission(options);
-		const session: ExternalSession = { remoteId: randomUUID(), cwd };
-		this.#live.set(session.remoteId, { session });
-		return session;
-	}
+  async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
+    this.#warnUnattendedPermission(options);
+    const session: ExternalSession = { remoteId: randomUUID(), cwd };
+    this.#live.set(session.remoteId, { session });
+    return session;
+  }
 
-	async resume(
-		options: ProviderRuntimeOptions,
-		remoteId: string,
-		cwd: string,
-	): Promise<ExternalSession> {
-		this.#warnUnattendedPermission(options);
-		const session: ExternalSession = { remoteId, cwd };
-		this.#live.set(remoteId, { session, realSessionId: remoteId });
-		return session;
-	}
+  async resume(
+    options: ProviderRuntimeOptions,
+    remoteId: string,
+    cwd: string,
+  ): Promise<ExternalSession> {
+    this.#warnUnattendedPermission(options);
+    const session: ExternalSession = { remoteId, cwd };
+    this.#live.set(remoteId, { session, realSessionId: remoteId });
+    return session;
+  }
 
-	#warnUnattendedPermission(options: ProviderRuntimeOptions): void {
-		if (claudePermission(options.permissionMode) !== "dontAsk") return;
-		this.#ctx.logger?.warn(
-			"agentport/claude: permissionMode dontAsk denies Bash; set providers.claude.permissionMode to auto or bypassPermissions",
-		);
-	}
+  #warnUnattendedPermission(options: ProviderRuntimeOptions): void {
+    if (claudePermission(options.permissionMode) !== "dontAsk") return;
+    this.#ctx.logger?.warn(
+      "agentport/claude: permissionMode dontAsk denies Bash; set providers.claude.permissionMode to auto or bypassPermissions",
+    );
+  }
 
-	async *prompt(
-		session: ExternalSession,
-		content: readonly ContentBlock[],
-		signal: AbortSignal,
-		options: ProviderRuntimeOptions,
-	): AsyncIterable<ExternalEvent> {
-		const live = this.#live.get(session.remoteId);
-		if (live === undefined) {
-			throw new Error(`agentport/claude: session "${session.remoteId}" is not live`);
-		}
-		const promptInput = await claudePromptInput(
-			await resolvePromptParts(this.#ctx, content, signal),
-		);
-		const abort = new AbortController();
-		const onAbort = (): void => {
-			abort.abort(signal.reason);
-			void live.query?.interrupt().catch(() => undefined);
-		};
-		signal.addEventListener("abort", onAbort, { once: true });
-		const bypass = claudePermission(options.permissionMode) === "bypassPermissions";
-		const systemPrompt = claudeSystemPrompt(options);
-		const queryOptions: Options = {
-			cwd: session.cwd,
-			abortController: abort,
-			env: { ...scrubbedParentEnv(), ...options.env },
-			persistSession: true,
-			permissionMode: claudePermission(options.permissionMode),
-			disallowedTools:
-				claudePermission(options.permissionMode) === "plan"
-					? ["AskUserQuestion", "ExitPlanMode"]
-					: ["AskUserQuestion"],
-			includePartialMessages: false,
-			supportedDialogKinds: ["refusal_fallback_prompt"],
-			onElicitation: () => Promise.resolve({ action: "decline" as const }),
-			onUserDialog: () => Promise.resolve({ behavior: "cancelled" as const }),
-			...(bypass
-				? { allowDangerouslySkipPermissions: true }
-				: {
-						canUseTool: () =>
-							Promise.resolve({
-								behavior: "deny" as const,
-								message: "AgentPort's unattended Claude child cannot request human approval.",
-							}),
-					}),
-			...(options.model === undefined ? {} : { model: options.model }),
-			...(systemPrompt === undefined ? {} : { systemPrompt }),
-			...(options.reasoningEffort === undefined
-				? {}
-				: { effort: options.reasoningEffort as Options["effort"] }),
-			...(live.realSessionId === undefined ? {} : { resume: live.realSessionId }),
-			spawnClaudeCodeProcess: (spawnOptions) => {
-				const child = this.#ctx.subprocess.spawn(
-					claudeSpawnSpec(spawnOptions, options.disposeGraceMs ?? 3_000),
-				);
-				live.child = child;
-				return new ManagedClaudeCodeProcess(child);
-			},
-		};
-		const queue = new EventQueue();
-		const running = query({ prompt: promptInput.prompt, options: queryOptions });
-		live.query = running;
-		try {
-			for await (const message of running) {
-				const previous = session.remoteId;
-				mapClaudeMessage(message, queue, live);
-				if (session.remoteId !== previous) {
-					this.#live.delete(previous);
-					this.#live.set(session.remoteId, live);
-				}
-			}
-		} catch (error) {
-			queue.fail(error);
-		} finally {
-			signal.removeEventListener("abort", onAbort);
-			try {
-				running.close();
-			} catch {
-				// the SDK may already have closed its transport
-			}
-			live.query = undefined;
-			queue.end();
-			const child = live.child;
-			live.child = undefined;
-			if (child !== undefined) {
-				child.terminate();
-				await child.waitForExit().catch(() => undefined);
-			}
-			await promptInput.cleanup();
-		}
-		for (;;) {
-			const next = await queue.next();
-			if (next.done) break;
-			yield next.value;
-		}
-	}
+  async *prompt(
+    session: ExternalSession,
+    content: readonly ContentBlock[],
+    signal: AbortSignal,
+    options: ProviderRuntimeOptions,
+  ): AsyncIterable<ExternalEvent> {
+    const live = this.#live.get(session.remoteId);
+    if (live === undefined) {
+      throw new Error(`agentport/claude: session "${session.remoteId}" is not live`);
+    }
+    const promptInput = await claudePromptInput(
+      await resolvePromptParts(this.#ctx, content, signal),
+    );
+    const abort = new AbortController();
+    const onAbort = (): void => {
+      abort.abort(signal.reason);
+      void live.query?.interrupt().catch(() => undefined);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    const bypass = claudePermission(options.permissionMode) === "bypassPermissions";
+    const systemPrompt = claudeSystemPrompt(options);
+    const queryOptions: Options = {
+      cwd: session.cwd,
+      abortController: abort,
+      env: { ...scrubbedParentEnv(), ...options.env },
+      persistSession: true,
+      permissionMode: claudePermission(options.permissionMode),
+      disallowedTools:
+        claudePermission(options.permissionMode) === "plan"
+          ? ["AskUserQuestion", "ExitPlanMode"]
+          : ["AskUserQuestion"],
+      includePartialMessages: false,
+      supportedDialogKinds: ["refusal_fallback_prompt"],
+      onElicitation: () => Promise.resolve({ action: "decline" as const }),
+      onUserDialog: () => Promise.resolve({ behavior: "cancelled" as const }),
+      ...(bypass
+        ? { allowDangerouslySkipPermissions: true }
+        : {
+            canUseTool: () =>
+              Promise.resolve({
+                behavior: "deny" as const,
+                message: "AgentPort's unattended Claude child cannot request human approval.",
+              }),
+          }),
+      ...(options.model === undefined ? {} : { model: options.model }),
+      ...(systemPrompt === undefined ? {} : { systemPrompt }),
+      ...(options.reasoningEffort === undefined
+        ? {}
+        : { effort: options.reasoningEffort as Options["effort"] }),
+      ...(live.realSessionId === undefined ? {} : { resume: live.realSessionId }),
+      spawnClaudeCodeProcess: (spawnOptions) => {
+        const child = this.#ctx.subprocess.spawn(
+          claudeSpawnSpec(spawnOptions, options.disposeGraceMs ?? 3_000),
+        );
+        live.child = child;
+        return new ManagedClaudeCodeProcess(child);
+      },
+    };
+    const queue = new EventQueue();
+    const running = query({ prompt: promptInput.prompt, options: queryOptions });
+    live.query = running;
+    try {
+      for await (const message of running) {
+        const previous = session.remoteId;
+        mapClaudeMessage(message, queue, live);
+        if (session.remoteId !== previous) {
+          this.#live.delete(previous);
+          this.#live.set(session.remoteId, live);
+        }
+      }
+    } catch (error) {
+      queue.fail(error);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      try {
+        running.close();
+      } catch {
+        // the SDK may already have closed its transport
+      }
+      live.query = undefined;
+      queue.end();
+      const child = live.child;
+      live.child = undefined;
+      if (child !== undefined) {
+        child.terminate();
+        await child.waitForExit().catch(() => undefined);
+      }
+      await promptInput.cleanup();
+    }
+    for (;;) {
+      const next = await queue.next();
+      if (next.done) break;
+      yield next.value;
+    }
+  }
 
-	async cancel(session: ExternalSession): Promise<void> {
-		const live = this.#live.get(session.remoteId);
-		await live?.query?.interrupt().catch(() => undefined);
-	}
+  async cancel(session: ExternalSession): Promise<void> {
+    const live = this.#live.get(session.remoteId);
+    await live?.query?.interrupt().catch(() => undefined);
+  }
 
-	async dispose(session: ExternalSession): Promise<void> {
-		const live = this.#live.get(session.remoteId);
-		if (live === undefined) return;
-		this.#live.delete(session.remoteId);
-		live.abort?.abort();
-		try {
-			live.query?.close();
-		} catch {
-			// the query may already be closed
-		}
-		await live.query?.interrupt().catch(() => undefined);
-		const child = live.child;
-		live.child = undefined;
-		if (child !== undefined) {
-			child.terminate();
-			await child.waitForExit().catch(() => undefined);
-		}
-	}
+  async dispose(session: ExternalSession): Promise<void> {
+    const live = this.#live.get(session.remoteId);
+    if (live === undefined) return;
+    this.#live.delete(session.remoteId);
+    live.abort?.abort();
+    try {
+      live.query?.close();
+    } catch {
+      // the query may already be closed
+    }
+    await live.query?.interrupt().catch(() => undefined);
+    const child = live.child;
+    live.child = undefined;
+    if (child !== undefined) {
+      child.terminate();
+      await child.waitForExit().catch(() => undefined);
+    }
+  }
 }
 
 interface ClaudePromptInput {
-	readonly prompt: string | AsyncIterable<SDKUserMessage>;
-	cleanup(): Promise<void>;
+  readonly prompt: string | AsyncIterable<SDKUserMessage>;
+  cleanup(): Promise<void>;
 }
 
-async function claudePromptInput(
-	parts: readonly ResolvedPromptPart[],
-): Promise<ClaudePromptInput> {
-	if (parts.every((part) => part.type === "text")) {
-		const text = parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-		if (text.trim().length === 0) {
-			throw new Error("agentport/claude: a prompt must contain text");
-		}
-		return { prompt: text, cleanup: async () => undefined };
-	}
-	type PromptBlock =
-		| { type: "text"; text: string }
-		| { type: "image"; source: { type: "base64"; media_type: string; data: string } };
-	const blocks: PromptBlock[] = [];
-	let tempDir: string | undefined;
-	for (const part of parts) {
-		if (part.type === "text") {
-			blocks.push({ type: "text", text: part.text });
-		} else if (part.type === "image") {
-			// The pinned SDK narrows this union to text; it still accepts image
-			// blocks at runtime and the CLI is given them below.
-			blocks.push({
-				type: "image",
-				source: { type: "base64", media_type: part.mediaType, data: part.data },
-			});
-		} else {
-			tempDir ??= await mkdtemp(join(tmpdir(), "agentport-claude-"));
-			const path = join(tempDir, part.name);
-			await writeFile(path, part.data);
-			blocks.push({
-				type: "text",
-				text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
-			});
-		}
-	}
-	const message: SDKUserMessage = {
-		type: "user",
-		message: { role: "user", content: blocks as SDKUserMessage["message"]["content"] },
-		parent_tool_use_id: null,
-	};
-	async function* prompt(): AsyncGenerator<SDKUserMessage> {
-		yield message;
-	}
-	return {
-		prompt: prompt(),
-		async cleanup() {
-			if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
-		},
-	};
+async function claudePromptInput(parts: readonly ResolvedPromptPart[]): Promise<ClaudePromptInput> {
+  if (parts.every((part) => part.type === "text")) {
+    const text = parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+    if (text.trim().length === 0) {
+      throw new Error("agentport/claude: a prompt must contain text");
+    }
+    return { prompt: text, cleanup: async () => undefined };
+  }
+  type PromptBlock =
+    | { type: "text"; text: string }
+    | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
+  const blocks: PromptBlock[] = [];
+  let tempDir: string | undefined;
+  for (const part of parts) {
+    if (part.type === "text") {
+      blocks.push({ type: "text", text: part.text });
+    } else if (part.type === "image") {
+      // The pinned SDK narrows this union to text; it still accepts image
+      // blocks at runtime and the CLI is given them below.
+      blocks.push({
+        type: "image",
+        source: { type: "base64", media_type: part.mediaType, data: part.data },
+      });
+    } else {
+      tempDir ??= await mkdtemp(join(tmpdir(), "agentport-claude-"));
+      const path = join(tempDir, part.name);
+      await writeFile(path, part.data);
+      blocks.push({
+        type: "text",
+        text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
+      });
+    }
+  }
+  const message: SDKUserMessage = {
+    type: "user",
+    message: { role: "user", content: blocks as SDKUserMessage["message"]["content"] },
+    parent_tool_use_id: null,
+  };
+  async function* prompt(): AsyncGenerator<SDKUserMessage> {
+    yield message;
+  }
+  return {
+    prompt: prompt(),
+    async cleanup() {
+      if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true });
+    },
+  };
 }
 
 function claudeSystemPrompt(options: ProviderRuntimeOptions): Options["systemPrompt"] | undefined {
-	const appended = options.appendSystemPrompt;
-	if (appended === undefined || appended.trim() === "") return undefined;
-	return { type: "preset", preset: "claude_code", append: appended };
+  const appended = options.appendSystemPrompt;
+  if (appended === undefined || appended.trim() === "") return undefined;
+  return { type: "preset", preset: "claude_code", append: appended };
 }
 
 function claudePermission(mode: string | undefined): Options["permissionMode"] {
-	if (mode === "dangerously-bypass-approvals-and-sandbox") return "bypassPermissions";
-	if (
-		mode === "dontAsk" ||
-		mode === "acceptEdits" ||
-		mode === "auto" ||
-		mode === "plan" ||
-		mode === "bypassPermissions"
-	) {
-		return mode;
-	}
-	if (mode === "allow" || mode === "approve-for-me") return "acceptEdits";
-	return "dontAsk";
+  if (mode === "dangerously-bypass-approvals-and-sandbox") return "bypassPermissions";
+  if (
+    mode === "dontAsk" ||
+    mode === "acceptEdits" ||
+    mode === "auto" ||
+    mode === "plan" ||
+    mode === "bypassPermissions"
+  ) {
+    return mode;
+  }
+  if (mode === "allow" || mode === "approve-for-me") return "acceptEdits";
+  return "dontAsk";
 }
 
-function mapClaudeMessage(
-	message: SDKMessage,
-	queue: EventQueue,
-	live: LiveClaude,
-): void {
-	if (message.type === "system" && message.subtype === "init") {
-		const sessionId = readString(message, "session_id");
-		if (sessionId !== undefined) {
-			live.realSessionId = sessionId;
-			live.session.remoteId = sessionId;
-		}
-		return;
-	}
-	if (message.type === "assistant") {
-		const body = isObject(message.message) ? message.message : undefined;
-		const content = body !== undefined && Array.isArray(body.content) ? body.content : [];
-		for (const block of content) {
-			if (!isObject(block)) continue;
-			if (block.type === "text" && typeof block.text === "string") {
-				queue.push({ kind: "text_delta", text: block.text });
-			} else if (block.type === "thinking" && typeof block.thinking === "string") {
-				queue.push({ kind: "thinking_delta", text: block.thinking });
-			} else if (
-				block.type === "tool_use" &&
-				typeof block.id === "string" &&
-				typeof block.name === "string"
-			) {
-				queue.push({
-					kind: "tool_start",
-					id: block.id,
-					name: block.name,
-					input: block.input,
-				});
-			}
-		}
-		return;
-	}
-	if (message.type === "user") {
-		const body = isObject(message.message) ? message.message : undefined;
-		const content = body !== undefined && Array.isArray(body.content) ? body.content : [];
-		for (const block of content) {
-			if (!isObject(block) || block.type !== "tool_result") continue;
-			const id = typeof block.tool_use_id === "string" ? block.tool_use_id : undefined;
-			if (id === undefined) continue;
-			queue.push({
-				kind: "tool_end",
-				id,
-				output: toolResultText(block.content),
-				isError: block.is_error === true,
-			});
-		}
-		return;
-	}
-	if (message.type === "result") {
-		const usage = isObject(message.usage) ? message.usage : undefined;
-		if (usage !== undefined) {
-			queue.push({
-				kind: "usage",
-				inputTokens: numberField(usage, "input_tokens"),
-				outputTokens: numberField(usage, "output_tokens"),
-				cacheReadTokens: numberField(usage, "cache_read_input_tokens"),
-				cacheWriteTokens: numberField(usage, "cache_creation_input_tokens"),
-			});
-		}
-		queue.push({
-			kind: "turn_end",
-			stopReason: message.is_error ? "error" : "completed",
-		});
-	}
+function mapClaudeMessage(message: SDKMessage, queue: EventQueue, live: LiveClaude): void {
+  if (message.type === "system" && message.subtype === "init") {
+    const sessionId = readString(message, "session_id");
+    if (sessionId !== undefined) {
+      live.realSessionId = sessionId;
+      live.session.remoteId = sessionId;
+    }
+    return;
+  }
+  if (message.type === "assistant") {
+    const body = isObject(message.message) ? message.message : undefined;
+    const content = body !== undefined && Array.isArray(body.content) ? body.content : [];
+    for (const block of content) {
+      if (!isObject(block)) continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        queue.push({ kind: "text_delta", text: block.text });
+      } else if (block.type === "thinking" && typeof block.thinking === "string") {
+        queue.push({ kind: "thinking_delta", text: block.thinking });
+      } else if (
+        block.type === "tool_use" &&
+        typeof block.id === "string" &&
+        typeof block.name === "string"
+      ) {
+        queue.push({
+          kind: "tool_start",
+          id: block.id,
+          name: block.name,
+          input: block.input,
+        });
+      }
+    }
+    return;
+  }
+  if (message.type === "user") {
+    const body = isObject(message.message) ? message.message : undefined;
+    const content = body !== undefined && Array.isArray(body.content) ? body.content : [];
+    for (const block of content) {
+      if (!isObject(block) || block.type !== "tool_result") continue;
+      const id = typeof block.tool_use_id === "string" ? block.tool_use_id : undefined;
+      if (id === undefined) continue;
+      queue.push({
+        kind: "tool_end",
+        id,
+        output: toolResultText(block.content),
+        isError: block.is_error === true,
+      });
+    }
+    return;
+  }
+  if (message.type === "result") {
+    const usage = isObject(message.usage) ? message.usage : undefined;
+    if (usage !== undefined) {
+      queue.push({
+        kind: "usage",
+        inputTokens: numberField(usage, "input_tokens"),
+        outputTokens: numberField(usage, "output_tokens"),
+        cacheReadTokens: numberField(usage, "cache_read_input_tokens"),
+        cacheWriteTokens: numberField(usage, "cache_creation_input_tokens"),
+      });
+    }
+    queue.push({
+      kind: "turn_end",
+      stopReason: message.is_error ? "error" : "completed",
+    });
+  }
 }
 
 function toolResultText(value: unknown): string {
-	if (typeof value === "string") return value;
-	if (Array.isArray(value)) {
-		return value
-			.flatMap((block) => {
-				if (!isObject(block)) return [];
-				return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
-			})
-			.join("\n");
-	}
-	return JSON.stringify(value ?? "");
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .flatMap((block) => {
+        if (!isObject(block)) return [];
+        return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
+      })
+      .join("\n");
+  }
+  return JSON.stringify(value ?? "");
 }
 
 function numberField(value: JsonObject, key: string): number {
-	const field = value[key];
-	return typeof field === "number" && Number.isFinite(field) ? field : 0;
+  const field = value[key];
+  return typeof field === "number" && Number.isFinite(field) ? field : 0;
 }
 
 function readString(value: unknown, key: string): string | undefined {
-	if (!isObject(value)) return undefined;
-	const field = value[key];
-	return typeof field === "string" ? field : undefined;
+  if (!isObject(value)) return undefined;
+  const field = value[key];
+  return typeof field === "string" ? field : undefined;
 }
 
 function isObject(value: unknown): value is JsonObject {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function executableExists(command: string): Promise<boolean> {
-	if (command.includes("/") || command.includes("\\")) return await canExecute(command);
-	const path = process.env.PATH ?? "";
-	for (const entry of path.split(delimiter)) {
-		if (entry === "") continue;
-		if (await canExecute(join(entry, command))) return true;
-	}
-	return false;
+  if (command.includes("/") || command.includes("\\")) return await canExecute(command);
+  const path = process.env.PATH ?? "";
+  for (const entry of path.split(delimiter)) {
+    if (entry === "") continue;
+    if (await canExecute(join(entry, command))) return true;
+  }
+  return false;
 }
 
 async function canExecute(path: string): Promise<boolean> {
-	try {
-		await access(isAbsolute(path) ? path : join(process.cwd(), path), constants.X_OK);
-		return true;
-	} catch {
-		return false;
-	}
+  try {
+    await access(isAbsolute(path) ? path : join(process.cwd(), path), constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }

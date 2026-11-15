@@ -6,25 +6,25 @@
  * across runs.
  */
 
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const dirs = []
+const dirs = [];
 
 /** A file path inside a fresh temp directory owned by this process. */
 export function tempPath(name) {
-  const dir = mkdtempSync(join(tmpdir(), 'kagari-test-'))
-  dirs.push(dir)
-  return join(dir, name)
+  const dir = mkdtempSync(join(tmpdir(), "kagari-test-"));
+  dirs.push(dir);
+  return join(dir, name);
 }
 
-process.on('exit', () => {
+process.on("exit", () => {
   for (const dir of dirs.splice(0)) {
     try {
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true });
     } catch {
       // Best effort: the temp directory is disposable.
     }
   }
-})
+});

@@ -108,11 +108,11 @@ process when the activation closes.
 
 ## Adapters
 
-| Adapter | Transport | Product session identity | Controls |
-| --- | --- | --- | --- |
-| `omp` | `omp --mode rpc` (native JSONL RPC) | OMP session file; `--resume` | RPC `abort`; allow/reject UI requests |
-| `codex` | official `codex app-server --stdio` | `threadId`; `thread/resume` | `never` / `approve-for-me` / `dangerously-bypass-approvals-and-sandbox`; app-server approvals |
-| `claude` | official Claude Agent SDK | SDK `session_id`; SDK resume | `dontAsk` / `acceptEdits` / `auto` / `plan` / `bypassPermissions`; unattended dialog denial |
+| Adapter  | Transport                           | Product session identity     | Controls                                                                                      |
+| -------- | ----------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------- |
+| `omp`    | `omp --mode rpc` (native JSONL RPC) | OMP session file; `--resume` | RPC `abort`; allow/reject UI requests                                                         |
+| `codex`  | official `codex app-server --stdio` | `threadId`; `thread/resume`  | `never` / `approve-for-me` / `dangerously-bypass-approvals-and-sandbox`; app-server approvals |
+| `claude` | official Claude Agent SDK           | SDK `session_id`; SDK resume | `dontAsk` / `acceptEdits` / `auto` / `plan` / `bypassPermissions`; unattended dialog denial   |
 
 ## Install
 
@@ -133,22 +133,22 @@ For a regular package install later, the bundle patch is declared in
 ```yaml
 - id: agentport
   config:
-    idleTimeoutMs: 600000       # release an idle resident process; 0 disables
-    maxConcurrent: 8            # resident product processes; idle children are evicted first
-    permission: reject          # default; set allow to auto-approve product prompts
+    idleTimeoutMs: 600000 # release an idle resident process; 0 disables
+    maxConcurrent: 8 # resident product processes; idle children are evicted first
+    permission: reject # default; set allow to auto-approve product prompts
     providers:
       omp:
         enabled: true
         command: omp
-        args: ['--mode', 'rpc']
+        args: ["--mode", "rpc"]
         model: gpt-6.1-sol
         allowedModels: [deepseek-flash, gpt-6.1-sol, claude-opus-5.5]
       codex:
-        enabled: true          # opt-in; omitted/false hides an installed Codex
+        enabled: true # opt-in; omitted/false hides an installed Codex
         command: codex
-        args: ['app-server', '--stdio']
+        args: ["app-server", "--stdio"]
       claude:
-        enabled: true          # opt-in; omitted/false hides an installed Claude
+        enabled: true # opt-in; omitted/false hides an installed Claude
         permissionMode: auto
     harnesses:
       reviewer:
@@ -180,14 +180,14 @@ per-call effort.
 harness, adapter mismatch, unsupported field, or empty system prompt is an
 error, never a silently ignored option.
 
-| Harness field | omp | codex | claude |
-| --- | --- | --- | --- |
-| `systemPrompt` | yes | `baseInstructions` | custom system prompt |
+| Harness field                    | omp                    | codex                  | claude                 |
+| -------------------------------- | ---------------------- | ---------------------- | ---------------------- |
+| `systemPrompt`                   | yes                    | `baseInstructions`     | custom system prompt   |
 | `appendSystemPrompt` / `persona` | appended system prompt | developer instructions | appended system prompt |
-| `skills` | `--skills` filter | no | SDK skills filter |
-| `tools` | `--tools` allowlist | no | allowed tools |
-| `model` | yes | yes | yes |
-| `reasoningEffort` | `--thinking` | no | SDK effort |
+| `skills`                         | `--skills` filter      | no                     | SDK skills filter      |
+| `tools`                          | `--tools` allowlist    | no                     | allowed tools          |
+| `model`                          | yes                    | yes                    | yes                    |
+| `reasoningEffort`                | `--thinking`           | no                     | SDK effort             |
 
 Provider entries are optional. An adapter is offered only when it is enabled
 and its executable is found on `PATH`. Each provider also accepts

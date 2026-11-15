@@ -1,261 +1,275 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
-import { apply } from '../presets/kagari/plugins/admission/index.js'
+import assert from "node:assert/strict";
+import test from "node:test";
+import { apply } from "../presets/kagari/plugins/admission/index.js";
 
-const agent = { id: 'agent-1', session: { header: { id: 'session-1' } } }
-const execution = command => ({
-  name: 'bash',
+const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
+const execution = (command) => ({
+  name: "bash",
   arguments: { command },
   agent,
-  callId: 'call-1',
-  rootCallId: 'root-1',
+  callId: "call-1",
+  rootCallId: "root-1",
   signal: new AbortController().signal,
-})
+});
 
 function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
-  const handlers = new Map()
-  const tools = new Map()
-  const services = new Map()
-  const hooksByJob = new Map()
-  let jobSpec
-  let hooks
-  const releaseCalls = []
+  const handlers = new Map();
+  const tools = new Map();
+  const services = new Map();
+  const hooksByJob = new Map();
+  let jobSpec;
+  let hooks;
+  const releaseCalls = [];
   const jobs = {
     supportsHeldJobs: heldJobsSupported,
     start(spec) {
-      jobSpec = spec
-      hooks = spec.run({ id: 'bash-held' })
-      hooksByJob.set('bash-held', hooks)
-      return 'bash-held'
+      jobSpec = spec;
+      hooks = spec.run({ id: "bash-held" });
+      hooksByJob.set("bash-held", hooks);
+      return "bash-held";
     },
     release(id, caller) {
-      releaseCalls.push(caller)
-      if (!heldJobsSupported) throw new Error('held jobs are not supported')
-      const jobHooks = hooksByJob.get(id)
-      if (jobHooks === undefined) return 'not-held'
-      jobHooks.start?.()
-      return 'released'
+      releaseCalls.push(caller);
+      if (!heldJobsSupported) throw new Error("held jobs are not supported");
+      const jobHooks = hooksByJob.get(id);
+      if (jobHooks === undefined) return "not-held";
+      jobHooks.start?.();
+      return "released";
     },
-  }
+  };
   const ctx = {
     tools: {
-      register(definition) { tools.set(definition.name, definition) },
+      register(definition) {
+        tools.set(definition.name, definition);
+      },
       supportsHeldDecision: heldSupported,
     },
-    provide(name, value) { services.set(name, value) },
-    on(name, handler) {
-      handlers.set(name, handler)
-      return () => handlers.delete(name)
+    provide(name, value) {
+      services.set(name, value);
     },
-    effect(run) { run(); return () => {} },
+    on(name, handler) {
+      handlers.set(name, handler);
+      return () => handlers.delete(name);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
     jobs,
-    get(name) { return name === 'jobs' ? jobs : undefined },
-    workingDirectory: { ensure: async () => '/work' },
+    get(name) {
+      return name === "jobs" ? jobs : undefined;
+    },
+    workingDirectory: { ensure: async () => "/work" },
     shellEnv: { collect: () => ({}) },
     shell: {
-      resolve: request => ({ ...request, timeoutMs: request.timeoutMs ?? 120_000 }),
+      resolve: (request) => ({ ...request, timeoutMs: request.timeoutMs ?? 120_000 }),
       execute: async () => ({
         done: Promise.resolve(),
-        status: 'completed',
+        status: "completed",
         exitCode: 0,
         signal: null,
         observed: {
-          stdout: { readFrom: from => ({ text: '', nextOffset: from, lossy: false }) },
-          stderr: { readFrom: from => ({ text: '', nextOffset: from, lossy: false }) },
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
         },
         kill: () => true,
       }),
     },
-  }
-  apply(ctx, config)
+  };
+  apply(ctx, config);
   return {
     handlers,
     tools,
     getJobSpec: () => jobSpec,
     getHooks: () => hooks,
     getReleaseCalls: () => releaseCalls,
-    getAdmission: () => services.get('kagariAdmission'),
-  }
+    getAdmission: () => services.get("kagariAdmission"),
+  };
 }
 
-test('publishes the compiled rules as the kagariAdmission service', () => {
-  const h = harness({ rules: [
-    { id: 'no-marker', pattern: 'printf marker', policy: 'forbidden', reason: 'test rule' },
-    { id: 'slow-scan', pattern: 'scan /slow', policy: 'held', reason: 'slow scan' },
-  ] })
-  const admission = h.getAdmission()
-  assert.equal(typeof admission.judge, 'function')
-  assert.equal(admission.judge('ls -la'), undefined)
-  assert.equal(admission.judge(''), undefined)
-  assert.deepEqual(admission.judge('printf marker'), {
-    policy: 'forbidden',
-    id: 'no-marker',
-    reason: 'test rule',
-  })
-  assert.deepEqual(admission.judge('scan /slow now'), {
-    policy: 'held',
-    id: 'slow-scan',
-    reason: 'slow scan',
-  })
-})
+test("publishes the compiled rules as the kagariAdmission service", () => {
+  const h = harness({
+    rules: [
+      { id: "no-marker", pattern: "printf marker", policy: "forbidden", reason: "test rule" },
+      { id: "slow-scan", pattern: "scan /slow", policy: "held", reason: "slow scan" },
+    ],
+  });
+  const admission = h.getAdmission();
+  assert.equal(typeof admission.judge, "function");
+  assert.equal(admission.judge("ls -la"), undefined);
+  assert.equal(admission.judge(""), undefined);
+  assert.deepEqual(admission.judge("printf marker"), {
+    policy: "forbidden",
+    id: "no-marker",
+    reason: "test rule",
+  });
+  assert.deepEqual(admission.judge("scan /slow now"), {
+    policy: "held",
+    id: "slow-scan",
+    reason: "slow scan",
+  });
+});
 
-test('denies forbidden commands before dispatch', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
-    execution('rm -rf /'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'deny')
-  assert.match(decision.reason, /KAGARI_FORBIDDEN/)
-  assert.equal(decision.info.code, 'KAGARI_FORBIDDEN')
-})
+test("denies forbidden commands before dispatch", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(execution("rm -rf /"), async () => ({
+    kind: "allow",
+  }));
+  assert.equal(decision.kind, "deny");
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/);
+  assert.equal(decision.info.code, "KAGARI_FORBIDDEN");
+});
 
-test('a pattern kill is refused before dispatch', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
+test("a pattern kill is refused before dispatch", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
     execution('pkill -9 -f "verl.trainer"'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'deny')
-  assert.match(decision.reason, /KAGARI_FORBIDDEN/)
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "deny");
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/);
   // The refusal names the replacement: an exact PID, not a pattern.
-  assert.match(decision.reason, /pgrep -a/)
-})
+  assert.match(decision.reason, /pgrep -a/);
+});
 
-test('kill for an exact pid stays allowed', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
-    execution('kill -TERM 41233'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.deepEqual(decision, { kind: 'allow' })
-})
+test("kill for an exact pid stays allowed", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("kill -TERM 41233"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.deepEqual(decision, { kind: "allow" });
+});
 
-test('a long silent sleep is held and names what to use instead', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
-    execution('curl -s -m 300 .../create_model; sleep 120; curl -s .../retrieve_future'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'held')
-  assert.equal(decision.meta.rule, 'silent-wait')
+test("a long silent sleep is held and names what to use instead", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("curl -s -m 300 .../create_model; sleep 120; curl -s .../retrieve_future"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.equal(decision.meta.rule, "silent-wait");
   // The result must say which replacement covers the wait, not just refuse.
-  assert.match(decision.content[0].text, /wait_for/)
-  assert.match(decision.content[0].text, /run_in_background/)
-})
+  assert.match(decision.content[0].text, /wait_for/);
+  assert.match(decision.content[0].text, /run_in_background/);
+});
 
-test('a long sleep expressed in minutes is held too', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
-    execution('sleep 2m && echo done'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'held')
-})
+test("a long sleep expressed in minutes is held too", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("sleep 2m && echo done"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+});
 
-test('a short sleep stays allowed', async () => {
-  const { handlers } = harness()
-  for (const command of ['sleep 5', 'sleep 30; echo tick', 'sleep 0.5']) {
-    const decision = await handlers.get('tools/pre-execute')(
-      execution(command),
-      async () => ({ kind: 'allow' }),
-    )
-    assert.deepEqual(decision, { kind: 'allow' }, command)
+test("a short sleep stays allowed", async () => {
+  const { handlers } = harness();
+  for (const command of ["sleep 5", "sleep 30; echo tick", "sleep 0.5"]) {
+    const decision = await handlers.get("tools/pre-execute")(execution(command), async () => ({
+      kind: "allow",
+    }));
+    assert.deepEqual(decision, { kind: "allow" }, command);
   }
-})
+});
 
-test('detaching a process is held rather than run', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
-    execution('nohup bash /tmp/launch.sh > /tmp/out.log 2>&1 &'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'held')
-  assert.equal(decision.meta.rule, 'detached-process')
-  assert.match(decision.content[0].text, /run_in_background/)
-})
+test("detaching a process is held rather than run", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("nohup bash /tmp/launch.sh > /tmp/out.log 2>&1 &"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.equal(decision.meta.rule, "detached-process");
+  assert.match(decision.content[0].text, /run_in_background/);
+});
 
-test('passes ordinary commands through to next', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/pre-execute')(
-    execution('ls -la'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.deepEqual(decision, { kind: 'allow' })
-})
+test("passes ordinary commands through to next", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(execution("ls -la"), async () => ({
+    kind: "allow",
+  }));
+  assert.deepEqual(decision, { kind: "allow" });
+});
 
-test('registers a held job and returns a successful held result', async () => {
-  const h = harness()
-  const decision = await h.handlers.get('tools/pre-execute')(
-    execution('find / -name x'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'held')
-  assert.match(decision.content[0].text, /job bash-held is held/)
-  assert.match(decision.content[0].text, /job_bypass\("bash-held"\)/)
-  assert.equal(decision.value.jobId, 'bash-held')
-  assert.equal(decision.value.kind, 'held')
-  assert.deepEqual(decision.meta, { kind: 'held', jobId: 'bash-held', rule: 'unbounded-scan' })
-  assert.equal(h.getJobSpec().kind, 'bash')
-  assert.equal(h.getJobSpec().owner, 'agent-1')
-  assert.equal(h.getJobSpec().held, true)
+test("registers a held job and returns a successful held result", async () => {
+  const h = harness();
+  const decision = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name x"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.match(decision.content[0].text, /job bash-held is held/);
+  assert.match(decision.content[0].text, /job_bypass\("bash-held"\)/);
+  assert.equal(decision.value.jobId, "bash-held");
+  assert.equal(decision.value.kind, "held");
+  assert.deepEqual(decision.meta, { kind: "held", jobId: "bash-held", rule: "unbounded-scan" });
+  assert.equal(h.getJobSpec().kind, "bash");
+  assert.equal(h.getJobSpec().owner, "agent-1");
+  assert.equal(h.getJobSpec().held, true);
 
-  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' }, { agent })
-  assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
-  assert.deepEqual(h.getReleaseCalls(), ['agent-1'])
-  assert.deepEqual(await h.getHooks().done, { status: 'completed', detail: 'exit code: 0' })
-})
+  const bypass = await h.tools.get("job_bypass").execute({ job_id: "bash-held" }, { agent });
+  assert.deepEqual(bypass, { accepted: true, jobId: "bash-held" });
+  assert.deepEqual(h.getReleaseCalls(), ["agent-1"]);
+  assert.deepEqual(await h.getHooks().done, { status: "completed", detail: "exit code: 0" });
+});
 
-test('falls back to a counted job when the host lacks held jobs', async () => {
-  const h = harness({}, true, false)
-  const decision = await h.handlers.get('tools/pre-execute')(
-    execution('find / -name x'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'held')
-  assert.equal(h.getJobSpec().held, undefined)
+test("falls back to a counted job when the host lacks held jobs", async () => {
+  const h = harness({}, true, false);
+  const decision = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name x"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.equal(h.getJobSpec().held, undefined);
 
-  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-held' })
-  assert.deepEqual(bypass, { accepted: true, jobId: 'bash-held' })
-  assert.deepEqual(await h.getHooks().done, { status: 'completed', detail: 'exit code: 0' })
-})
+  const bypass = await h.tools.get("job_bypass").execute({ job_id: "bash-held" });
+  assert.deepEqual(bypass, { accepted: true, jobId: "bash-held" });
+  assert.deepEqual(await h.getHooks().done, { status: "completed", detail: "exit code: 0" });
+});
 
-test('falls back to deny when the host lacks the held decision', async () => {
-  const h = harness({}, false)
-  const decision = await h.handlers.get('tools/pre-execute')(
-    execution('find / -name x'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.equal(decision.kind, 'deny')
-  assert.equal(decision.info.code, 'KAGARI_HELD')
-  assert.match(decision.reason, /job bash-held is held/)
-})
+test("falls back to deny when the host lacks the held decision", async () => {
+  const h = harness({}, false);
+  const decision = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name x"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "deny");
+  assert.equal(decision.info.code, "KAGARI_HELD");
+  assert.match(decision.reason, /job bash-held is held/);
+});
 
-test('held jobs expire and settle killed', async () => {
-  const h = harness({ heldTtlMs: 10 })
-  await h.handlers.get('tools/pre-execute')(
-    execution('rm -r ./build'),
-    async () => ({ kind: 'allow' }),
-  )
-  assert.deepEqual(await h.getHooks().done, { status: 'killed', detail: 'held-expired' })
-})
+test("held jobs expire and settle killed", async () => {
+  const h = harness({ heldTtlMs: 10 });
+  await h.handlers.get("tools/pre-execute")(execution("rm -r ./build"), async () => ({
+    kind: "allow",
+  }));
+  assert.deepEqual(await h.getHooks().done, { status: "killed", detail: "held-expired" });
+});
 
-test('reports unknown bypass ids without releasing anything', async () => {
-  const h = harness()
-  const bypass = await h.tools.get('job_bypass').execute({ job_id: 'bash-missing' })
-  assert.deepEqual(bypass, { accepted: false, jobId: 'bash-missing', reason: 'no held job bash-missing' })
-})
+test("reports unknown bypass ids without releasing anything", async () => {
+  const h = harness();
+  const bypass = await h.tools.get("job_bypass").execute({ job_id: "bash-missing" });
+  assert.deepEqual(bypass, {
+    accepted: false,
+    jobId: "bash-missing",
+    reason: "no held job bash-missing",
+  });
+});
 
-test('rewrites the native promotion warning', async () => {
-  const { handlers } = harness()
-  const decision = await handlers.get('tools/post-execute')(
-    { name: 'bash' },
-    { isError: false, value: { kind: 'promoted', jobId: 'bash-7', timeoutMs: 120_000, output: 'tail' } },
-    async () => ({ kind: 'accept' }),
-  )
-  assert.equal(decision.kind, 'accept')
-  const text = decision.content[0].text
-  assert.match(text, /background job bash-7/)
-  assert.match(text, /job_output\("bash-7"\)/)
-  assert.match(text, /tmux\/systemd/)
-})
+test("rewrites the native promotion warning", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/post-execute")(
+    { name: "bash" },
+    {
+      isError: false,
+      value: { kind: "promoted", jobId: "bash-7", timeoutMs: 120_000, output: "tail" },
+    },
+    async () => ({ kind: "accept" }),
+  );
+  assert.equal(decision.kind, "accept");
+  const text = decision.content[0].text;
+  assert.match(text, /background job bash-7/);
+  assert.match(text, /job_output\("bash-7"\)/);
+  assert.match(text, /tmux\/systemd/);
+});

@@ -23,37 +23,37 @@
  * spawn provider advertises `systemPrompt` / `appendSystemPrompt`.
  */
 
-import { readFile } from 'node:fs/promises'
-import { basename, extname, isAbsolute } from 'node:path'
-import { briefAudit, setBrief } from '../lib/brief.js'
-import { setWaitByDefault } from '../lib/delegation.js'
-import { appendChildName } from '../lib/name.js'
-import { sharedWatches } from '../lib/watch.js'
+import { readFile } from "node:fs/promises";
+import { basename, extname, isAbsolute } from "node:path";
+import { briefAudit, setBrief } from "../lib/brief.js";
+import { setWaitByDefault } from "../lib/delegation.js";
+import { appendChildName } from "../lib/name.js";
+import { sharedWatches } from "../lib/watch.js";
 import {
   INTERNAL_BACKEND,
   externalModelOptions,
   internalModelOptions,
   loadModelCatalog,
   resolveModel,
-} from './models.js'
-import { describeRoles, loadRoles, renderRolePrompt } from './roles.js'
-import { directChildren, startActivation } from '../lib/subagents.js'
+} from "./models.js";
+import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
+import { directChildren, startActivation } from "../lib/subagents.js";
 
-export const name = 'kagari-spawn'
+export const name = "kagari-spawn";
 
-export const inject = ['tools', 'subagents', 'agents', 'sessionTitle']
+export const inject = ["tools", "subagents", "agents", "sessionTitle"];
 
-const DEFAULT_MAX_DEPTH = 3
-const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(['agentport', 'native'])
-const PROVIDER_FAMILIES = Object.freeze(['agentport', 'native'])
-const MAX_IMAGES = 8
+const DEFAULT_MAX_DEPTH = 3;
+const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
+const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
+const MAX_IMAGES = 8;
 const IMAGE_TYPES = Object.freeze({
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-})
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+});
 
 /**
  * Validate the provider-family allowlist. The alias backend pins the family,
@@ -64,25 +64,27 @@ const IMAGE_TYPES = Object.freeze({
  * @returns {ReadonlyArray<'agentport' | 'native'>}
  */
 function loadProviderPreference(raw) {
-  if (raw === undefined) return DEFAULT_PROVIDER_PREFERENCE
+  if (raw === undefined) return DEFAULT_PROVIDER_PREFERENCE;
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error('kagari-spawn: "providerPreference" must be a non-empty array')
+    throw new Error('kagari-spawn: "providerPreference" must be a non-empty array');
   }
-  const preference = []
+  const preference = [];
   for (const value of raw) {
-    if (typeof value !== 'string' || value.trim() === '') {
-      throw new Error('kagari-spawn: "providerPreference" entries must be non-empty strings')
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new Error('kagari-spawn: "providerPreference" entries must be non-empty strings');
     }
-    const family = value.trim()
+    const family = value.trim();
     if (!PROVIDER_FAMILIES.includes(family)) {
-      throw new Error(`kagari-spawn: "providerPreference" entry "${family}" must be "agentport" or "native"`)
+      throw new Error(
+        `kagari-spawn: "providerPreference" entry "${family}" must be "agentport" or "native"`,
+      );
     }
     if (preference.includes(family)) {
-      throw new Error(`kagari-spawn: duplicate "providerPreference" entry "${family}"`)
+      throw new Error(`kagari-spawn: duplicate "providerPreference" entry "${family}"`);
     }
-    preference.push(family)
+    preference.push(family);
   }
-  return Object.freeze(preference)
+  return Object.freeze(preference);
 }
 
 /**
@@ -91,9 +93,9 @@ function loadProviderPreference(raw) {
  * @returns {boolean}
  */
 function loadAllowNative(raw) {
-  if (raw === undefined) return true
-  if (typeof raw !== 'boolean') throw new Error('kagari-spawn: "allowNative" must be a boolean')
-  return raw
+  if (raw === undefined) return true;
+  if (typeof raw !== "boolean") throw new Error('kagari-spawn: "allowNative" must be a boolean');
+  return raw;
 }
 
 /**
@@ -105,18 +107,18 @@ function loadAllowNative(raw) {
  * @returns {ReadonlyArray<string> | undefined}
  */
 function optionalStringList(field, raw) {
-  if (raw === undefined) return undefined
+  if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(`spawn: "${field}" must be a non-empty array when provided`)
+    throw new Error(`spawn: "${field}" must be a non-empty array when provided`);
   }
-  const values = []
+  const values = [];
   for (const value of raw) {
-    if (typeof value !== 'string' || value.trim() === '') {
-      throw new Error(`spawn: "${field}" entries must be non-empty strings`)
+    if (typeof value !== "string" || value.trim() === "") {
+      throw new Error(`spawn: "${field}" entries must be non-empty strings`);
     }
-    values.push(value.trim())
+    values.push(value.trim());
   }
-  return values
+  return values;
 }
 
 /**
@@ -125,8 +127,8 @@ function optionalStringList(field, raw) {
  * @returns {string}
  */
 function availableProviders(ctx) {
-  const names = typeof ctx.subagents.list === 'function' ? ctx.subagents.list() : []
-  return names.length === 0 ? '(none registered)' : names.join(', ')
+  const names = typeof ctx.subagents.list === "function" ? ctx.subagents.list() : [];
+  return names.length === 0 ? "(none registered)" : names.join(", ");
 }
 
 /**
@@ -144,46 +146,47 @@ function availableProviders(ctx) {
  * @returns {{providerName: string, provider: object | undefined, mode?: 'spawn' | 'fork'}}
  */
 function resolveProvider(ctx, dispatch, requestedMode, policy) {
-  const providerFor = name => (typeof ctx.subagents.getProvider === 'function'
-    ? ctx.subagents.getProvider(name)
-    : undefined)
+  const providerFor = (name) =>
+    typeof ctx.subagents.getProvider === "function" ? ctx.subagents.getProvider(name) : undefined;
   if (dispatch.external) {
     if (requestedMode !== undefined) {
       throw new Error(
         `spawn: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
-      )
+      );
     }
-    const providerName = `agentport:${dispatch.entry.adapter}`
-    const provider = providerFor(providerName)
+    const providerName = `agentport:${dispatch.entry.adapter}`;
+    const provider = providerFor(providerName);
     if (provider === undefined) {
       throw new Error(
-        `spawn: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered `
-        + `(registered: ${availableProviders(ctx)})`,
-      )
+        `spawn: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered ` +
+          `(registered: ${availableProviders(ctx)})`,
+      );
     }
-    return { providerName, provider }
+    return { providerName, provider };
   }
-  const mode = requestedMode ?? 'spawn'
-  if (!policy.providerPreference.includes('native')) {
+  const mode = requestedMode ?? "spawn";
+  if (!policy.providerPreference.includes("native")) {
     throw new Error(
-      'spawn: this deployment excludes the native provider family; configure an external model alias '
-      + 'or add "native" to providerPreference',
-    )
+      "spawn: this deployment excludes the native provider family; configure an external model alias " +
+        'or add "native" to providerPreference',
+    );
   }
   if (!policy.allowNative) {
-    throw new Error(mode === 'fork'
-      ? 'spawn: mode "fork" requires the native fork provider, but allowNative is false'
-      : 'spawn: the native spawn provider is disabled by allowNative: false; use an external model alias')
+    throw new Error(
+      mode === "fork"
+        ? 'spawn: mode "fork" requires the native fork provider, but allowNative is false'
+        : "spawn: the native spawn provider is disabled by allowNative: false; use an external model alias",
+    );
   }
-  const providerName = mode === 'fork' ? 'fork' : 'spawn'
-  const provider = providerFor(providerName)
+  const providerName = mode === "fork" ? "fork" : "spawn";
+  const provider = providerFor(providerName);
   if (provider === undefined) {
     throw new Error(
-      `spawn: internal backend requires the "${providerName}" provider, but it is not registered `
-      + `(registered: ${availableProviders(ctx)})`,
-    )
+      `spawn: internal backend requires the "${providerName}" provider, but it is not registered ` +
+        `(registered: ${availableProviders(ctx)})`,
+    );
   }
-  return { providerName, provider, mode }
+  return { providerName, provider, mode };
 }
 
 /**
@@ -199,36 +202,35 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
  */
 async function imageBlocks(ctx, paths, signal) {
   if (paths.length > MAX_IMAGES) {
-    throw new Error(`spawn: at most ${MAX_IMAGES} images are supported`)
+    throw new Error(`spawn: at most ${MAX_IMAGES} images are supported`);
   }
-  const attachments = typeof ctx.get === 'function' ? ctx.get('attachments') : ctx.attachments
-  const canSaveBatch = typeof attachments?.saveImages === 'function'
-  if (attachments === undefined
-    || (!canSaveBatch && typeof attachments.saveImage !== 'function')) {
-    throw new Error('spawn: "images" requires the host attachment service')
+  const attachments = typeof ctx.get === "function" ? ctx.get("attachments") : ctx.attachments;
+  const canSaveBatch = typeof attachments?.saveImages === "function";
+  if (attachments === undefined || (!canSaveBatch && typeof attachments.saveImage !== "function")) {
+    throw new Error('spawn: "images" requires the host attachment service');
   }
-  const inputs = []
+  const inputs = [];
   for (const path of paths) {
-    if (!isAbsolute(path)) throw new Error(`spawn: image path "${path}" is not absolute`)
-    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()]
+    if (!isAbsolute(path)) throw new Error(`spawn: image path "${path}" is not absolute`);
+    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
     if (mediaType === undefined) {
-      throw new Error(`spawn: unsupported image type "${path}"`)
+      throw new Error(`spawn: unsupported image type "${path}"`);
     }
-    signal?.throwIfAborted()
-    const data = await readFile(path).catch(error => {
+    signal?.throwIfAborted();
+    const data = await readFile(path).catch((error) => {
       throw new Error(
         `spawn: cannot read image "${path}": ${error instanceof Error ? error.message : String(error)}`,
-      )
-    })
-    signal?.throwIfAborted()
-    inputs.push({ data, mediaType, name: basename(path) })
+      );
+    });
+    signal?.throwIfAborted();
+    inputs.push({ data, mediaType, name: basename(path) });
   }
   // The batch entry enforces the deployment's count and byte limits; the
   // per-image fallback keeps older hosts working.
   const refs = canSaveBatch
     ? await attachments.saveImages(inputs)
-    : await Promise.all(inputs.map(input => attachments.saveImage(input)))
-  return refs.map(attachment => ({ type: 'image', attachment }))
+    : await Promise.all(inputs.map((input) => attachments.saveImage(input)));
+  return refs.map((attachment) => ({ type: "image", attachment }));
 }
 
 /**
@@ -248,8 +250,8 @@ function externalAgentOptions(entry, reasoningEffort, rendered, label) {
     ...(entry.harness === undefined ? {} : { harness: entry.harness }),
     ...(label === undefined ? {} : { label }),
     ...externalModelOptions(entry, reasoningEffort),
-  }
-  return Object.keys(agentport).length === 0 ? undefined : { agentport }
+  };
+  return Object.keys(agentport).length === 0 ? undefined : { agentport };
 }
 
 /**
@@ -262,123 +264,172 @@ function externalAgentOptions(entry, reasoningEffort, rendered, label) {
  * @returns {{entry?: Readonly<object>, backend: string, external: boolean, reasoningEffort?: string}}
  */
 function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
-  const callerEntry = requestedAlias === undefined ? undefined : resolveModel(catalog, requestedAlias)
+  const callerEntry =
+    requestedAlias === undefined ? undefined : resolveModel(catalog, requestedAlias);
   if (role !== undefined && callerEntry !== undefined && callerEntry.backend !== role.backend) {
     throw new Error(
-      `spawn: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", `
-      + `but role "${role.id}" is "${role.backend}"`,
-    )
+      `spawn: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", ` +
+        `but role "${role.id}" is "${role.backend}"`,
+    );
   }
-  if (role?.allowedModels !== undefined && callerEntry !== undefined
-    && !role.allowedModels.includes(callerEntry.alias)) {
+  if (
+    role?.allowedModels !== undefined &&
+    callerEntry !== undefined &&
+    !role.allowedModels.includes(callerEntry.alias)
+  ) {
     throw new Error(
-      `spawn: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" `
-      + `(allowed: ${role.allowedModels.join(', ')})`,
-    )
+      `spawn: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" ` +
+        `(allowed: ${role.allowedModels.join(", ")})`,
+    );
   }
-  const entry = callerEntry
-    ?? role?.modelEntry
-    ?? (role === undefined && defaultModel !== undefined ? resolveModel(catalog, defaultModel) : undefined)
-  const backend = role === undefined ? entry?.backend ?? INTERNAL_BACKEND : role.backend
-  const reasoningEffort = callerEntry !== undefined
-    ? callerEntry.reasoningEffort
-    : role !== undefined ? role.reasoningEffort : entry?.reasoningEffort
+  const entry =
+    callerEntry ??
+    role?.modelEntry ??
+    (role === undefined && defaultModel !== undefined
+      ? resolveModel(catalog, defaultModel)
+      : undefined);
+  const backend = role === undefined ? (entry?.backend ?? INTERNAL_BACKEND) : role.backend;
+  const reasoningEffort =
+    callerEntry !== undefined
+      ? callerEntry.reasoningEffort
+      : role !== undefined
+        ? role.reasoningEffort
+        : entry?.reasoningEffort;
   return {
     ...(entry === undefined ? {} : { entry }),
     backend,
     external: backend !== INTERNAL_BACKEND,
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-  }
+  };
 }
 
 export function apply(ctx, config = {}) {
-  const catalog = loadModelCatalog(config.models)
-  if (config.maxDepth !== undefined
-    && (!Number.isSafeInteger(config.maxDepth) || config.maxDepth < 0)) {
-    throw new Error('kagari-spawn: "maxDepth" must be a non-negative safe integer')
+  const catalog = loadModelCatalog(config.models);
+  if (
+    config.maxDepth !== undefined &&
+    (!Number.isSafeInteger(config.maxDepth) || config.maxDepth < 0)
+  ) {
+    throw new Error('kagari-spawn: "maxDepth" must be a non-negative safe integer');
   }
-  const maxDepth = Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
-    ? config.maxDepth
-    : DEFAULT_MAX_DEPTH
-  const defaultModel = typeof config.defaultModel === 'string' && config.defaultModel.trim() !== ''
-    ? config.defaultModel.trim()
-    : undefined
+  const maxDepth =
+    Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
+      ? config.maxDepth
+      : DEFAULT_MAX_DEPTH;
+  const defaultModel =
+    typeof config.defaultModel === "string" && config.defaultModel.trim() !== ""
+      ? config.defaultModel.trim()
+      : undefined;
   if (defaultModel !== undefined) {
-    const entry = catalog.get(defaultModel)
+    const entry = catalog.get(defaultModel);
     if (entry === undefined) {
-      throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`)
+      throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`);
     }
     if (entry.external) {
-      throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is external; defaultModel applies only to internal roles`)
+      throw new Error(
+        `kagari-spawn: defaultModel "${defaultModel}" is external; defaultModel applies only to internal roles`,
+      );
     }
   }
   const roles = loadRoles(config.roles, {
     root: config.rolesRoot,
     models: catalog,
     ...(defaultModel === undefined ? {} : { defaultModel }),
-  })
-  const providerPreference = loadProviderPreference(config.providerPreference)
-  const allowNative = loadAllowNative(config.allowNative)
-  if (!providerPreference.includes('agentport')
-    && (!providerPreference.includes('native') || !allowNative)) {
+  });
+  const providerPreference = loadProviderPreference(config.providerPreference);
+  const allowNative = loadAllowNative(config.allowNative);
+  if (
+    !providerPreference.includes("agentport") &&
+    (!providerPreference.includes("native") || !allowNative)
+  ) {
     throw new Error(
-      'kagari-spawn: no delegation provider is enabled; providerPreference must include "agentport", '
-      + 'or "native" with allowNative: true',
-    )
+      'kagari-spawn: no delegation provider is enabled; providerPreference must include "agentport", ' +
+        'or "native" with allowNative: true',
+    );
   }
-  const providerPolicy = { providerPreference, allowNative }
-  const delegation = config.delegation ?? {}
-  if (delegation === null || typeof delegation !== 'object' || Array.isArray(delegation)) {
-    throw new Error('kagari-spawn: "delegation" must be an object')
+  const providerPolicy = { providerPreference, allowNative };
+  const delegation = config.delegation ?? {};
+  if (delegation === null || typeof delegation !== "object" || Array.isArray(delegation)) {
+    throw new Error('kagari-spawn: "delegation" must be an object');
   }
-  if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault)
+  if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault);
 
   ctx.tools.register({
-    name: 'spawn',
+    name: "spawn",
     description:
-      'Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child\'s verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. '
-      + 'Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. '
-      + 'External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. '
-      + 'For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. '
-      + describeRoles(roles),
+      "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child's verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. " +
+      "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
+      "External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. " +
+      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
+      describeRoles(roles),
     parameters: {
-      type: 'object',
+      type: "object",
       properties: {
-        prompt: { type: 'string', description: 'First user message / task for the child.' },
-        role: { type: 'string', description: 'Configured role id. A role is the normal selection: it supplies the role prompt, channel, and spawn defaults, and pins the backend/model/effort. The tool description lists every role with its backend, model, and effort.' },
-        description: { type: 'string', description: 'Short display label for the child.' },
-        name: { type: 'string', description: 'Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.' },
-        preset: { type: 'string', description: 'Preset id for an internal child composition; omission joins the parent preset. External roles reject it.' },
-        model: { type: 'string', description: 'Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.' },
-        cwd: { type: 'string', description: 'Absolute working directory for the child.' },
-        mode: { type: 'string', enum: ['spawn', 'fork'], description: 'Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.' },
-        skills: { type: 'array', items: { type: 'string' }, description: 'Per-call skill allowlist for a native child (skillFilter.allow); overrides the role skillFilter. An external child rejects it: it runs its own CLI, so name the skill in the prompt to load it.' },
-        images: { type: 'array', items: { type: 'string' }, description: 'Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.' },
+        prompt: { type: "string", description: "First user message / task for the child." },
+        role: {
+          type: "string",
+          description:
+            "Configured role id. A role is the normal selection: it supplies the role prompt, channel, and spawn defaults, and pins the backend/model/effort. The tool description lists every role with its backend, model, and effort.",
+        },
+        description: { type: "string", description: "Short display label for the child." },
+        name: {
+          type: "string",
+          description:
+            "Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.",
+        },
+        preset: {
+          type: "string",
+          description:
+            "Preset id for an internal child composition; omission joins the parent preset. External roles reject it.",
+        },
+        model: {
+          type: "string",
+          description:
+            "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.",
+        },
+        cwd: { type: "string", description: "Absolute working directory for the child." },
+        mode: {
+          type: "string",
+          enum: ["spawn", "fork"],
+          description:
+            "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.",
+        },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Per-call skill allowlist for a native child (skillFilter.allow); overrides the role skillFilter. An external child rejects it: it runs its own CLI, so name the skill in the prompt to load it.",
+        },
+        images: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.",
+        },
       },
-      required: ['prompt'],
+      required: ["prompt"],
     },
     output: {
       schema: {
-        type: 'object',
+        type: "object",
         additionalProperties: false,
-        required: ['childId'],
+        required: ["childId"],
         properties: {
-          childId: { type: 'string' },
-          external: { type: 'boolean' },
-          name: { type: 'string' },
-          messageId: { type: 'string' },
-          backend: { type: 'string' },
-          model: { type: 'string' },
-          reasoningEffort: { type: 'string' },
+          childId: { type: "string" },
+          external: { type: "boolean" },
+          name: { type: "string" },
+          messageId: { type: "string" },
+          backend: { type: "string" },
+          model: { type: "string" },
+          reasoningEffort: { type: "string" },
           briefComplete: {
-            type: 'object',
+            type: "object",
             additionalProperties: false,
             properties: {
-              goal: { type: 'boolean' },
-              acceptance: { type: 'boolean' },
-              constraints: { type: 'boolean' },
-              scope: { type: 'boolean' },
-              interaction: { type: 'boolean' },
+              goal: { type: "boolean" },
+              acceptance: { type: "boolean" },
+              constraints: { type: "boolean" },
+              scope: { type: "boolean" },
+              interaction: { type: "boolean" },
             },
           },
         },
@@ -388,149 +439,175 @@ export function apply(ctx, config = {}) {
           childId: value.childId,
           ...(value.name === undefined ? {} : { name: value.name }),
           ...(value.backend === undefined ? {} : { backend: value.backend }),
-          ...(typeof args?.role === 'string' ? { role: args.role } : {}),
+          ...(typeof args?.role === "string" ? { role: args.role } : {}),
           ...(value.model === undefined ? {} : { model: value.model }),
-          ...(value.reasoningEffort === undefined ? {} : { reasoningEffort: value.reasoningEffort }),
-          ...(typeof args?.description === 'string' ? { label: args.description } : {}),
-        }
+          ...(value.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: value.reasoningEffort }),
+          ...(typeof args?.description === "string" ? { label: args.description } : {}),
+        };
       },
       render: (_args, value) => {
         const facts = [
           value.backend === undefined ? undefined : `backend ${value.backend}`,
           value.model === undefined ? undefined : `model ${value.model}`,
           value.reasoningEffort === undefined ? undefined : `effort ${value.reasoningEffort}`,
-        ].filter(fact => fact !== undefined)
-        return [{
-          type: 'text',
-          text: `spawned ${value.childId} (${facts.join(', ')}); a settlement notice will arrive, or collect with subagent_read`,
-        }]
+        ].filter((fact) => fact !== undefined);
+        return [
+          {
+            type: "text",
+            text: `spawned ${value.childId} (${facts.join(", ")}); a settlement notice will arrive, or collect with subagent_read`,
+          },
+        ];
       },
     },
     presentCall(args) {
-      const name = typeof args?.name === 'string' && args.name.trim() !== ''
-        ? args.name.trim()
-        : typeof args?.role === 'string' ? args.role : undefined
-      const prompt = typeof args?.prompt === 'string' && args.prompt !== ''
-        ? [{ type: 'text', text: args.prompt.length > 600 ? `${args.prompt.slice(0, 600)}…` : args.prompt }]
-        : undefined
+      const name =
+        typeof args?.name === "string" && args.name.trim() !== ""
+          ? args.name.trim()
+          : typeof args?.role === "string"
+            ? args.role
+            : undefined;
+      const prompt =
+        typeof args?.prompt === "string" && args.prompt !== ""
+          ? [
+              {
+                type: "text",
+                text: args.prompt.length > 600 ? `${args.prompt.slice(0, 600)}…` : args.prompt,
+              },
+            ]
+          : undefined;
       return {
-        card: 'generic',
-        title: name === undefined ? 'Spawn subagent' : `Spawn ${name}`,
+        card: "generic",
+        title: name === undefined ? "Spawn subagent" : `Spawn ${name}`,
         ...(prompt === undefined ? {} : { content: prompt }),
-      }
+      };
     },
     presentResult(_args, result) {
-      if (result.isError) return undefined
-      const meta = result.meta ?? {}
-      const childId = typeof meta.childId === 'string' ? meta.childId : 'unknown'
-      const lines = [`child: ${childId}`]
-      if (typeof meta.name === 'string') lines.push(`name: ${meta.name}`)
-      if (typeof meta.label === 'string') lines.push(`label: ${meta.label}`)
-      if (typeof meta.role === 'string') lines.push(`role: ${meta.role}`)
-      if (typeof meta.backend === 'string') lines.push(`backend: ${meta.backend}`)
-      if (typeof meta.model === 'string') lines.push(`model: ${meta.model}`)
-      if (typeof meta.reasoningEffort === 'string') lines.push(`effort: ${meta.reasoningEffort}`)
+      if (result.isError) return undefined;
+      const meta = result.meta ?? {};
+      const childId = typeof meta.childId === "string" ? meta.childId : "unknown";
+      const lines = [`child: ${childId}`];
+      if (typeof meta.name === "string") lines.push(`name: ${meta.name}`);
+      if (typeof meta.label === "string") lines.push(`label: ${meta.label}`);
+      if (typeof meta.role === "string") lines.push(`role: ${meta.role}`);
+      if (typeof meta.backend === "string") lines.push(`backend: ${meta.backend}`);
+      if (typeof meta.model === "string") lines.push(`model: ${meta.model}`);
+      if (typeof meta.reasoningEffort === "string") lines.push(`effort: ${meta.reasoningEffort}`);
       return {
-        card: 'generic',
-        title: typeof meta.name === 'string' ? `Spawned ${meta.name}` : `Spawned ${childId}`,
-        content: [{ type: 'text', text: lines.join('\n') }],
-      }
+        card: "generic",
+        title: typeof meta.name === "string" ? `Spawned ${meta.name}` : `Spawned ${childId}`,
+        content: [{ type: "text", text: lines.join("\n") }],
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const parent = exec.agent
-      if (parent === undefined) throw new Error('spawn requires a calling agent')
-      if (typeof args.prompt !== 'string' || args.prompt.trim() === '') {
-        throw new Error('spawn requires a non-empty prompt')
+      const parent = exec.agent;
+      if (parent === undefined) throw new Error("spawn requires a calling agent");
+      if (typeof args.prompt !== "string" || args.prompt.trim() === "") {
+        throw new Error("spawn requires a non-empty prompt");
       }
-      const role = args.role === undefined ? undefined : roles.get(args.role)
+      const role = args.role === undefined ? undefined : roles.get(args.role);
       if (args.role !== undefined && role === undefined) {
-        const available = [...roles.keys()].join(', ')
-        throw new Error(`spawn: unknown role "${args.role}" (configured: ${available === '' ? '(none)' : available})`)
-      }
-      const childName = typeof args.name === 'string' && args.name.trim() !== ''
-        ? args.name.trim()
-        : undefined
-      const requestedAlias = typeof args.model === 'string' && args.model.trim() !== ''
-        ? args.model.trim()
-        : undefined
-      const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel)
-      const external = dispatch.external
-      if (args.mode !== undefined && args.mode !== 'spawn' && args.mode !== 'fork') {
-        throw new Error('spawn: "mode" must be "spawn" or "fork"')
-      }
-      const skills = optionalStringList('skills', args.skills)
-      const images = optionalStringList('images', args.images)
-      if (external && role !== undefined && role.channel === 'system') {
+        const available = [...roles.keys()].join(", ");
         throw new Error(
-          `spawn: role "${role.id}" renders into the child system prompt, which an external child cannot replace; `
-          + 'give the role channel "appendSystem" or "user".',
-        )
+          `spawn: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
+        );
+      }
+      const childName =
+        typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
+      const requestedAlias =
+        typeof args.model === "string" && args.model.trim() !== "" ? args.model.trim() : undefined;
+      const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel);
+      const external = dispatch.external;
+      if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
+        throw new Error('spawn: "mode" must be "spawn" or "fork"');
+      }
+      const skills = optionalStringList("skills", args.skills);
+      const images = optionalStringList("images", args.images);
+      if (external && role !== undefined && role.channel === "system") {
+        throw new Error(
+          `spawn: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
+            'give the role channel "appendSystem" or "user".',
+        );
       }
       if (external && skills !== undefined) {
         throw new Error(
-          'spawn: "skills" applies to native children only; an external child runs its own CLI, '
-          + 'so name the skill in the prompt instead.',
-        )
+          'spawn: "skills" applies to native children only; an external child runs its own CLI, ' +
+            "so name the skill in the prompt instead.",
+        );
       }
       if (!external && images !== undefined) {
-        throw new Error('spawn: "images" is external-only; the native provider does not accept image inputs')
+        throw new Error(
+          'spawn: "images" is external-only; the native provider does not accept image inputs',
+        );
       }
       if (external && args.preset !== undefined) {
-        const owner = role === undefined ? 'an external model alias' : `role "${role.id}"`
-        throw new Error(`spawn: ${owner} is external; "preset" is not supported`)
+        const owner = role === undefined ? "an external model alias" : `role "${role.id}"`;
+        throw new Error(`spawn: ${owner} is external; "preset" is not supported`);
       }
-      const externalEntry = external ? dispatch.entry : undefined
+      const externalEntry = external ? dispatch.entry : undefined;
       if (external && externalEntry === undefined) {
         // Load-time validation guarantees an external backend always has an alias;
         // falling back to the native provider here would silently misroute the child.
-        throw new Error(`spawn: external backend "${dispatch.backend}" resolved no model alias`)
+        throw new Error(`spawn: external backend "${dispatch.backend}" resolved no model alias`);
       }
-      const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy)
-      const providerName = resolved.providerName
-      const provider = resolved.provider
+      const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy);
+      const providerName = resolved.providerName;
+      const provider = resolved.provider;
       // The fork provider has no start-time system/append channel: it inherits
       // the parent's system prompt and seeds only conversation history. A role
       // that normally renders into system/appendSystem therefore joins the user
       // message instead, rather than failing the whole fork.
-      const forkRoleFallback = !external && resolved.mode === 'fork'
-        && role !== undefined && role.channel !== 'user'
-      if (!external && !forkRoleFallback && role?.channel === 'appendSystem'
-        && provider?.capabilities?.appendSystemPrompt !== true) {
-        throw new Error(`spawn: role "${role.id}" uses appendSystem, but provider "${providerName}" exposes no append slot`)
+      const forkRoleFallback =
+        !external && resolved.mode === "fork" && role !== undefined && role.channel !== "user";
+      if (
+        !external &&
+        !forkRoleFallback &&
+        role?.channel === "appendSystem" &&
+        provider?.capabilities?.appendSystemPrompt !== true
+      ) {
+        throw new Error(
+          `spawn: role "${role.id}" uses appendSystem, but provider "${providerName}" exposes no append slot`,
+        );
       }
-      const rendered = role === undefined
-        ? { prompt: args.prompt }
-        : forkRoleFallback
-          ? { prompt: `${role.prompt}\n\n${args.prompt}` }
-          : renderRolePrompt(
-            role,
-            args.prompt,
-            // The AgentPort provider carries both channels through agentOptions.agentport;
-            // its adapter/harness validates support before the external process starts.
-            external ? { systemPrompt: true, appendSystemPrompt: true } : provider?.capabilities ?? {},
-          )
-      const requestedLabel = args.description ?? role?.description ?? role?.name ?? childName ?? role?.id
-      const label = external && childName !== undefined
-        ? childName
-        : (typeof requestedLabel === 'string' && requestedLabel.trim() !== ''
-          ? requestedLabel.trim()
-          : 'kagari child')
-      const selectedPreset = external ? undefined : args.preset ?? role?.preset
-      const selectedCwd = args.cwd ?? role?.cwd
+      const rendered =
+        role === undefined
+          ? { prompt: args.prompt }
+          : forkRoleFallback
+            ? { prompt: `${role.prompt}\n\n${args.prompt}` }
+            : renderRolePrompt(
+                role,
+                args.prompt,
+                // The AgentPort provider carries both channels through agentOptions.agentport;
+                // its adapter/harness validates support before the external process starts.
+                external
+                  ? { systemPrompt: true, appendSystemPrompt: true }
+                  : (provider?.capabilities ?? {}),
+              );
+      const requestedLabel =
+        args.description ?? role?.description ?? role?.name ?? childName ?? role?.id;
+      const label =
+        external && childName !== undefined
+          ? childName
+          : typeof requestedLabel === "string" && requestedLabel.trim() !== ""
+            ? requestedLabel.trim()
+            : "kagari child";
+      const selectedPreset = external ? undefined : (args.preset ?? role?.preset);
+      const selectedCwd = args.cwd ?? role?.cwd;
       // A role may tighten the deployment depth cap, never raise it.
-      const selectedMaxDepth = role?.maxDepth === undefined
-        ? maxDepth
-        : Math.min(role.maxDepth, maxDepth)
-      const skillFilter = skills === undefined ? role?.skillFilter : { allow: [...skills] }
-      const agentOptions = externalEntry !== undefined
-        ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, childName)
-        : dispatch.entry === undefined
-          ? undefined
-          : internalModelOptions(dispatch.entry, dispatch.reasoningEffort)
-      const prompt = [{ type: 'text', text: rendered.prompt }]
+      const selectedMaxDepth =
+        role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
+      const skillFilter = skills === undefined ? role?.skillFilter : { allow: [...skills] };
+      const agentOptions =
+        externalEntry !== undefined
+          ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, childName)
+          : dispatch.entry === undefined
+            ? undefined
+            : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
+      const prompt = [{ type: "text", text: rendered.prompt }];
       if (external && images !== undefined) {
-        prompt.push(...await imageBlocks(ctx, images, exec.signal))
+        prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
       }
       const request = {
         prompt,
@@ -546,18 +623,21 @@ export function apply(ctx, config = {}) {
           : { appendSystemPrompt: rendered.appendSystemPrompt }),
         ...(external || skillFilter === undefined ? {} : { skillFilter }),
         ...(external ? {} : { maxDepth: selectedMaxDepth }),
-      }
+      };
       const started = await startActivation(ctx, {
         provider: providerName,
         label,
         request,
         signal: exec.signal,
-        delivery: 'parent',
-      })
+        delivery: "parent",
+      });
       // The manager owns settlement notification through parent delivery; the
       // activation result must not surface as an unhandled rejection. A host that
       // reports settlement only through the watch ledger returns no result promise.
-      started.result?.then(() => {}, () => {})
+      started.result?.then(
+        () => {},
+        () => {},
+      );
       // Heartbeat and the wake tick observe the child through its own session
       // log. A continuable child's later turns publish no per-turn lifecycle
       // edge, and an AgentPort child emits none at all, so this registration is
@@ -568,16 +648,17 @@ export function apply(ctx, config = {}) {
           childId: started.childId,
           startedAt: Date.now(),
           provider: providerName,
-        })
+        });
       } catch (error) {
-        ctx.logger?.warn?.('kagari-spawn: child watch not persisted', error)
+        ctx.logger?.warn?.("kagari-spawn: child watch not persisted", error);
       }
-      const audit = briefAudit(args.prompt)
-      setBrief(started.childId, audit)
-      const persistedName = childName === undefined || external
-        ? undefined
-        : appendChildName(ctx, ctx.agents.get(started.childId), childName)
-      const reportedName = external ? childName : persistedName
+      const audit = briefAudit(args.prompt);
+      setBrief(started.childId, audit);
+      const persistedName =
+        childName === undefined || external
+          ? undefined
+          : appendChildName(ctx, ctx.agents.get(started.childId), childName);
+      const reportedName = external ? childName : persistedName;
       return {
         childId: started.childId,
         external,
@@ -585,55 +666,64 @@ export function apply(ctx, config = {}) {
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
         backend: dispatch.backend,
         ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-        ...(dispatch.reasoningEffort === undefined ? {} : { reasoningEffort: dispatch.reasoningEffort }),
+        ...(dispatch.reasoningEffort === undefined
+          ? {}
+          : { reasoningEffort: dispatch.reasoningEffort }),
         briefComplete: audit,
-      }
+      };
     },
-  })
+  });
 
   ctx.tools.register({
-    name: 'interrupt',
+    name: "interrupt",
     description:
-      'Interrupt a direct child\'s active turn. Queued messages survive (keepInbox); the session remains usable for a corrective message.',
+      "Interrupt a direct child's active turn. Queued messages survive (keepInbox); the session remains usable for a corrective message.",
     parameters: {
-      type: 'object',
+      type: "object",
       properties: {
-        subagent_id: { type: 'string', description: 'Direct child session id.' },
+        subagent_id: { type: "string", description: "Direct child session id." },
       },
-      required: ['subagent_id'],
+      required: ["subagent_id"],
     },
     output: {
       schema: {
-        type: 'object',
+        type: "object",
         additionalProperties: false,
-        required: ['interrupted', 'childId'],
+        required: ["interrupted", "childId"],
         properties: {
-          interrupted: { type: 'boolean' },
-          childId: { type: 'string' },
+          interrupted: { type: "boolean" },
+          childId: { type: "string" },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: value.interrupted ? `interrupted ${value.childId}` : `cannot interrupt ${value.childId}` }],
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: value.interrupted
+            ? `interrupted ${value.childId}`
+            : `cannot interrupt ${value.childId}`,
+        },
+      ],
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const parent = exec.agent
-      if (parent === undefined) throw new Error('interrupt requires a calling agent')
-      const children = await directChildren(ctx, parent.id, exec.signal)
-      if (!children.some(child => child.id === args.subagent_id)) {
-        throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`)
+      const parent = exec.agent;
+      if (parent === undefined) throw new Error("interrupt requires a calling agent");
+      const children = await directChildren(ctx, parent.id, exec.signal);
+      if (!children.some((child) => child.id === args.subagent_id)) {
+        throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`);
       }
-      const child = ctx.agents.get(args.subagent_id)
-      if (child === undefined || child.status !== 'running') {
-        return { interrupted: false, childId: args.subagent_id }
+      const child = ctx.agents.get(args.subagent_id);
+      if (child === undefined || child.status !== "running") {
+        return { interrupted: false, childId: args.subagent_id };
       }
       try {
-        child.cancel({ kind: 'user' }, { keepInbox: true })
+        child.cancel({ kind: "user" }, { keepInbox: true });
       } catch {
         // The child may stop between the status check and the cancel; that is
         // not an interrupted turn.
-        return { interrupted: false, childId: args.subagent_id }
+        return { interrupted: false, childId: args.subagent_id };
       }
-      return { interrupted: child.status !== 'idle', childId: args.subagent_id }
+      return { interrupted: child.status !== "idle", childId: args.subagent_id };
     },
-  })
+  });
 }

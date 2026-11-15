@@ -5,7 +5,7 @@
 # row itself never requires Codex, Claude Code, or OMP to be installed.
 - insert:
     - id: agentport
-      name: 'dsh-agentport'
+      name: "dsh-agentport"
       config:
         idleTimeoutMs: 600000
         maxConcurrent: 8

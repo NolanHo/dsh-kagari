@@ -1,10 +1,10 @@
-import { loadPreset } from './preset.js'
+import { loadPreset } from "./preset.js";
 
 /** Bundle row id; also the preset's stable agent-preset id. */
-export const name = 'kagari'
+export const name = "kagari";
 
 /** The preset registry must be mounted before this row can register. */
-export const inject = ['agentPresets']
+export const inject = ["agentPresets"];
 
 /**
  * Register the kagari (篝火) agent preset from the repo's YAML sources.
@@ -14,5 +14,5 @@ export const inject = ['agentPresets']
  * @param ctx - host context carrying the agent-preset registry.
  */
 export async function* apply(ctx) {
-  yield await ctx.agentPresets.register(loadPreset())
+  yield await ctx.agentPresets.register(loadPreset());
 }

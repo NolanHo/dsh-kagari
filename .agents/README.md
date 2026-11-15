@@ -6,14 +6,14 @@ packages or govern repository maintenance.
 
 ## Layout
 
-| Path | Contents |
-| --- | --- |
-| `GLOSSARY.md` | Shared terms used by the repository records. |
-| `GLOSSARY-MAP.md` | Where each term and context is owned. |
-| `standards/` | How to write and how to verify changes. |
-| `designs/` | Cross-package designs. |
-| `adrs/` | Decisions that are costly to reverse. |
-| `debts/` | Known, accepted gaps with a retirement condition. |
+| Path              | Contents                                          |
+| ----------------- | ------------------------------------------------- |
+| `GLOSSARY.md`     | Shared terms used by the repository records.      |
+| `GLOSSARY-MAP.md` | Where each term and context is owned.             |
+| `standards/`      | How to write and how to verify changes.           |
+| `designs/`        | Cross-package designs.                            |
+| `adrs/`           | Decisions that are costly to reverse.             |
+| `debts/`          | Known, accepted gaps with a retirement condition. |
 
 Names are `<YYYYMMDD>-<slug>.md`; files do not carry sequence numbers.
 

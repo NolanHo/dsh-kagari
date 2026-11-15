@@ -18,24 +18,20 @@
  * `turn/end` there is the durable settlement statement.
  */
 
-import {
-  sharedLedger,
-  wakeMessageId,
-  wakeText,
-} from '../lib/wake-ledger.js'
-import { lastSettlement, readSuffix, settleTail } from '../lib/child-log.js'
-import { sharedScanIndex } from '../lib/scan-index.js'
-import { advanceEpoch, sharedWatches } from '../lib/watch.js'
+import { sharedLedger, wakeMessageId, wakeText } from "../lib/wake-ledger.js";
+import { lastSettlement, readSuffix, settleTail } from "../lib/child-log.js";
+import { sharedScanIndex } from "../lib/scan-index.js";
+import { advanceEpoch, sharedWatches } from "../lib/watch.js";
 
-export const name = 'kagari-wake'
+export const name = "kagari-wake";
 
-export const inject = ['agents', 'sessionPersistence']
+export const inject = ["agents", "sessionPersistence"];
 
 const DEFAULTS = {
   tickMs: 30_000,
   graceMs: 10_000,
   maxAttempts: 3,
-}
+};
 
 /**
  * Whether the Session log acknowledged an enqueued wake.
@@ -45,12 +41,12 @@ const DEFAULTS = {
  * without the `sessions` service cannot acknowledge, so it proceeds.
  */
 async function acknowledge(ctx, parent) {
-  const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined
-  if (typeof sessions?.flush !== 'function') return true
+  const sessions = typeof ctx.get === "function" ? ctx.get("sessions") : undefined;
+  if (typeof sessions?.flush !== "function") return true;
   try {
-    return await sessions.flush(parent.session) !== false
+    return (await sessions.flush(parent.session)) !== false;
   } catch {
-    return false
+    return false;
   }
 }
 
@@ -59,93 +55,97 @@ async function acknowledge(ctx, parent) {
  * plugin per Agent and the host supervisor runs a second tick, so two loops
  * must never both enqueue the same settlement.
  */
-let delivering = false
+let delivering = false;
 
 /** One data-only wake pass; exported for tests and for a caller-owned tick. */
 export async function wakeTick(ctx, ledger, settings = DEFAULTS) {
-  if (delivering) return []
-  delivering = true
+  if (delivering) return [];
+  delivering = true;
   try {
-    return await deliverDue(ctx, ledger, settings)
+    return await deliverDue(ctx, ledger, settings);
   } finally {
-    delivering = false
+    delivering = false;
   }
 }
 
 async function deliverDue(ctx, ledger, settings) {
   try {
-    ledger.flush()
+    ledger.flush();
   } catch {
     // Disk still unavailable: do not enqueue wakes we cannot record.
-    return []
+    return [];
   }
   try {
-    ledger.prune()
-    ledger.escalateStale(Date.now(), settings.escalateAfterMs ?? 24 * 60 * 60 * 1000)
+    ledger.prune();
+    ledger.escalateStale(Date.now(), settings.escalateAfterMs ?? 24 * 60 * 60 * 1000);
   } catch {
-    return []
+    return [];
   }
-  const now = Date.now()
-  const delivered = []
+  const now = Date.now();
+  const delivered = [];
   for (const entry of ledger.due(now)) {
-    if (entry.settledAt + (settings.graceMs ?? 10_000) > now) continue
-    const parent = ctx.agents.get(entry.parentId)
-    if (parent === undefined) continue
-    if (parent.status === 'running') continue
+    if (entry.settledAt + (settings.graceMs ?? 10_000) > now) continue;
+    const parent = ctx.agents.get(entry.parentId);
+    if (parent === undefined) continue;
+    if (parent.status === "running") continue;
     const notice = {
-      role: 'user',
+      role: "user",
       id: wakeMessageId(entry),
-      content: [{ type: 'text', text: wakeText(entry) }],
+      content: [{ type: "text", text: wakeText(entry) }],
       source: {
-        kind: 'plugin:kagari-wake',
-        form: 'notice',
+        kind: "plugin:kagari-wake",
+        form: "notice",
         summary: `kagari wake: ${entry.childId} settled uncollected`,
       },
-    }
+    };
     try {
-      parent.followup(notice)
+      parent.followup(notice);
     } catch {
       // A failed enqueue is retried under backoff and eventually escalated.
-      ledger.markDirty()
-      try { ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 }) } catch { /* retried by flush */ }
+      ledger.markDirty();
+      try {
+        ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 });
+      } catch {
+        /* retried by flush */
+      }
       // A failed enqueue ends this tick: do not enqueue more wakes behind a
       // delivery error, even if the backoff write itself succeeded.
-      break
+      break;
     }
     // The ledger records `delivered` only once the Session log acknowledges
     // the message. A crash in between re-delivers the settlement on the next
     // boot (at-least-once); recording it earlier would lose the wake instead.
-    if (!await acknowledge(ctx, parent)) {
+    if (!(await acknowledge(ctx, parent))) {
       try {
-        ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 })
+        ledger.recordAttempt(entry, { maxAttempts: settings.maxAttempts ?? 3 });
       } catch {
-        ledger.markDirty()
+        ledger.markDirty();
       }
       // The message is already in the inbox; stop before its retry could race
       // the next delivery pass.
-      break
+      break;
     }
     try {
-      ledger.markDelivered(entry)
+      ledger.markDelivered(entry);
     } catch {
-      ledger.markDirty()
+      ledger.markDirty();
     }
-    delivered.push(entry.childId)
-    if (ledger.dirty) break
+    delivered.push(entry.childId);
+    if (ledger.dirty) break;
   }
-  return delivered
+  return delivered;
 }
 
 /** One observation and one reconcile per process: revisions share both stores. */
-let observing = false
-let scanning = false
+let observing = false;
+let scanning = false;
 
 export function apply(ctx, config = {}) {
-  const settings = { ...DEFAULTS, ...config }
-  const ledger = sharedLedger()
-  const watches = sharedWatches()
+  const settings = { ...DEFAULTS, ...config };
+  const ledger = sharedLedger();
+  const watches = sharedWatches();
   /** childId -> parentId learned from live start events. */
-  const parents = new Map()
+  const parents = new Map();
   /**
    * In-flight `subagent_read` calls. A settlement notice inserted during the
    * call is redundant once that call returns the child's fact: the read result
@@ -153,20 +153,24 @@ export function apply(ctx, config = {}) {
    * call actually returned, so a timeout still leaves it in the inbox.
    * callId -> { parentId, childIds, notices: childId -> messageIds }
    */
-  const reads = new Map()
+  const reads = new Map();
 
-  ctx.effect(() => ctx.on('subagent/start', (info) => {
-    const id = info?.id
-    if (typeof id !== 'string') return
-    const parentId = ctx.agents.get(id)?.session?.header?.parentSession
-    if (typeof parentId !== 'string') return
-    parents.set(id, parentId)
-    try {
-      watches.open({ parentId, childId: id, startedAt: Date.now(), provider: info?.provider })
-    } catch {
-      // The spawn tool registers the authoritative watch; this edge is a hint.
-    }
-  }), 'kagari-wake.start')
+  ctx.effect(
+    () =>
+      ctx.on("subagent/start", (info) => {
+        const id = info?.id;
+        if (typeof id !== "string") return;
+        const parentId = ctx.agents.get(id)?.session?.header?.parentSession;
+        if (typeof parentId !== "string") return;
+        parents.set(id, parentId);
+        try {
+          watches.open({ parentId, childId: id, startedAt: Date.now(), provider: info?.provider });
+        } catch {
+          // The spawn tool registers the authoritative watch; this edge is a hint.
+        }
+      }),
+    "kagari-wake.start",
+  );
 
   /**
    * A settlement notice inserted while a `subagent_read` is in flight is
@@ -175,66 +179,82 @@ export function apply(ctx, config = {}) {
    * to the host supervisor, which also sees notices for a Session whose preset
    * was switched away from kagari.
    */
-  ctx.effect(() => ctx.on('agent/inbox/inserted', ({ agent, message }) => {
-    const source = message?.source
-    if (source?.kind !== 'subagent-settled') return
-    const childId = source.senderSessionId
-    const parentId = agent?.id
-    if (typeof childId !== 'string' || typeof parentId !== 'string') return
-    for (const call of reads.values()) {
-      if (call.parentId !== parentId || !call.childIds.has(childId)) continue
-      const queued = call.notices.get(childId) ?? []
-      queued.push(message.id)
-      call.notices.set(childId, queued)
-    }
-  }), 'kagari-wake.host-notice')
-
-  ctx.effect(() => ctx.on('tools/pre-execute', async (exec, next) => {
-    const decision = await next()
-    if (decision.kind !== 'allow') return decision
-    if (exec.name !== 'subagent_read' || exec.agent === undefined) return decision
-    const ids = Array.isArray(exec.arguments?.subagent_ids) ? exec.arguments.subagent_ids : []
-    const now = Date.now()
-    for (const [callId, call] of reads) {
-      // A call whose post-execute never arrived must not capture a later
-      // notice; the read ceiling is 600s.
-      if (now - call.startedAt > 11 * 60_000) reads.delete(callId)
-    }
-    reads.set(exec.callId, {
-      parentId: exec.agent.id,
-      childIds: new Set(ids.filter(id => typeof id === 'string')),
-      notices: new Map(),
-      startedAt: now,
-    })
-    return decision
-  }), 'kagari-wake.read-start')
-
-  ctx.effect(() => ctx.on('tools/post-execute', async (exec, result, next) => {
-    const decision = await next()
-    if (exec.name !== 'subagent_read') return decision
-    const call = reads.get(exec.callId)
-    reads.delete(exec.callId)
-    if (call === undefined || decision.kind !== 'accept') return decision
-    if (result?.isError === true) return decision
-    const parent = ctx.agents.get(call.parentId)
-    if (parent === undefined) return decision
-    const value = decision.value ?? result?.value
-    const returned = Array.isArray(value?.results)
-      ? new Set(value.results.flatMap(item => typeof item?.sessionId === 'string' ? [item.sessionId] : []))
-      : new Set()
-    for (const childId of returned) {
-      for (const messageId of call.notices.get(childId) ?? []) {
-        try {
-          // The read returned this child's fact; the notice says the same
-          // thing. Removing it is the awaited mutual exclusion the host lacks.
-          parent.inbox?.remove?.(messageId)
-        } catch {
-          // A claimed notice stays; the read result is still the harvest.
+  ctx.effect(
+    () =>
+      ctx.on("agent/inbox/inserted", ({ agent, message }) => {
+        const source = message?.source;
+        if (source?.kind !== "subagent-settled") return;
+        const childId = source.senderSessionId;
+        const parentId = agent?.id;
+        if (typeof childId !== "string" || typeof parentId !== "string") return;
+        for (const call of reads.values()) {
+          if (call.parentId !== parentId || !call.childIds.has(childId)) continue;
+          const queued = call.notices.get(childId) ?? [];
+          queued.push(message.id);
+          call.notices.set(childId, queued);
         }
-      }
-    }
-    return decision
-  }), 'kagari-wake.read-harvest')
+      }),
+    "kagari-wake.host-notice",
+  );
+
+  ctx.effect(
+    () =>
+      ctx.on("tools/pre-execute", async (exec, next) => {
+        const decision = await next();
+        if (decision.kind !== "allow") return decision;
+        if (exec.name !== "subagent_read" || exec.agent === undefined) return decision;
+        const ids = Array.isArray(exec.arguments?.subagent_ids) ? exec.arguments.subagent_ids : [];
+        const now = Date.now();
+        for (const [callId, call] of reads) {
+          // A call whose post-execute never arrived must not capture a later
+          // notice; the read ceiling is 600s.
+          if (now - call.startedAt > 11 * 60_000) reads.delete(callId);
+        }
+        reads.set(exec.callId, {
+          parentId: exec.agent.id,
+          childIds: new Set(ids.filter((id) => typeof id === "string")),
+          notices: new Map(),
+          startedAt: now,
+        });
+        return decision;
+      }),
+    "kagari-wake.read-start",
+  );
+
+  ctx.effect(
+    () =>
+      ctx.on("tools/post-execute", async (exec, result, next) => {
+        const decision = await next();
+        if (exec.name !== "subagent_read") return decision;
+        const call = reads.get(exec.callId);
+        reads.delete(exec.callId);
+        if (call === undefined || decision.kind !== "accept") return decision;
+        if (result?.isError === true) return decision;
+        const parent = ctx.agents.get(call.parentId);
+        if (parent === undefined) return decision;
+        const value = decision.value ?? result?.value;
+        const returned = Array.isArray(value?.results)
+          ? new Set(
+              value.results.flatMap((item) =>
+                typeof item?.sessionId === "string" ? [item.sessionId] : [],
+              ),
+            )
+          : new Set();
+        for (const childId of returned) {
+          for (const messageId of call.notices.get(childId) ?? []) {
+            try {
+              // The read returned this child's fact; the notice says the same
+              // thing. Removing it is the awaited mutual exclusion the host lacks.
+              parent.inbox?.remove?.(messageId);
+            } catch {
+              // A claimed notice stays; the read result is still the harvest.
+            }
+          }
+        }
+        return decision;
+      }),
+    "kagari-wake.read-harvest",
+  );
 
   /**
    * Record the settlements the watched children carry.
@@ -248,46 +268,47 @@ export function apply(ctx, config = {}) {
    * The `subagent/end` edge remains the fallback for a child nobody watched.
    */
   const observeWatches = async () => {
-    if (observing) return
-    observing = true
-    let recorded = false
-    let touched = false
+    if (observing) return;
+    observing = true;
+    let recorded = false;
+    let touched = false;
     try {
       for (const record of watches.all()) {
-        let settledAt = record.settledAt
-        let settledTurn = record.settledTurn
+        let settledAt = record.settledAt;
+        let settledTurn = record.settledTurn;
         if (settledAt === undefined) {
-          let read
+          let read;
           try {
-            read = await readSuffix(ctx, record.childId, record.wakeOffset ?? 0)
+            read = await readSuffix(ctx, record.childId, record.wakeOffset ?? 0);
           } catch {
             // The child log may not be readable yet; the next tick retries.
-            continue
+            continue;
           }
-          if (read.events.length === 0) continue
-          record.wakeOffset = read.next
-          record.lastSeenAt = Date.now()
-          touched = true
-          const tail = settleTail(read.events, record.since ?? 0)
-          if (tail === undefined) continue
-          settledAt = tail.settledAt
-          settledTurn = tail.turn
-          record.settledStopReason = tail.stopReason
+          if (read.events.length === 0) continue;
+          record.wakeOffset = read.next;
+          record.lastSeenAt = Date.now();
+          touched = true;
+          const tail = settleTail(read.events, record.since ?? 0);
+          if (tail === undefined) continue;
+          settledAt = tail.settledAt;
+          settledTurn = tail.turn;
+          record.settledStopReason = tail.stopReason;
           // The heartbeat may observe the same settlement; publish it here so
           // the ledger stays the single record either way.
-          record.settledAt = settledAt
-          if (settledTurn !== undefined) record.settledTurn = settledTurn
+          record.settledAt = settledAt;
+          if (settledTurn !== undefined) record.settledTurn = settledTurn;
         }
-        const stopReason = typeof record.settledStopReason === 'string' ? record.settledStopReason : 'unknown'
+        const stopReason =
+          typeof record.settledStopReason === "string" ? record.settledStopReason : "unknown";
         if (ledger.wasHostNotified(record.childId, settledAt)) {
           // The manager already pushed this settlement to the parent. Advance
           // the epoch so the same turn is not re-read on every tick, but keep
           // the child watched for a later turn.
           if (watches.get(record.childId) === record) {
-            advanceEpoch(record, settledAt)
-            touched = true
+            advanceEpoch(record, settledAt);
+            touched = true;
           }
-          continue
+          continue;
         }
         try {
           ledger.recordPending({
@@ -295,141 +316,152 @@ export function apply(ctx, config = {}) {
             childId: record.childId,
             settledAt,
             ...(settledTurn === undefined ? {} : { turn: settledTurn }),
-            outcome: stopReason === 'completed' ? 'success' : 'failure',
+            outcome: stopReason === "completed" ? "success" : "failure",
             stopReason,
-          })
+          });
           // A previous tick may have left the entry memory-only; retry the
           // write here so a settlement is never dropped ahead of the record.
-          ledger.flush()
-          recorded = true
+          ledger.flush();
+          recorded = true;
         } catch {
           // Persistence failure: keep the record settled so the next tick retries.
-          continue
+          continue;
         }
         // The record survives its settlement: a continuable child may be
         // messaged again, and a running next turn must keep its observation.
         if (watches.get(record.childId) === record) {
-          advanceEpoch(record, settledAt)
-          touched = true
+          advanceEpoch(record, settledAt);
+          touched = true;
         }
       }
       if (recorded) {
         try {
-          ledger.save()
+          ledger.save();
         } catch {
-          ledger.markDirty()
+          ledger.markDirty();
         }
       }
       if (touched) {
         try {
-          watches.save()
+          watches.save();
         } catch {
           // The next tick retries; the offsets only cost a re-read.
         }
       }
     } finally {
-      observing = false
+      observing = false;
     }
-  }
+  };
 
   const parentOf = async (childId) => {
-    const known = parents.get(childId)
-    if (known !== undefined) return known
+    const known = parents.get(childId);
+    if (known !== undefined) return known;
     try {
-      const handle = await ctx.sessionPersistence.open(childId, 'read')
+      const handle = await ctx.sessionPersistence.open(childId, "read");
       try {
-        const parentId = handle.header?.parentSession
-        if (typeof parentId === 'string') {
-          parents.set(childId, parentId)
-          return parentId
+        const parentId = handle.header?.parentSession;
+        if (typeof parentId === "string") {
+          parents.set(childId, parentId);
+          return parentId;
         }
       } finally {
-        await handle.close()
+        await handle.close();
       }
     } catch {
       // Unreadable child log: the settlement stays out of the ledger and the
       // ordinary read path still applies when the parent collects it.
     }
-    return undefined
-  }
+    return undefined;
+  };
 
-  ctx.effect(() => ctx.on('subagent/end', (info) => {
-    const childId = info?.id
-    if (typeof childId !== 'string') return
-    Promise.resolve(parentOf(childId)).then(async (parentId) => {
-      if (typeof parentId !== 'string') return
-      // The edge says "a settlement exists"; the log says which turn it is.
-      // Recording the log's identity keeps one key per settlement whichever
-      // source reports it first.
-      const fact = await lastSettlement(ctx, childId)
-      const settledAt = fact?.settledAt ?? Date.now()
-      const stopReason = fact?.stopReason ?? info?.stopReason
-      const hostNotice = ledger.hostNotifiedAt(childId)
-      // Without a readable fact, only a recent notice can be this edge's pair;
-      // an older marker belongs to an earlier activation and must not hide a
-      // missed settlement.
-      const pairedNotice = hostNotice !== undefined
-        && (fact === undefined ? Date.now() - hostNotice < 30_000 : fact.settledAt <= hostNotice)
-      if (pairedNotice) {
-        // The manager inserts its notice immediately before publishing this
-        // edge, so the paired delivery already happened. The watch observer
-        // also skips that settlement; creating an entry here would duplicate.
-        return
-      }
-      let recorded = true
-      try {
-        ledger.recordPending({
-          parentId,
-          childId,
-          settledAt,
-          ...(fact?.turn === undefined
-            ? typeof info?.turn === 'number' ? { turn: info.turn } : {}
-            : { turn: fact.turn }),
-          outcome: stopReason === 'completed' ? 'success' : 'failure',
-          stopReason,
-        })
-        ledger.flush()
-      } catch (error) {
-        // Keep the in-memory entry; flush retries on the next tick.
-        recorded = false
-        ctx.logger?.warn?.('kagari-wake: pending settlement not persisted yet', error)
-      }
-      if (!recorded) return
-      try {
-        const current = watches.get(childId)
-        // Only a log-derived settlement newer than the epoch advances it; the
-        // Date.now() fallback has no identity and must not move `since`.
-        if (current !== undefined && fact !== undefined && settledAt > (current.since ?? 0)) {
-          advanceEpoch(current, settledAt)
-        }
-      } catch {
-        // A stale watch only costs one more unread log pass on the next tick.
-      }
-    }).catch(() => {})
-  }), 'kagari-wake.end')
+  ctx.effect(
+    () =>
+      ctx.on("subagent/end", (info) => {
+        const childId = info?.id;
+        if (typeof childId !== "string") return;
+        Promise.resolve(parentOf(childId))
+          .then(async (parentId) => {
+            if (typeof parentId !== "string") return;
+            // The edge says "a settlement exists"; the log says which turn it is.
+            // Recording the log's identity keeps one key per settlement whichever
+            // source reports it first.
+            const fact = await lastSettlement(ctx, childId);
+            const settledAt = fact?.settledAt ?? Date.now();
+            const stopReason = fact?.stopReason ?? info?.stopReason;
+            const hostNotice = ledger.hostNotifiedAt(childId);
+            // Without a readable fact, only a recent notice can be this edge's pair;
+            // an older marker belongs to an earlier activation and must not hide a
+            // missed settlement.
+            const pairedNotice =
+              hostNotice !== undefined &&
+              (fact === undefined
+                ? Date.now() - hostNotice < 30_000
+                : fact.settledAt <= hostNotice);
+            if (pairedNotice) {
+              // The manager inserts its notice immediately before publishing this
+              // edge, so the paired delivery already happened. The watch observer
+              // also skips that settlement; creating an entry here would duplicate.
+              return;
+            }
+            let recorded = true;
+            try {
+              ledger.recordPending({
+                parentId,
+                childId,
+                settledAt,
+                ...(fact?.turn === undefined
+                  ? typeof info?.turn === "number"
+                    ? { turn: info.turn }
+                    : {}
+                  : { turn: fact.turn }),
+                outcome: stopReason === "completed" ? "success" : "failure",
+                stopReason,
+              });
+              ledger.flush();
+            } catch (error) {
+              // Keep the in-memory entry; flush retries on the next tick.
+              recorded = false;
+              ctx.logger?.warn?.("kagari-wake: pending settlement not persisted yet", error);
+            }
+            if (!recorded) return;
+            try {
+              const current = watches.get(childId);
+              // Only a log-derived settlement newer than the epoch advances it; the
+              // Date.now() fallback has no identity and must not move `since`.
+              if (current !== undefined && fact !== undefined && settledAt > (current.since ?? 0)) {
+                advanceEpoch(current, settledAt);
+              }
+            } catch {
+              // A stale watch only costs one more unread log pass on the next tick.
+            }
+          })
+          .catch(() => {});
+      }),
+    "kagari-wake.end",
+  );
 
   const tick = async () => {
     // Observe before delivering: a child that settled without a lifecycle edge
     // must enter the ledger on the same tick that could wake its parent.
     try {
-      watches.flush()
+      watches.flush();
     } catch {
       // Disk still unavailable: deliver existing entries, retry the write next tick.
     }
     try {
-      await observeWatches()
+      await observeWatches();
     } catch {
       // Observation is best effort; delivery of existing entries still runs.
     }
     try {
       // Records survive their settlement (a continuable child may run again),
       // so retirement is by age since the last epoch, never by settlement.
-      watches.pruneUnsettled(Date.now())
+      watches.pruneUnsettled(Date.now());
     } catch {
       // Pruning is housekeeping; the next tick retries.
     }
-    return await wakeTick(ctx, ledger, settings)
-  }
+    return await wakeTick(ctx, ledger, settings);
+  };
 
   /**
    * Seed settlements the live observers could not see (a restart, a torn-down
@@ -440,153 +472,174 @@ export function apply(ctx, config = {}) {
    * instead of a log read. Only the newest events are read for a snapshot that
    * reports its event count; older settlements stay out of reach by design.
    */
-  const index = sharedScanIndex()
+  const index = sharedScanIndex();
   const scan = async (windowMs = 24 * 60 * 60 * 1000, budget = settings.scanReadBudget ?? 50) => {
-    if (typeof ctx.sessionPersistence?.list !== 'function') return 0
-    if (scanning) return 0
-    scanning = true
+    if (typeof ctx.sessionPersistence?.list !== "function") return 0;
+    if (scanning) return 0;
+    scanning = true;
     // The floor covers the window before this pass started, not after the
     // listing: a settlement that lands mid-scan is the next pass's business.
-    const startedAt = Date.now()
-    const floor = Math.max(ledger.scanFloor(startedAt), startedAt - windowMs)
-    let seeded = 0
-    let reads = 0
-    let complete = true
+    const startedAt = Date.now();
+    const floor = Math.max(ledger.scanFloor(startedAt), startedAt - windowMs);
+    let seeded = 0;
+    let reads = 0;
+    let complete = true;
     try {
-      const snapshots = await ctx.sessionPersistence.list({ scope: 'all' })
-      const children = []
+      const snapshots = await ctx.sessionPersistence.list({ scope: "all" });
+      const children = [];
       for (const snapshot of snapshots) {
-        const id = snapshot?.header?.id ?? snapshot?.id
-        const parentId = snapshot?.header?.parentSession
-        if (typeof id !== 'string' || typeof parentId !== 'string') continue
-        children.push({ id, parentId, snapshot })
+        const id = snapshot?.header?.id ?? snapshot?.id;
+        const parentId = snapshot?.header?.parentSession;
+        if (typeof id !== "string" || typeof parentId !== "string") continue;
+        children.push({ id, parentId, snapshot });
       }
-      index.retain(children.map(child => child.id))
+      index.retain(children.map((child) => child.id));
       // A first pass (fresh install, lost index) records change tokens without
       // reading a single log: history before the floor is not replayed, and the
       // next pass sees only what changed after it.
-      const baseline = index.entries.size === 0 && !ledger.hasScanFloor()
-    // A lost index (not a fresh install) must rebuild its coverage quickly;
-    // give that pass the startup budget instead of the steady-state one.
-    const readBudget = !baseline && index.entries.size === 0 ? (settings.scanLimit ?? 200) : budget
-      const start = index.cursor(children.length)
-      let processed = 0
+      const baseline = index.entries.size === 0 && !ledger.hasScanFloor();
+      // A lost index (not a fresh install) must rebuild its coverage quickly;
+      // give that pass the startup budget instead of the steady-state one.
+      const readBudget =
+        !baseline && index.entries.size === 0 ? (settings.scanLimit ?? 200) : budget;
+      const start = index.cursor(children.length);
+      let processed = 0;
       for (let offset = 0; offset < children.length; offset += 1) {
-        const child = children[(start + offset) % children.length]
-        const revision = child.snapshot.revision === undefined ? undefined : String(child.snapshot.revision)
+        const child = children[(start + offset) % children.length];
+        const revision =
+          child.snapshot.revision === undefined ? undefined : String(child.snapshot.revision);
         if (baseline) {
-          if (revision !== undefined) index.set(child.id, revision)
-          processed += 1
-          continue
+          if (revision !== undefined) index.set(child.id, revision);
+          processed += 1;
+          continue;
         }
         if (revision !== undefined && index.get(child.id) === revision) {
-          processed += 1
-          continue
+          processed += 1;
+          continue;
         }
         if (reads >= readBudget) {
-          complete = false
-          break
+          complete = false;
+          break;
         }
-        reads += 1
-        processed += 1
-        const handle = await ctx.sessionPersistence.open(child.id, 'read').catch(() => undefined)
+        reads += 1;
+        processed += 1;
+        const handle = await ctx.sessionPersistence.open(child.id, "read").catch(() => undefined);
         if (handle === undefined) {
           // The log could not be opened: this window is not covered. Keep the
           // stale token and the floor so the next pass retries.
-          complete = false
-          continue
+          complete = false;
+          continue;
         }
         try {
-          const inherited = typeof handle.inheritedEventCount === 'number' ? handle.inheritedEventCount : 0
-          const tail = settings.scanTailEvents ?? 400
-          const from = typeof child.snapshot.eventCount === 'number'
-            ? Math.max(inherited, child.snapshot.eventCount - tail)
-            : 0
-          const read = await handle.read(from).then(result => result.events, () => undefined)
+          const inherited =
+            typeof handle.inheritedEventCount === "number" ? handle.inheritedEventCount : 0;
+          const tail = settings.scanTailEvents ?? 400;
+          const from =
+            typeof child.snapshot.eventCount === "number"
+              ? Math.max(inherited, child.snapshot.eventCount - tail)
+              : 0;
+          const read = await handle.read(from).then(
+            (result) => result.events,
+            () => undefined,
+          );
           if (read === undefined) {
             // A failed read is not an empty log: retry this child next pass.
-            complete = false
-            continue
+            complete = false;
+            continue;
           }
           // A fork inherits its parent's history; only the child's own suffix
           // can carry its settlement.
-          const owned = from === 0 && inherited > 0 ? read.slice(inherited) : read
-          const tailFact = settleTail(owned, floor)
+          const owned = from === 0 && inherited > 0 ? read.slice(inherited) : read;
+          const tailFact = settleTail(owned, floor);
           if (tailFact === undefined) {
-            if (revision !== undefined) index.set(child.id, revision)
-            continue
+            if (revision !== undefined) index.set(child.id, revision);
+            continue;
           }
           if (ledger.wasHostNotified(child.id, tailFact.settledAt)) {
             // The host notice already delivered this settlement; only record
             // the change token, without creating a fallback wake.
-            if (revision !== undefined) index.set(child.id, revision)
-            continue
+            if (revision !== undefined) index.set(child.id, revision);
+            continue;
           }
           if (ledger.hasSettlement(child.id, tailFact.turn, tailFact.settledAt)) {
             // A settlement may be memory-only after a failed write; commit the
             // token only once it is durable, or the next pass would skip it.
             try {
-              ledger.flush()
+              ledger.flush();
             } catch {
-              complete = false
-              continue
+              complete = false;
+              continue;
             }
-            if (revision !== undefined) index.set(child.id, revision)
-            continue
+            if (revision !== undefined) index.set(child.id, revision);
+            continue;
           }
           try {
-            const before = ledger.all().length
+            const before = ledger.all().length;
             ledger.recordPending({
               parentId: child.parentId,
               childId: child.id,
               settledAt: tailFact.settledAt,
               ...(tailFact.turn === undefined ? {} : { turn: tailFact.turn }),
-              outcome: tailFact.stopReason === 'completed' ? 'success' : tailFact.stopReason === 'unknown' ? 'unknown' : 'failure',
+              outcome:
+                tailFact.stopReason === "completed"
+                  ? "success"
+                  : tailFact.stopReason === "unknown"
+                    ? "unknown"
+                    : "failure",
               stopReason: tailFact.stopReason,
-            })
-            if (ledger.all().length > before) seeded += 1
+            });
+            if (ledger.all().length > before) seeded += 1;
             // The token is committed only once the settlement is recorded:
             // an unpersisted settlement must stay visible to the next pass.
-            if (revision !== undefined) index.set(child.id, revision)
+            if (revision !== undefined) index.set(child.id, revision);
           } catch {
-            complete = false
+            complete = false;
           }
         } catch {
           // Unreadable session: leave its token stale so the next pass retries.
-          complete = false
+          complete = false;
         } finally {
-          await handle.close().catch(() => {})
+          await handle.close().catch(() => {});
         }
       }
-      index.setCursor(children.length === 0 ? 0 : (start + processed) % children.length)
+      index.setCursor(children.length === 0 ? 0 : (start + processed) % children.length);
       if (complete) {
-        ledger.setScanFloor(startedAt)
+        ledger.setScanFloor(startedAt);
       }
     } catch {
-      complete = false
+      complete = false;
     } finally {
       try {
-        index.save()
+        index.save();
       } catch {
         // A failed write costs one extra full pass, never a settlement.
       }
-      scanning = false
+      scanning = false;
     }
-    return seeded
-  }
-  const ready = Promise.resolve(scan(settings.scanWindowMs, settings.scanLimit ?? 200)).catch(() => {})
+    return seeded;
+  };
+  const ready = Promise.resolve(scan(settings.scanWindowMs, settings.scanLimit ?? 200)).catch(
+    () => {},
+  );
   // The startup scan is not enough on its own: a child whose watch was lost
   // (restart, eviction) settles afterwards. Reconcile periodically, bounded by
   // the same window and deduplicated by settlement key.
-  const reconcile = setInterval(() => { void scan(settings.scanWindowMs).catch(() => {}) }, settings.reconcileMs ?? 10 * 60 * 1000)
-  reconcile.unref?.()
-  ctx.effect(() => () => clearInterval(reconcile), 'kagari-wake.reconcile')
+  const reconcile = setInterval(
+    () => {
+      void scan(settings.scanWindowMs).catch(() => {});
+    },
+    settings.reconcileMs ?? 10 * 60 * 1000,
+  );
+  reconcile.unref?.();
+  ctx.effect(() => () => clearInterval(reconcile), "kagari-wake.reconcile");
 
-  const timer = setInterval(() => { tick().catch(() => {}) }, settings.tickMs)
-  timer.unref?.()
-  ctx.effect(() => () => clearInterval(timer), 'kagari-wake.timer')
-  ctx.effect(() => () => ledger.prune(), 'kagari-wake.prune')
-  return { scan, tick, observeWatches, ready }
+  const timer = setInterval(() => {
+    tick().catch(() => {});
+  }, settings.tickMs);
+  timer.unref?.();
+  ctx.effect(() => () => clearInterval(timer), "kagari-wake.timer");
+  ctx.effect(() => () => ledger.prune(), "kagari-wake.prune");
+  return { scan, tick, observeWatches, ready };
 }
 
-export const __test = { tickOnce: undefined }
+export const __test = { tickOnce: undefined };

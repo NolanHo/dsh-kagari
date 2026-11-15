@@ -28,9 +28,9 @@
 
 kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）上的一个 **agent preset**——不是 host 插件，不是技能包，也不是插件集合。
 
-> *名字取自 Key 的《Rewrite》Moon 线的女主角「篝」（かがり）：月球上的「键」把地球文明放进箱庭里反复演算，推演无数种可能，只为找到一条人类与星球都不会毁灭的路，以及能说服她的「美好记忆」。*
+> _名字取自 Key 的《Rewrite》Moon 线的女主角「篝」（かがり）：月球上的「键」把地球文明放进箱庭里反复演算，推演无数种可能，只为找到一条人类与星球都不会毁灭的路，以及能说服她的「美好记忆」。_
 >
-> *“Bon Voyage, humanity.”* —— Kagari，Moon 线结尾
+> _“Bon Voyage, humanity.”_ —— Kagari，Moon 线结尾
 
 它只主张几件事：
 
@@ -40,38 +40,38 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ### 与谁为邻
 
-| 邻居 | 关系 |
-|---|---|
-| DSH 本体 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造 |
-| `packages/subagent/agentport`（本仓库） | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装 |
-| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立 |
-| `nolanho-harness` | 角色 prompt 与技能正文所在仓库；kagari 只挂表面，不携带正文 |
+| 邻居                                                     | 关系                                                                                       |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造 |
+| `packages/subagent/agentport`（本仓库）                  | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                   |
+| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                   |
+| `nolanho-harness`                                        | 角色 prompt 与技能正文所在仓库；kagari 只挂表面，不携带正文                                |
 
 ## 能力地图
 
-| 能力 | 做什么 |
-|---|---|
-| 命令准入 | forbidden 直接拒跑；held 注册成 job 等释放；判定同时供等待探针复用 |
-| Job 观测 | 每个 job 注册即有策略：内容、停滞、超期；模型也可以显式声明预期 |
-| 心跳与结算 | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达；父会话未物化时由宿主行恢复它并唤醒 |
-| 定时任务 | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存 |
-| 脚本执行 | `python` / `node` 先落盘再执行，前台有界，后台进 jobs |
-| Plan 模式 | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
-| 长期目标 | `dsh-better-goal` 提供域：单一 `goal` 工具与 `/goal`，跨轮次推进；轮次上限由宿主固定（`roundLimitMode: fixed`，256），续跑提示不把轮次写进模型上下文 |
-| Workflow / Ralph | 两者都以 `spawn` 作为 provider |
-| 压缩 | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标 |
-| 技能 | 只暴露目录与按需加载；正文在 harness 仓库 |
+| 能力             | 做什么                                                                                                                                                |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 命令准入         | forbidden 直接拒跑；held 注册成 job 等释放；判定同时供等待探针复用                                                                                    |
+| Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型也可以显式声明预期                                                                                       |
+| 心跳与结算       | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达；父会话未物化时由宿主行恢复它并唤醒                                                      |
+| 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                         |
+| 脚本执行         | `python` / `node` 先落盘再执行，前台有界，后台进 jobs                                                                                                 |
+| Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
+| 长期目标         | `dsh-better-goal` 提供域：单一 `goal` 工具与 `/goal`，跨轮次推进；轮次上限由宿主固定（`roundLimitMode: fixed`，256），续跑提示不把轮次写进模型上下文  |
+| Workflow / Ralph | 两者都以 `spawn` 作为 provider                                                                                                                        |
+| 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                    |
+| 技能             | 只暴露目录与按需加载；正文在 harness 仓库                                                                                                             |
 
 ### 同源：dsh-apollo
 
 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 与本仓库同源：两支都在 DSH 上把工程工作流做成 preset，并在同一组问题上互相借鉴思想——
 
-| 问题 | dsh-apollo 的答案 | kagari 的答案 |
-|---|---|---|
-| 工程纪律 | `eng` / `eng-ptc` 预设内置 | `kagari-discipline` + `delegation.waitByDefault` |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission、wake 账本 |
-| 压缩 | better-compact：native / goal / handoff 三种模式 | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
-| 长期目标 | better-goal：目标、暂停、轮数策略 | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限 |
+| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
+| ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-discipline` + `delegation.waitByDefault`                            |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission、wake 账本                                  |
+| 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
+| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
 
 两边实现独立，但 kagari 复用同一族的两个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-compact` 提供压缩引擎）；两者不共享 kagari 的代码，装在同一 profile 时不抢行 id。
 
@@ -91,14 +91,14 @@ flowchart TB
 
 ## 模型面
 
-| 操作 | 一句话 |
-|---|---|
-| `spawn` | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知 |
-| `send_message` | 按 id 投递；运行中的子会话可以用 `parent` 回话 |
-| `subagent_read` | 等到任一目标结算，返回终态与子会话自己的原文；也可以显式阻塞等待 |
-| `interrupt` | 中止当前回合并保留队列，会话仍可寻址 |
-| `list` | 枚举子会话目录，也列出未收割的结算 |
-| `wait_for` | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
+| 操作            | 一句话                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `spawn`         | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                        |
+| `send_message`  | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                   |
+| `subagent_read` | 等到任一目标结算，返回终态与子会话自己的原文；也可以显式阻塞等待                                                 |
+| `interrupt`     | 中止当前回合并保留队列，会话仍可寻址                                                                             |
+| `list`          | 枚举子会话目录，也列出未收割的结算                                                                               |
+| `wait_for`      | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
 
 结算重复时以收割为准：当 `subagent_read` 真正返回某个 child，它那条重复的宿主通知会被移除。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
 

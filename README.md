@@ -6,9 +6,9 @@ capability package lives under `packages/`.
 
 ## Packages
 
-| Package | Directory | Role |
-| --- | --- | --- |
-| `dsh-kagari` | [`packages/bundles/kagari`](packages/bundles/kagari/README.md) | The kagari (篝火) agent preset bundle. |
+| Package         | Directory                                                              | Role                                                |
+| --------------- | ---------------------------------------------------------------------- | --------------------------------------------------- |
+| `dsh-kagari`    | [`packages/bundles/kagari`](packages/bundles/kagari/README.md)         | The kagari (篝火) agent preset bundle.              |
 | `dsh-agentport` | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | External-provider implementation for DSH subagents. |
 
 ## Commands

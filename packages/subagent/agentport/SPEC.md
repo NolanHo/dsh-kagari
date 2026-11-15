@@ -90,13 +90,16 @@ The dispatch surface is a deployment-owned catalog:
 
 ```ts
 interface Config {
-  models: Record<string, {
-    adapter: "omp" | "codex" | "claude" | "dsh"
-    harness?: string
-    model: string
-    reasoningEffort?: string
-  }>
-  defaultModel?: string
+  models: Record<
+    string,
+    {
+      adapter: "omp" | "codex" | "claude" | "dsh";
+      harness?: string;
+      model: string;
+      reasoningEffort?: string;
+    }
+  >;
+  defaultModel?: string;
 }
 ```
 
@@ -154,8 +157,14 @@ interface ChildHandle {
   readonly label: string;
   readonly cwd: string;
   readonly adapter?: string;
-  send(content: ContentBlock[], delivery: "queue" | "steer", signal: AbortSignal): Promise<MessageId>;
-  wait(timeoutMs: number): Promise<{ settled: boolean; output: string; stopReason?: SubagentStopReason }>;
+  send(
+    content: ContentBlock[],
+    delivery: "queue" | "steer",
+    signal: AbortSignal,
+  ): Promise<MessageId>;
+  wait(
+    timeoutMs: number,
+  ): Promise<{ settled: boolean; output: string; stopReason?: SubagentStopReason }>;
   interrupt(): void;
   dispose(): Promise<void>;
 }
@@ -213,12 +222,12 @@ lifetime.
 
 The `NativeChildHandle` stores the returned activation. Tool mapping:
 
-| Tool | Native child behavior |
-| --- | --- |
-| `agentport_send` | `ctx.subagents.sendMessage(parent, childId, content, { signal })` |
-| `agentport_wait` | await the live Agent when present; otherwise use the stored activation result. Pending follow-up sends wait for the next turn rather than replaying the first result. |
-| `agentport_interrupt` | `ctx.subagents.interrupt(childId, { kind: "ancestor", agent: parent })` |
-| `agentport_list` | native catalog union |
+| Tool                  | Native child behavior                                                                                                                                                 |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentport_send`      | `ctx.subagents.sendMessage(parent, childId, content, { signal })`                                                                                                     |
+| `agentport_wait`      | await the live Agent when present; otherwise use the stored activation result. Pending follow-up sends wait for the next turn rather than replaying the first result. |
+| `agentport_interrupt` | `ctx.subagents.interrupt(childId, { kind: "ancestor", agent: parent })`                                                                                               |
+| `agentport_list`      | native catalog union                                                                                                                                                  |
 
 Native children remain addressable by the host's own send/wait tools as well;
 both surfaces reach the same child.
@@ -294,13 +303,13 @@ Release is explicit and reclaims capacity without destroying the child:
 
 ### 6. Capabilities
 
-| Provider | agentOptions | agentPreset | outputSchema | depthLimit | inheritsParentContext |
-| --- | --- | --- | --- | --- | --- |
-| `agentport:omp` | false | false | false | false | false |
-| `agentport:codex` | false | false | false | false | false |
-| `agentport:claude` | false | false | false | false | false |
-| host `spawn` | true | true | true | true | false |
-| host `fork` | true | false | true | true | true |
+| Provider           | agentOptions | agentPreset | outputSchema | depthLimit | inheritsParentContext |
+| ------------------ | ------------ | ----------- | ------------ | ---------- | --------------------- |
+| `agentport:omp`    | false        | false       | false        | false      | false                 |
+| `agentport:codex`  | false        | false       | false        | false      | false                 |
+| `agentport:claude` | false        | false       | false        | false      | false                 |
+| host `spawn`       | true         | true        | true         | true       | false                 |
+| host `fork`        | true         | false       | true         | true       | true                  |
 
 Rules:
 
@@ -323,21 +332,27 @@ Arguments:
 {
   "model": "configured model id", // optional only when Config.defaultModel is set
   "task": "text task",
-  "mode": "spawn | fork",         // only for a model whose backend is dsh; default spawn
-  "cwd": "/absolute/path",        // optional; host resolves
+  "mode": "spawn | fork", // only for a model whose backend is dsh; default spawn
+  "cwd": "/absolute/path", // optional; host resolves
   "description": "short label",
   "images": ["/absolute/image.png"], // optional; max 8
-  "skills": ["…"],                // optional; external adapters that support it
-  "tools": ["…"]                  // optional; external adapters that support it
+  "skills": ["…"], // optional; external adapters that support it
+  "tools": ["…"], // optional; external adapters that support it
 }
 ```
 
 Output:
 
 ```jsonc
-{ "childId": "…", "model": "configured id", "backend": "omp | codex | claude | dsh",
-  "resolvedModel": "product model id", "reasoningEffort": "…", "mode": "spawn | fork | external",
-  "remoteId": "…" }
+{
+  "childId": "…",
+  "model": "configured id",
+  "backend": "omp | codex | claude | dsh",
+  "resolvedModel": "product model id",
+  "reasoningEffort": "…",
+  "mode": "spawn | fork | external",
+  "remoteId": "…",
+}
 ```
 
 - The caller selects a model id, never a backend. The catalog entry fixes the
@@ -445,22 +460,22 @@ Output:
 
 ## Error contract
 
-| Code | When |
-| --- | --- |
-| `agentport/unknown-child` | id is not owned by the calling parent |
-| `agentport/not-continuable` | follow-up to a one-shot external record |
-| `agentport/unsupported-adapter` | `mode` passed for a model whose backend is not `dsh` |
-| `agentport/adapter-unavailable` | the entry's adapter is disabled or its executable is missing; the message lists the available adapter ids |
-| `agentport/model-unknown` | `model` or `defaultModel` is not in `Config.models`; the message lists the configured ids |
-| `agentport/model-unconfigured` | no catalog is configured, or no model was given and there is no `defaultModel`; the message names `Config.models`/`Config.defaultModel` |
-| `agentport/model-invalid` | catalog entry has an unknown adapter, an empty product model, or a harness on the native backend |
-| `agentport/model-not-allowed` | catalog product model outside `providers.<adapter>.allowedModels` |
-| `agentport/harness-unknown` | harness id is not configured; the message lists the configured ids |
-| `agentport/harness-adapter-mismatch` | harness targets another adapter |
-| `agentport/harness-unsupported` | a channel the adapter does not support |
-| `agentport/attachment-invalid` | image path/type/size rejected |
-| `agentport/cwd-invalid` | cwd missing or not a directory |
-| `agentport/native-provider-unavailable` | spawn/fork provider not registered |
+| Code                                    | When                                                                                                                                    |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentport/unknown-child`               | id is not owned by the calling parent                                                                                                   |
+| `agentport/not-continuable`             | follow-up to a one-shot external record                                                                                                 |
+| `agentport/unsupported-adapter`         | `mode` passed for a model whose backend is not `dsh`                                                                                    |
+| `agentport/adapter-unavailable`         | the entry's adapter is disabled or its executable is missing; the message lists the available adapter ids                               |
+| `agentport/model-unknown`               | `model` or `defaultModel` is not in `Config.models`; the message lists the configured ids                                               |
+| `agentport/model-unconfigured`          | no catalog is configured, or no model was given and there is no `defaultModel`; the message names `Config.models`/`Config.defaultModel` |
+| `agentport/model-invalid`               | catalog entry has an unknown adapter, an empty product model, or a harness on the native backend                                        |
+| `agentport/model-not-allowed`           | catalog product model outside `providers.<adapter>.allowedModels`                                                                       |
+| `agentport/harness-unknown`             | harness id is not configured; the message lists the configured ids                                                                      |
+| `agentport/harness-adapter-mismatch`    | harness targets another adapter                                                                                                         |
+| `agentport/harness-unsupported`         | a channel the adapter does not support                                                                                                  |
+| `agentport/attachment-invalid`          | image path/type/size rejected                                                                                                           |
+| `agentport/cwd-invalid`                 | cwd missing or not a directory                                                                                                          |
+| `agentport/native-provider-unavailable` | spawn/fork provider not registered                                                                                                      |
 
 A capacity failure is one error whose message names the limit, the resident
 count, one line per resident (`childId`, `status`, `idleMs`, `label`,
@@ -651,14 +666,14 @@ harnesses:
 `agentOptions.agentport.harness`. The harness is resolved before any process
 starts and the adapter's capability table is authoritative:
 
-| Field | omp | codex | claude |
-| --- | --- | --- | --- |
-| `systemPrompt` | `--system-prompt` | `baseInstructions` | custom system prompt |
+| Field                            | omp                      | codex                   | claude                 |
+| -------------------------------- | ------------------------ | ----------------------- | ---------------------- |
+| `systemPrompt`                   | `--system-prompt`        | `baseInstructions`      | custom system prompt   |
 | `appendSystemPrompt` / `persona` | `--append-system-prompt` | `developerInstructions` | appended preset prompt |
-| `skills` | `--skills` | unsupported | SDK skills |
-| `tools` | `--tools` | unsupported | allowed tools |
-| `model` | `--model` | thread model | query model |
-| `reasoningEffort` | `--thinking` | unsupported | SDK effort |
+| `skills`                         | `--skills`               | unsupported             | SDK skills             |
+| `tools`                          | `--tools`                | unsupported             | allowed tools          |
+| `model`                          | `--model`                | thread model            | query model            |
+| `reasoningEffort`                | `--thinking`             | unsupported             | SDK effort             |
 
 Rules:
 
@@ -698,7 +713,6 @@ tools?: string[]
   history, survives cold resume, and older readers can skip it.
 - No role registry, role id, role config, or opaque `instructions` field exists
   in AgentPort.
-
 
 ## Native catalog and terminal facts
 

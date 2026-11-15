@@ -5,9 +5,9 @@ import type { AgentPortService } from "./service.ts";
 
 /** One catalog row with the additive AgentPort fields readers may look for. */
 type BridgedRow = SubagentDescendantListEntry & {
-	readonly source?: "native" | "external";
-	readonly adapter?: string;
-	readonly terminal?: unknown;
+  readonly source?: "native" | "external";
+  readonly adapter?: string;
+  readonly terminal?: unknown;
 };
 
 /**
@@ -20,50 +20,50 @@ type BridgedRow = SubagentDescendantListEntry & {
  * one depth-1 row. AgentPort children carry no catalog of their own.
  */
 export function installCatalogBridge(ctx: Context, service: AgentPortService): void {
-	const runtime = ctx.subagents;
-	const original = runtime.listDescendants;
-	if (typeof original !== "function") return;
+  const runtime = ctx.subagents;
+  const original = runtime.listDescendants;
+  if (typeof original !== "function") return;
 
-	Object.defineProperty(runtime, "listDescendants", {
-		configurable: true,
-		value: async function (
-			this: typeof runtime,
-			rootSessionId: SessionIdType,
-			signal?: AbortSignal,
-		): Promise<readonly SubagentDescendantListEntry[]> {
-			const rows = await original.call(this, rootSessionId, signal);
-			const merged: BridgedRow[] = rows.map((row) => ({
-				...row,
-				source: "native",
-			}));
-			for (const record of service.listByParent(rootSessionId)) {
-				const childId = SessionId(record.childId);
-				if (merged.some((row) => row.kind === "child" && row.id === childId)) continue;
-				merged.push({
-					kind: "child",
-					id: childId,
-					parentId: rootSessionId,
-					depth: 1,
-					activity: ctx.agents.get(childId)?.status === "running" ? "running" : "inactive",
-					mode: "continuable",
-					label: record.label,
-					hasChildren: false,
-					source: "external",
-					adapter: record.adapter,
-					...(record.terminal === undefined ? {} : { terminal: record.terminal }),
-				});
-			}
-			return merged;
-		},
-	});
+  Object.defineProperty(runtime, "listDescendants", {
+    configurable: true,
+    value: async function (
+      this: typeof runtime,
+      rootSessionId: SessionIdType,
+      signal?: AbortSignal,
+    ): Promise<readonly SubagentDescendantListEntry[]> {
+      const rows = await original.call(this, rootSessionId, signal);
+      const merged: BridgedRow[] = rows.map((row) => ({
+        ...row,
+        source: "native",
+      }));
+      for (const record of service.listByParent(rootSessionId)) {
+        const childId = SessionId(record.childId);
+        if (merged.some((row) => row.kind === "child" && row.id === childId)) continue;
+        merged.push({
+          kind: "child",
+          id: childId,
+          parentId: rootSessionId,
+          depth: 1,
+          activity: ctx.agents.get(childId)?.status === "running" ? "running" : "inactive",
+          mode: "continuable",
+          label: record.label,
+          hasChildren: false,
+          source: "external",
+          adapter: record.adapter,
+          ...(record.terminal === undefined ? {} : { terminal: record.terminal }),
+        });
+      }
+      return merged;
+    },
+  });
 
-	ctx.effect(
-		() => () => {
-			Object.defineProperty(runtime, "listDescendants", {
-				configurable: true,
-				value: original,
-			});
-		},
-		"agentport: catalog bridge",
-	);
+  ctx.effect(
+    () => () => {
+      Object.defineProperty(runtime, "listDescendants", {
+        configurable: true,
+        value: original,
+      });
+    },
+    "agentport: catalog bridge",
+  );
 }

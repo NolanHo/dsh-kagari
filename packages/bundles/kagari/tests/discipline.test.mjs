@@ -1,90 +1,102 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
-import { apply, disciplineText, inject, name } from '../presets/kagari/plugins/discipline/index.js'
-import { INTERACTION_GUIDANCE } from '../presets/kagari/plugins/lib/brief.js'
-import { resetWaitByDefault, setWaitByDefault } from '../presets/kagari/plugins/lib/delegation.js'
+import assert from "node:assert/strict";
+import test from "node:test";
+import { apply, disciplineText, inject, name } from "../presets/kagari/plugins/discipline/index.js";
+import { INTERACTION_GUIDANCE } from "../presets/kagari/plugins/lib/brief.js";
+import { resetWaitByDefault, setWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
 
 function section() {
-  let registered
+  let registered;
   apply({
     effect(run) {
-      run()
-      return () => {}
+      run();
+      return () => {};
     },
     systemPrompt: {
       section(config) {
-        registered = config
+        registered = config;
       },
     },
-  })
-  return registered
+  });
+  return registered;
 }
 
 function body(waitByDefault) {
-  if (waitByDefault === undefined) return section().text()
-  return disciplineText(waitByDefault)
+  if (waitByDefault === undefined) return section().text();
+  return disciplineText(waitByDefault);
 }
 
-test('registers one scheduler-discipline prompt section', () => {
-  resetWaitByDefault()
-  const registered = section()
-  assert.equal(name, 'kagari-discipline')
-  assert.deepEqual(inject, ['systemPrompt'])
-  assert.equal(registered.name, 'kagari:discipline')
-  assert.equal(registered.order, 1)
-  assert.equal(typeof registered.text, 'function', 'posture is resolved at assembly time')
-  assert.ok(registered.text().length > 0)
-})
+test("registers one scheduler-discipline prompt section", () => {
+  resetWaitByDefault();
+  const registered = section();
+  assert.equal(name, "kagari-discipline");
+  assert.deepEqual(inject, ["systemPrompt"]);
+  assert.equal(registered.name, "kagari:discipline");
+  assert.equal(registered.order, 1);
+  assert.equal(typeof registered.text, "function", "posture is resolved at assembly time");
+  assert.ok(registered.text().length > 0);
+});
 
-test('states the independence-first parallelism policy', () => {
-  resetWaitByDefault()
+test("states the independence-first parallelism policy", () => {
+  resetWaitByDefault();
   // The prompt is hard-wrapped; compare against one line of prose.
-  const text = body().replace(/\s+/g, ' ')
+  const text = body().replace(/\s+/g, " ");
   // Roles that only work when the caller stays out of them.
-  for (const token of ['tdd-tester', 'subagent review', '`scout`']) {
-    assert.ok(text.includes(token), `missing independent role: ${token}`)
+  for (const token of ["tdd-tester", "subagent review", "`scout`"]) {
+    assert.ok(text.includes(token), `missing independent role: ${token}`);
   }
   // Two or more pieces of work: delegate both, or keep the high-loss one.
-  assert.match(text, /delegate both/i)
-  assert.match(text, /information loss/i)
+  assert.match(text, /delegate both/i);
+  assert.match(text, /information loss/i);
   // One piece of work: fill the waiting time with non-blocking work.
-  assert.match(text, /advance research/i)
+  assert.match(text, /advance research/i);
   // The lead still works; delegation is not relaying.
-  assert.match(text, /never become a relay/i)
-  assert.match(text, /do it yourself/i)
-})
+  assert.match(text, /never become a relay/i);
+  assert.match(text, /do it yourself/i);
+});
 
-test('keeps the settlement guarantee and points at the tool contract', () => {
-  resetWaitByDefault()
-  const text = body().replace(/\s+/g, ' ')
-  assert.doesNotMatch(text, /No settlement notice is pushed/)
+test("keeps the settlement guarantee and points at the tool contract", () => {
+  resetWaitByDefault();
+  const text = body().replace(/\s+/g, " ");
+  assert.doesNotMatch(text, /No settlement notice is pushed/);
   // The per-tool wording (one notice, subagent_read as the explicit harvest)
   // lives in the spawn and subagent_read descriptions, which reach the model on
   // every request; repeating it here paid twice for one fact. The sentence that
   // survives is the one that changes behaviour rather than restating a schema.
-  assert.match(text, /Each session tool carries its own contract in its description/i)
-  assert.match(text, /settlement arrives exactly once, by notice or by an explicit `subagent_read`/i)
-})
+  assert.match(text, /Each session tool carries its own contract in its description/i);
+  assert.match(
+    text,
+    /settlement arrives exactly once, by notice or by an explicit `subagent_read`/i,
+  );
+});
 
-test('tells a child when to report QUESTION/CONFLICT without repeating the how', () => {
-  resetWaitByDefault()
-  const text = body().replace(/\s+/g, ' ')
-  assert.match(text, /Escalate before guessing/i)
-  assert.ok(text.includes(INTERACTION_GUIDANCE.replace(/\s+/g, ' ')))
-  assert.match(text, /report `QUESTION:` or `CONFLICT:` to the session that spawned you with `send_message`/i)
-  assert.match(text, /wait for its reply before continuing/i)
-})
+test("tells a child when to report QUESTION/CONFLICT without repeating the how", () => {
+  resetWaitByDefault();
+  const text = body().replace(/\s+/g, " ");
+  assert.match(text, /Escalate before guessing/i);
+  assert.ok(text.includes(INTERACTION_GUIDANCE.replace(/\s+/g, " ")));
+  assert.match(
+    text,
+    /report `QUESTION:` or `CONFLICT:` to the session that spawned you with `send_message`/i,
+  );
+  assert.match(text, /wait for its reply before continuing/i);
+});
 
-test('wait posture is advisory and switches with waitByDefault', () => {
-  const waiting = disciplineText(true).replace(/\s+/g, ' ')
-  const async = disciplineText(false).replace(/\s+/g, ' ')
-  assert.match(waiting, /when a spawn leaves no independent work to advance, wait with `subagent_read`/i)
-  assert.match(async, /after a spawn, continue independent work immediately/i)
-  assert.doesNotMatch(waiting, /after a spawn, continue independent work immediately/i)
-  assert.doesNotMatch(async, /when a spawn leaves no independent work to advance/i)
+test("wait posture is advisory and switches with waitByDefault", () => {
+  const waiting = disciplineText(true).replace(/\s+/g, " ");
+  const async = disciplineText(false).replace(/\s+/g, " ");
+  assert.match(
+    waiting,
+    /when a spawn leaves no independent work to advance, wait with `subagent_read`/i,
+  );
+  assert.match(async, /after a spawn, continue independent work immediately/i);
+  assert.doesNotMatch(waiting, /after a spawn, continue independent work immediately/i);
+  assert.doesNotMatch(async, /when a spawn leaves no independent work to advance/i);
   // Both remain advice: neither forbids the opposite choice.
-  assert.match(waiting, /otherwise keep working and let the settlement notice reach you/i)
-  assert.match(async, /reserve `subagent_read` for the next step that truly depends on that child/i)
-  setWaitByDefault(true)
-  assert.equal(section().text(), disciplineText(true))
-})
+  assert.match(waiting, /otherwise keep working and let the settlement notice reach you/i);
+  assert.match(
+    async,
+    /reserve `subagent_read` for the next step that truly depends on that child/i,
+  );
+  setWaitByDefault(true);
+  assert.equal(section().text(), disciplineText(true));
+});

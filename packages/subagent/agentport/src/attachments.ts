@@ -9,39 +9,39 @@ import type { ResolvedPromptPart } from "./types.ts";
  * returned for the adapter to place on disk or describe.
  */
 export async function resolvePromptParts(
-	ctx: Context,
-	content: readonly ContentBlock[],
-	signal?: AbortSignal,
+  ctx: Context,
+  content: readonly ContentBlock[],
+  signal?: AbortSignal,
 ): Promise<ResolvedPromptPart[]> {
-	const parts: ResolvedPromptPart[] = [];
-	for (const block of content) {
-		if (block.type === "text") {
-			parts.push({ type: "text", text: block.text });
-			continue;
-		}
-		if (block.type === "image") {
-			const stored = await ctx.attachments.readImage(block.attachment, signal);
-			parts.push({
-				type: "image",
-				mediaType: stored.ref.mediaType,
-				data: Buffer.from(stored.data).toString("base64"),
-				...(stored.ref.name === undefined ? {} : { name: stored.ref.name }),
-				bytes: stored.ref.bytes,
-			});
-			continue;
-		}
-		if (block.type === "file") {
-			const chunks: Uint8Array[] = [];
-			for await (const chunk of ctx.attachments.readFileStream(block.attachment, signal)) {
-				chunks.push(chunk);
-			}
-			parts.push({
-				type: "file",
-				name: block.attachment.name,
-				data: Buffer.concat(chunks),
-				bytes: block.attachment.bytes,
-			});
-		}
-	}
-	return parts;
+  const parts: ResolvedPromptPart[] = [];
+  for (const block of content) {
+    if (block.type === "text") {
+      parts.push({ type: "text", text: block.text });
+      continue;
+    }
+    if (block.type === "image") {
+      const stored = await ctx.attachments.readImage(block.attachment, signal);
+      parts.push({
+        type: "image",
+        mediaType: stored.ref.mediaType,
+        data: Buffer.from(stored.data).toString("base64"),
+        ...(stored.ref.name === undefined ? {} : { name: stored.ref.name }),
+        bytes: stored.ref.bytes,
+      });
+      continue;
+    }
+    if (block.type === "file") {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of ctx.attachments.readFileStream(block.attachment, signal)) {
+        chunks.push(chunk);
+      }
+      parts.push({
+        type: "file",
+        name: block.attachment.name,
+        data: Buffer.concat(chunks),
+        bytes: block.attachment.bytes,
+      });
+    }
+  }
+  return parts;
 }

@@ -18,7 +18,7 @@
 # ── identity and context ────────────────────────────────────────────────────
 
 - id: persona
-  name: '@deepseek-ai/dsh-persona'
+  name: "@deepseek-ai/dsh-persona"
   config:
     prefix: >-
       You are kagari, a persistent-session scheduler agent running on DeepSeek
@@ -35,12 +35,12 @@
       use role-less spawn or a separate role for another backend.
 
 - id: agent-instructions
-  name: '@deepseek-ai/dsh-agent-instructions'
+  name: "@deepseek-ai/dsh-agent-instructions"
   config:
     maxBytes: 65536
 
 - id: time-context
-  name: '@deepseek-ai/dsh-time-context'
+  name: "@deepseek-ai/dsh-time-context"
 
 - id: kagari-discipline
   name: ./plugins/discipline/index.js
@@ -48,40 +48,40 @@
 # ── files and execution ─────────────────────────────────────────────────────
 
 - id: tool-bash
-  name: '@deepseek-ai/dsh-tool-bash'
+  name: "@deepseek-ai/dsh-tool-bash"
   disabled: !!js process.platform === 'win32'
 
 - id: tool-pwsh
-  name: '@deepseek-ai/dsh-tool-pwsh'
+  name: "@deepseek-ai/dsh-tool-pwsh"
   disabled: !!js process.platform !== 'win32'
 
 - id: tool-fs
-  name: '@deepseek-ai/dsh-tool-fs'
+  name: "@deepseek-ai/dsh-tool-fs"
   config:
     # Codex-style multi-file patches beside edit. The observation policy still
     # requires a prior read and an unchanged version for every operation.
     applyPatch: true
 
 - id: tool-fs-search
-  name: '@deepseek-ai/dsh-tool-fs-search'
+  name: "@deepseek-ai/dsh-tool-fs-search"
   config:
     sampleOverCapGlobResults: false
 
 - id: tool-jobs
-  name: '@deepseek-ai/dsh-tool-jobs'
+  name: "@deepseek-ai/dsh-tool-jobs"
 
 # Scheduled follow-ups: the host `schedule` service is mounted by the Web bundle;
 # this row is the model-facing surface (schedule_create/edit/list/view).
 - id: tool-schedule
-  name: '@deepseek-ai/dsh-tool-schedule'
+  name: "@deepseek-ai/dsh-tool-schedule"
 
 # ── skills (surface only; content lives in the harness) ─────────────────────
 
 - id: skill-filesystem
-  name: '@deepseek-ai/dsh-skill-filesystem'
+  name: "@deepseek-ai/dsh-skill-filesystem"
 
 - id: tool-skill
-  name: '@deepseek-ai/dsh-tool-skill'
+  name: "@deepseek-ai/dsh-tool-skill"
 
 # ── goals (dsh-better-goal owns the domain; rows live in ../cordis.patch.yml) ─
 #
@@ -96,7 +96,6 @@
 - id: kagari-goal-prompt
   name: ./plugins/goal-prompt/index.js
 
-
 # ── plan mode ───────────────────────────────────────────────────────────────
 
 # Plan state is per-agent; the entry-local isolate is its correct lifetime.
@@ -107,7 +106,7 @@
     planMode: true
   config:
     - id: plan-mode
-      name: '@deepseek-ai/dsh-plan-mode'
+      name: "@deepseek-ai/dsh-plan-mode"
       config:
         section: |
           You are in plan mode. Your job is to talk a spec out with the owner until they can approve it — not to hand over a proposal document, and not to deliver a speech.
@@ -172,10 +171,20 @@
       - { alias: deepseek-flash, provider: pai-ds, model: deepseek-flash, reasoningEffort: high }
       - { alias: glm-5.3, provider: glm-cn, model: glm-5.3, reasoningEffort: high }
       - { alias: gpt-6-sol, provider: pai-gpt, model: gpt-6-sol, reasoningEffort: high }
-      - { alias: macaron-v1-venti, provider: macaronai, model: macaron-v1.1-venti, reasoningEffort: high }
+      - {
+          alias: macaron-v1-venti,
+          provider: macaronai,
+          model: macaron-v1.1-venti,
+          reasoningEffort: high,
+        }
       - { alias: gpt-6.1-sol, backend: agentport:codex, model: gpt-6.1-sol, reasoningEffort: high }
       - { alias: gpt-6-astra, backend: agentport:codex, model: gpt-6-astra, reasoningEffort: high }
-      - { alias: claude-opus-5.5, backend: agentport:omp, model: claude-opus-5.5, reasoningEffort: high }
+      - {
+          alias: claude-opus-5.5,
+          backend: agentport:omp,
+          model: claude-opus-5.5,
+          reasoningEffort: high,
+        }
     # Role sources resolve against rolesRoot; the prompt content lives in the
     # fork spawn provider's systemPrompt capability, `channel: user` works on
     # older hosts, and `appendSystem` awaits a native append slot or the
@@ -336,13 +345,13 @@
     workflowEngine: true
   config:
     - id: workflow-ptc
-      name: '@deepseek-ai/dsh-workflow-ptc'
+      name: "@deepseek-ai/dsh-workflow-ptc"
       config:
         provider: spawn
     - id: tool-workflow
-      name: '@deepseek-ai/dsh-tool-workflow'
+      name: "@deepseek-ai/dsh-tool-workflow"
     - id: tool-ralph
-      name: '@deepseek-ai/dsh-tool-ralph'
+      name: "@deepseek-ai/dsh-tool-ralph"
       config:
         subagentProvider: spawn
         maxRounds: 64
@@ -350,21 +359,21 @@
 # ── conversation utilities ──────────────────────────────────────────────────
 
 - id: tool-ask-user
-  name: '@deepseek-ai/dsh-tool-ask-user'
+  name: "@deepseek-ai/dsh-tool-ask-user"
 
 - id: tool-todo
-  name: '@deepseek-ai/dsh-tool-todo'
+  name: "@deepseek-ai/dsh-tool-todo"
   config:
     allowParallelInProgress: true
 
 - id: tool-web
-  name: '@deepseek-ai/dsh-tool-web'
+  name: "@deepseek-ai/dsh-tool-web"
   config:
     fetch: true
     searchTimeoutMs: 60000
 
 - id: present
-  name: '@deepseek-ai/dsh-tool-present'
+  name: "@deepseek-ai/dsh-tool-present"
 
 # ── context compaction ──────────────────────────────────────────────────────
 
@@ -384,10 +393,10 @@
       name: dsh-better-compact/engine
 
     - id: command-compact
-      name: '@deepseek-ai/dsh-command-compact'
+      name: "@deepseek-ai/dsh-command-compact"
 
     - id: tool-result-pruner
-      name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+      name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
       config:
         thresholdChars: 8192
         headChars: 4096

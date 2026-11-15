@@ -100,16 +100,16 @@ issue #2 已关闭。kagari 直接使用 catalog bridge，不再维护临时 ext
 
 ## 4. 测试矩阵
 
-| 需求 | 测试 |
-|---|---|
-| R1 | `tests/spawn.test.mjs`、`tests/read-tool.test.mjs`、list 插件测试 |
-| R2 | `tests/spawn.test.mjs` |
-| R3 | `tests/spawn.test.mjs` |
-| R4 | `tests/spawn.test.mjs`、`tests/read-tool.test.mjs` |
-| R5 | `tests/preset.test.mjs`、`tests/spawn.test.mjs` |
-| R6 | 安装烟雾（`pnpm install --frozen-lockfile`） |
-| R7 | 新增 `tests/scheduler.e2e.test.mjs` |
-| R8 | AgentPort issue #2 的测试 + kagari 集成测试 |
+| 需求 | 测试                                                              |
+| ---- | ----------------------------------------------------------------- |
+| R1   | `tests/spawn.test.mjs`、`tests/read-tool.test.mjs`、list 插件测试 |
+| R2   | `tests/spawn.test.mjs`                                            |
+| R3   | `tests/spawn.test.mjs`                                            |
+| R4   | `tests/spawn.test.mjs`、`tests/read-tool.test.mjs`                |
+| R5   | `tests/preset.test.mjs`、`tests/spawn.test.mjs`                   |
+| R6   | 安装烟雾（`pnpm install --frozen-lockfile`）                      |
+| R7   | 新增 `tests/scheduler.e2e.test.mjs`                               |
+| R8   | AgentPort issue #2 的测试 + kagari 集成测试                       |
 
 全量门禁：`pnpm test`、`git diff --check`。
 

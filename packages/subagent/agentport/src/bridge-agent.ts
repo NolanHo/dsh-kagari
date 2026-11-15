@@ -1,42 +1,42 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type {
-	Agent,
-	AgentOptions,
-	AgentStatus,
-	CancelOptions,
-	InboxTarget,
+  Agent,
+  AgentOptions,
+  AgentStatus,
+  CancelOptions,
+  InboxTarget,
 } from "@deepseek-ai/dsh-agent";
 import { agentEvents, type AgentEventDispatch } from "@deepseek-ai/dsh-agent";
 import {
-	createAssistantMessage,
-	createToolResultMessage,
-	ToolCallId,
-	type ContentBlock,
-	type FinishReason,
-	type LlmFailure,
-	type TokenUsage,
+  createAssistantMessage,
+  createToolResultMessage,
+  ToolCallId,
+  type ContentBlock,
+  type FinishReason,
+  type LlmFailure,
+  type TokenUsage,
 } from "@deepseek-ai/dsh-llm";
 import { createScope, type Scope } from "@deepseek-ai/dsh-scope";
 import type {
-	AgentCancelCause,
-	Session,
-	TurnEndReason,
-	UserMessage,
+  AgentCancelCause,
+  Session,
+  TurnEndReason,
+  UserMessage,
 } from "@deepseek-ai/dsh-session";
 import { AssistantStreamBridge } from "./assistant-stream.ts";
 import { AgentPortInbox } from "./inbox.ts";
 import type {
-	AgentPortTerminalFact,
-	ExternalAdapter,
-	ExternalSession,
-	ProviderRuntimeOptions,
+  AgentPortTerminalFact,
+  ExternalAdapter,
+  ExternalSession,
+  ProviderRuntimeOptions,
 } from "./types.ts";
 
 interface ActiveTurn {
-	readonly turn: number;
-	step: number;
-	stepOpen: boolean;
-	turnOpen: boolean;
+  readonly turn: number;
+  step: number;
+  stepOpen: boolean;
+  turnOpen: boolean;
 }
 
 /**
@@ -44,418 +44,416 @@ interface ActiveTurn {
  * must still close every advertised call before `step/end`; the real output is
  * unavailable because no `tool_end` reached the bridge before the turn ended.
  */
-const UNSETTLED_TOOL_OUTPUT =
-	"The tool call reported no result before the turn ended.";
+const UNSETTLED_TOOL_OUTPUT = "The tool call reported no result before the turn ended.";
 
 /**
  * DSH-native Agent backed by an external product runtime. The session log is
  * the durable transcript; the adapter supplies the product's live events.
  */
 export class BridgeAgent implements Agent {
-	readonly id: Session["id"];
-	readonly options: AgentOptions;
-	readonly session: Session;
-	readonly inbox: AgentPortInbox;
-	readonly ctx: Context;
-	readonly model: Agent["model"];
+  readonly id: Session["id"];
+  readonly options: AgentOptions;
+  readonly session: Session;
+  readonly inbox: AgentPortInbox;
+  readonly ctx: Context;
+  readonly model: Agent["model"];
 
-	#adapter: ExternalAdapter;
-	#remote: ExternalSession;
-	#runtime: ProviderRuntimeOptions;
-	#scope: Scope;
-	#dispatch: AgentEventDispatch;
-	#status: AgentStatus = "idle";
-	#lastTurn = 0;
-	#streamAttempt = 0;
-	#streamRevision = 0;
-	#activity: Promise<void> = Promise.resolve();
-	#active: AbortController | undefined;
-	#terminal: AgentPortTerminalFact | undefined;
-	#disposed = false;
+  #adapter: ExternalAdapter;
+  #remote: ExternalSession;
+  #runtime: ProviderRuntimeOptions;
+  #scope: Scope;
+  #dispatch: AgentEventDispatch;
+  #status: AgentStatus = "idle";
+  #lastTurn = 0;
+  #streamAttempt = 0;
+  #streamRevision = 0;
+  #activity: Promise<void> = Promise.resolve();
+  #active: AbortController | undefined;
+  #terminal: AgentPortTerminalFact | undefined;
+  #disposed = false;
 
-	constructor(
-		base: Context,
-		session: Session,
-		adapter: ExternalAdapter,
-		remote: ExternalSession,
-		runtime: ProviderRuntimeOptions,
-	) {
-		this.id = session.id;
-		this.session = session;
-		this.#adapter = adapter;
-		this.#remote = remote;
-		this.#runtime = runtime;
-		this.options = { provider: "agentport", model: runtime.model ?? adapter.id };
-		this.model = {
-			current: () => {
-				const { provider, model, reasoningEffort } = this.options;
-				return provider !== undefined && model !== undefined
-					? {
-						provider,
-						model,
-						...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-					}
-					: undefined;
-			},
-			select: (selection) => {
-				this.options.provider = selection.provider;
-				this.options.model = selection.model;
-				this.options.reasoningEffort = selection.reasoningEffort;
-				this.session.append("model/selection", selection);
-			},
-		};
-		this.inbox = new AgentPortInbox();
-		this.#scope = createScope(base, this);
-		this.ctx = this.#scope.ctx.extend({ agent: this });
-		this.#dispatch = agentEvents(this.ctx, this);
-		this.#lastTurn =
-			session.snapshotEvents().findLast((event) => event.type === "turn/start")
-				?.data.turn ?? 0;
-	}
+  constructor(
+    base: Context,
+    session: Session,
+    adapter: ExternalAdapter,
+    remote: ExternalSession,
+    runtime: ProviderRuntimeOptions,
+  ) {
+    this.id = session.id;
+    this.session = session;
+    this.#adapter = adapter;
+    this.#remote = remote;
+    this.#runtime = runtime;
+    this.options = { provider: "agentport", model: runtime.model ?? adapter.id };
+    this.model = {
+      current: () => {
+        const { provider, model, reasoningEffort } = this.options;
+        return provider !== undefined && model !== undefined
+          ? {
+              provider,
+              model,
+              ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+            }
+          : undefined;
+      },
+      select: (selection) => {
+        this.options.provider = selection.provider;
+        this.options.model = selection.model;
+        this.options.reasoningEffort = selection.reasoningEffort;
+        this.session.append("model/selection", selection);
+      },
+    };
+    this.inbox = new AgentPortInbox();
+    this.#scope = createScope(base, this);
+    this.ctx = this.#scope.ctx.extend({ agent: this });
+    this.#dispatch = agentEvents(this.ctx, this);
+    this.#lastTurn =
+      session.snapshotEvents().findLast((event) => event.type === "turn/start")?.data.turn ?? 0;
+  }
 
-	get status(): AgentStatus {
-		return this.#status;
-	}
+  get status(): AgentStatus {
+    return this.#status;
+  }
 
-	get remote(): ExternalSession {
-		return this.#remote;
-	}
+  get remote(): ExternalSession {
+    return this.#remote;
+  }
 
-	get adapter(): ExternalAdapter {
-		return this.#adapter;
-	}
+  get adapter(): ExternalAdapter {
+    return this.#adapter;
+  }
 
-	send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
-		if (this.#disposed) return;
-		this.inbox.append(target, message);
-		this.#dispatch.emit("agent/inbox/inserted", { message });
-		if (wakeup) this.#wake();
-	}
+  send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
+    if (this.#disposed) return;
+    this.inbox.append(target, message);
+    this.#dispatch.emit("agent/inbox/inserted", { message });
+    if (wakeup) this.#wake();
+  }
 
-	followup(message: UserMessage): void {
-		this.send(message, "next-turn", true);
-	}
+  followup(message: UserMessage): void {
+    this.send(message, "next-turn", true);
+  }
 
-	steer(message: UserMessage): void {
-		this.send(message, "next-step", true);
-	}
+  steer(message: UserMessage): void {
+    this.send(message, "next-step", true);
+  }
 
-	inject(message: UserMessage): void {
-		this.send(message, "next-step", false);
-	}
+  inject(message: UserMessage): void {
+    this.send(message, "next-step", false);
+  }
 
-	cancel(cause: AgentCancelCause, options?: CancelOptions): boolean {
-		if (this.#disposed) return false;
-		const active = this.#active !== undefined;
-		this.#active?.abort(cause);
-		if (options?.keepInbox !== true) this.inbox.clear();
-		if (!active) {
-			this.#setStatus("idle");
-		}
-		return active;
-	}
+  cancel(cause: AgentCancelCause, options?: CancelOptions): boolean {
+    if (this.#disposed) return false;
+    const active = this.#active !== undefined;
+    this.#active?.abort(cause);
+    if (options?.keepInbox !== true) this.inbox.clear();
+    if (!active) {
+      this.#setStatus("idle");
+    }
+    return active;
+  }
 
-	terminalFact(): AgentPortTerminalFact | undefined {
-		return this.#terminal;
-	}
+  terminalFact(): AgentPortTerminalFact | undefined {
+    return this.#terminal;
+  }
 
-	setTerminalFact(fact: AgentPortTerminalFact | undefined): void {
-		this.#terminal = fact;
-	}
+  setTerminalFact(fact: AgentPortTerminalFact | undefined): void {
+    this.#terminal = fact;
+  }
 
-	whenIdle(): Promise<void> {
-		return this.#activity;
-	}
+  whenIdle(): Promise<void> {
+    return this.#activity;
+  }
 
-	async runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
-		if (this.#disposed) throw new Error("agentport: agent is disposed");
-		const controller = new AbortController();
-		return await task(controller.signal);
-	}
+  async runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    if (this.#disposed) throw new Error("agentport: agent is disposed");
+    const controller = new AbortController();
+    return await task(controller.signal);
+  }
 
-	async dispose(): Promise<void> {
-		if (this.#disposed) return;
-		this.#disposed = true;
-		this.#active?.abort({ kind: "disposed" });
-		this.#active = undefined;
-		this.#setStatus("idle");
-		await this.#adapter.dispose(this.#remote).catch(() => undefined);
-		await this.#scope.dispose();
-	}
+  async dispose(): Promise<void> {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.#active?.abort({ kind: "disposed" });
+    this.#active = undefined;
+    this.#setStatus("idle");
+    await this.#adapter.dispose(this.#remote).catch(() => undefined);
+    await this.#scope.dispose();
+  }
 
-	#wake(): void {
-		if (this.#disposed || this.#active !== undefined) return;
-		if (!this.inbox.hasPending) return;
-		this.#activity = this.#activity
-			.catch(() => undefined)
-			.then(async () => {
-				await this.#drain();
-			});
-	}
+  #wake(): void {
+    if (this.#disposed || this.#active !== undefined) return;
+    if (!this.inbox.hasPending) return;
+    this.#activity = this.#activity
+      .catch(() => undefined)
+      .then(async () => {
+        await this.#drain();
+      });
+  }
 
-	async #drain(): Promise<void> {
-		while (!this.#disposed) {
-			const message = this.inbox.shift();
-			if (message === undefined) break;
-			await this.#runTurn(message);
-		}
-		this.#setStatus("idle");
-	}
+  async #drain(): Promise<void> {
+    while (!this.#disposed) {
+      const message = this.inbox.shift();
+      if (message === undefined) break;
+      await this.#runTurn(message);
+    }
+    this.#setStatus("idle");
+  }
 
-	async #runTurn(message: UserMessage): Promise<void> {
-		const turn = ++this.#lastTurn;
-		const active: ActiveTurn = {
-			turn,
-			step: 0,
-			stepOpen: false,
-			turnOpen: false,
-		};
-		const controller = new AbortController();
-		this.#active = controller;
-		this.#setStatus("running");
-		this.session.append("turn/start", { turn });
-		active.turnOpen = true;
-		this.session.append("user/message", message, { surfaceOp: "append" });
-		this.#openStep(active);
+  async #runTurn(message: UserMessage): Promise<void> {
+    const turn = ++this.#lastTurn;
+    const active: ActiveTurn = {
+      turn,
+      step: 0,
+      stepOpen: false,
+      turnOpen: false,
+    };
+    const controller = new AbortController();
+    this.#active = controller;
+    this.#setStatus("running");
+    this.session.append("turn/start", { turn });
+    active.turnOpen = true;
+    this.session.append("user/message", message, { surfaceOp: "append" });
+    this.#openStep(active);
 
-		const stream = new AssistantStreamBridge(
-			this.session.id,
-			++this.#streamAttempt,
-			() => ++this.#streamRevision,
-			(frame) => this.#dispatch.emit("agent/assistant-stream", { frame }),
-		);
-		stream.start(turn, active.step);
-		const blockIndex = new Map<string, number>();
-		const blockKind = new Map<number, "reasoning" | "text" | "tool-call">();
-		let nextBlock = 0;
-		const ensureBlock = (key: string, kind: "reasoning" | "text" | "tool-call"): number => {
-			const existing = blockIndex.get(key);
-			if (existing !== undefined) return existing;
-			const index = nextBlock++;
-			blockIndex.set(key, index);
-			blockKind.set(index, kind);
-			stream.chunk({ type: "block-start", index, blockType: kind });
-			return index;
-		};
+    const stream = new AssistantStreamBridge(
+      this.session.id,
+      ++this.#streamAttempt,
+      () => ++this.#streamRevision,
+      (frame) => this.#dispatch.emit("agent/assistant-stream", { frame }),
+    );
+    stream.start(turn, active.step);
+    const blockIndex = new Map<string, number>();
+    const blockKind = new Map<number, "reasoning" | "text" | "tool-call">();
+    let nextBlock = 0;
+    const ensureBlock = (key: string, kind: "reasoning" | "text" | "tool-call"): number => {
+      const existing = blockIndex.get(key);
+      if (existing !== undefined) return existing;
+      const index = nextBlock++;
+      blockIndex.set(key, index);
+      blockKind.set(index, kind);
+      stream.chunk({ type: "block-start", index, blockType: kind });
+      return index;
+    };
 
-		let text = "";
-		let reasoning = "";
-		let usage: TokenUsage | undefined;
-		const toolCalls = new Map<string, { id: string; name: string; arguments: string }>();
-		const toolResults = new Map<string, { output: string; isError: boolean }>();
-		let failure: LlmFailure | undefined;
+    let text = "";
+    let reasoning = "";
+    let usage: TokenUsage | undefined;
+    const toolCalls = new Map<string, { id: string; name: string; arguments: string }>();
+    const toolResults = new Map<string, { output: string; isError: boolean }>();
+    let failure: LlmFailure | undefined;
 
-		try {
-			for await (const event of this.#adapter.prompt(
-				this.#remote,
-				message.content,
-				controller.signal,
-				this.#runtime,
-			)) {
-				if (controller.signal.aborted) break;
-				switch (event.kind) {
-					case "text_delta": {
-						text += event.text;
-						const index = ensureBlock("text", "text");
-						stream.chunk({ type: "text-delta", index, text: event.text });
-						break;
-					}
-					case "thinking_delta": {
-						reasoning += event.text;
-						const index = ensureBlock("reasoning", "reasoning");
-						stream.chunk({ type: "reasoning-delta", index, text: event.text });
-						break;
-					}
-					case "tool_start": {
-						const args = JSON.stringify(event.input ?? {});
-						toolCalls.set(event.id, {
-							id: event.id,
-							name: event.name,
-							arguments: args,
-						});
-						const index = ensureBlock(`tool:${event.id}`, "tool-call");
-						stream.chunk({
-							type: "tool-call-delta",
-							index,
-							id: ToolCallId(event.id),
-							name: event.name,
-							argumentsDelta: args,
-						});
-						break;
-					}
-					case "tool_update":
-						break;
-					case "tool_end": {
-						toolResults.set(event.id, { output: event.output, isError: event.isError });
-						break;
-					}
-					case "usage":
-						usage = {
-							inputTokens: event.inputTokens,
-							outputTokens: event.outputTokens,
-							...(event.cacheReadTokens === undefined
-								? {}
-								: { cacheReadTokens: event.cacheReadTokens }),
-							...(event.cacheWriteTokens === undefined
-								? {}
-								: { cacheWriteTokens: event.cacheWriteTokens }),
-						};
-						stream.usage(usage);
-						break;
-					case "turn_end":
-						break;
-				}
-			}
-		} catch (error) {
-			failure = {
-				message: error instanceof Error ? error.message : String(error),
-				code: controller.signal.aborted ? "ABORTED" : "UNKNOWN",
-			};
-		} finally {
-			const wasAborted = controller.signal.aborted;
-			if (this.#active === controller) this.#active = undefined;
+    try {
+      for await (const event of this.#adapter.prompt(
+        this.#remote,
+        message.content,
+        controller.signal,
+        this.#runtime,
+      )) {
+        if (controller.signal.aborted) break;
+        switch (event.kind) {
+          case "text_delta": {
+            text += event.text;
+            const index = ensureBlock("text", "text");
+            stream.chunk({ type: "text-delta", index, text: event.text });
+            break;
+          }
+          case "thinking_delta": {
+            reasoning += event.text;
+            const index = ensureBlock("reasoning", "reasoning");
+            stream.chunk({ type: "reasoning-delta", index, text: event.text });
+            break;
+          }
+          case "tool_start": {
+            const args = JSON.stringify(event.input ?? {});
+            toolCalls.set(event.id, {
+              id: event.id,
+              name: event.name,
+              arguments: args,
+            });
+            const index = ensureBlock(`tool:${event.id}`, "tool-call");
+            stream.chunk({
+              type: "tool-call-delta",
+              index,
+              id: ToolCallId(event.id),
+              name: event.name,
+              argumentsDelta: args,
+            });
+            break;
+          }
+          case "tool_update":
+            break;
+          case "tool_end": {
+            toolResults.set(event.id, { output: event.output, isError: event.isError });
+            break;
+          }
+          case "usage":
+            usage = {
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+              ...(event.cacheReadTokens === undefined
+                ? {}
+                : { cacheReadTokens: event.cacheReadTokens }),
+              ...(event.cacheWriteTokens === undefined
+                ? {}
+                : { cacheWriteTokens: event.cacheWriteTokens }),
+            };
+            stream.usage(usage);
+            break;
+          case "turn_end":
+            break;
+        }
+      }
+    } catch (error) {
+      failure = {
+        message: error instanceof Error ? error.message : String(error),
+        code: controller.signal.aborted ? "ABORTED" : "UNKNOWN",
+      };
+    } finally {
+      const wasAborted = controller.signal.aborted;
+      if (this.#active === controller) this.#active = undefined;
 
-			const content: ContentBlock[] = [];
-			if (reasoning !== "") content.push({ type: "reasoning", text: reasoning });
-			if (text !== "") content.push({ type: "text", text });
-			for (const call of toolCalls.values()) {
-				content.push({
-					type: "tool-call",
-					id: ToolCallId(call.id),
-					name: call.name,
-					arguments: call.arguments,
-				});
-			}
-			if (content.length > 0) {
-				this.session.append("request/header", {
-					header: {
-						config: {
-							provider: "agentport",
-							model: this.#runtime.model ?? this.#adapter.id,
-						},
-					},
-					reason: active.step === 1 ? "initial" : "series",
-				});
-				const toolByIndex = new Map<number, { id: string; name: string; arguments: string }>();
-				for (const [key, index] of blockIndex) {
-					if (!key.startsWith("tool:")) continue;
-					const call = toolCalls.get(key.slice("tool:".length));
-					if (call !== undefined) toolByIndex.set(index, call);
-				}
-				const blocks = [...blockKind.entries()].sort(([left], [right]) => left - right);
-				for (const [index, kind] of blocks) {
-					let block: ContentBlock;
-					if (kind === "text") {
-						block = { type: "text", text };
-					} else if (kind === "reasoning") {
-						block = { type: "reasoning", text: reasoning };
-					} else {
-						const call = toolByIndex.get(index);
-						if (call === undefined) continue;
-						block = {
-							type: "tool-call",
-							id: ToolCallId(call.id),
-							name: call.name,
-							arguments: call.arguments,
-						};
-					}
-					stream.chunk({ type: "block-end", index, block });
-				}
-				const finish: FinishReason = wasAborted
-					? {
-						kind: "aborted",
-						failure: failure ?? { message: "aborted", code: "ABORTED" },
-					}
-					: failure === undefined
-						? { kind: "stop" }
-						: { kind: "error", failure };
-				stream.chunk({ type: "finish", reason: finish });
-				const event = this.session.append(
-					"assistant/message",
-					{
-						turn,
-						step: active.step,
-						message: createAssistantMessage({
-							content,
-							source: { provider: "agentport", model: this.#runtime.model ?? this.#adapter.id },
-						}),
-						stream: stream.records,
-						...(usage === undefined ? {} : { usage }),
-					},
-					{ surfaceOp: "append" },
-				);
-				stream.settle(event.seq);
-			} else {
-				stream.abandon();
-			}
+      const content: ContentBlock[] = [];
+      if (reasoning !== "") content.push({ type: "reasoning", text: reasoning });
+      if (text !== "") content.push({ type: "text", text });
+      for (const call of toolCalls.values()) {
+        content.push({
+          type: "tool-call",
+          id: ToolCallId(call.id),
+          name: call.name,
+          arguments: call.arguments,
+        });
+      }
+      if (content.length > 0) {
+        this.session.append("request/header", {
+          header: {
+            config: {
+              provider: "agentport",
+              model: this.#runtime.model ?? this.#adapter.id,
+            },
+          },
+          reason: active.step === 1 ? "initial" : "series",
+        });
+        const toolByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+        for (const [key, index] of blockIndex) {
+          if (!key.startsWith("tool:")) continue;
+          const call = toolCalls.get(key.slice("tool:".length));
+          if (call !== undefined) toolByIndex.set(index, call);
+        }
+        const blocks = [...blockKind.entries()].sort(([left], [right]) => left - right);
+        for (const [index, kind] of blocks) {
+          let block: ContentBlock;
+          if (kind === "text") {
+            block = { type: "text", text };
+          } else if (kind === "reasoning") {
+            block = { type: "reasoning", text: reasoning };
+          } else {
+            const call = toolByIndex.get(index);
+            if (call === undefined) continue;
+            block = {
+              type: "tool-call",
+              id: ToolCallId(call.id),
+              name: call.name,
+              arguments: call.arguments,
+            };
+          }
+          stream.chunk({ type: "block-end", index, block });
+        }
+        const finish: FinishReason = wasAborted
+          ? {
+              kind: "aborted",
+              failure: failure ?? { message: "aborted", code: "ABORTED" },
+            }
+          : failure === undefined
+            ? { kind: "stop" }
+            : { kind: "error", failure };
+        stream.chunk({ type: "finish", reason: finish });
+        const event = this.session.append(
+          "assistant/message",
+          {
+            turn,
+            step: active.step,
+            message: createAssistantMessage({
+              content,
+              source: { provider: "agentport", model: this.#runtime.model ?? this.#adapter.id },
+            }),
+            stream: stream.records,
+            ...(usage === undefined ? {} : { usage }),
+          },
+          { surfaceOp: "append" },
+        );
+        stream.settle(event.seq);
+      } else {
+        stream.abandon();
+      }
 
-			// The tool lifecycle is written only here, after the assistant/message
-			// that announces it: session-format V4 refuses a tool/call no earlier
-			// assistant/message advertised, and rejects a step that closes with an
-			// unresolved call. A call the product never settled (the turn was
-			// cancelled mid-tool) therefore still gets one closing error result.
-			for (const call of toolCalls.values()) {
-				this.session.append("tool/call", {
-					turn,
-					step: active.step,
-					callId: ToolCallId(call.id),
-					name: call.name,
-					arguments: call.arguments,
-				});
-				const result = toolResults.get(call.id);
-				const isError = result?.isError ?? true;
-				this.session.append(
-					"tool/result",
-					{
-						turn,
-						step: active.step,
-						message: createToolResultMessage({
-							callId: ToolCallId(call.id),
-							content: [{ type: "text", text: result?.output ?? UNSETTLED_TOOL_OUTPUT }],
-							isError,
-						}),
-						...(isError
-							? {
-									error: {
-										name: "ToolExecutionError",
-										code: "TOOL_ERROR",
-									},
-								}
-							: {}),
-					},
-					{ surfaceOp: "append" },
-				);
-			}
+      // The tool lifecycle is written only here, after the assistant/message
+      // that announces it: session-format V4 refuses a tool/call no earlier
+      // assistant/message advertised, and rejects a step that closes with an
+      // unresolved call. A call the product never settled (the turn was
+      // cancelled mid-tool) therefore still gets one closing error result.
+      for (const call of toolCalls.values()) {
+        this.session.append("tool/call", {
+          turn,
+          step: active.step,
+          callId: ToolCallId(call.id),
+          name: call.name,
+          arguments: call.arguments,
+        });
+        const result = toolResults.get(call.id);
+        const isError = result?.isError ?? true;
+        this.session.append(
+          "tool/result",
+          {
+            turn,
+            step: active.step,
+            message: createToolResultMessage({
+              callId: ToolCallId(call.id),
+              content: [{ type: "text", text: result?.output ?? UNSETTLED_TOOL_OUTPUT }],
+              isError,
+            }),
+            ...(isError
+              ? {
+                  error: {
+                    name: "ToolExecutionError",
+                    code: "TOOL_ERROR",
+                  },
+                }
+              : {}),
+          },
+          { surfaceOp: "append" },
+        );
+      }
 
-			this.#closeStep(active);
-			const reason: TurnEndReason = wasAborted
-				? { kind: "aborted", reason: { kind: "user" } }
-				: failure === undefined
-					? { kind: "completed" }
-					: { kind: "error", error: failure };
-			if (active.turnOpen) {
-				this.session.append("turn/end", { turn, reason });
-				active.turnOpen = false;
-			}
-			this.#setStatus("idle");
-		}
-	}
+      this.#closeStep(active);
+      const reason: TurnEndReason = wasAborted
+        ? { kind: "aborted", reason: { kind: "user" } }
+        : failure === undefined
+          ? { kind: "completed" }
+          : { kind: "error", error: failure };
+      if (active.turnOpen) {
+        this.session.append("turn/end", { turn, reason });
+        active.turnOpen = false;
+      }
+      this.#setStatus("idle");
+    }
+  }
 
-	#openStep(active: ActiveTurn): void {
-		active.step += 1;
-		active.stepOpen = true;
-		this.session.append("step/start", { turn: active.turn, step: active.step });
-	}
+  #openStep(active: ActiveTurn): void {
+    active.step += 1;
+    active.stepOpen = true;
+    this.session.append("step/start", { turn: active.turn, step: active.step });
+  }
 
-	#closeStep(active: ActiveTurn): void {
-		if (!active.stepOpen) return;
-		this.session.append("step/end", { turn: active.turn, step: active.step });
-		active.stepOpen = false;
-	}
+  #closeStep(active: ActiveTurn): void {
+    if (!active.stepOpen) return;
+    this.session.append("step/end", { turn: active.turn, step: active.step });
+    active.stepOpen = false;
+  }
 
-	#setStatus(status: AgentStatus): void {
-		if (this.#status === status) return;
-		this.#status = status;
-		this.#dispatch.emit("agent/status", { status });
-	}
+  #setStatus(status: AgentStatus): void {
+    if (this.#status === status) return;
+    this.#status = status;
+    this.#dispatch.emit("agent/status", { status });
+  }
 }

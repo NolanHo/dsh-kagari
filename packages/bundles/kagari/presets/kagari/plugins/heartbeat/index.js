@@ -15,13 +15,13 @@
  * the log is the only source every child shares (internal, AgentPort, resumed).
  */
 
-import { lastTurnStart, readSuffix, settleTail } from '../lib/child-log.js'
-import { lastReadAt } from '../lib/state.js'
-import { sharedWatches, turnPhase } from '../lib/watch.js'
+import { lastTurnStart, readSuffix, settleTail } from "../lib/child-log.js";
+import { lastReadAt } from "../lib/state.js";
+import { sharedWatches, turnPhase } from "../lib/watch.js";
 
-export const name = 'kagari-heartbeat'
+export const name = "kagari-heartbeat";
 
-export const inject = ['agents', 'sessionPersistence']
+export const inject = ["agents", "sessionPersistence"];
 
 const DEFAULTS = {
   firstIntervalMs: 10 * 60 * 1000,
@@ -29,41 +29,48 @@ const DEFAULTS = {
   quietMs: 10 * 60 * 1000,
   wakeBudget: 5,
   checkMs: 60 * 1000,
-}
+};
 
 function textOf(blocks) {
-  if (!Array.isArray(blocks)) return ''
-  const parts = []
+  if (!Array.isArray(blocks)) return "";
+  const parts = [];
   for (const block of blocks) {
-    if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
-      parts.push(block.text)
+    if (
+      block !== null &&
+      typeof block === "object" &&
+      block.type === "text" &&
+      typeof block.text === "string"
+    ) {
+      parts.push(block.text);
     }
   }
-  return parts.join('')
+  return parts.join("");
 }
 
 function bound(text, max = 400) {
-  if (text.length <= max) return text
-  return `${text.slice(0, max - 1)}…`
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
 }
 
 /** Fold the facts a heartbeat needs from a child session log. */
 export function foldHeartbeat(events) {
-  let lastTime
-  let lastTool
-  let lastAssistant = ''
-  let usage
+  let lastTime;
+  let lastTool;
+  let lastAssistant = "";
+  let usage;
   for (const event of events) {
-    if (typeof event.time === 'number') lastTime = event.time
-    if (event.type === 'tool/call' && typeof event.data?.name === 'string') lastTool = event.data.name
-    if (event.type === 'assistant/message') {
-      const text = textOf(event.data?.message?.content)
-      if (text !== '') lastAssistant = text
-      const record = event.data?.usage
-      if (record !== null && typeof record === 'object') {
-        usage = { ...usage }
+    if (typeof event.time === "number") lastTime = event.time;
+    if (event.type === "tool/call" && typeof event.data?.name === "string")
+      lastTool = event.data.name;
+    if (event.type === "assistant/message") {
+      const text = textOf(event.data?.message?.content);
+      if (text !== "") lastAssistant = text;
+      const record = event.data?.usage;
+      if (record !== null && typeof record === "object") {
+        usage = { ...usage };
         for (const [key, value] of Object.entries(record)) {
-          if (typeof value === 'number' && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value
+          if (typeof value === "number" && Number.isFinite(value))
+            usage[key] = (usage[key] ?? 0) + value;
         }
       }
     }
@@ -73,175 +80,192 @@ export function foldHeartbeat(events) {
     lastTool,
     lastAssistant: bound(lastAssistant),
     usage,
-  }
+  };
 }
 
 /** Whether this child is due for a heartbeat. */
 export function heartbeatDue(record, now, config, readAt) {
-  const first = !record.lastBeatAt
-  const threshold = first ? (config.firstIntervalMs ?? config.intervalMs) : config.intervalMs
-  if (now - record.startedAt < threshold) return false
-  if (!first && now - record.lastBeatAt < config.intervalMs) return false
-  if (readAt !== undefined && now - readAt < config.quietMs) return false
-  return true
+  const first = !record.lastBeatAt;
+  const threshold = first ? (config.firstIntervalMs ?? config.intervalMs) : config.intervalMs;
+  if (now - record.startedAt < threshold) return false;
+  if (!first && now - record.lastBeatAt < config.intervalMs) return false;
+  if (readAt !== undefined && now - readAt < config.quietMs) return false;
+  return true;
 }
 
 /** Build the parent-visible heartbeat message. */
 export function buildHeartbeat(record, folded, now, randomId) {
-  const elapsedMin = Math.max(1, Math.round((now - record.startedAt) / 60_000))
+  const elapsedMin = Math.max(1, Math.round((now - record.startedAt) / 60_000));
   const lines = [
     `kagari heartbeat: session ${record.childId} has been running for ${elapsedMin}m.`,
-    '',
-    ...folded.lastTime === undefined ? [] : [`- last activity: ${Math.max(0, Math.round((now - folded.lastTime) / 1000))}s ago`],
-    ...folded.lastTool === undefined ? [] : [`- last tool: ${folded.lastTool}`],
-    ...folded.lastAssistant === '' ? [] : [`- last assistant line: ${folded.lastAssistant}`],
-    ...folded.usage === undefined ? [] : [
-      `- usage: input=${folded.usage.inputTokens ?? 0} output=${folded.usage.outputTokens ?? 0}`
-        + (folded.usage.totalTokens === undefined ? '' : ` total=${folded.usage.totalTokens}`),
-    ],
-    '',
-    'This is a progress fact, not a request. Continue with independent work, read the child, or interrupt it.',
-  ]
-  const text = lines.join('\n')
-  const summary = `kagari heartbeat: ${record.childId} running ${elapsedMin}m`
+    "",
+    ...(folded.lastTime === undefined
+      ? []
+      : [`- last activity: ${Math.max(0, Math.round((now - folded.lastTime) / 1000))}s ago`]),
+    ...(folded.lastTool === undefined ? [] : [`- last tool: ${folded.lastTool}`]),
+    ...(folded.lastAssistant === "" ? [] : [`- last assistant line: ${folded.lastAssistant}`]),
+    ...(folded.usage === undefined
+      ? []
+      : [
+          `- usage: input=${folded.usage.inputTokens ?? 0} output=${folded.usage.outputTokens ?? 0}` +
+            (folded.usage.totalTokens === undefined ? "" : ` total=${folded.usage.totalTokens}`),
+        ]),
+    "",
+    "This is a progress fact, not a request. Continue with independent work, read the child, or interrupt it.",
+  ];
+  const text = lines.join("\n");
+  const summary = `kagari heartbeat: ${record.childId} running ${elapsedMin}m`;
   return {
-    role: 'user',
+    role: "user",
     id: randomId,
-    content: [{ type: 'text', text }],
-    source: { kind: 'plugin:kagari-heartbeat', form: 'notice', summary },
-  }
+    content: [{ type: "text", text }],
+    source: { kind: "plugin:kagari-heartbeat", form: "notice", summary },
+  };
 }
 
 /** Fold one observation window into the accumulated facts of a child. */
 export function mergeFacts(previous, next) {
-  const usage = { ...previous?.usage }
+  const usage = { ...previous?.usage };
   for (const [key, value] of Object.entries(next?.usage ?? {})) {
-    if (typeof value === 'number' && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value
+    if (typeof value === "number" && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value;
   }
   return {
-    ...(next?.lastTime === undefined && previous?.lastTime === undefined ? {} : { lastTime: next?.lastTime ?? previous?.lastTime }),
-    ...(next?.lastTool === undefined && previous?.lastTool === undefined ? {} : { lastTool: next?.lastTool ?? previous?.lastTool }),
-    ...((next?.lastAssistant ?? '') === '' && (previous?.lastAssistant ?? '') === ''
+    ...(next?.lastTime === undefined && previous?.lastTime === undefined
       ? {}
-      : { lastAssistant: (next?.lastAssistant ?? '') === '' ? previous.lastAssistant : next.lastAssistant }),
+      : { lastTime: next?.lastTime ?? previous?.lastTime }),
+    ...(next?.lastTool === undefined && previous?.lastTool === undefined
+      ? {}
+      : { lastTool: next?.lastTool ?? previous?.lastTool }),
+    ...((next?.lastAssistant ?? "") === "" && (previous?.lastAssistant ?? "") === ""
+      ? {}
+      : {
+          lastAssistant:
+            (next?.lastAssistant ?? "") === "" ? previous.lastAssistant : next.lastAssistant,
+        }),
     ...(Object.keys(usage).length === 0 ? {} : { usage }),
-  }
+  };
 }
 
 /**
  * The settlement this observation window carries, if the child finished a turn.
  * @returns the settlement time, its turn, and the recorded stop reason.
  */
-export const settlementOf = settleTail
+export const settlementOf = settleTail;
 
 /** One check per process at a time: a second preset revision shares the registry. */
-let checking = false
+let checking = false;
 
 export function apply(ctx, config = {}) {
-  const settings = { ...DEFAULTS, ...config }
-  const watches = sharedWatches()
+  const settings = { ...DEFAULTS, ...config };
+  const watches = sharedWatches();
 
   // A lifecycle start edge is a cheap hint, not the source of truth: it never
   // fires for every child and is absent for AgentPort children entirely. The
   // spawn tool registers the authoritative record.
-  ctx.effect(() => ctx.on('subagent/start', (info) => {
-    const childId = info?.id
-    if (typeof childId !== 'string') return
-    const child = ctx.agents.get(childId)
-    const parentId = child?.session?.header?.parentSession
-    if (typeof parentId !== 'string') return
-    try {
-      watches.open({ parentId, childId, startedAt: Date.now(), provider: info?.provider })
-    } catch {
-      // Observation is best effort; the wake scan still covers settlements.
-    }
-  }), 'kagari-heartbeat.start')
+  ctx.effect(
+    () =>
+      ctx.on("subagent/start", (info) => {
+        const childId = info?.id;
+        if (typeof childId !== "string") return;
+        const child = ctx.agents.get(childId);
+        const parentId = child?.session?.header?.parentSession;
+        if (typeof parentId !== "string") return;
+        try {
+          watches.open({ parentId, childId, startedAt: Date.now(), provider: info?.provider });
+        } catch {
+          // Observation is best effort; the wake scan still covers settlements.
+        }
+      }),
+    "kagari-heartbeat.start",
+  );
 
   const check = async () => {
-    if (checking) return
-    checking = true
-    let changed = false
+    if (checking) return;
+    checking = true;
+    let changed = false;
     try {
       // Retry a persist that failed on an earlier tick before reading again.
       try {
-        watches.flush()
+        watches.flush();
       } catch {
-        return
+        return;
       }
-      const now = Date.now()
+      const now = Date.now();
       for (const record of watches.all()) {
         // A settled child is the wake tick's business, not the heartbeat's.
-        if (record.settledAt !== undefined) continue
-        let observed
+        if (record.settledAt !== undefined) continue;
+        let observed;
         try {
-          observed = await readSuffix(ctx, record.childId, record.beatOffset)
+          observed = await readSuffix(ctx, record.childId, record.beatOffset);
         } catch {
           // The child log may not be listable yet; retry on the next tick.
-          continue
+          continue;
         }
-        const events = observed.events
+        const events = observed.events;
         if (events.length > 0) {
-          record.beatOffset = observed.next
-          record.lastSeenAt = now
-          const phase = turnPhase(events)
-          if (phase === 'running' && record.phase !== 'running') {
+          record.beatOffset = observed.next;
+          record.lastSeenAt = now;
+          const phase = turnPhase(events);
+          if (phase === "running" && record.phase !== "running") {
             // A continued turn starts its own heartbeat clock: elapsed time and
             // the first interval count from this turn, not from the spawn.
-            const started = lastTurnStart(events)
-            if (started !== undefined) record.startedAt = started
+            const started = lastTurnStart(events);
+            if (started !== undefined) record.startedAt = started;
           }
-          if (phase !== undefined) record.phase = phase
-          record.facts = mergeFacts(record.facts, foldHeartbeat(events))
-          const settled = settlementOf(events, record.since ?? 0)
+          if (phase !== undefined) record.phase = phase;
+          record.facts = mergeFacts(record.facts, foldHeartbeat(events));
+          const settled = settlementOf(events, record.since ?? 0);
           if (settled !== undefined) {
-            record.settledAt = settled.settledAt
-            if (settled.turn !== undefined) record.settledTurn = settled.turn
-            if (settled.stopReason !== undefined) record.settledStopReason = settled.stopReason
-            changed = true
-            continue
+            record.settledAt = settled.settledAt;
+            if (settled.turn !== undefined) record.settledTurn = settled.turn;
+            if (settled.stopReason !== undefined) record.settledStopReason = settled.stopReason;
+            changed = true;
+            continue;
           }
-          changed = true
+          changed = true;
         }
         // An idle child is never "running": a settlement ends the turn, and only
         // a later `turn/start` reopens it.
-        if (record.phase !== 'running') continue
+        if (record.phase !== "running") continue;
         // A parent that read the child recently is already watching it.
-        const readAt = lastReadAt(record.childId)
-        if (readAt !== undefined && readAt >= record.lastBeatAt) record.beats = 0
-        if (!heartbeatDue(record, now, settings, readAt)) continue
-        const parent = ctx.agents.get(record.parentId)
-        if (parent === undefined) continue
-        const notice = buildHeartbeat(record, record.facts ?? {}, now, crypto.randomUUID())
+        const readAt = lastReadAt(record.childId);
+        if (readAt !== undefined && readAt >= record.lastBeatAt) record.beats = 0;
+        if (!heartbeatDue(record, now, settings, readAt)) continue;
+        const parent = ctx.agents.get(record.parentId);
+        if (parent === undefined) continue;
+        const notice = buildHeartbeat(record, record.facts ?? {}, now, crypto.randomUUID());
         try {
           if (record.beats < settings.wakeBudget) {
-            if (parent.status === 'idle') parent.followup(notice)
-            else parent.steer(notice)
+            if (parent.status === "idle") parent.followup(notice);
+            else parent.steer(notice);
           } else {
-            parent.inject(notice)
+            parent.inject(notice);
           }
         } catch {
           // A parent that cannot take the notice now gets the next beat.
-          continue
+          continue;
         }
-        record.lastBeatAt = now
-        record.beats += 1
-        changed = true
+        record.lastBeatAt = now;
+        record.beats += 1;
+        changed = true;
       }
-      if (changed) watches.save()
+      if (changed) watches.save();
       // Only stragglers this observer never settled are retired here. A settled
       // record waits for the wake tick to record it; deleting it first would
       // drop the settlement.
-      watches.pruneUnsettled(now)
+      watches.pruneUnsettled(now);
     } catch {
       // A failed persist keeps the in-memory state; the next tick retries.
-      watches.dirty = true
+      watches.dirty = true;
     } finally {
-      checking = false
+      checking = false;
     }
-  }
+  };
 
-  const timer = setInterval(() => { void check() }, settings.checkMs)
-  timer.unref?.()
-  ctx.effect(() => () => clearInterval(timer), 'kagari-heartbeat.timer')
-  return { check }
+  const timer = setInterval(() => {
+    void check();
+  }, settings.checkMs);
+  timer.unref?.();
+  ctx.effect(() => () => clearInterval(timer), "kagari-heartbeat.timer");
+  return { check };
 }

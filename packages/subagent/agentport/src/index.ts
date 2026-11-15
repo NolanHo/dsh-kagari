@@ -3,11 +3,11 @@ import { ClaudeAdapter } from "./adapters/claude.ts";
 import { CodexAdapter } from "./adapters/codex.ts";
 import { OmpAdapter } from "./adapters/omp.ts";
 import {
-	adapterEnabled,
-	Config,
-	configuredProviderIds,
-	resolveProviderOptions,
-	type Config as AgentPortConfig,
+  adapterEnabled,
+  Config,
+  configuredProviderIds,
+  resolveProviderOptions,
+  type Config as AgentPortConfig,
 } from "./config.ts";
 import { harnessRuntime, resolveHarness, validateHarnesses } from "./harness.ts";
 import { installCatalogBridge } from "./catalog.ts";
@@ -17,7 +17,14 @@ import { AgentPortService } from "./service.ts";
 import type { ExternalAdapter } from "./types.ts";
 
 export const name = "agentport";
-export const inject = ["sessions", "agents", "sessionPersistence", "subagents", "subprocess", "attachments"];
+export const inject = [
+  "sessions",
+  "agents",
+  "sessionPersistence",
+  "subagents",
+  "subprocess",
+  "attachments",
+];
 
 /**
  * Mount AgentPort as an implementation layer only.
@@ -29,93 +36,86 @@ export const inject = ["sessions", "agents", "sessionPersistence", "subagents", 
  * own spawn/fork providers and never pass through this plugin.
  */
 export async function apply(ctx: Context, config: AgentPortConfig): Promise<void> {
-	const resolved = Config(config) as AgentPortConfig;
-	const legacy = config as AgentPortConfig & {
-		readonly models?: unknown;
-		readonly defaultModel?: unknown;
-	};
-	if (legacy.models !== undefined || legacy.defaultModel !== undefined) {
-		ctx.logger?.warn?.(
-			"agentport: config.models/config.defaultModel are ignored; model aliases now live in the scheduler",
-		);
-	}
-	validateHarnesses(resolved);
-	const adapters = new Map<string, ExternalAdapter>();
-	const configured = new Set(configuredProviderIds(resolved));
-	for (const adapter of [new OmpAdapter(ctx), new CodexAdapter(ctx), new ClaudeAdapter(ctx)]) {
-		if (!adapterEnabled(adapter.id, resolved)) continue;
-		const runtime = resolveProviderOptions(adapter.id, resolved);
-		const allowed = resolved.providers[adapter.id]?.allowedModels;
-		if (runtime.model !== undefined && allowed !== undefined && !allowed.includes(runtime.model)) {
-			throw new Error(
-				`agentport/model-not-allowed: configured model "${runtime.model}" is not allowed for adapter "${adapter.id}"`,
-			);
-		}
-		if (await adapter.available(runtime)) {
-			adapters.set(adapter.id, adapter);
-		} else if (configured.has(adapter.id)) {
-			ctx.logger?.warn(
-				`agentport: provider "${adapter.id}" is configured but "${runtime.command}" is not executable`,
-			);
-		}
-	}
+  const resolved = Config(config) as AgentPortConfig;
+  const legacy = config as AgentPortConfig & {
+    readonly models?: unknown;
+    readonly defaultModel?: unknown;
+  };
+  if (legacy.models !== undefined || legacy.defaultModel !== undefined) {
+    ctx.logger?.warn?.(
+      "agentport: config.models/config.defaultModel are ignored; model aliases now live in the scheduler",
+    );
+  }
+  validateHarnesses(resolved);
+  const adapters = new Map<string, ExternalAdapter>();
+  const configured = new Set(configuredProviderIds(resolved));
+  for (const adapter of [new OmpAdapter(ctx), new CodexAdapter(ctx), new ClaudeAdapter(ctx)]) {
+    if (!adapterEnabled(adapter.id, resolved)) continue;
+    const runtime = resolveProviderOptions(adapter.id, resolved);
+    const allowed = resolved.providers[adapter.id]?.allowedModels;
+    if (runtime.model !== undefined && allowed !== undefined && !allowed.includes(runtime.model)) {
+      throw new Error(
+        `agentport/model-not-allowed: configured model "${runtime.model}" is not allowed for adapter "${adapter.id}"`,
+      );
+    }
+    if (await adapter.available(runtime)) {
+      adapters.set(adapter.id, adapter);
+    } else if (configured.has(adapter.id)) {
+      ctx.logger?.warn(
+        `agentport: provider "${adapter.id}" is configured but "${runtime.command}" is not executable`,
+      );
+    }
+  }
 
-	const availableAdapters = [...adapters.keys()];
-	const runtimeFor = (id: string, harnessId?: string) => {
-		const base = resolveProviderOptions(id, resolved);
-		if (harnessId === undefined) return base;
-		const harness = resolveHarness(harnessId, id, resolved);
-		if (harness === undefined) return base;
-		const adapter = adapters.get(id);
-		if (adapter === undefined) {
-			throw new Error(
-				`agentport/adapter-unavailable: adapter "${id}" is not available (available: ${availableAdapters.join(", ")})`,
-			);
-		}
-		const runtime = harnessRuntime(harnessId, harness, adapter, base);
-		const allowed = resolved.providers[id]?.allowedModels;
-		if (harness.model !== undefined && allowed !== undefined && !allowed.includes(harness.model)) {
-			throw new Error(
-				`agentport/model-not-allowed: harness "${harnessId}" model "${harness.model}" is not allowed for adapter "${id}" (allowed: ${allowed.join(", ")})`,
-			);
-		}
-		return runtime;
-	};
-	const harnessIds = Object.keys(resolved.harnesses);
-	const capacityHint = (): string =>
-		`configured adapters: ${availableAdapters.join(", ")}; harnesses: ${harnessIds.length === 0 ? "none" : harnessIds.join(", ")}`;
-	const service = new AgentPortService(
-		ctx,
-		resolved.maxConcurrent,
-		adapters,
-		runtimeFor,
-		undefined,
-		resolved.idleTimeoutMs,
-		capacityHint,
-	);
-	await service.init();
-	installComposerBridge(ctx, service);
-	installCatalogBridge(ctx, service);
-	for (const adapter of adapters.values()) {
-		const allowedModels = resolved.providers[adapter.id]?.allowedModels;
-		ctx.subagents.registerProvider(
-			new AgentPortProvider(
-				service,
-				adapter,
-				runtimeFor(adapter.id),
-				allowedModels,
-				(harnessId) => runtimeFor(adapter.id, harnessId),
-			),
-		);
-	}
-	for (const [harnessId, harness] of Object.entries(resolved.harnesses)) {
-		if (harness.adapter !== undefined && adapters.has(harness.adapter)) {
-			runtimeFor(harness.adapter, harnessId);
-		}
-	}
+  const availableAdapters = [...adapters.keys()];
+  const runtimeFor = (id: string, harnessId?: string) => {
+    const base = resolveProviderOptions(id, resolved);
+    if (harnessId === undefined) return base;
+    const harness = resolveHarness(harnessId, id, resolved);
+    if (harness === undefined) return base;
+    const adapter = adapters.get(id);
+    if (adapter === undefined) {
+      throw new Error(
+        `agentport/adapter-unavailable: adapter "${id}" is not available (available: ${availableAdapters.join(", ")})`,
+      );
+    }
+    const runtime = harnessRuntime(harnessId, harness, adapter, base);
+    const allowed = resolved.providers[id]?.allowedModels;
+    if (harness.model !== undefined && allowed !== undefined && !allowed.includes(harness.model)) {
+      throw new Error(
+        `agentport/model-not-allowed: harness "${harnessId}" model "${harness.model}" is not allowed for adapter "${id}" (allowed: ${allowed.join(", ")})`,
+      );
+    }
+    return runtime;
+  };
+  const harnessIds = Object.keys(resolved.harnesses);
+  const capacityHint = (): string =>
+    `configured adapters: ${availableAdapters.join(", ")}; harnesses: ${harnessIds.length === 0 ? "none" : harnessIds.join(", ")}`;
+  const service = new AgentPortService(
+    ctx,
+    resolved.maxConcurrent,
+    adapters,
+    runtimeFor,
+    undefined,
+    resolved.idleTimeoutMs,
+    capacityHint,
+  );
+  await service.init();
+  installComposerBridge(ctx, service);
+  installCatalogBridge(ctx, service);
+  for (const adapter of adapters.values()) {
+    const allowedModels = resolved.providers[adapter.id]?.allowedModels;
+    ctx.subagents.registerProvider(
+      new AgentPortProvider(service, adapter, runtimeFor(adapter.id), allowedModels, (harnessId) =>
+        runtimeFor(adapter.id, harnessId),
+      ),
+    );
+  }
+  for (const [harnessId, harness] of Object.entries(resolved.harnesses)) {
+    if (harness.adapter !== undefined && adapters.has(harness.adapter)) {
+      runtimeFor(harness.adapter, harnessId);
+    }
+  }
 
-	ctx.effect(
-		() => () => service.disposeAll(),
-		"agentport: dispose children",
-	);
+  ctx.effect(() => () => service.disposeAll(), "agentport: dispose children");
 }

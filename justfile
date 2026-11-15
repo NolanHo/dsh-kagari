@@ -26,6 +26,7 @@ check:
     pnpm install --frozen-lockfile
     pnpm peers check
     pnpm lint
+    pnpm fmt:check
     pnpm test
     pnpm build
     pnpm typecheck

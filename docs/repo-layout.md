@@ -22,10 +22,10 @@ manifest, sources, assets, tests, and README.
 
 ## Package boundaries
 
-| Directory | Package | Role |
-| --- | --- | --- |
-| `packages/bundles/kagari/` | `dsh-kagari` | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
-| `packages/subagent/agentport/` | `dsh-agentport` | External-provider implementation and its bundle patch. |
+| Directory                      | Package         | Role                                                                                                                |
+| ------------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `packages/bundles/kagari/`     | `dsh-kagari`    | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
+| `packages/subagent/agentport/` | `dsh-agentport` | External-provider implementation and its bundle patch.                                                              |
 
 The `eng` and `research` bundles were removed after their session corpus was
 migrated to `standard`; the production profile no longer links either bundle.

@@ -13,13 +13,13 @@
 
 - insert:
     - id: kagari
-      name: 'dsh-kagari'
+      name: "dsh-kagari"
     # Process-wide, not per Agent: a dormant parent has no preset instance to
     # run its wake tick, so this row owns the resume that starts its next turn.
     - id: kagari-wake-supervisor
-      name: 'dsh-kagari/wake-supervisor'
+      name: "dsh-kagari/wake-supervisor"
     - id: kagari-compaction
-      name: 'dsh-better-compact/engine'
+      name: "dsh-better-compact/engine"
 
 # ── goals: dsh-better-goal owns the domain ──────────────────────────────────
 # One `goal` tool, one round driver, one GoalBar — a single owner for the goal
@@ -46,7 +46,7 @@
 
 - insert:
     - id: dsh-better-goal
-      name: 'dsh-better-goal'
+      name: "dsh-better-goal"
       config:
         implementation: enhanced
         roundLimitMode: fixed

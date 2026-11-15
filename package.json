@@ -9,15 +9,6 @@
     "url": "https://github.com/NolanHo/dsh-kagari.git"
   },
   "type": "module",
-  "packageManager": "pnpm@11.20.0",
-  "engines": {
-    "node": "^22.19.0 || >=24.0.0"
-  },
-  "devDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "oxfmt": "0.78.0",
-    "oxlint": "1.93.0"
-  },
   "scripts": {
     "test": "pnpm -r --if-present test",
     "test:kagari": "pnpm --filter dsh-kagari test",
@@ -25,6 +16,16 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "oxlint .",
-    "fmt": "oxfmt ."
-  }
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check ."
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "oxfmt": "0.78.0",
+    "oxlint": "1.93.0"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "packageManager": "pnpm@11.20.0"
 }
