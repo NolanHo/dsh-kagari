@@ -4,4 +4,3 @@ node_modules
 .worktrees/
 packages/*/lib
 packages/*/*/lib
-deepseek-harness/

@@ -11,10 +11,11 @@ smaller check for a required one.
 | Repository-wide change                      | `just check`                                                                                                     |
 | Documentation-only change                   | `git diff --check`; verify changed relative links and commands                                                   |
 
-GitHub Actions checks out the public `deepseek-harness` tag for the settlement
-contract test. The role-registry test needs the private `nolanho-harness`
-checkout; CI intentionally skips that test. Run it locally with that sibling
-present, or set `KAGARI_ROLES_ROOT` to its absolute path.
+The settlement-contract and role-registry tests require sibling checkouts
+(`deepseek-harness` and the private `nolanho-harness`). GitHub Actions skips
+them; run them locally with those checkouts present, or set
+`KAGARI_ROLES_ROOT` to the absolute role root. Production profile install and
+peer checks are deployment checks, not CI checks.
 
 Production `dsh-web` checks are read-only unless the owner authorizes a
 restart. Never bind or stop port 3080 during development.
