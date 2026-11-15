@@ -6,6 +6,7 @@
     "**/dist/**",
     "**/.worktrees/**",
     "**/vendor/**",
+    "deepseek-harness/**",
     "pnpm-lock.yaml"
   ]
 }

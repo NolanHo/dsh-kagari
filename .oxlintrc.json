@@ -6,7 +6,8 @@
     "**/lib/**",
     "**/dist/**",
     "**/.worktrees/**",
-    "**/vendor/**"
+    "**/vendor/**",
+    "deepseek-harness/**"
   ],
   "rules": {
     "no-console": "off"
