@@ -14,7 +14,7 @@ import { installCatalogBridge } from "./catalog.ts";
 import { installComposerBridge } from "./composer.ts";
 import { AgentPortProvider } from "./provider.ts";
 import { AgentPortService } from "./service.ts";
-import type { ExternalAdapter, ProviderRuntimeOptions } from "./types.ts";
+import type { ExternalAdapter } from "./types.ts";
 
 export const name = "agentport";
 export const inject = ["sessions", "agents", "sessionPersistence", "subagents", "subprocess", "attachments"];

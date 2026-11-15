@@ -489,7 +489,7 @@ export function apply(ctx, config = {}) {
 
   const check = () => {
     const now = Date.now()
-    for (const policy of [...policies.values()]) {
+    for (const policy of policies.values()) {
       let job
       try {
         job = ctx.jobs.get(policy.jobId, policy.owner)

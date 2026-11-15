@@ -18,7 +18,7 @@
 
 import { KAGARI_NAME_EVENT, readChildName } from '../lib/name.js'
 import { briefAudit, getBrief } from '../lib/brief.js'
-import { lastReadAt, lastSnapshotAt, markRead, markSnapshot } from '../lib/state.js'
+import { lastSnapshotAt, markRead, markSnapshot } from '../lib/state.js'
 import { sharedLedger } from '../lib/wake-ledger.js'
 import { directChildren } from '../lib/subagents.js'
 
@@ -72,7 +72,7 @@ function failureOf(reason) {
 /** Sum TokenUsage fields across one epoch. */
 function mergeUsage(total, usage) {
   if (usage === null || typeof usage !== 'object') return total
-  const next = { ...(total ?? {}) }
+  const next = { ...total }
   for (const [key, value] of Object.entries(usage)) {
     if (typeof value === 'number' && Number.isFinite(value)) next[key] = (next[key] ?? 0) + value
   }
@@ -745,7 +745,7 @@ export function apply(ctx) {
         // A running child has started another turn, so its previous settlement
         // is stale and must not be returned.
         const reconcile = async () => {
-          for (const id of [...pending]) {
+          for (const id of Array.from(pending)) {
             if (statusOf(ctx, id) === 'running') continue
             const catalog = catalogFact(id)
             if (catalog !== undefined) {

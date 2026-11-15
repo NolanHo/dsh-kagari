@@ -628,7 +628,7 @@ export function apply(ctx, config = {}) {
       }
       try {
         child.cancel({ kind: 'user' }, { keepInbox: true })
-      } catch (error) {
+      } catch {
         // The child may stop between the status check and the cancel; that is
         // not an interrupted turn.
         return { interrupted: false, childId: args.subagent_id }

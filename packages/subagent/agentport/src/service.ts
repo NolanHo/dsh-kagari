@@ -21,7 +21,6 @@ import type {
 	AgentPortRuntimeSnapshot,
 	AgentPortTerminalFact,
 	ExternalAdapter,
-	ExternalSession,
 	ProviderRuntimeOptions,
 } from "./types.ts";
 
@@ -861,7 +860,7 @@ export class AgentPortService {
 				...baseRuntime,
 				...(record.model === undefined ? {} : { model: record.model }),
 				...(record.reasoningEffort === undefined ? {} : { reasoningEffort: record.reasoningEffort }),
-				...(record.runtime ?? {}),
+				...record.runtime,
 			};
 			const remote = await adapter.resume(
 				runtime,

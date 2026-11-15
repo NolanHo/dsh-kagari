@@ -76,7 +76,7 @@ export function apply(ctx) {
     const list = waiters.get(id)
     if (list !== undefined) {
       waiters.delete(id)
-      for (const onSettle of [...list]) onSettle(info)
+      for (const onSettle of Array.from(list)) onSettle(info)
     }
   })
 
@@ -246,7 +246,7 @@ export function apply(ctx) {
         poller = setInterval(() => {
           if (finished) return
           const now = Date.now()
-          for (const id of [...pending]) {
+          for (const id of Array.from(pending)) {
             const hit = settled.get(id)
             if (hit !== undefined && hit.time >= startedAt) {
               record(id, { kind: 'settled', info: hit.info })
@@ -261,7 +261,7 @@ export function apply(ctx) {
         // Race backstop: a child may have settled between the fast path above
         // and waiter registration. Only a settlement AFTER this wait started
         // counts as a live result.
-        for (const id of [...pending]) {
+        for (const id of Array.from(pending)) {
           const hit = settled.get(id)
           if (hit !== undefined && hit.time >= startedAt) record(id, { kind: 'settled', info: hit.info })
         }

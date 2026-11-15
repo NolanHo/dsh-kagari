@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply } from '../presets/kagari/plugins/control/index.js'
-import { WakeLedger, __setSharedLedger, sharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
+import { WakeLedger, __setSharedLedger } from '../presets/kagari/plugins/lib/wake-ledger.js'
 import { ChildWatchStore, __setSharedWatches, sharedWatches } from '../presets/kagari/plugins/lib/watch.js'
 import { tempPath } from './tmp-path.mjs'
 

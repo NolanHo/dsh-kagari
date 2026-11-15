@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { WakeLedger, __setSharedLedger, wakeMessageId } from '../presets/kagari/plugins/lib/wake-ledger.js'
 import { ChildWatchStore, __setSharedWatches, sharedWatches } from '../presets/kagari/plugins/lib/watch.js'
 import { ScanIndex, __setSharedScanIndex, sharedScanIndex } from '../presets/kagari/plugins/lib/scan-index.js'

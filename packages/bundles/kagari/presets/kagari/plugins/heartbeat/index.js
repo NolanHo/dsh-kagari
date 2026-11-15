@@ -61,7 +61,7 @@ export function foldHeartbeat(events) {
       if (text !== '') lastAssistant = text
       const record = event.data?.usage
       if (record !== null && typeof record === 'object') {
-        usage = { ...(usage ?? {}) }
+        usage = { ...usage }
         for (const [key, value] of Object.entries(record)) {
           if (typeof value === 'number' && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value
         }
@@ -114,7 +114,7 @@ export function buildHeartbeat(record, folded, now, randomId) {
 
 /** Fold one observation window into the accumulated facts of a child. */
 export function mergeFacts(previous, next) {
-  const usage = { ...(previous?.usage ?? {}) }
+  const usage = { ...previous?.usage }
   for (const [key, value] of Object.entries(next?.usage ?? {})) {
     if (typeof value === 'number' && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value
   }
