@@ -3,14 +3,15 @@
 Status: implemented 2026-11-14.
 
 The repository moved from a root-level bundle that also contained one workspace
-package to a private workspace with four packages:
+package to a private workspace with two packages:
 
 ```text
 packages/bundles/kagari
-packages/bundles/eng
-packages/bundles/research
 packages/subagent/agentport
 ```
+
+The temporary `eng` and `research` bundles were retired on 2026-11-15 after
+their sessions were migrated to `standard`.
 
 The motivation was the reference repository's separation between a repository
 boundary and package boundaries: the root should not be installable as a bundle,

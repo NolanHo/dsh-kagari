@@ -9,8 +9,6 @@ capability package lives under `packages/`.
 | Package | Directory | Role |
 | --- | --- | --- |
 | `dsh-kagari` | [`packages/bundles/kagari`](packages/bundles/kagari/README.md) | The kagari (篝火) agent preset bundle. |
-| `dsh-preset-eng` | [`packages/bundles/eng`](packages/bundles/eng/README.md) | The eng (工程模式) preset bundle. |
-| `dsh-preset-research` | [`packages/bundles/research`](packages/bundles/research/README.md) | The research (研究模式) preset bundle. |
 | `dsh-agentport` | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | External-provider implementation for DSH subagents. |
 
 ## Commands
@@ -25,8 +23,8 @@ pnpm fmt        # oxfmt
 just check      # frozen install + peers + lint + test + build + typecheck
 ```
 
-`pnpm test` fans out to every package test: kagari and eng use `node:test`,
-AgentPort uses Vitest.
+`pnpm test` fans out to every package test: kagari uses `node:test`, AgentPort
+uses Vitest.
 
 ## Install into a profile
 
@@ -40,8 +38,8 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/subagent/agentport'
 dsh plugin --profile <profile> add 'link:<repo>/packages/bundles/kagari'
 ```
 
-For the eng and research presets, link `packages/bundles/eng` and
-`packages/bundles/research`. Bundle names and load order stay unchanged.
+The eng and research presets were retired on 2026-11-15 after their sessions
+were migrated to `standard`; no bundle link is needed for them.
 
 The layout decision and acceptance criteria are in
 [`docs/repo-layout.md`](docs/repo-layout.md). Repository working rules are in

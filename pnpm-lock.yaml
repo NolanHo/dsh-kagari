@@ -36,8 +36,6 @@ importers:
         specifier: ^0.4.1
         version: 0.4.1(004e60b3121145f7e7d547b53bb14b22)
 
-  packages/bundles/research: {}
-
   packages/subagent/agentport:
     dependencies:
       '@anthropic-ai/claude-agent-sdk':
