@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isAbsolute, join } from "node:path";
 import {
   apply,
+  envFileLines,
   historyArgv,
   hostsArgv,
   initArgv,
@@ -23,6 +25,7 @@ const exec = (overrides = {}) => ({
 function harness({ stdout = "", stderr = "", exitCode = 0, jobs, config = {} } = {}) {
   const tools = new Map();
   const handlers = new Map();
+  const specs = [];
   const ctx = {
     tools: {
       register(definition) {
@@ -40,9 +43,14 @@ function harness({ stdout = "", stderr = "", exitCode = 0, jobs, config = {} } =
       return () => {};
     },
     workingDirectory: { ensure: async () => "/work" },
+    fs: {
+      resolve: async (path, { cwd }) => ({ path: isAbsolute(path) ? path : join(cwd, path) }),
+      processPath: (target) => target.path,
+    },
     shellEnv: { collect: () => ({}) },
     shell: {
       resolve(spec) {
+        specs.push(spec);
         return spec;
       },
       async execute() {
@@ -66,7 +74,7 @@ function harness({ stdout = "", stderr = "", exitCode = 0, jobs, config = {} } =
     },
   };
   apply(ctx, { binaryPath: "/bin/rexec", ...config });
-  return { tools, handlers, ctx };
+  return { tools, handlers, ctx, specs };
 }
 
 test("builds the run argv with sync, port, env, and the command", () => {
@@ -76,7 +84,7 @@ test("builds the run argv with sync, port, env, and the command", () => {
       command: "df -h",
       sync: "./deploy:/opt/deploy",
       port: 2222,
-      env: { A: "1" },
+      env_file: "/tmp/rexec-env",
     }),
     [
       "--json",
@@ -86,8 +94,8 @@ test("builds the run argv with sync, port, env, and the command", () => {
       "./deploy:/opt/deploy",
       "-p",
       "2222",
-      "-e",
-      "A=1",
+      "--env-file",
+      "/tmp/rexec-env",
       "--",
       "df -h",
     ],
@@ -170,6 +178,37 @@ test("builds the init and python argv", () => {
     "status",
   ]);
   assert.throws(() => pythonArgv({ host: "prod", action: "remove" }), /install or status/);
+});
+
+test("serializes env files without newlines", () => {
+  assert.equal(envFileLines({ A: "1", B: "x=y" }), "A=1\nB=x=y\n");
+  assert.equal(envFileLines({}), "");
+  assert.throws(() => envFileLines({ A: "x\ny" }), /NUL, CR, or LF/);
+  assert.throws(() => envFileLines({ "A-B": "1" }), /valid environment name/);
+});
+
+test("passes env through a temp file rather than local argv", async () => {
+  const { tools, specs } = harness();
+  await tools
+    .get("rexec_run")
+    .execute({ host: "prod", command: "true", env: { API_KEY: "super-secret" } }, exec());
+  const command = specs.at(-1).command;
+  assert.doesNotMatch(command, /super-secret/);
+  assert.match(command, /--env-file/);
+});
+
+test("keeps history fetch inside the session working directory", async () => {
+  const { tools } = harness();
+  await assert.rejects(
+    tools
+      .get("rexec_history")
+      .execute({ action: "fetch", id: "run-1", out: "../escape.log" }, exec()),
+    /inside the session working directory/,
+  );
+  const out = await tools
+    .get("rexec_history")
+    .execute({ action: "fetch", id: "run-1", out: "worker.log" }, exec());
+  assert.equal(out.text, "");
 });
 
 test("parses the trailing rexec summary and ignores prose", () => {

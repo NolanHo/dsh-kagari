@@ -13,12 +13,13 @@
  */
 
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
 
 export const name = "kagari-rexec";
 
-export const inject = ["tools", "shell", "shellEnv", "workingDirectory"];
+export const inject = ["tools", "fs", "shell", "shellEnv", "workingDirectory"];
 
 const DEFAULT_TIMEOUT_MS = 600_000;
 const MAX_TIMEOUT_MS = 3_600_000;
@@ -57,17 +58,9 @@ function hostOf(args) {
   return stringField(args?.host, "host");
 }
 
-function envArgs(args) {
+function envFileArgs(args) {
   const out = [];
-  if (args.env !== undefined) {
-    if (args.env === null || typeof args.env !== "object" || Array.isArray(args.env)) {
-      throw new Error("kagari-rexec: env must be an object of string values");
-    }
-    for (const [key, value] of Object.entries(args.env)) {
-      if (typeof value !== "string") throw new Error(`kagari-rexec: env.${key} must be a string`);
-      out.push("-e", `${key}=${value}`);
-    }
-  }
+  if (args.env_file !== undefined) out.push("--env-file", stringField(args.env_file, "env_file"));
   if (args.env_files !== undefined) {
     if (!Array.isArray(args.env_files)) throw new Error("kagari-rexec: env_files must be an array");
     for (const file of args.env_files) {
@@ -80,7 +73,7 @@ function envArgs(args) {
   return out;
 }
 
-function commonArgs(args) {
+function connectionArgs(args) {
   const out = [];
   if (args.port !== undefined) {
     if (!Number.isSafeInteger(args.port) || args.port <= 0) {
@@ -88,11 +81,44 @@ function commonArgs(args) {
     }
     out.push("-p", String(args.port));
   }
-  out.push(...envArgs(args));
   if (args.no_history === true) out.push("--no-history");
   if (typeof args.socks5 === "string" && args.socks5 !== "") out.push("--socks5", args.socks5);
   if (args.quiet === true) out.push("-q");
   return out;
+}
+
+function commonArgs(args) {
+  return [...connectionArgs(args), ...envFileArgs(args)];
+}
+
+/** Validate and serialize env values for a 0600 env-file. Exported for tests. */
+export function envFileLines(env) {
+  if (env === undefined) return "";
+  if (env === null || typeof env !== "object" || Array.isArray(env)) {
+    throw new Error("kagari-rexec: env must be an object of string values");
+  }
+  const lines = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`kagari-rexec: env.${key} is not a valid environment name`);
+    }
+    if (typeof value !== "string") throw new Error(`kagari-rexec: env.${key} must be a string`);
+    if (/[\0\r\n]/.test(value)) {
+      throw new Error(`kagari-rexec: env.${key} must not contain NUL, CR, or LF`);
+    }
+    lines.push(`${key}=${value}`);
+  }
+  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+}
+
+async function materializeEnv(env) {
+  if (env === undefined) return undefined;
+  const body = envFileLines(env);
+  if (body === "") return undefined;
+  const dir = await mkdtemp(join(tmpdir(), "kagari-rexec-"));
+  const file = join(dir, "env");
+  await writeFile(file, body, { mode: 0o600 });
+  return { file, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
 
 /** Build the argv for `rexec <host> run`. Exported for tests. */
@@ -114,15 +140,7 @@ export function runArgv(args) {
 export function planArgv(args) {
   const host = hostOf(args);
   const command = stringField(args.command, "command");
-  const out = ["--json", host, "plan"];
-  if (args.sync !== undefined) {
-    if (typeof args.sync !== "string" || !args.sync.includes(":")) {
-      throw new Error('kagari-rexec: sync must be "local:remote"');
-    }
-    out.push("--sync", args.sync);
-  }
-  out.push(...commonArgs(args), "--", command);
-  return out;
+  return ["--json", host, "plan", ...connectionArgs(args), "--", command];
 }
 
 /** Build the argv for `rexec <host> script`. Exported for tests. */
@@ -414,15 +432,19 @@ async function executeRemote(ctx, exec, argv, options) {
             return {
               status: proc.status === "killed" ? "killed" : "completed",
               detail:
-                proc.exitCode === null
-                  ? `signal ${proc.signal ?? "unknown"}`
-                  : `exit code: ${proc.exitCode}`,
+                proc.status === "killed"
+                  ? "local rexec CLI killed; the remote worker may continue"
+                  : proc.exitCode === null
+                    ? `signal ${proc.signal ?? "unknown"}`
+                    : `exit code: ${proc.exitCode}`,
             };
           } catch (error) {
             return {
               status: "failed",
               detail: error instanceof Error ? error.message : String(error),
             };
+          } finally {
+            await options.cleanup?.();
           }
         })();
         return {
@@ -447,22 +469,59 @@ async function executeRemote(ctx, exec, argv, options) {
     signal: exec.signal,
     ...(policy === undefined ? {} : { sandboxPolicy: policy }),
   });
-  const proc = await ctx.shell.execute(spec);
-  const result = await proc.result();
-  const stderr = collected(result.stderr);
-  const summary = parseSummary(stderr.text);
+  try {
+    const proc = await ctx.shell.execute(spec);
+    const result = await proc.result();
+    const stderr = collected(result.stderr);
+    const summary = parseSummary(stderr.text);
+    return {
+      kind: "foreground",
+      host: options.host,
+      exitCode: result.exitCode,
+      signal: result.signal,
+      timedOut: result.timedOut === true,
+      aborted: result.aborted === true,
+      timeoutMs: options.timeoutMs,
+      durationMs: Date.now() - started,
+      stdout: collected(result.stdout),
+      stderr,
+      ...(summary === undefined ? {} : { summary }),
+    };
+  } finally {
+    await options.cleanup?.();
+  }
+}
+
+async function executeWithEnv(args, buildArgv, ctx, exec, options) {
+  const env = await materializeEnv(args.env);
+  try {
+    return await executeRemote(ctx, exec, buildArgv({ ...args, env_file: env?.file }), {
+      ...options,
+      cleanup: env?.cleanup,
+    });
+  } catch (error) {
+    await env?.cleanup();
+    throw error;
+  }
+}
+
+function planParameters() {
   return {
-    kind: "foreground",
-    host: options.host,
-    exitCode: result.exitCode,
-    signal: result.signal,
-    timedOut: result.timedOut === true,
-    aborted: result.aborted === true,
-    timeoutMs: options.timeoutMs,
-    durationMs: Date.now() - started,
-    stdout: collected(result.stdout),
-    stderr,
-    ...(summary === undefined ? {} : { summary }),
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      host: { type: "string", description: "SSH alias or user@host[:port]." },
+      command: { type: "string", description: "Command to plan on the remote host." },
+      port: { type: "integer", description: "Override the SSH port." },
+      socks5: { type: "string", description: "SOCKS5 proxy for the first hop." },
+      no_history: { type: "boolean", description: "Do not record this run in local history." },
+      quiet: { type: "boolean", description: "Suppress progress lines." },
+      timeout_ms: {
+        type: "integer",
+        description: "Deadline in milliseconds (default 600000, maximum 3600000).",
+      },
+    },
+    required: ["host", "command"],
   };
 }
 
@@ -593,6 +652,13 @@ export function apply(ctx, config = {}) {
     () =>
       ctx.on("tools/pre-execute", async (exec, next) => {
         if (!requireApproval) return next();
+        if (exec.name === "rexec_history") {
+          if (exec.arguments?.action !== "fetch") return next();
+          return {
+            kind: "ask",
+            reason: "rexec history fetch writes a worker log into the session workspace",
+          };
+        }
         if (exec.name !== "rexec_init" && exec.name !== "rexec_python") return next();
         const args = exec.arguments;
         if (exec.name === "rexec_python" && args?.action === "status") return next();
@@ -648,7 +714,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: "rexec_history",
     description:
-      "Inspect local rexec run history: list, show one run, grep recorded commands/env/output, stats, or fetch a remote worker log. Read-only.",
+      "Inspect local rexec run history: list, show, grep, stats, or fetch a remote worker log. All actions are read-only except fetch, which writes one artifact inside the session working directory.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -684,9 +750,25 @@ export function apply(ctx, config = {}) {
       card: "generic",
       title: `rexec history ${args?.action ?? ""}`.trim(),
     }),
-    isConcurrencySafe: () => true,
+    isConcurrencySafe: (args) => args?.action !== "fetch",
     async execute(args, exec) {
-      const result = await executeLocal(ctx, exec, historyArgv(args), {
+      let nextArgs = args;
+      if (args.action === "fetch") {
+        if (exec.agent === undefined) {
+          throw new Error("kagari-rexec: history fetch requires a calling agent");
+        }
+        const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal);
+        const target = await ctx.fs.resolve(args.out, { cwd, signal: exec.signal });
+        const path = ctx.fs.processPath(target);
+        const inside = relative(cwd, path);
+        if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) {
+          throw new Error(
+            "kagari-rexec: history fetch out must stay inside the session working directory",
+          );
+        }
+        nextArgs = { ...args, out: path };
+      }
+      const result = await executeLocal(ctx, exec, historyArgv(nextArgs), {
         binary: bin,
         timeoutMs: 60_000,
       });
@@ -754,7 +836,7 @@ export function apply(ctx, config = {}) {
     name: "rexec_plan",
     description:
       "Dry-run a rexec command: resolve the host/route, decide the worker deploy, and print the exact launch command without executing or deploying anything.",
-    parameters: remoteParameters(false),
+    parameters: planParameters(),
     output: {
       schema: commandOutput(),
       render: (_args, value) => [{ type: "text", text: render(value) }],
@@ -791,7 +873,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const host = stringField(args.host, "host");
       const timeoutMs = positive(args.timeout_ms, defaultTimeout, maxTimeout, "timeout_ms");
-      return executeRemote(ctx, exec, runArgv(args), {
+      return executeWithEnv(args, runArgv, ctx, exec, {
         binary: bin,
         host,
         timeoutMs,
@@ -820,7 +902,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const host = stringField(args.host, "host");
       const timeoutMs = positive(args.timeout_ms, defaultTimeout, maxTimeout, "timeout_ms");
-      return executeRemote(ctx, exec, scriptArgv(args), {
+      return executeWithEnv(args, scriptArgv, ctx, exec, {
         binary: bin,
         host,
         timeoutMs,
