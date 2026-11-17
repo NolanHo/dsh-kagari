@@ -101,6 +101,17 @@ test("tells a child when to report QUESTION/CONFLICT without repeating the how",
   assert.match(text, /wait for its reply before continuing/i);
 });
 
+test("states the one-minute wait cap before the model asks", () => {
+  resetWaitByDefault();
+  const text = body().replace(/\s+/g, " ");
+  assert.match(text, /Waits cap at one minute/i);
+  assert.match(
+    text,
+    /`wait_for` and `job_output\(wait: true\)` default to and reject more than 60000ms/i,
+  );
+  assert.doesNotMatch(text, /10-minute timeout/i);
+});
+
 test("wait posture is advisory and switches with waitByDefault", () => {
   const waiting = disciplineText(true).replace(/\s+/g, " ");
   const async = disciplineText(false).replace(/\s+/g, " ");
