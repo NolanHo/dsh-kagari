@@ -66,6 +66,8 @@
 
 - id: tool-jobs
   name: "@deepseek-ai/dsh-tool-jobs"
+  config: &jobWait
+    maxWaitTimeoutMs: 600000
 
 # Scheduled follow-ups: the host `schedule` service is mounted by the Web bundle;
 # this row is the model-facing surface (schedule_create/edit/list/view).
@@ -137,6 +139,12 @@
 # The worklog is an audit trail: refuse any write that would drop existing text.
 - id: kagari-worklog-guard
   name: ./plugins/worklog-guard/index.js
+
+# job_output: refuse a wait the host would silently clamp; after a wait, report
+# the job's own runtime once it is long enough to matter.
+- id: kagari-job-wait
+  name: ./plugins/job-wait/index.js
+  config: *jobWait
 
 # ── scheduler operations ────────────────────────────────────────────────────
 

@@ -116,6 +116,8 @@ flowchart TB
 
 长等待工具在 Web 里显示 elapsed：`wait_for` / `subagent_read` 由 KAGARI client toolview 渲染，`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
 
+`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 600000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 自身超过 1 分钟时，结果在毫秒数后补一个人类可读时长。
+
 ## 审查与模型
 
 - 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`spawn` 回报解析后的三元组。

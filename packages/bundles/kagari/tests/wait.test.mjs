@@ -985,7 +985,30 @@ test("a guard that expired does not match on the output it left behind", async (
 test("caps the wait budget at ten minutes", async () => {
   const h = harness({ results: [{ exitCode: 1, stdout: "" }] });
   const schema = h.tools.get("wait_for").parameters.properties.timeout_ms;
-  assert.match(schema.description, /capped at 600000/);
+  assert.match(schema.description, /maximum 600000/);
+  await assert.rejects(
+    h.tools
+      .get("wait_for")
+      .execute({ condition: { kind: "sleep", ms: 1 }, timeout_ms: 900_000 }, exec()),
+    /900000.*600000/,
+  );
+});
+
+test("renders a human duration for a long wait", () => {
+  const wait = harness().tools.get("wait_for");
+  const meta = wait.output.presentationMeta(
+    {},
+    {
+      kind: "file",
+      satisfied: false,
+      aborted: false,
+      timedOut: true,
+      waitedMs: 125_000,
+      attempts: 2,
+    },
+  );
+  const card = wait.presentResult({}, { content: [], isError: false, meta });
+  assert.match(card.content[0].text, /125000ms \(2m 5s\)/);
 });
 
 test("stops when an unless file appears", async () => {

@@ -22,6 +22,7 @@
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { formatDuration } from "../lib/duration.js";
 
 export const name = "kagari-wait";
 
@@ -37,6 +38,8 @@ const MAX_TIMEOUT_MS = 600_000;
 const DEFAULT_INTERVAL_MS = 5_000;
 const MIN_INTERVAL_MS = 250;
 const MAX_INTERVAL_MS = 60_000;
+/** Waits at or past this duration also render a human-readable form. */
+const LONG_WAIT_MS = 60_000;
 
 /** One probe command keeps a bounded budget inside the outer wait. */
 const POLL_COMMAND_TIMEOUT_MS = 30_000;
@@ -566,7 +569,9 @@ function renderValue(value) {
       ? describeLast(value.unlessLast)
       : "";
   return (
-    `${status} after ${value.waitedMs}ms (${attempts})` +
+    `${status} after ${value.waitedMs}ms` +
+    `${value.waitedMs >= LONG_WAIT_MS ? ` (${formatDuration(value.waitedMs)})` : ""}` +
+    ` (${attempts})` +
     `${detail === "" ? "" : `; last: ${detail}`}` +
     `${guard === "" ? "" : `; unless: ${guard}`}`
   );
@@ -709,7 +714,7 @@ function parameters() {
       },
       timeout_ms: {
         type: "integer",
-        description: `Maximum wait in milliseconds (default ${DEFAULT_TIMEOUT_MS}, capped at ${MAX_TIMEOUT_MS}).`,
+        description: `Maximum wait in milliseconds (default ${DEFAULT_TIMEOUT_MS}, maximum ${MAX_TIMEOUT_MS}; a larger value is rejected, not truncated).`,
       },
       interval_ms: {
         type: "integer",
@@ -863,6 +868,13 @@ export function apply(ctx) {
       const kind = condition.kind;
       if (!CONDITION_KINDS.includes(kind)) {
         throw invalid(`"condition.kind" must be one of ${CONDITION_KINDS.join(", ")}`);
+      }
+      if (typeof args.timeout_ms === "number" && args.timeout_ms > MAX_TIMEOUT_MS) {
+        throw invalid(
+          `"timeout_ms" ${args.timeout_ms} exceeds the maximum ${MAX_TIMEOUT_MS}ms; ` +
+            `the wait was not started because it would be truncated. ` +
+            `Retry with timeout_ms <= ${MAX_TIMEOUT_MS}.`,
+        );
       }
       const timeoutMs = boundedInteger(
         args.timeout_ms,

@@ -26,6 +26,7 @@
       "kagari-goal-prompt",
       "planning",
       "kagari-worklog-guard",
+      "kagari-job-wait",
       "kagari-spawn",
       "kagari-control",
       "kagari-read",
