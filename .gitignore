@@ -4,3 +4,4 @@ node_modules
 .worktrees/
 packages/*/lib
 packages/*/*/lib
+target/
