@@ -27,6 +27,7 @@ export const inject = [
   "subagents",
   "subprocess",
   "attachments",
+  "systemPrompt",
 ];
 
 /**
