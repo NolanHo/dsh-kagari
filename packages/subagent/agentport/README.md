@@ -64,6 +64,11 @@ scheduler tool surface (spawn / send_message / subagent_read / interrupt / list)
   `agent/assistant-stream` frames and embedded in the durable
   `assistant/message.stream`, so the child transcript grows while the turn
   runs and replay produces the same text.
+- **Native Agent and inbox semantics.** The bridge follows the native
+  driver phases for send, cancel, `whenIdle`, and maintenance, and pending
+  input is written as `agent/inbox/spliced` with inserted/claimed/discarded
+  events. Pending work therefore survives cold resume and renders like a
+  native child.
 - **Durable product identity.** A small registry under
   `$DSH_HOME/agentport/sessions.json` maps the DSH child id to the product
   session id; the child session log remains the conversation source of truth.
