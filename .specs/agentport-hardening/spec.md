@@ -4,7 +4,7 @@ Status: implemented (2026-11-17)
 
 > Verification (2026-11-17): full `pnpm test`, workspace `pnpm typecheck`,
 > `fmt:check`, `pnpm lint`, `check:repo`, and the AgentPort build pass. AgentPort
-> has 87 passing tests; KAGARI's suite has 353, including the concurrent
+> has 92 passing tests; KAGARI's suite has 353, including the concurrent
 > job-wait addition. The integration fix in `EventQueue.fail` rejects waiting
 > readers instead of resolving them with `done`, which is required for the
 > process-exit and failed-turn paths to reach `BridgeAgent`.

@@ -241,6 +241,9 @@ export class AgentPortService {
 
     const publish = async (): Promise<void> => {
       if (live.published) return;
+      if (request.signal?.aborted) {
+        throw new Error(`agentport: child "${session.id}" was aborted before publication`);
+      }
       if (this.#children.get(session.id) !== live) {
         throw new Error(`agentport: child "${session.id}" was disposed before publication`);
       }
@@ -333,6 +336,9 @@ export class AgentPortService {
       this.cancel(request.parent, started.childId, true);
     };
     request.signal?.addEventListener("abort", onAbort, { once: true });
+    // Adding a listener to an already-aborted signal does not invoke it; the
+    // abort may have landed while start() awaited the product handshake.
+    if (request.signal?.aborted) onAbort();
     const result = live.ready
       .then(() => live.agent.whenIdle())
       .then((): SubagentResult => {
@@ -666,6 +672,12 @@ export class AgentPortService {
     await this.#refreshTerminal(child);
     await child.stored?.flush().catch(() => undefined);
     if (this.#children.get(child.record.childId) !== child) return;
+    // A crashed product process cannot serve a follow-up. Release the resident
+    // tombstone after its failed turn settles so the next send cold-resumes.
+    if (child.agent.adapter.isAlive?.(child.agent.remote) === false) {
+      await this.#releaseIfIdle(child);
+      return;
+    }
     this.#settleActivity(child, settledAt);
     if (child.releaseRequested === true) {
       await this.#releaseIfIdle(child);
@@ -885,7 +897,13 @@ export class AgentPortService {
       return live;
     }
     const inFlight = this.#restoring.get(childId);
-    if (inFlight !== undefined) return await inFlight;
+    if (inFlight !== undefined) {
+      const restored = await inFlight;
+      if (restored.record.parentId !== parent.id) {
+        throw new Error(`agentport: child "${childId}" is not owned by session "${parent.id}"`);
+      }
+      return restored;
+    }
     const restoring = this.#restore(parent, childId);
     this.#restoring.set(childId, restoring);
     try {

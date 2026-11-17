@@ -145,11 +145,12 @@ first turn ran or succeeded; the turn outcome is reported separately:
   or `disposed`.
 
 Timeouts, startup errors, JSON-RPC error frames, process exits, and failed turns
-are `AgentPortError` failures. The message and `details` name the adapter, the
-stage or request label, command, cwd, thread and turn ids, exit code, stderr
-tail, and the JSON-RPC `code`/`data` where available; credentials are never
-included. The error codes and fields are in [SPEC.md](SPEC.md#error-contract);
-the design rules are owned by
+are `AgentPortError` failures. The model-visible message names the adapter, stage
+or request label, command, and cwd; `details` additionally carries thread/turn
+ids, exit code, stderr tail, and JSON-RPC `code`/`data` where available. The
+stderr tail is diagnostic metadata, not model-visible text, and must be treated
+as sensitive when present. The error codes and fields are in
+[SPEC.md](SPEC.md#error-contract); the design rules are owned by
 [.specs/agentport-hardening/spec.md](../../../.specs/agentport-hardening/spec.md).
 
 ## Activity records

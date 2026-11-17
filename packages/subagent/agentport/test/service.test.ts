@@ -817,4 +817,74 @@ describe("AgentPortService activity and turn causes", () => {
     });
     await h.service.disposeAll();
   });
+
+  it("does not publish a startManaged turn after a startup abort", async () => {
+    const gate = Promise.withResolvers<void>();
+    const adapter: ExternalAdapter = {
+      id: "slow-start",
+      label: "Slow start",
+      async available() {
+        return true;
+      },
+      async start() {
+        await gate.promise;
+        return { remoteId: "remote-slow", cwd: "/tmp" };
+      },
+      async *prompt() {
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const controller = new AbortController();
+    const runPromise = h.service.startManaged({
+      adapter,
+      runtime: { command: "slow-start", args: [], env: {} },
+      parent: h.parent,
+      task: "task",
+      label: "slow-start",
+      signal: controller.signal,
+    });
+    await Promise.resolve();
+    controller.abort();
+    gate.resolve();
+    const run = await runPromise;
+    await expect(run.result).rejects.toThrow(/aborted before publication/);
+    await h.service.disposeAll();
+  });
+
+  it("releases a resident child whose product process is no longer alive", async () => {
+    const adapter: ExternalAdapter = {
+      id: "dead-process",
+      label: "Dead process",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-dead", cwd: "/tmp" };
+      },
+      prompt() {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next(): Promise<IteratorResult<ExternalEvent>> {
+                throw new Error("product exited");
+              },
+            };
+          },
+        };
+      },
+      isAlive() {
+        return false;
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    await h.service.get(childId)!.agent.whenIdle();
+    await waitFor(() => h.service.get(childId) === undefined, "dead child release");
+    await h.service.disposeAll();
+  });
 });

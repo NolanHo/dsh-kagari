@@ -42,6 +42,7 @@ interface CodexSink {
   turnId?: string;
   closed: boolean;
   aborted: boolean;
+  acknowledged: boolean;
   interruptSent?: string;
   idleTimer?: NodeJS.Timeout;
 }
@@ -63,6 +64,8 @@ export class CodexAdapter implements ExternalAdapter {
   readonly #ctx: Context;
   readonly #live = new Map<string, LiveCodex>();
   readonly #sinks = new Map<string, CodexSink>();
+  /** Terminal turn ids retained per thread so late notifications cannot hit a new sink. */
+  readonly #closedTurns = new Map<string, Set<string>>();
   /** Fallback for an approval request that names no live thread. */
   #defaultPermission: "allow" | "reject" = "reject";
 
@@ -72,6 +75,10 @@ export class CodexAdapter implements ExternalAdapter {
 
   async available(options: ProviderRuntimeOptions): Promise<boolean> {
     return await executableExists(options.codexPath ?? process.env.CODEX_BIN ?? options.command);
+  }
+
+  isAlive(session: ExternalSession): boolean {
+    return this.#live.get(session.remoteId)?.exited === undefined;
   }
 
   async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
@@ -169,6 +176,7 @@ export class CodexAdapter implements ExternalAdapter {
       streamed: new Set(),
       closed: false,
       aborted: false,
+      acknowledged: false,
     };
     this.#sinks.set(session.remoteId, sink);
     const promptInput = await codexPromptInput(
@@ -206,9 +214,10 @@ export class CodexAdapter implements ExternalAdapter {
       )
       .then((response) => {
         sink.turnId = readTurnId(response) ?? sink.turnId;
-        // Abort arrived before the response named the turn: interrupt now so
-        // the product does not keep working unprompted. Otherwise arm the
-        // inactivity deadline only after the turn was acknowledged.
+        sink.acknowledged = true;
+        // Abort arrived before the response named the turn: retain the id so a
+        // late completion cannot be routed to the next turn, then interrupt.
+        if (sink.closed) this.#markTurnClosed(live.threadId, sink);
         if (sink.aborted) this.#interrupt(live, sink);
         else this.#touchIdle(live, sink);
       })
@@ -248,6 +257,7 @@ export class CodexAdapter implements ExternalAdapter {
     const live = this.#live.get(session.remoteId);
     if (live === undefined) return;
     this.#live.delete(session.remoteId);
+    this.#closedTurns.delete(session.remoteId);
     const sink = this.#sinks.get(session.remoteId);
     this.#sinks.delete(session.remoteId);
     if (sink !== undefined) this.#finishSink(sink);
@@ -369,7 +379,12 @@ export class CodexAdapter implements ExternalAdapter {
     const sink = this.#sinks.get(threadId);
     const live = this.#live.get(threadId);
     if (sink === undefined) return;
-    if (live !== undefined && !sink.closed) this.#touchIdle(live, sink);
+    const notificationTurnId = turnIdOfNotification(params);
+    if (notificationTurnId !== undefined) {
+      if (sink.turnId !== undefined && notificationTurnId !== sink.turnId) return;
+      if (this.#closedTurns.get(threadId)?.has(notificationTurnId) === true) return;
+    }
+    if (live !== undefined && !sink.closed && sink.acknowledged) this.#touchIdle(live, sink);
     if (method === "turn/started") {
       const turn = isObject(params.turn) ? params.turn : undefined;
       if (turn !== undefined) sink.turnId = readString(turn, "id") ?? sink.turnId;
@@ -528,6 +543,7 @@ export class CodexAdapter implements ExternalAdapter {
 
   #finishSink(sink: CodexSink): void {
     if (sink.closed) return;
+    this.#markTurnClosed(this.#threadForSink(sink), sink);
     sink.closed = true;
     this.#clearIdle(sink);
     sink.queue.end();
@@ -535,9 +551,32 @@ export class CodexAdapter implements ExternalAdapter {
 
   #failSink(sink: CodexSink, error: AgentPortError): void {
     if (sink.closed) return;
+    this.#markTurnClosed(this.#threadForSink(sink), sink);
     sink.closed = true;
     this.#clearIdle(sink);
     sink.queue.fail(error);
+  }
+
+  /** Resolve the thread that owns a sink at the moment it closes. */
+  #threadForSink(sink: CodexSink): string | undefined {
+    for (const [threadId, candidate] of this.#sinks) {
+      if (candidate === sink) return threadId;
+    }
+    return undefined;
+  }
+
+  /** Remember at most 32 terminal turn ids per thread. */
+  #markTurnClosed(threadId: string | undefined, sink: CodexSink): void {
+    const turnId = sink.turnId;
+    if (threadId === undefined || turnId === undefined) return;
+    const closed = this.#closedTurns.get(threadId) ?? new Set<string>();
+    closed.add(turnId);
+    while (closed.size > 32) {
+      const first = closed.values().next().value;
+      if (first === undefined) break;
+      closed.delete(first);
+    }
+    this.#closedTurns.set(threadId, closed);
   }
 
   /** Send one interrupt per turn id, bounded like every other request. */
@@ -606,9 +645,7 @@ export class CodexAdapter implements ExternalAdapter {
       cwd,
       ...(stderrTail === "" ? {} : { stderrTail }),
     };
-    const context =
-      ` [adapter=${this.id} cwd=${cwd} command=${commandLine}` +
-      `${stderrTail === "" ? "" : ` stderr=${stderrTail}`}]`;
+    const context = ` [adapter=${this.id} cwd=${cwd} command=${commandLine}]`;
     const cause = base.cause ?? (base === error ? undefined : error);
     const startupStage =
       stage === "initialize" || stage === "thread/start" || stage === "thread/resume";
@@ -636,8 +673,7 @@ export class CodexAdapter implements ExternalAdapter {
       outcome === undefined
         ? ""
         : ` (code ${outcome.exitCode ?? "null"}, signal ${outcome.signal ?? "null"})`;
-    const message =
-      `agentport/codex: app-server exited${exit}` + (stderrTail === "" ? "" : `: ${stderrTail}`);
+    const message = `agentport/codex: app-server exited${exit}`;
     return new AgentPortError("AGENTPORT_PROCESS_EXIT", message, {
       stage: "process",
       adapter: this.id,
@@ -880,6 +916,14 @@ function readThreadId(value: unknown): string {
 
 function readTurnId(value: unknown): string | undefined {
   const turn = isObject(value) && isObject(value.turn) ? value.turn : undefined;
+  return turn === undefined ? undefined : readString(turn, "id");
+}
+
+/** The turn a notification belongs to, from its direct or nested turn payload. */
+function turnIdOfNotification(params: JsonObject): string | undefined {
+  const direct = readString(params, "turnId");
+  if (direct !== undefined) return direct;
+  const turn = isObject(params.turn) ? params.turn : undefined;
   return turn === undefined ? undefined : readString(turn, "id");
 }
 

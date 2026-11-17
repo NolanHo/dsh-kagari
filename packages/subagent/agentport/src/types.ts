@@ -176,6 +176,12 @@ export interface ExternalAdapter {
   start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession>;
   /** Reattach a persisted product session after a process restart. */
   resume?(options: ProviderRuntimeOptions, remoteId: string, cwd: string): Promise<ExternalSession>;
+  /**
+   * Whether the product process behind a live session still exists. Adapters
+   * that cannot observe process health omit this method; the service then
+   * keeps its normal idle-release policy.
+   */
+  isAlive?(session: ExternalSession): boolean;
   /** Run one prompt turn and stream normalized events. */
   prompt(
     session: ExternalSession,

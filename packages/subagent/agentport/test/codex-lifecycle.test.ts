@@ -1,6 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { once } from "node:events";
-import { watch } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +29,7 @@ if (process.env.FAKE_CODEX_STDERR) process.stderr.write(process.env.FAKE_CODEX_S
 
 let threadCounter = 0;
 let serverCounter = 0;
+let turnCounter = 0;
 const serverRequests = new Map();
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
 
@@ -148,6 +147,28 @@ rl.on("line", (line) => {
     }
     case "turn/start": {
       if (mode === "stall-turn") return;
+      if (mode === "started-stall") {
+        send({ jsonrpc: "2.0", method: "turn/started", params: {
+          threadId: frame.params.threadId, turn: { id: "turn-1" },
+        } });
+        return;
+      }
+      if (mode === "stale-turn") {
+        const threadId = frame.params.threadId;
+        const turnId = (++turnCounter) === 1 ? "turn-old" : "turn-new";
+        log("response turn/start " + turnId);
+        send({ jsonrpc: "2.0", id: frame.id, result: { turn: { id: turnId } } });
+        if (turnId === "turn-new") {
+          send({ jsonrpc: "2.0", method: "error", params: {
+            threadId, turnId: "turn-old", willRetry: false,
+            error: { message: "stale old turn" },
+          } });
+          send({ jsonrpc: "2.0", method: "turn/completed", params: {
+            threadId, turn: { id: "turn-new", status: "completed" },
+          } });
+        }
+        return;
+      }
       const threadId = frame.params.threadId;
       const delay = mode === "abort-before-id" ? 1_000 : 0;
       setTimeout(() => {
@@ -189,6 +210,9 @@ async function harness(extraEnv: Readonly<Record<string, string>> = {}): Promise
   const scriptPath = join(dir, "app-server.mjs");
   const logPath = join(dir, "rpc.log");
   await writeFile(scriptPath, FAKE_APP_SERVER);
+  // Create the watch target before the child starts so fs.watch cannot miss
+  // the first append while the file is being created.
+  await writeFile(logPath, "");
   const children: ChildProcessWithoutNullStreams[] = [];
   const ctx = new Context();
   ctx.provide("subprocess", {
@@ -276,17 +300,17 @@ async function readLog(h: Harness): Promise<string> {
   return await readFile(h.logPath, "utf8").catch(() => "");
 }
 
-/** Wait for the fake server to record a frame without polling on real timers. */
+/**
+ * Wait for the fake server to record a frame. This is child-process integration,
+ * and a file event can be lost if the append lands between the initial read and
+ * the watcher arming; a bounded poll is the deterministic cross-platform fallback.
+ */
 async function waitForLog(h: Harness, text: string): Promise<void> {
-  const watcher = watch(h.logPath);
-  try {
-    for (;;) {
-      if ((await readLog(h)).includes(text)) return;
-      await once(watcher, "change");
-    }
-  } finally {
-    watcher.close();
+  for (let attempt = 0; attempt < 3_000; attempt += 1) {
+    if ((await readLog(h)).includes(text)) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
   }
+  throw new Error(`timed out waiting for fake app-server log: ${text}`);
 }
 
 describe("Codex lifecycle failures", () => {
@@ -369,6 +393,7 @@ describe("Codex lifecycle failures", () => {
         stage: "process",
         details: { exitCode: 3, stderrTail: "fake app-server: transport broke" },
       });
+      expect(result.error?.message).not.toContain("transport broke");
       await adapter.dispose(session);
     } finally {
       await h.cleanup();
@@ -435,7 +460,7 @@ describe("Codex lifecycle failures", () => {
     const h = await harness();
     try {
       const adapter = new CodexAdapter(h.ctx);
-      const options = optionsFor(h, "retry", { turnIdleTimeoutMs: 90 });
+      const options = optionsFor(h, "retry", { turnIdleTimeoutMs: 5_000 });
       const session = await adapter.start(options, h.dir);
       const result = await collect(
         adapter.prompt(session, PROMPT, new AbortController().signal, options),
@@ -503,6 +528,32 @@ describe("Codex lifecycle failures", () => {
     }
   });
 
+  it("ignores a terminal notification from a previous turn on the same thread", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "stale-turn");
+      const session = await adapter.start(options, h.dir);
+      const first = new AbortController();
+      const firstResult = collect(adapter.prompt(session, PROMPT, first.signal, options));
+      await waitForLog(h, "response turn/start turn-old");
+      first.abort();
+      await firstResult;
+
+      const secondResult = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(secondResult.error).toBeUndefined();
+      expect(secondResult.events).toContainEqual({
+        kind: "turn_end",
+        stopReason: "completed",
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("does not submit a turn when the prompt signal is already aborted", async () => {
     const h = await harness();
     try {
@@ -526,6 +577,29 @@ describe("Codex lifecycle failures", () => {
     try {
       const adapter = new CodexAdapter(h.ctx);
       const options = optionsFor(h, "stall-turn", {
+        timeoutMs: 10_000,
+        turnStartTimeoutMs: 500,
+        turnIdleTimeoutMs: 20,
+      });
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_REQUEST_TIMEOUT",
+        stage: "turn/start",
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("does not apply turn idle time for turn/started before turn/start ack", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "started-stall", {
         timeoutMs: 10_000,
         turnStartTimeoutMs: 500,
         turnIdleTimeoutMs: 20,

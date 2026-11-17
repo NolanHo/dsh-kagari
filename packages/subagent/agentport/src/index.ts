@@ -16,6 +16,9 @@ import { AgentPortProvider } from "./provider.ts";
 import { AgentPortService } from "./service.ts";
 import type { ExternalAdapter } from "./types.ts";
 
+export { AgentPortError, isAgentPortError } from "./error.ts";
+export type { AgentPortErrorCode, AgentPortErrorOptions } from "./error.ts";
+
 export const name = "agentport";
 export const inject = [
   "sessions",
