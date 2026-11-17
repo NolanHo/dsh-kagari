@@ -309,6 +309,11 @@
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
+# Remote execution through rexec: hosts/plan/history are read-only; run/script
+# require approval and can use the jobs registry.
+- id: kagari-rexec
+  name: ./plugins/rexec/index.js
+
 # The admission verdict is one service shared by the tool hook and the wait
 # probes. Provider and consumer must share one entry-local isolation realm: a
 # service published outside such a realm lands in the root realm, and the

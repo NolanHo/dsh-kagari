@@ -134,6 +134,13 @@ const TEXT = [
   "  and limits. Context goes in parameters, not in the string: `workdir`,",
   "  `timeoutMs`, and the read/glob/grep/edit/python/node tools. One pipe per",
   "  statement, maximum.",
+  // 中文：远程执行。
+  // - 远程工作使用 rexec_* 工具：hosts/plan/history 只读；run/script 需要审批。
+  //   高风险远程改动先跑 rexec_plan；长时间远程任务用 background: true 进 jobs。
+  "- **Remote work uses `rexec_*`:** `rexec_hosts`, `rexec_plan`, and",
+  "  `rexec_history` are read-only; `rexec_run` and `rexec_script` require",
+  "  approval. Plan a risky remote change first, and use `background: true` for",
+  "  long runs.",
   "",
   // 中文：委托 brief。
   // - 按 combined-fleet 组织每个 brief（六个字段加上 global、intent、interaction 视图）；

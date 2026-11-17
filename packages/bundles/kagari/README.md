@@ -56,6 +56,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 心跳与结算       | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达；父会话未物化时由宿主行恢复它并唤醒                                                      |
 | 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                         |
 | 脚本执行         | `python` / `node` 先落盘再执行，前台有界，后台进 jobs                                                                                                 |
+| 远程执行         | `rexec_hosts` / `rexec_plan` / `rexec_run` / `rexec_script` / `rexec_history`；run/script 需审批，长跑可进 jobs                                       |
 | Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
 | 长期目标         | `dsh-better-goal` 提供域：单一 `goal` 工具与 `/goal`，跨轮次推进；轮次上限由宿主固定（`roundLimitMode: fixed`，256），续跑提示不把轮次写进模型上下文  |
 | Workflow / Ralph | 两者都以 `spawn` 作为 provider                                                                                                                        |
