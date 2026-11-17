@@ -3,7 +3,10 @@ import type { ExternalEvent } from "./types.ts";
 /** Push-to-pull bridge between a product callback stream and an async iterable. */
 export class EventQueue {
   readonly #values: ExternalEvent[] = [];
-  readonly #waiters: Array<(result: IteratorResult<ExternalEvent>) => void> = [];
+  readonly #waiters: Array<{
+    readonly resolve: (result: IteratorResult<ExternalEvent>) => void;
+    readonly reject: (error: unknown) => void;
+  }> = [];
   #done = false;
   #failure: unknown;
 
@@ -11,7 +14,7 @@ export class EventQueue {
     if (this.#done) return;
     const waiter = this.#waiters.shift();
     if (waiter !== undefined) {
-      waiter({ done: false, value: event });
+      waiter.resolve({ done: false, value: event });
       return;
     }
     this.#values.push(event);
@@ -21,13 +24,17 @@ export class EventQueue {
     if (this.#done) return;
     this.#done = true;
     for (const waiter of this.#waiters.splice(0)) {
-      waiter({ done: true, value: undefined as never });
+      waiter.resolve({ done: true, value: undefined as never });
     }
   }
 
   fail(error: unknown): void {
+    if (this.#done) return;
     this.#failure = error;
-    this.end();
+    this.#done = true;
+    for (const waiter of this.#waiters.splice(0)) {
+      waiter.reject(error);
+    }
   }
 
   next(): Promise<IteratorResult<ExternalEvent>> {
@@ -39,8 +46,8 @@ export class EventQueue {
       if (this.#failure !== undefined) return Promise.reject(this.#failure);
       return Promise.resolve({ done: true, value: undefined as never });
     }
-    const { promise, resolve } = Promise.withResolvers<IteratorResult<ExternalEvent>>();
-    this.#waiters.push(resolve);
+    const { promise, resolve, reject } = Promise.withResolvers<IteratorResult<ExternalEvent>>();
+    this.#waiters.push({ resolve, reject });
     return promise;
   }
 }

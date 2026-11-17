@@ -25,9 +25,16 @@ export interface ProviderConfig {
   allowedModels?: string[];
   allowedReasoningEfforts?: string[];
   permissionMode?: string;
+  /** Startup and control-request deadline; adapters apply their own default. */
   timeoutMs?: number;
+  /** Codex `turn/start` acknowledgement deadline; defaults to 60s. */
+  turnStartTimeoutMs?: number;
+  /** Codex inactivity deadline between notifications; 0 disables it. */
+  turnIdleTimeoutMs?: number;
   disposeGraceMs?: number;
   codexPath?: string;
+  /** Per-adapter resident-process ceiling; never above the global limit. */
+  maxConcurrent?: number;
 }
 
 export interface Config {
@@ -58,8 +65,11 @@ export const Config: z<Config> = z.object({
         allowedReasoningEfforts: z.array(z.string()),
         permissionMode: z.string(),
         timeoutMs: z.number(),
+        turnStartTimeoutMs: z.number().min(1),
+        turnIdleTimeoutMs: z.number().min(0),
         disposeGraceMs: z.number(),
         codexPath: z.string(),
+        maxConcurrent: z.number().step(1).min(1),
       }),
     )
     .default({}),
@@ -107,6 +117,12 @@ export function resolveProviderOptions(id: string, config: Config): ProviderRunt
       : { reasoningEffort: provider.reasoningEffort }),
     permissionMode: provider?.permissionMode ?? config.permission,
     ...(provider?.timeoutMs === undefined ? {} : { timeoutMs: provider.timeoutMs }),
+    ...(provider?.turnStartTimeoutMs === undefined
+      ? {}
+      : { turnStartTimeoutMs: provider.turnStartTimeoutMs }),
+    ...(provider?.turnIdleTimeoutMs === undefined
+      ? {}
+      : { turnIdleTimeoutMs: provider.turnIdleTimeoutMs }),
     ...(provider?.disposeGraceMs === undefined ? {} : { disposeGraceMs: provider.disposeGraceMs }),
     ...(provider?.codexPath === undefined ? {} : { codexPath: provider.codexPath }),
   };

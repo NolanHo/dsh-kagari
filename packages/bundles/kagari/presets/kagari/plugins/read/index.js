@@ -14,6 +14,11 @@
  * catalog; the AgentPort tools remain available for raw send/wait. The host's
  * notice remains independent; the wake plugin removes the duplicate notice when
  * this call returns the same child.
+ *
+ * Idle and stall facts fold every session event's time, so the AgentPort
+ * `plugin:agentport/activity` records emitted while Codex reasons, streams, or
+ * runs tools reset the clock exactly like a tool call does. There is no
+ * separate liveness probe.
  */
 
 import { KAGARI_NAME_EVENT, readChildName } from "../lib/name.js";
@@ -76,6 +81,26 @@ function failureOf(reason) {
   if (typeof error.requestId === "string" && error.requestId !== "")
     failure.requestId = error.requestId;
   return failure;
+}
+
+/**
+ * Cancellation cause of an aborted turn (`user`, `parent`, `hook`, `disposed`,
+ * or `legacy`). The durable turn/end records it under `reason.reason`; a
+ * `hook` cause may add its own reason text.
+ * @param {object | undefined} reason - `turn/end.data.reason`.
+ * @returns {string | undefined} the cause, when the log recorded one.
+ */
+function abortCauseOf(reason) {
+  if (reason?.kind !== "aborted") return undefined;
+  const cause = reason.reason;
+  if (cause === null || typeof cause !== "object" || typeof cause.kind !== "string") {
+    return undefined;
+  }
+  if (cause.kind === "") return undefined;
+  if (cause.kind === "hook" && typeof cause.reason === "string" && cause.reason !== "") {
+    return `${cause.kind}: ${cause.reason}`;
+  }
+  return cause.kind;
 }
 
 /** Sum TokenUsage fields across one epoch. */
@@ -266,6 +291,12 @@ export async function readTerminal(ctx, id, signal, options = {}) {
     if (typeof lastEnd.data?.turn === "number") fact.turn = lastEnd.data.turn;
     const failure = failureOf(reason);
     if (failure !== undefined) fact.failure = failure;
+    else {
+      // An aborted turn has no LlmFailure; the existing `failure` slot is the
+      // only fact channel the schema exposes for its cancellation cause.
+      const abortCause = abortCauseOf(reason);
+      if (abortCause !== undefined) fact.failure = { message: `aborted by ${abortCause}` };
+    }
     if (lastUsage !== undefined) {
       fact.usage = { ...lastUsage };
       if (lastContextCount > 0) {

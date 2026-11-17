@@ -20,7 +20,10 @@
  *
  * A configured role supplies prompt text and spawn defaults. The role prompt
  * renders into the user prompt, or into the child's system prompt when the
- * spawn provider advertises `systemPrompt` / `appendSystemPrompt`.
+ * spawn provider advertises `systemPrompt` / `appendSystemPrompt`. A native
+ * provider that does not advertise the requested slot (including the fork
+ * provider, which has no start-time channel at all) gets the role prompt
+ * joined into the user message instead of a failed dispatch.
  */
 
 import { readFile } from "node:fs/promises";
@@ -555,26 +558,25 @@ export function apply(ctx, config = {}) {
       const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy);
       const providerName = resolved.providerName;
       const provider = resolved.provider;
-      // The fork provider has no start-time system/append channel: it inherits
-      // the parent's system prompt and seeds only conversation history. A role
-      // that normally renders into system/appendSystem therefore joins the user
-      // message instead, rather than failing the whole fork.
-      const forkRoleFallback =
-        !external && resolved.mode === "fork" && role !== undefined && role.channel !== "user";
-      if (
+      // A native provider without the requested start-time channel gets the
+      // role prompt joined into the user message instead of a failed spawn.
+      // The fork provider never has either channel (it inherits the parent's
+      // system prompt and seeds only history), so it always takes this path.
+      const roleCapability =
+        role?.channel === "system"
+          ? "systemPrompt"
+          : role?.channel === "appendSystem"
+            ? "appendSystemPrompt"
+            : undefined;
+      const nativeRoleFallback =
         !external &&
-        !forkRoleFallback &&
-        role?.channel === "appendSystem" &&
-        provider?.capabilities?.appendSystemPrompt !== true
-      ) {
-        throw new Error(
-          `spawn: role "${role.id}" uses appendSystem, but provider "${providerName}" exposes no append slot`,
-        );
-      }
+        role !== undefined &&
+        role.channel !== "user" &&
+        (resolved.mode === "fork" || (provider?.capabilities ?? {})[roleCapability] !== true);
       const rendered =
         role === undefined
           ? { prompt: args.prompt }
-          : forkRoleFallback
+          : nativeRoleFallback
             ? { prompt: `${role.prompt}\n\n${args.prompt}` }
             : renderRolePrompt(
                 role,

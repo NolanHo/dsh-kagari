@@ -7,6 +7,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentPortError } from "../src/error.ts";
 import { AgentPortRegistry } from "../src/registry.ts";
 import { AgentPortService } from "../src/service.ts";
 import type {
@@ -122,6 +123,7 @@ async function harness(
   idleTimeoutMs: number,
   capacityHint?: () => string,
   options?: { flushDelayMs?: readonly number[] },
+  adapterLimits?: ReadonlyMap<string, number>,
 ): Promise<Harness> {
   const home = await mkdtemp(join(tmpdir(), "agentport-lifecycle-"));
   cleanup.push(home);
@@ -190,6 +192,7 @@ async function harness(
     registry,
     idleTimeoutMs,
     capacityHint,
+    adapterLimits,
   );
   await service.init();
   return { service, adapter, parent, registry, sessions };
@@ -504,8 +507,10 @@ describe("capacity failure", () => {
     expect(await until(() => h.service.get(resident)!.agent.status === "running")).toBe(true);
 
     let message = "";
-    await delegate(h, "waiting child").catch((failure: Error) => {
-      message = failure.message;
+    await delegate(h, "waiting child").catch((failure: unknown) => {
+      expect(failure).toBeInstanceOf(AgentPortError);
+      expect(failure).toMatchObject({ code: "AGENTPORT_CAPACITY" });
+      message = failure instanceof Error ? failure.message : "";
     });
     expect(message).toContain("agentport: concurrency limit reached (1 live children)");
     expect(message).toContain("resident children (1 of 1):");
@@ -613,6 +618,99 @@ describe("release during a cold resume", () => {
     expect(await until(() => h.service.get(childId) === undefined)).toBe(true);
     expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1"]);
     expect(h.registry.get(childId)?.terminal?.output).toBe("done");
+    await h.service.disposeAll();
+  });
+});
+
+describe("per-adapter admission", () => {
+  it("refuses a start at the adapter ceiling and names both limits", async () => {
+    const h = await harness(4, 0, undefined, undefined, new Map([["fake", 1]]));
+    h.adapter.holdOpen = true;
+    const resident = await delegate(h, "busy adapter");
+    expect(await until(() => h.service.get(resident)!.agent.status === "running")).toBe(true);
+
+    let message = "";
+    await delegate(h, "waiting adapter").catch((failure: unknown) => {
+      expect(failure).toBeInstanceOf(AgentPortError);
+      expect(failure).toMatchObject({
+        code: "AGENTPORT_CAPACITY",
+        details: {
+          adapter: "fake",
+          adapterLimit: 1,
+          adapterResidents: 1,
+          globalLimit: 4,
+          globalResidents: 1,
+        },
+      });
+      message = failure instanceof Error ? failure.message : "";
+    });
+    expect(message).toContain(
+      'agentport: concurrency limit reached for adapter "fake" (1 of 1 live children)',
+    );
+    expect(message).toContain(
+      'adapter "fake" capacity: 1 of 1 live children; global capacity: 1 of 4',
+    );
+    expect(message).toContain(`childId=${resident}`);
+    expect(message).toContain("adapter=fake");
+
+    h.adapter.finishPending();
+    await h.service.get(resident)!.agent.whenIdle();
+    await h.service.disposeAll();
+  });
+
+  it("keeps the global ceiling when the adapter limit is higher", async () => {
+    const h = await harness(1, 0, undefined, undefined, new Map([["fake", 4]]));
+    h.adapter.holdOpen = true;
+    const resident = await delegate(h, "busy global");
+    expect(await until(() => h.service.get(resident)!.agent.status === "running")).toBe(true);
+
+    let message = "";
+    await delegate(h, "waiting global").catch((failure: unknown) => {
+      expect(failure).toBeInstanceOf(AgentPortError);
+      expect(failure).toMatchObject({
+        code: "AGENTPORT_CAPACITY",
+        details: {
+          adapter: "fake",
+          adapterLimit: 4,
+          adapterResidents: 1,
+          globalLimit: 1,
+          globalResidents: 1,
+        },
+      });
+      message = failure instanceof Error ? failure.message : "";
+    });
+    expect(message).toContain("agentport: concurrency limit reached (1 live children)");
+    expect(message).toContain(
+      'adapter "fake" capacity: 1 of 4 live children; global capacity: 1 of 1',
+    );
+
+    h.adapter.finishPending();
+    await h.service.get(resident)!.agent.whenIdle();
+    await h.service.disposeAll();
+  });
+
+  it("admits one concurrent start at the adapter ceiling and releases the losing reservation", async () => {
+    const h = await harness(4, 0, undefined, undefined, new Map([["fake", 1]]));
+    h.adapter.holdOpen = true;
+    const results = await Promise.allSettled([delegate(h, "first"), delegate(h, "second")]);
+    const fulfilled = results.filter(
+      (result): result is PromiseFulfilledResult<string> => result.status === "fulfilled",
+    );
+    expect(fulfilled).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(h.sessions.size).toBe(1);
+    expect(h.registry.list()).toHaveLength(1);
+
+    // The rejected attempt must not leak its reservation: once the winner is
+    // idle, the next start is admitted (and evicts the winner for its slot).
+    h.adapter.finishPending();
+    const winner = fulfilled[0].value;
+    await h.service.get(winner)!.agent.whenIdle();
+    expect(await until(() => h.registry.get(winner)?.terminal !== undefined)).toBe(true);
+    const third = await delegate(h, "third");
+    expect(h.service.get(third) !== undefined).toBe(true);
+    expect(h.service.get(winner)).toBeUndefined();
+    await h.service.get(third)!.agent.whenIdle();
     await h.service.disposeAll();
   });
 });

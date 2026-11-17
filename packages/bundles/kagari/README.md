@@ -122,6 +122,8 @@ flowchart TB
 
 - 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`spawn` 回报解析后的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
+- 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`spawn` 不因此失败。external 角色的渲染不变：它经 AgentPort 运行信封的 `systemPrompt` / `appendSystemPrompt` 传递，`channel: system` 对 external 仍被拒绝，因为外部子会话自己的 system prompt 不能被替换。
+- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`subagent_read` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../../subagent/agentport/README.md#activity-records)。
 - 复杂或高风险变更不接受单模型批准：两塔并行、互不通气，收集后取并集与最严格结论；分歧本身是一条 finding。
 
 ## 安装
@@ -166,7 +168,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/bundles/kagari'
 - **既有 goal 的轮次上限会被压到 256**：`roundLimitMode: fixed` 下每次准入都解析成 256，原生时代显式设过更高 cap 的 goal 会被对齐到 256；已跑过 256 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
 - **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`，模型表达“需要人”用 `pause`；带原因的阻塞由人类 `/goal fail <reason>` 写入。
 - **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
-- **native 子会话没有 `appendSystem` 槽**：external 角色有，旧 host 上的 internal 角色用 `channel: user`。
+- **native 子会话没有 `appendSystem` 槽时会降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色保留独立通道，但 `channel: system` 仍被拒绝。
 - **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list(include='pending')` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。宿主对结算通知的去重记账也在这条宿主行上完成：会话即使之后切换到别的 preset，兜底唤醒也不会与已送达的通知重复。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
 - **目录 / retention / 并发 cursor 预算**：上游没有 kagari 需要的一等公民面。

@@ -1,12 +1,22 @@
 import type { Readable, Writable } from "node:stream";
+import { AgentPortError } from "./error.ts";
 
 interface Pending {
+  readonly method: string;
+  readonly label?: string;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
 }
 
 type NotificationHandler = (method: string, params: unknown) => void;
 type RequestHandler = (method: string, params: unknown) => Promise<unknown>;
+
+/** Per-request cancellation and deadline options. */
+export interface JsonRpcRequestOptions {
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly label?: string;
+}
 
 /** Transport surface a managed product process must expose. */
 export interface JsonRpcTransport {
@@ -36,7 +46,12 @@ export class JsonRpcPeer {
     transport.stdout.setEncoding("utf8");
     transport.stdout.on("data", (chunk: string) => this.#onData(chunk));
     transport.done.then(
-      () => this.#failPending(new Error("JSON-RPC peer exited")),
+      () =>
+        this.#failPending(
+          new AgentPortError("AGENTPORT_PROTOCOL_ERROR", "JSON-RPC peer exited", {
+            stage: "peer",
+          }),
+        ),
       (error: unknown) =>
         this.#failPending(error instanceof Error ? error : new Error(String(error))),
     );
@@ -50,26 +65,70 @@ export class JsonRpcPeer {
     this.#requests.set(method, handler);
   }
 
-  request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+  /**
+   * Send one correlated request.
+   *
+   * The third argument accepts either the historical `AbortSignal` or the
+   * timeout/label options. Omitting it keeps the unbounded, signal-less
+   * behavior older callers relied on.
+   */
+  request(
+    method: string,
+    params: unknown,
+    options: JsonRpcRequestOptions | AbortSignal = {},
+  ): Promise<unknown> {
+    const settings: JsonRpcRequestOptions = "aborted" in options ? { signal: options } : options;
+    const { signal, timeoutMs, label } = settings;
     if (this.#closed) return Promise.reject(new Error("JSON-RPC peer is closed"));
+    if (signal?.aborted) {
+      return Promise.reject(new Error(`JSON-RPC request "${method}" aborted`));
+    }
     const id = `req_${++this.#nextId}`;
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal?.removeEventListener("abort", onAbort);
+    };
     const pending: Pending = {
+      method,
+      label,
       resolve: (value) => {
-        signal?.removeEventListener("abort", onAbort);
+        cleanup();
         resolve(value);
       },
       reject: (error) => {
-        signal?.removeEventListener("abort", onAbort);
+        cleanup();
         reject(error);
       },
     };
     const onAbort = (): void => {
       this.#pending.delete(id);
-      reject(new Error(`JSON-RPC request "${method}" aborted`));
+      pending.reject(new Error(`JSON-RPC request "${method}" aborted`));
     };
-    if (signal?.aborted) return Promise.reject(new Error(`JSON-RPC request "${method}" aborted`));
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(
+        () => {
+          this.#pending.delete(id);
+          const name = label ?? method;
+          pending.reject(
+            new AgentPortError(
+              "AGENTPORT_REQUEST_TIMEOUT",
+              `JSON-RPC request "${name}" timed out after ${timeoutMs}ms`,
+              {
+                stage: name,
+                details: { method, timeoutMs },
+              },
+            ),
+          );
+        },
+        Math.max(0, timeoutMs),
+      );
+    }
     this.#pending.set(id, pending);
     try {
       this.#write({ jsonrpc: "2.0", id, method, params });
@@ -129,7 +188,7 @@ export class JsonRpcPeer {
       if (pending === undefined) return;
       this.#pending.delete(candidate.id);
       if (candidate.error !== undefined) {
-        pending.reject(toError(candidate.error));
+        pending.reject(toRequestError(candidate.error, pending));
         return;
       }
       pending.resolve(candidate.result);
@@ -177,9 +236,31 @@ export class JsonRpcPeer {
   }
 }
 
-function toError(value: unknown): Error {
-  if (typeof value === "object" && value !== null && "message" in value) {
-    return new Error(typeof value.message === "string" ? value.message : "JSON-RPC error");
+/**
+ * Preserve the JSON-RPC error frame's `code` and `data` instead of flattening
+ * it to a bare Error. Some app-server failures carry the useful diagnosis in
+ * `data`, and callers branch on the numeric code.
+ */
+function toRequestError(value: unknown, pending: Pending): AgentPortError {
+  const name = pending.label ?? pending.method;
+  if (typeof value === "object" && value !== null) {
+    const code = "code" in value ? value.code : undefined;
+    const data = "data" in value ? value.data : undefined;
+    const message =
+      "message" in value && typeof value.message === "string"
+        ? value.message
+        : `JSON-RPC request "${name}" failed`;
+    const details: Record<string, unknown> = { method: pending.method };
+    if (code !== undefined) details.jsonRpcCode = code;
+    if (data !== undefined) details.jsonRpcData = data;
+    return new AgentPortError("AGENTPORT_JSON_RPC_ERROR", message, {
+      stage: name,
+      details,
+    });
   }
-  return new Error(typeof value === "string" ? value : "JSON-RPC error");
+  return new AgentPortError(
+    "AGENTPORT_JSON_RPC_ERROR",
+    typeof value === "string" ? value : `JSON-RPC request "${name}" failed`,
+    { stage: name, details: { method: pending.method } },
+  );
 }

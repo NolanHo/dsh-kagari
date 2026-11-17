@@ -1,13 +1,16 @@
 import type { Context } from "@deepseek-ai/cordis";
+import type { SubprocessOutcome } from "@deepseek-ai/dsh-subprocess";
 import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts } from "../attachments.ts";
+import { AgentPortError, isAgentPortError } from "../error.ts";
 import { EventQueue } from "../event-queue.ts";
-import { JsonRpcPeer } from "../json-rpc.ts";
+import { JsonRpcPeer, type JsonRpcRequestOptions } from "../json-rpc.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
 import type {
+  AgentPortTurnError,
   ExternalAdapter,
   ResolvedPromptPart,
   ExternalEvent,
@@ -15,17 +18,39 @@ import type {
   ProviderRuntimeOptions,
 } from "../types.ts";
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
+const DEFAULT_TURN_START_TIMEOUT_MS = 60_000;
+const DEFAULT_TURN_IDLE_TIMEOUT_MS = 900_000;
+
 interface LiveCodex {
   readonly peer: JsonRpcPeer;
   readonly process: ManagedProcess;
   readonly threadId: string;
   readonly cwd: string;
+  readonly command: readonly string[];
+  readonly permission: "allow" | "reject";
+  readonly requestTimeoutMs: number;
+  readonly turnStartTimeoutMs: number;
+  readonly turnIdleTimeoutMs: number;
+  /** Terminal process-exit failure once the app-server is gone. */
+  exited?: AgentPortError;
 }
 
 interface CodexSink {
   readonly queue: EventQueue;
   readonly streamed: Set<string>;
   turnId?: string;
+  closed: boolean;
+  aborted: boolean;
+  interruptSent?: string;
+  idleTimer?: NodeJS.Timeout;
+}
+
+interface LaunchedCodex {
+  readonly peer: JsonRpcPeer;
+  readonly process: ManagedProcess;
+  readonly command: readonly string[];
+  readonly cwd: string;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -38,7 +63,8 @@ export class CodexAdapter implements ExternalAdapter {
   readonly #ctx: Context;
   readonly #live = new Map<string, LiveCodex>();
   readonly #sinks = new Map<string, CodexSink>();
-  #permission: "allow" | "reject" = "reject";
+  /** Fallback for an approval request that names no live thread. */
+  #defaultPermission: "allow" | "reject" = "reject";
 
   constructor(ctx: Context) {
     this.#ctx = ctx;
@@ -49,28 +75,40 @@ export class CodexAdapter implements ExternalAdapter {
   }
 
   async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
-    this.#permission = readPermission(options.permissionMode);
-    const launched = await this.#launch(options, cwd);
-    const peer = launched.peer;
+    const permission = readPermission(options.permissionMode);
+    this.#defaultPermission = permission;
+    const requestTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
+    const launched = await this.#launch(options, cwd, requestTimeoutMs);
     const developerInstructions = codexDeveloperInstructions(options);
     try {
-      const response = await peer.request("thread/start", {
-        cwd,
-        ephemeral: false,
-        ...codexPolicy(options.permissionMode),
-        ...(options.model === undefined ? {} : { model: options.model }),
-        ...(options.reasoningEffort === undefined
-          ? {}
-          : { reasoningEffort: options.reasoningEffort }),
-        ...(developerInstructions === undefined ? {} : { developerInstructions }),
-      });
+      const response = await launched.peer.request(
+        "thread/start",
+        {
+          cwd,
+          ephemeral: false,
+          ...codexPolicy(options.permissionMode),
+          ...(options.model === undefined ? {} : { model: options.model }),
+          ...(options.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: options.reasoningEffort }),
+          ...(developerInstructions === undefined ? {} : { developerInstructions }),
+        },
+        { timeoutMs: requestTimeoutMs, label: "thread/start" },
+      );
       const threadId = readThreadId(response);
-      this.#live.set(threadId, { peer, process: launched.process, threadId, cwd });
+      const live: LiveCodex = {
+        ...launched,
+        threadId,
+        permission,
+        requestTimeoutMs,
+        turnStartTimeoutMs: readTimeout(options.turnStartTimeoutMs, DEFAULT_TURN_START_TIMEOUT_MS),
+        turnIdleTimeoutMs: readIdleTimeout(options.turnIdleTimeoutMs, DEFAULT_TURN_IDLE_TIMEOUT_MS),
+      };
+      this.#live.set(threadId, live);
+      this.#watchExit(live);
       return { remoteId: threadId, cwd };
     } catch (error) {
-      peer.close();
-      await disposeManaged(launched.process);
-      throw error;
+      throw await this.#startupFailure(error, "thread/start", launched);
     }
   }
 
@@ -79,27 +117,39 @@ export class CodexAdapter implements ExternalAdapter {
     remoteId: string,
     cwd: string,
   ): Promise<ExternalSession> {
-    this.#permission = readPermission(options.permissionMode);
-    const launched = await this.#launch(options, cwd);
-    const peer = launched.peer;
+    const permission = readPermission(options.permissionMode);
+    this.#defaultPermission = permission;
+    const requestTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
+    const launched = await this.#launch(options, cwd, requestTimeoutMs);
     const developerInstructions = codexDeveloperInstructions(options);
     try {
-      await peer.request("thread/resume", {
+      await launched.peer.request(
+        "thread/resume",
+        {
+          threadId: remoteId,
+          cwd,
+          ...codexPolicy(options.permissionMode),
+          ...(options.model === undefined ? {} : { model: options.model }),
+          ...(options.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: options.reasoningEffort }),
+          ...(developerInstructions === undefined ? {} : { developerInstructions }),
+        },
+        { timeoutMs: requestTimeoutMs, label: "thread/resume" },
+      );
+      const live: LiveCodex = {
+        ...launched,
         threadId: remoteId,
-        cwd,
-        ...codexPolicy(options.permissionMode),
-        ...(options.model === undefined ? {} : { model: options.model }),
-        ...(options.reasoningEffort === undefined
-          ? {}
-          : { reasoningEffort: options.reasoningEffort }),
-        ...(developerInstructions === undefined ? {} : { developerInstructions }),
-      });
-      this.#live.set(remoteId, { peer, process: launched.process, threadId: remoteId, cwd });
+        permission,
+        requestTimeoutMs,
+        turnStartTimeoutMs: readTimeout(options.turnStartTimeoutMs, DEFAULT_TURN_START_TIMEOUT_MS),
+        turnIdleTimeoutMs: readIdleTimeout(options.turnIdleTimeoutMs, DEFAULT_TURN_IDLE_TIMEOUT_MS),
+      };
+      this.#live.set(remoteId, live);
+      this.#watchExit(live);
       return { remoteId, cwd };
     } catch (error) {
-      peer.close();
-      await disposeManaged(launched.process);
-      throw error;
+      throw await this.#startupFailure(error, "thread/resume", launched);
     }
   }
 
@@ -113,31 +163,62 @@ export class CodexAdapter implements ExternalAdapter {
     if (live === undefined) {
       throw new Error(`agentport/codex: thread "${session.remoteId}" is not live`);
     }
-    const sink: CodexSink = { queue: new EventQueue(), streamed: new Set() };
+    if (live.exited !== undefined) throw live.exited;
+    const sink: CodexSink = {
+      queue: new EventQueue(),
+      streamed: new Set(),
+      closed: false,
+      aborted: false,
+    };
     this.#sinks.set(session.remoteId, sink);
     const promptInput = await codexPromptInput(
       await resolvePromptParts(this.#ctx, content, signal),
     );
     const onAbort = (): void => {
-      const turnId = sink.turnId;
-      if (turnId !== undefined) {
-        void live.peer
-          .request("turn/interrupt", { threadId: session.remoteId, turnId })
-          .catch(() => undefined);
-      }
-      sink.queue.end();
+      sink.aborted = true;
+      this.#interrupt(live, sink);
+      this.#finishSink(sink);
     };
     signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
+      // The caller cancelled before this turn existed: close the sink without
+      // submitting a product turn that nobody can cancel.
+      onAbort();
+      signal.removeEventListener("abort", onAbort);
+      if (this.#sinks.get(session.remoteId) === sink) {
+        this.#sinks.delete(session.remoteId);
+      }
+      await promptInput.cleanup();
+      return;
+    }
+    const requestOptions = (label: string, timeoutMs: number): JsonRpcRequestOptions => ({
+      timeoutMs,
+      label,
+    });
     const running = live.peer
-      .request("turn/start", {
-        threadId: session.remoteId,
-        input: promptInput.input,
-      })
+      .request(
+        "turn/start",
+        {
+          threadId: session.remoteId,
+          input: promptInput.input,
+        },
+        requestOptions("turn/start", live.turnStartTimeoutMs),
+      )
       .then((response) => {
         sink.turnId = readTurnId(response) ?? sink.turnId;
+        // Abort arrived before the response named the turn: interrupt now so
+        // the product does not keep working unprompted. Otherwise arm the
+        // inactivity deadline only after the turn was acknowledged.
+        if (sink.aborted) this.#interrupt(live, sink);
+        else this.#touchIdle(live, sink);
       })
-      .catch((error: unknown) => {
-        sink.queue.fail(error);
+      .catch(async (error: unknown) => {
+        this.#failSink(
+          sink,
+          await this.#enrichError(error, "turn/start", live.command, live.cwd, live.process, {
+            threadId: session.remoteId,
+          }),
+        );
       });
     try {
       for (;;) {
@@ -148,7 +229,10 @@ export class CodexAdapter implements ExternalAdapter {
       await running;
     } finally {
       signal.removeEventListener("abort", onAbort);
-      this.#sinks.delete(session.remoteId);
+      this.#clearIdle(sink);
+      if (this.#sinks.get(session.remoteId) === sink) {
+        this.#sinks.delete(session.remoteId);
+      }
       await promptInput.cleanup();
     }
   }
@@ -156,20 +240,17 @@ export class CodexAdapter implements ExternalAdapter {
   async cancel(session: ExternalSession): Promise<void> {
     const live = this.#live.get(session.remoteId);
     const sink = this.#sinks.get(session.remoteId);
-    if (live === undefined || sink?.turnId === undefined) return;
-    await live.peer
-      .request("turn/interrupt", {
-        threadId: session.remoteId,
-        turnId: sink.turnId,
-      })
-      .catch(() => undefined);
+    if (live === undefined || sink === undefined) return;
+    this.#interrupt(live, sink);
   }
 
   async dispose(session: ExternalSession): Promise<void> {
     const live = this.#live.get(session.remoteId);
     if (live === undefined) return;
     this.#live.delete(session.remoteId);
+    const sink = this.#sinks.get(session.remoteId);
     this.#sinks.delete(session.remoteId);
+    if (sink !== undefined) this.#finishSink(sink);
     live.peer.close();
     await disposeManaged(live.process);
   }
@@ -177,27 +258,49 @@ export class CodexAdapter implements ExternalAdapter {
   async #launch(
     options: ProviderRuntimeOptions,
     cwd: string,
-  ): Promise<{ peer: JsonRpcPeer; process: ManagedProcess }> {
+    requestTimeoutMs: number,
+  ): Promise<LaunchedCodex> {
     const command = options.codexPath ?? process.env.CODEX_BIN ?? options.command;
-    const managed = spawnManaged(
-      this.#ctx,
-      [command, ...options.args],
-      cwd,
-      options.env,
-      options.disposeGraceMs,
+    const argv = [command, ...options.args];
+    let managed: ManagedProcess;
+    try {
+      managed = spawnManaged(this.#ctx, argv, cwd, options.env, options.disposeGraceMs);
+    } catch (error) {
+      throw new AgentPortError(
+        "AGENTPORT_PROTOCOL_ERROR",
+        `agentport/codex: failed to spawn app-server: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        {
+          stage: "spawn",
+          adapter: this.id,
+          details: { command: argv.join(" "), cwd },
+          cause: error,
+        },
+      );
+    }
+    // The peer rejects every pending request with this error when the child
+    // exits, so a `turn/start` that never answers cannot hang the prompt.
+    const done = managed.handle.done.then(
+      async (outcome) => {
+        throw await this.#processExitError(managed, argv, cwd, outcome);
+      },
+      async (error: unknown) => {
+        throw await this.#processExitError(managed, argv, cwd, undefined, error);
+      },
     );
     const peer = new JsonRpcPeer({
       stdin: managed.stdin,
       stdout: managed.stdout,
-      done: managed.handle.done,
+      done,
       close: () => managed.handle.terminate(),
     });
     peer.onNotification((method, params) => this.#onNotification(method, params));
-    peer.onRequest("item/commandExecution/requestApproval", () =>
-      Promise.resolve(this.#approvalDecision()),
+    peer.onRequest("item/commandExecution/requestApproval", (_method, params) =>
+      Promise.resolve(this.#approvalDecision(params)),
     );
-    peer.onRequest("item/fileChange/requestApproval", () =>
-      Promise.resolve(this.#approvalDecision()),
+    peer.onRequest("item/fileChange/requestApproval", (_method, params) =>
+      Promise.resolve(this.#approvalDecision(params)),
     );
     peer.onRequest("item/permissions/requestApproval", () =>
       Promise.resolve({ permissions: {}, scope: "turn" }),
@@ -206,20 +309,57 @@ export class CodexAdapter implements ExternalAdapter {
     peer.onRequest("mcpServer/elicitation/request", () =>
       Promise.resolve({ action: "decline", content: null, _meta: null }),
     );
-    await peer.request("initialize", {
-      clientInfo: {
-        name: "dsh-agentport",
-        title: "AgentPort",
-        version: "0.1.0",
-      },
-      capabilities: { experimentalApi: false, requestAttestation: false },
-    });
-    peer.notify("initialized");
-    return { peer, process: managed };
+    try {
+      await peer.request(
+        "initialize",
+        {
+          clientInfo: {
+            name: "dsh-agentport",
+            title: "AgentPort",
+            version: "0.1.0",
+          },
+          capabilities: { experimentalApi: false, requestAttestation: false },
+        },
+        { timeoutMs: requestTimeoutMs, label: "initialize" },
+      );
+      peer.notify("initialized");
+      return { peer, process: managed, command: argv, cwd };
+    } catch (error) {
+      // Read the diagnosis before disposal: teardown may release the collected
+      // stderr buffer the startup error needs.
+      const stderrTail = await managed.stderrTail().catch(() => "");
+      peer.close();
+      await disposeManaged(managed).catch(() => undefined);
+      throw await this.#enrichError(error, "initialize", argv, cwd, managed, {}, stderrTail);
+    }
   }
 
-  #approvalDecision(): { decision: "accept" | "decline" } {
-    return { decision: this.#permission === "allow" ? "accept" : "decline" };
+  /** Fail the active sink when this app-server exits unless it was disposed. */
+  #watchExit(live: LiveCodex): void {
+    const fail = async (error: AgentPortError): Promise<void> => {
+      if (this.#live.get(live.threadId) !== live) return;
+      live.exited = error;
+      const sink = this.#sinks.get(live.threadId);
+      if (sink !== undefined) this.#failSink(sink, error);
+    };
+    void live.process.handle.done.then(
+      async (outcome) => {
+        await fail(await this.#processExitError(live.process, live.command, live.cwd, outcome));
+      },
+      async (error: unknown) => {
+        await fail(
+          await this.#processExitError(live.process, live.command, live.cwd, undefined, error),
+        );
+      },
+    );
+  }
+
+  #approvalDecision(params: unknown): { decision: "accept" | "decline" } {
+    const threadId = isObject(params) ? readString(params, "threadId") : undefined;
+    const permission =
+      (threadId === undefined ? undefined : this.#live.get(threadId)?.permission) ??
+      this.#defaultPermission;
+    return { decision: permission === "allow" ? "accept" : "decline" };
   }
 
   #onNotification(method: string, params: unknown): void {
@@ -227,14 +367,15 @@ export class CodexAdapter implements ExternalAdapter {
     const threadId = readString(params, "threadId");
     if (threadId === undefined) return;
     const sink = this.#sinks.get(threadId);
+    const live = this.#live.get(threadId);
+    if (sink === undefined) return;
+    if (live !== undefined && !sink.closed) this.#touchIdle(live, sink);
     if (method === "turn/started") {
       const turn = isObject(params.turn) ? params.turn : undefined;
-      if (sink !== undefined && turn !== undefined) {
-        sink.turnId = readString(turn, "id") ?? sink.turnId;
-      }
+      if (turn !== undefined) sink.turnId = readString(turn, "id") ?? sink.turnId;
       return;
     }
-    if (sink === undefined) return;
+    if (sink.closed) return;
     switch (method) {
       case "item/agentMessage/delta": {
         const delta = readString(params, "delta");
@@ -281,19 +422,278 @@ export class CodexAdapter implements ExternalAdapter {
         }
         return;
       }
+      case "error": {
+        // A retry announcement is turn activity, not a failure: Codex emits
+        // `Reconnecting... n/10` with `willRetry: true` and settles the turn
+        // later. Only `willRetry: false` is terminal; a notification without
+        // the flag is not enough to close a live turn.
+        if (params.willRetry !== false) return;
+        sink.turnId = readString(params, "turnId") ?? sink.turnId;
+        const error = isObject(params.error) ? params.error : params;
+        this.#failTurn(sink, "failed", error, "error", { willRetry: false });
+        return;
+      }
       case "turn/completed": {
         const turn = isObject(params.turn) ? params.turn : undefined;
         const status =
           turn === undefined ? "completed" : (readString(turn, "status") ?? "completed");
+        const turnError = turn === undefined ? undefined : turn.error;
+        if (turn !== undefined) sink.turnId = readString(turn, "id") ?? sink.turnId;
+        const failed =
+          status === "failed" ||
+          status === "interrupted" ||
+          (turnError !== undefined && turnError !== null);
+        if (failed) {
+          this.#failTurn(
+            sink,
+            status === "interrupted" ? "interrupted" : "failed",
+            turnError ?? params,
+            "turn/completed",
+          );
+          return;
+        }
         sink.streamed.clear();
         sink.queue.push({ kind: "turn_end", stopReason: status });
-        sink.queue.end();
+        this.#finishSink(sink);
         return;
       }
       default:
         return;
     }
   }
+
+  /** Push the terminal turn fact and reject the prompt with its diagnosis. */
+  #failTurn(
+    sink: CodexSink,
+    status: "failed" | "interrupted",
+    value: unknown,
+    stage: string,
+    extra: Readonly<Record<string, unknown>> = {},
+  ): void {
+    if (sink.closed) return;
+    const failure = readTurnFailure(value, status);
+    sink.streamed.clear();
+    sink.queue.push({ kind: "turn_end", stopReason: status, error: failure });
+    const code = status === "interrupted" ? "AGENTPORT_TURN_ABORTED" : "AGENTPORT_TURN_FAILED";
+    const details: Record<string, unknown> = {
+      status,
+      message: failure.message,
+      ...(failure.codexErrorInfo === undefined ? {} : { codexErrorInfo: failure.codexErrorInfo }),
+      ...(failure.additionalDetails === undefined
+        ? {}
+        : { additionalDetails: failure.additionalDetails }),
+      ...(failure.willRetry === undefined ? {} : { willRetry: failure.willRetry }),
+      ...(failure.httpStatusCode === undefined ? {} : { httpStatusCode: failure.httpStatusCode }),
+      ...extra,
+      ...(sink.turnId === undefined ? {} : { turnId: sink.turnId }),
+    };
+    this.#failSink(
+      sink,
+      new AgentPortError(code, failure.message, { stage, adapter: this.id, details }),
+    );
+  }
+
+  #touchIdle(live: LiveCodex, sink: CodexSink): void {
+    this.#clearIdle(sink);
+    if (sink.closed || live.turnIdleTimeoutMs <= 0) return;
+    sink.idleTimer = setTimeout(() => {
+      sink.idleTimer = undefined;
+      if (sink.closed) return;
+      this.#interrupt(live, sink);
+      const turnId = sink.turnId;
+      this.#failSink(
+        sink,
+        new AgentPortError(
+          "AGENTPORT_TURN_ABORTED",
+          `agentport/codex: turn idle for ${live.turnIdleTimeoutMs}ms`,
+          {
+            stage: "turn/idle",
+            adapter: this.id,
+            details: {
+              threadId: live.threadId,
+              ...(turnId === undefined ? {} : { turnId }),
+              idleTimeoutMs: live.turnIdleTimeoutMs,
+            },
+          },
+        ),
+      );
+    }, live.turnIdleTimeoutMs);
+  }
+
+  #clearIdle(sink: CodexSink): void {
+    if (sink.idleTimer === undefined) return;
+    clearTimeout(sink.idleTimer);
+    sink.idleTimer = undefined;
+  }
+
+  #finishSink(sink: CodexSink): void {
+    if (sink.closed) return;
+    sink.closed = true;
+    this.#clearIdle(sink);
+    sink.queue.end();
+  }
+
+  #failSink(sink: CodexSink, error: AgentPortError): void {
+    if (sink.closed) return;
+    sink.closed = true;
+    this.#clearIdle(sink);
+    sink.queue.fail(error);
+  }
+
+  /** Send one interrupt per turn id, bounded like every other request. */
+  #interrupt(live: LiveCodex, sink: CodexSink): void {
+    const turnId = sink.turnId;
+    if (turnId === undefined || sink.interruptSent === turnId) return;
+    sink.interruptSent = turnId;
+    void live.peer
+      .request(
+        "turn/interrupt",
+        { threadId: live.threadId, turnId },
+        { timeoutMs: live.requestTimeoutMs, label: "turn/interrupt" },
+      )
+      .catch(() => undefined);
+  }
+
+  async #startupFailure(
+    error: unknown,
+    stage: string,
+    launched: LaunchedCodex,
+  ): Promise<AgentPortError> {
+    const stderrTail = await launched.process.stderrTail().catch(() => "");
+    launched.peer.close();
+    await disposeManaged(launched.process).catch(() => undefined);
+    return await this.#enrichError(
+      error,
+      stage,
+      launched.command,
+      launched.cwd,
+      launched.process,
+      {},
+      stderrTail,
+    );
+  }
+
+  /**
+   * Attach the facts that make a startup failure actionable: which adapter and
+   * request failed, the command and cwd, and the product's stderr diagnosis.
+   */
+  async #enrichError(
+    error: unknown,
+    stage: string,
+    command: readonly string[],
+    cwd: string,
+    process: ManagedProcess,
+    extra: Readonly<Record<string, unknown>> = {},
+    capturedStderr?: string,
+  ): Promise<AgentPortError> {
+    const stderrTail = capturedStderr ?? (await process.stderrTail().catch(() => ""));
+    const base = isAgentPortError(error)
+      ? error
+      : new AgentPortError(
+          "AGENTPORT_PROTOCOL_ERROR",
+          error instanceof Error ? error.message : String(error),
+          {
+            stage,
+            adapter: this.id,
+            cause: error,
+          },
+        );
+    const commandLine = command.join(" ");
+    const details: Record<string, unknown> = {
+      ...base.details,
+      ...extra,
+      command: commandLine,
+      cwd,
+      ...(stderrTail === "" ? {} : { stderrTail }),
+    };
+    const context =
+      ` [adapter=${this.id} cwd=${cwd} command=${commandLine}` +
+      `${stderrTail === "" ? "" : ` stderr=${stderrTail}`}]`;
+    const cause = base.cause ?? (base === error ? undefined : error);
+    const startupStage =
+      stage === "initialize" || stage === "thread/start" || stage === "thread/resume";
+    const code =
+      base.code === "AGENTPORT_REQUEST_TIMEOUT" && startupStage
+        ? "AGENTPORT_STARTUP_TIMEOUT"
+        : base.code;
+    return new AgentPortError(code, `${base.message}${context}`, {
+      stage: base.stage ?? stage,
+      adapter: this.id,
+      details,
+      ...(cause === undefined ? {} : { cause }),
+    });
+  }
+
+  async #processExitError(
+    process: ManagedProcess,
+    command: readonly string[],
+    cwd: string,
+    outcome?: SubprocessOutcome,
+    cause?: unknown,
+  ): Promise<AgentPortError> {
+    const stderrTail = await process.stderrTail().catch(() => "");
+    const exit =
+      outcome === undefined
+        ? ""
+        : ` (code ${outcome.exitCode ?? "null"}, signal ${outcome.signal ?? "null"})`;
+    const message =
+      `agentport/codex: app-server exited${exit}` + (stderrTail === "" ? "" : `: ${stderrTail}`);
+    return new AgentPortError("AGENTPORT_PROCESS_EXIT", message, {
+      stage: "process",
+      adapter: this.id,
+      details: {
+        command: command.join(" "),
+        cwd,
+        ...(outcome === undefined ? {} : { exitCode: outcome.exitCode, signal: outcome.signal }),
+        ...(stderrTail === "" ? {} : { stderrTail }),
+      },
+      ...(cause === undefined ? {} : { cause }),
+    });
+  }
+}
+
+/** Project a Codex turn failure into the normalized terminal error surface. */
+function readTurnFailure(value: unknown, status: "failed" | "interrupted"): AgentPortTurnError {
+  const source = isObject(value) ? value : undefined;
+  const codexErrorInfo = source?.codexErrorInfo;
+  const httpStatusCode =
+    readHttpStatusCode(codexErrorInfo) ??
+    (source === undefined ? undefined : readNumber(source, "httpStatusCode"));
+  const message =
+    (source === undefined ? undefined : readString(source, "message")) ??
+    `agentport/codex: turn ${status}`;
+  const additionalDetails =
+    source === undefined ? undefined : readString(source, "additionalDetails");
+  const willRetry = source?.willRetry;
+  return {
+    message,
+    ...(codexErrorInfo === undefined ? {} : { codexErrorInfo }),
+    ...(additionalDetails === undefined ? {} : { additionalDetails }),
+    ...(typeof willRetry === "boolean" ? { willRetry } : {}),
+    ...(httpStatusCode === undefined ? {} : { httpStatusCode }),
+  };
+}
+
+function readHttpStatusCode(value: unknown, depth = 0): number | undefined {
+  if (depth > 3 || !isObject(value)) return undefined;
+  for (const key of ["httpStatusCode", "http_status_code", "statusCode"]) {
+    const status = readNumber(value, key);
+    if (status !== undefined) return status;
+  }
+  for (const nested of Object.values(value)) {
+    const status = readHttpStatusCode(nested, depth + 1);
+    if (status !== undefined) return status;
+  }
+  return undefined;
+}
+
+function readTimeout(value: number | undefined, fallback: number): number {
+  return value !== undefined && value > 0 ? value : fallback;
+}
+
+function readIdleTimeout(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  return value < 0 ? fallback : value;
 }
 
 function codexPolicy(mode: string | undefined): JsonObject {
@@ -490,6 +890,11 @@ function isObject(value: unknown): value is JsonObject {
 function readString(value: JsonObject, key: string): string | undefined {
   const field = value[key];
   return typeof field === "string" ? field : undefined;
+}
+
+function readNumber(value: JsonObject, key: string): number | undefined {
+  const field = value[key];
+  return typeof field === "number" && Number.isFinite(field) ? field : undefined;
 }
 
 function readPermission(value: string | undefined): "allow" | "reject" {

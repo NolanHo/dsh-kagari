@@ -4,15 +4,19 @@
  * A running child gets one heartbeat per interval (first after 10min, then
  * every 30min) when the parent has not collected it recently (default quiet
  * window 10min). The notice is
- * facts only: elapsed time, last activity, last tool, last assistant line and
- * accumulated usage. The first N notices wake the parent (followup when idle,
- * steer when running); after the wake budget they are injected without a wake.
+ * facts only: elapsed time, last activity, last tool, last assistant line,
+ * the last aborted turn's cause when one is recorded, and accumulated usage.
+ * The first N notices wake the parent (followup when idle, steer when running);
+ * after the wake budget they are injected without a wake.
  *
  * The plugin cannot suppress the framework's settlement notice; the heartbeat
  * covers the window before settlement. It reads the child's own session log
  * rather than the process-local agent registry: spawn delivers to the caller,
  * and a continuable child's later turns publish no manager lifecycle edge, so
  * the log is the only source every child shares (internal, AgentPort, resumed).
+ * Because `last activity` folds every event time, the AgentPort
+ * `plugin:agentport/activity` records emitted during a long reasoning turn keep
+ * the reported activity current without a separate probe.
  */
 
 import { lastTurnStart, readSuffix, settleTail } from "../lib/child-log.js";
@@ -52,16 +56,36 @@ function bound(text, max = 400) {
   return `${text.slice(0, max - 1)}…`;
 }
 
+/**
+ * Cancellation cause of an aborted turn, as recorded by `turn/end`.
+ * @param {object | undefined} reason - the turn-end reason.
+ * @returns {string | undefined} `user`, `parent`, `hook[: reason]`, `disposed`, or `legacy`.
+ */
+function abortCauseOf(reason) {
+  if (reason?.kind !== "aborted") return undefined;
+  const cause = reason.reason;
+  if (cause === null || typeof cause !== "object" || typeof cause.kind !== "string") {
+    return undefined;
+  }
+  if (cause.kind === "") return undefined;
+  if (cause.kind === "hook" && typeof cause.reason === "string" && cause.reason !== "") {
+    return `${cause.kind}: ${cause.reason}`;
+  }
+  return cause.kind;
+}
+
 /** Fold the facts a heartbeat needs from a child session log. */
 export function foldHeartbeat(events) {
   let lastTime;
   let lastTool;
   let lastAssistant = "";
   let usage;
+  let lastEnd;
   for (const event of events) {
     if (typeof event.time === "number") lastTime = event.time;
     if (event.type === "tool/call" && typeof event.data?.name === "string")
       lastTool = event.data.name;
+    if (event.type === "turn/end") lastEnd = event;
     if (event.type === "assistant/message") {
       const text = textOf(event.data?.message?.content);
       if (text !== "") lastAssistant = text;
@@ -75,11 +99,21 @@ export function foldHeartbeat(events) {
       }
     }
   }
+  const lastEndReason = lastEnd?.data?.reason;
+  const lastEndKind =
+    lastEnd === undefined
+      ? undefined
+      : typeof lastEndReason?.kind === "string"
+        ? lastEndReason.kind
+        : "unknown";
+  const abortCause = abortCauseOf(lastEndReason);
   return {
     lastTime,
     lastTool,
     lastAssistant: bound(lastAssistant),
     usage,
+    ...(lastEndKind === undefined ? {} : { lastEndKind }),
+    ...(abortCause === undefined ? {} : { abortCause }),
   };
 }
 
@@ -104,6 +138,7 @@ export function buildHeartbeat(record, folded, now, randomId) {
       : [`- last activity: ${Math.max(0, Math.round((now - folded.lastTime) / 1000))}s ago`]),
     ...(folded.lastTool === undefined ? [] : [`- last tool: ${folded.lastTool}`]),
     ...(folded.lastAssistant === "" ? [] : [`- last assistant line: ${folded.lastAssistant}`]),
+    ...(folded.abortCause === undefined ? [] : [`- last abort cause: ${folded.abortCause}`]),
     ...(folded.usage === undefined
       ? []
       : [
@@ -129,6 +164,15 @@ export function mergeFacts(previous, next) {
   for (const [key, value] of Object.entries(next?.usage ?? {})) {
     if (typeof value === "number" && Number.isFinite(value)) usage[key] = (usage[key] ?? 0) + value;
   }
+  // A window that carries a turn end supersedes the previous abort cause: a
+  // completed turn clears it, an aborted one replaces it. A window with no end
+  // edge keeps whatever the earlier windows recorded.
+  let abortCause;
+  if (next?.lastEndKind !== undefined) {
+    abortCause = next.abortCause;
+  } else {
+    abortCause = next?.abortCause ?? previous?.abortCause;
+  }
   return {
     ...(next?.lastTime === undefined && previous?.lastTime === undefined
       ? {}
@@ -142,6 +186,8 @@ export function mergeFacts(previous, next) {
           lastAssistant:
             (next?.lastAssistant ?? "") === "" ? previous.lastAssistant : next.lastAssistant,
         }),
+    ...(abortCause === undefined ? {} : { abortCause }),
+    ...(next?.lastEndKind === undefined ? {} : { lastEndKind: next.lastEndKind }),
     ...(Object.keys(usage).length === 0 ? {} : { usage }),
   };
 }

@@ -1,13 +1,19 @@
 import { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { SessionEvent } from "@deepseek-ai/dsh-session";
-import { Session, SessionId } from "@deepseek-ai/dsh-session";
+import { pluginRecordOf, Session, SessionId } from "@deepseek-ai/dsh-session";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentPortError } from "../src/error.ts";
 import { AgentPortService } from "../src/service.ts";
-import type { ExternalAdapter, ExternalEvent, ExternalSession } from "../src/types.ts";
+import type {
+  AgentPortActivityRecord,
+  ExternalAdapter,
+  ExternalEvent,
+  ExternalSession,
+} from "../src/types.ts";
 
 const cleanup: string[] = [];
 
@@ -463,7 +469,7 @@ describe("AgentPortService", () => {
       outcome: "failure",
       stopReason: "aborted",
       output: "partial",
-      failure: { message: "child was interrupted" },
+      failure: { message: "child was interrupted: user" },
     });
     expect(service.interrupt(parent, started.childId)).toBe(false);
   });
@@ -507,5 +513,308 @@ describe("AgentPortService", () => {
       output: "",
       failure: { message: "child produced no closing text" },
     });
+  });
+});
+
+interface IsolatedService {
+  readonly service: AgentPortService;
+  readonly parent: Agent;
+  readonly childSession: Session;
+  start(adapter: ExternalAdapter): Promise<string>;
+}
+
+/** Minimal service host for one child transcript and one fake adapter. */
+async function isolatedService(adapter: ExternalAdapter): Promise<IsolatedService> {
+  const home = await mkdtemp(join(tmpdir(), "agentport-isolated-"));
+  cleanup.push(home);
+  vi.stubEnv("DSH_HOME", home);
+  const parentSession = new FakeSession();
+  const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
+  const childSession = Session.create(SessionId(`child-isolated-${++fakeSessionCount}`));
+  const ctx = new Context();
+  ctx.provide("sessions", {
+    prepare: () => childSession,
+    enter: () => () => undefined,
+    announce: () => undefined,
+  });
+  ctx.provide("sessionPersistence", {
+    async create() {
+      return { async close() {}, async flush() {} };
+    },
+  });
+  ctx.provide("agents", { register: () => () => undefined });
+  const service = new AgentPortService(ctx, 2, new Map([[adapter.id, adapter]]), () => ({
+    command: adapter.id,
+    args: [],
+    env: {},
+  }));
+  await service.init();
+  return {
+    service,
+    parent,
+    childSession,
+    start: async (target: ExternalAdapter) => {
+      const started = await service.start({
+        adapter: target,
+        runtime: { command: target.id, args: [], env: {} },
+        parent,
+        task: "task",
+        label: target.id,
+      });
+      return started.childId;
+    },
+  };
+}
+
+/** Adapter that streams one thinking delta, then waits for cancellation. */
+function hangingAdapter(): ExternalAdapter {
+  return {
+    id: "hang",
+    label: "Hang",
+    async available() {
+      return true;
+    },
+    async start() {
+      return { remoteId: "remote-hang", cwd: "/tmp" };
+    },
+    async *prompt(_session, _content, signal) {
+      yield { kind: "thinking_delta", text: "partial" };
+      const aborted = Promise.withResolvers<void>();
+      if (signal.aborted) aborted.resolve();
+      else signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+      await aborted.promise;
+    },
+    async cancel() {},
+    async dispose() {},
+  };
+}
+
+function activityRecordOf(event: SessionEvent): AgentPortActivityRecord | undefined {
+  const record = pluginRecordOf(event);
+  if (record?.type !== "plugin:agentport/activity") return undefined;
+  const data = record.data;
+  if (data === null || typeof data !== "object" || !("at" in data) || !("kind" in data)) {
+    return undefined;
+  }
+  const { at, kind } = data;
+  if (typeof at !== "number") return undefined;
+  if (kind === "text" || kind === "thinking" || kind === "tool") return { at, kind };
+  return undefined;
+}
+
+function activityRecords(session: Session): readonly AgentPortActivityRecord[] {
+  return session.snapshotEvents().flatMap((event) => {
+    const record = activityRecordOf(event);
+    return record === undefined ? [] : [record];
+  });
+}
+
+function turnEndReasons(session: Session): readonly unknown[] {
+  return session
+    .snapshotEvents()
+    .flatMap((event) => (event.type === "turn/end" ? [event.data.reason] : []));
+}
+
+async function waitFor(condition: () => boolean, description: string): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (condition()) return;
+    const delay = Promise.withResolvers<void>();
+    setTimeout(delay.resolve, 5);
+    await delay.promise;
+  }
+  throw new Error(`timed out waiting for ${description}`);
+}
+
+describe("AgentPortService activity and turn causes", () => {
+  it("appends at most one activity record per 10 seconds, only while the turn is active", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    const firstGate = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const textConsumed = Promise.withResolvers<void>();
+    const adapter: ExternalAdapter = {
+      id: "activity",
+      label: "Activity",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-activity", cwd: "/tmp" };
+      },
+      async *prompt() {
+        yield { kind: "thinking_delta", text: "think" };
+        await firstGate.promise;
+        yield { kind: "text_delta", text: "text" };
+        textConsumed.resolve();
+        await secondGate.promise;
+        yield { kind: "tool_start", id: "tool-1", name: "bash", input: {} };
+        yield { kind: "tool_end", id: "tool-1", output: "ok", isError: false };
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    await waitFor(() => activityRecords(h.childSession).length === 1, "first activity record");
+    expect(activityRecords(h.childSession)[0]).toEqual({ at: 1_000_000, kind: "thinking" });
+
+    // A second event inside the throttle window is suppressed.
+    vi.setSystemTime(1_005_000);
+    firstGate.resolve();
+    await textConsumed.promise;
+    expect(activityRecords(h.childSession)).toHaveLength(1);
+
+    // Crossing the window emits one record for the tool activity.
+    vi.setSystemTime(1_010_000);
+    secondGate.resolve();
+    await h.service.get(childId)!.agent.whenIdle();
+    expect(activityRecords(h.childSession).map((record) => record.kind)).toEqual([
+      "thinking",
+      "tool",
+    ]);
+    expect(activityRecords(h.childSession).map((record) => record.at)).toEqual([
+      1_000_000, 1_010_000,
+    ]);
+
+    const events = h.childSession.snapshotEvents();
+    const lastActivity = events.findLastIndex(
+      (event) => pluginRecordOf(event)?.type === "plugin:agentport/activity",
+    );
+    const lastTurnEnd = events.findLastIndex((event) => event.type === "turn/end");
+    expect(lastActivity).toBeGreaterThanOrEqual(0);
+    expect(lastActivity).toBeLessThan(lastTurnEnd);
+
+    // A follow-up that starts inside the previous turn's 10s window still
+    // records its first activity, because throttling resets per turn.
+    await h.service.send(h.parent, childId, [{ type: "text", text: "again" }]);
+    await h.service.get(childId)!.agent.whenIdle();
+    expect(activityRecords(h.childSession).map((record) => record.kind)).toEqual([
+      "thinking",
+      "tool",
+      "thinking",
+    ]);
+    const afterSecondTurn = h.childSession.snapshotEvents();
+    const secondTurnStart = afterSecondTurn.findLastIndex((event) => event.type === "turn/start");
+    const freshActivity = afterSecondTurn.findLastIndex(
+      (event) => pluginRecordOf(event)?.type === "plugin:agentport/activity",
+    );
+    expect(freshActivity).toBeGreaterThan(secondTurnStart);
+    await h.service.disposeAll();
+  });
+
+  it("preserves user, parent, hook, and disposed cancellation causes on turn/end", async () => {
+    const cases: ReadonlyArray<{
+      readonly cause: { readonly kind: string; readonly reason?: string };
+      readonly cancel: (h: IsolatedService, childId: string) => void | Promise<void>;
+    }> = [
+      {
+        cause: { kind: "user" },
+        cancel: (h, childId) => {
+          expect(h.service.interrupt(h.parent, childId)).toBe(true);
+        },
+      },
+      {
+        cause: { kind: "parent" },
+        cancel: (h, childId) => h.service.cancel(h.parent, childId),
+      },
+      {
+        cause: { kind: "hook", reason: "policy" },
+        cancel: (h, childId) => {
+          h.service.get(childId)!.agent.cancel({ kind: "hook", reason: "policy" });
+        },
+      },
+      {
+        cause: { kind: "disposed" },
+        cancel: async (h, childId) => {
+          await h.service.get(childId)!.agent.dispose();
+        },
+      },
+    ];
+    for (const testCase of cases) {
+      const adapter = hangingAdapter();
+      const h = await isolatedService(adapter);
+      const childId = await h.start(adapter);
+      await waitFor(
+        () => h.service.get(childId)?.agent.status === "running",
+        `${testCase.cause.kind} turn to start`,
+      );
+      await testCase.cancel(h, childId);
+      await h.service.get(childId)!.agent.whenIdle();
+      expect(turnEndReasons(h.childSession).at(-1)).toEqual({
+        kind: "aborted",
+        reason: testCase.cause,
+      });
+      await h.service.disposeAll();
+    }
+  });
+
+  it("maps a failed or interrupted adapter turn_end to a terminal error", async () => {
+    const cases = [
+      { stopReason: "failed", code: "AGENTPORT_TURN_FAILED" },
+      { stopReason: "interrupted", code: "AGENTPORT_TURN_ABORTED" },
+    ] as const;
+    for (const testCase of cases) {
+      const message = `${testCase.stopReason} by product`;
+      const adapter = fakeAdapter([
+        { kind: "text_delta", text: "partial" },
+        {
+          kind: "turn_end",
+          stopReason: testCase.stopReason,
+          error: { message, httpStatusCode: 503 },
+        },
+      ]);
+      const h = await isolatedService(adapter);
+      const childId = await h.start(adapter);
+      await h.service.get(childId)!.agent.whenIdle();
+      const result = await h.service.wait(h.parent, childId, 1_000);
+      expect(result.terminal).toMatchObject({
+        outcome: "failure",
+        stopReason: "error",
+        output: "partial",
+        failure: { message },
+      });
+      expect(turnEndReasons(h.childSession).at(-1)).toMatchObject({
+        kind: "error",
+        error: { message, code: testCase.code, status: 503 },
+      });
+      await h.service.disposeAll();
+    }
+  });
+
+  it("keeps an adapter-thrown AgentPortError code on the failed turn", async () => {
+    const adapter: ExternalAdapter = {
+      id: "typed-failure",
+      label: "Typed failure",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-typed", cwd: "/tmp" };
+      },
+      prompt() {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next(): Promise<IteratorResult<ExternalEvent>> {
+                throw new AgentPortError("AGENTPORT_TURN_FAILED", "product failed", {
+                  adapter: "typed-failure",
+                });
+              },
+            };
+          },
+        };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    await h.service.get(childId)!.agent.whenIdle();
+    expect(turnEndReasons(h.childSession).at(-1)).toMatchObject({
+      kind: "error",
+      error: { message: "product failed", code: "AGENTPORT_TURN_FAILED" },
+    });
+    await h.service.disposeAll();
   });
 });

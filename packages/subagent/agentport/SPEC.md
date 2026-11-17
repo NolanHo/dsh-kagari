@@ -13,7 +13,10 @@
 Implemented contract for the provider implementation. The model-visible tool
 surface described in the historical sections is no longer registered; see the
 note above and `README.md`. The external child-session, registry, capacity, and
-cold-resume mechanics remain current.
+cold-resume mechanics remain current. Codex dispatch hardening is specified in
+the section below and owned by
+[`../../../.specs/agentport-hardening/spec.md`](../../../.specs/agentport-hardening/spec.md);
+that file tracks its implementation status.
 
 ## Documentation and provenance policy
 
@@ -477,10 +480,30 @@ Output:
 | `agentport/cwd-invalid`                 | cwd missing or not a directory                                                                                                          |
 | `agentport/native-provider-unavailable` | spawn/fork provider not registered                                                                                                      |
 
+Codex dispatch failures use a typed `AgentPortError` (`src/error.ts`) in
+addition to the user-facing messages above:
+
+| `AgentPortErrorCode`        | When                                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------- |
+| `AGENTPORT_STARTUP_TIMEOUT` | process start or app-server initialization exceeded its deadline                            |
+| `AGENTPORT_REQUEST_TIMEOUT` | a labeled JSON-RPC request exceeded its deadline                                            |
+| `AGENTPORT_PROCESS_EXIT`    | the product process exited while a request or turn was active                               |
+| `AGENTPORT_JSON_RPC_ERROR`  | the peer returned a JSON-RPC error frame                                                    |
+| `AGENTPORT_TURN_FAILED`     | `turn/completed` reported `failed`, or a standalone `error` arrived with `willRetry: false` |
+| `AGENTPORT_TURN_ABORTED`    | the turn ended as aborted                                                                   |
+| `AGENTPORT_PROTOCOL_ERROR`  | the peer violated the expected message shape                                                |
+| `AGENTPORT_CAPACITY`        | admission refused a start                                                                   |
+
+`details` may carry `command`, `cwd`, `exitCode`, `stderrTail`, `threadId`,
+`turnId`, `jsonRpcCode`, `jsonRpcData`, `codexErrorInfo`, and `httpStatusCode`;
+`stage` and `adapter` are included when the failure has them. Credentials never
+enter `details`.
+
 A capacity failure is one error whose message names the limit, the resident
 count, one line per resident (`childId`, `status`, `idleMs`, `label`,
 `adapter`), the `agentport_release({ childId })` command, and the configured
-adapter and harness ids:
+adapter and harness ids. With per-adapter capacity, the limit names both the
+adapter's configured ceiling and the global ceiling:
 
 ```text
 agentport: concurrency limit reached (2 live children)
@@ -495,6 +518,96 @@ configured adapters: omp, dsh; harnesses: reviewer
 All failures happen before a process or child session is published unless the
 host has already accepted the activation; rollback remains the host's
 responsibility.
+
+## Codex dispatch hardening
+
+The rules below are the dispatch contract for the Codex adapter. The failure
+catalog, rationale, and workstream ownership live in
+[`../../../.specs/agentport-hardening/spec.md`](../../../.specs/agentport-hardening/spec.md);
+this section records only the interfaces AgentPort owns.
+
+### Timing
+
+- `providers.<id>.timeoutMs` — startup and JSON-RPC request deadline, applied to
+  `initialize`, `thread/start`, and `thread/resume`.
+- `providers.codex.turnStartTimeoutMs` — deadline for the `turn/start`
+  acknowledgement; default `60000`.
+- `providers.codex.turnIdleTimeoutMs` — inactivity deadline after the turn
+  starts; default `900000`, `0` disables. Any Codex notification or delta
+  resets it; on expiry the sink fails and `turn/interrupt` is sent when a turn
+  id is known.
+- There is no single total-turn deadline.
+
+`JsonRpcPeer.request(method, params, options)` accepts
+`{ signal, timeoutMs, label }`; omitting options keeps the previous behavior. A
+request deadline rejects with a typed `AgentPortError` whose `stage` is the
+request label and whose `details` carry the adapter, command, cwd, and stderr
+tail.
+
+### Turn terminal semantics
+
+- `turn/completed` with `status: "failed"` or `"interrupted"` is a terminal
+  `AgentPortError`, not a completed turn; `turn.error`, `codexErrorInfo`, and
+  the HTTP status are preserved.
+- A standalone `error` notification with `willRetry: false` is the same
+  terminal failure.
+- A turn with no assistant output but a Codex-supplied error is a failure, never
+  a success.
+- A process exit during an active prompt rejects it with
+  `AGENTPORT_PROCESS_EXIT` (stderr tail included), and `BridgeAgent` records a
+  failed turn so the parent can collect it; the prompt queue never waits
+  indefinitely in `EventQueue.next()`.
+- A successful spawn means the Codex thread was created, not that the first
+  turn ran or succeeded.
+- Aborting before the `turn/start` response records the abort and sends
+  `turn/interrupt` once the turn id is known; aborting later cancels
+  immediately.
+- `turn/end` aborted preserves the cancellation cause (`user`, `parent`,
+  `hook`, or `disposed`).
+
+### Activity record
+
+```ts
+interface AgentPortActivityRecord {
+  readonly at: number;
+  readonly kind: "text" | "thinking" | "tool";
+}
+
+declare module "@deepseek-ai/dsh-session/types" {
+  interface PluginRecordMap {
+    "plugin:agentport/activity": AgentPortActivityRecord;
+  }
+}
+```
+
+`BridgeAgent` appends at most one record per 10 seconds within an active turn
+and at least one event has arrived, and none after the turn ends. The first
+activity of a new turn records immediately, so a follow-up start refreshes the
+idle clock without waiting for the previous turn's throttle window. The record
+is not model-visible. KAGARI's `subagent_read` and heartbeat fold session-event
+times, so these records reset their idle clock; that consumer is documented in
+[the KAGARI README](../../bundles/kagari/README.md#审查与模型) and no parallel
+liveness service is added here.
+
+### Per-adapter capacity
+
+`providers.<id>.maxConcurrent` is an optional positive integer no greater than
+the global `maxConcurrent`; an invalid value fails plugin load with
+`agentport/max-concurrent-invalid`. A start reserves a slot for its adapter
+before launching; the global limit remains the process-wide ceiling. Capacity
+errors name the adapter limit, the global limit, and every resident. Admission
+stays immediate-reject; there is no unbounded queue.
+
+### Role channels
+
+AgentPort receives a role envelope through `agentOptions.agentport`
+(`systemPrompt`, `appendSystemPrompt`) and validates it against the adapter
+capability table, unchanged. External role rendering is therefore unchanged;
+KAGARI still rejects `channel: system` for an external child. The native-role
+fallback — rendering into the user prompt when the native provider lacks the
+requested system or append slot — belongs to KAGARI's `spawn` renderer and is
+documented in
+[the KAGARI README](../../bundles/kagari/README.md#审查与模型).
 
 ## Implementation slices
 

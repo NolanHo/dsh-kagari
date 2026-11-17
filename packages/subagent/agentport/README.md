@@ -73,10 +73,12 @@ scheduler tool surface (spawn / send_message / subagent_read / interrupt / list)
 
 ## Residency and capacity
 
-`maxConcurrent` bounds resident product processes, not durable children.
-Admission is serialized and reserves a slot before a product process starts, so
-concurrent starts and cold resumes cannot oversubscribe the pool; a process that
-is still shutting down can briefly overlap its replacement. A child releases its
+`maxConcurrent` at the config root bounds resident product processes, not
+durable children. `providers.<id>.maxConcurrent` adds a per-adapter ceiling: a
+positive integer no greater than the global limit. Admission is serialized and
+reserves a slot for the adapter before a product process starts, so concurrent
+starts and cold resumes cannot oversubscribe either limit; a process that is
+still shutting down can briefly overlap its replacement. A child releases its
 process in three cases:
 
 - its host-managed activation closes (the host disposes the run after the turn
@@ -92,8 +94,10 @@ process. A cold resume starts a product process too, so it competes for the
 same slots: when the pool is full, an idle child is released first. A child
 with an active turn, an inbox with pending work, or a send that has not reached
 it yet is never evicted; when every resident child is busy, admission fails
-with an error that names the limit, every resident (`childId`, `status`,
-`idleMs`, `label`, `adapter`), and the configured adapters and harnesses:
+immediately rather than queueing without bound. The error names the configured
+limit (the adapter's limit and the global ceiling), every resident (`childId`,
+`status`, `idleMs`, `label`, `adapter`), and the configured adapters and
+harnesses:
 
 ```text
 agentport: concurrency limit reached (1 live children)
@@ -113,6 +117,59 @@ process when the activation closes.
 | `omp`    | `omp --mode rpc` (native JSONL RPC) | OMP session file; `--resume` | RPC `abort`; allow/reject UI requests                                                         |
 | `codex`  | official `codex app-server --stdio` | `threadId`; `thread/resume`  | `never` / `approve-for-me` / `dangerously-bypass-approvals-and-sandbox`; app-server approvals |
 | `claude` | official Claude Agent SDK           | SDK `session_id`; SDK resume | `dontAsk` / `acceptEdits` / `auto` / `plan` / `bypassPermissions`; unattended dialog denial   |
+
+## Codex timeouts and turn failures
+
+Every Codex app-server JSON-RPC request is bounded. `providers.codex.timeoutMs`
+is the startup/request deadline for `initialize`, `thread/start`, and
+`thread/resume`. `turnStartTimeoutMs` (default `60000`) bounds the `turn/start`
+acknowledgement, and `turnIdleTimeoutMs` (default `900000`; `0` disables) bounds
+inactivity after the turn starts, resetting on every Codex notification or
+delta. There is deliberately no single total-turn deadline.
+
+A successful spawn means the Codex thread was created. It does **not** mean the
+first turn ran or succeeded; the turn outcome is reported separately:
+
+- `turn/completed` with `status: "failed"` or `"interrupted"` is a terminal
+  error that preserves the `turn.error` details.
+- A standalone `error` notification with `willRetry: false` is a terminal
+  error.
+- A completed turn that produced no assistant output but carried an error is
+  reported as a failure, never as a successful completion.
+- A process exit after `turn/start` rejects the active prompt and records a
+  failed turn with the stderr tail; a reader cannot wait forever for a
+  `turn/end` that will not arrive.
+- Aborting before the `turn/start` response still sends `turn/interrupt` once
+  the turn id is known; aborting later cancels immediately.
+- `turn/end` abort preserves the cancellation cause: `user`, `parent`, `hook`,
+  or `disposed`.
+
+Timeouts, startup errors, JSON-RPC error frames, process exits, and failed turns
+are `AgentPortError` failures. The message and `details` name the adapter, the
+stage or request label, command, cwd, thread and turn ids, exit code, stderr
+tail, and the JSON-RPC `code`/`data` where available; credentials are never
+included. The error codes and fields are in [SPEC.md](SPEC.md#error-contract);
+the design rules are owned by
+[.specs/agentport-hardening/spec.md](../../../.specs/agentport-hardening/spec.md).
+
+## Activity records
+
+While a turn is active and at least one event has arrived, `BridgeAgent`
+appends at most one non-model-visible `plugin:agentport/activity` record per 10
+seconds within that turn; the first activity of a new turn records immediately.
+The child session log receives:
+
+```ts
+{ at: number, kind: "text" | "thinking" | "tool" }
+```
+
+It stops at turn end and never enters model history. These records give
+KAGARI's event-time folds a durable signal during long Codex reasoning, so
+`subagent_read` and the heartbeat do not treat a healthy turn as idle; the
+consumer side is documented in the
+[KAGARI README](../../bundles/kagari/README.md). Throttling and idle-reset
+rules live in
+[.specs/agentport-hardening/spec.md](../../../.specs/agentport-hardening/spec.md).
 
 ## Install
 
@@ -134,7 +191,7 @@ For a regular package install later, the bundle patch is declared in
 - id: agentport
   config:
     idleTimeoutMs: 600000 # release an idle resident process; 0 disables
-    maxConcurrent: 8 # resident product processes; idle children are evicted first
+    maxConcurrent: 8 # global resident product processes; idle children are evicted first
     permission: reject # default; set allow to auto-approve product prompts
     providers:
       omp:
@@ -143,10 +200,15 @@ For a regular package install later, the bundle patch is declared in
         args: ["--mode", "rpc"]
         model: gpt-6.1-sol
         allowedModels: [deepseek-flash, gpt-6.1-sol, claude-opus-5.5]
+        maxConcurrent: 4 # per-adapter ceiling; must not exceed the global limit
       codex:
         enabled: true # opt-in; omitted/false hides an installed Codex
         command: codex
         args: ["app-server", "--stdio"]
+        maxConcurrent: 2
+        timeoutMs: 60000 # initialize / thread start / thread resume deadline
+        turnStartTimeoutMs: 60000 # turn/start acknowledgement; default 60000
+        turnIdleTimeoutMs: 900000 # turn inactivity before failure; default 900000, 0 disables
       claude:
         enabled: true # opt-in; omitted/false hides an installed Claude
         permissionMode: auto
@@ -191,7 +253,13 @@ error, never a silently ignored option.
 
 Provider entries are optional. An adapter is offered only when it is enabled
 and its executable is found on `PATH`. Each provider also accepts
-`disposeGraceMs` for the subprocess termination grace (default `3000`).
+`disposeGraceMs` for the subprocess termination grace (default `3000`) and
+`maxConcurrent` for a per-adapter resident ceiling; the ceiling must be a
+positive integer no greater than the global `maxConcurrent` (an invalid value
+fails plugin load with `agentport/max-concurrent-invalid`). `timeoutMs` is the
+startup/request deadline. Codex additionally reads `turnStartTimeoutMs` and
+`turnIdleTimeoutMs`; see
+[Codex timeouts and turn failures](#codex-timeouts-and-turn-failures).
 `codexPath` (or `CODEX_BIN`) pins the official Codex wrapper binary; otherwise
 `command` on `PATH` is used.
 

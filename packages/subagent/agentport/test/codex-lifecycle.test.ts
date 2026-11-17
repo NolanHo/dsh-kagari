@@ -1,0 +1,615 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { once } from "node:events";
+import { watch } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Context } from "@deepseek-ai/cordis";
+import type { SubprocessOutcome } from "@deepseek-ai/dsh-subprocess";
+import { describe, expect, it } from "vitest";
+import { CodexAdapter } from "../src/adapters/codex.ts";
+import { Config, resolveProviderOptions } from "../src/config.ts";
+import { isAgentPortError } from "../src/error.ts";
+import type { ExternalEvent, ProviderRuntimeOptions } from "../src/types.ts";
+
+/**
+ * A stand-in Codex app-server. It speaks newline-delimited JSON-RPC and selects
+ * one failure/lifecycle script from FAKE_CODEX_MODE.
+ *
+ * The script's real timers are deliberate: fake timers cannot drive a
+ * separately spawned executable, and every scenario settles in milliseconds.
+ */
+const FAKE_APP_SERVER = `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const mode = process.env.FAKE_CODEX_MODE || "completed";
+const label = process.env.FAKE_CODEX_LABEL || "default";
+const logPath = process.env.FAKE_CODEX_LOG;
+const log = (line) => { if (logPath) appendFileSync(logPath, line + "\\n"); };
+if (process.env.FAKE_CODEX_STDERR) process.stderr.write(process.env.FAKE_CODEX_STDERR + "\\n");
+
+let threadCounter = 0;
+let serverCounter = 0;
+const serverRequests = new Map();
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
+
+const afterTurnStart = (threadId) => {
+  if (mode === "failed") {
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
+      id: "turn-1", status: "failed", error: {
+        message: "model exploded",
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 404 } },
+        additionalDetails: "upstream detail",
+      },
+    } } });
+    return;
+  }
+  if (mode === "interrupted") {
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
+      id: "turn-1", status: "interrupted",
+    } } });
+    return;
+  }
+  if (mode === "exit-after-turn") {
+    setTimeout(() => {
+      process.stderr.write("fake app-server: transport broke\\n");
+      process.exit(3);
+    }, 10);
+    return;
+  }
+  if (mode === "idle") {
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: "turn-1" } } });
+    return;
+  }
+  if (mode === "retry") {
+    let attempt = 0;
+    const timer = setInterval(() => {
+      attempt += 1;
+      if (attempt <= 4) {
+        send({ jsonrpc: "2.0", method: "error", params: {
+          threadId, turnId: "turn-1", willRetry: true,
+          error: {
+            message: "Reconnecting... " + attempt + "/10",
+            codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 404 } },
+          },
+        } });
+        return;
+      }
+      clearInterval(timer);
+      send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
+        id: "turn-1", status: "failed", error: {
+          message: "model unavailable",
+          codexErrorInfo: "usageLimitExceeded",
+          additionalDetails: "quota exhausted",
+        },
+      } } });
+    }, 50);
+    return;
+  }
+  if (mode === "error-false") {
+    send({ jsonrpc: "2.0", method: "error", params: {
+      threadId, turnId: "turn-1", willRetry: false,
+      error: {
+        message: "bad model",
+        codexErrorInfo: "usageLimitExceeded",
+        additionalDetails: "check model alias",
+      },
+    } });
+    return;
+  }
+  if (mode === "permission") {
+    const id = "srv_" + (++serverCounter);
+    serverRequests.set(id, { threadId, label, mode });
+    send({ jsonrpc: "2.0", id, method: "item/commandExecution/requestApproval", params: {
+      threadId, itemId: "item-1", command: "rm -rf /tmp/none",
+    } });
+    return;
+  }
+  send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
+    id: "turn-1", status: "completed",
+  } } });
+};
+
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  let frame;
+  try { frame = JSON.parse(line); } catch { return; }
+  if (typeof frame.method === "string") {
+    log("request " + frame.method + " " + JSON.stringify(frame.params || null));
+  } else if (frame.id !== undefined && serverRequests.has(frame.id)) {
+    const info = serverRequests.get(frame.id);
+    serverRequests.delete(frame.id);
+    log("decision " + info.threadId + " " + info.label + " " + JSON.stringify(frame.result));
+    if (info.mode === "permission") {
+      send({ jsonrpc: "2.0", method: "turn/completed", params: {
+        threadId: info.threadId, turn: { id: "turn-1", status: "completed" },
+      } });
+    }
+    return;
+  }
+
+  switch (frame.method) {
+    case "initialize":
+      if (mode === "stall-initialize") return;
+      send({ jsonrpc: "2.0", id: frame.id, result: { userAgent: "fake-codex" } });
+      return;
+    case "initialized":
+      return;
+    case "thread/start": {
+      if (mode === "stall-thread") return;
+      const id = "thread-" + process.pid + "-" + (++threadCounter);
+      send({ jsonrpc: "2.0", id: frame.id, result: { thread: { id } } });
+      return;
+    }
+    case "thread/resume": {
+      send({ jsonrpc: "2.0", id: frame.id, result: { thread: { id: frame.params.threadId } } });
+      return;
+    }
+    case "turn/start": {
+      if (mode === "stall-turn") return;
+      const threadId = frame.params.threadId;
+      const delay = mode === "abort-before-id" ? 1_000 : 0;
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", id: frame.id, result: { turn: { id: "turn-1" } } });
+        afterTurnStart(threadId);
+      }, delay);
+      return;
+    }
+    case "turn/interrupt":
+      if (mode === "abort-before-id") {
+        send({ jsonrpc: "2.0", method: "turn/completed", params: {
+          threadId: frame.params.threadId,
+          turn: { id: frame.params.turnId, status: "interrupted" },
+        } });
+      }
+      return;
+    default:
+      return;
+  }
+});
+`;
+
+interface Harness {
+  readonly ctx: Context;
+  readonly dir: string;
+  readonly logPath: string;
+  readonly options: ProviderRuntimeOptions;
+  cleanup(): Promise<void>;
+}
+
+interface FakeSpawnSpec {
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+async function harness(extraEnv: Readonly<Record<string, string>> = {}): Promise<Harness> {
+  const dir = await mkdtemp(join(tmpdir(), "agentport-codex-test-"));
+  const scriptPath = join(dir, "app-server.mjs");
+  const logPath = join(dir, "rpc.log");
+  await writeFile(scriptPath, FAKE_APP_SERVER);
+  const children: ChildProcessWithoutNullStreams[] = [];
+  const ctx = new Context();
+  ctx.provide("subprocess", {
+    spawn(spec: FakeSpawnSpec) {
+      const [command, ...args] = spec.argv;
+      if (command === undefined) throw new Error("fake subprocess: empty argv");
+      const child = spawn(command, args, {
+        cwd: spec.cwd,
+        env: { ...process.env, ...spec.env, FAKE_CODEX_LOG: logPath, ...extraEnv },
+      });
+      children.push(child);
+      const chunks: Buffer[] = [];
+      child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
+      const exited = Promise.withResolvers<SubprocessOutcome>();
+      child.once("close", (code, signal) => exited.resolve({ exitCode: code, signal }));
+      const done = exited.promise;
+      return {
+        stdin: child.stdin,
+        stdout: child.stdout,
+        stderr: child.stderr,
+        collected: {
+          stderr: {
+            readFrom: async () => ({ text: Buffer.concat(chunks).toString("utf8") }),
+          },
+        },
+        done,
+        terminate: () => {
+          child.kill("SIGTERM");
+        },
+        waitForExit: async () => {
+          await done;
+          return true;
+        },
+      };
+    },
+  } as never);
+  return {
+    ctx,
+    dir,
+    logPath,
+    options: {
+      command: process.execPath,
+      args: [scriptPath],
+      codexPath: process.execPath,
+      env: {},
+      timeoutMs: 10_000,
+      turnStartTimeoutMs: 2_000,
+      turnIdleTimeoutMs: 0,
+    },
+    async cleanup() {
+      for (const child of children) {
+        if (child.exitCode === null && !child.killed) child.kill("SIGKILL");
+      }
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+const PROMPT = [{ type: "text" as const, text: "hello" }];
+
+function optionsFor(
+  h: Harness,
+  mode: string,
+  overrides: Partial<ProviderRuntimeOptions> = {},
+): ProviderRuntimeOptions {
+  return { ...h.options, env: { FAKE_CODEX_MODE: mode }, ...overrides };
+}
+
+async function collect(
+  iterable: AsyncIterable<ExternalEvent>,
+): Promise<{ events: ExternalEvent[]; error?: Error }> {
+  const events: ExternalEvent[] = [];
+  try {
+    for await (const event of iterable) events.push(event);
+    return { events };
+  } catch (error) {
+    return {
+      events,
+      error: isAgentPortError(error) ? error : new Error(String(error)),
+    };
+  }
+}
+
+async function readLog(h: Harness): Promise<string> {
+  return await readFile(h.logPath, "utf8").catch(() => "");
+}
+
+/** Wait for the fake server to record a frame without polling on real timers. */
+async function waitForLog(h: Harness, text: string): Promise<void> {
+  const watcher = watch(h.logPath);
+  try {
+    for (;;) {
+      if ((await readLog(h)).includes(text)) return;
+      await once(watcher, "change");
+    }
+  } finally {
+    watcher.close();
+  }
+}
+
+describe("Codex lifecycle failures", () => {
+  it("bounds initialize with timeoutMs and reports the startup context", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "stall-initialize", {
+        timeoutMs: 5_000,
+        env: { FAKE_CODEX_MODE: "stall-initialize", FAKE_CODEX_STDERR: "initialize stalled" },
+      });
+      const start = adapter.start(options, h.dir);
+      await expect(start).rejects.toMatchObject({
+        code: "AGENTPORT_STARTUP_TIMEOUT",
+        stage: "initialize",
+        adapter: "codex",
+        details: {
+          command: `${process.execPath} ${h.options.args[0]}`,
+          cwd: h.dir,
+          stderrTail: "initialize stalled",
+        },
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("bounds thread/start and carries the stderr tail after teardown", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "stall-thread", {
+        timeoutMs: 5_000,
+        env: { FAKE_CODEX_MODE: "stall-thread", FAKE_CODEX_STDERR: "thread start broke" },
+      });
+      await expect(adapter.start(options, h.dir)).rejects.toMatchObject({
+        code: "AGENTPORT_STARTUP_TIMEOUT",
+        stage: "thread/start",
+        details: { cwd: h.dir, stderrTail: "thread start broke" },
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("rejects a stalled turn/start with a bounded request error", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "stall-turn", {
+        timeoutMs: 10_000,
+        turnStartTimeoutMs: 1_000,
+      });
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_REQUEST_TIMEOUT",
+        stage: "turn/start",
+        details: { threadId: session.remoteId },
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("fails the active sink with stderr when the app-server exits after turn/start", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "exit-after-turn");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_PROCESS_EXIT",
+        stage: "process",
+        details: { exitCode: 3, stderrTail: "fake app-server: transport broke" },
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("reports a failed turn and preserves turn.error diagnostics", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "failed");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.events).toContainEqual({
+        kind: "turn_end",
+        stopReason: "failed",
+        error: {
+          message: "model exploded",
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 404 } },
+          additionalDetails: "upstream detail",
+          httpStatusCode: 404,
+        },
+      });
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_TURN_FAILED",
+        stage: "turn/completed",
+        details: {
+          status: "failed",
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 404 } },
+          additionalDetails: "upstream detail",
+          httpStatusCode: 404,
+        },
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("maps an interrupted turn to AGENTPORT_TURN_ABORTED", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "interrupted");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.events).toContainEqual({
+        kind: "turn_end",
+        stopReason: "interrupted",
+        error: { message: "agentport/codex: turn interrupted" },
+      });
+      expect(result.error).toMatchObject({ code: "AGENTPORT_TURN_ABORTED" });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("treats retry notifications as activity and fails only the terminal turn", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "retry", { turnIdleTimeoutMs: 90 });
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_TURN_FAILED",
+        details: {
+          status: "failed",
+          message: "model unavailable",
+          codexErrorInfo: "usageLimitExceeded",
+          additionalDetails: "quota exhausted",
+        },
+      });
+      expect(result.error?.message).not.toContain("idle");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("fails on a standalone error notification with willRetry false", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "error-false");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_TURN_FAILED",
+        stage: "error",
+        details: {
+          message: "bad model",
+          willRetry: false,
+          codexErrorInfo: "usageLimitExceeded",
+          additionalDetails: "check model alias",
+        },
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("interrupts once the turn id arrives after an early abort", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "abort-before-id");
+      const session = await adapter.start(options, h.dir);
+      const controller = new AbortController();
+      const resultPromise = collect(adapter.prompt(session, PROMPT, controller.signal, options));
+      // Abort after turn/start was submitted but before its response names the
+      // turn, so no turn id is known yet.
+      await waitForLog(h, "request turn/start");
+      controller.abort();
+      const result = await resultPromise;
+      expect(result.events).toEqual([]);
+      expect(result.error).toBeUndefined();
+      await waitForLog(h, "request turn/interrupt");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("does not submit a turn when the prompt signal is already aborted", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "completed");
+      const session = await adapter.start(options, h.dir);
+      const controller = new AbortController();
+      controller.abort();
+      const result = await collect(adapter.prompt(session, PROMPT, controller.signal, options));
+      expect(result.events).toEqual([]);
+      expect(result.error).toBeUndefined();
+      expect(await readLog(h)).not.toContain("request turn/start");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("does not apply turn idle time before turn/start is acknowledged", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "stall-turn", {
+        timeoutMs: 10_000,
+        turnStartTimeoutMs: 500,
+        turnIdleTimeoutMs: 20,
+      });
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_REQUEST_TIMEOUT",
+        stage: "turn/start",
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("interrupts and fails the sink on turn inactivity", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "idle", { turnIdleTimeoutMs: 40 });
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toMatchObject({
+        code: "AGENTPORT_TURN_ABORTED",
+        stage: "turn/idle",
+        details: { idleTimeoutMs: 40 },
+      });
+      await waitForLog(h, "request turn/interrupt");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("decides approvals from the requesting thread's permission mode", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const allowOptions = optionsFor(h, "permission", {
+        permissionMode: "allow",
+        env: { FAKE_CODEX_MODE: "permission", FAKE_CODEX_LABEL: "allow" },
+      });
+      const rejectOptions = optionsFor(h, "permission", {
+        permissionMode: "reject",
+        env: { FAKE_CODEX_MODE: "permission", FAKE_CODEX_LABEL: "reject" },
+      });
+      const allow = await adapter.start(allowOptions, h.dir);
+      const reject = await adapter.start(rejectOptions, h.dir);
+      const signal = new AbortController().signal;
+      await Promise.all([
+        collect(adapter.prompt(allow, PROMPT, signal, allowOptions)),
+        collect(adapter.prompt(reject, PROMPT, signal, rejectOptions)),
+      ]);
+      const log = await readLog(h);
+      expect(log).toContain(' allow {"decision":"accept"}');
+      expect(log).toContain(' reject {"decision":"decline"}');
+      await adapter.dispose(allow);
+      await adapter.dispose(reject);
+    } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+describe("AgentPort configuration for Codex timing and capacity", () => {
+  it("projects the turn timing fields into provider runtime options", () => {
+    const config = Config({
+      providers: {
+        codex: { turnStartTimeoutMs: 15_000, turnIdleTimeoutMs: 120_000, maxConcurrent: 2 },
+      },
+    } as never);
+    const options = resolveProviderOptions("codex", config);
+    expect(options.turnStartTimeoutMs).toBe(15_000);
+    expect(options.turnIdleTimeoutMs).toBe(120_000);
+    expect(config.providers.codex?.maxConcurrent).toBe(2);
+  });
+
+  it("rejects a non-positive or fractional per-adapter maxConcurrent", () => {
+    expect(() => Config({ providers: { codex: { maxConcurrent: 0 } } } as never)).toThrow();
+    expect(() => Config({ providers: { codex: { maxConcurrent: 1.5 } } } as never)).toThrow();
+  });
+});

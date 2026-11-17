@@ -17,13 +17,16 @@ import {
   type TokenUsage,
 } from "@deepseek-ai/dsh-llm";
 import { createScope, type Scope } from "@deepseek-ai/dsh-scope";
-import type {
-  AgentCancelCause,
-  Session,
-  TurnEndReason,
-  UserMessage,
+import {
+  appendPluginRecord,
+  type AgentCancelCause,
+  type Session,
+  type TurnEndCancelCause,
+  type TurnEndReason,
+  type UserMessage,
 } from "@deepseek-ai/dsh-session";
 import { AssistantStreamBridge } from "./assistant-stream.ts";
+import { isAgentPortError } from "./error.ts";
 import { AgentPortInbox } from "./inbox.ts";
 import type {
   AgentPortTerminalFact,
@@ -37,6 +40,8 @@ interface ActiveTurn {
   step: number;
   stepOpen: boolean;
   turnOpen: boolean;
+  /** Wall time of this turn's last activity record; reset per turn. */
+  activityAt: number;
 }
 
 /**
@@ -45,6 +50,16 @@ interface ActiveTurn {
  * unavailable because no `tool_end` reached the bridge before the turn ended.
  */
 const UNSETTLED_TOOL_OUTPUT = "The tool call reported no result before the turn ended.";
+
+/**
+ * Minimum interval between durable activity records. KAGARI folds the last
+ * session event time into its idle clock, so one bounded record is enough to
+ * keep a live long-running turn from looking stalled.
+ */
+const ACTIVITY_INTERVAL_MS = 10_000;
+
+/** Turn-end statuses that mean the product finished the turn successfully. */
+const COMPLETED_TURN_END: Record<string, true> = { completed: true, end_turn: true };
 
 /**
  * DSH-native Agent backed by an external product runtime. The session log is
@@ -207,6 +222,7 @@ export class BridgeAgent implements Agent {
       step: 0,
       stepOpen: false,
       turnOpen: false,
+      activityAt: 0,
     };
     const controller = new AbortController();
     this.#active = controller;
@@ -256,12 +272,14 @@ export class BridgeAgent implements Agent {
             text += event.text;
             const index = ensureBlock("text", "text");
             stream.chunk({ type: "text-delta", index, text: event.text });
+            this.#recordActivity(active, "text");
             break;
           }
           case "thinking_delta": {
             reasoning += event.text;
             const index = ensureBlock("reasoning", "reasoning");
             stream.chunk({ type: "reasoning-delta", index, text: event.text });
+            this.#recordActivity(active, "thinking");
             break;
           }
           case "tool_start": {
@@ -279,12 +297,15 @@ export class BridgeAgent implements Agent {
               name: event.name,
               argumentsDelta: args,
             });
+            this.#recordActivity(active, "tool");
             break;
           }
           case "tool_update":
+            this.#recordActivity(active, "tool");
             break;
           case "tool_end": {
             toolResults.set(event.id, { output: event.output, isError: event.isError });
+            this.#recordActivity(active, "tool");
             break;
           }
           case "usage":
@@ -301,13 +322,34 @@ export class BridgeAgent implements Agent {
             stream.usage(usage);
             break;
           case "turn_end":
+            // The adapter normalizes a failed or interrupted product turn into
+            // this status; recording the failure once here (and letting an
+            // adapter-thrown AgentPortError replace it in the catch below)
+            // avoids a second notification path.
+            if (COMPLETED_TURN_END[event.stopReason] !== true) {
+              const turnError = event.error;
+              failure ??= {
+                message:
+                  turnError?.message ?? `external turn ended with status "${event.stopReason}"`,
+                code:
+                  event.stopReason === "interrupted"
+                    ? "AGENTPORT_TURN_ABORTED"
+                    : "AGENTPORT_TURN_FAILED",
+                ...(turnError?.httpStatusCode === undefined
+                  ? {}
+                  : { status: turnError.httpStatusCode }),
+              };
+            }
             break;
         }
       }
     } catch (error) {
+      // Keep fields already recorded from a terminal `turn_end` (status,
+      // product error details); the rejection only supplies the scalar error.
       failure = {
+        ...failure,
         message: error instanceof Error ? error.message : String(error),
-        code: controller.signal.aborted ? "ABORTED" : "UNKNOWN",
+        code: controller.signal.aborted ? "ABORTED" : failureCode(error),
       };
     } finally {
       const wasAborted = controller.signal.aborted;
@@ -427,7 +469,7 @@ export class BridgeAgent implements Agent {
 
       this.#closeStep(active);
       const reason: TurnEndReason = wasAborted
-        ? { kind: "aborted", reason: { kind: "user" } }
+        ? { kind: "aborted", reason: turnEndCancelCause(controller.signal) }
         : failure === undefined
           ? { kind: "completed" }
           : { kind: "error", error: failure };
@@ -437,6 +479,23 @@ export class BridgeAgent implements Agent {
       }
       this.#setStatus("idle");
     }
+  }
+
+  /**
+   * Append one durable activity record per {@link ACTIVITY_INTERVAL_MS} while
+   * the turn is open. Throttling is per turn, so a follow-up that starts soon
+   * after the previous turn still refreshes the idle clock immediately. The
+   * record is a non-model-visible plugin record, so it never enters the
+   * assistant transcript or tool history.
+   * @param active - turn whose liveness the event proves.
+   * @param kind - streamed activity kind that arrived.
+   */
+  #recordActivity(active: ActiveTurn, kind: "text" | "thinking" | "tool"): void {
+    if (!active.turnOpen) return;
+    const now = Date.now();
+    if (now - active.activityAt < ACTIVITY_INTERVAL_MS) return;
+    active.activityAt = now;
+    appendPluginRecord(this.session, "plugin:agentport/activity", { at: now, kind });
   }
 
   #openStep(active: ActiveTurn): void {
@@ -456,4 +515,40 @@ export class BridgeAgent implements Agent {
     this.#status = status;
     this.#dispatch.emit("agent/status", { status });
   }
+}
+
+/** Stable machine code from an AgentPort failure; unknown errors stay generic. */
+function failureCode(error: unknown): string {
+  return isAgentPortError(error) ? error.code : "UNKNOWN";
+}
+
+/**
+ * Durable cancel cause from the turn's abort signal. `cancel()` and
+ * `dispose()` abort the controller with an {@link AgentCancelCause}, which
+ * must survive into `turn/end` so callers can distinguish a user interrupt
+ * from a parent, hook, or disposal cancellation.
+ */
+function turnEndCancelCause(signal: AbortSignal): TurnEndCancelCause {
+  const reason: unknown = signal.reason;
+  if (reason === null || typeof reason !== "object" || !("kind" in reason)) {
+    return { kind: "user" };
+  }
+  const { kind } = reason;
+  if (kind === "user" || kind === "parent" || kind === "disposed") {
+    // `kind` was just validated; the remaining fields are inert for these causes.
+    return reason as TurnEndCancelCause;
+  }
+  if (kind === "hook") {
+    const hookReason = "reason" in reason ? reason.reason : undefined;
+    return {
+      kind: "hook",
+      reason:
+        typeof hookReason === "string"
+          ? hookReason
+          : hookReason === undefined
+            ? ""
+            : String(hookReason),
+    };
+  }
+  return { kind: "user" };
 }

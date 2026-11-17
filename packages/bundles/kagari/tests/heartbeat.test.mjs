@@ -44,6 +44,50 @@ test("folds the facts used by a heartbeat notice", () => {
   assert.deepEqual(folded.usage, { inputTokens: 10, outputTokens: 4 });
 });
 
+test("folds AgentPort activity records into the activity clock", () => {
+  const folded = foldHeartbeat([
+    { type: "turn/start", time: 1000, data: { turn: 1 } },
+    { type: "tool/call", time: 2000, data: { name: "bash" } },
+    // Emitted while Codex reasons or streams; it must move the activity clock.
+    { type: "plugin:agentport/activity", time: 9000, data: { at: 9000, kind: "thinking" } },
+  ]);
+  assert.equal(folded.lastTime, 9000);
+});
+
+test("folds the abort cause of a child turn into the notice", () => {
+  const folded = foldHeartbeat([
+    {
+      type: "turn/end",
+      time: 10,
+      data: { turn: 1, reason: { kind: "aborted", reason: { kind: "parent" } } },
+    },
+  ]);
+  assert.equal(folded.abortCause, "parent");
+  const notice = buildHeartbeat({ childId: "child-1", startedAt: 0 }, folded, 60_000, "notice-1");
+  assert.match(notice.content[0].text, /last abort cause: parent/);
+
+  const hook = foldHeartbeat([
+    {
+      type: "turn/end",
+      time: 10,
+      data: { turn: 1, reason: { kind: "aborted", reason: { kind: "hook", reason: "budget" } } },
+    },
+  ]);
+  assert.equal(hook.abortCause, "hook: budget");
+
+  assert.equal(mergeFacts({ abortCause: "user" }, {}).abortCause, "user");
+  assert.equal(mergeFacts({}, { abortCause: "disposed" }).abortCause, "disposed");
+  assert.equal(
+    mergeFacts({ abortCause: "user" }, { lastEndKind: "completed" }).abortCause,
+    undefined,
+    "a later completed turn clears the stale abort cause",
+  );
+  assert.equal(
+    mergeFacts({ abortCause: "user" }, { lastEndKind: "aborted", abortCause: "parent" }).abortCause,
+    "parent",
+  );
+});
+
 test("heartbeat due follows interval, previous beat, and quiet window", () => {
   const record = { startedAt: 0, lastBeatAt: 0 };
   assert.equal(heartbeatDue(record, config.firstIntervalMs, config, undefined), true);

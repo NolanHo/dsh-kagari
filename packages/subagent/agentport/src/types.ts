@@ -58,10 +58,22 @@ export interface AgentPortPromptRecord {
   readonly harness?: string;
 }
 
+/**
+ * Non-model-visible liveness fact appended while an external turn is active.
+ * KAGARI's read path folds event times, so this keeps a long reasoning turn
+ * from looking stalled without adding a parallel liveness service.
+ */
+export interface AgentPortActivityRecord {
+  readonly at: number;
+  readonly kind: "text" | "thinking" | "tool";
+}
+
 declare module "@deepseek-ai/dsh-session/types" {
   interface PluginRecordMap {
     /** Safe-to-skip role-agnostic prompt envelope; never enters model history. */
     "plugin:agentport/prompt": AgentPortPromptRecord;
+    /** Throttled turn activity; never enters model history. */
+    "plugin:agentport/activity": AgentPortActivityRecord;
   }
 }
 
@@ -93,9 +105,23 @@ export interface ProviderRuntimeOptions {
   readonly reasoningEffort?: string;
   readonly appendSystemPrompt?: string;
   readonly permissionMode?: string;
+  /** Startup and control-request deadline; adapters apply their own default. */
   readonly timeoutMs?: number;
+  /** Codex `turn/start` acknowledgement deadline; defaults to 60s. */
+  readonly turnStartTimeoutMs?: number;
+  /** Codex inactivity deadline between notifications; 0 disables it. */
+  readonly turnIdleTimeoutMs?: number;
   readonly disposeGraceMs?: number;
   readonly codexPath?: string;
+}
+
+/** Product-supplied failure detail for a terminal turn. */
+export interface AgentPortTurnError {
+  readonly message: string;
+  readonly codexErrorInfo?: unknown;
+  readonly additionalDetails?: string;
+  readonly willRetry?: boolean;
+  readonly httpStatusCode?: number;
 }
 
 /** One normalized event emitted by an external agent adapter. */
@@ -122,7 +148,12 @@ export type ExternalEvent =
       readonly cacheReadTokens?: number;
       readonly cacheWriteTokens?: number;
     }
-  | { readonly kind: "turn_end"; readonly stopReason: string };
+  | {
+      readonly kind: "turn_end";
+      readonly stopReason: string;
+      /** Present when the product ended the turn as failed or interrupted. */
+      readonly error?: AgentPortTurnError;
+    };
 
 /** One live external runtime session. */
 export interface ExternalSession {

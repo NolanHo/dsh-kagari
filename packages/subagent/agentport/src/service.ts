@@ -18,6 +18,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { BridgeAgent } from "./bridge-agent.ts";
+import { AgentPortError } from "./error.ts";
 import { AgentPortRegistry } from "./registry.ts";
 import { lastAssistantText } from "./session-summary.ts";
 import type {
@@ -91,6 +92,8 @@ export class AgentPortService {
   readonly #adapters: ReadonlyMap<string, ExternalAdapter>;
   readonly #runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions;
   readonly #maxConcurrent: number;
+  /** Per-adapter ceilings layered on top of the global resident limit. */
+  readonly #adapterLimits: ReadonlyMap<string, number>;
   readonly #idleTimeoutMs: number;
   /** Deployment facts appended to a capacity failure (adapters and harnesses). */
   readonly #capacityHint: () => string;
@@ -100,8 +103,8 @@ export class AgentPortService {
   readonly #restoring = new Map<string, Promise<LiveChild>>();
   /** Per-child count of sends that have not cleared the previous terminal yet. */
   readonly #pendingSends = new Map<string, number>();
-  /** Slots held by starts and cold resumes that have not registered a child yet. */
-  readonly #reservations = new Set<number>();
+  /** Slots held by starts and cold resumes, keyed by the adapter they serve. */
+  readonly #reservations = new Map<number, string>();
   /** Release requests that arrived while a cold resume was in flight. */
   readonly #releaseAfterRestore = new Set<string>();
   /** Serializes admission so concurrent starts cannot oversubscribe the pool. */
@@ -117,9 +120,11 @@ export class AgentPortService {
     registry = new AgentPortRegistry(),
     idleTimeoutMs = 600_000,
     capacityHint: () => string = () => "",
+    adapterLimits: ReadonlyMap<string, number> = new Map(),
   ) {
     this.#ctx = ctx;
     this.#maxConcurrent = maxConcurrent;
+    this.#adapterLimits = adapterLimits;
     this.#adapters = adapters;
     this.#runtimeFor = runtimeFor;
     this.#registry = registry;
@@ -144,7 +149,7 @@ export class AgentPortService {
   }
 
   async start(request: AgentPortStartRequest): Promise<AgentPortStartResult> {
-    const reservation = await this.#admit();
+    const reservation = await this.#admit(request.adapter.id);
     try {
       return await this.#start(request, reservation);
     } finally {
@@ -679,16 +684,24 @@ export class AgentPortService {
   }
 
   /** LRU admission: evict the longest-idle resident child before rejecting. */
-  async #evictIdleChild(): Promise<boolean> {
-    let candidate: LiveChild | undefined;
+  async #evictIdleChild(adapterId: string, allowOtherAdapters: boolean): Promise<boolean> {
+    let preferred: LiveChild | undefined;
+    let fallback: LiveChild | undefined;
     for (const child of this.#children.values()) {
       if (!child.published) continue;
       if (this.#pendingSends.has(child.record.childId)) continue;
       if (child.agent.status !== "idle" || child.agent.inbox.hasPending) continue;
-      if (candidate === undefined || child.lastActivityAt < candidate.lastActivityAt) {
-        candidate = child;
+      if (child.record.adapter === adapterId) {
+        if (preferred === undefined || child.lastActivityAt < preferred.lastActivityAt) {
+          preferred = child;
+        }
+      } else if (allowOtherAdapters) {
+        if (fallback === undefined || child.lastActivityAt < fallback.lastActivityAt) {
+          fallback = child;
+        }
       }
     }
+    const candidate = preferred ?? fallback;
     if (candidate === undefined) return false;
     return await this.#release(candidate);
   }
@@ -698,20 +711,45 @@ export class AgentPortService {
     return this.#children.size + this.#reservations.size;
   }
 
+  /** Resident processes and reserved slots belonging to one adapter. */
+  #adapterResidentCount(adapterId: string): number {
+    let count = 0;
+    for (const child of this.#children.values()) {
+      if (child.record.adapter === adapterId) count += 1;
+    }
+    for (const reserved of this.#reservations.values()) {
+      if (reserved === adapterId) count += 1;
+    }
+    return count;
+  }
+
+  /** Configured per-adapter ceiling; the global ceiling still applies. */
+  #adapterLimit(adapterId: string): number {
+    return this.#adapterLimits.get(adapterId) ?? Number.POSITIVE_INFINITY;
+  }
+
+  #hasCapacity(adapterId: string): boolean {
+    return (
+      this.#residentCount() < this.#maxConcurrent &&
+      this.#adapterResidentCount(adapterId) < this.#adapterLimit(adapterId)
+    );
+  }
+
   /**
-   * Serialize admission and reserve one slot. Starting a product process awaits
-   * I/O, so the slot must be held before the child exists; otherwise two
-   * concurrent starts both observe the same free slot.
+   * Serialize admission and reserve one slot for the adapter. Starting a
+   * product process awaits I/O, so the slot must be held before the child
+   * exists; otherwise two concurrent starts both observe the same free slot.
+   * @param adapterId - adapter whose per-adapter ceiling also applies.
    */
-  async #admit(): Promise<number> {
+  async #admit(adapterId: string): Promise<number> {
     const previous = this.#admission;
     const gate = Promise.withResolvers<void>();
     this.#admission = gate.promise;
     await previous;
     try {
-      if (!(await this.#ensureCapacity())) throw this.#capacityError();
+      if (!(await this.#ensureCapacity(adapterId))) throw this.#capacityError(adapterId);
       const reservation = ++this.#nextReservation;
-      this.#reservations.add(reservation);
+      this.#reservations.set(reservation, adapterId);
       return reservation;
     } finally {
       gate.resolve();
@@ -724,39 +762,78 @@ export class AgentPortService {
   }
 
   /** Free one slot per attempt; a candidate may turn busy between scan and release. */
-  async #ensureCapacity(): Promise<boolean> {
+  async #ensureCapacity(adapterId: string): Promise<boolean> {
     for (let attempt = 0; attempt <= this.#children.size; attempt += 1) {
-      if (this.#residentCount() < this.#maxConcurrent) return true;
-      if (!(await this.#evictIdleChild())) break;
+      if (this.#hasCapacity(adapterId)) return true;
+      // A full adapter ceiling can only be relieved by freeing one of its own
+      // children; the global ceiling may evict any idle resident.
+      const adapterFull = this.#adapterResidentCount(adapterId) >= this.#adapterLimit(adapterId);
+      const globalFull = this.#residentCount() >= this.#maxConcurrent;
+      if (!(await this.#evictIdleChild(adapterId, globalFull && !adapterFull))) break;
     }
-    return this.#residentCount() < this.#maxConcurrent;
+    return this.#hasCapacity(adapterId);
   }
 
   /**
    * A capacity failure names every resident, because "limit reached" alone
    * leaves the caller unable to tell which child holds the slot or how to free
-   * it without hunting through a long session.
+   * it without hunting through a long session. Both the per-adapter and global
+   * ceilings are reported with the adapter that was refused.
    */
-  #capacityError(): Error {
+  #capacityError(adapterId: string): AgentPortError {
     const residents = [...this.#children.values()];
     const starting = this.#reservations.size;
+    const adapterResidents = this.#adapterResidentCount(adapterId);
+    const adapterLimit = this.#adapterLimit(adapterId);
+    const adapterCeiling = Number.isFinite(adapterLimit)
+      ? `${adapterResidents} of ${adapterLimit}`
+      : `${adapterResidents} of unbounded`;
+    const globalResidents = this.#residentCount();
+    const globalFull = globalResidents >= this.#maxConcurrent;
+    const headline = globalFull
+      ? `agentport: concurrency limit reached (${this.#maxConcurrent} live children)`
+      : `agentport: concurrency limit reached for adapter "${adapterId}" (${adapterResidents} of ${adapterLimit} live children)`;
+    const residentDetails = residents.map((child) => {
+      const status = child.published ? child.agent.status : "starting";
+      const idleMs = Math.max(0, Date.now() - child.lastActivityAt);
+      return {
+        childId: child.record.childId,
+        status,
+        idleMs,
+        label: child.record.label,
+        adapter: child.record.adapter,
+      };
+    });
     const lines =
-      residents.length === 0
+      residentDetails.length === 0
         ? ["  (no resident children)"]
-        : residents.map((child) => {
-            const status = child.published ? child.agent.status : "starting";
-            const idleMs = Math.max(0, Date.now() - child.lastActivityAt);
-            return `  - childId=${child.record.childId} status=${status} idleMs=${idleMs} label="${child.record.label}" adapter=${child.record.adapter}`;
-          });
+        : residentDetails.map(
+            (child) =>
+              `  - childId=${child.childId} status=${child.status} idleMs=${child.idleMs} label="${child.label}" adapter=${child.adapter}`,
+          );
     const hint = this.#capacityHint().trim();
-    return new Error(
+    return new AgentPortError(
+      "AGENTPORT_CAPACITY",
       [
-        `agentport: concurrency limit reached (${this.#maxConcurrent} live children)`,
+        headline,
+        `adapter "${adapterId}" capacity: ${adapterCeiling} live children; global capacity: ${globalResidents} of ${this.#maxConcurrent}`,
         `resident children (${residents.length} of ${this.#maxConcurrent}${starting === 0 ? "" : `, ${starting} starting`}):`,
         ...lines,
         "interrupt a running child and retry; an idle child is released by its activation, the idle timeout, or the next admission's LRU eviction. A released child keeps its transcript and terminal fact and cold-resumes on its next message.",
         ...(hint === "" ? [] : [hint]),
       ].join("\n"),
+      {
+        stage: "admission",
+        adapter: adapterId,
+        details: {
+          adapter: adapterId,
+          adapterLimit: Number.isFinite(adapterLimit) ? adapterLimit : null,
+          adapterResidents,
+          globalLimit: this.#maxConcurrent,
+          globalResidents,
+          residents: residentDetails,
+        },
+      },
     );
   }
 
@@ -840,7 +917,7 @@ export class AgentPortService {
     // as a fresh start until the restored child is registered.
     let reservation: number | undefined;
     try {
-      const admitted = await this.#admit();
+      const admitted = await this.#admit(record.adapter);
       reservation = admitted;
       const stored = await this.#ctx.sessionPersistence.open(SessionId(childId), "write");
       const read = await stored.read(0);
@@ -1031,7 +1108,15 @@ function failureMessage(
 ): string {
   if (stopReason === "error" && reason.kind === "error") return reason.error.message;
   if (stopReason === "completed") return "child produced no closing text";
-  if (stopReason === "aborted") return "child was interrupted";
+  if (stopReason === "aborted") {
+    if (reason.kind === "aborted") {
+      const cause = reason.reason;
+      return cause.kind === "hook" && cause.reason !== ""
+        ? `child was interrupted: hook: ${cause.reason}`
+        : `child was interrupted: ${cause.kind}`;
+    }
+    return "child was interrupted";
+  }
   if (stopReason === "max-tokens") return "child reached its token ceiling";
   if (stopReason === "refusal") return "child declined the task";
   return `child ended with ${stopReason}`;

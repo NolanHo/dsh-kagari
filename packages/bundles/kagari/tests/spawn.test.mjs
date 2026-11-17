@@ -309,11 +309,13 @@ test("defaults internal roles to system and the configured defaultModel", async 
     model: "model-b",
   });
 
+  // Without a system slot the role prompt joins the user message rather than
+  // failing the dispatch.
   const without = harness({ roles: { reviewer: { prompt: "Role rules" } } });
-  await assert.rejects(
-    without.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec()),
-    /systemPrompt/,
-  );
+  await without.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  const fallback = without.getActivation();
+  assert.equal("systemPrompt" in fallback.request, false);
+  assert.deepEqual(fallback.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
 });
 
 test("rejects a defaultModel outside the models table", () => {
@@ -323,13 +325,13 @@ test("rejects a defaultModel outside the models table", () => {
   );
 });
 
-test("system channels require provider capability and pass the prompt separately", async () => {
+test("system channels require provider capability and fall back to the user message", async () => {
   const appendRole = { prompt: "Role rules", channel: "appendSystem" };
   const without = harness({ roles: { reviewer: appendRole } });
-  await assert.rejects(
-    without.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec()),
-    /exposes no append slot/,
-  );
+  await without.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  const fallback = without.getActivation();
+  assert.equal("appendSystemPrompt" in fallback.request, false);
+  assert.deepEqual(fallback.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
 
   const append = harness({
     capabilities: { appendSystemPrompt: true },
@@ -665,12 +667,12 @@ test("interrupt reports false when the cancel races a stop", async () => {
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
 
-test("rejects internal appendSystem without a provider append slot", async () => {
+test("falls back to the user message when the provider has no append slot", async () => {
   const h = harness({ roles: { reviewer: { prompt: "Role", channel: "appendSystem" } } });
-  await assert.rejects(
-    h.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec()),
-    /exposes no append slot/,
-  );
+  await h.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  const activation = h.getActivation();
+  assert.equal("appendSystemPrompt" in activation.request, false);
+  assert.deepEqual(activation.request.prompt, [{ type: "text", text: "Role\n\ntask" }]);
 });
 
 test("maps external name to the AgentPort label", async () => {

@@ -89,6 +89,22 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
     return runtime;
   };
   const harnessIds = Object.keys(resolved.harnesses);
+  const adapterLimits = new Map<string, number>();
+  for (const [id, provider] of Object.entries(resolved.providers)) {
+    const limit = provider.maxConcurrent;
+    if (limit === undefined) continue;
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new Error(
+        `agentport/max-concurrent-invalid: providers.${id}.maxConcurrent must be a positive integer`,
+      );
+    }
+    if (limit > resolved.maxConcurrent) {
+      throw new Error(
+        `agentport/max-concurrent-invalid: providers.${id}.maxConcurrent (${limit}) must not exceed the global maxConcurrent (${resolved.maxConcurrent})`,
+      );
+    }
+    adapterLimits.set(id, limit);
+  }
   const capacityHint = (): string =>
     `configured adapters: ${availableAdapters.join(", ")}; harnesses: ${harnessIds.length === 0 ? "none" : harnessIds.join(", ")}`;
   const service = new AgentPortService(
@@ -99,6 +115,7 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
     undefined,
     resolved.idleTimeoutMs,
     capacityHint,
+    adapterLimits,
   );
   await service.init();
   installComposerBridge(ctx, service);
