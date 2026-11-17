@@ -13,8 +13,8 @@
     "test": "pnpm -r --if-present test",
     "test:kagari": "pnpm --filter dsh-kagari test",
     "test:agentport": "pnpm --filter dsh-agentport test",
-    "build": "pnpm -r --if-present build",
-    "typecheck": "pnpm -r --if-present typecheck",
+    "build": "pnpm -r --parallel --if-present build",
+    "typecheck": "pnpm -r --parallel --if-present typecheck",
     "lint": "oxlint .",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
@@ -24,7 +24,7 @@
     "check:deps": "node tools/check-deps.mjs",
     "check:locale": "node tools/check-locale.mjs",
     "check:assembly": "node tools/check-assembly.mjs",
-    "check:repo": "pnpm run check:surface && pnpm run check:versions && pnpm run check:docs && pnpm run check:deps && pnpm run check:locale && pnpm run check:assembly"
+    "check:repo": "node tools/check-repo.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

@@ -25,7 +25,7 @@ fmt:
 check:
     pnpm install --frozen-lockfile
     pnpm peers check
-    pnpm run check:repo
+    node tools/check-repo.mjs
     pnpm lint
     pnpm fmt:check
     pnpm test

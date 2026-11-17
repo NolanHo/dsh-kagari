@@ -61,6 +61,13 @@ reviewed once, not accepted because the source changed. The snapshot comparison
 always runs; the sibling-harness existence check skips when no checkout is
 present, the same policy as the existing settlement-contract tests.
 
+The six gates run concurrently in one Node process (`check-repo.mjs`): they are
+read-only and independent, so the wall time is the slowest gate rather than six
+pnpm startups. Build and typecheck also run with `--parallel` because each
+package writes its own output and typecheck is read-only. Tests stay at pnpm's
+default concurrency: the kagari suite has process-liveness timing assertions and
+failed under full parallel execution.
+
 `check:deps` is a source scan, not a resolver. It recognizes static imports,
 re-exports, dynamic imports, and `require`, and it ignores generated output,
 tests, and build configs. A false negative is preferable to failing on prose or
