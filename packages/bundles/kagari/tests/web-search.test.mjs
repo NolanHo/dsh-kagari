@@ -80,8 +80,15 @@ test("registers one channel-aware web_search tool and prompt section", () => {
   assert.equal(name, "kagari-web-search");
   assert.deepEqual(inject, ["tools", "web", "systemPrompt"]);
   assert.equal(tool.name, "web_search");
-  assert.ok(tool.parameters.channels);
-  assert.equal(tool.parameters.channels.type, "array");
+  assert.deepEqual(tool.parameters.required, ["queries"]);
+  assert.equal("required" in tool.parameters.properties.queries, false);
+  assert.deepEqual(tool.output.schema.required, ["sources", "truncated"]);
+  assert.equal("required" in tool.output.schema.properties.sources, false);
+  assert.deepEqual(tool.output.schema.properties.sources.items.required, ["url"]);
+  assert.equal("required" in tool.output.schema.properties.sources.items.properties.url, false);
+  assert.equal("required" in tool.output.schema.properties.truncated, false);
+  assert.ok(tool.parameters.properties.channels);
+  assert.equal(tool.parameters.properties.channels.type, "array");
   assert.equal(tool.timeoutMs, 1_000);
   assert.equal(sections[0].name, "tool:web_search");
 });

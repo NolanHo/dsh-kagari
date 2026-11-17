@@ -254,33 +254,38 @@ export function apply(ctx, config = {}) {
     name: "web_search",
     description: `Search the web for current information. Returns an optional summary answer and a list of source URLs. Use channels to choose search providers explicitly (${channelHint}); omit them to use the configured default. Multiple channels may be named when cross-checking a claim.`,
     parameters: {
-      queries: {
-        type: "array",
-        required: true,
-        items: { type: "string" },
-        description: `1–${maxQueries} search queries; their results are merged.`,
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        queries: {
+          type: "array",
+          items: { type: "string" },
+          description: `1–${maxQueries} search queries; their results are merged.`,
+        },
+        channels: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default.",
+        },
       },
-      channels: {
-        type: "array",
-        items: { type: "string" },
-        description:
-          "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default.",
-      },
+      required: ["queries"],
     },
     output: {
       schema: {
         type: "object",
         additionalProperties: false,
+        required: ["sources", "truncated"],
         properties: {
           content: { type: "string" },
           sources: {
             type: "array",
-            required: true,
             items: {
               type: "object",
               additionalProperties: false,
+              required: ["url"],
               properties: {
-                url: { type: "string", required: true },
+                url: { type: "string" },
                 title: { type: "string" },
                 snippet: { type: "string" },
                 summary: { type: "string" },
@@ -288,7 +293,7 @@ export function apply(ctx, config = {}) {
               },
             },
           },
-          truncated: { type: "boolean", required: true },
+          truncated: { type: "boolean" },
         },
       },
       render: (_args, value) => [{ type: "text", text: formatSearchOutput(value) }],
