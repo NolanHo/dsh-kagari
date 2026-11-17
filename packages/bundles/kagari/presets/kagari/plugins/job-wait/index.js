@@ -14,7 +14,7 @@
  */
 
 /** Wait cap used when the preset does not configure one. Matches the host default. */
-export const DEFAULT_MAX_WAIT_MS = 600_000;
+export const DEFAULT_MAX_WAIT_MS = 60_000;
 
 /** A wait result at or past this job runtime carries an extra timing note. */
 export const LONG_JOB_MS = 60_000;

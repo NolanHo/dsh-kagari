@@ -33,8 +33,8 @@ const CONDITION_KINDS = Object.freeze(["file", "command", "pid", "process", "sle
 /** Condition kinds a guard may use: everything except the scheduler's own delay. */
 const GUARD_KINDS = Object.freeze(["file", "command", "pid", "process"]);
 
-const DEFAULT_TIMEOUT_MS = 600_000;
-const MAX_TIMEOUT_MS = 600_000;
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 60_000;
 const DEFAULT_INTERVAL_MS = 5_000;
 const MIN_INTERVAL_MS = 250;
 const MAX_INTERVAL_MS = 60_000;

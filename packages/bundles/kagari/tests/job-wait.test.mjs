@@ -42,12 +42,12 @@ test("refuses a wait the host would clamp and names the cap", async () => {
   const { fire } = harness();
   const decision = await fire(
     "tools/pre-execute",
-    { name: "job_output", arguments: { job_id: "bash-1", wait: true, timeout_ms: 900_000 } },
+    { name: "job_output", arguments: { job_id: "bash-1", wait: true, timeout_ms: 120_000 } },
     allow,
   );
   assert.equal(decision.kind, "deny");
-  assert.match(decision.reason, /900000/);
-  assert.match(decision.reason, /600000/);
+  assert.match(decision.reason, /120000/);
+  assert.match(decision.reason, /60000/);
   assert.match(decision.reason, /not started/);
   assert.equal(decision.info.code, "KAGARI_WAIT_CAPPED");
 });
@@ -70,7 +70,7 @@ test("ignores timeout_ms without wait and for other tools", async () => {
   assert.deepEqual(
     await fire(
       "tools/pre-execute",
-      { name: "job_output", arguments: { job_id: "bash-1", timeout_ms: 900_000 } },
+      { name: "job_output", arguments: { job_id: "bash-1", timeout_ms: 120_000 } },
       allow,
     ),
     { kind: "allow" },
@@ -78,7 +78,7 @@ test("ignores timeout_ms without wait and for other tools", async () => {
   assert.deepEqual(
     await fire(
       "tools/pre-execute",
-      { name: "job_list", arguments: { timeout_ms: 900_000 } },
+      { name: "job_list", arguments: { timeout_ms: 120_000 } },
       allow,
     ),
     { kind: "allow" },
@@ -98,7 +98,7 @@ test("uses the configured cap rather than the default", async () => {
 
 test("rejects a non-positive configured cap at load", () => {
   assert.throws(() => harness({ maxWaitTimeoutMs: 0 }), /positive number/);
-  assert.throws(() => harness({ maxWaitTimeoutMs: "600000" }), /positive number/);
+  assert.throws(() => harness({ maxWaitTimeoutMs: "60000" }), /positive number/);
 });
 
 test("appends the job runtime to a long wait result", async () => {
@@ -202,6 +202,6 @@ test("formats compact durations", () => {
 });
 
 test("waitCapReason leaves a non-object argument alone", () => {
-  assert.equal(waitCapReason(null, 600_000), undefined);
-  assert.equal(waitCapReason("x", 600_000), undefined);
+  assert.equal(waitCapReason(null, 60_000), undefined);
+  assert.equal(waitCapReason("x", 60_000), undefined);
 });

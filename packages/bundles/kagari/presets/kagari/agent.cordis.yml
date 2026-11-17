@@ -67,7 +67,8 @@
 - id: tool-jobs
   name: "@deepseek-ai/dsh-tool-jobs"
   config: &jobWait
-    maxWaitTimeoutMs: 600000
+    waitTimeoutMs: 60000
+    maxWaitTimeoutMs: 60000
 
 # Scheduled follow-ups: the host `schedule` service is mounted by the Web bundle;
 # this row is the model-facing surface (schedule_create/edit/list/view).

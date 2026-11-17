@@ -3,12 +3,15 @@
 Status: implemented 2026-11-17.
 
 The host's `job_output` clamps a model-supplied `timeout_ms` down to
-`maxWaitTimeoutMs` without saying so. A model that asks for 15 minutes and gets
-10 cannot tell "still running" from "the wait was truncated". The preset also
+`maxWaitTimeoutMs` without saying so. A model that asks for two minutes and gets
+one cannot tell "still running" from "the wait was truncated". The preset also
 has no account of how long a waited-for job actually ran.
 
 ## Decisions
 
+- The preset sets both wait defaults and both caps to one minute:
+  `wait_for` uses `DEFAULT_TIMEOUT_MS` / `MAX_TIMEOUT_MS` = 60000, and the
+  `tool-jobs` row sets `waitTimeoutMs` / `maxWaitTimeoutMs` = 60000.
 - `kagari-job-wait` denies `job_output` before dispatch when `wait: true` and
   `timeout_ms` exceeds the cap, naming the cap and telling the model to retry.
   The host never receives a request it would silently truncate.
@@ -27,7 +30,7 @@ has no account of how long a waited-for job actually ran.
 `tools/pre-execute` can allow, deny, cancel, or ask, but it cannot rewrite
 arguments. Denying before dispatch is the only way to stop the host from
 clamping while keeping the decision in the plugin layer. The cost is one retry
-when the model asks for too long; the alternative is ten minutes of waiting
+when the model asks for too long; the alternative is a minute of waiting
 that the model cannot distinguish from a job that has not finished.
 
 The post-execute note is separate: it reports the outcome the model actually

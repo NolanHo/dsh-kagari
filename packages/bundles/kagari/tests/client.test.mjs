@@ -218,14 +218,14 @@ test("renders elapsed and the known wait limit", async () => {
       time: startedAt,
       argsRaw: JSON.stringify({
         condition: { kind: "file", path: "/tmp/build.done" },
-        timeout_ms: 600_000,
+        timeout_ms: 60_000,
       }),
     },
     t: (key) => key,
   });
   const timer = tree.children[0].children[1];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
-  assert.match(rendered.children[0], /^00:42 \/ 10:00$/);
+  assert.match(rendered.children[0], /^00:42 \/ 01:00$/);
 });
 
 test("leaves a settled wait's observed duration static", async () => {
@@ -269,7 +269,7 @@ test("peek does not start a subagent-read timer", async () => {
   assert.equal(tree.children[0].children[1], null);
 });
 
-test("decorates job_output with elapsed only when no explicit limit exists", async () => {
+test("decorates job_output with the default one-minute limit", async () => {
   const { document, sessions, tool } = fakeJobRow({ timeout: undefined });
   const { spec } = await loadClient({
     document,
@@ -288,10 +288,10 @@ test("decorates job_output with elapsed only when no explicit limit exists", asy
   const timer = header.children.find(
     (child) => child.getAttribute("data-kagari-wait-timer") !== null,
   );
-  assert.match(timer.textContent, /^00:42$/);
+  assert.match(timer.textContent, /^00:42 \/ 01:00$/);
 });
 test("decorates job_output with elapsed and the explicit limit", async () => {
-  const { document, sessions, tool } = fakeJobRow({ timeout: 600_000 });
+  const { document, sessions, tool } = fakeJobRow({ timeout: 60_000 });
   const { spec } = await loadClient({
     document,
     MutationObserver: class {
@@ -310,7 +310,7 @@ test("decorates job_output with elapsed and the explicit limit", async () => {
     (child) => child.getAttribute("data-kagari-wait-timer") !== null,
   );
   assert.ok(timer, "timer appended to the official header");
-  assert.match(timer.textContent, /^00:42 \/ 10:00$/);
+  assert.match(timer.textContent, /^00:42 \/ 01:00$/);
 });
 
 test("falls back untouched with a warning when the job row header is unavailable", async () => {
