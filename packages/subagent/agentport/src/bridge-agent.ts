@@ -120,7 +120,7 @@ export class BridgeAgent implements Agent {
     };
     this.inbox = new AgentPortInbox();
     this.#scope = createScope(base, this);
-    this.ctx = this.#scope.ctx;
+    this.ctx = this.#scope.ctx.extend({ agent: this });
     this.#dispatch = agentEvents(this.ctx, this);
     this.#lastTurn =
       session.snapshotEvents().findLast((event) => event.type === "turn/start")?.data.turn ?? 0;
