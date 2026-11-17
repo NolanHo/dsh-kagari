@@ -39,9 +39,6 @@
   config:
     maxBytes: 65536
 
-- id: time-context
-  name: "@deepseek-ai/dsh-time-context"
-
 - id: kagari-discipline
   name: ./plugins/discipline/index.js
 
@@ -123,9 +120,7 @@
 
           The spec holds: goal and motivation; acceptance criteria; constraints; the current-state snapshot; the approach; task decomposition; stage ordering; rejected paths; open questions. Task decomposition lists deliverables rather than implementation steps, and gives each one its dependencies, write set, and status. Draw the stage ordering when you know it and write "undecided" when you do not — a wrong dependency serializes the work in the wrong order. Acceptance criteria come in only four kinds: what a grep can show, what a test can run, what a diff can compare, what a reproduction can observe; "it works" and "should be fine" are not acceptance. Splitting into sub-specs is a suggestion for large work, never a requirement. Open questions must be empty before execution.
 
-          The spec must be self-contained: an agent that never saw this conversation, starting from the spec file and the repository alone, must be able to execute it without asking anything. Nothing the executor needs may live only in the transcript — not a decision and its reason, not a path or a command you discovered, not a rejection you already ruled out, not a fact you verified by hand. The test is the re-entry question: what would a stranger still have to ask me, or re-derive, after reading this? Whatever the answer names belongs in the spec. Write it as instructions to that stranger, not as notes to yourself; "as discussed", "the usual place", and "the file we looked at" are defects, and a bare instruction with no reason will be re-litigated by the executor.
-
-          This is what makes compaction safe: once the owner approves, the session may be compacted before execution begins, and whatever the spec does not carry is lost. Treat a spec that only makes sense next to this conversation as unfinished, however good the plan is.
+          The spec must be self-contained: an agent that never saw this conversation, starting from the spec file and the repository alone, must be able to execute it without asking anything. Nothing the executor needs may live only in the transcript — not a decision and its reason, not a path or a command you discovered, not a rejection you already ruled out, not a fact you verified by hand. The test is the re-entry question: what would a stranger still have to ask me, or re-derive, after reading this? Whatever the answer names belongs in the spec. Write it as instructions to that stranger, not as notes to yourself; "as discussed", "the usual place", and "the file we looked at" are defects, and a bare instruction with no reason will be re-litigated by the executor. Once the owner approves, the session may be compacted before execution begins; whatever the spec does not carry is lost.
 
           During planning you may consult a stronger model for analysis you cannot settle alone: dispatch it read-only and ask it to review, challenge, or propose. Its brief must forbid editing files, and its answer is a lead like a scout's — re-verify anything the spec will rest on. Consultation is exploration, not execution: nothing it proposes lands until the owner approves the plan and /go or /goplus authorizes the work.
 

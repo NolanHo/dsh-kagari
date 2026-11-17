@@ -36,6 +36,26 @@ test("registers one scheduler-discipline prompt section", () => {
   assert.ok(registered.text().length > 0);
 });
 
+test("states the instruction precedence", () => {
+  resetWaitByDefault();
+  const text = body().replace(/\s+/g, " ");
+  assert.match(text, /# Instruction precedence/i);
+  assert.match(text, /Host-enforced policy .* authoritative/i);
+  assert.match(
+    text,
+    /An active mode section, such as plan mode, overrides conflicting general execution guidance/i,
+  );
+  assert.match(text, /exact tool mechanics and arguments come from the tool description\/schema/i);
+  assert.match(text, /report `CONFLICT:` with both sources/i);
+});
+
+test("leaves child collection mechanics to the tool descriptions", () => {
+  resetWaitByDefault();
+  const text = body().replace(/\s+/g, " ");
+  assert.doesNotMatch(text, /collect with `subagent_read`/i);
+  assert.match(text, /dispatch them together while you keep working/i);
+});
+
 test("states the independence-first parallelism policy", () => {
   resetWaitByDefault();
   // The prompt is hard-wrapped; compare against one line of prose.
