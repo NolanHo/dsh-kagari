@@ -346,20 +346,35 @@ test("does not return a previous settlement while the child runs another turn", 
   assert.equal(out.timedOut, true);
 });
 
-test("reports a non-running child without a terminal turn immediately", async () => {
+test("waits for a non-running child that has no terminal turn", async () => {
   const h = harness();
-  const out = await h.tool().execute({ subagent_ids: ["child"], timeout_ms: 1000 }, exec());
-  assert.equal(out.timedOut, false);
-  assert.equal(out.results[0].outcome, "failure");
-  assert.equal(out.results[0].stopReason, "error");
-  assert.match(out.results[0].failure.message, /no terminal turn/);
+  const out = await h.tool().execute({ subagent_ids: ["child"], timeout_ms: 20 }, exec());
+  assert.equal(out.timedOut, true);
+  assert.deepEqual(out.results, []);
+  assert.deepEqual(out.running, ["child"]);
 });
 
 test("records the read heartbeat for returned and pending results", async () => {
   forgetRead("child-f8");
-  const h = harness({ subagents: { listChildren: async () => [{ id: "child-f8" }] } });
+  const h = harness({
+    subagents: { listChildren: async () => [{ id: "child-f8" }] },
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            {
+              type: "assistant/message",
+              data: { message: { content: [{ type: "text", text: "done" }] } },
+            },
+            { type: "turn/end", data: { reason: { kind: "completed" } } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  });
   const out = await h.tool().execute({ subagent_ids: ["child-f8"] }, exec());
-  assert.equal(out.results[0].outcome, "failure");
+  assert.equal(out.results[0].outcome, "success");
   assert.equal(typeof lastReadAt("child-f8"), "number");
   forgetRead("child-f8");
 
@@ -386,6 +401,7 @@ test("surfaces an unreadable session log instead of a missing turn", async () =>
   const out = await h.tool().execute({ subagent_ids: ["child"] }, exec());
   assert.equal(out.results[0].outcome, "failure");
   assert.match(out.results[0].failure.message, /session log unreadable: disk gone/);
+  assert.equal(Object.getOwnPropertySymbols(out.results[0]).length, 0);
 });
 
 test("reads an external child from the catalog terminal fact", async () => {
@@ -670,8 +686,9 @@ test("read ignores inherited history when selecting the terminal turn", async ()
       }),
     },
   });
-  const out = await h.tool().execute({ subagent_ids: ["child"] }, exec());
-  assert.equal(out.results[0].outcome, "failure", "no own terminal turn");
+  const out = await h.tool().execute({ subagent_ids: ["child"], timeout_ms: 20 }, exec());
+  assert.equal(out.timedOut, true, "inherited history has no own terminal yet");
+  assert.deepEqual(out.results, []);
   assert.equal(ledger.pendingCount("parent"), 1, "inherited terminal cannot confirm collection");
 });
 

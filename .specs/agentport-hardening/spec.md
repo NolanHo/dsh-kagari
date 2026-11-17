@@ -4,10 +4,14 @@ Status: implemented (2026-11-17)
 
 > Verification (2026-11-17): full `pnpm test`, workspace `pnpm typecheck`,
 > `fmt:check`, `pnpm lint`, `check:repo`, and the AgentPort build pass. AgentPort
-> has 92 passing tests; KAGARI's suite has 353, including the concurrent
-> job-wait addition. The integration fix in `EventQueue.fail` rejects waiting
-> readers instead of resolving them with `done`, which is required for the
-> process-exit and failed-turn paths to reach `BridgeAgent`.
+> has 92 passing tests; KAGARI's suite has 355, including the concurrent
+> job-wait addition. An isolated web instance actually launched a Codex child
+> that returned `ISOLATED_OK`; it also exposed two KAGARI `subagent_read` races
+> (a lossless-JSON Symbol escape and treating a just-spawned non-running child
+> as a settled failure), both fixed with regression tests. The integration fix
+> in `EventQueue.fail` rejects waiting readers instead of resolving them with
+> `done`, which is required for the process-exit and failed-turn paths to reach
+> `BridgeAgent`.
 
 ## Goal
 

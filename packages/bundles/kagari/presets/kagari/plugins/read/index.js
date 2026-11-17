@@ -350,6 +350,12 @@ function terminalFact(terminal, id) {
 /** Marks facts synthesized from an unreadable log; they must not confirm collection. */
 const SYNTHETIC = Symbol("kagari.synthetic");
 
+/** Remove the internal marker before a fact crosses the tool's lossless-JSON output. */
+function stripSynthetic(results) {
+  for (const result of results) delete result[SYNTHETIC];
+  return results;
+}
+
 /** Terminal fact for a non-running child whose log has no readable completed turn. */
 function noTerminalFact(id, error) {
   return {
@@ -680,6 +686,7 @@ export function apply(ctx) {
             result.turn,
           );
         }
+        stripSynthetic(collectedValue.results);
         return collectedValue;
       };
       const enrichNames = async (results) => {
@@ -781,7 +788,12 @@ export function apply(ctx) {
         const terminal = scan ?? { found: false };
         if (terminal.found)
           results.push(remember(await withBrief({ ...terminal.fact, settled: true }), id));
-        else results.push(remember({ ...noTerminalFact(id, terminal.error), settled: true }, id));
+        else if (terminal.error === undefined) {
+          // spawn registers the child before its first turn starts; an idle
+          // or not-yet-registered child without a terminal is starting or
+          // between turns, not a settled failure. Wait for the next terminal.
+          pending.add(id);
+        } else results.push(remember({ ...noTerminalFact(id, terminal.error), settled: true }, id));
       }
 
       if (budgetLeft <= 0 || unresolved.size > 0) {
@@ -828,7 +840,7 @@ export function apply(ctx) {
             const ids = [...pendingNow];
             resolve(
               collected({
-                results: resultsNow,
+                results: stripSynthetic(resultsNow),
                 running: ids,
                 pending: ids.map((sessionId) => ({
                   sessionId,
