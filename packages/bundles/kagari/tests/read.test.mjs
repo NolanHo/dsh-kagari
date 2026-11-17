@@ -49,6 +49,14 @@ function logOf(events) {
   };
 }
 
+test("rejects a wait longer than one minute", async () => {
+  const h = harness();
+  await assert.rejects(
+    h.tool().execute({ subagent_ids: ["child"], timeout_ms: 120_000 }, exec()),
+    /120000.*60000/,
+  );
+});
+
 test("an AgentPort activity record resets the child's idle clock", async () => {
   const now = Date.now();
   const activityAt = now - 5_000;

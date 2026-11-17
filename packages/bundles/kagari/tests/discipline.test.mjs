@@ -107,7 +107,7 @@ test("states the one-minute wait cap before the model asks", () => {
   assert.match(text, /Waits cap at one minute/i);
   assert.match(
     text,
-    /`wait_for` and `job_output\(wait: true\)` default to and reject more than 60000ms/i,
+    /`wait_for`, `job_output\(wait: true\)`, and `subagent_read` default to and reject more than 60000ms/i,
   );
   assert.doesNotMatch(text, /10-minute timeout/i);
 });

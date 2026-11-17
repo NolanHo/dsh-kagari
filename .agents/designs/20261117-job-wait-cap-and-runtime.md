@@ -9,9 +9,10 @@ has no account of how long a waited-for job actually ran.
 
 ## Decisions
 
-- The preset sets both wait defaults and both caps to one minute:
-  `wait_for` uses `DEFAULT_TIMEOUT_MS` / `MAX_TIMEOUT_MS` = 60000, and the
-  `tool-jobs` row sets `waitTimeoutMs` / `maxWaitTimeoutMs` = 60000.
+- The preset sets all three wait defaults and caps to one minute: `wait_for`
+  uses `DEFAULT_TIMEOUT_MS` / `MAX_TIMEOUT_MS` = 60000, `subagent_read` uses
+  `MAX_WAIT_MS` = 60000, and the `tool-jobs` row sets `waitTimeoutMs` /
+  `maxWaitTimeoutMs` = 60000.
 - `kagari-job-wait` denies `job_output` before dispatch when `wait: true` and
   `timeout_ms` exceeds the cap, naming the cap and telling the model to retry.
   The host never receives a request it would silently truncate.
