@@ -1,0 +1,8 @@
+# dsh-deployment-skin bundle patch: the profile layer row that mounts this
+# package's host half. The host half contributes the palette stylesheet and
+# the pre-plugin boot script to every index render; the Web shell's
+# client-modules scan then serves lib/client.js from the `dsh.client`
+# declaration.
+- insert:
+    - id: dsh-deployment-skin
+      name: 'dsh-deployment-skin'

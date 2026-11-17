@@ -1,6 +1,6 @@
 # Repository layout
 
-Status: accepted; implemented in one change on 2026-11-14.
+Status: accepted; extended with the personal extension-package migration on 2026-11-17.
 
 ## Goal
 
@@ -18,14 +18,20 @@ manifest, sources, assets, tests, and README.
   stays.
 - No split of `presets/kagari/plugins/` into one package per plugin. Those
   plugins remain private implementation of the kagari bundle.
-- No npm publication. All workspace packages remain `private: true`.
+- No package renames. Public capability packages keep their npm names and independent versions; publication remains per package.
 
 ## Package boundaries
 
-| Directory                      | Package         | Role                                                                                                                |
-| ------------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `packages/bundles/kagari/`     | `dsh-kagari`    | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
-| `packages/subagent/agentport/` | `dsh-agentport` | External-provider implementation and its bundle patch.                                                              |
+| Directory                      | Package                | Role                                                                                                                |
+| ------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `packages/bundles/kagari/`     | `dsh-kagari`           | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
+| `packages/subagent/agentport/` | `dsh-agentport`        | External-provider implementation and its bundle patch.                                                              |
+| `packages/web-search/*`        | `dsh-web-search-*`     | Search providers registered into `ctx.web`.                                                                         |
+| `packages/hub/*`               | `dsh-hub*`             | Inbox host, Session ingestion, and GitHub watch.                                                                    |
+| `packages/lark/*`              | `dsh-lark-*`           | Lark channel, reactor, and reporter packages.                                                                       |
+| `packages/memory/*`            | `dsh-memory-hindsight` | Long-term memory package.                                                                                           |
+| `packages/session/*`           | `dsh-session-*`        | Session archive, index, and snooze packages.                                                                        |
+| `packages/web/*`               | `dsh-*`                | Web UI, PWA push, deployment skin, and auth bypass packages.                                                        |
 
 The `eng` and `research` bundles were removed after their session corpus was
 migrated to `standard`; the production profile no longer links either bundle.
@@ -39,8 +45,10 @@ migrated to `standard`; the production profile no longer links either bundle.
   - `test` runs every package's test script;
   - `build` runs every package's build script;
   - `typecheck` runs every package's typecheck script.
-- Root `README.md` is the repository index. The previous kagari bundle README
-  moves to `packages/bundles/kagari/README.md`.
+- Root `README.md` is the repository index. The kagari bundle README lives at
+  `packages/bundles/kagari/README.md`.
+- Every TypeScript package builds to an ignored `lib/`; no generated output is
+  committed. A profile link is usable only after `pnpm build`.
 - `docs/repo-layout.md` is this specification.
 - Empty historical files `MATCH 890177` and `NONE` are deleted.
 - `.worktrees/` is ignored.
@@ -60,14 +68,21 @@ migrated to `standard`; the production profile no longer links either bundle.
    `nolanho-harness` role sources and the harness settlement-notice import.
 6. The production profile links are updated to the new package directories;
    bundle order stays `dsh-agentport` before `dsh-kagari`.
+7. Every personal package moves into a family directory under `packages/*/*`,
+   keeps its package name/version/README/license, and loses the per-package
+   lockfile and nested `pnpm-workspace.yaml`.
+8. The old repository is not a second source of truth; profile paths and
+   deployment tooling name only this workspace.
 
 ## Acceptance
 
 - `pnpm install --frozen-lockfile` succeeds from a clean checkout.
 - `pnpm test` runs the kagari `node:test` suite and the AgentPort Vitest suite
   from their package scripts; all tests pass.
-- `pnpm build` builds AgentPort; `pnpm typecheck` passes for packages that
-  declare it.
+- `pnpm build` builds AgentPort and every TypeScript capability package;
+  `pnpm typecheck` passes for packages that declare it.
+- Every profile link resolves to a built `lib/` entry; no `dsh-ext-nolan`
+  path remains in a profile or deployment script.
 - The kagari package still exposes `./wake-supervisor`, resolves its preset
   assets, and loads roles from the sibling harness checkout.
 - The production profile imports `dsh-kagari` and `dsh-agentport` from the new

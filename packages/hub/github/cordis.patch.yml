@@ -1,0 +1,4 @@
+# dsh-hub-github bundle patch: the GitHub watch poller's host row.
+- insert:
+    - id: hub-github
+      name: 'dsh-hub-github'

@@ -10,11 +10,17 @@
 ## Boundaries
 
 - The root `package.json` is a private workspace; it is not a DSH bundle.
-- `packages/bundles/*` are preset bundles; `packages/subagent/agentport` is a
-  capability package. Do not make the root resolve as a package or bundle.
+- `packages/bundles/*` are preset bundles; `packages/subagent/agentport` and
+  the family directories under `packages/*/*` are capability packages. Do not
+  make the root resolve as a package or bundle.
 - Package names, preset ids, and bundle order are public contracts. Renaming a
   package or changing its bundle patch requires updating the production profile
   and the package README in the same change.
+- `lib/` is generated, ignored, and never committed. Build the workspace before
+  linking packages into a profile; `main`/`exports` and `dsh.client` resolve to
+  `lib/`, not to `src/`.
+- Per-package lockfiles and `pnpm-workspace.yaml` files are retired; the root
+  workspace lockfile owns every package.
 - Do not edit generated `lib/`, `node_modules/`, or worktree state.
 - Do not restart the production `dsh-web` process or touch port 3080 without
   explicit owner authorization. Verification against production is read-only.
@@ -36,14 +42,19 @@ just lint         # oxlint .
 just fmt          # oxfmt .
 ```
 
-`pnpm test` fans out to package scripts. The kagari and eng suites use
-`node:test`; AgentPort uses Vitest.
+`pnpm test` fans out to package scripts. The kagari suite uses `node:test`;
+the TypeScript capability packages use Vitest. Build outputs are generated under
+each package's `lib/` and are not committed.
 
 ## Change discipline
 
 - Keep changes inside the package that owns the behavior.
 - Update the package README and the repository spec when a package boundary or
   command changes.
+- When a package directory moves, update every profile `link:` path, bundle
+  entry, and deployment script that names the old path in the same change.
+- After changing a package that a profile links, rebuild its `lib/` before the
+  DSH restart.
 - For a dependency change, run frozen install, tests, build, typecheck, and
   `pnpm peers check`; report any remaining host-provided peer boundary.
 - Commit English messages. Do not commit generated output.

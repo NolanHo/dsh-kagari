@@ -1,0 +1,285 @@
+/**
+ * dsh-hub-github: follow a GitHub issue or pull request and deliver the
+ * activity a human must act on into dsh-hub — a human reply, or a terminal
+ * state change (issue closed, PR merged or closed).
+ *
+ * Two halves:
+ * - a poller over a small watch registry (public repositories only, bots never
+ *   ring, an organization denylist),
+ * - a `hub_watch` tool so an agent working on an upstream contribution can put
+ *   the thread it is waiting on into the human's inbox.
+ *
+ * The plugin never writes to GitHub: it reads the API and delivers entries.
+ *
+ * @module dsh-hub-github
+ */
+import { execFileSync } from 'node:child_process'
+import type { Context } from 'cordis'
+import Schema from '@deepseek-ai/schemastery'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { attentionFromComment, attentionFromState, DEFAULT_POLICY, type Attention, type FilterPolicy } from './filter.ts'
+import { GithubClient, GithubHttpError } from './github.ts'
+import { WatchRegistry, type Watch } from './watch.ts'
+
+/** Plugin identity for cordis rows. */
+export const name = 'dsh-hub-github'
+
+/** Deployment settings. */
+export interface Config {
+  /** Token with public-repo read access; falls back to GITHUB_TOKEN, then `gh auth token`. */
+  token?: string
+  /** Poll interval in seconds. */
+  pollSeconds?: number
+  /** Organizations whose repositories never notify. */
+  orgDenylist?: string[]
+  /** Extra bot logins to ignore. */
+  botDenylist?: string[]
+  /** State directory; defaults to `<DSH_HOME>/hub-github`. */
+  stateDir?: string
+}
+
+/** Schemastery schema of {@link Config}. */
+export const Config: Schema<Config> = Schema.object({
+  token: Schema.string().role('secret').description('GitHub token; falls back to GITHUB_TOKEN, then gh auth token.'),
+  pollSeconds: Schema.natural().default(300).description('Poll interval in seconds.'),
+  orgDenylist: Schema.array(Schema.string()).default(['MindLab-Research']).description('Organizations whose repositories never notify.'),
+  botDenylist: Schema.array(Schema.string()).default([]).description('Extra bot logins to ignore.'),
+  stateDir: Schema.string().description('State directory; defaults to <DSH_HOME>/hub-github.'),
+})
+
+/** The hub service face this plugin delivers through. */
+interface HubService {
+  push(input: {
+    kind: string
+    source: string
+    externalId?: string
+    title: string
+    body?: string
+    payload?: unknown
+    severity?: 'info' | 'warn' | 'error'
+    notify?: 'push' | 'badge' | 'none'
+    link?: { sessionId?: string; url?: string }
+  }): Promise<unknown>
+}
+
+/** Structural view of the host context this plugin uses. */
+interface GithubContext {
+  inject(names: string[], run: (ctx: GithubContext) => void): void
+  effect(scope: () => (() => void) | void, label?: string): void
+  get(name: string): unknown
+  setInterval(callback: () => void, ms: number): unknown
+  clearInterval(handle: unknown): void
+  baseDir?: string
+  tools?: { register(definition: unknown): unknown }
+  logger?: unknown
+}
+
+/** Resolve the token without ever writing it anywhere. */
+function resolveToken(configured: string | undefined): string | undefined {
+  const fromConfig = configured?.trim()
+  if (fromConfig !== undefined && fromConfig !== '') return fromConfig
+  const fromEnv = process.env.GITHUB_TOKEN?.trim()
+  if (fromEnv !== undefined && fromEnv !== '') return fromEnv
+  try {
+    const token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 10_000 }).trim()
+    return token === '' ? undefined : token
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Start the watch poller and register the tool.
+ * @param ctx - the host cordis context.
+ * @param config - deployment settings, defaulted by the schema.
+ */
+export function apply(ctx: Context, config: Config = {}): void {
+  const host = ctx as unknown as GithubContext
+  const policy: FilterPolicy = {
+    orgDenylist: config.orgDenylist ?? DEFAULT_POLICY.orgDenylist,
+    botDenylist: config.botDenylist ?? DEFAULT_POLICY.botDenylist,
+  }
+  const stateDir = config.stateDir ?? `${process.env.DSH_HOME ?? `${process.env.HOME ?? '.'}/.dsh`}/hub-github`
+  const registry = new WatchRegistry(stateDir)
+  const pollMs = Math.max(30, config.pollSeconds ?? 300) * 1000
+  const token = resolveToken(config.token)
+  const client = token === undefined ? undefined : new GithubClient(token)
+  const repoCache = new Map<string, { full_name: string; private: boolean } | undefined>()
+  let running = false
+
+  /**
+   * Deliver one attention record into the hub.
+   * @param attention - the record.
+   */
+  const deliver = async (hub: HubService, attention: Attention): Promise<void> => {
+    await hub.push({
+      kind: attention.kind,
+      source: 'github',
+      externalId: attention.dedupeKey,
+      title: attention.title,
+      body: attention.body,
+      severity: 'info',
+      notify: attention.notify,
+      link: { url: attention.url },
+    })
+  }
+
+  const pollOnce = async (hub: HubService): Promise<void> => {
+    if (client === undefined) return
+    const watches = await registry.load()
+    if (watches.length === 0) return
+    let changed = false
+    for (const watch of watches) {
+      try {
+        if (!repoCache.has(watch.repo)) repoCache.set(watch.repo, await client.repository(watch.repo))
+        const repo = repoCache.get(watch.repo)
+        if (repo === undefined) continue
+        const thread = await client.thread(watch.repo, watch.number)
+        if (thread === undefined) continue
+
+        const comments = [
+          ...await client.issueComments(watch.repo, watch.number, watch.lastSeenAt),
+          ...await client.reviewComments(watch.repo, watch.number, watch.lastSeenAt),
+        ].sort((left, right) => left.created_at.localeCompare(right.created_at))
+
+        for (const comment of comments) {
+          const attention = attentionFromComment(repo, thread, comment, policy)
+          if (attention !== undefined) await deliver(hub, attention)
+          if (comment.created_at > watch.lastSeenAt) {
+            watch.lastSeenAt = comment.created_at
+            changed = true
+          }
+        }
+
+        const state = attentionFromState(repo, thread, { state: watch.lastState, merged: watch.lastMerged }, policy)
+        const merged = thread.merged_at !== null && thread.merged_at !== undefined
+        if (state !== undefined) await deliver(hub, state)
+        if (watch.lastState !== thread.state || watch.lastMerged !== merged) {
+          watch.lastState = thread.state
+          watch.lastMerged = merged
+          changed = true
+        }
+      } catch (error) {
+        const detail = error instanceof GithubHttpError ? error.message : error instanceof Error ? error.message : String(error)
+        console.warn(`dsh-hub-github: ${watch.repo}#${String(watch.number)} poll failed: ${detail}`)
+      }
+    }
+    if (changed) await registry.save(watches)
+  }
+
+  host.inject(['hub'], (scoped: GithubContext) => {
+    const hub = scoped.get('hub') as HubService | undefined
+    if (hub === undefined) return
+
+    let inFlight: Promise<void> | undefined
+    const tick = (): void => {
+      if (running) return
+      running = true
+      inFlight = pollOnce(hub).catch((error: unknown) => {
+        console.warn('dsh-hub-github: poll failed', error)
+      }).finally(() => { running = false })
+    }
+    if (client !== undefined) tick()
+    const timer = setInterval(tick, pollMs)
+    // Teardown waits for an in-flight poll: its entries belong to this
+    // process, and the hub's domain must still be open when they land.
+    scoped.effect(() => () => {
+      clearInterval(timer)
+      return inFlight
+    }, 'dsh-hub-github.poller')
+
+    scoped.tools?.register(defineTool({
+      name: 'hub_watch',
+      description:
+        'Keep a GitHub issue or pull request in the human\'s inbox. Use it after opening or commenting on an upstream '
+        + 'issue/PR that you are waiting on: when a human (never a bot) replies, or the issue closes or the PR merges, '
+        + 'the human gets an entry. Public repositories only; repositories in the configured organization denylist are '
+        + 'refused. Actions: add (repo + number), remove (repo + number), list (no arguments).',
+      parameters: {
+        action: {
+          type: 'string',
+          enum: ['add', 'remove', 'list'],
+          required: true,
+          description: 'add a watch, remove one, or list the current ones.',
+        },
+        repo: { type: 'string', description: 'Repository as owner/name.' },
+        number: { type: 'integer', description: 'Issue or pull request number.' },
+        note: { type: 'string', description: 'Why this thread matters; stored with the watch.' },
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            watches: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  repo: { type: 'string', required: true },
+                  number: { type: 'integer', required: true },
+                  note: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        render: (_args, value) => [{
+          type: 'text',
+          text: value.watches.length === 0
+            ? 'dsh-hub-github: no watches.'
+            : `dsh-hub-github: ${String(value.watches.length)} watch(es)\n${value.watches.map(watch => `- ${watch.repo}#${String(watch.number)}${watch.note === undefined ? '' : ` — ${watch.note}`}`).join('\n')}`,
+        }],
+      },
+      async execute(args) {
+        const watches = await registry.load()
+        if (args.action === 'list') {
+          return { watches: watches.map(({ repo, number, note }) => ({ repo, number, ...(note === undefined ? {} : { note }) })) }
+        }
+        if (args.repo === undefined || args.number === undefined) {
+          throw new Error('hub_watch: repo and number are required for add and remove')
+        }
+        const repo = args.repo.trim()
+        if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`hub_watch: "${repo}" is not owner/name`)
+        const existing = watches.findIndex(watch => watch.repo === repo && watch.number === args.number)
+        if (args.action === 'remove') {
+          if (existing >= 0) {
+            watches.splice(existing, 1)
+            await registry.save(watches)
+          }
+          return { watches: watches.map(({ repo: r, number, note }) => ({ repo: r, number, ...(note === undefined ? {} : { note }) })) }
+        }
+        if (client !== undefined) {
+          const repository = await client.repository(repo)
+          if (repository === undefined) throw new Error(`hub_watch: cannot read ${repo}`)
+          if (!attentionAllowed(repository, policy)) {
+            throw new Error(`hub_watch: ${repo} is private or in the organization denylist, so it would never notify`)
+          }
+        }
+        if (existing >= 0) {
+          if (args.note !== undefined) watches[existing] = { ...watches[existing], note: args.note }
+        } else {
+          const added: Watch = {
+            repo,
+            number: args.number,
+            ...(args.note === undefined ? {} : { note: args.note }),
+            addedAt: Date.now(),
+            lastSeenAt: new Date().toISOString(),
+          }
+          watches.push(added)
+        }
+        await registry.save(watches)
+        return { watches: watches.map(({ repo: r, number, note }) => ({ repo: r, number, ...(note === undefined ? {} : { note }) })) }
+      },
+    }))
+  })
+}
+
+/** Whether a repository may notify at all (used by the tool's admission check). */
+function attentionAllowed(repository: { full_name: string; private: boolean }, policy: FilterPolicy): boolean {
+  if (repository.private) return false
+  const owner = repository.full_name.split('/')[0] ?? ''
+  return !policy.orgDenylist.some(entry => entry.toLowerCase() === owner.toLowerCase())
+}

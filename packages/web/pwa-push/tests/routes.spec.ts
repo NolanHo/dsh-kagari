@@ -1,0 +1,202 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { resolveSettings } from '../src/config.ts'
+import { registerPushRoutes } from '../src/routes.ts'
+import type { ApiRequest, ApiResponse } from '../src/shims.d.ts'
+import { SubscriptionStore } from '../src/store.ts'
+
+interface Captured {
+  status: number
+  headers: Record<string, string>
+  body: string
+}
+
+const WORKER = '// service worker source\n'
+
+function fakeServer() {
+  const registrations: Array<{ kind: string; path: string; handler: (req: ApiRequest, res: ApiResponse) => Promise<void> | void }> = []
+  return {
+    registrations,
+    register(entry: { kind: string; path: string; handler: (req: ApiRequest, res: ApiResponse) => Promise<void> | void }) {
+      registrations.push(entry)
+      return () => {
+        const index = registrations.indexOf(entry)
+        if (index >= 0) registrations.splice(index, 1)
+      }
+    },
+    handler(path: string) {
+      const found = registrations.find(entry => entry.path === path)
+      if (found === undefined) throw new Error(`no route registered at ${path}; have ${registrations.map(entry => entry.path).join(', ')}`)
+      return found.handler
+    },
+  }
+}
+
+function request(method: string, body?: string, headers: Record<string, string> = {}): ApiRequest {
+  const chunks = body === undefined ? [] : [body]
+  return {
+    url: '/',
+    method,
+    headers: { host: '127.0.0.1:3080', ...headers },
+    [Symbol.asyncIterator]: () => {
+      let index = 0
+      return {
+        next: async () => (index < chunks.length ? { value: chunks[index++]!, done: false } : { value: '', done: true }),
+      } as AsyncIterator<string>
+    },
+  }
+}
+
+function response(): ApiResponse & { captured: Captured } {
+  const captured: Captured = { status: 0, headers: {}, body: '' }
+  const res = {
+    captured,
+    writeHead(status: number, headers?: Record<string, string>) {
+      captured.status = status
+      Object.assign(captured.headers, headers ?? {})
+      return res
+    },
+    write(chunk: string | Uint8Array) {
+      captured.body += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+      return res
+    },
+    end(chunk?: string | Uint8Array) {
+      if (chunk !== undefined) res.write(chunk)
+      return res
+    },
+    on() { return res },
+  }
+  return res
+}
+
+/**
+ * Stand-in for `connection.requestRejection`: the production fence is upstream's
+ * and tested there, so these cases pin only that this plugin refuses when the
+ * fence refuses and proceeds when it admits.
+ */
+function fence(req: ApiRequest): number | undefined {
+  const host = String(req.headers['host'] ?? '')
+  const site = req.headers['sec-fetch-site']
+  if (typeof site === 'string' && site === 'cross-site') return 403
+  const trusted = host.startsWith('127.') || host.startsWith('localhost') || host === 'dsh.apeiria.cn'
+  return trusted ? undefined : 403
+}
+
+const dirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+})
+
+async function harness() {
+  const dir = await mkdtemp(join(tmpdir(), 'pwa-push-routes-'))
+  dirs.push(dir)
+  const settings = resolveSettings({ stateDir: dir })
+  const server = fakeServer()
+  const store = new SubscriptionStore(dir)
+  const dispose = registerPushRoutes(
+    { webServer: server, connection: { requestRejection: fence } },
+    { settings, store, publicKey: async () => 'vapid-public-key', workerSource: WORKER, pluginName: 'dsh-pwa-push', pluginVersion: '0.0.0-test' },
+  )
+  return { dir, settings, server, store, dispose }
+}
+
+const subscription = JSON.stringify({
+  endpoint: 'https://push.example/device-1',
+  keys: { p256dh: 'p256dh-value', auth: 'auth-value' },
+})
+
+describe('push routes', () => {
+  it('reports its own version', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(`${settings.apiPrefix}/version`)(request('GET'), res)
+    expect(res.captured.status).toBe(200)
+    expect(JSON.parse(res.captured.body)).toEqual({ plugin: 'dsh-pwa-push', version: '0.0.0-test' })
+  })
+
+  it('serves the VAPID public key to a trusted page', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(`${settings.apiPrefix}/vapid`)(request('GET'), res)
+    expect(res.captured.status).toBe(200)
+    expect(JSON.parse(res.captured.body)).toEqual({ publicKey: 'vapid-public-key' })
+  })
+
+  it('refuses a cross-site browser request before any body is read', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(request('POST', subscription, { 'sec-fetch-site': 'cross-site' }), res)
+    expect(res.captured.status).toBe(403)
+  })
+
+  it('refuses a foreign Host the deployment never trusted', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(`${settings.apiPrefix}/vapid`)(request('GET', undefined, { host: 'evil.example' }), res)
+    expect(res.captured.status).toBe(403)
+  })
+
+  it('accepts a trusted non-loopback Host from the runtime trust list', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(`${settings.apiPrefix}/vapid`)(request('GET', undefined, { host: 'dsh.apeiria.cn' }), res)
+    expect(res.captured.status).toBe(200)
+  })
+
+  it('registers, lists, and deletes one subscription', async () => {
+    const { server, settings } = await harness()
+    const first = response()
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(request('POST', subscription, { 'user-agent': 'test-agent' }), first)
+    expect(first.captured.status).toBe(200)
+    expect(JSON.parse(first.captured.body)).toEqual({ count: 1 })
+
+    const listed = response()
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(request('GET'), listed)
+    expect(JSON.parse(listed.captured.body)).toMatchObject({ count: 1, endpoints: ['https://push.example/device-1'] })
+
+    const removed = response()
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(request('DELETE', JSON.stringify({ endpoint: 'https://push.example/device-1' })), removed)
+    expect(JSON.parse(removed.captured.body)).toEqual({ count: 0 })
+  })
+
+  it('refuses a subscription the push service could not deliver to', async () => {
+    const { server, settings } = await harness()
+    for (const body of [
+      JSON.stringify({ endpoint: 'http://push.example/1', keys: { p256dh: 'a', auth: 'b' } }),
+      JSON.stringify({ endpoint: 'https://push.example/1', keys: { p256dh: 'a' } }),
+      JSON.stringify({ endpoint: 'https://push.example/1' }),
+    ]) {
+      const res = response()
+      await server.handler(`${settings.apiPrefix}/subscriptions`)(request('POST', body), res)
+      expect(res.captured.status).toBe(400)
+    }
+  })
+
+  it('serves the service worker from the origin root with no-store metadata', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(settings.workerPath)(request('GET'), res)
+    expect(res.captured.status).toBe(200)
+    expect(res.captured.headers['content-type']).toContain('javascript')
+    expect(res.captured.headers['cache-control']).toBe('no-cache')
+    expect(res.captured.headers['service-worker-allowed']).toBe('/')
+    expect(res.captured.body).toBe(WORKER)
+  })
+
+  it('answers 405 to a method the route does not serve', async () => {
+    const { server, settings } = await harness()
+    const res = response()
+    await server.handler(`${settings.apiPrefix}/vapid`)(request('POST', '{}'), res)
+    expect(res.captured.status).toBe(405)
+  })
+
+  it('removes every registration on dispose', async () => {
+    const { server, dispose } = await harness()
+    expect(server.registrations).toHaveLength(4)
+    dispose()
+    expect(server.registrations).toHaveLength(0)
+  })
+})

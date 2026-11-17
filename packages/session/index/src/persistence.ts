@@ -1,0 +1,205 @@
+// The persistence wrapper: keeps the upstream JSONL backend as the authority and
+// serves `list()` from a derived index that refreshes only what changed.
+//
+// Why a wrapper instead of a subclass: the JSONL provider class is not exported
+// (`session-persistence-jsonl` exports only `name`/`Config`/`apply`). So this class
+// registers `sessionPersistence` itself, mounts the upstream plugin in an isolated
+// service slot (`ctx.isolate('sessionPersistence')`), and forwards every write/read
+// path to it — nothing but the listing changes.
+//
+// Why incremental: a corpus-wide stamp (artifact count, total bytes, newest mtime)
+// invalidates on any single event append, and a Session writes events on every turn,
+// so a stamp-keyed cache re-listed all 9,694 Sessions after any activity — roughly ten
+// seconds per listing. The index therefore keys on each Session's own artifact
+// identity and re-reads only the Sessions whose file changed.
+import Schema from '@deepseek-ai/schemastery'
+import SessionPersistence from '@deepseek-ai/dsh-session-persistence'
+import * as jsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { loadIndex, persistIndex, scanCorpus, stateFor, statsFor, type Row } from './store.ts'
+
+/** Loader schema: the JSONL backend's keys plus the index settings. */
+export const Config = Schema.object({
+  root: Schema.string().required(),
+  compression: Schema.string(),
+  listConcurrency: Schema.natural(),
+
+  /** Absolute path of the derived index database. */
+  indexPath: Schema.string().required(),
+  /** Absolute session-corpus root; normally equals `root`. */
+  corpusRoot: Schema.string().required(),
+})
+
+export default class IndexedJsonlPersistence extends SessionPersistence {
+  /** Override the inherited loader schema so the index keys survive validation. */
+  static Config = Config
+
+  /** Plain properties: readable through the cordis proxy, unlike `#` fields. */
+  readonly listSettings: { indexPath: string; corpusRoot: string }
+  readonly innerReady: Promise<any>
+
+  /**
+   * @param ctx - owning plugin context.
+   * @param config - the JSONL backend config plus the index settings.
+   */
+  constructor(ctx: any, config: any) {
+    super(ctx)
+    this.listSettings = {
+      indexPath: config.indexPath,
+      corpusRoot: config.corpusRoot,
+    }
+    // The upstream backend runs in its own service slot so both registrations can
+    // coexist; every method below forwards to it once it is ready.
+    const isolated = ctx.isolate('sessionPersistence')
+    const fiber = isolated.plugin(jsonlPersistence, {
+      root: config.root,
+      ...(config.compression === undefined ? {} : { compression: config.compression }),
+      ...(config.listConcurrency === undefined ? {} : { listConcurrency: config.listConcurrency }),
+    })
+    this.innerReady = fiber.await().then(() => {
+      const inner = isolated.get('sessionPersistence')
+      if (inner === undefined) throw new Error('session-index: upstream JSONL backend did not register')
+      return inner
+    })
+    // Disposed after this wrapper (effects unwind last-in-first-out), so handles
+    // opened through the inner backend are released before it goes away.
+    ctx.effect(() => () => { void fiber.dispose() }, 'session-index: inner JSONL backend')
+    ctx.effect(() => () => {
+      const state = stateFor(this.indexKey)
+      try {
+        state.db?.close()
+      } catch {
+        // Closing an already-closed handle is not an error worth surfacing.
+      }
+      state.db = undefined
+      state.rows = undefined
+      state.identities = undefined
+    }, 'session-index: index handle')
+  }
+
+  /** @returns the index bucket key for this provider instance. */
+  private get indexKey(): string {
+    return this.listSettings.indexPath
+  }
+
+  /** @returns index counters for diagnostics and probes. */
+  get indexStats(): { listed: number; refreshed: number; fellBack: number; cachedRows: number } {
+    return statsFor(this.indexKey)
+  }
+
+  /** @param header - new Session header. @param options - backend create options. */
+  async create(header: any, options?: any): Promise<any> {
+    return (await this.innerReady).create(header, options)
+  }
+
+  /** @param id - Session id. @param access - read or write. @param options - cancellation. */
+  async open(id: any, access: any, options?: any): Promise<any> {
+    return (await this.innerReady).open(id, access, options)
+  }
+
+  /** Flush pending durable work upstream. */
+  async flush(): Promise<void> {
+    return (await this.innerReady).flush()
+  }
+
+  /** @param id - Session id. @param options - cancellation. */
+  async stat(id: any, options?: any): Promise<any> {
+    return (await this.innerReady).stat(id, options)
+  }
+
+  /**
+   * List stored Sessions, answering from the index and re-reading only the Sessions
+   * whose artifact changed since the last listing.
+   * @param options - cancellation.
+   * @returns the same snapshots the upstream backend returns.
+   */
+  async list(options?: any): Promise<readonly any[]> {
+    const settings = this.listSettings
+    const state = stateFor(this.indexKey)
+    const signal = options?.signal
+    signal?.throwIfAborted?.()
+    try {
+      if (state.rows === undefined) loadIndex(settings.indexPath, state)
+      const walked = scanCorpus(settings.corpusRoot, signal)
+      // Every Session file stays in the listing: age cannot select rows here because
+      // the corpus reports a stat-derived mtime whose epoch is unrelated to Date.now().
+      // Callers that want fewer rows filter the listing themselves.
+      const cachedRows = state.rows ?? new Map<string, Row>()
+      const cachedIdentities = state.identities ?? new Map()
+
+      const changed: string[] = []
+      for (const [id, identity] of walked) {
+        const known = cachedIdentities.get(id)
+        if (known === undefined || known.mtime !== identity.mtime) {
+          changed.push(id)
+          continue
+        }
+        // size -1 marks an artifact that failed to read at this identity: retry it only
+        // when the file moves on.
+        if (known.size !== -1 && known.size !== identity.size) changed.push(id)
+      }
+      const removed = [...cachedIdentities.keys()].filter((id) => !walked.has(id))
+
+      if (changed.length === 0 && removed.length === 0 && cachedRows.size === walked.size) {
+        state.listed += 1
+        return [...cachedRows.values()]
+      }
+
+      const inner = await this.innerReady
+      const rows = new Map(cachedRows)
+      const identities = new Map(cachedIdentities)
+      for (const id of removed) {
+        rows.delete(id)
+        identities.delete(id)
+      }
+      for (const id of changed) {
+        const identity = walked.get(id)
+        if (identity === undefined) continue
+        try {
+          const snapshot = await inner.stat(id, options)
+          if (snapshot === undefined) {
+            rows.delete(id)
+            identities.set(id, { size: -1, mtime: identity.mtime })
+            continue
+          }
+          rows.set(id, snapshot)
+          identities.set(id, identity)
+        } catch (error) {
+          // An unreadable Session keeps its previous row and is not re-read until its
+          // artifact changes; otherwise a handful of broken logs cost every listing.
+          const known = identities.get(id)
+          identities.set(id, { size: -1, mtime: identity.mtime })
+          if (known?.size !== -1 || known.mtime !== identity.mtime) {
+            console.error('[session-index] stat failed for', id, String((error as Error)?.message ?? error).slice(0, 200))
+          }
+        }
+      }
+      // A missing row is a correctness failure, not a cache miss: an unreadable
+      // Session must not disappear from the list. Rebuild the complete answer
+      // through the authoritative upstream backend and fail loudly if it omits
+      // a corpus Session too.
+      if (rows.size !== walked.size) {
+        const snapshots = await inner.list(options)
+        const complete = new Map<string, Row>()
+        for (const snapshot of snapshots) complete.set(snapshot.header.id, snapshot as Row)
+        for (const id of walked.keys()) {
+          if (!complete.has(id)) throw new Error(`session-index: upstream listing omitted ${id}`)
+        }
+        state.refreshed += changed.length
+        state.listed += 1
+        state.fellBack += 1
+        persistIndex(settings.indexPath, state, complete, new Map(walked))
+        console.error(`[session-index] incomplete index (${rows.size}/${walked.size}); served the complete upstream list`)
+        return snapshots
+      }
+      state.refreshed += changed.length
+      state.listed += 1
+      persistIndex(settings.indexPath, state, rows, identities)
+      return [...rows.values()]
+    } catch (error) {
+      if (signal?.aborted === true) throw error
+      state.fellBack += 1
+      console.error('[session-index] persistence list fallback:', String((error as any)?.message ?? error).slice(0, 200))
+      return (await this.innerReady).list(options)
+    }
+  }
+}

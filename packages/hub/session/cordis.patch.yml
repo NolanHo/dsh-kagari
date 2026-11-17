@@ -1,0 +1,4 @@
+# dsh-hub-session bundle patch: the Session→inbox producer's host row.
+- insert:
+    - id: hub-session
+      name: 'dsh-hub-session'

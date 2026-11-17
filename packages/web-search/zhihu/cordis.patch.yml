@@ -1,0 +1,19 @@
+# dsh-web-search-zhihu bundle patch: the plugin's own host row, inserted into
+# the profile's plugin stack when the profile bundles this package. The row is
+# what registers the provider into the host's `ctx.web` seam.
+#
+# Every key below is a flat field of this plugin's Config, with the default
+# shown beside it. Uncomment a line to change it; an empty config runs the
+# defaults (the access secret is read from the environment when omitted).
+- insert:
+    - id: web-search-zhihu
+      name: 'dsh-web-search-zhihu'
+      config:
+        # Zhihu access secret. Falls back to `$ZHIHU_ACCESS_SECRET`; empty makes
+        # the provider unavailable.
+        # apiKey: !!js process.env.ZHIHU_ACCESS_SECRET
+        # Endpoint base; `/api/v1/content/<backend>` is appended.
+        # baseURL: https://developer.zhihu.com
+        # Per-backend result count and the fallback bound when a request
+        # carries no `maxResults`. Must be a positive integer.
+        # count: 5

@@ -1,0 +1,46 @@
+# dsh-memory-hindsight bundle patch: the plugin's own host row, inserted into
+# the profile's plugin stack when the profile bundles this package.
+#
+# Every key below is a flat field of this plugin's Config, with the SPEC §4.3
+# default shown beside it. The commented lines are what an operator uncomments
+# to change one; leaving the block empty runs the defaults.
+- insert:
+    - id: memory-hindsight
+      name: 'dsh-memory-hindsight'
+      config:
+        # Memory layer master switch. Off registers no hook, no timer and no
+        # tool — the plugin is inert.
+        # enabled: true
+        # The Hindsight service this plugin talks to. It is expected on the
+        # loopback interface; nothing here reaches the network by default.
+        # baseUrl: http://127.0.0.1:8888
+        # Bank boundary. `room` (the default) derives one bank per chat —
+        # `room-<chatId>` — plus one owner bank for the sessions lark-channel
+        # never routed, so no call can reach a bank another room writes to.
+        # `single` pins every call to `bankId` and exists only for a deployment
+        # that explicitly wants one pool.
+        # isolation: room            # room | single
+        # The bank a session with no room route reads and writes. A room's turn
+        # never sees it, and it never sees a room.
+        # ownerBankId: owner
+        # Read only under `isolation: single`: there is no configured room bank.
+        # bankId: assistant
+        # Recall: the pre-step injection that appends at most one synthetic
+        # user message per step carrying that step's own user question.
+        # recallEnabled: true
+        # recallBudget: mid          # low | mid | high, sent to Hindsight
+        # recallMaxChars: 2000       # cap on the joined recalled text
+        # Ingest: the interval worker that moves lark-channel's silently
+        # collected group messages into the bank. `ctx.get('larkObserve')`
+        # answers nothing unless lark-channel runs with `observe.enabled`, and
+        # this worker then skips silently — ingest is optional, not required.
+        # ingestEnabled: true
+        # ingestIntervalMs: 300000   # 5 min; the first pass waits one interval
+        # ingestBatchSize: 50
+        # requestTimeoutMs: 10000    # recall deadline
+        # Retain is synchronous on the service side: it answers only after
+        # the extraction model has read the whole batch, so its deadline is
+        # sized in minutes. Too short a deadline does not cancel the work —
+        # the service still stores what it extracted — it only makes the
+        # plugin re-send the same rows on the next pass.
+        # retainTimeoutMs: 180000

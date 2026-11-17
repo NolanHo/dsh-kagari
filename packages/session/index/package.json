@@ -1,0 +1,18 @@
+{
+  "name": "dsh-session-index",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "DSH plugin: derived SQLite metadata index over the JSONL session corpus, exposed as a session-query provider override (list path).",
+  "main": "src/persistence.ts",
+  "exports": {
+    "./persistence": "./src/persistence.ts",
+    "./probe": "./src/probe.mjs",
+    "./verify": "./src/verify.ts",
+    "./package.json": "./package.json",
+    "./search-probe": "./src/search-probe.ts"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1"
+  }
+}

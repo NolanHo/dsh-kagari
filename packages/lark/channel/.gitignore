@@ -1,0 +1,28 @@
+# Vendoring deviation from upstream: dsh-ext-nolan commits build output
+# (`lib/` ships with the package so a profile can link it install-ready),
+# so `lib/` is NOT ignored here. See PROVENANCE.md.
+node_modules/
+*.tsbuildinfo
+*.tgz
+coverage/
+.pnpm-store/
+
+# `tsc -b` (the typecheck path) emits runnable JS next to the declarations it
+# writes into lib/types. Only the declarations ship, so the JS intermediates
+# are build noise; upstream's dev `tsdown` reads them instead of source, but
+# this fork builds through scripts/prepare.mjs. See PROVENANCE.md.
+lib/types/**/*.js
+lib/types/**/*.js.map
+
+# Editor and OS metadata
+.idea/
+.DS_Store
+
+# Locally installed agent skills; not part of the package.
+.agents/
+.claude/
+
+# Working notes: brainstorms, design drafts, decision records, plans. They
+# belong to whoever is doing the work, not to the published package — and a
+# draft two people edit at once has no business producing merge conflicts.
+docs/

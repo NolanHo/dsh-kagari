@@ -1,0 +1,19 @@
+# dsh-web-search-academic bundle patch: the plugin's own host row, inserted
+# into the profile's plugin stack when the profile bundles this package. The row
+# is what registers the provider into the host's `ctx.web` seam.
+#
+# Every key below is a flat field of this plugin's Config, with the default
+# shown beside it. Uncomment a line to change it; an empty config runs the
+# defaults. No credential is required.
+- insert:
+    - id: web-search-academic
+      name: 'dsh-web-search-academic'
+      config:
+        # arXiv Atom API query endpoint.
+        # arxivBaseURL: https://export.arxiv.org/api/query
+        # Semantic Scholar Graph API base; `/paper/search` is appended.
+        # s2BaseURL: https://api.semanticscholar.org/graph/v1
+        # Per-backend result count. Must be a positive integer.
+        # count: 5
+        # Minimum interval between Semantic Scholar requests, in milliseconds.
+        # minS2IntervalMs: 1500
