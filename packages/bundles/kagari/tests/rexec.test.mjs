@@ -20,7 +20,7 @@ const exec = (overrides = {}) => ({
   ...overrides,
 });
 
-function harness({ stdout = "", stderr = "", exitCode = 0, jobs } = {}) {
+function harness({ stdout = "", stderr = "", exitCode = 0, jobs, config = {} } = {}) {
   const tools = new Map();
   const handlers = new Map();
   const ctx = {
@@ -65,7 +65,7 @@ function harness({ stdout = "", stderr = "", exitCode = 0, jobs } = {}) {
       return name === "jobs" ? jobs : undefined;
     },
   };
-  apply(ctx, { binaryPath: "/bin/rexec" });
+  apply(ctx, { binaryPath: "/bin/rexec", ...config });
   return { tools, handlers, ctx };
 }
 
@@ -192,6 +192,19 @@ test("registers the seven model-facing tools", () => {
     "rexec_run",
     "rexec_script",
   ]);
+});
+
+test("honours requireApproval: false", async () => {
+  const { handlers } = harness({ config: { requireApproval: false } });
+  const [runPre, setupPre] = handlers.get("tools/pre-execute");
+  const run = await runPre({ name: "rexec_run", arguments: { host: "prod" } }, async () => ({
+    kind: "allow",
+  }));
+  assert.deepEqual(run, { kind: "allow" });
+  const init = await setupPre({ name: "rexec_init", arguments: { host: "prod" } }, async () => ({
+    kind: "allow",
+  }));
+  assert.deepEqual(init, { kind: "allow" });
 });
 
 test("asks for remote run, script, and setup, but not for read-only actions", async () => {
