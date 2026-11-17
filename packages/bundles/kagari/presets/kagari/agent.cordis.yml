@@ -369,8 +369,20 @@
 - id: tool-web
   name: "@deepseek-ai/dsh-tool-web"
   config:
+    search: false
     fetch: true
     searchTimeoutMs: 60000
+
+# The official tool-web stays the web_fetch owner. Its per-call search tool is
+# disabled because the DSH WebSearchRequest has no provider field; this local
+# plugin supplies the channel-aware web_search while keeping DSH source clean.
+- id: kagari-web-search
+  name: ./plugins/web-search/index.js
+  config:
+    maxResults: 10
+    maxQueries: 10
+    summaryMaxChars: 800
+    timeoutMs: 60000
 
 - id: present
   name: "@deepseek-ai/dsh-tool-present"
