@@ -206,7 +206,7 @@ For a regular package install later, the bundle patch is declared in
         command: omp
         args: ["--mode", "rpc"]
         model: gpt-6.1-sol
-        allowedModels: [deepseek-flash, gpt-6.1-sol, claude-opus-5.5]
+        allowedModels: [deepseek-flash, gpt-6.1-sol]
         maxConcurrent: 4 # per-adapter ceiling; must not exceed the global limit
       codex:
         enabled: true # opt-in; omitted/false hides an installed Codex
