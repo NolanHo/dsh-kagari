@@ -95,7 +95,9 @@ const TEXT = [
   // - job 用于有限任务（build、test、batch、training）。
   // - 运行前判断：可能超过约 60s 的就算长时间——build、测试套件、下载、训练；提前判断。
   //   promotion warning 只是兜底，不是计划。
-  // - 用 expect 声明预期；默认 30m / 5m；即使工作运行数小时，首次查看也不晚于 10m。
+  // - 用 expect 声明预期；默认 10m / 90s；即使工作运行数小时，首次查看也不晚于 10m。
+  // - 长观察任务不要靠 job 一直等：用 schedule_create 定期唤醒检查，任务完成后
+  //   用 schedule_edit 暂停或删除；job 的完成通知仍然负责终态。
   // - timeout 是事实，不是重试触发器：命令已在限制处被切断；有意提高限制或移入 job；
   //   用同样方式重跑只会再花同样的时间。
   // - 长驻服务（dev server、watcher）通过 tmux 或 host service manager 以 detached 方式运行；
@@ -110,8 +112,11 @@ const TEXT = [
   "- **Judge before you run.** Anything plausibly past ~60s counts as long: a",
   "  build, a test suite, a download, a training run — decide up front. The",
   "  promotion warning is a fallback, not a plan.",
-  "- **Declare what you expect** with `expect`; defaults are 30m / 5m, and the first look is",
+  "- **Declare what you expect** with `expect`; defaults are 10m / 90s, and the first look is",
   "  never later than 10m even when the work runs for hours.",
+  "- **Long observation is scheduled, not a stuck job.** Use `schedule_create`",
+  "  to wake periodically and inspect; pause or delete the schedule when done.",
+  "  The job's own completion notice still owns the final state.",
   "- **A timeout is a fact, not a retry trigger.** The command was cut at the",
   "  limit. Raise the limit on purpose or move the work into a job; re-running",
   "  the same command the same way just spends the same timeout again.",

@@ -332,9 +332,12 @@
   config:
     # Deployment defaults for every job's observation policy. A model-declared
     # `expect` (on bash) or `job_notify` overrides them per job; `enabled` is
-    # the deployment-only switch, never a model-facing one.
-    quietMs: 300000
-    durationMs: 1800000
+    # the deployment-only switch, never a model-facing one. Keep the default
+    # horizon short: long observation belongs to a scheduled check, not to a
+    # forgotten background job.
+    quietMs: 90000
+    durationMs: 600000
+    attentionFloorMs: 1800000
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 
