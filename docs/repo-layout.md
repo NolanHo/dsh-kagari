@@ -18,18 +18,25 @@ manifest, sources, assets, tests, and README.
   stays.
 - No split of `presets/kagari/plugins/` into one package per plugin. Those
   plugins remain private implementation of the kagari bundle.
-- No package renames. Public capability packages keep their npm names and independent versions; publication remains per package.
+- No package renames, except the owner-approved 2026-11-17 consolidations:
+  `dsh-session-index` into `dsh-session-optimize`, `dsh-hub-session` into
+  `dsh-hub/session`, the three `dsh-web-search-*` providers into
+  `dsh-web-search`, and `dsh-deployment-skin` + `dsh-web-auth-bypass` into
+  `dsh-web-personal`. Those changes update the production profile, package
+  READMEs, and this document. Other public capability packages keep their npm
+  names and independent versions.
 
 ## Package boundaries
 
-| Directory                      | Package            | Role                                                                                                                |
-| ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `packages/bundles/kagari/`     | `dsh-kagari`       | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
-| `packages/subagent/agentport/` | `dsh-agentport`    | External-provider implementation and its bundle patch.                                                              |
-| `packages/web-search/*`        | `dsh-web-search-*` | Search providers registered into `ctx.web`.                                                                         |
-| `packages/hub/*`               | `dsh-hub*`         | Inbox host, Session ingestion, and GitHub watch.                                                                    |
-| `packages/session/*`           | `dsh-session-*`    | Session archive, index, and snooze packages.                                                                        |
-| `packages/web/*`               | `dsh-*`            | Web UI, PWA push, deployment skin, and auth bypass packages.                                                        |
+| Directory                      | Package          | Role                                                                                                                |
+| ------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `packages/bundles/kagari/`     | `dsh-kagari`     | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
+| `packages/subagent/agentport/` | `dsh-agentport`  | External-provider implementation and its bundle patch.                                                              |
+| `packages/web-search/search/`  | `dsh-web-search` | Academic, Brave, and Zhihu providers registered into `ctx.web` through subpaths.                                    |
+| `packages/hub/*`               | `dsh-hub*`       | Inbox host with the bundled Session producer, and GitHub watch.                                                     |
+| `packages/session/*`           | `dsh-session-*`  | Session optimize (index, query, history) and snooze packages.                                                       |
+| `packages/web/*`               | `dsh-*`          | Personal web layer, chrome tidy, and PWA push packages.                                                             |
+| `packages/shellout/*`          | `dsh-shellout*`  | Out-of-process shell execution: host plugin, protocol, JS runner, test app, and the Rust runner.                     |
 
 The `eng` and `research` bundles were removed after their session corpus was
 migrated to `standard`; the production profile no longer links either bundle.
@@ -74,7 +81,11 @@ migrated to `standard`; the production profile no longer links either bundle.
    bundle order stays `dsh-agentport` before `dsh-kagari`.
 7. Every personal package moves into a family directory under `packages/*/*`,
    keeps its package name/version/README/license, and loses the per-package
-   lockfile and nested `pnpm-workspace.yaml`.
+   lockfile and nested `pnpm-workspace.yaml`. The `dsh-session-index` →
+   `dsh-session-optimize`, `dsh-hub-session` → `dsh-hub/session`,
+   `dsh-web-search-*` → `dsh-web-search`, and
+   `dsh-deployment-skin` + `dsh-web-auth-bypass` → `dsh-web-personal`
+   consolidations are the recorded exceptions.
 8. The old repository is not a second source of truth; profile paths and
    deployment tooling name only this workspace.
 
@@ -90,7 +101,9 @@ migrated to `standard`; the production profile no longer links either bundle.
 - `pnpm build` builds AgentPort and every TypeScript capability package;
   `pnpm typecheck` passes for packages that declare it.
 - Every profile link resolves to a built `lib/` entry; no `dsh-ext-nolan`
-  path remains in a profile or deployment script.
+  path remains in a profile or deployment script. `dsh-session-optimize` is the
+  recorded exception: the production profile launches from source through tsx,
+  so its TypeScript entries are linked directly and no `lib/` is built.
 - The kagari package still exposes `./wake-supervisor`, resolves its preset
   assets, and loads roles from the sibling harness checkout.
 - The production profile imports `dsh-kagari` and `dsh-agentport` from the new

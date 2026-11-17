@@ -13,6 +13,9 @@ test:
 build:
     pnpm build
 
+shellout-runner:
+    PATH="/root/.cargo/bin:$PATH" cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml
+
 typecheck:
     pnpm typecheck
 

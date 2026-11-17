@@ -6,17 +6,20 @@ installable bundle and capability package lives under `packages/`.
 
 ## Packages
 
-| Family            | Directory                                                              | Packages                                                                        |
-| ----------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| KAGARI bundle     | [`packages/bundles/kagari`](packages/bundles/kagari/README.md)         | `dsh-kagari`                                                                    |
-| Subagent provider | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | `dsh-agentport`                                                                 |
-| Search backends   | `packages/web-search/*`                                                | `dsh-web-search-academic`, `dsh-web-search-brave`, `dsh-web-search-zhihu`       |
-| Inbox             | `packages/hub/*`                                                       | `dsh-hub`, `dsh-hub-session`, `dsh-hub-github`                                  |
-| Session           | `packages/session/*`                                                   | `dsh-session-controller-archive`, `dsh-session-index`, `dsh-session-snooze`     |
-| Web UI            | `packages/web/*`                                                       | `dsh-chrome-tidy`, `dsh-deployment-skin`, `dsh-pwa-push`, `dsh-web-auth-bypass` |
+| Family            | Directory                                                              | Packages                                              |
+| ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------- |
+| KAGARI bundle     | [`packages/bundles/kagari`](packages/bundles/kagari/README.md)         | `dsh-kagari`                                          |
+| Subagent provider | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | `dsh-agentport`                                       |
+| Search backends   | `packages/web-search/search`                                           | `dsh-web-search`                                      |
+| Inbox             | `packages/hub/*`                                                       | `dsh-hub`, `dsh-hub-github`                           |
+| Session           | `packages/session/*`                                                   | `dsh-session-optimize`, `dsh-session-snooze`          |
+| Web UI            | `packages/web/*`                                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push` |
+| Shellout runner   | `packages/shellout/*`                                                   | `dsh-shellout`, `dsh-shellout-protocol`, `dsh-shellout-runner`, `dsh-shellout-testapp` |
 
 Every package keeps its own README, license, tests, and `cordis.patch.yml`.
-Package names and versions are unchanged.
+The 2026-11-17 consolidation merged the hub session producer into the hub
+package, the three search providers into `dsh-web-search`, and the personal web
+layer into `dsh-web-personal`; the old package names are no longer installed.
 
 ## Build artifacts
 
@@ -59,7 +62,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/subagent/agentport'
 dsh plugin --profile <profile> add 'link:<repo>/packages/bundles/kagari'
 
 # extension packages, for example:
-dsh plugin --profile <profile> add 'link:<repo>/packages/web-search/brave'
+dsh plugin --profile <profile> add 'link:<repo>/packages/web-search/search'
 ```
 
 Profile links point at this workspace; after changing package source, rebuild
