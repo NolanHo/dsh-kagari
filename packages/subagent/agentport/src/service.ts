@@ -505,7 +505,9 @@ export class AgentPortService {
     if (child.record.parentId !== parent.id) {
       throw new Error(`agentport: child "${childId}" is not owned by session "${parent.id}"`);
     }
-    return child.agent.cancel({ kind: "user" });
+    const interrupted = child.agent.status === "running";
+    child.agent.cancel({ kind: "user" });
+    return interrupted;
   }
 
   /**

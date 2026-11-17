@@ -44,6 +44,16 @@ interface ActiveTurn {
   activityAt: number;
 }
 
+interface Maintenance {
+  readonly controller: AbortController;
+  wakeRequested: boolean;
+}
+
+interface Driver {
+  readonly controller: AbortController;
+  wakeRequested: boolean;
+}
+
 /**
  * Closing output for a tool call whose result the turn never observed. A turn
  * must still close every advertised call before `step/end`; the real output is
@@ -84,6 +94,8 @@ export class BridgeAgent implements Agent {
   #streamRevision = 0;
   #activity: Promise<void> = Promise.resolve();
   #active: AbortController | undefined;
+  #maintenance: Maintenance | undefined;
+  #driver: Driver | undefined;
   #terminal: AgentPortTerminalFact | undefined;
   #disposed = false;
 
@@ -118,10 +130,10 @@ export class BridgeAgent implements Agent {
         this.session.append("model/selection", selection);
       },
     };
-    this.inbox = new AgentPortInbox();
     this.#scope = createScope(base, this);
     this.ctx = this.#scope.ctx.extend({ agent: this });
     this.#dispatch = agentEvents(this.ctx, this);
+    this.inbox = new AgentPortInbox(this.session, this.#dispatch);
     this.#lastTurn =
       session.snapshotEvents().findLast((event) => event.type === "turn/start")?.data.turn ?? 0;
   }
@@ -140,9 +152,15 @@ export class BridgeAgent implements Agent {
 
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
     if (this.#disposed) return;
-    this.inbox.append(target, message);
-    this.#dispatch.emit("agent/inbox/inserted", { message });
-    if (wakeup) this.#wake();
+    // Waking input cannot join an aborted activity, so it starts the next turn.
+    const wakingAfterAbort =
+      wakeup &&
+      ((this.#active?.signal.aborted ?? false) ||
+        (this.#maintenance?.controller.signal.aborted ?? false) ||
+        (this.#driver?.controller.signal.aborted ?? false));
+    const resolvedTarget = wakingAfterAbort ? "next-turn" : target;
+    this.inbox.append(resolvedTarget, message);
+    if (wakeup) this.#wake(wakingAfterAbort);
   }
 
   followup(message: UserMessage): void {
@@ -157,15 +175,21 @@ export class BridgeAgent implements Agent {
     this.send(message, "next-step", false);
   }
 
-  cancel(cause: AgentCancelCause, options?: CancelOptions): boolean {
-    if (this.#disposed) return false;
-    const active = this.#active !== undefined;
-    this.#active?.abort(cause);
-    if (options?.keepInbox !== true) this.inbox.clear();
-    if (!active) {
-      this.#setStatus("idle");
+  cancel(cause: AgentCancelCause, options: CancelOptions = {}): void {
+    if (this.#disposed) return;
+    try {
+      if (!options.keepInbox) this.inbox.clear();
+    } finally {
+      if (this.#maintenance !== undefined) {
+        if (!options.keepInbox) this.#maintenance.wakeRequested = false;
+        this.#maintenance.controller.abort(cause);
+      }
+      if (this.#driver !== undefined && !options.keepInbox) {
+        this.#driver.wakeRequested = false;
+      }
+      this.#driver?.controller.abort(cause);
+      this.#active?.abort(cause);
     }
-    return active;
   }
 
   terminalFact(): AgentPortTerminalFact | undefined {
@@ -176,19 +200,49 @@ export class BridgeAgent implements Agent {
     this.#terminal = fact;
   }
 
-  whenIdle(): Promise<void> {
-    return this.#activity;
+  async whenIdle(): Promise<void> {
+    let activity: Promise<void>;
+    do {
+      await (activity = this.#activity);
+    } while (activity !== this.#activity);
   }
 
-  async runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.#disposed) throw new Error("agentport: agent is disposed");
-    const controller = new AbortController();
-    return await task(controller.signal);
+    if (
+      this.#active !== undefined ||
+      this.#maintenance !== undefined ||
+      this.#driver !== undefined
+    ) {
+      throw new Error(`agent "${this.id}" already has active work`);
+    }
+    const maintenance: Maintenance = {
+      controller: new AbortController(),
+      wakeRequested: false,
+    };
+    this.#maintenance = maintenance;
+    const done = Promise.withResolvers<void>();
+    this.#activity = done.promise;
+    return (async () => {
+      try {
+        return await task(maintenance.controller.signal);
+      } finally {
+        this.#maintenance = undefined;
+        this.#setStatus("idle");
+        done.resolve();
+        const reason = maintenance.controller.signal.reason as { kind?: string } | undefined;
+        if (reason?.kind !== "disposed" && maintenance.wakeRequested && this.inbox.hasPending) {
+          this.#wake();
+        }
+      }
+    })();
   }
 
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#maintenance?.controller.abort({ kind: "disposed" });
+    this.#driver?.controller.abort({ kind: "disposed" });
     this.#active?.abort({ kind: "disposed" });
     this.#active = undefined;
     this.#setStatus("idle");
@@ -196,27 +250,48 @@ export class BridgeAgent implements Agent {
     await this.#scope.dispose();
   }
 
-  #wake(): void {
-    if (this.#disposed || this.#active !== undefined) return;
+  #wake(wakeAfterAbort = false): void {
+    if (this.#disposed) return;
+    if (this.#maintenance !== undefined) {
+      const aborted = this.#maintenance.controller.signal.aborted;
+      const reason = this.#maintenance.controller.signal.reason as { kind?: string } | undefined;
+      if (!aborted || (wakeAfterAbort && reason?.kind !== "disposed")) {
+        this.#maintenance.wakeRequested = true;
+      }
+      return;
+    }
+    if (this.#driver !== undefined) {
+      if (wakeAfterAbort && this.#driver.controller.signal.aborted) {
+        this.#driver.wakeRequested = true;
+      }
+      return;
+    }
     if (!this.inbox.hasPending) return;
+    const driver: Driver = { controller: new AbortController(), wakeRequested: false };
+    this.#driver = driver;
+    this.#setStatus("running");
     this.#activity = this.#activity
       .catch(() => undefined)
       .then(async () => {
-        await this.#drain();
+        try {
+          await this.#drain(driver);
+        } finally {
+          const shouldWake =
+            driver.wakeRequested || (!driver.controller.signal.aborted && this.inbox.hasPending);
+          this.#driver = undefined;
+          if (!this.#disposed && shouldWake && this.inbox.hasPending) this.#wake();
+        }
       });
   }
 
-  async #drain(): Promise<void> {
-    while (!this.#disposed) {
-      const message = this.inbox.shift();
-      if (message === undefined) break;
-      await this.#runTurn(message);
+  async #drain(driver: Driver): Promise<void> {
+    while (!this.#disposed && !driver.controller.signal.aborted && this.inbox.hasPending) {
+      await this.#runTurn(++this.#lastTurn);
     }
-    this.#setStatus("idle");
+    if (!this.#disposed) this.#setStatus("idle");
   }
 
-  async #runTurn(message: UserMessage): Promise<void> {
-    const turn = ++this.#lastTurn;
+  async #runTurn(turn: number): Promise<void> {
     const active: ActiveTurn = {
       turn,
       step: 0,
@@ -228,9 +303,17 @@ export class BridgeAgent implements Agent {
     this.#active = controller;
     this.#setStatus("running");
     this.session.append("turn/start", { turn });
+    const messages = this.inbox.claim("next-turn", turn);
+    if (messages.length === 0) {
+      this.session.append("turn/end", { turn, reason: { kind: "completed" } });
+      if (this.#active === controller) this.#active = undefined;
+      return;
+    }
     active.turnOpen = true;
-    this.session.append("user/message", message, { surfaceOp: "append" });
     this.#openStep(active);
+    for (const message of messages) {
+      this.session.append("user/message", message, { surfaceOp: "append" });
+    }
 
     const stream = new AssistantStreamBridge(
       this.session.id,
@@ -258,11 +341,12 @@ export class BridgeAgent implements Agent {
     const toolCalls = new Map<string, { id: string; name: string; arguments: string }>();
     const toolResults = new Map<string, { output: string; isError: boolean }>();
     let failure: LlmFailure | undefined;
+    let thrown: unknown;
 
     try {
       for await (const event of this.#adapter.prompt(
         this.#remote,
-        message.content,
+        messages.flatMap((message) => [...message.content]),
         controller.signal,
         this.#runtime,
       )) {
@@ -344,6 +428,7 @@ export class BridgeAgent implements Agent {
         }
       }
     } catch (error) {
+      thrown = error;
       // Keep fields already recorded from a terminal `turn_end` (status,
       // product error details); the rejection only supplies the scalar error.
       failure = {
@@ -354,6 +439,9 @@ export class BridgeAgent implements Agent {
     } finally {
       const wasAborted = controller.signal.aborted;
       if (this.#active === controller) this.#active = undefined;
+      if (!wasAborted && (thrown !== undefined || failure !== undefined)) {
+        this.#dispatch.emit("agent/error", { turn, step: active.step, error: thrown ?? failure });
+      }
 
       const content: ContentBlock[] = [];
       if (reasoning !== "") content.push({ type: "reasoning", text: reasoning });
@@ -477,7 +565,6 @@ export class BridgeAgent implements Agent {
         this.session.append("turn/end", { turn, reason });
         active.turnOpen = false;
       }
-      this.#setStatus("idle");
     }
   }
 

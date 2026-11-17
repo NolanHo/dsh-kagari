@@ -117,6 +117,7 @@
   ],
   "events": [
     "agent/assistant-stream",
+    "agent/error",
     "agent/inbox/claimed",
     "agent/inbox/inserted",
     "agent/pre-step",
