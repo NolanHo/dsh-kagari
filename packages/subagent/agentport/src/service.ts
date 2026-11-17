@@ -341,11 +341,20 @@ export class AgentPortService {
     if (request.signal?.aborted) onAbort();
     const result = live.ready
       .then(() => live.agent.whenIdle())
-      .then((): SubagentResult => {
+      .then(async (): Promise<SubagentResult> => {
+        await this.#refreshTerminal(live).catch(() => undefined);
+        const terminal = live.record.terminal;
         const text = lastAssistantText(live.agent.session);
+        const stopReason =
+          terminal?.outcome === "failure" && lastTurnStopReason(live.agent.session) === "completed"
+            ? "error"
+            : (terminal?.stopReason ?? lastTurnStopReason(live.agent.session));
         return {
           output: text === "" ? [] : [{ type: "text", text }],
-          stopReason: lastTurnStopReason(live.agent.session),
+          stopReason,
+          ...(terminal?.outcome === "failure" && terminal.failure?.message !== undefined
+            ? { diagnostic: terminal.failure.message }
+            : {}),
         };
       })
       .finally(() => request.signal?.removeEventListener("abort", onAbort));
@@ -377,9 +386,13 @@ export class AgentPortService {
     content: readonly ContentBlock[],
     delivery: "queue" | "steer" = "queue",
   ): Promise<MessageId> {
-    this.#pendingSends.set(childId, (this.#pendingSends.get(childId) ?? 0) + 1);
+    let pending = false;
     try {
       const child = await this.#restoreIfNeeded(parent, childId);
+      // Reserve only after restore: a dead resident must be released without
+      // treating this caller's own send as an in-flight message.
+      this.#pendingSends.set(childId, (this.#pendingSends.get(childId) ?? 0) + 1);
+      pending = true;
       await child.ready;
       this.#touch(child);
       const { terminal: _terminal, ...recordWithoutTerminal } = child.record;
@@ -392,9 +405,11 @@ export class AgentPortService {
       this.#trackSettlement(child);
       return message.id;
     } finally {
-      const remaining = (this.#pendingSends.get(childId) ?? 1) - 1;
-      if (remaining <= 0) this.#pendingSends.delete(childId);
-      else this.#pendingSends.set(childId, remaining);
+      if (pending) {
+        const remaining = (this.#pendingSends.get(childId) ?? 1) - 1;
+        if (remaining <= 0) this.#pendingSends.delete(childId);
+        else this.#pendingSends.set(childId, remaining);
+      }
     }
   }
 
@@ -894,7 +909,12 @@ export class AgentPortService {
       if (live.record.parentId !== parent.id) {
         throw new Error(`agentport: child "${childId}" is not owned by session "${parent.id}"`);
       }
-      return live;
+      if (live.agent.adapter.isAlive?.(live.agent.remote) === false) {
+        const released = await this.#releaseIfIdle(live);
+        if (!released) return live;
+      } else {
+        return live;
+      }
     }
     const inFlight = this.#restoring.get(childId);
     if (inFlight !== undefined) {

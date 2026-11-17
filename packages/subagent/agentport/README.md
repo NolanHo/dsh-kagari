@@ -137,7 +137,8 @@ first turn ran or succeeded; the turn outcome is reported separately:
 - A completed turn that produced no assistant output but carried an error is
   reported as a failure, never as a successful completion.
 - A process exit after `turn/start` rejects the active prompt and records a
-  failed turn with the stderr tail; a reader cannot wait forever for a
+  failed turn; the stderr tail is retained only in `AgentPortError.details`, not
+  in the model-visible turn message. A reader cannot wait forever for a
   `turn/end` that will not arrive.
 - Aborting before the `turn/start` response still sends `turn/interrupt` once
   the turn id is known; aborting later cancels immediately.

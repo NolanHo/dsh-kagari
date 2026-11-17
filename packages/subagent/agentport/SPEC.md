@@ -554,9 +554,10 @@ tail.
 - A turn with no assistant output but a Codex-supplied error is a failure, never
   a success.
 - A process exit during an active prompt rejects it with
-  `AGENTPORT_PROCESS_EXIT` (stderr tail included), and `BridgeAgent` records a
-  failed turn so the parent can collect it; the prompt queue never waits
-  indefinitely in `EventQueue.next()`.
+  `AGENTPORT_PROCESS_EXIT`; the stderr tail is kept in `details` only and
+  `BridgeAgent` records a failed turn without copying it into model-visible
+  text, so the parent can collect it; the prompt queue never waits indefinitely
+  in `EventQueue.next()`.
 - A successful spawn means the Codex thread was created, not that the first
   turn ran or succeeded.
 - Aborting before the `turn/start` response records the abort and sends

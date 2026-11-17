@@ -387,7 +387,10 @@ export class CodexAdapter implements ExternalAdapter {
     if (live !== undefined && !sink.closed && sink.acknowledged) this.#touchIdle(live, sink);
     if (method === "turn/started") {
       const turn = isObject(params.turn) ? params.turn : undefined;
-      if (turn !== undefined) sink.turnId = readString(turn, "id") ?? sink.turnId;
+      if (turn !== undefined) {
+        sink.turnId = readString(turn, "id") ?? sink.turnId;
+        if (sink.closed) this.#markTurnClosed(threadId, sink);
+      }
       return;
     }
     if (sink.closed) return;

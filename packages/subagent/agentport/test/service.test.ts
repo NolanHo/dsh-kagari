@@ -541,6 +541,17 @@ async function isolatedService(adapter: ExternalAdapter): Promise<IsolatedServic
     async create() {
       return { async close() {}, async flush() {} };
     },
+    async open() {
+      return {
+        header: childSession.header,
+        inheritedEventCount: 0,
+        async read() {
+          return { events: [], eventState: { version: 4 } };
+        },
+        async close() {},
+        async flush() {},
+      };
+    },
   });
   ctx.provide("agents", { register: () => () => undefined });
   const service = new AgentPortService(ctx, 2, new Map([[adapter.id, adapter]]), () => ({
@@ -885,6 +896,41 @@ describe("AgentPortService activity and turn causes", () => {
     const childId = await h.start(adapter);
     await h.service.get(childId)!.agent.whenIdle();
     await waitFor(() => h.service.get(childId) === undefined, "dead child release");
+    await h.service.disposeAll();
+  });
+
+  it("cold-resumes a dead resident instead of failing the follow-up", async () => {
+    let resumed = 0;
+    let healthChecks = 0;
+    const adapter: ExternalAdapter = {
+      id: "dead-then-resumable",
+      label: "Dead then resumable",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-dead-then-resumable", cwd: "/tmp" };
+      },
+      async resume() {
+        resumed += 1;
+        return { remoteId: "remote-resumed", cwd: "/tmp" };
+      },
+      async *prompt() {
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      isAlive() {
+        healthChecks += 1;
+        return healthChecks === 1;
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    await h.service.get(childId)!.agent.whenIdle();
+    await waitFor(() => h.service.record(childId)?.terminal !== undefined, "initial terminal fact");
+    await h.service.send(h.parent, childId, [{ type: "text" as const, text: "again" }]);
+    expect(resumed).toBe(1);
     await h.service.disposeAll();
   });
 });
