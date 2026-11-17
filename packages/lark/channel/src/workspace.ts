@@ -14,37 +14,39 @@
  * @module dsh-lark-channel/workspace
  */
 
-import { createHash } from 'node:crypto'
-import { realpathSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
-import { epochSessionId } from './epoch.ts'
-import { sessionIdFor } from './session.ts'
+import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
+import { epochSessionId } from "./epoch.ts";
+import { sessionIdFor } from "./session.ts";
 
 /** Switch or show this conversation's workspace. Channel-owned: it needs no agent. */
-export const CD_COMMAND = 'cd'
+export const CD_COMMAND = "cd";
 
 /** List the workspaces this channel knows. Channel-owned: it needs no agent. */
-export const WS_COMMAND = 'ws'
+export const WS_COMMAND = "ws";
 
 /** Entry value marking "explicitly the default": a deep-merged patch cannot delete a key. */
-const DEFAULT_MARKER = ''
+const DEFAULT_MARKER = "";
 
 /**
  * Verdict on one directory: its canonical path, or why it cannot be a workspace.
  * Injectable so command tests need no real filesystem.
  */
-export type WorkspaceProbe = (path: string) => { readonly canonical: string } | { readonly error: string }
+export type WorkspaceProbe = (
+  path: string,
+) => { readonly canonical: string } | { readonly error: string };
 
 /** The real-filesystem probe: the directory must exist, and spellings collapse to one. */
 export const probeDirectory: WorkspaceProbe = (path) => {
   try {
-    if (!statSync(path).isDirectory()) return { error: '不是目录' }
-    return { canonical: realpathSync(path) }
+    if (!statSync(path).isDirectory()) return { error: "不是目录" };
+    return { canonical: realpathSync(path) };
   } catch {
-    return { error: '目录不存在' }
+    return { error: "目录不存在" };
   }
-}
+};
 
 /**
  * Expand a leading `~` against the operating-system home, the one path shorthand
@@ -54,9 +56,9 @@ export const probeDirectory: WorkspaceProbe = (path) => {
  * @returns the expanded path, or the input untouched.
  */
 export function expandHome(input: string, home = homedir()): string {
-  if (input === '~') return home
-  if (input.startsWith('~/')) return resolve(home, input.slice(2))
-  return input
+  if (input === "~") return home;
+  if (input.startsWith("~/")) return resolve(home, input.slice(2));
+  return input;
 }
 
 /**
@@ -69,10 +71,10 @@ export function expandHome(input: string, home = homedir()): string {
  * @returns the refusal, or undefined when the directory is specific enough.
  */
 export function forbiddenReason(canonical: string, home = homedir()): string | undefined {
-  if (dirname(canonical) === canonical) return '不能把文件系统根目录设为工作区'
-  if (canonical === home) return '不能把 Home 根目录设为工作区，请选更具体的子目录'
-  if (canonical === dirname(home)) return '不能把用户目录的父级设为工作区'
-  return undefined
+  if (dirname(canonical) === canonical) return "不能把文件系统根目录设为工作区";
+  if (canonical === home) return "不能把 Home 根目录设为工作区，请选更具体的子目录";
+  if (canonical === dirname(home)) return "不能把用户目录的父级设为工作区";
+  return undefined;
 }
 
 /**
@@ -84,11 +86,13 @@ export function forbiddenReason(canonical: string, home = homedir()): string | u
  * @returns true when allowed.
  */
 export function withinRoots(path: string, roots: readonly string[]): boolean {
-  if (roots.length === 0) return true
+  if (roots.length === 0) return true;
   return roots.some((root) => {
-    const resolved = resolve(root)
-    return path === resolved || path.startsWith(resolved.endsWith(sep) ? resolved : `${resolved}${sep}`)
-  })
+    const resolved = resolve(root);
+    return (
+      path === resolved || path.startsWith(resolved.endsWith(sep) ? resolved : `${resolved}${sep}`)
+    );
+  });
 }
 
 /**
@@ -102,56 +106,58 @@ export function withinRoots(path: string, roots: readonly string[]): boolean {
  * @returns the branded session id.
  */
 export function workspaceSessionId(key: string, overridePath?: string, prefix?: string): string {
-  const base = sessionIdFor(key, prefix)
-  if (overridePath === undefined) return base
-  return `${base}--${createHash('sha256').update(overridePath).digest('hex').slice(0, 10)}`
+  const base = sessionIdFor(key, prefix);
+  if (overridePath === undefined) return base;
+  return `${base}--${createHash("sha256").update(overridePath).digest("hex").slice(0, 10)}`;
 }
 
 /** What one `/cd` attempt concluded. */
 export type SwitchResult =
   | {
-      readonly ok: true
+      readonly ok: true;
       /** The conversation's workspace after the switch. */
-      readonly path: string
+      readonly path: string;
       /** False when the conversation was already there. */
-      readonly changed: boolean
+      readonly changed: boolean;
       /** Whether the target is the deployment default. */
-      readonly toDefault: boolean
+      readonly toDefault: boolean;
       /** Whether the mapping survives a restart. */
-      readonly durable: boolean
+      readonly durable: boolean;
     }
-  | { readonly ok: false; readonly reason: string }
+  | { readonly ok: false; readonly reason: string };
 
 /** Construction options for {@link ChatWorkspaces}. */
 export interface ChatWorkspacesOptions {
   /** The deployment default directory (resolved, not necessarily canonical). */
-  readonly defaultPath: string
+  readonly defaultPath: string;
   /** Persisted conversation-key → directory entries; {@link DEFAULT_MARKER} means default. */
-  readonly entries?: Record<string, string> | undefined
+  readonly entries?: Record<string, string> | undefined;
   /** Directory prefixes `/cd` may enter; empty allows anywhere. */
-  readonly roots?: readonly string[] | undefined
+  readonly roots?: readonly string[] | undefined;
   /** Deep-merge one patch into the plugin's settings section; false = not composed. */
-  readonly persist?: ((patch: { chatWorkspaces: Record<string, string> }) => Promise<boolean>) | undefined
+  readonly persist?:
+    | ((patch: { chatWorkspaces: Record<string, string> }) => Promise<boolean>)
+    | undefined;
   /** Operator console line. */
-  readonly report?: ((line: string) => void) | undefined
+  readonly report?: ((line: string) => void) | undefined;
   /** Directory verdicts; tests substitute one. */
-  readonly probe?: WorkspaceProbe | undefined
+  readonly probe?: WorkspaceProbe | undefined;
   /** Home for `~` expansion and the forbidden-directory rules; tests substitute one. */
-  readonly home?: string | undefined
+  readonly home?: string | undefined;
   /** Prefix this row's session ids carry; absent keeps the original one. */
-  readonly sessionPrefix?: string | undefined
+  readonly sessionPrefix?: string | undefined;
   /**
    * How many times a conversation has started over, by the id it derives at
    * epoch zero. Absent keeps every conversation on its first.
    */
-  readonly epochOf?: ((baseId: string) => number) | undefined
+  readonly epochOf?: ((baseId: string) => number) | undefined;
   /**
    * Directories known outside this channel — the host workspace registry's
    * listing, when the deployment composes one. What `/ws` shows and what a
    * bare-name `/cd` can reach, so a chat can discover every project its human
    * already uses with the host instead of memorizing paths.
    */
-  readonly known?: (() => readonly string[]) | undefined
+  readonly known?: (() => readonly string[]) | undefined;
 }
 
 /**
@@ -161,40 +167,40 @@ export interface ChatWorkspacesOptions {
  * filesystem or a settings service.
  */
 export class ChatWorkspaces {
-  private readonly entries: Map<string, string>
-  private readonly defaultPath: string
+  private readonly entries: Map<string, string>;
+  private readonly defaultPath: string;
   /** The default's canonical form, for deciding that a `/cd` target IS the default. */
-  private readonly defaultCanonical: string
-  private readonly roots: readonly string[]
-  private readonly persist: (patch: { chatWorkspaces: Record<string, string> }) => Promise<boolean>
-  private readonly report: (line: string) => void
-  private readonly probe: WorkspaceProbe
-  private readonly home: string | undefined
-  private readonly known: () => readonly string[]
-  private readonly sessionPrefix: string | undefined
-  private readonly epochOf: (baseId: string) => number
+  private readonly defaultCanonical: string;
+  private readonly roots: readonly string[];
+  private readonly persist: (patch: { chatWorkspaces: Record<string, string> }) => Promise<boolean>;
+  private readonly report: (line: string) => void;
+  private readonly probe: WorkspaceProbe;
+  private readonly home: string | undefined;
+  private readonly known: () => readonly string[];
+  private readonly sessionPrefix: string | undefined;
+  private readonly epochOf: (baseId: string) => number;
   /** The non-durable warning is orientation; once is enough. */
-  private warnedNotDurable = false
+  private warnedNotDurable = false;
 
   constructor(options: ChatWorkspacesOptions) {
-    this.defaultPath = options.defaultPath
-    this.roots = options.roots ?? []
-    this.persist = options.persist ?? (async () => false)
-    this.report = options.report ?? (() => {})
-    this.probe = options.probe ?? probeDirectory
-    this.home = options.home
-    this.known = options.known ?? (() => [])
-    this.sessionPrefix = options.sessionPrefix
-    this.epochOf = options.epochOf ?? (() => 0)
-    this.entries = new Map(Object.entries(options.entries ?? {}))
-    const probed = this.probe(this.defaultPath)
-    this.defaultCanonical = 'canonical' in probed ? probed.canonical : this.defaultPath
+    this.defaultPath = options.defaultPath;
+    this.roots = options.roots ?? [];
+    this.persist = options.persist ?? (async () => false);
+    this.report = options.report ?? (() => {});
+    this.probe = options.probe ?? probeDirectory;
+    this.home = options.home;
+    this.known = options.known ?? (() => []);
+    this.sessionPrefix = options.sessionPrefix;
+    this.epochOf = options.epochOf ?? (() => 0);
+    this.entries = new Map(Object.entries(options.entries ?? {}));
+    const probed = this.probe(this.defaultPath);
+    this.defaultCanonical = "canonical" in probed ? probed.canonical : this.defaultPath;
   }
 
   /** The directory one conversation's next session runs in. */
   pathFor(key: string): string {
-    const entry = this.entries.get(key)
-    return entry === undefined || entry === DEFAULT_MARKER ? this.defaultPath : entry
+    const entry = this.entries.get(key);
+    return entry === undefined || entry === DEFAULT_MARKER ? this.defaultPath : entry;
   }
 
   /**
@@ -205,16 +211,16 @@ export class ChatWorkspaces {
    * @returns the session id at epoch zero.
    */
   baseSessionIdFor(key: string): string {
-    const entry = this.entries.get(key)
+    const entry = this.entries.get(key);
     return entry === undefined || entry === DEFAULT_MARKER
       ? workspaceSessionId(key, undefined, this.sessionPrefix)
-      : workspaceSessionId(key, entry, this.sessionPrefix)
+      : workspaceSessionId(key, entry, this.sessionPrefix);
   }
 
   /** The session id one conversation currently resolves to. */
   sessionIdFor(key: string): string {
-    const base = this.baseSessionIdFor(key)
-    return epochSessionId(base, this.epochOf(base))
+    const base = this.baseSessionIdFor(key);
+    return epochSessionId(base, this.epochOf(base));
   }
 
   /**
@@ -224,20 +230,20 @@ export class ChatWorkspaces {
    * a discovery surface rather than a diary.
    */
   knownPaths(): string[] {
-    const paths = [this.defaultCanonical]
+    const paths = [this.defaultCanonical];
     for (const entry of this.entries.values()) {
-      if (entry !== DEFAULT_MARKER && !paths.includes(entry)) paths.push(entry)
+      if (entry !== DEFAULT_MARKER && !paths.includes(entry)) paths.push(entry);
     }
     for (const path of this.known()) {
-      if (!paths.includes(path)) paths.push(path)
+      if (!paths.includes(path)) paths.push(path);
     }
-    return paths
+    return paths;
   }
 
   /** Whether one conversation currently runs in the deployment default. */
   isDefault(key: string): boolean {
-    const entry = this.entries.get(key)
-    return entry === undefined || entry === DEFAULT_MARKER
+    const entry = this.entries.get(key);
+    return entry === undefined || entry === DEFAULT_MARKER;
   }
 
   /**
@@ -249,48 +255,56 @@ export class ChatWorkspaces {
    * @returns what happened, for the chat reply.
    */
   async switch(key: string, input: string): Promise<SwitchResult> {
-    const expanded = expandHome(input, this.home)
-    let candidate: string
+    const expanded = expandHome(input, this.home);
+    let candidate: string;
     if (isAbsolute(expanded)) {
-      candidate = expanded
+      candidate = expanded;
     } else {
-      const matches = this.knownPaths().filter(path => basename(path) === expanded)
+      const matches = this.knownPaths().filter((path) => basename(path) === expanded);
       if (matches.length === 1 && matches[0] !== undefined) {
-        candidate = matches[0]
+        candidate = matches[0];
       } else if (matches.length > 1) {
-        return { ok: false, reason: `名字 \`${input}\` 对应多个目录：\n${matches.map(m => `- \`${m}\``).join('\n')}\n请用完整路径。` }
+        return {
+          ok: false,
+          reason: `名字 \`${input}\` 对应多个目录：\n${matches.map((m) => `- \`${m}\``).join("\n")}\n请用完整路径。`,
+        };
       } else {
-        return { ok: false, reason: `请提供绝对路径（可以 \`~\` 开头），或 \`/${WS_COMMAND}\` 列表里的名字。` }
+        return {
+          ok: false,
+          reason: `请提供绝对路径（可以 \`~\` 开头），或 \`/${WS_COMMAND}\` 列表里的名字。`,
+        };
       }
     }
 
-    const probed = this.probe(candidate)
-    if ('error' in probed) return { ok: false, reason: `\`${candidate}\` ${probed.error}。` }
-    const canonical = probed.canonical
+    const probed = this.probe(candidate);
+    if ("error" in probed) return { ok: false, reason: `\`${candidate}\` ${probed.error}。` };
+    const canonical = probed.canonical;
     // The deployment default is always reachable: the operator chose it, and
     // the guards below narrow what CHATS may add, not what the deployment runs.
-    const toDefault = canonical === this.defaultCanonical
+    const toDefault = canonical === this.defaultCanonical;
     if (!toDefault) {
-      const forbidden = forbiddenReason(canonical, this.home)
-      if (forbidden !== undefined) return { ok: false, reason: `${forbidden}。` }
+      const forbidden = forbiddenReason(canonical, this.home);
+      if (forbidden !== undefined) return { ok: false, reason: `${forbidden}。` };
       if (!withinRoots(canonical, this.roots)) {
-        return { ok: false, reason: `\`${canonical}\` 不在允许的 workspaceRoots 内。` }
+        return { ok: false, reason: `\`${canonical}\` 不在允许的 workspaceRoots 内。` };
       }
     }
 
-    const before = this.pathFor(key)
-    const value = toDefault ? DEFAULT_MARKER : canonical
-    const changed = (this.entries.get(key) ?? DEFAULT_MARKER) !== value
-    this.entries.set(key, value)
-    let durable = true
+    const before = this.pathFor(key);
+    const value = toDefault ? DEFAULT_MARKER : canonical;
+    const changed = (this.entries.get(key) ?? DEFAULT_MARKER) !== value;
+    this.entries.set(key, value);
+    let durable = true;
     if (changed) {
       durable = await this.persist({ chatWorkspaces: { [key]: value } }).catch((error: unknown) => {
-        this.report(`lark-channel: persisting the workspace switch failed: ${String(error)}`)
-        return false
-      })
+        this.report(`lark-channel: persisting the workspace switch failed: ${String(error)}`);
+        return false;
+      });
       if (!durable && !this.warnedNotDurable) {
-        this.warnedNotDurable = true
-        this.report('lark-channel: workspace switches are in-memory only (no settings service); they reset on restart')
+        this.warnedNotDurable = true;
+        this.report(
+          "lark-channel: workspace switches are in-memory only (no settings service); they reset on restart",
+        );
       }
     }
     return {
@@ -299,7 +313,7 @@ export class ChatWorkspaces {
       changed: changed && before !== (toDefault ? this.defaultCanonical : canonical),
       toDefault,
       durable,
-    }
+    };
   }
 }
 
@@ -322,31 +336,33 @@ export async function runWorkspaceCommand(
   onSwitched: () => Promise<void>,
 ): Promise<string> {
   if (name === WS_COMMAND) {
-    const current = store.pathFor(key)
-    const paths = store.knownPaths()
+    const current = store.pathFor(key);
+    const paths = store.knownPaths();
     const rows = paths.map((path, index) => {
-      const marks = [
-        ...index === 0 ? ['默认'] : [],
-        ...path === current ? ['当前'] : [],
-      ]
-      return `- \`${basename(path)}\` ${path}${marks.length > 0 ? `（${marks.join('，')}）` : ''}`
-    })
+      const marks = [...(index === 0 ? ["默认"] : []), ...(path === current ? ["当前"] : [])];
+      return `- \`${basename(path)}\` ${path}${marks.length > 0 ? `（${marks.join("，")}）` : ""}`;
+    });
     return [
-      '**工作区**',
+      "**工作区**",
       ...rows,
       `用 \`/${CD_COMMAND} <路径或名字>\` 切换；每个目录的会话上下文各自保留。`,
-    ].join('\n')
+    ].join("\n");
   }
 
-  const argument = line.trimStart().slice(1 + name.length).trim()
-  if (argument === '') {
-    return `📁 当前工作区：\`${store.pathFor(key)}\`${store.isDefault(key) ? '（默认）' : ''}`
+  const argument = line
+    .trimStart()
+    .slice(1 + name.length)
+    .trim();
+  if (argument === "") {
+    return `📁 当前工作区：\`${store.pathFor(key)}\`${store.isDefault(key) ? "（默认）" : ""}`;
   }
-  const result = await store.switch(key, argument)
-  if (!result.ok) return `⚠️ ${result.reason}`
-  if (!result.changed) return `📁 当前就在 \`${result.path}\`。`
-  await onSwitched()
-  const where = result.toDefault ? `已切回默认工作区 \`${result.path}\`` : `已切换到 \`${result.path}\``
-  const durability = result.durable ? '' : '\n（本部署未组合 settings，这次切换在重启后会丢失。）'
-  return `📁 ${where}\n下一条消息在该目录继续；这个目录之前的会话上下文会被续用。${durability}`
+  const result = await store.switch(key, argument);
+  if (!result.ok) return `⚠️ ${result.reason}`;
+  if (!result.changed) return `📁 当前就在 \`${result.path}\`。`;
+  await onSwitched();
+  const where = result.toDefault
+    ? `已切回默认工作区 \`${result.path}\``
+    : `已切换到 \`${result.path}\``;
+  const durability = result.durable ? "" : "\n（本部署未组合 settings，这次切换在重启后会丢失。）";
+  return `📁 ${where}\n下一条消息在该目录继续；这个目录之前的会话上下文会被续用。${durability}`;
 }

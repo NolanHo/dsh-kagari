@@ -20,53 +20,53 @@
 import {
   questionCard as buildQuestionCard,
   settledQuestionCard as buildSettledQuestionCard,
-} from './cards.ts'
+} from "./cards.ts";
 
 /** Marks this plugin's question buttons apart from other card actions. */
-export const QUESTION_ACTION = 'dsh-lark-channel/question'
+export const QUESTION_ACTION = "dsh-lark-channel/question";
 
 /** How long a question waits for its human before the tool gives up. */
-export const QUESTION_TIMEOUT_MS = 30 * 60 * 1000
+export const QUESTION_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** One choice the model offered. */
 export interface QuestionOption {
-  readonly label: string
-  readonly description?: string | undefined
+  readonly label: string;
+  readonly description?: string | undefined;
 }
 
 /** One question the model wants answered before it continues. */
 export interface AskedQuestion {
   /** The model's own id, echoed back in the answer so it can pair them up. */
-  readonly id: string
-  readonly question: string
-  readonly header?: string | undefined
-  readonly options?: readonly QuestionOption[] | undefined
-  readonly multiSelect?: boolean | undefined
+  readonly id: string;
+  readonly question: string;
+  readonly header?: string | undefined;
+  readonly options?: readonly QuestionOption[] | undefined;
+  readonly multiSelect?: boolean | undefined;
 }
 
 /** One answer, in the shape the host's own tool returns. */
 export interface QuestionAnswer {
-  readonly id: string
+  readonly id: string;
   /** Labels the human chose; empty when they typed instead or declined. */
-  readonly selected: string[]
+  readonly selected: string[];
   /** Free text the human typed, when they did. */
-  readonly custom?: string
+  readonly custom?: string;
 }
 
 /** Card payload carried by one option choice, or by a submitted set of them. */
 export interface QuestionActionValue {
-  readonly kind: typeof QUESTION_ACTION
+  readonly kind: typeof QUESTION_ACTION;
   /** Correlation id of the pending question, not the model's own id. */
-  readonly id: string
+  readonly id: string;
   /**
    * Index into the question's options; -1 on the submit button of a multiple
    * choice, whose chosen set arrives in the action's form value instead.
    */
-  readonly option: number
+  readonly option: number;
 }
 
 /** The index a submit button carries, having no single option of its own. */
-export const SUBMIT_OPTION = -1
+export const SUBMIT_OPTION = -1;
 
 /**
  * Narrow one card action to a question choice.
@@ -74,12 +74,12 @@ export const SUBMIT_OPTION = -1
  * @returns the parsed choice, or undefined when the click is not one.
  */
 export function questionActionValue(value: unknown): QuestionActionValue | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Record<string, unknown>
-  if (record.kind !== QUESTION_ACTION) return undefined
-  if (typeof record.id !== 'string') return undefined
-  if (typeof record.option !== 'number' || !Number.isInteger(record.option)) return undefined
-  return { kind: QUESTION_ACTION, id: record.id, option: record.option }
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.kind !== QUESTION_ACTION) return undefined;
+  if (typeof record.id !== "string") return undefined;
+  if (typeof record.option !== "number" || !Number.isInteger(record.option)) return undefined;
+  return { kind: QUESTION_ACTION, id: record.id, option: record.option };
 }
 
 /**
@@ -96,14 +96,19 @@ export function questionCard(question: AskedQuestion, id: string): object {
     question: question.question,
     header: question.header,
     options: question.options ?? [],
-    valueFor: index => ({ kind: QUESTION_ACTION, id, option: index } satisfies QuestionActionValue),
-    ...question.multiSelect === true
+    valueFor: (index) =>
+      ({ kind: QUESTION_ACTION, id, option: index }) satisfies QuestionActionValue,
+    ...(question.multiSelect === true
       ? {
           multiSelect: true,
-          submit: { kind: QUESTION_ACTION, id, option: SUBMIT_OPTION } satisfies QuestionActionValue,
+          submit: {
+            kind: QUESTION_ACTION,
+            id,
+            option: SUBMIT_OPTION,
+          } satisfies QuestionActionValue,
         }
-      : {},
-  })
+      : {}),
+  });
 }
 
 /**
@@ -122,27 +127,27 @@ export function settledQuestionCard(
     header: question.header,
     answer: outcome.answer,
     cancelled: outcome.cancelled,
-  })
+  });
 }
 
 /** What the store needs from the transport, so tests need no Feishu. */
 export interface QuestionPorts {
   /** Send one question card; resolves with the message it created. */
-  send(chatId: string, card: object): Promise<string>
+  send(chatId: string, card: object): Promise<string>;
   /** Rewrite a settled question's card. */
-  update(messageId: string, card: object): Promise<void>
+  update(messageId: string, card: object): Promise<void>;
   /** Operator console line. */
-  report(line: string): void
+  report(line: string): void;
 }
 
 /** One question waiting for its human. */
 interface Pending {
-  readonly sessionId: string
-  readonly chatId: string
-  readonly question: AskedQuestion
-  messageId?: string | undefined
-  settled: boolean
-  settle(answer: QuestionAnswer): void
+  readonly sessionId: string;
+  readonly chatId: string;
+  readonly question: AskedQuestion;
+  messageId?: string | undefined;
+  settled: boolean;
+  settle(answer: QuestionAnswer): void;
 }
 
 /**
@@ -152,17 +157,17 @@ interface Pending {
  * replies could not be told apart.
  */
 export class ChatQuestions {
-  private readonly pending = new Map<string, Pending>()
-  private counter = 0
+  private readonly pending = new Map<string, Pending>();
+  private counter = 0;
 
   constructor(private readonly ports: QuestionPorts) {}
 
   /** Whether this session has a question waiting for a typed answer. */
   awaiting(sessionId: string): boolean {
     for (const entry of this.pending.values()) {
-      if (entry.sessionId === sessionId && !entry.settled) return true
+      if (entry.sessionId === sessionId && !entry.settled) return true;
     }
-    return false
+    return false;
   }
 
   /**
@@ -171,56 +176,62 @@ export class ChatQuestions {
    * @returns the answer; an aborted or timed-out question answers empty.
    */
   async ask(input: {
-    readonly sessionId: string
-    readonly chatId: string
-    readonly question: AskedQuestion
-    readonly signal?: AbortSignal | undefined
-    readonly timeoutMs?: number | undefined
+    readonly sessionId: string;
+    readonly chatId: string;
+    readonly question: AskedQuestion;
+    readonly signal?: AbortSignal | undefined;
+    readonly timeoutMs?: number | undefined;
   }): Promise<QuestionAnswer> {
-    this.counter += 1
-    const id = `q${this.counter}`
-    let settle!: (answer: QuestionAnswer) => void
-    const answered = new Promise<QuestionAnswer>((resolve) => { settle = resolve })
+    this.counter += 1;
+    const id = `q${this.counter}`;
+    let settle!: (answer: QuestionAnswer) => void;
+    const answered = new Promise<QuestionAnswer>((resolve) => {
+      settle = resolve;
+    });
     const entry: Pending = {
       sessionId: input.sessionId,
       chatId: input.chatId,
       question: input.question,
       settled: false,
       settle,
-    }
+    };
     // Registered before the send, so a click on a card the platform has
     // already rendered is never met with "that question is gone".
-    this.pending.set(id, entry)
+    this.pending.set(id, entry);
 
-    const abort = (): void => { this.finish(id, { id: input.question.id, selected: [] }, true) }
-    input.signal?.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(
-      () => {
-        this.ports.report(`lark-channel: question in ${input.chatId} went unanswered; continuing without it`)
-        abort()
-      },
-      input.timeoutMs ?? QUESTION_TIMEOUT_MS,
-    )
-    timer.unref?.()
+    const abort = (): void => {
+      this.finish(id, { id: input.question.id, selected: [] }, true);
+    };
+    input.signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(() => {
+      this.ports.report(
+        `lark-channel: question in ${input.chatId} went unanswered; continuing without it`,
+      );
+      abort();
+    }, input.timeoutMs ?? QUESTION_TIMEOUT_MS);
+    timer.unref?.();
 
     try {
-      entry.messageId = await this.ports.send(input.chatId, questionCard(input.question, id))
+      entry.messageId = await this.ports.send(input.chatId, questionCard(input.question, id));
       if (entry.settled) {
         // Settled while the card was in flight; paint what the platform just
         // rendered so no live buttons are left behind.
-        void this.ports.update(entry.messageId, settledQuestionCard(input.question, { cancelled: true }))
+        void this.ports.update(
+          entry.messageId,
+          settledQuestionCard(input.question, { cancelled: true }),
+        );
       }
     } catch (error) {
-      this.ports.report(`lark-channel: sending a question card failed: ${String(error)}`)
-      this.finish(id, { id: input.question.id, selected: [] }, false)
+      this.ports.report(`lark-channel: sending a question card failed: ${String(error)}`);
+      this.finish(id, { id: input.question.id, selected: [] }, false);
     }
 
     try {
-      return await answered
+      return await answered;
     } finally {
-      clearTimeout(timer)
-      input.signal?.removeEventListener('abort', abort)
-      this.pending.delete(id)
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", abort);
+      this.pending.delete(id);
     }
   }
 
@@ -230,18 +241,27 @@ export class ChatQuestions {
    * @returns whether it settled a live question.
    */
   answerByClick(value: QuestionActionValue, chosen?: readonly string[]): object | undefined {
-    const entry = this.pending.get(value.id)
-    if (entry === undefined || entry.settled) return undefined
-    if (value.option === SUBMIT_OPTION) return this.answerBySubmission(value.id, entry, chosen ?? [])
-    const option = (entry.question.options ?? [])[value.option]
-    if (option === undefined) return undefined
-    const question = entry.question
-    if (!this.finish(value.id, { id: question.id, selected: [option.label] }, false, option.label, false)) {
-      return undefined
+    const entry = this.pending.get(value.id);
+    if (entry === undefined || entry.settled) return undefined;
+    if (value.option === SUBMIT_OPTION)
+      return this.answerBySubmission(value.id, entry, chosen ?? []);
+    const option = (entry.question.options ?? [])[value.option];
+    if (option === undefined) return undefined;
+    const question = entry.question;
+    if (
+      !this.finish(
+        value.id,
+        { id: question.id, selected: [option.label] },
+        false,
+        option.label,
+        false,
+      )
+    ) {
+      return undefined;
     }
     // The settled card goes back in the click's own response: the platform
     // repaints it from that, immediately, with no second API call to fail.
-    return settledQuestionCard(question, { answer: option.label })
+    return settledQuestionCard(question, { answer: option.label });
   }
 
   /**
@@ -255,16 +275,21 @@ export class ChatQuestions {
    * @param chosen - option indices, as the form returned them.
    * @returns the settled card to paint, or undefined when nothing was chosen.
    */
-  private answerBySubmission(id: string, entry: Pending, chosen: readonly string[]): object | undefined {
-    const options = entry.question.options ?? []
+  private answerBySubmission(
+    id: string,
+    entry: Pending,
+    chosen: readonly string[],
+  ): object | undefined {
+    const options = entry.question.options ?? [];
     const picked = [...new Set(chosen)]
-      .map(index => options[Number(index)])
+      .map((index) => options[Number(index)])
       .filter((option): option is QuestionOption => option !== undefined)
-      .map(option => option.label)
-    if (picked.length === 0) return undefined
-    const shown = picked.join('、')
-    if (!this.finish(id, { id: entry.question.id, selected: picked }, false, shown, false)) return undefined
-    return settledQuestionCard(entry.question, { answer: shown })
+      .map((option) => option.label);
+    if (picked.length === 0) return undefined;
+    const shown = picked.join("、");
+    if (!this.finish(id, { id: entry.question.id, selected: picked }, false, shown, false))
+      return undefined;
+    return settledQuestionCard(entry.question, { answer: shown });
   }
 
   /**
@@ -275,10 +300,10 @@ export class ChatQuestions {
    */
   answerByText(sessionId: string, text: string): boolean {
     for (const [id, entry] of this.pending) {
-      if (entry.sessionId !== sessionId || entry.settled) continue
-      return this.finish(id, { id: entry.question.id, selected: [], custom: text }, false, text)
+      if (entry.sessionId !== sessionId || entry.settled) continue;
+      return this.finish(id, { id: entry.question.id, selected: [], custom: text }, false, text);
     }
-    return false
+    return false;
   }
 
   /**
@@ -289,7 +314,7 @@ export class ChatQuestions {
   cancelSession(sessionId: string): void {
     for (const [id, entry] of this.pending) {
       if (entry.sessionId === sessionId && !entry.settled) {
-        this.finish(id, { id: entry.question.id, selected: [] }, true)
+        this.finish(id, { id: entry.question.id, selected: [] }, true);
       }
     }
   }
@@ -301,21 +326,27 @@ export class ChatQuestions {
    * fail silently, since the patch API reports business errors in a body the
    * SDK discards rather than by rejecting.
    */
-  private finish(id: string, answer: QuestionAnswer, cancelled: boolean, shown?: string, repaint = true): boolean {
-    const entry = this.pending.get(id)
-    if (entry === undefined || entry.settled) return false
-    entry.settled = true
-    entry.settle(answer)
+  private finish(
+    id: string,
+    answer: QuestionAnswer,
+    cancelled: boolean,
+    shown?: string,
+    repaint = true,
+  ): boolean {
+    const entry = this.pending.get(id);
+    if (entry === undefined || entry.settled) return false;
+    entry.settled = true;
+    entry.settle(answer);
     if (repaint && entry.messageId !== undefined) {
       const card = settledQuestionCard(
         entry.question,
-        cancelled ? { cancelled: true } : { answer: shown ?? '' },
-      )
+        cancelled ? { cancelled: true } : { answer: shown ?? "" },
+      );
       void this.ports.update(entry.messageId, card).catch((error: unknown) => {
-        this.ports.report(`lark-channel: repainting a settled question failed: ${String(error)}`)
-      })
+        this.ports.report(`lark-channel: repainting a settled question failed: ${String(error)}`);
+      });
     }
-    return true
+    return true;
   }
 }
 
@@ -339,43 +370,52 @@ export class ChatQuestions {
  * @returns the definition to register in an agent's scope.
  */
 export function shadowQuestionTool(
-  ask: (questions: readonly AskedQuestion[], agentSessionId: string | undefined) => Promise<QuestionAnswer[]>,
+  ask: (
+    questions: readonly AskedQuestion[],
+    agentSessionId: string | undefined,
+  ) => Promise<QuestionAnswer[]>,
 ): object {
   return {
-    name: 'ask_user_question',
+    name: "ask_user_question",
     description:
-      'Ask the user a concise question when you need confirmation, a choice, or missing information '
-      + 'before proceeding. Each question needs a stable id that is echoed in the answer. Offer options '
-      + 'when the choice is between known alternatives; the user may also answer in their own words.',
+      "Ask the user a concise question when you need confirmation, a choice, or missing information " +
+      "before proceeding. Each question needs a stable id that is echoed in the answer. Offer options " +
+      "when the choice is between known alternatives; the user may also answer in their own words.",
     parameters: {
-      type: 'object',
-      required: ['questions'],
+      type: "object",
+      required: ["questions"],
       properties: {
         questions: {
-          type: 'array',
-          description: 'Questions to ask the user before continuing.',
+          type: "array",
+          description: "Questions to ask the user before continuing.",
           items: {
-            type: 'object',
+            type: "object",
             additionalProperties: true,
-            required: ['id', 'question'],
+            required: ["id", "question"],
             properties: {
-              id: { type: 'string', description: 'Stable id for this question; echoed in the answer.' },
-              question: { type: 'string', description: 'The specific question to ask.' },
-              header: { type: 'string', description: 'Optional short heading.' },
+              id: {
+                type: "string",
+                description: "Stable id for this question; echoed in the answer.",
+              },
+              question: { type: "string", description: "The specific question to ask." },
+              header: { type: "string", description: "Optional short heading." },
               options: {
-                type: 'array',
-                description: 'Optional choices to show the user.',
+                type: "array",
+                description: "Optional choices to show the user.",
                 items: {
-                  type: 'object',
+                  type: "object",
                   additionalProperties: true,
-                  required: ['label'],
+                  required: ["label"],
                   properties: {
-                    label: { type: 'string', description: 'Short user-facing option label.' },
-                    description: { type: 'string', description: 'One sentence on the tradeoff.' },
+                    label: { type: "string", description: "Short user-facing option label." },
+                    description: { type: "string", description: "One sentence on the tradeoff." },
                   },
                 },
               },
-              multi_select: { type: 'boolean', description: 'Whether several options may be chosen.' },
+              multi_select: {
+                type: "boolean",
+                description: "Whether several options may be chosen.",
+              },
             },
           },
         },
@@ -383,53 +423,58 @@ export function shadowQuestionTool(
     },
     output: {
       schema: {
-        type: 'object',
+        type: "object",
         additionalProperties: false,
-        required: ['answers'],
+        required: ["answers"],
         properties: {
           answers: {
-            type: 'array',
+            type: "array",
             items: {
-              type: 'object',
+              type: "object",
               additionalProperties: false,
-              required: ['id', 'selected'],
+              required: ["id", "selected"],
               properties: {
-                id: { type: 'string' },
-                selected: { type: 'array', items: { type: 'string' } },
-                custom: { type: 'string' },
+                id: { type: "string" },
+                selected: { type: "array", items: { type: "string" } },
+                custom: { type: "string" },
               },
             },
           },
         },
       },
-      render: (_args: unknown, value: unknown) => [{ type: 'text', text: JSON.stringify(value) }],
+      render: (_args: unknown, value: unknown) => [{ type: "text", text: JSON.stringify(value) }],
     },
     async execute(args: unknown, exec: unknown): Promise<{ answers: QuestionAnswer[] }> {
       // Total by construction. Without `defineTool`'s validating wrapper this
       // body IS the validation, and a malformed call must degrade to asking
       // nothing rather than throwing inside the model's turn.
-      const supplied = (args as { questions?: unknown } | null | undefined)?.questions
+      const supplied = (args as { questions?: unknown } | null | undefined)?.questions;
       const raw = (Array.isArray(supplied) ? supplied : []).filter(
-        (entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null,
-      )
-      const questions: AskedQuestion[] = raw.map(entry => ({
-        id: String(entry.id ?? ''),
-        question: String(entry.question ?? ''),
-        ...typeof entry.header === 'string' ? { header: entry.header } : {},
-        ...Array.isArray(entry.options)
+        (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null,
+      );
+      const questions: AskedQuestion[] = raw.map((entry) => ({
+        id: String(entry.id ?? ""),
+        question: String(entry.question ?? ""),
+        ...(typeof entry.header === "string" ? { header: entry.header } : {}),
+        ...(Array.isArray(entry.options)
           ? {
               options: entry.options
-                .filter((option): option is Record<string, unknown> => typeof option === 'object' && option !== null)
-                .map(option => ({
-                  label: String(option.label ?? ''),
-                  ...typeof option.description === 'string' ? { description: option.description } : {},
+                .filter(
+                  (option): option is Record<string, unknown> =>
+                    typeof option === "object" && option !== null,
+                )
+                .map((option) => ({
+                  label: String(option.label ?? ""),
+                  ...(typeof option.description === "string"
+                    ? { description: option.description }
+                    : {}),
                 })),
             }
-          : {},
-        ...typeof entry.multi_select === 'boolean' ? { multiSelect: entry.multi_select } : {},
-      }))
-      const sessionId = (exec as { agent?: { session?: { id?: string } } }).agent?.session?.id
-      return { answers: await ask(questions, sessionId) }
+          : {}),
+        ...(typeof entry.multi_select === "boolean" ? { multiSelect: entry.multi_select } : {}),
+      }));
+      const sessionId = (exec as { agent?: { session?: { id?: string } } }).agent?.session?.id;
+      return { answers: await ask(questions, sessionId) };
     },
-  }
+  };
 }

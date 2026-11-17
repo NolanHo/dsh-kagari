@@ -5,39 +5,39 @@
  * @module dsh-pwa-push/push
  */
 
-import { generateVAPIDKeys as mintVapidKeys, sendNotification } from 'web-push'
-import type { PushUrgency } from './config.ts'
-import type { StoredSubscription, VapidKeyPair } from './store.ts'
+import { generateVAPIDKeys as mintVapidKeys, sendNotification } from "web-push";
+import type { PushUrgency } from "./config.ts";
+import type { StoredSubscription, VapidKeyPair } from "./store.ts";
 
 /** What the service worker renders into a system notification. */
 export interface PushMessage {
   /** Notification title (the OS shows this first). */
-  title: string
+  title: string;
   /** Notification body: what happened, and where. */
-  body: string
+  body: string;
   /** Path the click opens, relative to the origin. */
-  url?: string
+  url?: string;
   /** Collapse key: a later message with the same tag replaces the earlier one. */
-  tag?: string
+  tag?: string;
 }
 
 /** The delivery outcome the sender distinguishes. */
 export type PushOutcome =
   /** The push service accepted the message for delivery. */
-  | 'sent'
+  | "sent"
   /** The endpoint no longer exists (404/410): the subscription must be dropped. */
-  | 'gone'
+  | "gone"
   /** A transient or configuration failure; the subscription stays. */
-  | 'failed'
+  | "failed";
 
 /** Delivery parameters that do not vary per message. */
 export interface PushDeliveryOptions {
   /** VAPID `sub` claim. */
-  subject: string
+  subject: string;
   /** Keep an undelivered message this long, in seconds. */
-  ttlSeconds: number
+  ttlSeconds: number;
   /** Delivery urgency. */
-  urgency: PushUrgency
+  urgency: PushUrgency;
 }
 
 /**
@@ -45,8 +45,8 @@ export interface PushDeliveryOptions {
  * @returns the pair to persist.
  */
 export function generateVapidKeys(): VapidKeyPair {
-  const { publicKey, privateKey } = mintVapidKeys()
-  return { publicKey, privateKey }
+  const { publicKey, privateKey } = mintVapidKeys();
+  return { publicKey, privateKey };
 }
 
 /** Sends Web Push messages with one fixed VAPID identity. */
@@ -80,13 +80,19 @@ export class PushSender {
           TTL: this.options.ttlSeconds,
           urgency: this.options.urgency,
         },
-      )
-      return 'sent'
+      );
+      return "sent";
     } catch (error) {
-      const status = statusOf(error)
-      if (status === 404 || status === 410) return 'gone'
-      const body = typeof error === 'object' && error !== null && 'body' in error ? String((error as { body?: unknown }).body) : ''
-      throw new Error(`push service answered ${status ?? 'no status'}${body === '' ? '' : `: ${body.slice(0, 200)}`}`, { cause: error })
+      const status = statusOf(error);
+      if (status === 404 || status === 410) return "gone";
+      const body =
+        typeof error === "object" && error !== null && "body" in error
+          ? String((error as { body?: unknown }).body)
+          : "";
+      throw new Error(
+        `push service answered ${status ?? "no status"}${body === "" ? "" : `: ${body.slice(0, 200)}`}`,
+        { cause: error },
+      );
     }
   }
 }
@@ -97,7 +103,7 @@ export class PushSender {
  * @returns the status code, or undefined when the failure was not an HTTP answer.
  */
 function statusOf(error: unknown): number | undefined {
-  if (typeof error !== 'object' || error === null) return undefined
-  const status = (error as { statusCode?: unknown }).statusCode
-  return typeof status === 'number' ? status : undefined
+  if (typeof error !== "object" || error === null) return undefined;
+  const status = (error as { statusCode?: unknown }).statusCode;
+  return typeof status === "number" ? status : undefined;
 }

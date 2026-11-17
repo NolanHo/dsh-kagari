@@ -7,29 +7,29 @@
 /** One label set. */
 export interface TidyLabels {
   /** Tooltip template; `{version}` is replaced with the full build string. */
-  title: string
+  title: string;
   /** Confirmation shown in place of the dot after a successful copy. */
-  copied: string
+  copied: string;
   /** Confirmation shown in place of the dot when the copy is rejected. */
-  failed: string
+  failed: string;
 }
 
 /** Placeholder {@link TidyLabels.title} carries for the build string. */
-const VERSION_PLACEHOLDER = '{version}'
+const VERSION_PLACEHOLDER = "{version}";
 
 /** Labels for a Chinese browser. */
 const ZH: TidyLabels = {
-  title: '构建版本 {version} · 点击复制',
-  copied: '已复制',
-  failed: '复制失败',
-}
+  title: "构建版本 {version} · 点击复制",
+  copied: "已复制",
+  failed: "复制失败",
+};
 
 /** Labels for every other browser. */
 const EN: TidyLabels = {
-  title: 'Build {version} · click to copy',
-  copied: 'Copied',
-  failed: 'Copy failed',
-}
+  title: "Build {version} · click to copy",
+  copied: "Copied",
+  failed: "Copy failed",
+};
 
 /**
  * Pick the label set for a language tag: Chinese for any `zh*` tag, English
@@ -38,7 +38,7 @@ const EN: TidyLabels = {
  * @returns the label set.
  */
 export function labelsFor(language: string): TidyLabels {
-  return language.toLowerCase().startsWith('zh') ? ZH : EN
+  return language.toLowerCase().startsWith("zh") ? ZH : EN;
 }
 
 /**
@@ -48,7 +48,7 @@ export function labelsFor(language: string): TidyLabels {
  * @returns the language tag to resolve labels for.
  */
 function languageOf(): string {
-  return document.documentElement.lang || navigator.language
+  return document.documentElement.lang || navigator.language;
 }
 
 /**
@@ -63,10 +63,16 @@ function languageOf(): string {
  */
 export function liveLabels(): TidyLabels {
   return {
-    get title() { return labelsFor(languageOf()).title },
-    get copied() { return labelsFor(languageOf()).copied },
-    get failed() { return labelsFor(languageOf()).failed },
-  }
+    get title() {
+      return labelsFor(languageOf()).title;
+    },
+    get copied() {
+      return labelsFor(languageOf()).copied;
+    },
+    get failed() {
+      return labelsFor(languageOf()).failed;
+    },
+  };
 }
 
 /**
@@ -77,5 +83,5 @@ export function liveLabels(): TidyLabels {
  */
 export function titleFor(labels: TidyLabels, version: string): string {
   // A function replacement keeps `$` in the build string literal.
-  return labels.title.replaceAll(VERSION_PLACEHOLDER, () => version)
+  return labels.title.replaceAll(VERSION_PLACEHOLDER, () => version);
 }

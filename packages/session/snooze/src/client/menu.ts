@@ -6,9 +6,9 @@
  * current time arrive as parameters, so a row's label is built during a render
  * and the tests pin the offered set and the copy without a browser.
  */
-import { SNOOZE_HOURS, isRecordActive, lengthParts, remaining } from './records.ts'
-import type { SnoozeRecord } from './records.ts'
-import { t } from './i18n.ts'
+import { SNOOZE_HOURS, isRecordActive, lengthParts, remaining } from "./records.ts";
+import type { SnoozeRecord } from "./records.ts";
+import { t } from "./i18n.ts";
 
 /**
  * Entry-id prefix for every row this plugin registers.
@@ -16,7 +16,7 @@ import { t } from './i18n.ts'
  * A list slot keys its cells by `id`, so the prefix keeps this plugin's rows
  * distinct from another contributor's.
  */
-export const ROW_ID_PREFIX = 'session-snooze:'
+export const ROW_ID_PREFIX = "session-snooze:";
 
 /**
  * Menu order of this plugin's first row.
@@ -25,10 +25,10 @@ export const ROW_ID_PREFIX = 'session-snooze:'
  * 300 (fork) and 400 (archive), so the plugin's rows land after every shipped
  * one.
  */
-export const FIRST_ROW_ORDER = 500
+export const FIRST_ROW_ORDER = 500;
 
 /** Menu-order step between the plugin's rows, leaving room for a later row to land between two. */
-export const ROW_ORDER_STEP = 10
+export const ROW_ORDER_STEP = 10;
 
 /**
  * One row the plugin registers into the menu.
@@ -38,20 +38,20 @@ export const ROW_ORDER_STEP = 10
  */
 export type SnoozeMenuRow =
   | {
-    readonly kind: 'preset'
-    readonly id: string
-    readonly order: number
-    /** Open a new group above this row (a hairline). */
-    readonly separatorBefore: boolean
-    readonly hours: number
-  }
+      readonly kind: "preset";
+      readonly id: string;
+      readonly order: number;
+      /** Open a new group above this row (a hairline). */
+      readonly separatorBefore: boolean;
+      readonly hours: number;
+    }
   | {
-    readonly kind: 'custom'
-    readonly id: string
-    readonly order: number
-    /** Open a new group above this row (a hairline). */
-    readonly separatorBefore: boolean
-  }
+      readonly kind: "custom";
+      readonly id: string;
+      readonly order: number;
+      /** Open a new group above this row (a hairline). */
+      readonly separatorBefore: boolean;
+    };
 
 /**
  * Every row the plugin registers, in menu order: the four preset lengths then
@@ -60,28 +60,28 @@ export type SnoozeMenuRow =
  */
 export const SNOOZE_MENU_ROWS: readonly SnoozeMenuRow[] = [
   ...SNOOZE_HOURS.map((hours, index): SnoozeMenuRow => ({
-    kind: 'preset',
+    kind: "preset",
     id: `${ROW_ID_PREFIX}${String(hours)}h`,
     order: FIRST_ROW_ORDER + index * ROW_ORDER_STEP,
     separatorBefore: index === 0,
     hours,
   })),
   {
-    kind: 'custom',
+    kind: "custom",
     id: `${ROW_ID_PREFIX}custom`,
     order: FIRST_ROW_ORDER + SNOOZE_HOURS.length * ROW_ORDER_STEP,
     separatorBefore: false,
   },
-]
+];
 
 /** Entry id of the cancel row: registered after every always-offered row. */
-export const CANCEL_ROW_ID = `${ROW_ID_PREFIX}cancel`
+export const CANCEL_ROW_ID = `${ROW_ID_PREFIX}cancel`;
 
 /** Menu order of the cancel row. */
-export const CANCEL_ROW_ORDER = FIRST_ROW_ORDER + (SNOOZE_HOURS.length + 1) * ROW_ORDER_STEP
+export const CANCEL_ROW_ORDER = FIRST_ROW_ORDER + (SNOOZE_HOURS.length + 1) * ROW_ORDER_STEP;
 
 /** The dialog's duration units: hours or days. */
-export type SnoozeUnit = 'h' | 'd'
+export type SnoozeUnit = "h" | "d";
 
 /**
  * The largest custom deferral the dialog accepts, in hours: a century.
@@ -89,10 +89,10 @@ export type SnoozeUnit = 'h' | 'd'
  * Far past any real deferral, and low enough that the deadline the length
  * feeds stays a safe integer.
  */
-export const MAX_CUSTOM_HOURS = 24 * 365 * 100
+export const MAX_CUSTOM_HOURS = 24 * 365 * 100;
 
 /** {@link MAX_CUSTOM_HOURS} expressed in days: the ceiling for a day amount. */
-export const MAX_CUSTOM_DAYS = MAX_CUSTOM_HOURS / 24
+export const MAX_CUSTOM_DAYS = MAX_CUSTOM_HOURS / 24;
 
 /**
  * The deferral length a dialog amount and unit stand for.
@@ -107,11 +107,11 @@ export const MAX_CUSTOM_DAYS = MAX_CUSTOM_HOURS / 24
  *   whole number or the length exceeds {@link MAX_CUSTOM_HOURS}.
  */
 export function customHours(amount: string, unit: SnoozeUnit): number | undefined {
-  if (!/^\d+$/.test(amount)) return undefined
-  const n = Number(amount)
-  if (!Number.isSafeInteger(n) || n <= 0) return undefined
-  const hours = unit === 'd' ? n * 24 : n
-  return Number.isSafeInteger(hours) && hours <= MAX_CUSTOM_HOURS ? hours : undefined
+  if (!/^\d+$/.test(amount)) return undefined;
+  const n = Number(amount);
+  if (!Number.isSafeInteger(n) || n <= 0) return undefined;
+  const hours = unit === "d" ? n * 24 : n;
+  return Number.isSafeInteger(hours) && hours <= MAX_CUSTOM_HOURS ? hours : undefined;
 }
 
 /**
@@ -120,8 +120,8 @@ export function customHours(amount: string, unit: SnoozeUnit): number | undefine
  * @returns the localized label.
  */
 function lengthLabel(hours: number): string {
-  const parts = lengthParts(hours)
-  return parts.unit === 'd' ? t('days', { n: parts.n }) : t('hours', { n: parts.n })
+  const parts = lengthParts(hours);
+  return parts.unit === "d" ? t("days", { n: parts.n }) : t("hours", { n: parts.n });
 }
 
 /**
@@ -131,7 +131,7 @@ function lengthLabel(hours: number): string {
  * @returns the localized label.
  */
 export function presetLabel(hours: number): string {
-  return t('menu.snoozeFor', { n: lengthLabel(hours) })
+  return t("menu.snoozeFor", { n: lengthLabel(hours) });
 }
 
 /**
@@ -139,7 +139,7 @@ export function presetLabel(hours: number): string {
  * @returns the localized label.
  */
 export function customLabel(): string {
-  return t('menu.snoozeCustom')
+  return t("menu.snoozeCustom");
 }
 
 /**
@@ -149,9 +149,11 @@ export function customLabel(): string {
  * @returns the localized label.
  */
 export function cancelLabel(record: SnoozeRecord, now: number): string {
-  if (record.snoozedUntil <= now) return t('cancelDue')
-  const left = remaining(record.snoozedUntil, now)
-  return t('cancelRemaining', { n: left.unit === 'd' ? t('days', { n: left.n }) : t('hours', { n: left.n }) })
+  if (record.snoozedUntil <= now) return t("cancelDue");
+  const left = remaining(record.snoozedUntil, now);
+  return t("cancelRemaining", {
+    n: left.unit === "d" ? t("days", { n: left.n }) : t("hours", { n: left.n }),
+  });
 }
 
 /**
@@ -171,5 +173,5 @@ export function cancelApplies(
   record: SnoozeRecord | undefined,
   updatedAt: number | undefined,
 ): record is SnoozeRecord {
-  return updatedAt !== undefined && isRecordActive(record, updatedAt)
+  return updatedAt !== undefined && isRecordActive(record, updatedAt);
 }

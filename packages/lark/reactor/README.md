@@ -10,14 +10,14 @@ call and no network request — no dependency beyond the DSH host peers
 (`@deepseek-ai/*` and `cordis`, which the profile's module graph already
 resolves) and the `node:` builtins it opens its own file with.
 
-| Surface | What it does |
-|---|---|
-| `agent/pre-step` hook (prepended) | Resolves the room the session's replies render into, reads the newest collected messages of that room, and appends **one** synthetic user message framing them as background. |
-| audit store (own SQLite file) | One row per addressed turn: session, room, message id, outcome, row count, character count. Never message content. |
-| tools | `reactor_status()`, `reactor_audit(limit?)`, `reactor_preview(limit?)` — all read-only. All three answer for the room of the turn they are called from and take no room id. |
-| service | `ctx.get('larkReactor')` answers the same three calls the tools wrap, for a caller that has no tool registry. It is the operator's surface: `status()` counts every room and `audit(limit?)` reads every room's rows, which the model-facing tools may not, and `preview(chatId, limit?)` keeps the room parameter for the same reason — it is an in-process API, not a model-reachable tool. |
+| Surface                           | What it does                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent/pre-step` hook (prepended) | Resolves the room the session's replies render into, reads the newest collected messages of that room, and appends **one** synthetic user message framing them as background.                                                                                                                                                                                                                 |
+| audit store (own SQLite file)     | One row per addressed turn: session, room, message id, outcome, row count, character count. Never message content.                                                                                                                                                                                                                                                                            |
+| tools                             | `reactor_status()`, `reactor_audit(limit?)`, `reactor_preview(limit?)` — all read-only. All three answer for the room of the turn they are called from and take no room id.                                                                                                                                                                                                                   |
+| service                           | `ctx.get('larkReactor')` answers the same three calls the tools wrap, for a caller that has no tool registry. It is the operator's surface: `status()` counts every room and `audit(limit?)` reads every room's rows, which the model-facing tools may not, and `preview(chatId, limit?)` keeps the room parameter for the same reason — it is an in-process API, not a model-reachable tool. |
 
-The plugin is inert unless a deployment configures it on *and* it can run: a
+The plugin is inert unless a deployment configures it on _and_ it can run: a
 missing `dbPath`, an audit store that will not open, a `dbPath` pointing at the
 collected conversation, or a `requireRole` this process does not hold each end in
 one `error` line and one operator notice, with no hook, no service and no tool
@@ -97,23 +97,23 @@ it awaits the rest of the chain and appends its note last, nearest the request.
   inside its subquery), and `contextWindowMs` is applied to each collected row's
   own `createTime`, so a room that went quiet for longer than the window packages
   nothing rather than replaying last week.
-- **`lib/` is committed**, as in the rest of this monorepo: the package is
-  installable without a build step on the consumer side.
+- **`lib/` is generated, not committed.** Build the KAGARI workspace before
+  linking the package; consumers see `lib/index.js` through package exports.
 
 ## Configuration
 
 Every field is optional; the defaults are the SPEC §4.2 block. `cordis.patch.yml`
 carries the same keys with their defaults filled in.
 
-| field | type | default | meaning |
-|---|---|---|---|
-| `enabled` | boolean | `true` | off ⇒ no hook, no store, no tool |
-| `dbPath` | string | — | the audit database; **required** and non-empty when enabled, else refuse to install |
-| `requireRole` | string | — | deployment interlock: a non-empty value only serves the process whose `DSH_ROLE` matches it |
-| `inject` | boolean | `true` | `false` ⇒ audit only, never touch a turn (and never read a room) |
-| `contextLimit` | number | `20` | how many prior messages may be packaged |
-| `contextMaxChars` | number | `4000` | cap on the packaged text, framing included |
-| `contextWindowMs` | number | `21600000` (6 h) | ignore collected rows older than this |
+| field             | type    | default          | meaning                                                                                     |
+| ----------------- | ------- | ---------------- | ------------------------------------------------------------------------------------------- |
+| `enabled`         | boolean | `true`           | off ⇒ no hook, no store, no tool                                                            |
+| `dbPath`          | string  | —                | the audit database; **required** and non-empty when enabled, else refuse to install         |
+| `requireRole`     | string  | —                | deployment interlock: a non-empty value only serves the process whose `DSH_ROLE` matches it |
+| `inject`          | boolean | `true`           | `false` ⇒ audit only, never touch a turn (and never read a room)                            |
+| `contextLimit`    | number  | `20`             | how many prior messages may be packaged                                                     |
+| `contextMaxChars` | number  | `4000`           | cap on the packaged text, framing included                                                  |
+| `contextWindowMs` | number  | `21600000` (6 h) | ignore collected rows older than this                                                       |
 
 The three counts are whole numbers of at least 1 and are validated twice:
 Schemastery refuses them at load, and `resolveConfig` refuses them for a direct
@@ -123,11 +123,11 @@ injects the empty string, and a window of `0` reads only the instant of the turn
 were off.
 
 ```yaml
-lark-reactor:              # this plugin's row in the profile
-  enabled: true            # off ⇒ no hook, no store, no tool
-  dbPath: /root/.dsh-assistant/lark-reactor.sqlite   # this plugin's own file
-  requireRole: assistant   # only the process holding DSH_ROLE=assistant
-  inject: true             # false ⇒ audit only
+lark-reactor: # this plugin's row in the profile
+  enabled: true # off ⇒ no hook, no store, no tool
+  dbPath: /root/.dsh-assistant/lark-reactor.sqlite # this plugin's own file
+  requireRole: assistant # only the process holding DSH_ROLE=assistant
+  inject: true # false ⇒ audit only
   contextLimit: 20
   contextMaxChars: 4000
   contextWindowMs: 21600000
@@ -138,16 +138,16 @@ lark-reactor:              # this plugin's row in the profile
 One table, `audit`, in this plugin's own file (mode `0600`, WAL, a 5 s
 `busy_timeout` so a competing writer costs a wait instead of a row):
 
-| column | meaning |
-|---|---|
-| `id` | integer primary key |
-| `at` | milliseconds, when the turn was seen |
-| `session_id` | the session the turn ran in |
-| `chat_id` | the room the reply renders into |
+| column       | meaning                                                                                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`         | integer primary key                                                                                                                                                  |
+| `at`         | milliseconds, when the turn was seen                                                                                                                                 |
+| `session_id` | the session the turn ran in                                                                                                                                          |
+| `chat_id`    | the room the reply renders into                                                                                                                                      |
 | `message_id` | the addressed message's id: the platform id the route carries, or the host UUID when the session was bound outside an inbound message (dedupe key with `session_id`) |
-| `outcome` | `injected` \| `empty` \| `disabled` |
-| `rows_used` | how many collected rows were packaged |
-| `chars` | length of the injected text |
+| `outcome`    | `injected` \| `empty` \| `disabled`                                                                                                                                  |
+| `rows_used`  | how many collected rows were packaged                                                                                                                                |
+| `chars`      | length of the injected text                                                                                                                                          |
 
 **Message content and the injected text are deliberately not stored.** The
 observe store is the one copy of that content; a second copy in a second file is
@@ -171,7 +171,7 @@ Before that milestone it held only chatter nobody addressed to the bot — the
 transport's refusals — and this plugin's own note was read out of exactly those.
 That is what makes it useful here — the room's context is what was said around
 the assistant — and it is also the reason this section exists. v1 puts those
-lines into the turn of someone who *did* address the bot, bounded by three things
+lines into the turn of someone who _did_ address the bot, bounded by three things
 already in force: the collection allowlist (`observe.chats`, unchanged since M1),
 the room (one chat id), and the time window (`contextWindowMs`, default six
 hours). It is not a new collection, a new retention, or a new destination: the
@@ -222,10 +222,10 @@ rooms.
 
 ## Tools
 
-| tool | arguments | answers |
-|---|---|---|
-| `reactor_status` | — | `{ enabled, dbPath, rows, lastAt?, lastOutcome? }` — the calling turn's own room |
-| `reactor_audit` | `limit?` (default 20) | `{ rows, count }` — the calling turn's own room, newest first |
+| tool              | arguments                         | answers                                                                             |
+| ----------------- | --------------------------------- | ----------------------------------------------------------------------------------- |
+| `reactor_status`  | —                                 | `{ enabled, dbPath, rows, lastAt?, lastOutcome? }` — the calling turn's own room    |
+| `reactor_audit`   | `limit?` (default 20)             | `{ rows, count }` — the calling turn's own room, newest first                       |
 | `reactor_preview` | `limit?` (default `contextLimit`) | `{ text, rows }` — the exact note the calling turn's own room would carry right now |
 
 All three tools resolve their room the same way and fail the same way.

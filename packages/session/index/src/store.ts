@@ -6,32 +6,32 @@
 // `SessionPersistence.list()` returned for that Session at that file identity; a
 // changed identity re-reads that one Session through the backend, and a vanished
 // artifact drops its row.
-import { mkdirSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 /** One stored Session's cached list entry. */
 export interface Row {
-  header: { id: string; [key: string]: unknown }
-  [key: string]: unknown
+  header: { id: string; [key: string]: unknown };
+  [key: string]: unknown;
 }
 
 /** Filesystem identity of one Session's current log artifact. */
 export interface ArtifactIdentity {
-  size: number
-  mtime: number
+  size: number;
+  mtime: number;
 }
 
 interface IndexState {
-  db?: DatabaseSync
-  rows?: Map<string, Row>
-  identities?: Map<string, ArtifactIdentity>
-  listed: number
-  refreshed: number
-  fellBack: number
+  db?: DatabaseSync;
+  rows?: Map<string, Row>;
+  identities?: Map<string, ArtifactIdentity>;
+  listed: number;
+  refreshed: number;
+  fellBack: number;
 }
 
-const STATES = new Map<string, IndexState>()
+const STATES = new Map<string, IndexState>();
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS rows (
@@ -43,36 +43,41 @@ const DDL = [
      size INTEGER NOT NULL,
      mtime REAL NOT NULL
    ) STRICT`,
-]
+];
 
 /** Diagnostics stay off unless `DSH_SESSION_INDEX_DEBUG` is set. */
 export const debug = (...parts: unknown[]): void => {
-  if (process.env.DSH_SESSION_INDEX_DEBUG === undefined) return
-  console.log('[session-index]', ...parts)
-}
+  if (process.env.DSH_SESSION_INDEX_DEBUG === undefined) return;
+  console.log("[session-index]", ...parts);
+};
 
 /**
  * @param key - index path that identifies one state bucket.
  * @returns the mutable state for that bucket.
  */
 export function stateFor(key: string): IndexState {
-  let state = STATES.get(key)
+  let state = STATES.get(key);
   if (state === undefined) {
-    state = { listed: 0, refreshed: 0, fellBack: 0 }
-    STATES.set(key, state)
+    state = { listed: 0, refreshed: 0, fellBack: 0 };
+    STATES.set(key, state);
   }
-  return state
+  return state;
 }
 
 /** @param key - index path bucket. @returns counters for diagnostics and probes. */
-export function statsFor(key: string): { listed: number; refreshed: number; fellBack: number; cachedRows: number } {
-  const state = stateFor(key)
+export function statsFor(key: string): {
+  listed: number;
+  refreshed: number;
+  fellBack: number;
+  cachedRows: number;
+} {
+  const state = stateFor(key);
   return {
     listed: state.listed,
     refreshed: state.refreshed,
     fellBack: state.fellBack,
     cachedRows: state.rows?.size ?? 0,
-  }
+  };
 }
 
 /**
@@ -86,57 +91,57 @@ export function statsFor(key: string): { listed: number; refreshed: number; fell
  * @returns session id to artifact identity, for one artifact per Session.
  */
 export function scanCorpus(root: string, signal?: AbortSignal): Map<string, ArtifactIdentity> {
-  const identities = new Map<string, ArtifactIdentity>()
-  let workspaceEntries
+  const identities = new Map<string, ArtifactIdentity>();
+  let workspaceEntries;
   try {
-    workspaceEntries = readdirSync(root, { withFileTypes: true })
+    workspaceEntries = readdirSync(root, { withFileTypes: true });
   } catch {
-    return identities
+    return identities;
   }
   for (const workspace of workspaceEntries) {
-    signal?.throwIfAborted?.()
-    if (!workspace.isDirectory()) continue
-    const workspacePath = join(root, workspace.name)
-    let sessionEntries
+    signal?.throwIfAborted?.();
+    if (!workspace.isDirectory()) continue;
+    const workspacePath = join(root, workspace.name);
+    let sessionEntries;
     try {
-      sessionEntries = readdirSync(workspacePath, { withFileTypes: true })
+      sessionEntries = readdirSync(workspacePath, { withFileTypes: true });
     } catch {
-      continue
+      continue;
     }
     for (const session of sessionEntries) {
-      if (!session.isDirectory()) continue
-      const sessionPath = join(workspacePath, session.name)
-      let artifact: { size: number; mtime: number } | undefined
-      let files
+      if (!session.isDirectory()) continue;
+      const sessionPath = join(workspacePath, session.name);
+      let artifact: { size: number; mtime: number } | undefined;
+      let files;
       try {
-        files = readdirSync(sessionPath, { withFileTypes: true })
+        files = readdirSync(sessionPath, { withFileTypes: true });
       } catch {
-        continue
+        continue;
       }
       for (const file of files) {
-        if (!file.isFile() || !/^session\..*\.jsonl(\.zstd)?$/.test(file.name)) continue
+        if (!file.isFile() || !/^session\..*\.jsonl(\.zstd)?$/.test(file.name)) continue;
         try {
-          const stats = statSync(join(sessionPath, file.name))
-          const candidate = { size: stats.size, mtime: stats.mtimeMs }
-          if (artifact === undefined || candidate.mtime > artifact.mtime) artifact = candidate
+          const stats = statSync(join(sessionPath, file.name));
+          const candidate = { size: stats.size, mtime: stats.mtimeMs };
+          if (artifact === undefined || candidate.mtime > artifact.mtime) artifact = candidate;
         } catch {
-          continue
+          continue;
         }
       }
-      if (artifact !== undefined) identities.set(session.name, artifact)
+      if (artifact !== undefined) identities.set(session.name, artifact);
     }
   }
-  return identities
+  return identities;
 }
 
 function openIndex(indexPath: string, state: IndexState): DatabaseSync {
-  if (state.db !== undefined) return state.db
-  mkdirSync(dirname(indexPath), { recursive: true })
-  const db = new DatabaseSync(indexPath)
-  db.exec('PRAGMA journal_mode = WAL')
-  for (const statement of DDL) db.exec(statement)
-  state.db = db
-  return db
+  if (state.db !== undefined) return state.db;
+  mkdirSync(dirname(indexPath), { recursive: true });
+  const db = new DatabaseSync(indexPath);
+  db.exec("PRAGMA journal_mode = WAL");
+  for (const statement of DDL) db.exec(statement);
+  state.db = db;
+  return db;
 }
 
 /**
@@ -145,26 +150,33 @@ function openIndex(indexPath: string, state: IndexState): DatabaseSync {
  * @param state - bucket state to populate; a malformed index leaves it empty.
  */
 export function loadIndex(indexPath: string, state: IndexState): void {
-  const rows = new Map<string, Row>()
-  const identities = new Map<string, ArtifactIdentity>()
+  const rows = new Map<string, Row>();
+  const identities = new Map<string, ArtifactIdentity>();
   try {
-    const db = openIndex(indexPath, state)
-    for (const record of db.prepare('SELECT session_id, record_json FROM rows').all() as Array<{ session_id: string; record_json: string }>) {
+    const db = openIndex(indexPath, state);
+    for (const record of db.prepare("SELECT session_id, record_json FROM rows").all() as Array<{
+      session_id: string;
+      record_json: string;
+    }>) {
       try {
-        rows.set(record.session_id, JSON.parse(record.record_json) as Row)
+        rows.set(record.session_id, JSON.parse(record.record_json) as Row);
       } catch {
         // A single unreadable row costs one Session, not the index.
       }
     }
-    for (const file of db.prepare('SELECT session_id, size, mtime FROM files').all() as Array<{ session_id: string; size: number; mtime: number }>) {
-      identities.set(file.session_id, { size: file.size, mtime: file.mtime })
+    for (const file of db.prepare("SELECT session_id, size, mtime FROM files").all() as Array<{
+      session_id: string;
+      size: number;
+      mtime: number;
+    }>) {
+      identities.set(file.session_id, { size: file.size, mtime: file.mtime });
     }
   } catch {
-    rows.clear()
-    identities.clear()
+    rows.clear();
+    identities.clear();
   }
-  state.rows = rows
-  state.identities = identities
+  state.rows = rows;
+  state.identities = identities;
 }
 
 /**
@@ -181,23 +193,23 @@ export function persistIndex(
   identities: Map<string, ArtifactIdentity>,
 ): void {
   try {
-    const db = openIndex(indexPath, state)
-    db.exec('BEGIN')
-    db.exec('DELETE FROM rows')
-    db.exec('DELETE FROM files')
-    const insertRow = db.prepare('INSERT INTO rows (session_id, record_json) VALUES (?, ?)')
-    for (const [id, row] of rows) insertRow.run(id, JSON.stringify(row))
-    const insertFile = db.prepare('INSERT INTO files (session_id, size, mtime) VALUES (?, ?, ?)')
-    for (const [id, identity] of identities) insertFile.run(id, identity.size, identity.mtime)
-    db.exec('COMMIT')
+    const db = openIndex(indexPath, state);
+    db.exec("BEGIN");
+    db.exec("DELETE FROM rows");
+    db.exec("DELETE FROM files");
+    const insertRow = db.prepare("INSERT INTO rows (session_id, record_json) VALUES (?, ?)");
+    for (const [id, row] of rows) insertRow.run(id, JSON.stringify(row));
+    const insertFile = db.prepare("INSERT INTO files (session_id, size, mtime) VALUES (?, ?, ?)");
+    for (const [id, identity] of identities) insertFile.run(id, identity.size, identity.mtime);
+    db.exec("COMMIT");
   } catch (error) {
-    debug('persist failed:', String((error as Error)?.message ?? error))
+    debug("persist failed:", String((error as Error)?.message ?? error));
     try {
-      state.db?.exec('ROLLBACK')
+      state.db?.exec("ROLLBACK");
     } catch {
       // A failed rollback leaves the previous committed state in place.
     }
   }
-  state.rows = rows
-  state.identities = identities
+  state.rows = rows;
+  state.identities = identities;
 }

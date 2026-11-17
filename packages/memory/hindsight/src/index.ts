@@ -9,29 +9,29 @@
  * @module dsh-memory-hindsight
  */
 
-import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent'
-import { Config, PLUGIN_NAME, resolveConfig } from './config.ts'
-import type { Config as MemoryConfig } from './config.ts'
-import { createHindsightClient } from './hindsight.ts'
-import { installIngest } from './ingest.ts'
-import { installRecall } from './recall.ts'
-import { installTools } from './tools.ts'
-import { installTranscriptTool } from './transcript.ts'
+import type { Context } from "@deepseek-ai/cordis";
+import type {} from "@deepseek-ai/dsh-agent";
+import { Config, PLUGIN_NAME, resolveConfig } from "./config.ts";
+import type { Config as MemoryConfig } from "./config.ts";
+import { createHindsightClient } from "./hindsight.ts";
+import { installIngest } from "./ingest.ts";
+import { installRecall } from "./recall.ts";
+import { installTools } from "./tools.ts";
+import { installTranscriptTool } from "./transcript.ts";
 
-export { Config, resolveConfig }
-export type { Config as MemoryConfig, ResolvedConfig } from './config.ts'
-export { bankForChat, bankForTurn, resolveBank } from './banks.ts'
-export type { BankFailure, BankResolution, LarkRoute, LarkRoutes } from './banks.ts'
-export type { HindsightClient, RetainItem } from './hindsight.ts'
-export type { IngestRun, ObserveService, ObservedMessage } from './ingest.ts'
-export { latestUserText, renderRecall } from './recall.ts'
+export { Config, resolveConfig };
+export type { Config as MemoryConfig, ResolvedConfig } from "./config.ts";
+export { bankForChat, bankForTurn, resolveBank } from "./banks.ts";
+export type { BankFailure, BankResolution, LarkRoute, LarkRoutes } from "./banks.ts";
+export type { HindsightClient, RetainItem } from "./hindsight.ts";
+export type { IngestRun, ObserveService, ObservedMessage } from "./ingest.ts";
+export { latestUserText, renderRecall } from "./recall.ts";
 
 /** Cordis plugin name used by loader diagnostics and on every injected message. */
-export const name = PLUGIN_NAME
+export const name = PLUGIN_NAME;
 
 /** The tool registry this plugin registers `memory_search` and `memory_add` on. */
-export const inject = ['tools']
+export const inject = ["tools"];
 
 /**
  * Register the memory layer for the lifetime of `ctx`.
@@ -48,20 +48,20 @@ export const inject = ['tools']
  * @param config - validated plugin configuration.
  */
 export function apply(ctx: Context, config: MemoryConfig): void {
-  if (config.enabled === false) return
-  const resolved = resolveConfig(config)
+  if (config.enabled === false) return;
+  const resolved = resolveConfig(config);
   // No bank at construction: every call names the one it may address.
   const client = createHindsightClient({
     baseUrl: resolved.baseUrl,
     recallBudget: resolved.recallBudget,
     requestTimeoutMs: resolved.requestTimeoutMs,
     retainTimeoutMs: resolved.retainTimeoutMs,
-  })
-  if (resolved.recallEnabled) installRecall(ctx, resolved, client)
-  if (resolved.ingestEnabled) installIngest(ctx, resolved, client)
-  installTools(ctx, resolved, client)
+  });
+  if (resolved.recallEnabled) installRecall(ctx, resolved, client);
+  if (resolved.ingestEnabled) installIngest(ctx, resolved, client);
+  installTools(ctx, resolved, client);
   // M5 §4.5: the room-transcript read, served from the surface lark-channel
   // publishes. Registered here because this package already holds the host's
   // tool runtime; the channel deliberately does not depend on it.
-  installTranscriptTool(ctx)
+  installTranscriptTool(ctx);
 }

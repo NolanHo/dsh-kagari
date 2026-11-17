@@ -5,14 +5,14 @@
  * @module dsh-memory-hindsight/hindsight
  */
 
-import { PLUGIN_NAME } from './config.ts'
+import { PLUGIN_NAME } from "./config.ts";
 
 /** One message headed for the bank. `tags` scope it for later filtered recall. */
 export interface RetainItem {
   /** The text Hindsight extracts facts from. */
-  readonly content: string
+  readonly content: string;
   /** Visibility-scoping tags; absent sends the item untagged. */
-  readonly tags?: readonly string[]
+  readonly tags?: readonly string[];
 }
 
 /** The two bank operations this plugin performs; every call names its bank. */
@@ -24,14 +24,14 @@ export interface HindsightClient {
    * @param signal - caller cancellation, combined with the configured timeout.
    * @returns the recalled snippets in service rank order; empty when nothing matched.
    */
-  recall(bankId: string, query: string, signal?: AbortSignal): Promise<string[]>
+  recall(bankId: string, query: string, signal?: AbortSignal): Promise<string[]>;
   /**
    * Hand a batch of messages to one bank for extraction.
    * @param bankId - the bank to address; the caller resolves it, never the client.
    * @param items - the messages to retain, in one request. Empty retains nothing.
    * @param signal - caller cancellation, combined with the configured timeout.
    */
-  retain(bankId: string, items: readonly RetainItem[], signal?: AbortSignal): Promise<void>
+  retain(bankId: string, items: readonly RetainItem[], signal?: AbortSignal): Promise<void>;
 }
 
 /**
@@ -43,11 +43,11 @@ export interface HindsightClient {
  */
 export interface HindsightClientOptions {
   /** Service origin, with or without a trailing slash. */
-  readonly baseUrl: string
+  readonly baseUrl: string;
   /** Retrieval budget the service interprets as candidate width. */
-  readonly recallBudget: 'low' | 'mid' | 'high'
+  readonly recallBudget: "low" | "mid" | "high";
   /** Per-request timeout in milliseconds, for recall. */
-  readonly requestTimeoutMs: number
+  readonly requestTimeoutMs: number;
   /**
    * Retain timeout in milliseconds. Retain is synchronous on the service side:
    * it answers only after the extraction model has read every item, which is
@@ -55,11 +55,11 @@ export interface HindsightClientOptions {
    * the work — the service still stores what it extracted — so a short deadline
    * buys a duplicate write on the next pass instead of a retry.
    */
-  readonly retainTimeoutMs: number
+  readonly retainTimeoutMs: number;
 }
 
 /** Bound a response body echoed into an error message. */
-const ERROR_BODY_CHARS = 200
+const ERROR_BODY_CHARS = 200;
 
 /**
  * Pull the recalled text out of one result entry.
@@ -72,12 +72,12 @@ const ERROR_BODY_CHARS = 200
  * @returns the snippet, or `undefined` for an entry carrying neither spelling.
  */
 function resultText(entry: unknown): string | undefined {
-  if (typeof entry !== 'object' || entry === null) return undefined
-  const record = entry as { text?: unknown; content?: unknown }
-  const text = typeof record.text === 'string' ? record.text : record.content
-  if (typeof text !== 'string') return undefined
-  const trimmed = text.trim()
-  return trimmed === '' ? undefined : trimmed
+  if (typeof entry !== "object" || entry === null) return undefined;
+  const record = entry as { text?: unknown; content?: unknown };
+  const text = typeof record.text === "string" ? record.text : record.content;
+  if (typeof text !== "string") return undefined;
+  const trimmed = text.trim();
+  return trimmed === "" ? undefined : trimmed;
 }
 
 /**
@@ -87,7 +87,7 @@ function resultText(entry: unknown): string | undefined {
  * @returns the client the recall hook, the ingest worker, and both tools share.
  */
 export function createHindsightClient(options: HindsightClientOptions): HindsightClient {
-  const origin = options.baseUrl.replace(/\/+$/, '')
+  const origin = options.baseUrl.replace(/\/+$/, "");
 
   /**
    * The URL one call addresses. The bank is one escaped path segment, so a name
@@ -95,7 +95,7 @@ export function createHindsightClient(options: HindsightClientOptions): Hindsigh
    * turning into a second path piece.
    */
   const bankUrl = (bankId: string, path: string): string =>
-    `${origin}/v1/default/banks/${encodeURIComponent(bankId)}${path}`
+    `${origin}/v1/default/banks/${encodeURIComponent(bankId)}${path}`;
 
   /** POST one JSON body and answer the parsed value, or throw. */
   const post = async (
@@ -105,42 +105,46 @@ export function createHindsightClient(options: HindsightClientOptions): Hindsigh
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<unknown> => {
-    const timeout = AbortSignal.timeout(timeoutMs)
+    const timeout = AbortSignal.timeout(timeoutMs);
     const response = await fetch(bankUrl(bankId, path), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      method: "POST",
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
       signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-    })
+    });
     if (!response.ok) {
-      const excerpt = (await response.text().catch(() => '')).slice(0, ERROR_BODY_CHARS)
+      const excerpt = (await response.text().catch(() => "")).slice(0, ERROR_BODY_CHARS);
       throw new Error(
-        `${PLUGIN_NAME}: Hindsight answered HTTP ${String(response.status)} for POST ${path}`
-        + (excerpt === '' ? '' : ` — ${excerpt}`),
-      )
+        `${PLUGIN_NAME}: Hindsight answered HTTP ${String(response.status)} for POST ${path}` +
+          (excerpt === "" ? "" : ` — ${excerpt}`),
+      );
     }
-    return await response.json()
-  }
+    return await response.json();
+  };
 
   return {
     async recall(bankId: string, query: string, signal?: AbortSignal): Promise<string[]> {
       const payload = await post(
-        '/memories/recall',
+        "/memories/recall",
         bankId,
         { query, budget: options.recallBudget },
         options.requestTimeoutMs,
         signal,
-      )
-      const results = (payload as { results?: unknown }).results
+      );
+      const results = (payload as { results?: unknown }).results;
       if (!Array.isArray(results)) {
-        throw new Error(`${PLUGIN_NAME}: Hindsight recall response carried no results array`)
+        throw new Error(`${PLUGIN_NAME}: Hindsight recall response carried no results array`);
       }
-      return results.map(resultText).filter((text): text is string => text !== undefined)
+      return results.map(resultText).filter((text): text is string => text !== undefined);
     },
 
-    async retain(bankId: string, items: readonly RetainItem[], signal?: AbortSignal): Promise<void> {
-      if (items.length === 0) return
-      await post('/memories', bankId, { items }, options.retainTimeoutMs, signal)
+    async retain(
+      bankId: string,
+      items: readonly RetainItem[],
+      signal?: AbortSignal,
+    ): Promise<void> {
+      if (items.length === 0) return;
+      await post("/memories", bankId, { items }, options.retainTimeoutMs, signal);
     },
-  }
+  };
 }

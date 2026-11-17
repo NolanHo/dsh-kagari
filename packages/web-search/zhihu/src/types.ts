@@ -10,24 +10,24 @@
 
 /** One entry of a Zhihu search backend's `Data.Items[]`. */
 export interface ZhihuSearchItem {
-  Title?: string | null | undefined
-  Url?: string | null | undefined
-  AuthorName?: string | null | undefined
-  ContentText?: string | null | undefined
-  VoteUpCount?: number | null | undefined
-  CommentCount?: number | null | undefined
+  Title?: string | null | undefined;
+  Url?: string | null | undefined;
+  AuthorName?: string | null | undefined;
+  ContentText?: string | null | undefined;
+  VoteUpCount?: number | null | undefined;
+  CommentCount?: number | null | undefined;
   /** Unix seconds since epoch; `0` when the item carries no edit time. */
-  EditTime?: number | null | undefined
+  EditTime?: number | null | undefined;
 }
 
 /** The `Data` envelope shared by `zhihu_search` and `global_search`. */
 export interface ZhihuSearchData {
-  Items?: ZhihuSearchItem[] | null
-  HasMore?: boolean | null
-  SearchHashId?: string | null
+  Items?: ZhihuSearchItem[] | null;
+  HasMore?: boolean | null;
+  SearchHashId?: string | null;
 }
 
 /** A Zhihu search backend response envelope. */
 export interface ZhihuSearchResponse {
-  Data?: ZhihuSearchData | null
+  Data?: ZhihuSearchData | null;
 }

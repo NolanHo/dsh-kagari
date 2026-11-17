@@ -17,18 +17,18 @@
  */
 
 /** What an instance name may contain: a lowercase, filename-safe token. */
-const INSTANCE_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
+const INSTANCE_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /** The settings section, credential, and session ids one row owns. */
 export interface InstanceIdentity {
   /** The name itself, absent for the original single-row deployment. */
-  readonly name?: string | undefined
+  readonly name?: string | undefined;
   /** User-settings namespace holding this row's durable state. */
-  readonly settingsNamespace: string
+  readonly settingsNamespace: string;
   /** Credential reference holding this row's app secret. */
-  readonly secretRef: string
+  readonly secretRef: string;
   /** Prefix every session id of this row's conversations carries. */
-  readonly sessionPrefix: string
+  readonly sessionPrefix: string;
 }
 
 /**
@@ -39,7 +39,7 @@ export interface InstanceIdentity {
 export function refuseInstanceName(name: string): string | undefined {
   return INSTANCE_PATTERN.test(name)
     ? undefined
-    : `instance "${name}" must be 1-32 characters of a-z, 0-9 and dashes, starting with a letter or digit`
+    : `instance "${name}" must be 1-32 characters of a-z, 0-9 and dashes, starting with a letter or digit`;
 }
 
 /**
@@ -49,17 +49,21 @@ export function refuseInstanceName(name: string): string | undefined {
  * @throws {Error} when a name is given that cannot be used.
  */
 export function instanceIdentity(name?: string): InstanceIdentity {
-  if (name === undefined || name === '') {
-    return { settingsNamespace: 'lark-channel', secretRef: 'LARK_APP_SECRET', sessionPrefix: 'lark-' }
+  if (name === undefined || name === "") {
+    return {
+      settingsNamespace: "lark-channel",
+      secretRef: "LARK_APP_SECRET",
+      sessionPrefix: "lark-",
+    };
   }
-  const refusal = refuseInstanceName(name)
-  if (refusal !== undefined) throw new Error(`lark-channel: ${refusal}`)
+  const refusal = refuseInstanceName(name);
+  if (refusal !== undefined) throw new Error(`lark-channel: ${refusal}`);
   return {
     name,
     settingsNamespace: `lark-channel-${name}`,
     // A credential reference is a shell identifier, so the name is folded to
     // the case and separator that shape allows.
-    secretRef: `LARK_APP_SECRET_${name.replace(/-/g, '_').toUpperCase()}`,
+    secretRef: `LARK_APP_SECRET_${name.replace(/-/g, "_").toUpperCase()}`,
     sessionPrefix: `lark-${name}-`,
-  }
+  };
 }

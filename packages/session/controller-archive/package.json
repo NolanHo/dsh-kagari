@@ -2,8 +2,8 @@
   "name": "dsh-session-controller-archive",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "DSH api plugin: keep archived Sessions out of the session list and search results",
+  "type": "module",
   "main": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",

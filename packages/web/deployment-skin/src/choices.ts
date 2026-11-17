@@ -12,50 +12,50 @@
  */
 
 /** Storage key holding this deployment's theme choice. */
-export const THEME_STORAGE_KEY = 'dsh:theme'
+export const THEME_STORAGE_KEY = "dsh:theme";
 
 /** Query parameter that sets or clears the stored theme choice. */
-export const THEME_QUERY_KEY = 'theme'
+export const THEME_QUERY_KEY = "theme";
 
 /** Marker value the injected stylesheet reads for the deployment palette. */
-export const THEME_MARKER = 'harbor'
+export const THEME_MARKER = "harbor";
 
 /** Storage key holding this deployment's reduced-motion choice. */
-export const REDUCE_MOTION_STORAGE_KEY = 'dsh:reduce-motion'
+export const REDUCE_MOTION_STORAGE_KEY = "dsh:reduce-motion";
 
 /** Query parameter that sets or clears the stored reduced-motion choice. */
-export const REDUCE_MOTION_QUERY_KEY = 'reduce-motion'
+export const REDUCE_MOTION_QUERY_KEY = "reduce-motion";
 
 /** The storage slice the resolver reads and writes; `undefined` means blocked storage. */
 export interface DeploymentStorage {
   /** Read one stored choice. */
-  getItem(key: string): string | null
+  getItem(key: string): string | null;
   /** Persist one choice. */
-  setItem(key: string, value: string): void
+  setItem(key: string, value: string): void;
   /** Clear one stored choice. */
-  removeItem(key: string): void
+  removeItem(key: string): void;
 }
 
 /** Inputs of one pre-plugin choice resolution. */
 export interface DeploymentChoiceInput {
   /** The page URL's query string, with or without the leading `?`. */
-  search: string
+  search: string;
   /** Storage key for the theme choice. */
-  themeKey: string
+  themeKey: string;
   /** Marker applied when the deployment palette is chosen. */
-  themeMarker: string
+  themeMarker: string;
   /** Storage key for the reduced-motion choice. */
-  motionKey: string
+  motionKey: string;
   /** Storage to read and persist through; absent when the browser blocks it. */
-  storage?: DeploymentStorage
+  storage?: DeploymentStorage;
 }
 
 /** One resolved pair of deployment choices. */
 export interface DeploymentChoices {
   /** The theme marker to apply, or `default` for the reader's opt-out. */
-  theme: string
+  theme: string;
   /** Whether this page completes animations in one step. */
-  reduceMotion: boolean
+  reduceMotion: boolean;
 }
 
 /**
@@ -70,49 +70,49 @@ export interface DeploymentChoices {
  * @returns the theme marker to apply and whether motion is disabled.
  */
 export function resolveDeploymentChoices(input: DeploymentChoiceInput): DeploymentChoices {
-  const params = new URLSearchParams(input.search)
-  const storage = input.storage
+  const params = new URLSearchParams(input.search);
+  const storage = input.storage;
 
   const read = (key: string): string | null => {
-    if (storage === undefined) return null
+    if (storage === undefined) return null;
     try {
-      return storage.getItem(key)
+      return storage.getItem(key);
     } catch {
       // A blocked storage (private mode, disabled cookies) only costs
       // persistence; the deployment default still applies.
-      return null
+      return null;
     }
-  }
+  };
 
   const write = (key: string, value: string | undefined): void => {
-    if (storage === undefined) return
+    if (storage === undefined) return;
     try {
-      if (value === undefined) storage.removeItem(key)
-      else storage.setItem(key, value)
+      if (value === undefined) storage.removeItem(key);
+      else storage.setItem(key, value);
     } catch {
       // Same blocked-storage case as `read`: this page still gets the attribute.
     }
-  }
+  };
 
-  const queryTheme = params.get('theme')
-  let theme: string
+  const queryTheme = params.get("theme");
+  let theme: string;
   if (queryTheme === null) {
-    const stored = read(input.themeKey)
-    theme = stored === input.themeMarker || stored === 'default' ? stored : input.themeMarker
+    const stored = read(input.themeKey);
+    theme = stored === input.themeMarker || stored === "default" ? stored : input.themeMarker;
   } else {
-    const optedOut = queryTheme === 'default' || queryTheme === '0' || queryTheme === 'false'
-    theme = optedOut ? 'default' : input.themeMarker
-    write(input.themeKey, optedOut ? 'default' : undefined)
+    const optedOut = queryTheme === "default" || queryTheme === "0" || queryTheme === "false";
+    theme = optedOut ? "default" : input.themeMarker;
+    write(input.themeKey, optedOut ? "default" : undefined);
   }
 
-  const queryMotion = params.get('reduce-motion')
-  let reduceMotion: boolean
+  const queryMotion = params.get("reduce-motion");
+  let reduceMotion: boolean;
   if (queryMotion === null) {
-    reduceMotion = read(input.motionKey) !== '0'
+    reduceMotion = read(input.motionKey) !== "0";
   } else {
-    reduceMotion = queryMotion !== '0' && queryMotion !== 'false'
-    write(input.motionKey, reduceMotion ? undefined : '0')
+    reduceMotion = queryMotion !== "0" && queryMotion !== "false";
+    write(input.motionKey, reduceMotion ? undefined : "0");
   }
 
-  return { theme, reduceMotion }
+  return { theme, reduceMotion };
 }

@@ -3,4 +3,4 @@
 # README). A deployment that wants its own values writes them here.
 - insert:
     - id: pwa-push
-      name: 'dsh-pwa-push'
+      name: "dsh-pwa-push"

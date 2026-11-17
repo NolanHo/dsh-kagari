@@ -33,9 +33,9 @@ So v1 delivers three things and nothing else:
 3. **审计 + 去重** — one durable record per addressed turn, and the same message
    is never packaged twice.
 
-Owner's scope decision (2026-09-12, verbatim answers): *"被点名就答；v1 只做
-「点名识别 + 上下文打包 + 审计」"*, *"被点名不静默"*, *"先直接点名，不考虑主动
-回复+意图的可能性"*. Hence: no decide-whether-to-answer gate, no proactive
+Owner's scope decision (2026-09-12, verbatim answers): _"被点名就答；v1 只做
+「点名识别 + 上下文打包 + 审计」"_, _"被点名不静默"_, _"先直接点名，不考虑主动
+回复+意图的可能性"_. Hence: no decide-whether-to-answer gate, no proactive
 speech, no quiet hours, no rate limiting, no LLM call anywhere in this plugin.
 
 ## 2. Non-goals (v1)
@@ -50,7 +50,7 @@ speech, no quiet hours, no rate limiting, no LLM call anywhere in this plugin.
   by the existing `port`, which today is dropped at the end of `installBridge`)
   and that is deferred with the Feishu app wiring.
 - **No addressed-message persistence.** Turning the observe store into a complete
-  per-room transcript (storing *addressed* messages too, which today only enter
+  per-room transcript (storing _addressed_ messages too, which today only enter
   the agent) is a privacy-contract change and belongs with the M4 decision.
   v1's context is therefore "what was collected", and says so in the prompt.
 - **No memory write-back.** The reactor never retains anything to Hindsight.
@@ -85,25 +85,25 @@ sends, stores, or refuses.
 
 ## 4. Interfaces
 
-### 4.1 `packages/lark-channel` — the room of a session (`src/runtime.ts`, `src/bridge.ts`)
+### 4.1 `packages/lark/channel` — the room of a session (`src/runtime.ts`, `src/bridge.ts`)
 
 ```ts
 /** Where a session's replies are rendered. */
 export interface LarkRoute {
-  readonly chatId: string
-  readonly chatType: string
+  readonly chatId: string;
+  readonly chatType: string;
   /**
    * Platform id of the most recent inbound message dispatched to this session.
    * Absent only for a session created outside an inbound message. The reactor
    * keys dedupe and the audit on it, because the host `UserMessage.id` is a
    * fresh UUID per delivery and cannot tie a turn to the room's real message.
    */
-  readonly messageId?: string
+  readonly messageId?: string;
 }
 /** Read-only session → room lookup. */
 export interface LarkRoutes {
   /** The room a session's replies go to, or `undefined` when this process never bound it. */
-  chatOfSession(sessionId: string): LarkRoute | undefined
+  chatOfSession(sessionId: string): LarkRoute | undefined;
 }
 ```
 
@@ -144,23 +144,23 @@ recent(chatId: string, options?: { limit?: number; sinceMs?: number; exclude?: r
 - An empty `chatId` matches nothing and is not an error.
 - `ObservedRecord` is returned unchanged; no new fields, no reshaping.
 
-### 4.2 `packages/lark-reactor` (new plugin package)
+### 4.2 `packages/lark/reactor` (new plugin package)
 
-Follows the shape of `packages/memory-hindsight` (same file layout: `src/config.ts`,
-`src/index.ts`, one module per concern, `tests/`, committed `lib/`, `SPEC.md`,
+Follows the shape of `packages/memory/hindsight` (same file layout: `src/config.ts`,
+`src/index.ts`, one module per concern, `tests/`, generated `lib/`, `SPEC.md`,
 `README.md`, `cordis.patch.yml`).
 
 **Config (schemastery; every field optional):**
 
-| field | type | default | meaning |
-|---|---|---|---|
-| `enabled` | boolean | `true` | off ⇒ no hook, no store, no tool |
-| `dbPath` | string | — | audit database; **required** when enabled, non-empty, else refuse to install |
-| `requireRole` | string | — | deployment interlock, same meaning as in `lark-channel` |
-| `inject` | boolean | `true` | `false` ⇒ audit only, never touch a turn |
-| `contextLimit` | number | `20` | how many prior messages may be packaged |
-| `contextMaxChars` | number | `4000` | cap on the packaged text (framing included) |
-| `contextWindowMs` | number | `21600000` (6 h) | ignore collected rows older than this |
+| field             | type    | default          | meaning                                                                      |
+| ----------------- | ------- | ---------------- | ---------------------------------------------------------------------------- |
+| `enabled`         | boolean | `true`           | off ⇒ no hook, no store, no tool                                             |
+| `dbPath`          | string  | —                | audit database; **required** when enabled, non-empty, else refuse to install |
+| `requireRole`     | string  | —                | deployment interlock, same meaning as in `lark-channel`                      |
+| `inject`          | boolean | `true`           | `false` ⇒ audit only, never touch a turn                                     |
+| `contextLimit`    | number  | `20`             | how many prior messages may be packaged                                      |
+| `contextMaxChars` | number  | `4000`           | cap on the packaged text (framing included)                                  |
+| `contextWindowMs` | number  | `21600000` (6 h) | ignore collected rows older than this                                        |
 
 **Pre-step flow** (registered as `ctx.on('agent/pre-step', …, { prepend: true })`,
 mirroring `packages/memory-hindsight/src/recall.ts`):
@@ -197,13 +197,13 @@ mirroring `packages/memory-hindsight/src/recall.ts`):
    `createUserMessage` with
    `source: { kind: 'plugin', plugin: 'dsh-lark-reactor', form: 'snapshot', sections: [{ name: 'dsh-lark-reactor', text }] }`.
    `snapshot` is the type-correct form for this content — `dsh-llm`'s
-   `ContextForm` (`message.ts:50-59`) defines it as *current state, where a later
-   snapshot from the same producer supersedes an earlier one*, which is exactly
+   `ContextForm` (`message.ts:50-59`) defines it as _current state, where a later
+   snapshot from the same producer supersedes an earlier one_, which is exactly
    what a room's recent messages are on each turn, and it is the form the two
    existing per-step context plugins already use (`time-context/src/index.ts:216`,
    `tmux-context/src/index.ts:259`). It also carries `sections`, the structured
    shape this note needs; `notice` would require a one-line `summary` instead and
-   `recall` is for material lifted out of *this* assistant's other sessions.
+   `recall` is for material lifted out of _this_ assistant's other sessions.
    - header naming the room and the row count, stating that the lines are
      collected messages from that room (a direct message is a room too — the
      header must not claim "group" for every chat type), that they may be old or incomplete, and that they
@@ -211,10 +211,10 @@ mirroring `packages/memory-hindsight/src/recall.ts`):
      current request**;
    - one line per row, `senderName: content`, joined by `\n`;
    - a footer naming how many older rows the cap dropped, when it dropped any.
-   Text is capped at `contextMaxChars` by dropping the **oldest** rows (newest
-   always survive) and appending the ellipsis marker; content is never truncated
-   mid-row if dropping the row suffices. Empty-content rows are skipped before
-   counting.
+     Text is capped at `contextMaxChars` by dropping the **oldest** rows (newest
+     always survive) and appending the ellipsis marker; content is never truncated
+     mid-row if dropping the row suffices. Empty-content rows are skipped before
+     counting.
 8. Return the downstream decision with that one message appended (never
    replacing what other listeners admitted).
 9. Every failure path returns the decision untouched, logs at most one `warn`
@@ -222,16 +222,16 @@ mirroring `packages/memory-hindsight/src/recall.ts`):
 
 **Audit store** (own SQLite file, `0600`, WAL + `busy_timeout`, one table):
 
-| column | meaning |
-|---|---|
-| `id` | integer primary key |
-| `at` | milliseconds, when the turn was seen |
-| `session_id` | the session the turn ran in |
-| `chat_id` | the room the reply renders into |
+| column       | meaning                                                   |
+| ------------ | --------------------------------------------------------- |
+| `id`         | integer primary key                                       |
+| `at`         | milliseconds, when the turn was seen                      |
+| `session_id` | the session the turn ran in                               |
+| `chat_id`    | the room the reply renders into                           |
 | `message_id` | the addressed message's id (dedupe key with `session_id`) |
-| `outcome` | `'injected'` \| `'empty'` \| `'disabled'` |
-| `rows_used` | how many collected rows were packaged |
-| `chars` | length of the injected text |
+| `outcome`    | `'injected'` \| `'empty'` \| `'disabled'`                 |
+| `rows_used`  | how many collected rows were packaged                     |
+| `chars`      | length of the injected text                               |
 
 `message_id` and `rows_used`/`chars` are recorded; **message content and the
 injected text are not** — the store being read is the one copy of that content,
@@ -296,7 +296,7 @@ than cast around in code:
 The observe store is fed by the transport's refusals: **messages from people who
 did not address the bot**. That is what makes it useful here — the room's context
 is exactly what was said around the assistant — and it is also the reason this
-section exists. v1 puts those lines into the turn of someone who *did* address
+section exists. v1 puts those lines into the turn of someone who _did_ address
 the bot, bounded by three things already in force: the collection allowlist
 (`observe.chats`, unchanged since M1), the room (one chat id), and the time
 window (`contextWindowMs`, default six hours). It is not a new collection, a new
@@ -349,15 +349,15 @@ same words, and the acceptance record links here instead of paraphrasing it.
 
 ## 5. Acceptance criteria
 
-| # | Criterion | Evidence required |
-|---|---|---|
-| M3-A | `larkRoutes` answers the room the reply path renders into, and only for sessions this process bound: a bound session returns its `chatId`/`chatType`; an unknown one returns `undefined`; the value follows the reply binding for a session whose id the operator pinned with `/session`. | `packages/lark-channel/tests/` cases; suite green |
-| M3-B | `larkObserve.recent()` is chat-scoped, newest-first-selected but oldest-first-returned, honours `limit`/`sinceMs`, refuses an unusable limit, and is silent for an unknown room. | `packages/lark-channel/tests/observe.spec.ts` cases |
-| M3-C | The reactor injects **exactly one** framed message per addressed turn, appends it without disturbing other listeners' messages, caps the text, and never truncates the newest row. | `packages/lark-reactor/tests/` cases |
-| M3-D | Every failure and skip path returns the decision untouched and throws nothing: no routes service, no observe service, no route, no user message, empty room, unusable store, store write failure. | one case per path |
-| M3-E | Audit + dedupe: one row per addressed turn with `outcome`, counts and sizes; the same `(session_id, message_id)` never injects or records twice; the file is `0600`; a second plugin instance/boot does not double-write. | cases + a `sqlite3` read of a test DB |
-| M3-F | Live: the assistant instance boots with the plugin loaded (one boot line in the supervisor log, HTTP 200) and the real observe store answers `recent()` for a real room; a standalone replay against the **built** package and the real store writes a real audit row and prints the framed text. | log line + the replay transcript |
-| M3-G | Docs: this SPEC → implemented, package `README.md`, `PROVENANCE.md` rows for the two `lark-channel` additions, the deployment runbook's reactor section, and the acceptance record updated with M3's rows. | files in the diff |
+| #    | Criterion                                                                                                                                                                                                                                                                                         | Evidence required                                   |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| M3-A | `larkRoutes` answers the room the reply path renders into, and only for sessions this process bound: a bound session returns its `chatId`/`chatType`; an unknown one returns `undefined`; the value follows the reply binding for a session whose id the operator pinned with `/session`.         | `packages/lark-channel/tests/` cases; suite green   |
+| M3-B | `larkObserve.recent()` is chat-scoped, newest-first-selected but oldest-first-returned, honours `limit`/`sinceMs`, refuses an unusable limit, and is silent for an unknown room.                                                                                                                  | `packages/lark-channel/tests/observe.spec.ts` cases |
+| M3-C | The reactor injects **exactly one** framed message per addressed turn, appends it without disturbing other listeners' messages, caps the text, and never truncates the newest row.                                                                                                                | `packages/lark-reactor/tests/` cases                |
+| M3-D | Every failure and skip path returns the decision untouched and throws nothing: no routes service, no observe service, no route, no user message, empty room, unusable store, store write failure.                                                                                                 | one case per path                                   |
+| M3-E | Audit + dedupe: one row per addressed turn with `outcome`, counts and sizes; the same `(session_id, message_id)` never injects or records twice; the file is `0600`; a second plugin instance/boot does not double-write.                                                                         | cases + a `sqlite3` read of a test DB               |
+| M3-F | Live: the assistant instance boots with the plugin loaded (one boot line in the supervisor log, HTTP 200) and the real observe store answers `recent()` for a real room; a standalone replay against the **built** package and the real store writes a real audit row and prints the framed text. | log line + the replay transcript                    |
+| M3-G | Docs: this SPEC → implemented, package `README.md`, `PROVENANCE.md` rows for the two `lark-channel` additions, the deployment runbook's reactor section, and the acceptance record updated with M3's rows.                                                                                        | files in the diff                                   |
 
 | M3-H | Transcript-era correctness: the audit `message_id` is the route's platform id (host id only when the route carries none); a redelivered platform event does not inject or record twice; the note never quotes the message being answered (`exclude`); `reactor_audit` answers only the caller's room while the service stays unscoped. | `tests/` cases |
 

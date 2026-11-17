@@ -29,31 +29,33 @@ dsh plugin --profile <profile> add dsh-web-search-zhihu@0.1.0
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
 - [开发备注](#dev-note)
 
------
+---
 
 <a id="use-this-package"></a>
+
 ## 使用本包
 
 这是一个**实现**包：它向 `ctx.web` 注册提供方，不拥有 `ctx.web` 键，也不注册面向模型的工具（后者属于 `@deepseek-ai/dsh-tool-web`）。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`），负责注册后端，而非默认导出服务。
 
 ### 配置
 
-| 配置键 | 默认值 | 含义 |
-|---|---|---|
-| `apiKey` | `$ZHIHU_ACCESS_SECRET` | 知乎访问密钥。为空或缺失时提供方不可用。 |
-| `baseURL` | `https://developer.zhihu.com` | 端点基址；追加 `/api/v1/content/<backend>`。无法解析时提供方不可用。 |
-| `count` | `5` | 每个后端的请求结果数，也是请求未携带 `maxResults` 时的回退上限。必须是正整数。 |
+| 配置键    | 默认值                        | 含义                                                                           |
+| --------- | ----------------------------- | ------------------------------------------------------------------------------ |
+| `apiKey`  | `$ZHIHU_ACCESS_SECRET`        | 知乎访问密钥。为空或缺失时提供方不可用。                                       |
+| `baseURL` | `https://developer.zhihu.com` | 端点基址；追加 `/api/v1/content/<backend>`。无法解析时提供方不可用。           |
+| `count`   | `5`                           | 每个后端的请求结果数，也是请求未携带 `maxResults` 时的回退上限。必须是正整数。 |
 
 ```yaml
 - id: web-search-zhihu
-  name: 'dsh-web-search-zhihu'
+  name: "dsh-web-search-zhihu"
   config:
     apiKey: !!js process.env.ZHIHU_ACCESS_SECRET
 ```
 
------
+---
 
 <a id="understand-the-implementation"></a>
+
 ## 理解实现
 
 <details>
@@ -65,9 +67,10 @@ dsh plugin --profile <profile> add dsh-web-search-zhihu@0.1.0
 
 </details>
 
------
+---
 
 <a id="further-exploration"></a>
+
 ## 进一步探索
 
 - [Web 包总览](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/README.zh.md) —— web 包族及其各自角色。
@@ -75,9 +78,10 @@ dsh plugin --profile <profile> add dsh-web-search-zhihu@0.1.0
 - [dsh-tool-web](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.zh.md) —— 面向模型的 `web_search` 与 `web_fetch` 工具。
 - Web 能力 seam 的决策说明（上游） —— 搜索与抓取为何共享同一提供方选择服务。
 
------
+---
 
 <a id="model-experience"></a>
+
 ## 模型体验
 
 通过 [`dsh-tool-web`](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.zh.md) 间接影响；该工具保留此提供方经 `maxResults` 限制的 URL、标题、摘要与发布日期，或将确切的错误消息 `Zhihu search aborted`、`Zhihu search request failed: <error>` 与 `Zhihu returned an unprocessable response body: <error>` 置于消费方的错误包装层内；生成答案与提供方私有字段不进入上下文。
@@ -90,7 +94,6 @@ dsh plugin --profile <profile> add dsh-web-search-zhihu@0.1.0
 
 <a id="known-limitations-and-deferred-work"></a>
 
-
 这些限制界定了提供方自身尚不完整之处。它们是当前包约束。
 
 - **标题或 URL 为空的结果会被整个丢弃**：没有可映射的可移植引用，因此返回源可能少于请求数量。
@@ -98,6 +101,7 @@ dsh plugin --profile <profile> add dsh-web-search-zhihu@0.1.0
 - **按错误形状分类中止**：只有 `DOMException` 且名为 `AbortError` 时才映射为 `WEB_ABORTED`；携带自定义原因的中止会呈现为 `WEB_PROVIDER_ERROR`。
 
 <a id="dev-note"></a>
+
 ### 开发备注
 
 <details>

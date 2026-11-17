@@ -11,41 +11,41 @@
 
 /** One Session's status as the shell publishes it (structural subset). */
 export interface SessionStatusLike {
-  readonly running?: boolean | undefined
+  readonly running?: boolean | undefined;
   readonly pendingInteraction?:
     | { readonly key: string; readonly kind: string; readonly sessionId: string }
-    | undefined
-  readonly completionUnread?: boolean | undefined
+    | undefined;
+  readonly completionUnread?: boolean | undefined;
 }
 
 /** One Session list row as the shell publishes it (structural subset of `SessionSummary`). */
 export interface SessionRowLike {
-  readonly sessionId?: string
-  readonly parentSessionId?: string
-  readonly origin?: 'subagent'
-  readonly cwd?: string
+  readonly sessionId?: string;
+  readonly parentSessionId?: string;
+  readonly origin?: "subagent";
+  readonly cwd?: string;
 }
 
 /** The shell's Session list state (structural subset of `SessionListState`). */
 export interface SessionListLike {
-  readonly ids?: readonly string[]
-  readonly byId?: Readonly<Record<string, SessionRowLike | undefined>>
+  readonly ids?: readonly string[];
+  readonly byId?: Readonly<Record<string, SessionRowLike | undefined>>;
 }
 
 /** One row the hub renders in its attention section. */
 export interface AttentionRow {
   /** Session the row belongs to. */
-  readonly sessionId: string
+  readonly sessionId: string;
   /** `approval` / `question` / `plan-review` from the domain, or `completed`. */
-  readonly kind: string
+  readonly kind: string;
   /** Workspace folder name, or a short id when the row carries no cwd. */
-  readonly title: string
+  readonly title: string;
   /** True for a finished-but-unviewed Session. */
-  readonly completion: boolean
+  readonly completion: boolean;
 }
 
 /** Order of interaction kinds in the list; unknown kinds sort after them. */
-const KIND_ORDER = ['approval', 'question', 'plan-review'] as const
+const KIND_ORDER = ["approval", "question", "plan-review"] as const;
 
 /**
  * Whether one Session row is a subagent child rather than a top-level Session.
@@ -54,10 +54,10 @@ const KIND_ORDER = ['approval', 'question', 'plan-review'] as const
  * @returns true when the row is a child Session.
  */
 export function isChildSession(row: SessionRowLike | undefined, sessionId: string): boolean {
-  if (row === undefined) return false
-  if (row.origin === 'subagent') return true
-  if (row.parentSessionId !== undefined && row.parentSessionId !== sessionId) return true
-  return false
+  if (row === undefined) return false;
+  if (row.origin === "subagent") return true;
+  if (row.parentSessionId !== undefined && row.parentSessionId !== sessionId) return true;
+  return false;
 }
 
 /**
@@ -70,45 +70,55 @@ export function deriveAttention(
   statuses: ReadonlyMap<string, SessionStatusLike> | undefined,
   sessions: SessionListLike | undefined,
 ): AttentionRow[] {
-  if (statuses === undefined) return []
-  const rows: AttentionRow[] = []
+  if (statuses === undefined) return [];
+  const rows: AttentionRow[] = [];
   for (const [sessionId, status] of statuses) {
-    const row = sessions?.byId?.[sessionId]
-    if (isChildSession(row, sessionId)) continue
-    const title = titleOf(sessionId, row)
+    const row = sessions?.byId?.[sessionId];
+    if (isChildSession(row, sessionId)) continue;
+    const title = titleOf(sessionId, row);
     if (status.pendingInteraction !== undefined) {
-      rows.push({ sessionId, kind: status.pendingInteraction.kind, title, completion: false })
-      continue
+      rows.push({ sessionId, kind: status.pendingInteraction.kind, title, completion: false });
+      continue;
     }
     if (status.completionUnread === true) {
-      rows.push({ sessionId, kind: 'completed', title, completion: true })
+      rows.push({ sessionId, kind: "completed", title, completion: true });
     }
   }
   const rank = (row: AttentionRow): number => {
-    const index = (KIND_ORDER as readonly string[]).indexOf(row.kind)
-    return index === -1 ? KIND_ORDER.length : index
-  }
-  rows.sort((left, right) => Number(left.completion) - Number(right.completion) || rank(left) - rank(right) || left.title.localeCompare(right.title))
-  return rows
+    const index = (KIND_ORDER as readonly string[]).indexOf(row.kind);
+    return index === -1 ? KIND_ORDER.length : index;
+  };
+  rows.sort(
+    (left, right) =>
+      Number(left.completion) - Number(right.completion) ||
+      rank(left) - rank(right) ||
+      left.title.localeCompare(right.title),
+  );
+  return rows;
 }
 
 /** Human label for an attention kind. */
 export function attentionLabel(kind: string): string {
   switch (kind) {
-    case 'approval': return '等待审批'
-    case 'question': return '等待回答'
-    case 'plan-review': return '计划待审'
-    case 'completed': return '跑完了，还没看'
-    default: return kind
+    case "approval":
+      return "等待审批";
+    case "question":
+      return "等待回答";
+    case "plan-review":
+      return "计划待审";
+    case "completed":
+      return "跑完了，还没看";
+    default:
+      return kind;
   }
 }
 
 function titleOf(sessionId: string, row: SessionRowLike | undefined): string {
-  const cwd = row?.cwd
-  if (cwd !== undefined && cwd !== '') {
-    const parts = cwd.replace(/\/+$/, '').split('/')
-    const last = parts[parts.length - 1]
-    if (last !== undefined && last !== '') return last
+  const cwd = row?.cwd;
+  if (cwd !== undefined && cwd !== "") {
+    const parts = cwd.replace(/\/+$/, "").split("/");
+    const last = parts[parts.length - 1];
+    if (last !== undefined && last !== "") return last;
   }
-  return sessionId.length > 8 ? `${sessionId.slice(0, 8)}…` : sessionId
+  return sessionId.length > 8 ? `${sessionId.slice(0, 8)}…` : sessionId;
 }

@@ -18,20 +18,25 @@
  * @module dsh-lark-channel/permission
  */
 
-import type { HostAgent, HostCommands, HostPermissionPresets, HostSessionProjections } from './host.ts'
-import type { ConversationSubject } from './session.ts'
+import type {
+  HostAgent,
+  HostCommands,
+  HostPermissionPresets,
+  HostSessionProjections,
+} from "./host.ts";
+import type { ConversationSubject } from "./session.ts";
 
 /**
  * The `permissions` projection the host publishes for every session: which
  * preset is in force and which ones exist.
  */
 export interface PermissionsProjection {
-  readonly currentValue?: unknown
+  readonly currentValue?: unknown;
   readonly options?: readonly {
-    readonly value?: unknown
-    readonly name?: unknown
-    readonly description?: unknown
-  }[]
+    readonly value?: unknown;
+    readonly name?: unknown;
+    readonly description?: unknown;
+  }[];
 }
 
 /**
@@ -43,11 +48,11 @@ export interface PermissionsProjection {
  */
 export interface PresetOption {
   /** The name `/permission` takes, and what a button carries. */
-  readonly value: string
+  readonly value: string;
   /** What to show a reader; the value itself when the host offered no other. */
-  readonly name: string
+  readonly name: string;
   /** The host's own explanation, when it published one. */
-  readonly description?: string | undefined
+  readonly description?: string | undefined;
   /**
    * What the preset actually does, from the deployment's own table.
    *
@@ -58,25 +63,25 @@ export interface PresetOption {
    * granting another — in the one place where that is least acceptable, a
    * consent screen. Absent when the table cannot be read.
    */
-  readonly sandbox?: string | undefined
-  readonly approval?: string | undefined
+  readonly sandbox?: string | undefined;
+  readonly approval?: string | undefined;
 }
 
 /** The host command that switches presets. Channel-driven, host-owned. */
-export const PERMISSION_COMMAND = 'permission'
+export const PERMISSION_COMMAND = "permission";
 
 /** Marks this plugin's preset buttons apart from other card actions. */
-export const PERMISSION_ACTION = 'dsh-lark-channel/permission'
+export const PERMISSION_ACTION = "dsh-lark-channel/permission";
 
 /** The preset this channel treats as the loud one, whatever else a deployment defines. */
-export const UNCONFINED_PRESET = 'danger-full-access'
+export const UNCONFINED_PRESET = "danger-full-access";
 
 /** What one conversation's presets look like right now. */
 export interface PresetState {
   /** The preset in force, when the host reported one. */
-  readonly current?: string | undefined
+  readonly current?: string | undefined;
   /** Every preset this deployment offers, in the host's own order. */
-  readonly available: readonly PresetOption[]
+  readonly available: readonly PresetOption[];
 }
 
 /**
@@ -97,22 +102,25 @@ export interface PresetState {
  * @param presets - the deployment's preset table, when composed.
  * @returns true when the switch removes confinement or stops the asking.
  */
-export function loosensSandbox(preset: string, presets: HostPermissionPresets | undefined): boolean {
-  if (presets === undefined) return true
+export function loosensSandbox(
+  preset: string,
+  presets: HostPermissionPresets | undefined,
+): boolean {
+  if (presets === undefined) return true;
   try {
-    const spec = presets.resolve(preset)
-    return spec.sandbox === UNCONFINED_SANDBOX || spec.approval === NEVER_ASK
+    const spec = presets.resolve(preset);
+    return spec.sandbox === UNCONFINED_SANDBOX || spec.approval === NEVER_ASK;
   } catch {
     // An unknown name is not a safe name.
-    return true
+    return true;
   }
 }
 
 /** The sandbox mode that confines nothing; the host's own `SandboxMode` value. */
-const UNCONFINED_SANDBOX = 'danger-full-access'
+const UNCONFINED_SANDBOX = "danger-full-access";
 
 /** The approval policy that stops asking; the host's own `ApprovalPolicy` value. */
-const NEVER_ASK = 'never'
+const NEVER_ASK = "never";
 
 /**
  * Read one preset option out of the projection's untyped payload.
@@ -120,19 +128,20 @@ const NEVER_ASK = 'never'
  * @returns the option, or undefined for a shape this does not recognize.
  */
 function readOption(option: {
-  readonly value?: unknown
-  readonly name?: unknown
-  readonly description?: unknown
+  readonly value?: unknown;
+  readonly name?: unknown;
+  readonly description?: unknown;
 }): PresetOption | undefined {
   const value = [option.value, option.name].find(
-    (candidate): candidate is string => typeof candidate === 'string' && candidate !== '',
-  )
-  if (value === undefined) return undefined
-  const name = typeof option.name === 'string' && option.name !== '' ? option.name : value
-  const description = typeof option.description === 'string' && option.description !== ''
-    ? option.description
-    : undefined
-  return { value, name, ...description === undefined ? {} : { description } }
+    (candidate): candidate is string => typeof candidate === "string" && candidate !== "",
+  );
+  if (value === undefined) return undefined;
+  const name = typeof option.name === "string" && option.name !== "" ? option.name : value;
+  const description =
+    typeof option.description === "string" && option.description !== ""
+      ? option.description
+      : undefined;
+  return { value, name, ...(description === undefined ? {} : { description }) };
 }
 
 /**
@@ -144,12 +153,12 @@ function readOption(option: {
  * @returns the option, with its knobs when they are knowable.
  */
 function withSpec(option: PresetOption, presets: HostPermissionPresets | undefined): PresetOption {
-  if (presets === undefined) return option
+  if (presets === undefined) return option;
   try {
-    const spec = presets.resolve(option.value)
-    return { ...option, sandbox: spec.sandbox, approval: spec.approval }
+    const spec = presets.resolve(option.value);
+    return { ...option, sandbox: spec.sandbox, approval: spec.approval };
   } catch {
-    return option
+    return option;
   }
 }
 
@@ -161,7 +170,7 @@ function withSpec(option: PresetOption, presets: HostPermissionPresets | undefin
  * @returns true only when the deployment's table says both.
  */
 export function isUnconfined(option: PresetOption | undefined): boolean {
-  return option?.sandbox === UNCONFINED_SANDBOX && option.approval === NEVER_ASK
+  return option?.sandbox === UNCONFINED_SANDBOX && option.approval === NEVER_ASK;
 }
 
 /**
@@ -175,9 +184,9 @@ export function isUnconfined(option: PresetOption | undefined): boolean {
  * way every message does.
  */
 export interface PermissionActionValue extends ConversationSubject {
-  readonly kind: typeof PERMISSION_ACTION
+  readonly kind: typeof PERMISSION_ACTION;
   /** The preset to switch to. */
-  readonly preset: string
+  readonly preset: string;
 }
 
 /**
@@ -186,21 +195,21 @@ export interface PermissionActionValue extends ConversationSubject {
  * @returns the typed payload, or undefined for foreign card actions.
  */
 export function permissionActionValue(value: unknown): PermissionActionValue | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Record<string, unknown>
-  if (record.kind !== PERMISSION_ACTION) return undefined
-  if (typeof record.preset !== 'string' || record.preset === '') return undefined
-  if (typeof record.key !== 'string' || record.key === '') return undefined
-  if (typeof record.chatId !== 'string' || typeof record.chatType !== 'string') return undefined
-  if (record.owner !== undefined && typeof record.owner !== 'string') return undefined
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.kind !== PERMISSION_ACTION) return undefined;
+  if (typeof record.preset !== "string" || record.preset === "") return undefined;
+  if (typeof record.key !== "string" || record.key === "") return undefined;
+  if (typeof record.chatId !== "string" || typeof record.chatType !== "string") return undefined;
+  if (record.owner !== undefined && typeof record.owner !== "string") return undefined;
   return {
     kind: PERMISSION_ACTION,
     preset: record.preset,
     key: record.key,
     chatId: record.chatId,
     chatType: record.chatType,
-    ...record.owner === undefined ? {} : { owner: record.owner },
-  }
+    ...(record.owner === undefined ? {} : { owner: record.owner }),
+  };
 }
 
 /**
@@ -223,22 +232,24 @@ export function readPresets(
   agent: HostAgent | undefined,
   presets?: HostPermissionPresets | undefined,
 ): PresetState {
-  if (projections === undefined || agent === undefined) return { available: [] }
-  let value: PermissionsProjection | undefined
+  if (projections === undefined || agent === undefined) return { available: [] };
+  let value: PermissionsProjection | undefined;
   try {
-    value = projections.snapshot(agent.session).values.permissions as PermissionsProjection | undefined
+    value = projections.snapshot(agent.session).values.permissions as
+      | PermissionsProjection
+      | undefined;
   } catch {
     // A projection that cannot be read leaves the card with nothing to claim,
     // which is the honest state — not a guess about someone's permissions.
-    return { available: [] }
+    return { available: [] };
   }
-  if (value === undefined) return { available: [] }
-  const current = typeof value.currentValue === 'string' ? value.currentValue : undefined
+  if (value === undefined) return { available: [] };
+  const current = typeof value.currentValue === "string" ? value.currentValue : undefined;
   const available = (value.options ?? [])
-    .map(option => readOption(option))
+    .map((option) => readOption(option))
     .filter((option): option is PresetOption => option !== undefined)
-    .map(option => withSpec(option, presets))
-  return { ...current === undefined || current === '' ? {} : { current }, available }
+    .map((option) => withSpec(option, presets));
+  return { ...(current === undefined || current === "" ? {} : { current }), available };
 }
 
 /**
@@ -255,7 +266,7 @@ export async function switchPreset(
   preset: string,
   signal: AbortSignal,
 ): Promise<{ readonly ok: boolean; readonly detail?: string }> {
-  if (commands === undefined) return { ok: false, detail: 'no command runtime is composed' }
+  if (commands === undefined) return { ok: false, detail: "no command runtime is composed" };
   const execution = await commands
     .execute(agent, `/${PERMISSION_COMMAND} ${preset}`, signal)
     .catch((error: unknown) => {
@@ -264,14 +275,19 @@ export async function switchPreset(
       // failure and tell the chat the switch failed, naming whatever the
       // abort happened to throw — for a conversation that simply moved on.
       // Whoever aborted said why in the signal's reason; that survives.
-      if (signal.aborted) throw signal.reason
-      return { result: { kind: 'error' as const, text: error instanceof Error ? error.message : String(error) } }
-    })
-  if (execution === undefined) return { ok: false, detail: 'the host does not offer /permission' }
-  const result = execution.result
-  return result.kind === 'error'
-    ? { ok: false, ...result.text === undefined ? {} : { detail: result.text } }
-    : { ok: true, ...result.text === undefined ? {} : { detail: result.text } }
+      if (signal.aborted) throw signal.reason;
+      return {
+        result: {
+          kind: "error" as const,
+          text: error instanceof Error ? error.message : String(error),
+        },
+      };
+    });
+  if (execution === undefined) return { ok: false, detail: "the host does not offer /permission" };
+  const result = execution.result;
+  return result.kind === "error"
+    ? { ok: false, ...(result.text === undefined ? {} : { detail: result.text }) }
+    : { ok: true, ...(result.text === undefined ? {} : { detail: result.text }) };
 }
 
 /**
@@ -286,12 +302,12 @@ export async function switchPreset(
  * @returns the requested mode, or undefined when the call asked for none.
  */
 export function requestedEscalation(callArguments: string | undefined): string | undefined {
-  if (callArguments === undefined || callArguments === '') return undefined
+  if (callArguments === undefined || callArguments === "") return undefined;
   try {
-    const parsed = JSON.parse(callArguments) as { sandbox_permissions?: unknown }
-    const mode = parsed.sandbox_permissions
-    return typeof mode === 'string' && mode !== '' ? mode : undefined
+    const parsed = JSON.parse(callArguments) as { sandbox_permissions?: unknown };
+    const mode = parsed.sandbox_permissions;
+    return typeof mode === "string" && mode !== "" ? mode : undefined;
   } catch {
-    return undefined
+    return undefined;
   }
 }

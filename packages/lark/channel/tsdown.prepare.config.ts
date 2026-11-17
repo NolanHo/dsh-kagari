@@ -1,4 +1,4 @@
-import { defineConfig } from 'tsdown'
+import { defineConfig } from "tsdown";
 
 /**
  * Consumer-side runtime bundle for Git and tarball installs. The prepare
@@ -7,16 +7,16 @@ import { defineConfig } from 'tsdown'
  */
 export default defineConfig({
   entry: {
-    index: 'src/index.ts',
-    invariant: 'src/invariant.ts',
-    cli: 'src/cli.ts',
+    index: "src/index.ts",
+    invariant: "src/invariant.ts",
+    cli: "src/cli.ts",
   },
-  outDir: 'lib',
-  format: ['esm'],
-  platform: 'node',
-  target: 'es2024',
+  outDir: "lib",
+  format: ["esm"],
+  platform: "node",
+  target: "es2024",
   fixedExtension: false,
   dts: false,
   clean: false,
-  tsconfig: 'tsconfig.prepare.json',
-})
+  tsconfig: "tsconfig.prepare.json",
+});

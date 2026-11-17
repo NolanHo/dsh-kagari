@@ -10,28 +10,28 @@
 /** One session's deferral bookkeeping. */
 export interface SnoozeRecord {
   /** Deadline (epoch ms) of the deferral. */
-  snoozedUntil: number
+  snoozedUntil: number;
   /** The session's `updatedAt` observed when this record was written. */
-  activityAt: number
+  activityAt: number;
 }
 
 /** Every session's bookkeeping, keyed by session id. */
-export type SnoozeRecords = Readonly<Record<string, SnoozeRecord>>
+export type SnoozeRecords = Readonly<Record<string, SnoozeRecord>>;
 
 /** The offered deferral lengths, in hours. */
-export const SNOOZE_HOURS: readonly number[] = [1, 8, 24, 72]
+export const SNOOZE_HOURS: readonly number[] = [1, 8, 24, 72];
 
 /**
  * How a deferral length reads: whole days when it fills them, hours otherwise.
  * @param hours - one of the offered deferral lengths.
  * @returns the unit and the count to render.
  */
-export function lengthParts(hours: number): { unit: 'd' | 'h'; n: number } {
-  return hours >= 24 && hours % 24 === 0 ? { unit: 'd', n: hours / 24 } : { unit: 'h', n: hours }
+export function lengthParts(hours: number): { unit: "d" | "h"; n: number } {
+  return hours >= 24 && hours % 24 === 0 ? { unit: "d", n: hours / 24 } : { unit: "h", n: hours };
 }
 
-const DAY_MS = 86_400_000
-const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 
 /**
  * Deadline for a deferral started at `now`.
@@ -40,7 +40,7 @@ const HOUR_MS = 3_600_000
  * @returns the deadline (epoch ms).
  */
 export function snoozeDeadline(now: number, hours: number): number {
-  return now + hours * HOUR_MS
+  return now + hours * HOUR_MS;
 }
 
 /**
@@ -51,7 +51,7 @@ export function snoozeDeadline(now: number, hours: number): number {
  * @returns whether the record still applies.
  */
 export function isRecordActive(record: SnoozeRecord | undefined, updatedAt: number): boolean {
-  return record !== undefined && updatedAt <= record.activityAt
+  return record !== undefined && updatedAt <= record.activityAt;
 }
 
 /**
@@ -60,9 +60,9 @@ export function isRecordActive(record: SnoozeRecord | undefined, updatedAt: numb
  * @param now - the current time (epoch ms).
  * @returns whole days left, or whole hours once under a day; zero hours past due.
  */
-export function remaining(until: number, now: number): { unit: 'd' | 'h'; n: number } {
-  if (until <= now) return { unit: 'h', n: 0 }
-  const left = until - now
-  if (left >= DAY_MS) return { unit: 'd', n: Math.ceil(left / DAY_MS) }
-  return { unit: 'h', n: Math.max(1, Math.ceil(left / HOUR_MS)) }
+export function remaining(until: number, now: number): { unit: "d" | "h"; n: number } {
+  if (until <= now) return { unit: "h", n: 0 };
+  const left = until - now;
+  if (left >= DAY_MS) return { unit: "d", n: Math.ceil(left / DAY_MS) };
+  return { unit: "h", n: Math.max(1, Math.ceil(left / HOUR_MS)) };
 }

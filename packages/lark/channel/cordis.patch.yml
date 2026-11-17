@@ -6,7 +6,7 @@
 
 - insert:
     - id: lark-channel
-      name: 'dsh-lark-channel'
+      name: "dsh-lark-channel"
       config:
         # Credentials layer as: these entry values (env via `!!js`, never
         # `!js`) → the user settings document. With neither set, first boot

@@ -9,57 +9,57 @@
  * @module dsh-lark-reporter/config
  */
 
-import z from '@deepseek-ai/schemastery'
+import z from "@deepseek-ai/schemastery";
 
 /** Cordis plugin name: the loader id, every log line's prefix, the injection source. */
-export const PLUGIN_NAME = 'dsh-lark-reporter'
+export const PLUGIN_NAME = "dsh-lark-reporter";
 
 /** The provider/model pair a digest is asked of; required only when `summarize`. */
 export interface ReporterModel {
   /** Registered provider route, handed to `ctx.llm.stream` as `provider`. */
-  readonly provider: string
+  readonly provider: string;
   /** Model id, handed to `ctx.llm.stream` as `model`. */
-  readonly model: string
+  readonly model: string;
 }
 
 /** Raw configuration as the profile spells it; every field optional (SPEC §4.1). */
 export interface ReporterConfig {
   /** Master switch (default `true`). Off registers no timer, no store and no tool. */
-  enabled?: boolean
+  enabled?: boolean;
   /** The report index. Required and non-empty whenever {@link ReporterConfig.enabled}. */
-  dbPath?: string
+  dbPath?: string;
   /** Where report files are written. Required and non-empty whenever the plugin is enabled. */
-  reportsDir?: string
+  reportsDir?: string;
   /** Deployment interlock, same meaning as in `lark-channel` and `lark-reactor` (default `''`). */
-  requireRole?: string
+  requireRole?: string;
   /** How often the pass wakes (default 300000). The pass is calendar-based; this only bounds lateness. */
-  intervalMs?: number
+  intervalMs?: number;
   /** Local wall-clock time the daily report covers up to, `HH:MM` (default `09:00`). */
-  dailyAt?: string
+  dailyAt?: string;
   /** Local weekday the weekly report covers up to, 0 = Sunday … 6 = Saturday (default 1, Monday). */
-  weeklyOn?: number
+  weeklyOn?: number;
   /** How far back a room's rows may come from when the pass asks for rooms (default 172800000, 2 days). */
-  lookbackMs?: number
+  lookbackMs?: number;
   /** How late a missed window may still fire (default 86400000, 24 h); older windows are skipped. */
-  catchUpMs?: number
+  catchUpMs?: number;
   /** Cap on transcript rows one report covers (default 400). */
-  maxRowsPerReport?: number
+  maxRowsPerReport?: number;
   /** Ask the configured model for a short digest above the structured report (default `false`). */
-  summarize?: boolean
+  summarize?: boolean;
   /** The model the digest is asked of; required only when {@link ReporterConfig.summarize} is true. */
-  model?: ReporterModel
+  model?: ReporterModel;
   /**
    * `file` writes the report to {@link ReporterConfig.reportsDir} and stops
    * there; `room` also delivers that same text into the report's own room
    * through the channel's `larkSend` surface (default `'file'`).
    */
-  delivery?: 'file' | 'room'
+  delivery?: "file" | "room";
   /**
    * How many failed sends one window may accumulate before it is recorded stuck
    * and never retried (default 3). A send that never happened — no `larkSend` in
    * this process — costs no attempt at all.
    */
-  maxDeliveryAttempts?: number
+  maxDeliveryAttempts?: number;
 }
 
 /**
@@ -67,7 +67,7 @@ export interface ReporterConfig {
  * and whole-string: `9:00`, `0900`, `24:00` and `09:00:00` are all a deployment
  * that meant a time and wrote something else.
  */
-const CLOCK = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
+const CLOCK = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 /**
  * Schemastery validation for {@link ReporterConfig}, carrying the SPEC §4.1
@@ -89,21 +89,23 @@ const CLOCK = /^([01][0-9]|2[0-3]):[0-5][0-9]$/
  */
 export const Config: z<ReporterConfig> = z.object({
   enabled: z.boolean().default(true),
-  dbPath: z.string().default(''),
-  reportsDir: z.string().default(''),
-  requireRole: z.string().default(''),
+  dbPath: z.string().default(""),
+  reportsDir: z.string().default(""),
+  requireRole: z.string().default(""),
   intervalMs: z.natural().min(1).default(300_000),
-  dailyAt: z.string().pattern(CLOCK).default('09:00'),
+  dailyAt: z.string().pattern(CLOCK).default("09:00"),
   weeklyOn: z.natural().max(6).default(1),
   lookbackMs: z.natural().min(1).default(172_800_000),
   catchUpMs: z.natural().min(1).default(86_400_000),
   maxRowsPerReport: z.natural().min(1).default(400),
   summarize: z.boolean().default(false),
-  model: z.union([
-    z.const(undefined),
-    z.object({ provider: z.string().required(), model: z.string().required() }),
-  ]).default(undefined),
-  delivery: z.union([z.const('file'), z.const('room')]).default('file'),
+  model: z
+    .union([
+      z.const(undefined),
+      z.object({ provider: z.string().required(), model: z.string().required() }),
+    ])
+    .default(undefined),
+  delivery: z.union([z.const("file"), z.const("room")]).default("file"),
   /**
    * A budget of its own rather than a reuse of one of the four counts above: it
    * is spent per window, by the delivery path, and a deployment may want more
@@ -116,29 +118,29 @@ export const Config: z<ReporterConfig> = z.object({
    * about this field, as they do for every other.
    */
   maxDeliveryAttempts: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(3),
-})
+});
 
 /** Configuration with every default applied; what the runtime code reads. */
 export interface ResolvedConfig {
-  enabled: boolean
+  enabled: boolean;
   /** `''` means "no path configured", which `apply()` refuses to install on. */
-  dbPath: string
+  dbPath: string;
   /** `''` means "no path configured", which `apply()` refuses to install on. */
-  reportsDir: string
+  reportsDir: string;
   /** `''` means no interlock. */
-  requireRole: string
-  intervalMs: number
-  dailyAt: string
-  weeklyOn: number
-  lookbackMs: number
-  catchUpMs: number
-  maxRowsPerReport: number
-  summarize: boolean
+  requireRole: string;
+  intervalMs: number;
+  dailyAt: string;
+  weeklyOn: number;
+  lookbackMs: number;
+  catchUpMs: number;
+  maxRowsPerReport: number;
+  summarize: boolean;
   /** Present exactly when a deployment configured one; never invented. */
-  model: ReporterModel | undefined
-  delivery: 'file' | 'room'
+  model: ReporterModel | undefined;
+  delivery: "file" | "room";
   /** How many failed sends one window may accumulate before it is recorded stuck. */
-  maxDeliveryAttempts: number
+  maxDeliveryAttempts: number;
 }
 
 /** Reject a numeric field the runtime cannot use as written. */
@@ -146,7 +148,7 @@ function assertCount(label: string, value: number): void {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new TypeError(
       `${PLUGIN_NAME}: ${label} must be a safe integer >= 1, got ${String(value)}`,
-    )
+    );
   }
 }
 
@@ -160,10 +162,10 @@ function assertCount(label: string, value: number): void {
  * @returns the pair, or `undefined` when it is not a usable one.
  */
 function modelPair(model: ReporterModel | undefined): ReporterModel | undefined {
-  if (model === undefined) return undefined
-  if (typeof model.provider !== 'string' || typeof model.model !== 'string') return undefined
-  if (model.provider === '' || model.model === '') return undefined
-  return { provider: model.provider, model: model.model }
+  if (model === undefined) return undefined;
+  if (typeof model.provider !== "string" || typeof model.model !== "string") return undefined;
+  if (model.provider === "" || model.model === "") return undefined;
+  return { provider: model.provider, model: model.model };
 }
 
 /**
@@ -198,46 +200,46 @@ export function resolveConfig(config: ReporterConfig): ResolvedConfig {
     enabled: config.enabled ?? true,
     // The resolved spelling of "no path configured" is the empty string rather
     // than `undefined`: one value to test for, and YAML has no `undefined`.
-    dbPath: config.dbPath ?? '',
-    reportsDir: config.reportsDir ?? '',
-    requireRole: config.requireRole ?? '',
+    dbPath: config.dbPath ?? "",
+    reportsDir: config.reportsDir ?? "",
+    requireRole: config.requireRole ?? "",
     intervalMs: config.intervalMs ?? 300_000,
-    dailyAt: config.dailyAt ?? '09:00',
+    dailyAt: config.dailyAt ?? "09:00",
     weeklyOn: config.weeklyOn ?? 1,
     lookbackMs: config.lookbackMs ?? 172_800_000,
     catchUpMs: config.catchUpMs ?? 86_400_000,
     maxRowsPerReport: config.maxRowsPerReport ?? 400,
     summarize: config.summarize ?? false,
     model: modelPair(config.model),
-    delivery: config.delivery ?? 'file',
+    delivery: config.delivery ?? "file",
     maxDeliveryAttempts: config.maxDeliveryAttempts ?? 3,
-  }
-  assertCount('intervalMs', resolved.intervalMs)
-  assertCount('lookbackMs', resolved.lookbackMs)
-  assertCount('catchUpMs', resolved.catchUpMs)
-  assertCount('maxRowsPerReport', resolved.maxRowsPerReport)
-  assertCount('maxDeliveryAttempts', resolved.maxDeliveryAttempts)
+  };
+  assertCount("intervalMs", resolved.intervalMs);
+  assertCount("lookbackMs", resolved.lookbackMs);
+  assertCount("catchUpMs", resolved.catchUpMs);
+  assertCount("maxRowsPerReport", resolved.maxRowsPerReport);
+  assertCount("maxDeliveryAttempts", resolved.maxDeliveryAttempts);
   if (!CLOCK.test(resolved.dailyAt)) {
     throw new TypeError(
-      `${PLUGIN_NAME}: dailyAt must be "HH:MM" on a 24-hour clock (00:00-23:59), `
-      + `got ${JSON.stringify(resolved.dailyAt)}`,
-    )
+      `${PLUGIN_NAME}: dailyAt must be "HH:MM" on a 24-hour clock (00:00-23:59), ` +
+        `got ${JSON.stringify(resolved.dailyAt)}`,
+    );
   }
   if (!Number.isSafeInteger(resolved.weeklyOn) || resolved.weeklyOn < 0 || resolved.weeklyOn > 6) {
     throw new TypeError(
       `${PLUGIN_NAME}: weeklyOn must be a whole weekday 0-6 (0 = Sunday), got ${String(resolved.weeklyOn)}`,
-    )
+    );
   }
-  if (resolved.delivery !== 'file' && resolved.delivery !== 'room') {
+  if (resolved.delivery !== "file" && resolved.delivery !== "room") {
     throw new TypeError(
       `${PLUGIN_NAME}: delivery must be "file" or "room", got ${JSON.stringify(resolved.delivery)}`,
-    )
+    );
   }
   if (resolved.summarize && resolved.model === undefined) {
     throw new TypeError(
-      `${PLUGIN_NAME}: model must name both a provider and a model when summarize is true — `
-      + 'there is no model to ask for the digest',
-    )
+      `${PLUGIN_NAME}: model must name both a provider and a model when summarize is true — ` +
+        "there is no model to ask for the digest",
+    );
   }
-  return resolved
+  return resolved;
 }

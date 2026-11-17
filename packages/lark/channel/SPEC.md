@@ -29,25 +29,25 @@ upstream behaviour bit-identical while the feature is off.
 
 ## 3. Acceptance criteria
 
-| # | Criterion (each independently testable) |
-|---|---|
-| A1 | `observe.enabled` defaults to `false`: the existing 577-test suite passes unmodified and the reject path behaves exactly as upstream. |
-| A2 | `observe.enabled=true` + `reject` with `reason='no_mention'` → exactly one store row for that `message_id`. |
-| A3 | A repeated `reject` for the same `message_id` (Feishu is at-least-once) still yields **one** row. |
-| A4 | `fetchMessage` absent, or throwing, or resolving `undefined` → no row, no throw; exactly one **additional** debug line on the observe path (two in total with the upstream refusal line) and nothing louder. |
-| A5 | `observe.chats` non-empty → a message whose `chat_id` is not listed is not persisted. |
-| A6 | `observe.enabled=true` with empty `dbPath` → `apply()` fails loud, naming the missing key; the same block coming from the settings document alone fails closed instead (see the note under the table). |
-| A7 | `requireRole` set and `process.env.DSH_ROLE` different → `apply()` throws, naming both values. |
-| A8 | Store round trip: `persist()` → visible in `pending()` / `search()`; `markProcessed(ids, batchId)` sets `processed_at` + `batch_id` and removes the row from `pending()`. |
-| A9 | `search()` finds a **Chinese substring** inside persisted content (FTS5 `trigram` tokenizer). |
-| A10 | Content longer than `maxContentChars` is truncated on a character boundary (no broken UTF-8 / no lone surrogate). |
-| A11 | One room's recent rows: `recent(chatId, {limit, sinceMs})` selects the newest up to `limit` and returns them oldest first (ascending `create_time`, `message_id` tiebreak), 50 when no budget is named, none for a budget it cannot honour, no bound for a non-finite `sinceMs`, nothing for an unknown or empty room, and reads neither `pending()` nor `processed_at`; the read walks `observed_room`, not the table. |
-| A12 | A session's room: `installBridge` returns `chatOfSession(sessionId)` over the same binding map the reply path uses (unknown id ⇒ `undefined`, the operator's `/session` pick included), and `runtime.ts` provides it as `larkRoutes` in the same synchronous block as the install, unconditionally on `observe.enabled` and gone with the fiber. |
-| A13 | Transcript migration: a file built by the previous schema opens with `direction` / `addressed` / `sender_is_bot` added, every existing row intact and described by the defaults, re-opening a no-op, and a lost `ALTER` race swallowed so the bridge still installs. |
-| A14 | Inbound capture: every message admitted to a turn (group mention, direct message) is stored with its platform id, room, sender, `addressed = 1` and `direction = 'in'`; ambient refusals keep `addressed = 0`; interactions are not stored; a store failure never stops the turn. |
-| A15 | Outbound capture: one row per delivered message carrying the delivered text and the returned platform message id, `direction = 'out'`, `sender_is_bot = 1`; in-place updates and failed sends add none; delivery behaviour and its promise identity are unchanged. |
-| A16 | Room-scoped reads: `chatOfSession` answers the room, type and the platform id of the message just dispatched; the exposed `larkObserve` read surface cannot return another room's rows. |
-| A17 | Rooms aggregate: `rooms(options?)` answers, newest activity first, `{chatId, chatType, lastAt, rows}` per room — ids, a timestamp and counts only, never content; `lastAt` is the room's newest `create_time`, `chatType` comes from that same newest row (`''` when NULL), a room with nothing inside an inclusive `sinceMs` bound is absent rather than zero, ties break by `chat_id`, `limit` absent means 200 and an unusable one means none, and the read walks `observed_room` without touching `pending()`/`processed_at`. Exposed on `larkObserve` unchanged. |
+| #   | Criterion (each independently testable)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A1  | `observe.enabled` defaults to `false`: the existing 577-test suite passes unmodified and the reject path behaves exactly as upstream.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| A2  | `observe.enabled=true` + `reject` with `reason='no_mention'` → exactly one store row for that `message_id`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A3  | A repeated `reject` for the same `message_id` (Feishu is at-least-once) still yields **one** row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| A4  | `fetchMessage` absent, or throwing, or resolving `undefined` → no row, no throw; exactly one **additional** debug line on the observe path (two in total with the upstream refusal line) and nothing louder.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| A5  | `observe.chats` non-empty → a message whose `chat_id` is not listed is not persisted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| A6  | `observe.enabled=true` with empty `dbPath` → `apply()` fails loud, naming the missing key; the same block coming from the settings document alone fails closed instead (see the note under the table).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A7  | `requireRole` set and `process.env.DSH_ROLE` different → `apply()` throws, naming both values.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| A8  | Store round trip: `persist()` → visible in `pending()` / `search()`; `markProcessed(ids, batchId)` sets `processed_at` + `batch_id` and removes the row from `pending()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| A9  | `search()` finds a **Chinese substring** inside persisted content (FTS5 `trigram` tokenizer).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| A10 | Content longer than `maxContentChars` is truncated on a character boundary (no broken UTF-8 / no lone surrogate).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| A11 | One room's recent rows: `recent(chatId, {limit, sinceMs})` selects the newest up to `limit` and returns them oldest first (ascending `create_time`, `message_id` tiebreak), 50 when no budget is named, none for a budget it cannot honour, no bound for a non-finite `sinceMs`, nothing for an unknown or empty room, and reads neither `pending()` nor `processed_at`; the read walks `observed_room`, not the table.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A12 | A session's room: `installBridge` returns `chatOfSession(sessionId)` over the same binding map the reply path uses (unknown id ⇒ `undefined`, the operator's `/session` pick included), and `runtime.ts` provides it as `larkRoutes` in the same synchronous block as the install, unconditionally on `observe.enabled` and gone with the fiber.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A13 | Transcript migration: a file built by the previous schema opens with `direction` / `addressed` / `sender_is_bot` added, every existing row intact and described by the defaults, re-opening a no-op, and a lost `ALTER` race swallowed so the bridge still installs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| A14 | Inbound capture: every message admitted to a turn (group mention, direct message) is stored with its platform id, room, sender, `addressed = 1` and `direction = 'in'`; ambient refusals keep `addressed = 0`; interactions are not stored; a store failure never stops the turn.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| A15 | Outbound capture: one row per delivered message carrying the delivered text and the returned platform message id, `direction = 'out'`, `sender_is_bot = 1`; in-place updates and failed sends add none; delivery behaviour and its promise identity are unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| A16 | Room-scoped reads: `chatOfSession` answers the room, type and the platform id of the message just dispatched; the exposed `larkObserve` read surface cannot return another room's rows.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A17 | Rooms aggregate: `rooms(options?)` answers, newest activity first, `{chatId, chatType, lastAt, rows}` per room — ids, a timestamp and counts only, never content; `lastAt` is the room's newest `create_time`, `chatType` comes from that same newest row (`''` when NULL), a room with nothing inside an inclusive `sinceMs` bound is absent rather than zero, ties break by `chat_id`, `limit` absent means 200 and an unusable one means none, and the read walks `observed_room` without touching `pending()`/`processed_at`. Exposed on `larkObserve` unchanged.                                                                                                                                                                                                                                                        |
 | A18 | Send surface: `installBridge` returns `LarkBridge` (`chatOfSession` unchanged plus `send(chatId, input)`), backed by the **recording** port so a delivery becomes an outbound transcript row; `runtime.ts` provides `larkSend` beside `larkRoutes` in the same synchronous block, each name carrying **exactly its own half** (`larkRoutes` holds `chatOfSession` alone, so `send` is reachable only by asking for `larkSend`), both absent when no bridge installed and both gone with the fiber; `send` rejects an empty room before the transport, refuses a transport answer with no message id, propagates the transport's failure with one call and no retry, resolves to exactly `{ messageId }`, and **no tool exposes it**; the kind recorded for a room this process never bound is the empty string, not a guess. |
 
 **A1, what "exactly as upstream" covers.** Off is off as behaviour: no store is
@@ -103,23 +103,33 @@ requireRole:       string    default ''      // when set, must equal process.env
 
 ```ts
 export interface ObservedRecord {
-  messageId: string; chatId: string; chatType: string | null
-  threadId: string | null; rootId: string | null; parentId: string | null
-  senderId: string | null; senderName: string | null; senderType: string | null
-  createTime: number; content: string; rawType: string | null
-  mentions: string[]; ingestedAt: number
-  processedAt: number | null; batchId: string | null
+  messageId: string;
+  chatId: string;
+  chatType: string | null;
+  threadId: string | null;
+  rootId: string | null;
+  parentId: string | null;
+  senderId: string | null;
+  senderName: string | null;
+  senderType: string | null;
+  createTime: number;
+  content: string;
+  rawType: string | null;
+  mentions: string[];
+  ingestedAt: number;
+  processedAt: number | null;
+  batchId: string | null;
 }
 
 export class ObserveStore {
-  constructor(options: { path: string; maxContentChars?: number })
-  persist(message: NormalizedMessage): 'inserted' | 'duplicate' | 'skipped'
-  pending(limit?: number): ObservedRecord[]
-  search(query: string, options?: { chatId?: string; limit?: number }): ObservedRecord[]
-  recent(chatId: string, options?: { limit?: number; sinceMs?: number }): ObservedRecord[]
-  markProcessed(ids: readonly string[], batchId: string): number
-  status(): { total: number; pending: number; lastIngestedAt: number | null }
-  close(): void
+  constructor(options: { path: string; maxContentChars?: number });
+  persist(message: NormalizedMessage): "inserted" | "duplicate" | "skipped";
+  pending(limit?: number): ObservedRecord[];
+  search(query: string, options?: { chatId?: string; limit?: number }): ObservedRecord[];
+  recent(chatId: string, options?: { limit?: number; sinceMs?: number }): ObservedRecord[];
+  markProcessed(ids: readonly string[], batchId: string): number;
+  status(): { total: number; pending: number; lastIngestedAt: number | null };
+  close(): void;
 }
 ```
 
@@ -216,20 +226,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS observed_fts
   `0.0.8-nolan.1` — `0.0.8-nolan.2` once the review rounds' fixes landed,
   `0.0.8-nolan.3` once the notes round's fixes landed, and `0.0.8-nolan.4` once
   the closing round's index-row case and the notes it settled landed.
-- Rebuild and **commit `lib/`** (repo rule: install-ready without a build step).
-- Follow `dsh-ext-nolan/AGENTS.md`: self-contained package, worktree branch, no
-  secrets, per-package lockfile.
+- Rebuild from the KAGARI workspace root; `lib/` is generated and not committed.
+- Follow `dsh-kagari/AGENTS.md`: workspace package, worktree branch, no secrets,
+  root lockfile.
 
 ## 6. Context / anchors
 
-- Vendored copy: `packages/lark-channel/` in worktree
-  `dsh-ext-nolan/.worktrees/lark-assistant` (branch `feat/lark-assistant`),
+- Vendored copy: `packages/lark/channel/` in the `dsh-kagari` workspace,
   upstream `omdsh-dev/dsh-lark` tag `v0.0.7` @ `632807d`.
-- Key anchors: `src/config.ts` (schema ~:230, resolved ~:287, defaults ~:322);
+- Key anchors: `src/config.ts` (schema ~:230, resolved ~:287, defaults ~:322),
   `src/bridge.ts` (`ChannelPort` ~:134, message subscription ~:2786, reject
-  subscription ~:2792); `src/runtime.ts` (`createLarkChannel` ~:6, policy ~:61,
-  apply wiring ~:160); `src/index.ts` (exports / plugin contract).
-- Commands: `cd packages/lark-channel && pnpm install && pnpm typecheck && pnpm build && pnpm test`.
+  subscription ~:2792), `src/runtime.ts` (`createLarkChannel` ~:6, policy ~:61,
+  apply wiring ~:160), `src/index.ts` (exports / plugin contract).
+- Commands: from `/root/code/dsh-kagari`, run
+  `pnpm --filter dsh-lark-channel typecheck`, `build`, and `test`.
 - Baseline evidence (2026-09-12, before any change): `pnpm build` clean;
   `pnpm test` → 24 files, **577 passed / 2 skipped**.
 

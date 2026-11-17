@@ -9,41 +9,58 @@
  *
  * @module dsh-hub-session
  */
-import type { Context } from 'cordis'
-import Schema from '@deepseek-ai/schemastery'
-import { DEFAULT_POLICY, entryForEvent, type EntryInput, type Notify, type NotifyPolicy, type SessionEventLike, type SessionLike } from './map.ts'
+import type { Context } from "cordis";
+import Schema from "@deepseek-ai/schemastery";
+import {
+  DEFAULT_POLICY,
+  entryForEvent,
+  type EntryInput,
+  type Notify,
+  type NotifyPolicy,
+  type SessionEventLike,
+  type SessionLike,
+} from "./map.ts";
 
 /** Plugin identity for cordis rows. */
-export const name = 'dsh-hub-session'
+export const name = "dsh-hub-session";
 
 /** Deployment settings. */
 export interface Config {
   /** Reach for a normally finished turn. */
-  completed?: Notify
+  completed?: Notify;
   /** Reach for error / blocked / max-tokens. */
-  failures?: Notify
+  failures?: Notify;
   /** Reach for an approval request. */
-  approvals?: Notify
+  approvals?: Notify;
 }
 
 /** Schemastery schema of {@link Config}. */
 export const Config: Schema<Config> = Schema.object({
-  completed: Schema.union(['push', 'badge', 'none']).default(DEFAULT_POLICY.completed).description('Reach for a normally finished turn.'),
-  failures: Schema.union(['push', 'badge', 'none']).default(DEFAULT_POLICY.failures).description('Reach for error / blocked / max-tokens.'),
-  approvals: Schema.union(['push', 'badge', 'none']).default(DEFAULT_POLICY.approvals).description('Reach for an approval request.'),
-})
+  completed: Schema.union(["push", "badge", "none"])
+    .default(DEFAULT_POLICY.completed)
+    .description("Reach for a normally finished turn."),
+  failures: Schema.union(["push", "badge", "none"])
+    .default(DEFAULT_POLICY.failures)
+    .description("Reach for error / blocked / max-tokens."),
+  approvals: Schema.union(["push", "badge", "none"])
+    .default(DEFAULT_POLICY.approvals)
+    .description("Reach for an approval request."),
+});
 
 /** The hub service face this producer consumes. */
 interface HubService {
-  push(input: Omit<EntryInput, 'link'> & { link?: { sessionId?: string } }): Promise<unknown>
+  push(input: Omit<EntryInput, "link"> & { link?: { sessionId?: string } }): Promise<unknown>;
 }
 
 /** Structural view of the host context this plugin uses. */
 interface ProducerContext {
-  inject(names: string[], run: (ctx: ProducerContext) => void): void
-  effect(scope: () => (() => void) | void, label?: string): void
-  on(name: 'session/event', listener: (session: SessionLike, event: SessionEventLike) => void): () => void
-  get(name: string): unknown
+  inject(names: string[], run: (ctx: ProducerContext) => void): void;
+  effect(scope: () => (() => void) | void, label?: string): void;
+  on(
+    name: "session/event",
+    listener: (session: SessionLike, event: SessionEventLike) => void,
+  ): () => void;
+  get(name: string): unknown;
 }
 
 /**
@@ -56,22 +73,31 @@ export function apply(ctx: Context, config: Config = {}): void {
     completed: config.completed ?? DEFAULT_POLICY.completed,
     failures: config.failures ?? DEFAULT_POLICY.failures,
     approvals: config.approvals ?? DEFAULT_POLICY.approvals,
-  }
-  const host = ctx as unknown as ProducerContext
-  if (policy.completed === 'none' && policy.failures === 'none' && policy.approvals === 'none') return
+  };
+  const host = ctx as unknown as ProducerContext;
+  if (policy.completed === "none" && policy.failures === "none" && policy.approvals === "none")
+    return;
 
-  host.inject(['hub'], (scoped: ProducerContext) => {
-    const hub = scoped.get('hub') as HubService | undefined
-    if (hub === undefined) return
-    console.info('dsh-hub-session: watching session/event', { completed: policy.completed, failures: policy.failures, approvals: policy.approvals })
-    scoped.effect(() => scoped.on('session/event', (session, event) => {
-      const entry = entryForEvent(session, event, policy)
-      if (entry === undefined) return
-      // Delivery is fire-and-forget: the append feed is a post-commit observer,
-      // and a slow hub write must never hold a committed turn open.
-      void hub.push(entry).catch((error: unknown) => {
-        console.warn('dsh-hub-session: delivery failed', error)
-      })
-    }), 'dsh-hub-session.events')
-  })
+  host.inject(["hub"], (scoped: ProducerContext) => {
+    const hub = scoped.get("hub") as HubService | undefined;
+    if (hub === undefined) return;
+    console.info("dsh-hub-session: watching session/event", {
+      completed: policy.completed,
+      failures: policy.failures,
+      approvals: policy.approvals,
+    });
+    scoped.effect(
+      () =>
+        scoped.on("session/event", (session, event) => {
+          const entry = entryForEvent(session, event, policy);
+          if (entry === undefined) return;
+          // Delivery is fire-and-forget: the append feed is a post-commit observer,
+          // and a slow hub write must never hold a committed turn open.
+          void hub.push(entry).catch((error: unknown) => {
+            console.warn("dsh-hub-session: delivery failed", error);
+          });
+        }),
+      "dsh-hub-session.events",
+    );
+  });
 }

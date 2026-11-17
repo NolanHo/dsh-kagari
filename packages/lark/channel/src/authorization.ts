@@ -10,20 +10,20 @@
  * @module dsh-lark-channel/authorization
  */
 
-import type { ResolvedConfig } from './config.ts'
+import type { ResolvedConfig } from "./config.ts";
 
 /** The narrowing rules one running channel applies. */
 export interface Authorization {
   /** Senders allowed to send direct messages; empty allows everyone the platform admits. */
-  readonly directSenders: ReadonlySet<string>
+  readonly directSenders: ReadonlySet<string>;
   /** Group chat ids the channel serves; empty serves any group the bot is in. */
-  readonly groups: ReadonlySet<string>
+  readonly groups: ReadonlySet<string>;
   /** Open ids that may answer approvals; empty lets anyone who may drive the chat answer. */
-  readonly approvers: ReadonlySet<string>
+  readonly approvers: ReadonlySet<string>;
   /** Bot open ids answered; empty narrows nothing, as every list here does. */
-  readonly botPeers: ReadonlySet<string>
+  readonly botPeers: ReadonlySet<string>;
   /** Consecutive bot-sourced turns one conversation may run. */
-  readonly botHops: number
+  readonly botHops: number;
 }
 
 /**
@@ -38,7 +38,7 @@ export function resolveAuthorization(config: ResolvedConfig): Authorization {
     approvers: new Set(config.approvers),
     botPeers: new Set(config.botPeers),
     botHops: config.botHops,
-  }
+  };
 }
 
 /**
@@ -48,26 +48,30 @@ export function resolveAuthorization(config: ResolvedConfig): Authorization {
  * @returns one console line describing that reach.
  */
 export function describeAuthorization(authorization: Authorization): string {
-  const direct = authorization.directSenders.size === 0
-    ? 'direct messages: anyone the app is visible to (narrow with senderAllowlist)'
-    : `direct messages: ${[...authorization.directSenders].join(', ')}`
-  const groups = authorization.groups.size === 0
-    ? 'groups: any group the bot is added to, when @-mentioned'
-    : `groups: ${[...authorization.groups].join(', ')}`
-  const approvers = authorization.approvers.size === 0
-    ? 'approvals: anyone who may drive that chat'
-    : `approvals: ${[...authorization.approvers].join(', ')}`
-  const bots = authorization.botPeers.size === 0
-    ? `bots: any bot in a chat it serves, up to ${authorization.botHops} consecutive turns (narrow with botPeers)`
-    : `bots: ${[...authorization.botPeers].join(', ')}, up to ${authorization.botHops} consecutive turns`
-  return `lark-channel: ${direct}; ${groups}; ${approvers}; ${bots}`
+  const direct =
+    authorization.directSenders.size === 0
+      ? "direct messages: anyone the app is visible to (narrow with senderAllowlist)"
+      : `direct messages: ${[...authorization.directSenders].join(", ")}`;
+  const groups =
+    authorization.groups.size === 0
+      ? "groups: any group the bot is added to, when @-mentioned"
+      : `groups: ${[...authorization.groups].join(", ")}`;
+  const approvers =
+    authorization.approvers.size === 0
+      ? "approvals: anyone who may drive that chat"
+      : `approvals: ${[...authorization.approvers].join(", ")}`;
+  const bots =
+    authorization.botPeers.size === 0
+      ? `bots: any bot in a chat it serves, up to ${authorization.botHops} consecutive turns (narrow with botPeers)`
+      : `bots: ${[...authorization.botPeers].join(", ")}, up to ${authorization.botHops} consecutive turns`;
+  return `lark-channel: ${direct}; ${groups}; ${approvers}; ${bots}`;
 }
 
 /** One inbound message's authorization subject. */
 export interface MessageSubject {
-  readonly senderId: string
-  readonly chatId: string
-  readonly chatType: string
+  readonly senderId: string;
+  readonly chatId: string;
+  readonly chatType: string;
 }
 
 /**
@@ -80,18 +84,18 @@ export function refuseMessage(
   authorization: Authorization,
   subject: MessageSubject,
 ): string | undefined {
-  if (subject.chatType === 'p2p') {
-    if (authorization.directSenders.size === 0) return undefined
+  if (subject.chatType === "p2p") {
+    if (authorization.directSenders.size === 0) return undefined;
     return authorization.directSenders.has(subject.senderId)
       ? undefined
-      : `sender ${subject.senderId} is not in senderAllowlist`
+      : `sender ${subject.senderId} is not in senderAllowlist`;
   }
   // Group members are not gated individually: someone chose to put the bot in
   // this room, and `requireMention` already decides what counts as addressing it.
   if (authorization.groups.size > 0 && !authorization.groups.has(subject.chatId)) {
-    return `group ${subject.chatId} is not in groupAllowlist`
+    return `group ${subject.chatId} is not in groupAllowlist`;
   }
-  return undefined
+  return undefined;
 }
 
 /**
@@ -111,17 +115,17 @@ export function refuseApprovalClick(
   // The card carries its own correlation id, so a click from elsewhere did not
   // come from the card this question published.
   if (click.chatId !== pending.chatId) {
-    return `click from chat ${click.chatId} does not match the card's chat ${pending.chatId}`
+    return `click from chat ${click.chatId} does not match the card's chat ${pending.chatId}`;
   }
-  if (click.operatorId === undefined) return 'the click carries no operator id'
+  if (click.operatorId === undefined) return "the click carries no operator id";
   if (authorization.approvers.size > 0) {
     return authorization.approvers.has(click.operatorId)
       ? undefined
-      : `operator ${click.operatorId} is not in approvers`
+      : `operator ${click.operatorId} is not in approvers`;
   }
   return refuseMessage(authorization, {
     senderId: click.operatorId,
     chatId: pending.chatId,
     chatType: pending.chatType,
-  })
+  });
 }

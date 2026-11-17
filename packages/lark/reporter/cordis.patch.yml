@@ -9,7 +9,7 @@
 # own patch row uses.
 - insert:
     - id: lark-reporter
-      name: 'dsh-lark-reporter'
+      name: "dsh-lark-reporter"
       config:
         # Report-layer master switch. Off registers no timer, no store and no
         # tool — the plugin is inert, and a deployment that says nothing about
@@ -32,7 +32,7 @@
         # decides how late a window may fire — never whether it fires.
         intervalMs: 300000
         # The local wall-clock time the daily report covers up to, `HH:MM`.
-        dailyAt: '09:00'
+        dailyAt: "09:00"
         # The local weekday the weekly report covers up to, 0 = Sunday … 6 =
         # Saturday (the same numbering as `Date.prototype.getDay`).
         weeklyOn: 1

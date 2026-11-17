@@ -1,39 +1,42 @@
 {
   "name": "dsh-lark-channel",
-  "description": "Lark/Feishu IM bot channel for DeepSeek Harness: chats drive agents, replies and approvals return as messages and cards",
   "version": "0.0.8-nolan.12",
-  "type": "module",
+  "description": "Lark/Feishu IM bot channel for DeepSeek Harness: chats drive agents, replies and approvals return as messages and cards",
   "keywords": [
-    "dsh",
-    "dsh-plugin",
-    "deepseek",
-    "deepseek-harness",
-    "lark",
-    "feishu",
-    "larksuite",
+    "ai-agent",
     "channel",
     "chatbot",
-    "im-bot",
     "cordis",
-    "ai-agent"
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "feishu",
+    "im-bot",
+    "lark",
+    "larksuite"
   ],
-  "packageManager": "pnpm@11.7.0",
-  "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+  "homepage": "https://github.com/omdsh-dev/dsh-lark#readme",
+  "bugs": {
+    "url": "https://github.com/omdsh-dev/dsh-lark/issues"
   },
-  "scripts": {
-    "build": "node scripts/prepare.mjs",
-    "test": "vitest run",
-    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.vitest.json --pretty false",
-    "register-app": "node scripts/register-lark-app.mjs",
-    "prepare": "node scripts/prepare.mjs",
-    "prepack": "node scripts/prepare.mjs"
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/omdsh-dev/dsh-lark.git"
   },
-  "main": "lib/index.js",
-  "types": "lib/types/index.d.ts",
   "bin": {
     "dsh-lark-channel": "lib/cli.js"
   },
+  "files": [
+    "README.en.md",
+    "cordis.patch.yml",
+    "lib",
+    "src"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
   "exports": {
     ".": {
       "types": "./lib/types/index.d.ts",
@@ -46,32 +49,22 @@
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
-  "files": [
-    "README.en.md",
-    "cordis.patch.yml",
-    "lib",
-    "src"
-  ],
-  "license": "BSD-3-Clause",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/omdsh-dev/dsh-lark.git"
-  },
-  "bugs": {
-    "url": "https://github.com/omdsh-dev/dsh-lark/issues"
-  },
-  "homepage": "https://github.com/omdsh-dev/dsh-lark#readme",
   "publishConfig": {
     "access": "public",
     "provenance": true
+  },
+  "scripts": {
+    "build": "node scripts/prepare.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -b --pretty false && tsc -p tsconfig.vitest.json --pretty false",
+    "register-app": "node scripts/register-lark-app.mjs",
+    "prepare": "node scripts/prepare.mjs",
+    "prepack": "node scripts/prepare.mjs"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.1",
     "@larksuite/channel": "^0.4.1",
     "qrcode-terminal": "^0.12.0"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -83,6 +76,13 @@
     "unrun": "^0.3.1",
     "vitest": "^4.1.8"
   },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "packageManager": "pnpm@11.7.0",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

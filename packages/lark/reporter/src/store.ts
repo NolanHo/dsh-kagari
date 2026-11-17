@@ -18,16 +18,16 @@
  * @module dsh-lark-reporter/store
  */
 
-import { chmodSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { PLUGIN_NAME } from './config.ts'
-import type { ReportKind } from './schedule.ts'
+import { chmodSync } from "node:fs";
+import { createRequire } from "node:module";
+import { PLUGIN_NAME } from "./config.ts";
+import type { ReportKind } from "./schedule.ts";
 
 /** Resolver for the driver, anchored to this module's URL so the bundle resolves it wherever it is installed. */
-const requireFromHere = createRequire(import.meta.url)
+const requireFromHere = createRequire(import.meta.url);
 
 /** What a window did: a file was written, or the window was too old and was skipped. */
-export type ReportOutcome = 'written' | 'skipped'
+export type ReportOutcome = "written" | "skipped";
 
 /**
  * One window's outcome, as the index records it — the columns of the `reports`
@@ -39,81 +39,81 @@ export type ReportOutcome = 'written' | 'skipped'
  */
 export interface ReportEntry {
   /** The room this window belongs to; the isolation key of every read. */
-  readonly chatId: string
+  readonly chatId: string;
   /** Which cadence produced the window. */
-  readonly kind: ReportKind
+  readonly kind: ReportKind;
   /** Epoch ms: the start of the period the report covers. */
-  readonly windowStart: number
+  readonly windowStart: number;
   /** Epoch ms: the scheduled occurrence the window belongs to. */
-  readonly windowEnd: number
+  readonly windowEnd: number;
   /** Epoch ms: when the report was produced. */
-  readonly firedAt: number
+  readonly firedAt: number;
   /** How late it fired, `0` when on time. */
-  readonly lateMs: number
+  readonly lateMs: number;
   /** How many transcript rows the report covers. */
-  readonly rowsUsed: number
+  readonly rowsUsed: number;
   /** Length of the report text; `0` for a skipped window. */
-  readonly chars: number
+  readonly chars: number;
   /** Where the file was written; `''` for a skipped window. */
-  readonly path: string
-  readonly outcome: ReportOutcome
+  readonly path: string;
+  readonly outcome: ReportOutcome;
   /**
    * Epoch ms of the successful send into the report's own room; absent while the
    * window has never been delivered. The proof the retry path reads: a window
    * with one is never sent again, across restarts.
    */
-  readonly deliveredAt?: number
+  readonly deliveredAt?: number;
   /** Failed sends this window has spent; `0` when none has been attempted. */
-  readonly deliveryAttempts?: number
+  readonly deliveryAttempts?: number;
   /** The last failure's message; `''` when the last attempt succeeded or none ran. */
-  readonly deliveryError?: string
+  readonly deliveryError?: string;
 }
 
 /** One stored row: the entry plus the table's own identity. */
 export interface ReportIndexRow extends ReportEntry {
-  readonly id: number
+  readonly id: number;
   /** `undefined` rather than `null`: an undelivered window has no instant to name. */
-  readonly deliveredAt: number | undefined
-  readonly deliveryAttempts: number
-  readonly deliveryError: string
+  readonly deliveredAt: number | undefined;
+  readonly deliveryAttempts: number;
+  readonly deliveryError: string;
 }
 
 /** One window's delivery state, as the delivery path writes it back. */
 export interface DeliveryState {
   /** The instant a send succeeded; omitted leaves whatever the row holds. */
-  readonly deliveredAt?: number
+  readonly deliveredAt?: number;
   /** How many failed sends the window has spent, this one included. */
-  readonly attempts: number
+  readonly attempts: number;
   /** The last failure's message, or `''` to clear the record after a success. */
-  readonly error: string
+  readonly error: string;
 }
 
 /** One scope's delivery counters: the three states a written window can be in. */
 export interface ReportDeliveryCounts {
   /** Rows whose `delivered_at` is set. */
-  readonly delivered: number
+  readonly delivered: number;
   /** Written, undelivered, with the budget still unspent: retried by a later pass. */
-  readonly pending: number
+  readonly pending: number;
   /** Written, undelivered, with the budget spent: never retried. */
-  readonly stuck: number
+  readonly stuck: number;
 }
 
 /** What one room's index holds now, as an operator's one-line status. */
 export interface ReportStatus {
   /** Rows in the table for that room, written and skipped alike. */
-  readonly rows: number
+  readonly rows: number;
   /** `firedAt` of that room's newest row; absent on an empty room. */
-  readonly lastAt?: number
+  readonly lastAt?: number;
   /** `outcome` of that room's newest row; absent on an empty room. */
-  readonly lastOutcome?: ReportOutcome
+  readonly lastOutcome?: ReportOutcome;
 }
 
 /** What the whole index holds, as the operator's unscoped counters. */
 export interface ReportTotals {
   /** Rows in the table, every room's written and skipped alike. */
-  readonly rows: number
+  readonly rows: number;
   /** Rooms the table holds at least one row for. */
-  readonly rooms: number
+  readonly rooms: number;
 }
 
 /**
@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS fired (
   window_end INTEGER NOT NULL,
   PRIMARY KEY (chat_id, kind)
 );
-`
+`;
 
 /**
  * The delivery columns M4-C appends to an index written before delivery existed.
@@ -169,14 +169,15 @@ CREATE TABLE IF NOT EXISTS fired (
  * spent, no error recorded.
  */
 const DELIVERY_COLUMNS: readonly { readonly name: string; readonly definition: string }[] = [
-  { name: 'delivered_at', definition: 'INTEGER' },
-  { name: 'delivery_attempts', definition: 'INTEGER NOT NULL DEFAULT 0' },
-  { name: 'delivery_error', definition: "TEXT NOT NULL DEFAULT ''" },
-]
+  { name: "delivered_at", definition: "INTEGER" },
+  { name: "delivery_attempts", definition: "INTEGER NOT NULL DEFAULT 0" },
+  { name: "delivery_error", definition: "TEXT NOT NULL DEFAULT ''" },
+];
 
 /** The columns every read names, in table order. */
-const COLUMNS = 'id, chat_id, kind, window_start, window_end, fired_at, late_ms, rows_used, chars, path, outcome,'
-  + ' delivered_at, delivery_attempts, delivery_error'
+const COLUMNS =
+  "id, chat_id, kind, window_start, window_end, fired_at, late_ms, rows_used, chars, path, outcome," +
+  " delivered_at, delivery_attempts, delivery_error";
 
 /**
  * Append whichever delivery columns a file is missing, in the SPEC §3.2 order.
@@ -191,11 +192,11 @@ const COLUMNS = 'id, chat_id, kind, window_start, window_end, fired_at, late_ms,
  */
 function migrateDeliveryColumns(db: SqliteDatabase): void {
   const present = new Set(
-    (db.prepare('PRAGMA table_info(reports)').all() as SqlRow[]).map(row => String(row.name)),
-  )
+    (db.prepare("PRAGMA table_info(reports)").all() as SqlRow[]).map((row) => String(row.name)),
+  );
   for (const column of DELIVERY_COLUMNS) {
-    if (present.has(column.name)) continue
-    db.exec(`ALTER TABLE reports ADD COLUMN ${column.name} ${column.definition}`)
+    if (present.has(column.name)) continue;
+    db.exec(`ALTER TABLE reports ADD COLUMN ${column.name} ${column.definition}`);
   }
 }
 
@@ -218,16 +219,17 @@ function migrateDeliveryColumns(db: SqliteDatabase): void {
  * leaves the stored value, any other value replaces it — which is why `''` is a
  * real value here: it clears a recorded error after a successful send.
  */
-const UPSERT_REPORT = `INSERT INTO reports (chat_id, kind, window_start, window_end, fired_at, late_ms,`
-  + ' rows_used, chars, path, outcome, delivered_at, delivery_attempts, delivery_error)'
-  + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), COALESCE(?, \'\'))'
-  + ' ON CONFLICT(chat_id, kind, window_end) DO UPDATE SET'
-  + ' window_start = excluded.window_start, fired_at = excluded.fired_at, late_ms = excluded.late_ms,'
-  + ' rows_used = excluded.rows_used, chars = excluded.chars, path = excluded.path, outcome = excluded.outcome,'
-  + ' delivered_at = COALESCE(?, reports.delivered_at),'
-  + ' delivery_attempts = COALESCE(?, reports.delivery_attempts),'
-  + ' delivery_error = COALESCE(?, reports.delivery_error)'
-  + ' RETURNING id, delivered_at, delivery_attempts, delivery_error'
+const UPSERT_REPORT =
+  `INSERT INTO reports (chat_id, kind, window_start, window_end, fired_at, late_ms,` +
+  " rows_used, chars, path, outcome, delivered_at, delivery_attempts, delivery_error)" +
+  " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), COALESCE(?, ''))" +
+  " ON CONFLICT(chat_id, kind, window_end) DO UPDATE SET" +
+  " window_start = excluded.window_start, fired_at = excluded.fired_at, late_ms = excluded.late_ms," +
+  " rows_used = excluded.rows_used, chars = excluded.chars, path = excluded.path, outcome = excluded.outcome," +
+  " delivered_at = COALESCE(?, reports.delivered_at)," +
+  " delivery_attempts = COALESCE(?, reports.delivery_attempts)," +
+  " delivery_error = COALESCE(?, reports.delivery_error)" +
+  " RETURNING id, delivered_at, delivery_attempts, delivery_error";
 
 /**
  * Write one window's delivery state, leaving every other column where it is.
@@ -237,17 +239,19 @@ const UPSERT_REPORT = `INSERT INTO reports (chat_id, kind, window_start, window_
  * the record are what a failed send must leave untouched — and `COALESCE` on
  * `delivered_at` keeps a failure from clearing an instant another attempt set.
  */
-const UPDATE_DELIVERY = 'UPDATE reports SET delivered_at = COALESCE(?, delivered_at),'
-  + ' delivery_attempts = ?, delivery_error = ? WHERE chat_id = ? AND kind = ? AND window_end = ?'
+const UPDATE_DELIVERY =
+  "UPDATE reports SET delivered_at = COALESCE(?, delivered_at)," +
+  " delivery_attempts = ?, delivery_error = ? WHERE chat_id = ? AND kind = ? AND window_end = ?";
 
 /**
  * The windows a later pass still owes a delivery: written, undelivered, and with
  * budget left. Oldest window first, so a backlog is worked through in the order
  * the rooms spoke rather than in whatever order the index happens to hold.
  */
-const SELECT_PENDING_DELIVERIES = `SELECT ${COLUMNS} FROM reports`
-  + " WHERE outcome = 'written' AND delivered_at IS NULL AND delivery_attempts < ?"
-  + ' ORDER BY window_end ASC, id ASC'
+const SELECT_PENDING_DELIVERIES =
+  `SELECT ${COLUMNS} FROM reports` +
+  " WHERE outcome = 'written' AND delivered_at IS NULL AND delivery_attempts < ?" +
+  " ORDER BY window_end ASC, id ASC";
 
 /**
  * One room's delivery counters, and the same counters over the whole index.
@@ -256,15 +260,16 @@ const SELECT_PENDING_DELIVERIES = `SELECT ${COLUMNS} FROM reports`
  * is counted in none of the three. `delivered` is read from `delivered_at` alone
  * — it is the instant a send succeeded and nothing else sets it.
  */
-const DELIVERY_COUNTS = 'SELECT'
-  + ' COALESCE(SUM(CASE WHEN delivered_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS delivered,'
-  + " COALESCE(SUM(CASE WHEN outcome = 'written' AND delivered_at IS NULL AND delivery_attempts < ?"
-  + ' THEN 1 ELSE 0 END), 0) AS pending,'
-  + " COALESCE(SUM(CASE WHEN outcome = 'written' AND delivered_at IS NULL AND delivery_attempts >= ?"
-  + ' THEN 1 ELSE 0 END), 0) AS stuck FROM reports'
+const DELIVERY_COUNTS =
+  "SELECT" +
+  " COALESCE(SUM(CASE WHEN delivered_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS delivered," +
+  " COALESCE(SUM(CASE WHEN outcome = 'written' AND delivered_at IS NULL AND delivery_attempts < ?" +
+  " THEN 1 ELSE 0 END), 0) AS pending," +
+  " COALESCE(SUM(CASE WHEN outcome = 'written' AND delivered_at IS NULL AND delivery_attempts >= ?" +
+  " THEN 1 ELSE 0 END), 0) AS stuck FROM reports";
 
 /** The same three counters, counted inside one room alone. */
-const DELIVERY_COUNTS_IN_ROOM = `${DELIVERY_COUNTS} WHERE chat_id = ?`
+const DELIVERY_COUNTS_IN_ROOM = `${DELIVERY_COUNTS} WHERE chat_id = ?`;
 
 /**
  * One room's rows, newest window first.
@@ -274,26 +279,27 @@ const DELIVERY_COUNTS_IN_ROOM = `${DELIVERY_COUNTS} WHERE chat_id = ?`
  * would let another room's rows consume the budget and answer a caller with
  * fewer of its own reports than it asked for.
  */
-const SELECT_IN_ROOM = `SELECT ${COLUMNS} FROM reports WHERE chat_id = ?`
-  + ' ORDER BY window_end DESC, id DESC LIMIT ?'
+const SELECT_IN_ROOM =
+  `SELECT ${COLUMNS} FROM reports WHERE chat_id = ?` + " ORDER BY window_end DESC, id DESC LIMIT ?";
 
 /** One room's rows, every one of them, newest window first — the store's own `show` backing read. */
-const SELECT_ALL_IN_ROOM = `SELECT ${COLUMNS} FROM reports WHERE chat_id = ?`
-  + ' ORDER BY window_end DESC, id DESC'
+const SELECT_ALL_IN_ROOM =
+  `SELECT ${COLUMNS} FROM reports WHERE chat_id = ?` + " ORDER BY window_end DESC, id DESC";
 
 /** Every room's rows, newest window first: the operator's unscoped read alone. */
-const SELECT_EVERY = `SELECT ${COLUMNS} FROM reports ORDER BY window_end DESC, id DESC LIMIT ?`
+const SELECT_EVERY = `SELECT ${COLUMNS} FROM reports ORDER BY window_end DESC, id DESC LIMIT ?`;
 
 /**
  * One room's counters and its newest row, in one statement, so the three cannot
  * disagree about the file. An empty room answers no row at all, which is how
  * `{ rows: 0 }` stays distinguishable from a stored report.
  */
-const SELECT_STATUS = 'SELECT (SELECT COUNT(*) FROM reports WHERE chat_id = ?) AS rows, fired_at, outcome'
-  + ' FROM reports WHERE chat_id = ? ORDER BY fired_at DESC, id DESC LIMIT 1'
+const SELECT_STATUS =
+  "SELECT (SELECT COUNT(*) FROM reports WHERE chat_id = ?) AS rows, fired_at, outcome" +
+  " FROM reports WHERE chat_id = ? ORDER BY fired_at DESC, id DESC LIMIT 1";
 
 /** The whole index's counters, in one statement. */
-const SELECT_TOTALS = 'SELECT COUNT(*) AS rows, COUNT(DISTINCT chat_id) AS rooms FROM reports'
+const SELECT_TOTALS = "SELECT COUNT(*) AS rows, COUNT(DISTINCT chat_id) AS rooms FROM reports";
 
 /**
  * One window's row, by the key the table makes unique.
@@ -304,19 +310,19 @@ const SELECT_TOTALS = 'SELECT COUNT(*) AS rows, COUNT(DISTINCT chat_id) AS rooms
  * its path and the delivery it recorded still stand, and the period was read.
  * The lookup is keyed the way the table is, `chat_id` first.
  */
-const SELECT_WINDOW = `SELECT ${COLUMNS} FROM reports WHERE chat_id = ? AND kind = ? AND window_end = ?`
+const SELECT_WINDOW = `SELECT ${COLUMNS} FROM reports WHERE chat_id = ? AND kind = ? AND window_end = ?`;
 
 /** One room/kind's cursor, or no row when it has never fired. */
-const SELECT_FIRED = 'SELECT window_end FROM fired WHERE chat_id = ? AND kind = ?'
+const SELECT_FIRED = "SELECT window_end FROM fired WHERE chat_id = ? AND kind = ?";
 
 /** Move one room/kind's cursor to the window that just ran. */
-const UPSERT_FIRED = 'INSERT OR REPLACE INTO fired (chat_id, kind, window_end) VALUES (?, ?, ?)'
+const UPSERT_FIRED = "INSERT OR REPLACE INTO fired (chat_id, kind, window_end) VALUES (?, ?, ?)";
 
 /** A value one SQLite column holds, as the driver reports it. */
-type SqlValue = null | number | bigint | string | Uint8Array
+type SqlValue = null | number | bigint | string | Uint8Array;
 
 /** One row as one of the statements above selects it. */
-type SqlRow = Record<string, SqlValue>
+type SqlRow = Record<string, SqlValue>;
 
 /**
  * The slice of `node:sqlite`'s `DatabaseSync` this store uses.
@@ -326,16 +332,16 @@ type SqlRow = Record<string, SqlValue>
  * `node:sqlite` is named in it exactly once — at the require below.
  */
 interface SqliteDatabase {
-  exec(sql: string): void
-  prepare(sql: string): SqliteStatement
-  close(): void
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+  close(): void;
 }
 
 /** The slice of `node:sqlite`'s `StatementSync` this store uses. */
 interface SqliteStatement {
-  run(...params: SqlValue[]): { changes: number | bigint; lastInsertRowid: number | bigint }
-  all(...params: SqlValue[]): SqlRow[]
-  get(...params: SqlValue[]): SqlRow | undefined
+  run(...params: SqlValue[]): { changes: number | bigint; lastInsertRowid: number | bigint };
+  all(...params: SqlValue[]): SqlRow[];
+  get(...params: SqlValue[]): SqlRow | undefined;
 }
 
 /**
@@ -351,15 +357,18 @@ interface SqliteStatement {
  */
 function loadDriver(): new (path: string) => SqliteDatabase {
   try {
-    const driver = requireFromHere('node:sqlite') as { DatabaseSync?: new (path: string) => SqliteDatabase }
-    if (driver.DatabaseSync === undefined) throw new Error('the module carries no DatabaseSync export')
-    return driver.DatabaseSync
+    const driver = requireFromHere("node:sqlite") as {
+      DatabaseSync?: new (path: string) => SqliteDatabase;
+    };
+    if (driver.DatabaseSync === undefined)
+      throw new Error("the module carries no DatabaseSync export");
+    return driver.DatabaseSync;
   } catch (error) {
     throw new Error(
-      `${PLUGIN_NAME}: the report index needs the node:sqlite driver, which this Node runtime does not provide. `
-      + `Run Node 24 or newer, or Node 22 with --experimental-sqlite (${renderThrown(error)}).`,
+      `${PLUGIN_NAME}: the report index needs the node:sqlite driver, which this Node runtime does not provide. ` +
+        `Run Node 24 or newer, or Node 22 with --experimental-sqlite (${renderThrown(error)}).`,
       { cause: error },
-    )
+    );
   }
 }
 
@@ -373,7 +382,7 @@ function loadDriver(): new (path: string) => SqliteDatabase {
  */
 function restrictToOwner(path: string): void {
   try {
-    chmodSync(path, 0o600)
+    chmodSync(path, 0o600);
   } catch {
     // No POSIX mode to set on this filesystem.
   }
@@ -381,7 +390,7 @@ function restrictToOwner(path: string): void {
 
 /** Render a thrown value as the single line a message can carry. */
 function renderThrown(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -395,9 +404,9 @@ function renderThrown(error: unknown): string {
  * @returns the `LIMIT` parameter.
  */
 function rowBudget(limit: number | undefined): number {
-  if (limit === undefined) return -1
-  if (!Number.isFinite(limit)) return 0
-  return Math.max(0, Math.trunc(limit))
+  if (limit === undefined) return -1;
+  if (!Number.isFinite(limit)) return 0;
+  return Math.max(0, Math.trunc(limit));
 }
 
 /**
@@ -419,22 +428,22 @@ function rowBudget(limit: number | undefined): number {
  * the same `(chat_id, kind, window_end)` again replaces its row.
  */
 export class ReportStore {
-  private readonly db: SqliteDatabase
-  private readonly upsertReport: SqliteStatement
-  private readonly updateDelivery: SqliteStatement
-  private readonly selectPendingDeliveries: SqliteStatement
-  private readonly selectDeliveryCounts: SqliteStatement
-  private readonly selectDeliveryCountsInRoom: SqliteStatement
-  private readonly selectInRoom: SqliteStatement
-  private readonly selectAllInRoom: SqliteStatement
-  private readonly selectEvery: SqliteStatement
-  private readonly selectStatus: SqliteStatement
-  private readonly selectTotals: SqliteStatement
-  private readonly selectWindow: SqliteStatement
-  private readonly selectFired: SqliteStatement
-  private readonly upsertFired: SqliteStatement
+  private readonly db: SqliteDatabase;
+  private readonly upsertReport: SqliteStatement;
+  private readonly updateDelivery: SqliteStatement;
+  private readonly selectPendingDeliveries: SqliteStatement;
+  private readonly selectDeliveryCounts: SqliteStatement;
+  private readonly selectDeliveryCountsInRoom: SqliteStatement;
+  private readonly selectInRoom: SqliteStatement;
+  private readonly selectAllInRoom: SqliteStatement;
+  private readonly selectEvery: SqliteStatement;
+  private readonly selectStatus: SqliteStatement;
+  private readonly selectTotals: SqliteStatement;
+  private readonly selectWindow: SqliteStatement;
+  private readonly selectFired: SqliteStatement;
+  private readonly upsertFired: SqliteStatement;
   /** `close()` is asked for twice in practice: once by the fiber, once by a caller unwinding. */
-  private closed = false
+  private closed = false;
 
   /**
    * Open (or create) the index at `path`.
@@ -448,57 +457,57 @@ export class ReportStore {
    *   initialised.
    */
   constructor(options: { path: string }) {
-    const Database = loadDriver()
+    const Database = loadDriver();
     // Opening is what can fail without a handle to release; everything after it
     // runs under the catch below, because from here on there IS one.
-    const db = new Database(options.path)
-    this.db = db
+    const db = new Database(options.path);
+    this.db = db;
     try {
       // Tightened before anything is written, so the WAL sidecars this next
       // pragma may create inherit the same mode rather than the umask's.
-      restrictToOwner(options.path)
+      restrictToOwner(options.path);
       // A second writer on this file is ordinary — a maintenance reader, or a
       // second boot — and without a timeout the losing insert raises
       // SQLITE_BUSY at once: a window that then re-fires and duplicates its
       // report. With one it waits for the other writer to commit.
-      db.exec('PRAGMA busy_timeout = 5000')
+      db.exec("PRAGMA busy_timeout = 5000");
       try {
         // Readers never block this writer and a crash cannot leave a half-written
         // file behind. Best effort: a filesystem that cannot host a WAL keeps the
         // rollback journal it already had, which is slower under concurrency and
         // no reason to refuse to record reports.
-        db.exec('PRAGMA journal_mode = WAL')
+        db.exec("PRAGMA journal_mode = WAL");
       } catch {
         // Left in the journal mode the file already uses.
       }
-      db.exec(SCHEMA)
+      db.exec(SCHEMA);
       // Before any statement below names the delivery columns: an M4-B file is
       // older than they are, and this open is where it catches up.
-      migrateDeliveryColumns(db)
-      this.upsertReport = db.prepare(UPSERT_REPORT)
-      this.updateDelivery = db.prepare(UPDATE_DELIVERY)
-      this.selectPendingDeliveries = db.prepare(SELECT_PENDING_DELIVERIES)
-      this.selectDeliveryCounts = db.prepare(DELIVERY_COUNTS)
-      this.selectDeliveryCountsInRoom = db.prepare(DELIVERY_COUNTS_IN_ROOM)
-      this.selectInRoom = db.prepare(SELECT_IN_ROOM)
-      this.selectAllInRoom = db.prepare(SELECT_ALL_IN_ROOM)
-      this.selectEvery = db.prepare(SELECT_EVERY)
-      this.selectStatus = db.prepare(SELECT_STATUS)
-      this.selectTotals = db.prepare(SELECT_TOTALS)
-      this.selectWindow = db.prepare(SELECT_WINDOW)
-      this.selectFired = db.prepare(SELECT_FIRED)
-      this.upsertFired = db.prepare(UPSERT_FIRED)
+      migrateDeliveryColumns(db);
+      this.upsertReport = db.prepare(UPSERT_REPORT);
+      this.updateDelivery = db.prepare(UPDATE_DELIVERY);
+      this.selectPendingDeliveries = db.prepare(SELECT_PENDING_DELIVERIES);
+      this.selectDeliveryCounts = db.prepare(DELIVERY_COUNTS);
+      this.selectDeliveryCountsInRoom = db.prepare(DELIVERY_COUNTS_IN_ROOM);
+      this.selectInRoom = db.prepare(SELECT_IN_ROOM);
+      this.selectAllInRoom = db.prepare(SELECT_ALL_IN_ROOM);
+      this.selectEvery = db.prepare(SELECT_EVERY);
+      this.selectStatus = db.prepare(SELECT_STATUS);
+      this.selectTotals = db.prepare(SELECT_TOTALS);
+      this.selectWindow = db.prepare(SELECT_WINDOW);
+      this.selectFired = db.prepare(SELECT_FIRED);
+      this.upsertFired = db.prepare(UPSERT_FIRED);
       // A sidecar left behind by a boot that predates the line above is not
       // covered by it, and it holds the same rows the file does.
-      restrictToOwner(`${options.path}-wal`)
-      restrictToOwner(`${options.path}-shm`)
+      restrictToOwner(`${options.path}-wal`);
+      restrictToOwner(`${options.path}-shm`);
     } catch (error) {
       // A half-built store holds an open file: its schema or one of its
       // statements was refused, so nothing here is usable and the caller is
       // about to be told why. Left open, the handle would hold the file for the
       // life of a process that never got a store.
-      db.close()
-      throw error
+      db.close();
+      throw error;
     }
   }
 
@@ -540,12 +549,14 @@ export class ReportStore {
       entry.deliveredAt ?? null,
       entry.deliveryAttempts ?? null,
       entry.deliveryError ?? null,
-    )
+    );
     // `RETURNING` answers one row on both branches of the upsert; none at all
     // would mean the table took a write nobody can name, which is worth saying
     // rather than reporting as row zero.
     if (row === undefined) {
-      throw new Error(`${PLUGIN_NAME}: the report index stored a window and answered no row for it`)
+      throw new Error(
+        `${PLUGIN_NAME}: the report index stored a window and answered no row for it`,
+      );
     }
     return {
       id: Number(row.id),
@@ -553,7 +564,7 @@ export class ReportStore {
       deliveredAt: row.delivered_at === null ? undefined : Number(row.delivered_at),
       deliveryAttempts: Number(row.delivery_attempts),
       deliveryError: String(row.delivery_error),
-    }
+    };
   }
 
   /**
@@ -577,7 +588,7 @@ export class ReportStore {
       key.chatId,
       key.kind,
       key.windowEnd,
-    )
+    );
   }
 
   /**
@@ -591,7 +602,7 @@ export class ReportStore {
    * @returns the pending rows, every room's.
    */
   pendingDeliveries(maxAttempts: number): ReportIndexRow[] {
-    return this.selectPendingDeliveries.all(maxAttempts).map(toRow)
+    return this.selectPendingDeliveries.all(maxAttempts).map(toRow);
   }
 
   /**
@@ -601,7 +612,7 @@ export class ReportStore {
    * @returns the three counters, counted inside that room alone.
    */
   deliveryCounts(chatId: string, maxAttempts: number): ReportDeliveryCounts {
-    return countsOf(this.selectDeliveryCountsInRoom.get(maxAttempts, maxAttempts, chatId))
+    return countsOf(this.selectDeliveryCountsInRoom.get(maxAttempts, maxAttempts, chatId));
   }
 
   /**
@@ -610,7 +621,7 @@ export class ReportStore {
    * @returns the three counters, every room's.
    */
   deliveryTotals(maxAttempts: number): ReportDeliveryCounts {
-    return countsOf(this.selectDeliveryCounts.get(maxAttempts, maxAttempts))
+    return countsOf(this.selectDeliveryCounts.get(maxAttempts, maxAttempts));
   }
 
   /**
@@ -620,8 +631,8 @@ export class ReportStore {
    * @returns the rows.
    */
   list(chatId: string, limit?: number): ReportIndexRow[] {
-    if (limit === undefined) return this.selectAllInRoom.all(chatId).map(toRow)
-    return this.selectInRoom.all(chatId, rowBudget(limit)).map(toRow)
+    if (limit === undefined) return this.selectAllInRoom.all(chatId).map(toRow);
+    return this.selectInRoom.all(chatId, rowBudget(limit)).map(toRow);
   }
 
   /**
@@ -635,7 +646,7 @@ export class ReportStore {
    * @returns the rows.
    */
   recent(limit?: number): ReportIndexRow[] {
-    return this.selectEvery.all(rowBudget(limit)).map(toRow)
+    return this.selectEvery.all(rowBudget(limit)).map(toRow);
   }
 
   /**
@@ -646,12 +657,12 @@ export class ReportStore {
   statusFor(chatId: string): ReportStatus {
     // The subquery binds first: SQLite numbers parameters in the order they
     // appear in the statement, and the SELECT list comes before the WHERE.
-    const row = this.selectStatus.get(chatId, chatId)
-    const rows = Number(row?.rows ?? 0)
+    const row = this.selectStatus.get(chatId, chatId);
+    const rows = Number(row?.rows ?? 0);
     // A zero count means the statement answered no row at all: there is no
     // newest report, so there is nothing to name.
-    if (row === undefined || rows === 0) return { rows: 0 }
-    return { rows, lastAt: Number(row.fired_at), lastOutcome: row.outcome as ReportOutcome }
+    if (row === undefined || rows === 0) return { rows: 0 };
+    return { rows, lastAt: Number(row.fired_at), lastOutcome: row.outcome as ReportOutcome };
   }
 
   /**
@@ -659,8 +670,8 @@ export class ReportStore {
    * @returns the row count and the number of rooms that hold at least one row.
    */
   totals(): ReportTotals {
-    const row = this.selectTotals.get()
-    return { rows: Number(row?.rows ?? 0), rooms: Number(row?.rooms ?? 0) }
+    const row = this.selectTotals.get();
+    return { rows: Number(row?.rows ?? 0), rooms: Number(row?.rooms ?? 0) };
   }
 
   /**
@@ -677,8 +688,8 @@ export class ReportStore {
    * @returns the stored row, or `undefined`.
    */
   window(chatId: string, kind: ReportKind, windowEnd: number): ReportIndexRow | undefined {
-    const row = this.selectWindow.get(chatId, kind, windowEnd)
-    return row === undefined ? undefined : toRow(row)
+    const row = this.selectWindow.get(chatId, kind, windowEnd);
+    return row === undefined ? undefined : toRow(row);
   }
 
   /**
@@ -690,8 +701,8 @@ export class ReportStore {
    * @returns the cursor, or `undefined`.
    */
   lastFiredAt(chatId: string, kind: ReportKind): number | undefined {
-    const row = this.selectFired.get(chatId, kind)
-    return row === undefined ? undefined : Number(row.window_end)
+    const row = this.selectFired.get(chatId, kind);
+    return row === undefined ? undefined : Number(row.window_end);
   }
 
   /**
@@ -701,14 +712,14 @@ export class ReportStore {
    * @param at - the `windowEnd` that just ran.
    */
   markFired(chatId: string, kind: ReportKind, at: number): void {
-    this.upsertFired.run(chatId, kind, at)
+    this.upsertFired.run(chatId, kind, at);
   }
 
   /** Release the file. Safe to call twice; nothing is written after it. */
   close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.db.close()
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
   }
 }
 
@@ -740,7 +751,7 @@ function toRow(row: SqlRow): ReportIndexRow {
     deliveredAt: row.delivered_at === null ? undefined : Number(row.delivered_at),
     deliveryAttempts: Number(row.delivery_attempts),
     deliveryError: String(row.delivery_error),
-  }
+  };
 }
 
 /**
@@ -756,5 +767,5 @@ function countsOf(row: SqlRow | undefined): ReportDeliveryCounts {
     delivered: Number(row?.delivered ?? 0),
     pending: Number(row?.pending ?? 0),
     stuck: Number(row?.stuck ?? 0),
-  }
+  };
 }

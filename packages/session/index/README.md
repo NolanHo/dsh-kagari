@@ -12,9 +12,9 @@ is inserted in its place, so nothing in the DSH repository changes.
   disabled: true
 - insert:
     - id: session-persistence-index
-      name: 'dsh-session-index/persistence'
+      name: "dsh-session-index/persistence"
       config:
-        root: $DSH_HOME/sessions-jsonl          # the JSONL backend's root
+        root: $DSH_HOME/sessions-jsonl # the JSONL backend's root
         indexPath: $DSH_HOME/session-index.sqlite
         corpusRoot: $DSH_HOME/sessions-jsonl
 ```
@@ -43,11 +43,11 @@ had changed.
 
 ## Measured (9,694 Sessions, corpus copy, isolated instance)
 
-| call | incremental index | stamp-based index | upstream only |
-|---|---:|---:|---:|
-| `sessionPersistence.list()` cold / warm | **132 / 112 ms** | 3,560 / 3,210 ms | ~10 s |
-| `sessionQuery.listSessions()` | **174 / 127 ms** | 3,410 / 2,973 ms | ~10 s |
-| `sessionController.list()` | **918 ms** | 3,791 ms | 7.7 s |
+| call                                    | incremental index | stamp-based index | upstream only |
+| --------------------------------------- | ----------------: | ----------------: | ------------: |
+| `sessionPersistence.list()` cold / warm |  **132 / 112 ms** |  3,560 / 3,210 ms |         ~10 s |
+| `sessionQuery.listSessions()`           |  **174 / 127 ms** |  3,410 / 2,973 ms |         ~10 s |
+| `sessionController.list()`              |        **918 ms** |          3,791 ms |         7.7 s |
 
 Note on `searchSessions`: upstream reads and replays every Session log, so a full-corpus
 search is expensive regardless of this provider (it is not on the list path).

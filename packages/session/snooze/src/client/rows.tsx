@@ -7,34 +7,34 @@
  * the cancel row selects the session's live record. Copy comes from the
  * module-level dictionary, so a locale switch shows on the next render.
  */
-import type { ReactNode } from 'react'
-import { MenuItemButton } from '@deepseek-ai/dsh-client-ui-primitives'
-import { cancelApplies, cancelLabel, customLabel, presetLabel } from './menu.ts'
-import type { SnoozeState } from './store.ts'
-import type { SessionListStateLike } from './services.ts'
+import type { ReactNode } from "react";
+import { MenuItemButton } from "@deepseek-ai/dsh-client-ui-primitives";
+import { cancelApplies, cancelLabel, customLabel, presetLabel } from "./menu.ts";
+import type { SnoozeState } from "./store.ts";
+import type { SessionListStateLike } from "./services.ts";
 
 /** The menu's open state as its owner holds it: the `useState` pair. */
-export type MenuOpenState = readonly [open: boolean, setOpen: (open: boolean) => void]
+export type MenuOpenState = readonly [open: boolean, setOpen: (open: boolean) => void];
 
 /** The shares every row of the menu receives from its owner. */
 export interface SessionMenuItemProps {
   /** The session the row belongs to. */
-  readonly sessionId: string
+  readonly sessionId: string;
   /** The menu's open-state pair; `setOpen(false)` dismisses the menu the row sits in. */
-  readonly useMenuOpenState: () => MenuOpenState
+  readonly useMenuOpenState: () => MenuOpenState;
 }
 
 /** The injected face of a preset row. */
 export interface PresetMenuItemInjected {
   /** The deferral length this row sets, in hours. */
-  readonly hours: number
+  readonly hours: number;
   /** Whether to draw the group hairline above the row. */
-  readonly separatorBefore: boolean
+  readonly separatorBefore: boolean;
   /**
    * Defer the row's session by {@link PresetMenuItemInjected.hours}.
    * @param sessionId - the session to defer.
    */
-  readonly snooze: (sessionId: string) => void
+  readonly snooze: (sessionId: string) => void;
 }
 
 /**
@@ -43,31 +43,35 @@ export interface PresetMenuItemInjected {
  * @returns the menu row.
  */
 export function PresetMenuItem({
-  sessionId, useMenuOpenState, hours, separatorBefore, snooze,
+  sessionId,
+  useMenuOpenState,
+  hours,
+  separatorBefore,
+  snooze,
 }: SessionMenuItemProps & PresetMenuItemInjected): ReactNode {
-  const [, setMenuOpen] = useMenuOpenState()
+  const [, setMenuOpen] = useMenuOpenState();
   return (
     <MenuItemButton
       separatorBefore={separatorBefore}
       onSelect={() => {
-        setMenuOpen(false)
-        snooze(sessionId)
+        setMenuOpen(false);
+        snooze(sessionId);
       }}
     >
       {presetLabel(hours)}
     </MenuItemButton>
-  )
+  );
 }
 
 /** The injected face of the custom row. */
 export interface CustomMenuItemInjected {
   /** Whether to draw the group hairline above the row. */
-  readonly separatorBefore: boolean
+  readonly separatorBefore: boolean;
   /**
    * Open the custom-duration dialog for the row's session.
    * @param sessionId - the session the dialog collects a duration for.
    */
-  readonly openCustom: (sessionId: string) => void
+  readonly openCustom: (sessionId: string) => void;
 }
 
 /**
@@ -76,20 +80,23 @@ export interface CustomMenuItemInjected {
  * @returns the menu row.
  */
 export function CustomMenuItem({
-  sessionId, useMenuOpenState, separatorBefore, openCustom,
+  sessionId,
+  useMenuOpenState,
+  separatorBefore,
+  openCustom,
 }: SessionMenuItemProps & CustomMenuItemInjected): ReactNode {
-  const [, setMenuOpen] = useMenuOpenState()
+  const [, setMenuOpen] = useMenuOpenState();
   return (
     <MenuItemButton
       separatorBefore={separatorBefore}
       onSelect={() => {
-        setMenuOpen(false)
-        openCustom(sessionId)
+        setMenuOpen(false);
+        openCustom(sessionId);
       }}
     >
       {customLabel()}
     </MenuItemButton>
-  )
+  );
 }
 
 /** The injected face of the cancel row. */
@@ -98,15 +105,15 @@ export interface CancelMenuItemInjected {
    * Drop the row's session's deferral.
    * @param sessionId - the session to release.
    */
-  readonly unsnooze: (sessionId: string) => void
+  readonly unsnooze: (sessionId: string) => void;
 }
 
 /** The live sources the cancel row selects from. */
 export interface CancelMenuItemHooks {
   /** Selector hook bound from the registration's `hooks.snoozeState` source: this plugin's records. */
-  readonly useSnoozeState: <S>(select: (state: SnoozeState) => S) => S
+  readonly useSnoozeState: <S>(select: (state: SnoozeState) => S) => S;
   /** Selector hook bound from the registration's `hooks.sessionList` source: the session list's row activity. */
-  readonly useSessionList: <S>(select: (list: SessionListStateLike) => S) => S
+  readonly useSessionList: <S>(select: (list: SessionListStateLike) => S) => S;
 }
 
 /**
@@ -117,21 +124,25 @@ export interface CancelMenuItemHooks {
  * @returns the menu row, or null while the deferral no longer holds.
  */
 export function CancelMenuItem({
-  sessionId, useMenuOpenState, useSnoozeState, useSessionList, unsnooze,
+  sessionId,
+  useMenuOpenState,
+  useSnoozeState,
+  useSessionList,
+  unsnooze,
 }: SessionMenuItemProps & CancelMenuItemInjected & CancelMenuItemHooks): ReactNode {
-  const [, setMenuOpen] = useMenuOpenState()
-  const record = useSnoozeState(state => state.records[sessionId])
-  const updatedAt = useSessionList(list => list.byId[sessionId]?.updatedAt)
-  if (!cancelApplies(record, updatedAt)) return null
+  const [, setMenuOpen] = useMenuOpenState();
+  const record = useSnoozeState((state) => state.records[sessionId]);
+  const updatedAt = useSessionList((list) => list.byId[sessionId]?.updatedAt);
+  if (!cancelApplies(record, updatedAt)) return null;
   return (
     <MenuItemButton
       separatorBefore
       onSelect={() => {
-        setMenuOpen(false)
-        unsnooze(sessionId)
+        setMenuOpen(false);
+        unsnooze(sessionId);
       }}
     >
       {cancelLabel(record, Date.now())}
     </MenuItemButton>
-  )
+  );
 }

@@ -12,13 +12,13 @@
  * The host half reads no request data and no user content: the script is a
  * constant, and the browser resolves the reader's own stored choice.
  */
-import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-host-webserver'
-import { deploymentBootScript } from './boot.ts'
-import { deploymentStyle } from './palette.ts'
+import type { Context } from "@deepseek-ai/cordis";
+import type {} from "@deepseek-ai/dsh-host-webserver";
+import { deploymentBootScript } from "./boot.ts";
+import { deploymentStyle } from "./palette.ts";
 
 /** Plugin name; the bundle patch mounts this row. */
-export const name = 'dsh-deployment-skin'
+export const name = "dsh-deployment-skin";
 
 /**
  * Contribute the deployment stylesheet and the pre-plugin boot script to
@@ -26,10 +26,10 @@ export const name = 'dsh-deployment-skin'
  * @param ctx - host context serving browser pages.
  */
 export function apply(ctx: Context): void {
-  ctx.on('webserver/index-inject', (table) => {
+  ctx.on("webserver/index-inject", (table) => {
     table.push(
-      { kind: 'style', text: deploymentStyle() },
-      { kind: 'script', placement: 'body', text: deploymentBootScript() },
-    )
-  })
+      { kind: "style", text: deploymentStyle() },
+      { kind: "script", placement: "body", text: deploymentBootScript() },
+    );
+  });
 }

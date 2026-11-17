@@ -10,26 +10,26 @@
 
 /** One arXiv Atom `<entry>` after `fast-xml-parser` has parsed the feed. */
 export interface ArxivEntry {
-  id?: string
-  title?: string
-  summary?: string
-  published?: string
+  id?: string;
+  title?: string;
+  summary?: string;
+  published?: string;
 }
 
 /** The parsed arXiv Atom feed envelope (one `<entry>` parses as an object, many as an array). */
 export interface ArxivFeed {
-  feed?: { entry?: ArxivEntry[] | ArxivEntry } | null
+  feed?: { entry?: ArxivEntry[] | ArxivEntry } | null;
 }
 
 /** One Semantic Scholar paper from `/paper/search`'s `data[]`. */
 export interface S2Paper {
-  title?: string | null
-  abstract?: string | null
-  url?: string | null
-  publicationDate?: string | null
+  title?: string | null;
+  abstract?: string | null;
+  url?: string | null;
+  publicationDate?: string | null;
 }
 
 /** Semantic Scholar `/paper/search` response envelope. */
 export interface S2SearchResponse {
-  data?: S2Paper[] | null
+  data?: S2Paper[] | null;
 }

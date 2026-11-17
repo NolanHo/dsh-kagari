@@ -26,18 +26,18 @@
  * @module dsh-lark-channel/observe
  */
 
-import { chmodSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import type { MentionInfo } from '@larksuite/channel'
+import { chmodSync } from "node:fs";
+import { createRequire } from "node:module";
+import type { MentionInfo } from "@larksuite/channel";
 
 /**
  * Resolver for the driver, anchored to this module's own URL so the bundle
  * resolves it wherever it is installed.
  */
-const requireFromHere = createRequire(import.meta.url)
+const requireFromHere = createRequire(import.meta.url);
 
 /** Content budget a store keeps when a deployment names none. */
-export const DEFAULT_MAX_CONTENT_CHARS = 4000
+export const DEFAULT_MAX_CONTENT_CHARS = 4000;
 
 /**
  * How much of a room's tail {@link ObserveStore.recent} reads when a caller
@@ -48,7 +48,7 @@ export const DEFAULT_MAX_CONTENT_CHARS = 4000
  * for months — other rooms, and this room's older messages — is never walked to
  * answer a turn.
  */
-const DEFAULT_RECENT_LIMIT = 50
+const DEFAULT_RECENT_LIMIT = 50;
 
 /**
  * How many rooms {@link ObserveStore.rooms} lists when a caller names no
@@ -59,10 +59,10 @@ const DEFAULT_RECENT_LIMIT = 50
  * works from — a room missing from it is a room nobody reports on — and each
  * room the pass then reads is bounded on its own.
  */
-const DEFAULT_ROOMS_LIMIT = 200
+const DEFAULT_ROOMS_LIMIT = 200;
 
 /** Which way one stored message went: into the room, or out of it as a delivery. */
-export type MessageDirection = 'in' | 'out'
+export type MessageDirection = "in" | "out";
 
 /**
  * One collected message, as the store hands it back.
@@ -74,36 +74,36 @@ export type MessageDirection = 'in' | 'out'
  */
 export interface ObservedRecord {
   /** The platform's message id; the primary key, so a redelivery cannot double a row. */
-  messageId: string
-  chatId: string
-  chatType: string | null
-  threadId: string | null
-  rootId: string | null
+  messageId: string;
+  chatId: string;
+  chatType: string | null;
+  threadId: string | null;
+  rootId: string | null;
   /** The message this one replies to; `replyToMessageId` on the way in. */
-  parentId: string | null
-  senderId: string | null
-  senderName: string | null
-  senderType: string | null
+  parentId: string | null;
+  senderId: string | null;
+  senderName: string | null;
+  senderType: string | null;
   /** When the message was sent, as the platform reported it (`createTime`). */
-  createTime: number
+  createTime: number;
   /** The text as collected, already cut to the store's budget. */
-  content: string
+  content: string;
   /** The message's raw content type (`text`, `post`, …) as the transport named it. */
-  rawType: string | null
+  rawType: string | null;
   /** One entry per mention: the open id when the platform sent one, else a name or a key. */
-  mentions: string[]
+  mentions: string[];
   /**
    * `'in'` when a person or another bot sent it into the room, `'out'` when
    * this assistant delivered it. What tells a merged transcript's directions
    * apart without either reader inferring it from the room.
    */
-  direction: MessageDirection
+  direction: MessageDirection;
   /**
    * Inbound only: the message asked this bot something rather than being
    * collected beside it. Meaning "admitted to a turn", never "contained an
    * `@`" — a direct message and a group mention are the same thing here.
    */
-  addressed: boolean
+  addressed: boolean;
   /**
    * The message was sent by a bot rather than a person.
    *
@@ -111,13 +111,13 @@ export interface ObservedRecord {
    * inbound row with this flag is another bot's message in the room, kept
    * distinguishable so the memory pass can leave machine talk out.
    */
-  senderIsBot: boolean
+  senderIsBot: boolean;
   /** When THIS process wrote the row — the message's own clock is {@link ObservedRecord.createTime}. */
-  ingestedAt: number
+  ingestedAt: number;
   /** When a memory pass took the row, or null while it is still pending. */
-  processedAt: number | null
+  processedAt: number | null;
   /** The batch that took the row, when one did. */
-  batchId: string | null
+  batchId: string | null;
 }
 
 /**
@@ -136,34 +136,34 @@ export interface ObservedRecord {
  */
 export interface PersistedMessage {
   /** The platform's message id. */
-  readonly messageId: string
-  readonly chatId: string
+  readonly messageId: string;
+  readonly chatId: string;
   /** The message's own text: for a delivery, what the room received. */
-  readonly content: string
+  readonly content: string;
   /** When the message was sent: the platform's clock inbound, this process's outbound. */
-  readonly createTime: number
-  readonly chatType?: string | undefined
-  readonly threadId?: string | undefined
-  readonly rootId?: string | undefined
+  readonly createTime: number;
+  readonly chatType?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly rootId?: string | undefined;
   /** The message this one replies to; `replyToMessageId` on the way in. */
-  readonly replyToMessageId?: string | undefined
-  readonly senderId?: string | undefined
-  readonly senderName?: string | undefined
-  readonly senderType?: string | undefined
-  readonly rawContentType?: string | undefined
-  readonly mentions?: readonly MentionInfo[] | undefined
+  readonly replyToMessageId?: string | undefined;
+  readonly senderId?: string | undefined;
+  readonly senderName?: string | undefined;
+  readonly senderType?: string | undefined;
+  readonly rawContentType?: string | undefined;
+  readonly mentions?: readonly MentionInfo[] | undefined;
   /** Absent means the message came in, which is what every row meant before the column existed. */
-  readonly direction?: MessageDirection | undefined
+  readonly direction?: MessageDirection | undefined;
   /** Absent means nobody addressed the bot. Inbound only; an outbound row is never addressed. */
-  readonly addressed?: boolean | undefined
+  readonly addressed?: boolean | undefined;
   /** Absent means the row is not this assistant's delivery. */
-  readonly senderIsBot?: boolean | undefined
+  readonly senderIsBot?: boolean | undefined;
   /**
    * The platform's own JSON for this message, kept verbatim
    * (`docs/m5-ingest-queue-spec.md` §4.1). Absent when the transport did not
    * attach it — the resulting row is still a transcript row, just a poorer one.
    */
-  readonly rawPayload?: string | undefined
+  readonly rawPayload?: string | undefined;
 }
 
 /**
@@ -173,10 +173,10 @@ export interface PersistedMessage {
  * lease is minutes), and an owner name that two boots share would let the older
  * process report on the newer one's claim.
  */
-export const DEFAULT_CLAIM_OWNER = `dsh-lark-channel:${process.pid}`
+export const DEFAULT_CLAIM_OWNER = `dsh-lark-channel:${process.pid}`;
 
 /** What {@link ObserveStore.persist} did with one message. */
-export type PersistOutcome = 'inserted' | 'duplicate' | 'skipped'
+export type PersistOutcome = "inserted" | "duplicate" | "skipped";
 
 /**
  * The store's tables and the two indexes its own reads need. `IF NOT EXISTS`
@@ -249,7 +249,7 @@ CREATE TABLE IF NOT EXISTS cursors (
   window_start     INTEGER,
   updated_at       INTEGER NOT NULL
 );
-`
+`;
 
 /**
  * The columns the transcript adds to a file written before it existed, in the
@@ -261,10 +261,10 @@ CREATE TABLE IF NOT EXISTS cursors (
  * fresh `CREATE TABLE` above carries the same three.
  */
 const TRANSCRIPT_COLUMNS: readonly { readonly name: string; readonly declaration: string }[] = [
-  { name: 'direction', declaration: "TEXT NOT NULL DEFAULT 'in'" },
-  { name: 'addressed', declaration: 'INTEGER NOT NULL DEFAULT 0' },
-  { name: 'sender_is_bot', declaration: 'INTEGER NOT NULL DEFAULT 0' },
-]
+  { name: "direction", declaration: "TEXT NOT NULL DEFAULT 'in'" },
+  { name: "addressed", declaration: "INTEGER NOT NULL DEFAULT 0" },
+  { name: "sender_is_bot", declaration: "INTEGER NOT NULL DEFAULT 0" },
+];
 
 /**
  * The columns M5 adds on top of the transcript, in the order
@@ -277,16 +277,16 @@ const TRANSCRIPT_COLUMNS: readonly { readonly name: string; readonly declaration
  * work. The rest describe one claim attempt.
  */
 const CAPTURE_COLUMNS: readonly { readonly name: string; readonly declaration: string }[] = [
-  { name: 'raw_payload', declaration: 'TEXT' },
-  { name: 'state', declaration: 'TEXT' },
-  { name: 'attempts', declaration: 'INTEGER NOT NULL DEFAULT 0' },
-  { name: 'claimed_at', declaration: 'INTEGER' },
-  { name: 'claimed_by', declaration: 'TEXT' },
-  { name: 'decided_at', declaration: 'INTEGER' },
-  { name: 'reply_kind', declaration: 'TEXT' },
-  { name: 'reply_reason', declaration: 'TEXT' },
-  { name: 'reply_message_id', declaration: 'TEXT' },
-]
+  { name: "raw_payload", declaration: "TEXT" },
+  { name: "state", declaration: "TEXT" },
+  { name: "attempts", declaration: "INTEGER NOT NULL DEFAULT 0" },
+  { name: "claimed_at", declaration: "INTEGER" },
+  { name: "claimed_by", declaration: "TEXT" },
+  { name: "decided_at", declaration: "INTEGER" },
+  { name: "reply_kind", declaration: "TEXT" },
+  { name: "reply_reason", declaration: "TEXT" },
+  { name: "reply_message_id", declaration: "TEXT" },
+];
 
 /**
  * The columns M5 added to `cursors` after the table first shipped.
@@ -297,17 +297,19 @@ const CAPTURE_COLUMNS: readonly { readonly name: string; readonly declaration: s
  * a store that cannot open takes the whole bridge with it.
  */
 const CURSOR_COLUMNS: readonly { readonly name: string; readonly declaration: string }[] = [
-  { name: 'page_token', declaration: 'TEXT' },
-  { name: 'window_start', declaration: 'INTEGER' },
-]
+  { name: "page_token", declaration: "TEXT" },
+  { name: "window_start", declaration: "INTEGER" },
+];
 
 /** Every column of a record, in the order the statements below bind them. */
-const COLUMNS = 'message_id, chat_id, chat_type, thread_id, root_id, parent_id, sender_id, '
-  + 'sender_name, sender_type, create_time, content, raw_type, mentions, ingested_at, '
-  + 'processed_at, batch_id, direction, addressed, sender_is_bot, raw_payload, state'
+const COLUMNS =
+  "message_id, chat_id, chat_type, thread_id, root_id, parent_id, sender_id, " +
+  "sender_name, sender_type, create_time, content, raw_type, mentions, ingested_at, " +
+  "processed_at, batch_id, direction, addressed, sender_is_bot, raw_payload, state";
 
 /** Where one room's last catch-up pass stopped, including an unfinished page walk. */
-const SELECT_CURSOR = 'SELECT last_create_time, last_message_id, page_token, window_start FROM cursors WHERE chat_id = ?'
+const SELECT_CURSOR =
+  "SELECT last_create_time, last_message_id, page_token, window_start FROM cursors WHERE chat_id = ?";
 /**
  * Record a room's newest processed message.
  *
@@ -329,7 +331,7 @@ const UPSERT_CURSOR = `INSERT INTO cursors
     -- can say.
     page_token = COALESCE(excluded.page_token, CASE WHEN excluded.last_create_time >= cursors.last_create_time THEN NULL ELSE cursors.page_token END),
     window_start = CASE WHEN excluded.page_token IS NOT NULL THEN excluded.window_start ELSE NULL END,
-    updated_at = excluded.updated_at`
+    updated_at = excluded.updated_at`;
 
 /**
  * Give one stored row the raw payload a later pass recovered.
@@ -338,13 +340,14 @@ const UPSERT_CURSOR = `INSERT INTO cursors
  * and a history item is a different shape of the same message — replacing one
  * with the other would make the column's meaning depend on which pass ran last.
  */
-const UPDATE_RAW = 'UPDATE observed SET raw_payload = ? WHERE message_id = ? AND raw_payload IS NULL'
+const UPDATE_RAW =
+  "UPDATE observed SET raw_payload = ? WHERE message_id = ? AND raw_payload IS NULL";
 
 /** Work rows old enough to claim, oldest first. */
 const SELECT_WORK = `SELECT * FROM observed
   WHERE state = 'pending' AND create_time < COALESCE(?, 9223372036854775807)
   ORDER BY create_time ASC, message_id ASC
-  LIMIT ?`
+  LIMIT ?`;
 
 /**
  * A claim whose owner stopped reporting is not a claim any more.
@@ -356,39 +359,41 @@ const SELECT_WORK = `SELECT * FROM observed
  */
 const REQUEUE_EXPIRED = `UPDATE observed
   SET state = 'pending', claimed_at = NULL, claimed_by = NULL
-  WHERE state = 'claimed' AND claimed_at IS NOT NULL AND claimed_at < ?`
+  WHERE state = 'claimed' AND claimed_at IS NOT NULL AND claimed_at < ?`;
 
 /** A requeued row that has spent its attempts is a failure, not more work. */
 const EXPIRE_ATTEMPTS = `UPDATE observed
   SET state = 'failed', reply_reason = COALESCE(reply_reason, 'lease expired')
-  WHERE state = 'pending' AND attempts >= ?`
+  WHERE state = 'pending' AND attempts >= ?`;
 
 /** Take one row for this owner. */
 const CLAIM_ROW = `UPDATE observed
   SET state = 'claimed', claimed_at = ?, claimed_by = ?, attempts = attempts + 1
-  WHERE message_id = ? AND state = 'pending'`
+  WHERE message_id = ? AND state = 'pending'`;
 
 /** Record the outcome of a claim: the agent looked at it. */
 const COMPLETE_ROW = `UPDATE observed
   SET state = 'done', decided_at = ?, reply_kind = ?, reply_reason = ?, reply_message_id = ?
-  WHERE message_id = ? AND state = 'claimed' AND claimed_by = ?`
+  WHERE message_id = ? AND state = 'claimed' AND claimed_by = ?`;
 
 /** Give a claim back, or end it after the last attempt. */
 const FAIL_ROW = `UPDATE observed
   SET state = ?, claimed_at = NULL, claimed_by = NULL, reply_reason = ?
-  WHERE message_id = ? AND state = 'claimed' AND claimed_by = ?`
+  WHERE message_id = ? AND state = 'claimed' AND claimed_by = ?`;
 
 /** Record one message the live path deliberately did not store. */
-const INSERT_SEEN = 'INSERT OR IGNORE INTO seen (message_id, chat_id, reason, seen_at) VALUES (?, ?, ?, ?)'
+const INSERT_SEEN =
+  "INSERT OR IGNORE INTO seen (message_id, chat_id, reason, seen_at) VALUES (?, ?, ?, ?)";
 
 /** Whether the live path already dealt with one message. */
-const SELECT_SEEN = 'SELECT 1 AS hit FROM seen WHERE message_id = ?'
+const SELECT_SEEN = "SELECT 1 AS hit FROM seen WHERE message_id = ?";
 
 /** Forget the seen records of messages older than a cutoff. */
-const PRUNE_SEEN = 'DELETE FROM seen WHERE seen_at < ?'
+const PRUNE_SEEN = "DELETE FROM seen WHERE seen_at < ?";
 
 /** The anchor message, when it belongs to the room being read. */
-const SELECT_ANCHOR = 'SELECT create_time, message_id FROM observed WHERE chat_id = ? AND message_id = ?'
+const SELECT_ANCHOR =
+  "SELECT create_time, message_id FROM observed WHERE chat_id = ? AND message_id = ?";
 
 /** The messages a room said before one message, newest last. */
 const SELECT_AROUND_BEFORE = `SELECT * FROM observed
@@ -396,7 +401,7 @@ const SELECT_AROUND_BEFORE = `SELECT * FROM observed
     AND (create_time < COALESCE((SELECT create_time FROM observed WHERE chat_id = ? AND message_id = ?), 0)
       OR (create_time = COALESCE((SELECT create_time FROM observed WHERE chat_id = ? AND message_id = ?), 0)
         AND message_id <= ?))
-  ORDER BY create_time DESC, message_id DESC LIMIT ?`
+  ORDER BY create_time DESC, message_id DESC LIMIT ?`;
 
 /** The messages a room said after one message, oldest first. */
 const SELECT_AROUND_AFTER = `SELECT * FROM observed
@@ -404,7 +409,7 @@ const SELECT_AROUND_AFTER = `SELECT * FROM observed
     AND (create_time > COALESCE((SELECT create_time FROM observed WHERE chat_id = ? AND message_id = ?), 0)
       OR (create_time = COALESCE((SELECT create_time FROM observed WHERE chat_id = ? AND message_id = ?), 0)
         AND message_id > ?))
-  ORDER BY create_time ASC, message_id ASC LIMIT ?`
+  ORDER BY create_time ASC, message_id ASC LIMIT ?`;
 
 /**
  * Claim one named row: the reply path already holds this message in hand and
@@ -412,30 +417,32 @@ const SELECT_AROUND_AFTER = `SELECT * FROM observed
  */
 const CLAIM_ONE = `UPDATE observed
   SET state = 'claimed', claimed_at = ?, claimed_by = ?, attempts = attempts + 1
-  WHERE message_id = ? AND state = 'pending'`
+  WHERE message_id = ? AND state = 'pending'`;
 
 /** Drop the raw payloads older than a cutoff; the rows and their text stay. */
 const PRUNE_RAW = `UPDATE observed SET raw_payload = NULL
-  WHERE raw_payload IS NOT NULL AND create_time < ?`
+  WHERE raw_payload IS NOT NULL AND create_time < ?`;
 
 /**
  * A redelivered message is the ordinary case rather than an error: Feishu
  * delivers at least once, so the insert that loses the race reports zero
  * changes and the caller hears `duplicate` instead of a constraint failure.
  */
-const INSERT_ROW = `INSERT OR IGNORE INTO observed (${COLUMNS})`
-  + ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)'
+const INSERT_ROW =
+  `INSERT OR IGNORE INTO observed (${COLUMNS})` +
+  " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)";
 
 /** The index entry for one row; only ever written together with the row. */
-const INSERT_INDEX = 'INSERT INTO observed_fts(message_id, chat_id, content) VALUES (?, ?, ?)'
+const INSERT_INDEX = "INSERT INTO observed_fts(message_id, chat_id, content) VALUES (?, ?, ?)";
 
 /**
  * What a memory pass has not taken yet, oldest arrival first: the queue's
  * order is when this process heard the message, which is the order a batch
  * wants to work through.
  */
-const SELECT_PENDING = `SELECT ${COLUMNS} FROM observed WHERE processed_at IS NULL`
-  + ' ORDER BY ingested_at, message_id LIMIT ?'
+const SELECT_PENDING =
+  `SELECT ${COLUMNS} FROM observed WHERE processed_at IS NULL` +
+  " ORDER BY ingested_at, message_id LIMIT ?";
 
 /**
  * A substring of what was collected, newest message first. The FTS table is
@@ -443,10 +450,11 @@ const SELECT_PENDING = `SELECT ${COLUMNS} FROM observed WHERE processed_at IS NU
  * `message_id`, `chat_id`, and `content`, and an unqualified join would make
  * every one of those an ambiguous column.
  */
-const SELECT_SEARCH = `SELECT ${COLUMNS} FROM observed WHERE message_id IN`
-  + ' (SELECT message_id FROM observed_fts WHERE observed_fts MATCH ?)'
-  + ' AND (? IS NULL OR chat_id = ?)'
-  + ' ORDER BY create_time DESC, message_id LIMIT ?'
+const SELECT_SEARCH =
+  `SELECT ${COLUMNS} FROM observed WHERE message_id IN` +
+  " (SELECT message_id FROM observed_fts WHERE observed_fts MATCH ?)" +
+  " AND (? IS NULL OR chat_id = ?)" +
+  " ORDER BY create_time DESC, message_id LIMIT ?";
 
 /**
  * One room's newest rows, the way a reader wants them.
@@ -465,11 +473,12 @@ const SELECT_SEARCH = `SELECT ${COLUMNS} FROM observed WHERE message_id IN`
  * `exclusion()` is what keeps a non-string out of that array, because a JSON
  * null would make `NOT IN` answer NULL for every row and empty the room.
  */
-const SELECT_RECENT = `SELECT ${COLUMNS} FROM (SELECT ${COLUMNS} FROM observed`
-  + ' WHERE chat_id = ? AND (? IS NULL OR create_time >= ?)'
-  + ' AND message_id NOT IN (SELECT value FROM json_each(?))'
-  + ' ORDER BY create_time DESC, message_id DESC LIMIT ?)'
-  + ' ORDER BY create_time, message_id'
+const SELECT_RECENT =
+  `SELECT ${COLUMNS} FROM (SELECT ${COLUMNS} FROM observed` +
+  " WHERE chat_id = ? AND (? IS NULL OR create_time >= ?)" +
+  " AND message_id NOT IN (SELECT value FROM json_each(?))" +
+  " ORDER BY create_time DESC, message_id DESC LIMIT ?)" +
+  " ORDER BY create_time, message_id";
 
 /**
  * The rooms the store has rows for, the way a reporting pass lists them.
@@ -483,18 +492,20 @@ const SELECT_RECENT = `SELECT ${COLUMNS} FROM (SELECT ${COLUMNS} FROM observed`
  * bound sits in the `WHERE`, so a room whose rows are all older than it leaves
  * the answer altogether — which is not the same as a room with a zero count.
  */
-const SELECT_ROOMS = 'SELECT observed.chat_id AS chat_id, COUNT(*) AS row_count,'
-  + ' MAX(observed.create_time) AS last_at,'
-  + ' (SELECT newest.chat_type FROM observed AS newest'
-  + ' WHERE newest.chat_id = observed.chat_id'
-  + ' ORDER BY newest.create_time DESC, newest.message_id DESC LIMIT 1) AS chat_type'
-  + ' FROM observed WHERE (? IS NULL OR observed.create_time >= ?)'
-  + ' GROUP BY observed.chat_id ORDER BY last_at DESC, observed.chat_id LIMIT ?'
+const SELECT_ROOMS =
+  "SELECT observed.chat_id AS chat_id, COUNT(*) AS row_count," +
+  " MAX(observed.create_time) AS last_at," +
+  " (SELECT newest.chat_type FROM observed AS newest" +
+  " WHERE newest.chat_id = observed.chat_id" +
+  " ORDER BY newest.create_time DESC, newest.message_id DESC LIMIT 1) AS chat_type" +
+  " FROM observed WHERE (? IS NULL OR observed.create_time >= ?)" +
+  " GROUP BY observed.chat_id ORDER BY last_at DESC, observed.chat_id LIMIT ?";
 
 /** One row of aggregates, so the three counters cannot disagree about the file. */
-const SELECT_STATUS = 'SELECT (SELECT COUNT(*) FROM observed) AS total,'
-  + ' (SELECT COUNT(*) FROM observed WHERE processed_at IS NULL) AS pending,'
-  + ' (SELECT MAX(ingested_at) FROM observed) AS last_ingested_at'
+const SELECT_STATUS =
+  "SELECT (SELECT COUNT(*) FROM observed) AS total," +
+  " (SELECT COUNT(*) FROM observed WHERE processed_at IS NULL) AS pending," +
+  " (SELECT MAX(ingested_at) FROM observed) AS last_ingested_at";
 
 /**
  * Put one message out of the queue, naming the batch that took it. The first
@@ -502,14 +513,15 @@ const SELECT_STATUS = 'SELECT (SELECT COUNT(*) FROM observed) AS total,'
  * message is not a second processing, and provenance that a later mark could
  * rewrite would say the row was taken by whoever asked last.
  */
-const MARK_PROCESSED = 'UPDATE observed SET processed_at = COALESCE(processed_at, ?),'
-  + ' batch_id = COALESCE(batch_id, ?) WHERE message_id = ?'
+const MARK_PROCESSED =
+  "UPDATE observed SET processed_at = COALESCE(processed_at, ?)," +
+  " batch_id = COALESCE(batch_id, ?) WHERE message_id = ?";
 
 /** A value one SQLite column holds, as the driver reports it. */
-type SqlValue = null | number | bigint | string | Uint8Array
+type SqlValue = null | number | bigint | string | Uint8Array;
 
 /** One row of `observed`, as {@link COLUMNS} selects it. */
-type ObservedRow = Record<string, SqlValue>
+type ObservedRow = Record<string, SqlValue>;
 
 /**
  * The slice of `node:sqlite`'s `DatabaseSync` this module uses.
@@ -521,16 +533,16 @@ type ObservedRow = Record<string, SqlValue>
  * require below. Only the calls this store makes are declared.
  */
 interface SqliteDatabase {
-  exec(sql: string): void
-  prepare(sql: string): SqliteStatement
-  close(): void
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+  close(): void;
 }
 
 /** The slice of `node:sqlite`'s `StatementSync` this module uses. */
 interface SqliteStatement {
-  run(...params: SqlValue[]): { changes: number | bigint }
-  all(...params: SqlValue[]): ObservedRow[]
-  get(...params: SqlValue[]): ObservedRow | undefined
+  run(...params: SqlValue[]): { changes: number | bigint };
+  all(...params: SqlValue[]): ObservedRow[];
+  get(...params: SqlValue[]): ObservedRow | undefined;
 }
 
 /**
@@ -547,17 +559,20 @@ interface SqliteStatement {
  */
 function loadDriver(): new (path: string) => SqliteDatabase {
   try {
-    const driver = requireFromHere('node:sqlite') as { DatabaseSync?: new (path: string) => SqliteDatabase }
-    if (driver.DatabaseSync === undefined) throw new Error('the module carries no DatabaseSync export')
-    return driver.DatabaseSync
+    const driver = requireFromHere("node:sqlite") as {
+      DatabaseSync?: new (path: string) => SqliteDatabase;
+    };
+    if (driver.DatabaseSync === undefined)
+      throw new Error("the module carries no DatabaseSync export");
+    return driver.DatabaseSync;
   } catch (error) {
     // Wrapped, never swallowed: an operator who asked for collection needs to
     // hear which runtime provides the driver, not that a module was missing.
     throw new Error(
-      'lark-channel: observe mode needs the node:sqlite driver, which this Node runtime does not provide. '
-      + `Run Node 24 or newer, or Node 22 with --experimental-sqlite (${reason(error)}).`,
+      "lark-channel: observe mode needs the node:sqlite driver, which this Node runtime does not provide. " +
+        `Run Node 24 or newer, or Node 22 with --experimental-sqlite (${reason(error)}).`,
       { cause: error },
-    )
+    );
   }
 }
 
@@ -571,116 +586,116 @@ function loadDriver(): new (path: string) => SqliteDatabase {
  * lock outlives the call that took it.
  */
 export class ObserveStore {
-  private readonly db: SqliteDatabase
+  private readonly db: SqliteDatabase;
   /** Content budget in code points; see {@link truncate}. */
-  private readonly maxContentChars: number
-  private readonly insertSeen: SqliteStatement
-  private readonly selectSeen: SqliteStatement
-  private readonly pruneSeen: SqliteStatement
-  private readonly selectAnchor: SqliteStatement
-  private readonly selectAroundBefore: SqliteStatement
-  private readonly selectAroundAfter: SqliteStatement
-  private readonly pruneRawPayloads: SqliteStatement
-  private readonly claimOne: SqliteStatement
-  private readonly selectWork: SqliteStatement
-  private readonly requeueExpired: SqliteStatement
-  private readonly expireAttempts: SqliteStatement
-  private readonly claimRow: SqliteStatement
-  private readonly completeRow: SqliteStatement
-  private readonly failRow: SqliteStatement
-  private readonly selectCursor: SqliteStatement
-  private readonly upsertCursor: SqliteStatement
-  private readonly updateRaw: SqliteStatement
-  private readonly insertRow: SqliteStatement
-  private readonly insertIndex: SqliteStatement
-  private readonly selectPending: SqliteStatement
-  private readonly selectSearch: SqliteStatement
-  private readonly selectRecent: SqliteStatement
-  private readonly selectRooms: SqliteStatement
-  private readonly selectStatus: SqliteStatement
-  private readonly markRow: SqliteStatement
+  private readonly maxContentChars: number;
+  private readonly insertSeen: SqliteStatement;
+  private readonly selectSeen: SqliteStatement;
+  private readonly pruneSeen: SqliteStatement;
+  private readonly selectAnchor: SqliteStatement;
+  private readonly selectAroundBefore: SqliteStatement;
+  private readonly selectAroundAfter: SqliteStatement;
+  private readonly pruneRawPayloads: SqliteStatement;
+  private readonly claimOne: SqliteStatement;
+  private readonly selectWork: SqliteStatement;
+  private readonly requeueExpired: SqliteStatement;
+  private readonly expireAttempts: SqliteStatement;
+  private readonly claimRow: SqliteStatement;
+  private readonly completeRow: SqliteStatement;
+  private readonly failRow: SqliteStatement;
+  private readonly selectCursor: SqliteStatement;
+  private readonly upsertCursor: SqliteStatement;
+  private readonly updateRaw: SqliteStatement;
+  private readonly insertRow: SqliteStatement;
+  private readonly insertIndex: SqliteStatement;
+  private readonly selectPending: SqliteStatement;
+  private readonly selectSearch: SqliteStatement;
+  private readonly selectRecent: SqliteStatement;
+  private readonly selectRooms: SqliteStatement;
+  private readonly selectStatus: SqliteStatement;
+  private readonly markRow: SqliteStatement;
   /** `close()` is asked for twice in practice: once by the fiber, once by a caller unwinding. */
-  private closed = false
+  private closed = false;
 
   /**
    * Open (or create) one collection file.
    * @param options - `path` names the SQLite file; `maxContentChars` bounds what one row keeps.
    */
   constructor(options: { path: string; maxContentChars?: number }) {
-    this.maxContentChars = contentBudget(options.maxContentChars)
-    const Database = loadDriver()
+    this.maxContentChars = contentBudget(options.maxContentChars);
+    const Database = loadDriver();
     // Opening is what can fail without a handle to release; everything after it
     // runs under the catch below, because from here on there IS one.
-    const db = new Database(options.path)
-    this.db = db
+    const db = new Database(options.path);
+    this.db = db;
     try {
       // Tightened before anything is written, so the WAL sidecar this next
       // pragma may create inherits the same mode rather than the process umask's.
-      restrictToOwner(options.path)
+      restrictToOwner(options.path);
       // Two operators of one file are ordinary here — a memory pass reads through
       // its own connection while this one writes, and a second bot process may
       // collect into the same file. Without a busy timeout the losing writer
       // raises SQLITE_BUSY at once and the message it was carrying is lost
       // silently; with one it waits for the other writer to commit.
-      db.exec('PRAGMA busy_timeout = 5000')
+      db.exec("PRAGMA busy_timeout = 5000");
       try {
         // Readers never block this writer and a crash cannot leave a half-written
         // file behind. Best effort: a filesystem that cannot host a WAL — some
         // network mounts — keeps the rollback journal it already had, which is
         // slower under concurrency and no reason to refuse to collect.
-        db.exec('PRAGMA journal_mode = WAL')
+        db.exec("PRAGMA journal_mode = WAL");
       } catch {
         // Left in the journal mode the file already uses.
       }
-      db.exec(SCHEMA)
+      db.exec(SCHEMA);
       // Between the schema and the statements: a file written by an older
       // version has the table but not its transcript columns, and every
       // statement below names all three. `SCHEMA` itself is idempotent — the
       // `CREATE TABLE IF NOT EXISTS` cannot add a column to a table that
       // already exists — so this is the only place the file is brought forward.
-      migrateTranscriptColumns(db)
-      migrateCaptureColumns(db)
-      migrateCursors(db)
+      migrateTranscriptColumns(db);
+      migrateCaptureColumns(db);
+      migrateCursors(db);
       // After the migration, never before it: on a file written by an older
       // version the column this index names does not exist until the ALTERs
       // above have run, and `SCHEMA` is executed first.
-      db.exec('CREATE INDEX IF NOT EXISTS observed_claim ON observed(state, create_time)')
+      db.exec("CREATE INDEX IF NOT EXISTS observed_claim ON observed(state, create_time)");
       // A sidecar left behind by a boot that predates the line above is not
       // covered by it, and it carries the same messages the file does.
-      restrictToOwner(`${options.path}-wal`)
-      restrictToOwner(`${options.path}-shm`)
-      this.insertSeen = db.prepare(INSERT_SEEN)
-      this.selectSeen = db.prepare(SELECT_SEEN)
-      this.pruneSeen = db.prepare(PRUNE_SEEN)
-      this.selectAnchor = db.prepare(SELECT_ANCHOR)
-      this.selectAroundBefore = db.prepare(SELECT_AROUND_BEFORE)
-      this.selectAroundAfter = db.prepare(SELECT_AROUND_AFTER)
-      this.pruneRawPayloads = db.prepare(PRUNE_RAW)
-      this.claimOne = db.prepare(CLAIM_ONE)
-      this.selectWork = db.prepare(SELECT_WORK)
-      this.requeueExpired = db.prepare(REQUEUE_EXPIRED)
-      this.expireAttempts = db.prepare(EXPIRE_ATTEMPTS)
-      this.claimRow = db.prepare(CLAIM_ROW)
-      this.completeRow = db.prepare(COMPLETE_ROW)
-      this.failRow = db.prepare(FAIL_ROW)
-      this.selectCursor = db.prepare(SELECT_CURSOR)
-      this.upsertCursor = db.prepare(UPSERT_CURSOR)
-      this.updateRaw = db.prepare(UPDATE_RAW)
-      this.insertRow = db.prepare(INSERT_ROW)
-      this.insertIndex = db.prepare(INSERT_INDEX)
-      this.selectPending = db.prepare(SELECT_PENDING)
-      this.selectSearch = db.prepare(SELECT_SEARCH)
-      this.selectRecent = db.prepare(SELECT_RECENT)
-      this.selectRooms = db.prepare(SELECT_ROOMS)
-      this.selectStatus = db.prepare(SELECT_STATUS)
-      this.markRow = db.prepare(MARK_PROCESSED)
+      restrictToOwner(`${options.path}-wal`);
+      restrictToOwner(`${options.path}-shm`);
+      this.insertSeen = db.prepare(INSERT_SEEN);
+      this.selectSeen = db.prepare(SELECT_SEEN);
+      this.pruneSeen = db.prepare(PRUNE_SEEN);
+      this.selectAnchor = db.prepare(SELECT_ANCHOR);
+      this.selectAroundBefore = db.prepare(SELECT_AROUND_BEFORE);
+      this.selectAroundAfter = db.prepare(SELECT_AROUND_AFTER);
+      this.pruneRawPayloads = db.prepare(PRUNE_RAW);
+      this.claimOne = db.prepare(CLAIM_ONE);
+      this.selectWork = db.prepare(SELECT_WORK);
+      this.requeueExpired = db.prepare(REQUEUE_EXPIRED);
+      this.expireAttempts = db.prepare(EXPIRE_ATTEMPTS);
+      this.claimRow = db.prepare(CLAIM_ROW);
+      this.completeRow = db.prepare(COMPLETE_ROW);
+      this.failRow = db.prepare(FAIL_ROW);
+      this.selectCursor = db.prepare(SELECT_CURSOR);
+      this.upsertCursor = db.prepare(UPSERT_CURSOR);
+      this.updateRaw = db.prepare(UPDATE_RAW);
+      this.insertRow = db.prepare(INSERT_ROW);
+      this.insertIndex = db.prepare(INSERT_INDEX);
+      this.selectPending = db.prepare(SELECT_PENDING);
+      this.selectSearch = db.prepare(SELECT_SEARCH);
+      this.selectRecent = db.prepare(SELECT_RECENT);
+      this.selectRooms = db.prepare(SELECT_ROOMS);
+      this.selectStatus = db.prepare(SELECT_STATUS);
+      this.markRow = db.prepare(MARK_PROCESSED);
     } catch (error) {
       // A half-built store holds an open file: its schema or one of its
       // statements was refused, so nothing here is usable and the caller is
       // about to be told why. Left open, the handle would hold the file — and
       // its lock — for the life of a process that never got a store.
-      db.close()
-      throw error
+      db.close();
+      throw error;
     }
   }
 
@@ -698,16 +713,16 @@ export class ObserveStore {
    * @returns what happened to it.
    */
   persist(message: PersistedMessage): PersistOutcome {
-    const content = truncate(message.content, this.maxContentChars)
+    const content = truncate(message.content, this.maxContentChars);
     // Every stored row belongs to a room. The collector hands over the chat the
     // refusal named rather than the one the fetch reported, so this is never
     // the SDK's `''` in practice — but "in practice" is not an invariant, and a
     // row that slipped in without a room would be invisible to the chat filter
     // and unattributable in the file.
-    if (content === '' || message.messageId === '' || message.chatId === '') return 'skipped'
+    if (content === "" || message.messageId === "" || message.chatId === "") return "skipped";
     const mentions = JSON.stringify(
-      (message.mentions ?? []).map(mention => mention.openId ?? mention.name ?? mention.key),
-    )
+      (message.mentions ?? []).map((mention) => mention.openId ?? mention.name ?? mention.key),
+    );
     // The two flags of a row are decided here rather than trusted from the
     // caller, because only one of the two directions can mean either of them.
     // `addressed` is who the bot was asked by, and a delivery did not ask
@@ -715,46 +730,51 @@ export class ObserveStore {
     // row always has one, and an inbound row only when the platform says the
     // sender is a bot — another bot in the room, which `direction` alone would
     // report as a person.
-    const outbound = message.direction === 'out'
-    const addressed = !outbound && message.addressed === true
+    const outbound = message.direction === "out";
+    const addressed = !outbound && message.addressed === true;
     // A delivery of ours is a bot message by construction. An inbound message
     // is one only when the platform says so — another bot in the room — and
     // keeping that flag is what lets the memory pass leave it out.
-    const fromBot = message.senderIsBot === true || (outbound && message.senderIsBot !== false)
-    this.db.exec('BEGIN')
+    const fromBot = message.senderIsBot === true || (outbound && message.senderIsBot !== false);
+    this.db.exec("BEGIN");
     try {
-      const outcome: PersistOutcome = changed(this.insertRow.run(
-        message.messageId,
-        message.chatId,
-        textOrNull(message.chatType),
-        textOrNull(message.threadId),
-        textOrNull(message.rootId),
-        textOrNull(message.replyToMessageId),
-        textOrNull(message.senderId),
-        textOrNull(message.senderName),
-        textOrNull(message.senderType),
-        message.createTime,
-        content,
-        textOrNull(message.rawContentType),
-        mentions,
-        Date.now(),
-        outbound ? 'out' : 'in',
-        addressed ? 1 : 0,
-        fromBot ? 1 : 0,
-        message.rawPayload === undefined ? null : message.rawPayload,
-        // Only an addressed inbound message becomes work: unaddressed chatter
-        // is transcript, and a delivery never asks the bot anything
-        // (`docs/m5-ingest-queue-spec.md` §4.4).
-        !outbound && addressed ? 'pending' : null,
-      )) === 0 ? 'duplicate' : 'inserted'
+      const outcome: PersistOutcome =
+        changed(
+          this.insertRow.run(
+            message.messageId,
+            message.chatId,
+            textOrNull(message.chatType),
+            textOrNull(message.threadId),
+            textOrNull(message.rootId),
+            textOrNull(message.replyToMessageId),
+            textOrNull(message.senderId),
+            textOrNull(message.senderName),
+            textOrNull(message.senderType),
+            message.createTime,
+            content,
+            textOrNull(message.rawContentType),
+            mentions,
+            Date.now(),
+            outbound ? "out" : "in",
+            addressed ? 1 : 0,
+            fromBot ? 1 : 0,
+            message.rawPayload === undefined ? null : message.rawPayload,
+            // Only an addressed inbound message becomes work: unaddressed chatter
+            // is transcript, and a delivery never asks the bot anything
+            // (`docs/m5-ingest-queue-spec.md` §4.4).
+            !outbound && addressed ? "pending" : null,
+          ),
+        ) === 0
+          ? "duplicate"
+          : "inserted";
       // Committed together: a search hit whose row is missing would be a lie,
       // and a row nobody can find is a message the memory pass never sees.
-      if (outcome === 'inserted') this.insertIndex.run(message.messageId, message.chatId, content)
-      this.db.exec('COMMIT')
-      return outcome
+      if (outcome === "inserted") this.insertIndex.run(message.messageId, message.chatId, content);
+      this.db.exec("COMMIT");
+      return outcome;
     } catch (error) {
-      this.rollback()
-      throw error
+      this.rollback();
+      throw error;
     }
   }
 
@@ -765,7 +785,7 @@ export class ObserveStore {
    * @returns pending records, oldest arrival first.
    */
   pending(limit?: number): ObservedRecord[] {
-    return this.selectPending.all(rowBudget(limit)).map(toRecord)
+    return this.selectPending.all(rowBudget(limit)).map(toRecord);
   }
 
   /**
@@ -781,8 +801,10 @@ export class ObserveStore {
    * @returns matching records, newest message first.
    */
   search(query: string, options: { chatId?: string; limit?: number } = {}): ObservedRecord[] {
-    const chatId = options.chatId ?? null
-    return this.selectSearch.all(phrase(query), chatId, chatId, rowBudget(options.limit)).map(toRecord)
+    const chatId = options.chatId ?? null;
+    return this.selectSearch
+      .all(phrase(query), chatId, chatId, rowBudget(options.limit))
+      .map(toRecord);
   }
 
   /**
@@ -819,14 +841,20 @@ export class ObserveStore {
     chatId: string,
     options: { limit?: number; sinceMs?: number; exclude?: readonly string[] } = {},
   ): ObservedRecord[] {
-    const since = options.sinceMs
+    const since = options.sinceMs;
     // A bound that cannot be honoured widens to no bound instead of narrowing
     // to none: "before everything" is not what a caller asking without a usable
     // number meant. The `? IS NULL` test is what carries that absence into SQL.
-    const bound = since === undefined || !Number.isFinite(since) ? null : since
+    const bound = since === undefined || !Number.isFinite(since) ? null : since;
     return this.selectRecent
-      .all(chatId, bound, bound, exclusion(options.exclude), rowBudget(options.limit ?? DEFAULT_RECENT_LIMIT))
-      .map(toRecord)
+      .all(
+        chatId,
+        bound,
+        bound,
+        exclusion(options.exclude),
+        rowBudget(options.limit ?? DEFAULT_RECENT_LIMIT),
+      )
+      .map(toRecord);
   }
 
   /**
@@ -849,14 +877,14 @@ export class ObserveStore {
   rooms(
     options: { limit?: number; sinceMs?: number } = {},
   ): { chatId: string; chatType: string; lastAt: number; rows: number }[] {
-    const since = options.sinceMs
+    const since = options.sinceMs;
     // Read exactly as `recent()` reads one: a bound that cannot be honoured
     // widens to no bound instead of narrowing to none, and a budget the store
     // cannot honour is answered with no rooms rather than handed to SQLite,
     // whose own reading of a negative `LIMIT` is "every room".
-    const bound = since === undefined || !Number.isFinite(since) ? null : since
-    const limit = options.limit === undefined ? DEFAULT_ROOMS_LIMIT : rowBudget(options.limit)
-    return this.selectRooms.all(bound, bound, limit).map(toRoomAggregate)
+    const bound = since === undefined || !Number.isFinite(since) ? null : since;
+    const limit = options.limit === undefined ? DEFAULT_ROOMS_LIMIT : rowBudget(options.limit);
+    return this.selectRooms.all(bound, bound, limit).map(toRoomAggregate);
   }
 
   /**
@@ -868,17 +896,17 @@ export class ObserveStore {
    *   `processed_at` and `batch_id` of the batch that took it first.
    */
   markProcessed(ids: readonly string[], batchId: string): number {
-    if (ids.length === 0) return 0
-    const processedAt = Date.now()
-    this.db.exec('BEGIN')
+    if (ids.length === 0) return 0;
+    const processedAt = Date.now();
+    this.db.exec("BEGIN");
     try {
-      let marked = 0
-      for (const id of ids) marked += changed(this.markRow.run(processedAt, batchId, id))
-      this.db.exec('COMMIT')
-      return marked
+      let marked = 0;
+      for (const id of ids) marked += changed(this.markRow.run(processedAt, batchId, id));
+      this.db.exec("COMMIT");
+      return marked;
     } catch (error) {
-      this.rollback()
-      throw error
+      this.rollback();
+      throw error;
     }
   }
 
@@ -897,20 +925,20 @@ export class ObserveStore {
     // An anchor from another room is not a hit, and neither is one this store
     // never collected: answering with the room's tail would be a different read
     // than the caller asked for, dressed as the one it wanted.
-    if (this.selectAnchor.get(chatId, messageId) === undefined) return []
-    const budget = Math.max(Math.floor(limit), 1)
-    const before = Math.ceil(budget / 2)
-    const after = Math.max(budget - before, 0)
+    if (this.selectAnchor.get(chatId, messageId) === undefined) return [];
+    const budget = Math.max(Math.floor(limit), 1);
+    const before = Math.ceil(budget / 2);
+    const after = Math.max(budget - before, 0);
     // Both windows are split on (create_time, message_id): a room where several
     // messages share a millisecond is ordinary, and splitting on time alone both
     // dropped the anchor and repeated or reversed its neighbours.
     const older = this.selectAroundBefore
       .all(chatId, chatId, messageId, chatId, messageId, messageId, before)
-      .map(toRecord)
+      .map(toRecord);
     const newer = this.selectAroundAfter
       .all(chatId, chatId, messageId, chatId, messageId, messageId, after)
-      .map(toRecord)
-    return [...older.reverse(), ...newer]
+      .map(toRecord);
+    return [...older.reverse(), ...newer];
   }
 
   /**
@@ -926,8 +954,8 @@ export class ObserveStore {
    * @param reason - why it was not kept, for an operator reading the file.
    */
   markSeen(messageId: string, chatId: string, reason: string): void {
-    if (messageId === '' || chatId === '') return
-    this.insertSeen.run(messageId, chatId, reason, Date.now())
+    if (messageId === "" || chatId === "") return;
+    this.insertSeen.run(messageId, chatId, reason, Date.now());
   }
 
   /**
@@ -936,8 +964,8 @@ export class ObserveStore {
    * @returns whether it was recorded as deliberately unkept.
    */
   wasSeen(messageId: string): boolean {
-    if (messageId === '') return false
-    return this.selectSeen.get(messageId) !== undefined
+    if (messageId === "") return false;
+    return this.selectSeen.get(messageId) !== undefined;
   }
 
   /**
@@ -954,12 +982,16 @@ export class ObserveStore {
     messageId: string,
     options: { leaseMs?: number; owner?: string; now?: number } = {},
   ): boolean {
-    if (messageId === '') return false
-    return changed(this.claimOne.run(
-      options.now ?? Date.now(),
-      options.owner ?? DEFAULT_CLAIM_OWNER,
-      messageId,
-    )) > 0
+    if (messageId === "") return false;
+    return (
+      changed(
+        this.claimOne.run(
+          options.now ?? Date.now(),
+          options.owner ?? DEFAULT_CLAIM_OWNER,
+          messageId,
+        ),
+      ) > 0
+    );
   }
 
   /**
@@ -975,38 +1007,39 @@ export class ObserveStore {
    */
   claimWork(
     options: {
-      limit?: number
-      leaseMs?: number
-      owner?: string
-      now?: number
-      maxAttempts?: number
+      limit?: number;
+      leaseMs?: number;
+      owner?: string;
+      now?: number;
+      maxAttempts?: number;
       /** Only rows older than this are work; a turn still running is not stale. */
-      olderThanMs?: number
+      olderThanMs?: number;
     } = {},
   ): ObservedRecord[] {
-    const now = options.now ?? Date.now()
-    const leaseMs = Math.max(options.leaseMs ?? 120_000, 0)
-    const limit = Math.max(Math.floor(options.limit ?? 1), 1)
-    const owner = options.owner ?? DEFAULT_CLAIM_OWNER
-    const maxAttempts = Math.max(Math.floor(options.maxAttempts ?? 3), 1)
-    this.db.exec('BEGIN IMMEDIATE')
+    const now = options.now ?? Date.now();
+    const leaseMs = Math.max(options.leaseMs ?? 120_000, 0);
+    const limit = Math.max(Math.floor(options.limit ?? 1), 1);
+    const owner = options.owner ?? DEFAULT_CLAIM_OWNER;
+    const maxAttempts = Math.max(Math.floor(options.maxAttempts ?? 3), 1);
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.requeueExpired.run(now - leaseMs)
-      this.expireAttempts.run(maxAttempts)
-      const cutoff = options.olderThanMs === undefined ? null : now - Math.max(options.olderThanMs, 0)
-      const rows = this.selectWork.all(cutoff, limit)
-      const claimed: ObservedRecord[] = []
+      this.requeueExpired.run(now - leaseMs);
+      this.expireAttempts.run(maxAttempts);
+      const cutoff =
+        options.olderThanMs === undefined ? null : now - Math.max(options.olderThanMs, 0);
+      const rows = this.selectWork.all(cutoff, limit);
+      const claimed: ObservedRecord[] = [];
       for (const row of rows) {
-        const messageId = typeof row.message_id === 'string' ? row.message_id : ''
-        if (messageId === '') continue
-        if (changed(this.claimRow.run(now, owner, messageId)) === 0) continue
-        claimed.push(toRecord(row))
+        const messageId = typeof row.message_id === "string" ? row.message_id : "";
+        if (messageId === "") continue;
+        if (changed(this.claimRow.run(now, owner, messageId)) === 0) continue;
+        claimed.push(toRecord(row));
       }
-      this.db.exec('COMMIT')
-      return claimed
+      this.db.exec("COMMIT");
+      return claimed;
     } catch (error) {
-      this.rollback()
-      throw error
+      this.rollback();
+      throw error;
     }
   }
 
@@ -1025,15 +1058,19 @@ export class ObserveStore {
     outcome: { replied: boolean; reason?: string; replyMessageId?: string },
     owner: string = DEFAULT_CLAIM_OWNER,
   ): boolean {
-    if (messageId === '') return false
-    return changed(this.completeRow.run(
-      Date.now(),
-      outcome.replied ? 'replied' : 'skipped',
-      outcome.reason ?? null,
-      outcome.replyMessageId ?? null,
-      messageId,
-      owner,
-    )) > 0
+    if (messageId === "") return false;
+    return (
+      changed(
+        this.completeRow.run(
+          Date.now(),
+          outcome.replied ? "replied" : "skipped",
+          outcome.reason ?? null,
+          outcome.replyMessageId ?? null,
+          messageId,
+          owner,
+        ),
+      ) > 0
+    );
   }
 
   /**
@@ -1045,28 +1082,30 @@ export class ObserveStore {
   failWork(
     messageId: string,
     options: { maxAttempts?: number; error?: string; owner?: string } = {},
-  ): 'pending' | 'failed' | 'not-held' {
-    if (messageId === '') return 'failed'
-    const owner = options.owner ?? DEFAULT_CLAIM_OWNER
-    const maxAttempts = Math.max(Math.floor(options.maxAttempts ?? 3), 1)
+  ): "pending" | "failed" | "not-held" {
+    if (messageId === "") return "failed";
+    const owner = options.owner ?? DEFAULT_CLAIM_OWNER;
+    const maxAttempts = Math.max(Math.floor(options.maxAttempts ?? 3), 1);
     // Read and write in one transaction: the read decides whether this claim is
     // the last attempt, and another worker's release between the two would make
     // that decision describe a row nobody holds.
-    this.db.exec('BEGIN IMMEDIATE')
+    this.db.exec("BEGIN IMMEDIATE");
     try {
-      const row = this.db.prepare(
-        'SELECT attempts FROM observed WHERE message_id = ? AND state = \'claimed\' AND claimed_by = ?',
-      ).get(messageId, owner)
-      const attempts = Number(row?.attempts ?? maxAttempts)
-      const next = attempts >= maxAttempts ? 'failed' : 'pending'
-      const written = changed(this.failRow.run(next, options.error ?? null, messageId, owner))
-      this.db.exec('COMMIT')
+      const row = this.db
+        .prepare(
+          "SELECT attempts FROM observed WHERE message_id = ? AND state = 'claimed' AND claimed_by = ?",
+        )
+        .get(messageId, owner);
+      const attempts = Number(row?.attempts ?? maxAttempts);
+      const next = attempts >= maxAttempts ? "failed" : "pending";
+      const written = changed(this.failRow.run(next, options.error ?? null, messageId, owner));
+      this.db.exec("COMMIT");
       // A row this owner does not hold is not this caller's to end; reporting a
       // state nobody wrote would be the same lie the ownership check removes.
-      return written > 0 ? next : 'not-held'
+      return written > 0 ? next : "not-held";
     } catch (error) {
-      this.rollback()
-      throw error
+      this.rollback();
+      throw error;
     }
   }
 
@@ -1082,11 +1121,11 @@ export class ObserveStore {
    * @returns how many rows lost their payload.
    */
   pruneRawPayloadsBefore(beforeMs: number): number {
-    if (!Number.isFinite(beforeMs)) return 0
+    if (!Number.isFinite(beforeMs)) return 0;
     // The seen records age out with the payloads: an id only matters while the
     // platform could still hand that message back through the history API.
-    changed(this.pruneSeen.run(Math.floor(beforeMs)))
-    return changed(this.pruneRawPayloads.run(Math.floor(beforeMs)))
+    changed(this.pruneSeen.run(Math.floor(beforeMs)));
+    return changed(this.pruneRawPayloads.run(Math.floor(beforeMs)));
   }
 
   /**
@@ -1094,25 +1133,27 @@ export class ObserveStore {
    * @param chatId - the room.
    * @returns its cursor, or undefined when no pass has completed for it.
    */
-  cursor(chatId: string): {
-    lastCreateTime: number
-    lastMessageId?: string | undefined
-    pageToken?: string | undefined
-    windowStart?: number | undefined
-  } | undefined {
-    const row = this.selectCursor.get(chatId)
-    if (row === undefined) return undefined
-    const lastCreateTime = Number(row.last_create_time)
-    if (!Number.isFinite(lastCreateTime)) return undefined
-    const lastMessageId = row.last_message_id
-    const pageToken = row.page_token
-    const windowStart = Number(row.window_start)
+  cursor(chatId: string):
+    | {
+        lastCreateTime: number;
+        lastMessageId?: string | undefined;
+        pageToken?: string | undefined;
+        windowStart?: number | undefined;
+      }
+    | undefined {
+    const row = this.selectCursor.get(chatId);
+    if (row === undefined) return undefined;
+    const lastCreateTime = Number(row.last_create_time);
+    if (!Number.isFinite(lastCreateTime)) return undefined;
+    const lastMessageId = row.last_message_id;
+    const pageToken = row.page_token;
+    const windowStart = Number(row.window_start);
     return {
       lastCreateTime,
-      ...(typeof lastMessageId === 'string' && lastMessageId !== '' ? { lastMessageId } : {}),
-      ...(typeof pageToken === 'string' && pageToken !== '' ? { pageToken } : {}),
+      ...(typeof lastMessageId === "string" && lastMessageId !== "" ? { lastMessageId } : {}),
+      ...(typeof pageToken === "string" && pageToken !== "" ? { pageToken } : {}),
       ...(Number.isFinite(windowStart) && windowStart > 0 ? { windowStart } : {}),
-    }
+    };
   }
 
   /**
@@ -1127,7 +1168,7 @@ export class ObserveStore {
     lastMessageId?: string | undefined,
     continuation?: { readonly pageToken: string; readonly windowStart: number },
   ): void {
-    if (chatId === '' || !Number.isFinite(lastCreateTime)) return
+    if (chatId === "" || !Number.isFinite(lastCreateTime)) return;
     this.upsertCursor.run(
       chatId,
       Math.floor(lastCreateTime),
@@ -1135,7 +1176,7 @@ export class ObserveStore {
       continuation?.pageToken ?? null,
       continuation === undefined ? null : Math.floor(continuation.windowStart),
       Date.now(),
-    )
+    );
   }
 
   /**
@@ -1145,8 +1186,8 @@ export class ObserveStore {
    * @returns how many rows gained a payload (0 when it already had one).
    */
   backfillRaw(messageId: string, rawPayload: string): number {
-    if (messageId === '' || rawPayload === '') return 0
-    return changed(this.updateRaw.run(rawPayload, messageId))
+    if (messageId === "" || rawPayload === "") return 0;
+    return changed(this.updateRaw.run(rawPayload, messageId));
   }
 
   /**
@@ -1154,26 +1195,26 @@ export class ObserveStore {
    * @returns the counters, read in one statement so they agree with each other.
    */
   status(): { total: number; pending: number; lastIngestedAt: number | null } {
-    const row = this.selectStatus.get()
-    const last = row?.last_ingested_at
+    const row = this.selectStatus.get();
+    const last = row?.last_ingested_at;
     return {
       total: Number(row?.total ?? 0),
       pending: Number(row?.pending ?? 0),
       lastIngestedAt: last === null || last === undefined ? null : Number(last),
-    }
+    };
   }
 
   /** Release the file. Safe to call twice; nothing is written after it. */
   close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.db.close()
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
   }
 
   /** Undo the open transaction, without hiding why the caller was unwinding. */
   private rollback(): void {
     try {
-      this.db.exec('ROLLBACK')
+      this.db.exec("ROLLBACK");
     } catch {
       // The statement that failed may already have ended the transaction; the
       // original error is the one worth reporting.
@@ -1213,7 +1254,7 @@ function toRecord(row: ObservedRow): ObservedRecord {
     ingestedAt: row.ingested_at as number,
     processedAt: row.processed_at as number | null,
     batchId: row.batch_id as string | null,
-  }
+  };
 }
 
 /**
@@ -1228,15 +1269,18 @@ function toRecord(row: ObservedRow): ObservedRecord {
  * @param row - one aggregate row as the driver returned it.
  * @returns the aggregate it holds.
  */
-function toRoomAggregate(
-  row: ObservedRow,
-): { chatId: string; chatType: string; lastAt: number; rows: number } {
+function toRoomAggregate(row: ObservedRow): {
+  chatId: string;
+  chatType: string;
+  lastAt: number;
+  rows: number;
+} {
   return {
     chatId: row.chat_id as string,
-    chatType: (row.chat_type as string | null) ?? '',
+    chatType: (row.chat_type as string | null) ?? "",
     lastAt: Number(row.last_at ?? 0),
     rows: Number(row.row_count ?? 0),
-  }
+  };
 }
 
 /**
@@ -1255,23 +1299,28 @@ function toRoomAggregate(
  * @param db - the open file, before any statement is prepared on it.
  */
 function migrateTranscriptColumns(db: SqliteDatabase): void {
-  migrateColumns(db, TRANSCRIPT_COLUMNS)
+  migrateColumns(db, TRANSCRIPT_COLUMNS);
 }
 
 /** Bring one older file forward to the M5 capture columns (`m5` §4.1). */
 function migrateCaptureColumns(db: SqliteDatabase): void {
-  migrateColumns(db, CAPTURE_COLUMNS)
+  migrateColumns(db, CAPTURE_COLUMNS);
 }
 
 /** Bring a `cursors` table written before the continuation columns up to date. */
 function migrateCursors(db: SqliteDatabase): void {
-  const present = new Set(db.prepare('PRAGMA table_info(cursors)').all().map(row => String(row.name)))
+  const present = new Set(
+    db
+      .prepare("PRAGMA table_info(cursors)")
+      .all()
+      .map((row) => String(row.name)),
+  );
   for (const column of CURSOR_COLUMNS) {
-    if (present.has(column.name)) continue
+    if (present.has(column.name)) continue;
     try {
-      db.exec(`ALTER TABLE cursors ADD COLUMN ${column.name} ${column.declaration}`)
+      db.exec(`ALTER TABLE cursors ADD COLUMN ${column.name} ${column.declaration}`);
     } catch (error) {
-      if (!isDuplicateColumn(error)) throw error
+      if (!isDuplicateColumn(error)) throw error;
     }
   }
 }
@@ -1281,13 +1330,18 @@ function migrateColumns(
   db: SqliteDatabase,
   columns: readonly { readonly name: string; readonly declaration: string }[],
 ): void {
-  const present = new Set(db.prepare('PRAGMA table_info(observed)').all().map(row => String(row.name)))
+  const present = new Set(
+    db
+      .prepare("PRAGMA table_info(observed)")
+      .all()
+      .map((row) => String(row.name)),
+  );
   for (const column of columns) {
-    if (present.has(column.name)) continue
+    if (present.has(column.name)) continue;
     try {
-      db.exec(`ALTER TABLE observed ADD COLUMN ${column.name} ${column.declaration}`)
+      db.exec(`ALTER TABLE observed ADD COLUMN ${column.name} ${column.declaration}`);
     } catch (error) {
-      if (!isDuplicateColumn(error)) throw error
+      if (!isDuplicateColumn(error)) throw error;
     }
   }
 }
@@ -1303,9 +1357,11 @@ function migrateColumns(
  * @returns whether the column is simply already there.
  */
 function isDuplicateColumn(error: unknown): boolean {
-  return error instanceof Error
-    && (error as { code?: unknown }).code === 'ERR_SQLITE_ERROR'
-    && /duplicate column name/i.test(error.message)
+  return (
+    error instanceof Error &&
+    (error as { code?: unknown }).code === "ERR_SQLITE_ERROR" &&
+    /duplicate column name/i.test(error.message)
+  );
 }
 
 /**
@@ -1319,7 +1375,7 @@ function isDuplicateColumn(error: unknown): boolean {
  * @returns a JSON array, empty when nothing is excluded.
  */
 function exclusion(exclude: readonly string[] | undefined): string {
-  return JSON.stringify((exclude ?? []).filter((id): id is string => typeof id === 'string'))
+  return JSON.stringify((exclude ?? []).filter((id): id is string => typeof id === "string"));
 }
 
 /**
@@ -1334,12 +1390,12 @@ function exclusion(exclude: readonly string[] | undefined): string {
  * @returns `content` itself when it fits, else the longest prefix within budget.
  */
 function truncate(content: string, max: number): string {
-  const budget = Math.max(0, Math.trunc(max))
+  const budget = Math.max(0, Math.trunc(max));
   // A string never has more code points than UTF-16 units, so content within
   // budget is returned untouched without walking it.
-  if (content.length <= budget) return content
-  const points = [...content]
-  return points.length <= budget ? content : points.slice(0, budget).join('')
+  if (content.length <= budget) return content;
+  const points = [...content];
+  return points.length <= budget ? content : points.slice(0, budget).join("");
 }
 
 /**
@@ -1357,13 +1413,13 @@ function truncate(content: string, max: number): string {
  * @throws when the budget is not a finite number of at least one character.
  */
 export function contentBudget(value: number | undefined): number {
-  if (value === undefined) return DEFAULT_MAX_CONTENT_CHARS
+  if (value === undefined) return DEFAULT_MAX_CONTENT_CHARS;
   if (!Number.isFinite(value) || value < 1) {
     throw new Error(
       `lark-channel: observe.maxContentChars must be a number of at least 1 (got ${String(value)})`,
-    )
+    );
   }
-  return Math.trunc(value)
+  return Math.trunc(value);
 }
 
 /**
@@ -1378,7 +1434,7 @@ export function contentBudget(value: number | undefined): number {
  */
 function restrictToOwner(path: string): void {
   try {
-    chmodSync(path, 0o600)
+    chmodSync(path, 0o600);
   } catch {
     // No POSIX mode to set here, or no file by that name yet.
   }
@@ -1394,9 +1450,9 @@ function restrictToOwner(path: string): void {
  * @returns the `LIMIT` parameter.
  */
 function rowBudget(limit: number | undefined): number {
-  if (limit === undefined) return -1
-  if (!Number.isFinite(limit)) return 0
-  return Math.max(0, Math.trunc(limit))
+  if (limit === undefined) return -1;
+  if (!Number.isFinite(limit)) return 0;
+  return Math.max(0, Math.trunc(limit));
 }
 
 /**
@@ -1411,7 +1467,7 @@ function rowBudget(limit: number | undefined): number {
  * @returns the phrase to match.
  */
 function phrase(query: string): string {
-  return `"${query.replaceAll('\u0000', '').replaceAll('"', '""')}"`
+  return `"${query.replaceAll("\u0000", "").replaceAll('"', '""')}"`;
 }
 
 /**
@@ -1420,14 +1476,16 @@ function phrase(query: string): string {
  * @returns the entries, or none when the column was empty or unreadable.
  */
 function mentionsOf(value: string | null): string[] {
-  if (value === null || value === '') return []
-  const parsed: unknown = JSON.parse(value)
-  return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : []
+  if (value === null || value === "") return [];
+  const parsed: unknown = JSON.parse(value);
+  return Array.isArray(parsed)
+    ? parsed.filter((item): item is string => typeof item === "string")
+    : [];
 }
 
 /** An absent string and an empty one mean the same thing in a column: unknown. */
 function textOrNull(value: string | undefined): string | null {
-  return value === undefined || value === '' ? null : value
+  return value === undefined || value === "" ? null : value;
 }
 
 /**
@@ -1436,7 +1494,7 @@ function textOrNull(value: string | undefined): string | null {
  * @returns the count, whichever numeric type the driver used.
  */
 function changed(result: { changes: number | bigint }): number {
-  return Number(result.changes)
+  return Number(result.changes);
 }
 
 /**
@@ -1445,5 +1503,5 @@ function changed(result: { changes: number | bigint }): number {
  * @returns the error's message, or the value itself when it is not an `Error`.
  */
 function reason(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof Error ? error.message : String(error);
 }

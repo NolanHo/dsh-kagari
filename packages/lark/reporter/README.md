@@ -3,18 +3,18 @@
 The scheduling layer of the assistant: **one report per room, every day and every
 week**, composed from that room's own collected transcript and nothing else.
 
-| Surface | What it does |
-|---|---|
-| interval pass | Wakes every `intervalMs`, asks the transcript store which rooms have rows, and for each room computes the daily and weekly windows that have come due since it last fired. |
-| report file | One markdown file per room per window at `<reportsDir>/<chatId>/<kind>-<YYYY-MM-DD>.md`, mode 0600. |
-| index | A private SQLite file recording one row per window — one per `(room, kind, window end)`, replaced rather than duplicated when a lost cursor re-fires it (a re-fire too late to report leaves the stored row as it stands): what it covered, when it fired, how late it was, how many rows, where the file is, and how the window stands on delivery. |
-| delivery | With `delivery: 'room'`, the report text is also sent into the room it describes, through the channel's in-process `larkSend` surface; a window whose send failed is retried on later passes until its budget is spent. |
-| tools | `reporter_status`, `reporter_list`, `reporter_show` — all three answer for **the calling turn's own room**, resolved from `exec.agent` through `larkRoutes`, and refuse a call with no room behind it. |
+| Surface       | What it does                                                                                                                                                                                                                                                                                                                                         |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| interval pass | Wakes every `intervalMs`, asks the transcript store which rooms have rows, and for each room computes the daily and weekly windows that have come due since it last fired.                                                                                                                                                                           |
+| report file   | One markdown file per room per window at `<reportsDir>/<chatId>/<kind>-<YYYY-MM-DD>.md`, mode 0600.                                                                                                                                                                                                                                                  |
+| index         | A private SQLite file recording one row per window — one per `(room, kind, window end)`, replaced rather than duplicated when a lost cursor re-fires it (a re-fire too late to report leaves the stored row as it stands): what it covered, when it fired, how late it was, how many rows, where the file is, and how the window stands on delivery. |
+| delivery      | With `delivery: 'room'`, the report text is also sent into the room it describes, through the channel's in-process `larkSend` surface; a window whose send failed is retried on later passes until its budget is spent.                                                                                                                              |
+| tools         | `reporter_status`, `reporter_list`, `reporter_show` — all three answer for **the calling turn's own room**, resolved from `exec.agent` through `larkRoutes`, and refuse a call with no room behind it.                                                                                                                                               |
 
 ## Isolation
 
-The owner's rule for the whole assistant — *"收集的信息不能跨群，所以收集的信息必须
-按群隔离"* — decides this package's shape: a report is composed from one room's
+The owner's rule for the whole assistant — _"收集的信息不能跨群，所以收集的信息必须
+按群隔离"_ — decides this package's shape: a report is composed from one room's
 rows, so there is no code path that reads two rooms into one text. The only
 cross-room read in the package is the aggregate `larkObserve.rooms()` the pass
 uses to enumerate rooms (ids, counts, timestamps — never content), and the
@@ -127,21 +127,21 @@ no text, so it is counted in none of the three and no send is ever owed for it.
 ## Configuration
 
 ```yaml
-lark-reporter:                 # this plugin's row in the profile
+lark-reporter: # this plugin's row in the profile
   enabled: true
-  dbPath: /root/.dsh-assistant/lark-reporter.sqlite   # required when enabled
-  reportsDir: /root/.dsh-assistant/reports             # required when enabled
-  requireRole: assistant       # refuse to install unless DSH_ROLE matches
+  dbPath: /root/.dsh-assistant/lark-reporter.sqlite # required when enabled
+  reportsDir: /root/.dsh-assistant/reports # required when enabled
+  requireRole: assistant # refuse to install unless DSH_ROLE matches
   intervalMs: 300000
-  dailyAt: '09:00'
-  weeklyOn: 1                  # Monday
-  lookbackMs: 172800000        # two days
-  catchUpMs: 86400000          # 24 h
+  dailyAt: "09:00"
+  weeklyOn: 1 # Monday
+  lookbackMs: 172800000 # two days
+  catchUpMs: 86400000 # 24 h
   maxRowsPerReport: 400
-  summarize: false             # one model call adds a digest above the structured part
+  summarize: false # one model call adds a digest above the structured part
   # model: { provider: ..., model: ... }   # required when summarize is true
-  delivery: file               # 'file' writes only; 'room' also delivers into each report's own room
-  maxDeliveryAttempts: 3       # failed sends one window may spend before it is recorded stuck
+  delivery: file # 'file' writes only; 'room' also delivers into each report's own room
+  maxDeliveryAttempts: 3 # failed sends one window may spend before it is recorded stuck
 ```
 
 `enabled: false` installs nothing at all. A missing `dbPath` or `reportsDir`, an

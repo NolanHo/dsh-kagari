@@ -7,13 +7,15 @@
  * @module dsh-lark-channel/version
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync } from "node:fs";
 
 /**
  * The version string from this package's manifest.
  * @returns the version, e.g. `0.0.3`.
  */
 export function ownVersion(): string {
-  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
-  return manifest.version
+  const manifest = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  ) as { version: string };
+  return manifest.version;
 }

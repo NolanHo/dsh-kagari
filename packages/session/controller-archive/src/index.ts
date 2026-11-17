@@ -23,20 +23,20 @@
  * @module dsh-session-controller-archive
  */
 
-export const name = 'session-controller-archive'
+export const name = "session-controller-archive";
 
 /** Row classes a deployment can exclude from the listing endpoints. */
 interface Resolved {
   /** Drop Sessions the workspace registry marks archived. */
-  hideArchived: boolean
+  hideArchived: boolean;
   /** Keep subagent child Sessions (`header.origin === 'subagent'`) in the listing. */
-  includeSubagents: boolean
+  includeSubagents: boolean;
   /** Summarize only the kept records instead of every stored Session. */
-  fastList: boolean
+  fastList: boolean;
   /** Build the search index in the background at startup instead of during the first query. */
-  warmSearch: boolean
+  warmSearch: boolean;
   /** Warm the list summaries/projection cache at startup instead of the first page load. */
-  warmList: boolean
+  warmList: boolean;
 }
 
 /**
@@ -48,15 +48,15 @@ interface Resolved {
  */
 function filterRows(value: any, archived: Set<string>, options: Resolved): any {
   const keep = (item: any): boolean => {
-    if (item === undefined || item === null) return false
-    if (options.hideArchived && archived.has(item.sessionId)) return false
-    if (!options.includeSubagents && item.origin === 'subagent') return false
-    return true
-  }
-  if (value === undefined || value === null) return value
-  if (Array.isArray(value)) return value.filter(keep)
-  if (Array.isArray(value.items)) return { ...value, items: value.items.filter(keep) }
-  return value
+    if (item === undefined || item === null) return false;
+    if (options.hideArchived && archived.has(item.sessionId)) return false;
+    if (!options.includeSubagents && item.origin === "subagent") return false;
+    return true;
+  };
+  if (value === undefined || value === null) return value;
+  if (Array.isArray(value)) return value.filter(keep);
+  if (Array.isArray(value.items)) return { ...value, items: value.items.filter(keep) };
+  return value;
 }
 
 /**
@@ -67,13 +67,13 @@ function filterRows(value: any, archived: Set<string>, options: Resolved): any {
  * @returns the kept records.
  */
 function filterRecords(records: any, archived: Set<string>, options: Resolved): any[] {
-  const list: any[] = Array.isArray(records) ? records : []
+  const list: any[] = Array.isArray(records) ? records : [];
   return list.filter((record: any) => {
-    const header = record?.header ?? {}
-    if (options.hideArchived && archived.has(header.id)) return false
-    if (!options.includeSubagents && header.origin === 'subagent') return false
-    return true
-  })
+    const header = record?.header ?? {};
+    if (options.hideArchived && archived.has(header.id)) return false;
+    if (!options.includeSubagents && header.origin === "subagent") return false;
+    return true;
+  });
 }
 
 /**
@@ -83,10 +83,10 @@ function filterRecords(records: any, archived: Set<string>, options: Resolved): 
  */
 function archivedIds(branch: any): Set<string> {
   try {
-    const registry = branch.get?.('workspaceRegistry') ?? branch.workspaceRegistry
-    return new Set<string>(registry?.archivedSessionIds ?? [])
+    const registry = branch.get?.("workspaceRegistry") ?? branch.workspaceRegistry;
+    return new Set<string>(registry?.archivedSessionIds ?? []);
   } catch {
-    return new Set<string>()
+    return new Set<string>();
   }
 }
 
@@ -101,19 +101,24 @@ export /**
  * @param filter - installed in place of the original; restored on dispose.
  * @param restore - collector of undo callbacks.
  */
-function wrapMethod(service: any, method: string, filter: (value: any) => any, restore: Array<() => void>): void {
-  const original = service?.[method]
-  if (typeof original !== 'function') return
+function wrapMethod(
+  service: any,
+  method: string,
+  filter: (value: any) => any,
+  restore: Array<() => void>,
+): void {
+  const original = service?.[method];
+  if (typeof original !== "function") return;
   Object.defineProperty(service, method, {
     configurable: true,
     writable: true,
     value: async function wrapped(this: any, ...args: any[]): Promise<any> {
-      return filter(await original.apply(this, args))
+      return filter(await original.apply(this, args));
     },
-  })
+  });
   restore.push(() => {
-    Object.defineProperty(service, method, { configurable: true, writable: true, value: original })
-  })
+    Object.defineProperty(service, method, { configurable: true, writable: true, value: original });
+  });
 }
 
 export function apply(ctx: any, config: any = {}): void {
@@ -123,53 +128,73 @@ export function apply(ctx: any, config: any = {}): void {
     fastList: config.fastList ?? false,
     warmSearch: config.warmSearch ?? false,
     warmList: config.warmList ?? false,
-  }
-  ctx.inject(['sessionController', 'sessionQuery'], (branch: any) => {
-    const controller: any = branch.sessionController
-    if (controller === undefined) return
+  };
+  ctx.inject(["sessionController", "sessionQuery"], (branch: any) => {
+    const controller: any = branch.sessionController;
+    if (controller === undefined) return;
 
-    const restore: Array<() => void> = []
-    for (const method of ['list', 'search'] as const) {
-      const original = controller[method]
-      if (typeof original !== 'function') continue
+    const restore: Array<() => void> = [];
+    for (const method of ["list", "search"] as const) {
+      const original = controller[method];
+      if (typeof original !== "function") continue;
       Object.defineProperty(controller, method, {
         configurable: true,
         writable: true,
         value: async function wrapped(this: any, ...args: any[]): Promise<any> {
-          const value = await original.apply(this, args)
-          return filterRows(value, archivedIds(branch), options)
+          const value = await original.apply(this, args);
+          return filterRows(value, archivedIds(branch), options);
         },
-      })
+      });
       restore.push(() => {
-        Object.defineProperty(controller, method, { configurable: true, writable: true, value: original })
-      })
+        Object.defineProperty(controller, method, {
+          configurable: true,
+          writable: true,
+          value: original,
+        });
+      });
     }
     // The stock list summarizes one object per record it receives, and each summary reads
     // the projection cache, so 9.7k records cost ~1.5 s before any row is dropped. When the
     // deployment asks for it, rebuild that pipeline over the kept records only, reusing the
     // controller's own summary helpers so the rows stay identical.
-    const listState: any = (controller as any).listState
-    if (options.fastList && typeof listState?.summaryFor === 'function' && typeof listState?.summarizeCold === 'function') {
-      Object.defineProperty(controller, 'list', {
+    const listState: any = (controller as any).listState;
+    if (
+      options.fastList &&
+      typeof listState?.summaryFor === "function" &&
+      typeof listState?.summarizeCold === "function"
+    ) {
+      Object.defineProperty(controller, "list", {
         configurable: true,
         writable: true,
-        value: async function fastList(this: any, _request: any, signal: AbortSignal): Promise<any> {
-          const inner: any = (this as any).ctx
-          const archived = archivedIds(branch)
-          const records = filterRecords(await inner.sessionQuery.listSessions(signal), archived, options)
-          const items: any[] = []
+        value: async function fastList(
+          this: any,
+          _request: any,
+          signal: AbortSignal,
+        ): Promise<any> {
+          const inner: any = (this as any).ctx;
+          const archived = archivedIds(branch);
+          const records = filterRecords(
+            await inner.sessionQuery.listSessions(signal),
+            archived,
+            options,
+          );
+          const items: any[] = [];
           for (const record of records) {
-            signal?.throwIfAborted?.()
-            const live = inner.sessions.get(record.header.id)
+            signal?.throwIfAborted?.();
+            const live = inner.sessions.get(record.header.id);
             // A running Session stays visible even when its class would be filtered out.
-            if (live !== undefined) items.push(listState.summaryFor(live))
-            else items.push(listState.summarizeCold(record))
+            if (live !== undefined) items.push(listState.summaryFor(live));
+            else items.push(listState.summarizeCold(record));
           }
-          items.sort((left: any, right: any) => right.updatedAt - left.updatedAt)
-          return { items: items.filter((item: any) => inner.remoteAccess.allows({ kind: 'session', id: item.sessionId })) }
+          items.sort((left: any, right: any) => right.updatedAt - left.updatedAt);
+          return {
+            items: items.filter((item: any) =>
+              inner.remoteAccess.allows({ kind: "session", id: item.sessionId }),
+            ),
+          };
         },
-      })
-      if (restore.length === 0) return
+      });
+      if (restore.length === 0) return;
     }
 
     // The first list also pays the projection-cache cold read for every visible
@@ -178,12 +203,16 @@ export function apply(ctx: any, config: any = {}): void {
       const timer = setTimeout(() => {
         void Promise.resolve()
           .then(() => controller.list({}, new AbortController().signal))
-          .then(() => console.error('[session-controller-archive] list warm'))
-          .catch((error: unknown) => console.error('[session-controller-archive] list warm failed:',
-            String(error instanceof Error ? error.message : error).slice(0, 200)))
-      }, 15_000)
-      timer.unref?.()
-      branch.effect(() => () => clearTimeout(timer), 'session-controller-archive: list warm timer')
+          .then(() => console.error("[session-controller-archive] list warm"))
+          .catch((error: unknown) =>
+            console.error(
+              "[session-controller-archive] list warm failed:",
+              String(error instanceof Error ? error.message : error).slice(0, 200),
+            ),
+          );
+      }, 15_000);
+      timer.unref?.();
+      branch.effect(() => () => clearTimeout(timer), "session-controller-archive: list warm timer");
     }
 
     // The first search builds the SQLite query index with one cold read per stored
@@ -193,17 +222,27 @@ export function apply(ctx: any, config: any = {}): void {
     if (options.warmSearch) {
       const timer = setTimeout(() => {
         void Promise.resolve()
-          .then(() => branch.sessionQuery?.searchSessions?.({ query: 'warm', limit: 1 }))
-          .then(() => console.error('[session-controller-archive] search index warm'))
-          .catch((error: any) => console.error('[session-controller-archive] search warm failed:',
-            String(error?.message ?? error).slice(0, 200)))
-      }, 15_000)
-      timer.unref?.()
-      branch.effect(() => () => clearTimeout(timer), 'session-controller-archive: search warm timer')
+          .then(() => branch.sessionQuery?.searchSessions?.({ query: "warm", limit: 1 }))
+          .then(() => console.error("[session-controller-archive] search index warm"))
+          .catch((error: any) =>
+            console.error(
+              "[session-controller-archive] search warm failed:",
+              String(error?.message ?? error).slice(0, 200),
+            ),
+          );
+      }, 15_000);
+      timer.unref?.();
+      branch.effect(
+        () => () => clearTimeout(timer),
+        "session-controller-archive: search warm timer",
+      );
     }
 
-    branch.effect(() => () => {
-      for (const undo of restore) undo()
-    }, 'session-controller-archive: restore the wrapped methods')
-  })
+    branch.effect(
+      () => () => {
+        for (const undo of restore) undo();
+      },
+      "session-controller-archive: restore the wrapped methods",
+    );
+  });
 }

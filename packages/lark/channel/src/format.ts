@@ -13,7 +13,7 @@
  */
 
 /** Units past a byte, in the order a size climbs through them. */
-const BINARY_UNITS = ['KiB', 'MiB', 'GiB', 'TiB'] as const
+const BINARY_UNITS = ["KiB", "MiB", "GiB", "TiB"] as const;
 
 /**
  * A size at a glance: binary steps with the labels binary steps actually have,
@@ -26,21 +26,21 @@ const BINARY_UNITS = ['KiB', 'MiB', 'GiB', 'TiB'] as const
  * @param byteUnit - what a raw count is called.
  * @returns the short form, such as `1.2 MiB`, `840 KiB` or `12 B`.
  */
-export function formatByteSize(bytes: number, byteUnit = 'B'): string {
-  let value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0
-  let unit = byteUnit
-  let stepped = false
+export function formatByteSize(bytes: number, byteUnit = "B"): string {
+  let value = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  let unit = byteUnit;
+  let stepped = false;
   for (const larger of BINARY_UNITS) {
     // The ROUNDED value decides the band, because the rounded value is what
     // gets printed: 1023.95 KiB renders as `1024.0 KiB` otherwise, a size
     // spelled in one unit that reads as the next one up.
-    if (Number(value.toFixed(1)) < 1024) break
-    value /= 1024
-    unit = larger
-    stepped = true
+    if (Number(value.toFixed(1)) < 1024) break;
+    value /= 1024;
+    unit = larger;
+    stepped = true;
   }
-  const digits = stepped ? value.toFixed(1) : String(Math.round(value))
-  return `${digits.endsWith('.0') ? digits.slice(0, -2) : digits} ${unit}`
+  const digits = stepped ? value.toFixed(1) : String(Math.round(value));
+  return `${digits.endsWith(".0") ? digits.slice(0, -2) : digits} ${unit}`;
 }
 
 /**
@@ -49,7 +49,7 @@ export function formatByteSize(bytes: number, byteUnit = 'B'): string {
  * @returns the Chinese-facing short form.
  */
 export function formatBytesForChat(bytes: number): string {
-  return formatByteSize(bytes, '字节')
+  return formatByteSize(bytes, "字节");
 }
 
 /**
@@ -58,7 +58,7 @@ export function formatBytesForChat(bytes: number): string {
  * @returns the English short form.
  */
 export function formatBytesForModel(bytes: number): string {
-  return formatByteSize(bytes, bytes === 1 ? 'byte' : 'bytes')
+  return formatByteSize(bytes, bytes === 1 ? "byte" : "bytes");
 }
 
 /**
@@ -67,5 +67,5 @@ export function formatBytesForModel(bytes: number): string {
  * @returns the message, or the stringified value for a non-error rejection.
  */
 export function failureDetail(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof Error ? error.message : String(error);
 }

@@ -4,4 +4,4 @@
 # lib/client.js.
 - insert:
     - id: dsh-session-snooze
-      name: 'dsh-session-snooze'
+      name: "dsh-session-snooze"

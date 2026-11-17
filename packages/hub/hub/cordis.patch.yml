@@ -2,4 +2,4 @@
 # plugin stack when the profile bundles this package.
 - insert:
     - id: hub
-      name: 'dsh-hub'
+      name: "dsh-hub"

@@ -76,4 +76,4 @@ body[data-dsh-chrome-tidy] [data-phase='hero'] [class*='titleGroup'] {
 body[data-dsh-chrome-tidy] [data-phase='hero'] [class*='previewBadge'][data-dsh-tidy-badge='pending'] {
   display: none;
 }
-`
+`;

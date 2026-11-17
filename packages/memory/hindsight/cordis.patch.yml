@@ -6,7 +6,7 @@
 # to change one; leaving the block empty runs the defaults.
 - insert:
     - id: memory-hindsight
-      name: 'dsh-memory-hindsight'
+      name: "dsh-memory-hindsight"
       config:
         # Memory layer master switch. Off registers no hook, no timer and no
         # tool — the plugin is inert.

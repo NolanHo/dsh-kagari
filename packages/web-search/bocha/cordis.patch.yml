@@ -7,7 +7,7 @@
 # defaults (the API key is read from the environment when omitted).
 - insert:
     - id: web-search-bocha
-      name: 'dsh-web-search-bocha'
+      name: "dsh-web-search-bocha"
       config:
         # Bocha API key. Falls back to `$BOCHA_API_KEY`; empty makes the
         # provider unavailable.

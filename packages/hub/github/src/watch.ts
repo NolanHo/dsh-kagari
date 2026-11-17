@@ -5,47 +5,47 @@
  *
  * @module dsh-hub-github/watch
  */
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 /** One watched thread. */
 export interface Watch {
   /** `owner/name`. */
-  readonly repo: string
+  readonly repo: string;
   /** Issue or pull request number. */
-  readonly number: number
+  readonly number: number;
   /** Why the agent asked for this watch; shown to the human nowhere, kept for audits. */
-  readonly note?: string
+  readonly note?: string;
   /** Epoch ms the watch was created. */
-  readonly addedAt: number
+  readonly addedAt: number;
   /** ISO timestamp of the last comment already delivered. */
-  lastSeenAt: string
+  lastSeenAt: string;
   /** Last observed thread state. */
-  lastState?: string
+  lastState?: string;
   /** Last observed merge fact. */
-  lastMerged?: boolean
+  lastMerged?: boolean;
 }
 
 /** The persisted registry document. */
 interface RegistryFile {
-  readonly version: 1
-  readonly watches: Watch[]
+  readonly version: 1;
+  readonly watches: Watch[];
 }
 
 /** Read/write one registry file. */
 export class WatchRegistry {
-  readonly #path: string
+  readonly #path: string;
 
   /**
    * @param directory - the plugin's state directory.
    */
   constructor(directory: string) {
-    this.#path = join(directory, 'watches.json')
+    this.#path = join(directory, "watches.json");
   }
 
   /** Path of the backing file, for diagnostics. */
   get path(): string {
-    return this.#path
+    return this.#path;
   }
 
   /**
@@ -54,11 +54,11 @@ export class WatchRegistry {
    */
   async load(): Promise<Watch[]> {
     try {
-      const text = await readFile(this.#path, 'utf8')
-      const parsed = JSON.parse(text) as RegistryFile
-      return Array.isArray(parsed.watches) ? parsed.watches : []
+      const text = await readFile(this.#path, "utf8");
+      const parsed = JSON.parse(text) as RegistryFile;
+      return Array.isArray(parsed.watches) ? parsed.watches : [];
     } catch {
-      return []
+      return [];
     }
   }
 
@@ -67,10 +67,10 @@ export class WatchRegistry {
    * @param watches - the full set.
    */
   async save(watches: readonly Watch[]): Promise<void> {
-    await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 })
-    const body: RegistryFile = { version: 1, watches: [...watches] }
-    const temporary = `${this.#path}.${String(process.pid)}.tmp`
-    await writeFile(temporary, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 })
-    await rename(temporary, this.#path)
+    await mkdir(dirname(this.#path), { recursive: true, mode: 0o700 });
+    const body: RegistryFile = { version: 1, watches: [...watches] };
+    const temporary = `${this.#path}.${String(process.pid)}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, this.#path);
   }
 }

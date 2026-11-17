@@ -7,7 +7,7 @@
 # defaults. No credential is required.
 - insert:
     - id: web-search-academic
-      name: 'dsh-web-search-academic'
+      name: "dsh-web-search-academic"
       config:
         # arXiv Atom API query endpoint.
         # arxivBaseURL: https://export.arxiv.org/api/query

@@ -24,7 +24,7 @@
  */
 
 /** How many consecutive bot-sourced turns one conversation may run unattended. */
-export const DEFAULT_BOT_HOPS = 6
+export const DEFAULT_BOT_HOPS = 6;
 
 /** The budget one channel keeps, per conversation. */
 export interface HopBudget {
@@ -33,20 +33,20 @@ export interface HopBudget {
    * @param key - the conversation the message belongs to.
    * @returns whether the exchange may continue; false once the budget is out.
    */
-  take(key: string): boolean
+  take(key: string): boolean;
   /**
    * Refill one conversation: a human spoke, so the exchange is wanted again.
    * @param key - the conversation.
    */
-  reset(key: string): void
+  reset(key: string): void;
   /**
    * Hops already spent, for reporting.
    * @param key - the conversation.
    * @returns the count since the last human message.
    */
-  spent(key: string): number
+  spent(key: string): number;
   /** Drop one conversation's accounting entirely. */
-  forget(key: string): void
+  forget(key: string): void;
 }
 
 /**
@@ -55,35 +55,35 @@ export interface HopBudget {
  * @returns the budget.
  */
 export function createHopBudget(limit: number): HopBudget {
-  const spent = new Map<string, number>()
+  const spent = new Map<string, number>();
   return {
     take(key) {
-      const used = spent.get(key) ?? 0
-      if (used >= limit) return false
-      spent.set(key, used + 1)
-      return true
+      const used = spent.get(key) ?? 0;
+      if (used >= limit) return false;
+      spent.set(key, used + 1);
+      return true;
     },
     reset(key) {
-      spent.delete(key)
+      spent.delete(key);
     },
     spent(key) {
-      return spent.get(key) ?? 0
+      return spent.get(key) ?? 0;
     },
     forget(key) {
-      spent.delete(key)
+      spent.delete(key);
     },
-  }
+  };
 }
 
 /** What a bot-sent message may do in one conversation. */
 export type BotVerdict =
-  | { readonly kind: 'answer' }
+  | { readonly kind: "answer" }
   /** Narrowed out by a non-empty peer list; the id is reported for the log. */
-  | { readonly kind: 'stranger'; readonly senderId: string }
+  | { readonly kind: "stranger"; readonly senderId: string }
   /** A listed peer, but this conversation has run out of hops. */
-  | { readonly kind: 'exhausted'; readonly spent: number }
+  | { readonly kind: "exhausted"; readonly spent: number }
   /** This channel's own bot: answering it is a loop with itself. */
-  | { readonly kind: 'self' }
+  | { readonly kind: "self" };
 
 /**
  * Decide what one bot-sent message gets.
@@ -93,16 +93,21 @@ export type BotVerdict =
  * @returns the verdict, and the hop already spent when it is `answer`.
  */
 export function judgeBotMessage(
-  input: { readonly senderId: string; readonly key: string; readonly ownBotId?: string | undefined },
+  input: {
+    readonly senderId: string;
+    readonly key: string;
+    readonly ownBotId?: string | undefined;
+  },
   peers: ReadonlySet<string>,
   budget: HopBudget,
 ): BotVerdict {
   // Never our own voice: a channel that answers itself needs no second bot to
   // loop, and a deployment can list its own id by mistake in one paste.
-  if (input.ownBotId !== undefined && input.senderId === input.ownBotId) return { kind: 'self' }
-  if (peers.size > 0 && !peers.has(input.senderId)) return { kind: 'stranger', senderId: input.senderId }
-  if (!budget.take(input.key)) return { kind: 'exhausted', spent: budget.spent(input.key) }
-  return { kind: 'answer' }
+  if (input.ownBotId !== undefined && input.senderId === input.ownBotId) return { kind: "self" };
+  if (peers.size > 0 && !peers.has(input.senderId))
+    return { kind: "stranger", senderId: input.senderId };
+  if (!budget.take(input.key)) return { kind: "exhausted", spent: budget.spent(input.key) };
+  return { kind: "answer" };
 }
 
 /**
@@ -113,8 +118,10 @@ export function judgeBotMessage(
  * @returns the console line.
  */
 export function strangerNotice(senderId: string, chatId: string): string {
-  return `lark-channel: ignored a message from bot ${senderId} in ${chatId}`
-    + ` — botPeers narrows to other ids; add "${senderId}" to let them talk`
+  return (
+    `lark-channel: ignored a message from bot ${senderId} in ${chatId}` +
+    ` — botPeers narrows to other ids; add "${senderId}" to let them talk`
+  );
 }
 
 /**
@@ -126,8 +133,10 @@ export function strangerNotice(senderId: string, chatId: string): string {
  * @returns the console line.
  */
 export function servedNotice(senderId: string, chatId: string): string {
-  return `lark-channel: answering bot ${senderId} in ${chatId}`
-    + ` — narrow with botPeers, bound with botHops`
+  return (
+    `lark-channel: answering bot ${senderId} in ${chatId}` +
+    ` — narrow with botPeers, bound with botHops`
+  );
 }
 
 /**
@@ -137,5 +146,5 @@ export function servedNotice(senderId: string, chatId: string): string {
  * @returns the chat line.
  */
 export function exhaustedNotice(spent: number): string {
-  return `🤖 机器人之间已连续对话 ${spent} 轮，先停在这里。说句话就能继续。`
+  return `🤖 机器人之间已连续对话 ${spent} 轮，先停在这里。说句话就能继续。`;
 }

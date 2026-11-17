@@ -17,15 +17,15 @@
  */
 
 /** Marks issued this process, so two payloads built in the same millisecond differ. */
-let issued = 0
+let issued = 0;
 
 /**
  * One mark, unique across renderings and across restarts.
  * @returns the mark, short enough to leave the payload readable.
  */
 export function clickMark(): string {
-  issued += 1
-  return `${Date.now().toString(36)}${issued.toString(36)}`
+  issued += 1;
+  return `${Date.now().toString(36)}${issued.toString(36)}`;
 }
 
 /**
@@ -40,5 +40,5 @@ export function clickMark(): string {
  * @returns the same payload, marked.
  */
 export function marked<T extends object>(value: T): T & { readonly a: string } {
-  return { a: clickMark(), ...value }
+  return { a: clickMark(), ...value };
 }

@@ -7,21 +7,21 @@
  * @module dsh-lark-channel/session
  */
 
-import type { NormalizedMessage } from '@larksuite/channel'
-import { failureDetail } from './format.ts'
-import type { HostAgentHandle } from './host.ts'
+import type { NormalizedMessage } from "@larksuite/channel";
+import { failureDetail } from "./format.ts";
+import type { HostAgentHandle } from "./host.ts";
 
 /** Which conversation facet owns one agent session. */
-export type SessionScope = 'chat' | 'chat-thread' | 'chat-sender'
+export type SessionScope = "chat" | "chat-thread" | "chat-sender";
 
 /**
  * Marks a session id as this channel's, in the host agent registry and in the
  * on-disk session log. Stable: changing it orphans every stored conversation.
  */
-export const SESSION_PREFIX = 'lark-'
+export const SESSION_PREFIX = "lark-";
 
 /** Separator between a conversation key's facets; absent from Feishu open ids. */
-const FACET_SEPARATOR = ':'
+const FACET_SEPARATOR = ":";
 
 /**
  * A walk finished under a generation that a release had already moved past.
@@ -31,7 +31,7 @@ const FACET_SEPARATOR = ':'
  */
 class SupersededError extends Error {
   constructor(key: string) {
-    super(`lark-channel: opening for ${key} was superseded by a release`)
+    super(`lark-channel: opening for ${key} was superseded by a release`);
   }
 }
 
@@ -46,13 +46,13 @@ class SupersededError extends Error {
  */
 export interface ConversationSubject {
   /** The conversation key, from {@link conversationKey}. */
-  readonly key: string
+  readonly key: string;
   /** The chat the card was published to. */
-  readonly chatId: string
+  readonly chatId: string;
   /** That chat's kind, so a click is authorized exactly as a message is. */
-  readonly chatType: string
+  readonly chatType: string;
   /** The only operator the click may come from, when the scope is per-sender. */
-  readonly owner?: string | undefined
+  readonly owner?: string | undefined;
 }
 
 /**
@@ -65,19 +65,19 @@ export interface ConversationSubject {
  */
 export function conversationKey(scope: SessionScope, msg: NormalizedMessage): string {
   switch (scope) {
-    case 'chat':
-      return msg.chatId
-    case 'chat-thread':
+    case "chat":
+      return msg.chatId;
+    case "chat-thread":
       // Only a topic group splits into threads; an ordinary group carries none,
       // and there the whole chat is the finest facet available.
       return msg.threadId === undefined
         ? msg.chatId
-        : `${msg.chatId}${FACET_SEPARATOR}${msg.threadId}`
-    case 'chat-sender':
-      return `${msg.chatId}${FACET_SEPARATOR}${msg.senderId}`
+        : `${msg.chatId}${FACET_SEPARATOR}${msg.threadId}`;
+    case "chat-sender":
+      return `${msg.chatId}${FACET_SEPARATOR}${msg.senderId}`;
     default: {
-      const unhandled: never = scope
-      throw new Error(`lark-channel: unknown session scope ${String(unhandled)}`)
+      const unhandled: never = scope;
+      throw new Error(`lark-channel: unknown session scope ${String(unhandled)}`);
     }
   }
 }
@@ -91,14 +91,14 @@ export function conversationKey(scope: SessionScope, msg: NormalizedMessage): st
  * @returns the session id to look up, resume, or create.
  */
 export function sessionIdFor(key: string, prefix: string = SESSION_PREFIX): string {
-  return `${prefix}${key}`
+  return `${prefix}${key}`;
 }
 
 /** One agent this channel drives, and whether disposing it is this channel's job. */
 export interface OpenedSession {
-  readonly handle: HostAgentHandle
+  readonly handle: HostAgentHandle;
   /** False when the agent was already live under another owner. */
-  readonly owned: boolean
+  readonly owned: boolean;
 }
 
 /**
@@ -112,27 +112,27 @@ export interface SessionLadder {
    * @param sessionId - the branded session id.
    * @returns the live handle, or undefined when nothing runs on that id.
    */
-  lookup(sessionId: string): HostAgentHandle | undefined
+  lookup(sessionId: string): HostAgentHandle | undefined;
   /**
    * Load a persisted session as a live agent.
    * @param sessionId - the branded session id.
    * @returns the resumed handle.
    * @throws when no session is stored under the id, or its log cannot be read.
    */
-  resume(sessionId: string): Promise<HostAgentHandle>
+  resume(sessionId: string): Promise<HostAgentHandle>;
   /**
    * Create a fresh agent on this id.
    * @param sessionId - the branded session id.
    * @returns the created handle.
    * @throws when the agent cannot be composed.
    */
-  create(sessionId: string): Promise<HostAgentHandle>
+  create(sessionId: string): Promise<HostAgentHandle>;
   /**
    * Report a failure that is handled rather than propagated. The line is
    * operator-facing and self-describing.
    * @param line - the complete report line.
    */
-  report(line: string): void
+  report(line: string): void;
 }
 
 /**
@@ -143,18 +143,18 @@ export interface SessionLadder {
  */
 export class ConversationSessions {
   /** Resolved sessions by conversation key. */
-  private readonly opened = new Map<string, OpenedSession>()
+  private readonly opened = new Map<string, OpenedSession>();
   /** Conversation key per live session id, in binding order. */
-  private readonly keys = new Map<string, string>()
+  private readonly keys = new Map<string, string>();
   /** Acquisitions still walking the ladder, joined by concurrent messages. */
-  private readonly opening = new Map<string, Promise<OpenedSession>>()
+  private readonly opening = new Map<string, Promise<OpenedSession>>();
   /**
    * Release epoch per key. A release advances it SYNCHRONOUSLY before any
    * await, so every walk that started earlier can tell its result is stale —
    * a waiter that merely joined a shared opening promise would otherwise be
    * handed the very agent the release is about to dispose.
    */
-  private readonly generations = new Map<string, number>()
+  private readonly generations = new Map<string, number>();
   /**
    * Teardown still running, per key. The epoch above protects a walk that
    * STARTED before the release; this protects the one that starts during it.
@@ -167,8 +167,8 @@ export class ConversationSessions {
    * new binding points at. Nothing about that is visible until the next
    * message drives a disposed agent.
    */
-  private readonly retiring = new Map<string, Promise<void>>()
-  private closed = false
+  private readonly retiring = new Map<string, Promise<void>>();
+  private closed = false;
 
   /**
    * @param scope - the conversation facet every session is keyed by.
@@ -185,7 +185,7 @@ export class ConversationSessions {
 
   /** Session ids currently bound, in insertion order. */
   get sessionIds(): string[] {
-    return [...this.keys.keys()]
+    return [...this.keys.keys()];
   }
 
   /**
@@ -198,9 +198,9 @@ export class ConversationSessions {
    * @param sessionId - the session id to look up.
    * @returns the agent, or undefined when this store drives no such session.
    */
-  agentFor(sessionId: string): HostAgentHandle['agent'] | undefined {
-    const key = this.keys.get(sessionId)
-    return key === undefined ? undefined : this.opened.get(key)?.handle.agent
+  agentFor(sessionId: string): HostAgentHandle["agent"] | undefined {
+    const key = this.keys.get(sessionId);
+    return key === undefined ? undefined : this.opened.get(key)?.handle.agent;
   }
 
   /**
@@ -209,7 +209,7 @@ export class ConversationSessions {
    * @returns the key, or undefined when this store does not drive the session.
    */
   keyOf(sessionId: string): string | undefined {
-    return this.keys.get(sessionId)
+    return this.keys.get(sessionId);
   }
 
   /**
@@ -219,7 +219,7 @@ export class ConversationSessions {
    * @throws {Error} when this store is closed, or when no ladder rung yielded an agent.
    */
   async acquire(msg: NormalizedMessage): Promise<OpenedSession> {
-    return this.acquireKey(conversationKey(this.scope, msg))
+    return this.acquireKey(conversationKey(this.scope, msg));
   }
 
   /**
@@ -233,54 +233,55 @@ export class ConversationSessions {
    */
   async acquireKey(key: string): Promise<OpenedSession> {
     for (;;) {
-      if (this.closed) throw new Error('lark-channel: sessions are closed')
+      if (this.closed) throw new Error("lark-channel: sessions are closed");
       // Before the registry is consulted, not after: a teardown in flight is
       // exactly when `lookup` still answers with the agent being disposed.
-      const retiring = this.retiring.get(key)
+      const retiring = this.retiring.get(key);
       if (retiring !== undefined) {
-        await retiring
-        continue
+        await retiring;
+        continue;
       }
-      const generation = this.generation(key)
-      const bound = this.opened.get(key)
+      const generation = this.generation(key);
+      const bound = this.opened.get(key);
       if (bound !== undefined) {
         // Reusable only while it still IS this key's session: a workspace
         // switch re-derives the id, and a stale binding is released — a second
         // release is a no-op — before walking under the new state.
-        if (bound.handle.agent.session.id === this.idFor(key)) return bound
-        await this.release(key)
-        continue
+        if (bound.handle.agent.session.id === this.idFor(key)) return bound;
+        await this.release(key);
+        continue;
       }
-      let opening = this.opening.get(key)
+      let opening = this.opening.get(key);
       if (opening === undefined) {
-        opening = this.bind(key, generation)
-        this.opening.set(key, opening)
+        opening = this.bind(key, generation);
+        this.opening.set(key, opening);
         // Failure clears the slot so the next message retries — but only the
         // failure that still owns the slot, never a successor's promise.
         opening.catch(() => {
-          if (this.opening.get(key) === opening) this.opening.delete(key)
-        })
+          if (this.opening.get(key) === opening) this.opening.delete(key);
+        });
       }
-      let result: OpenedSession
+      let result: OpenedSession;
       try {
-        result = await opening
+        result = await opening;
       } catch (error) {
-        if (error instanceof SupersededError) continue
-        throw error
+        if (error instanceof SupersededError) continue;
+        throw error;
       }
       // Joined waiters validate what they were handed: the generation still
       // current, the binding still published, the id still this key's.
       if (
-        this.generation(key) === generation
-        && this.opened.get(key) === result
-        && result.handle.agent.session.id === this.idFor(key)
-      ) return result
+        this.generation(key) === generation &&
+        this.opened.get(key) === result &&
+        result.handle.agent.session.id === this.idFor(key)
+      )
+        return result;
     }
   }
 
   /** The release epoch one key is currently in. */
   private generation(key: string): number {
-    return this.generations.get(key) ?? 0
+    return this.generations.get(key) ?? 0;
   }
 
   /**
@@ -295,19 +296,19 @@ export class ConversationSessions {
     // A teardown already in flight IS this key's release: joining it keeps
     // "released" meaning "quiescent" for the second caller too, instead of
     // reporting nothing to do while an agent is still being destroyed.
-    const inFlight = this.retiring.get(key)
-    if (inFlight !== undefined) await inFlight
-    const bound = this.opened.get(key)
-    const opening = this.opening.get(key)
-    if (bound === undefined && opening === undefined) return false
+    const inFlight = this.retiring.get(key);
+    if (inFlight !== undefined) await inFlight;
+    const bound = this.opened.get(key);
+    const opening = this.opening.get(key);
+    if (bound === undefined && opening === undefined) return false;
     // The epoch advances SYNCHRONOUSLY, before any await: from this statement
     // on, every earlier walk is stale and will retry rather than hand out what
     // is being torn down here. Detaching the maps in the same breath means a
     // fresh acquire starts cleanly instead of joining a doomed walk.
-    this.generations.set(key, this.generation(key) + 1)
-    this.opened.delete(key)
-    if (this.opening.get(key) === opening) this.opening.delete(key)
-    if (bound !== undefined) this.keys.delete(bound.handle.agent.session.id)
+    this.generations.set(key, this.generation(key) + 1);
+    this.opened.delete(key);
+    if (this.opening.get(key) === opening) this.opening.delete(key);
+    if (bound !== undefined) this.keys.delete(bound.handle.agent.session.id);
     // ONE teardown covering everything this release still has in flight, and
     // published while it runs — an acquire arriving mid-release waits for all
     // of it rather than racing part of it.
@@ -326,20 +327,26 @@ export class ConversationSessions {
     const teardown = Promise.resolve().then(async () => {
       if (bound?.owned === true) {
         await bound.handle.dispose().catch((error: unknown) => {
-          this.ladder.report(`lark-channel: disposing the released session for ${key} failed: ${failureDetail(error)}`)
-        })
+          this.ladder.report(
+            `lark-channel: disposing the released session for ${key} failed: ${failureDetail(error)}`,
+          );
+        });
       }
       // A detached walk cleans up its own product: bind() sees the moved
       // epoch, disposes what it made, and rejects as superseded.
-      if (opening !== undefined) await opening.then(() => undefined, () => undefined)
-    })
-    this.retiring.set(key, teardown)
+      if (opening !== undefined)
+        await opening.then(
+          () => undefined,
+          () => undefined,
+        );
+    });
+    this.retiring.set(key, teardown);
     try {
-      await teardown
+      await teardown;
     } finally {
-      if (this.retiring.get(key) === teardown) this.retiring.delete(key)
+      if (this.retiring.get(key) === teardown) this.retiring.delete(key);
     }
-    return true
+    return true;
   }
 
   /**
@@ -349,32 +356,40 @@ export class ConversationSessions {
    * @throws {AggregateError} carrying every disposal rejection.
    */
   async close(): Promise<void> {
-    this.closed = true
-    const owned = [...this.opened.values()].filter(session => session.owned)
+    this.closed = true;
+    const owned = [...this.opened.values()].filter((session) => session.owned);
     // A release already in flight took its binding out of `opened`, so closing
     // would not see it — and "closed" would mean "closed except for whatever
     // was being released at that moment", which is not what a caller disposing
     // this store can act on.
-    const retiring = [...this.retiring.values()]
+    const retiring = [...this.retiring.values()];
     // And the walks that never got as far as a release: `bind` sees `closed`,
     // disposes what it made and rejects — but AFTER this returns, so a caller
     // that treats close as "nothing of mine is running" would be wrong about
     // an agent the host is still creating and destroying.
-    const opening = [...this.opening.values()]
-    this.opened.clear()
-    this.keys.clear()
-    this.opening.clear()
-    this.generations.clear()
-    this.retiring.clear()
+    const opening = [...this.opening.values()];
+    this.opened.clear();
+    this.keys.clear();
+    this.opening.clear();
+    this.generations.clear();
+    this.retiring.clear();
     const settled = await Promise.allSettled([
-      ...owned.map(session => session.handle.dispose()),
+      ...owned.map((session) => session.handle.dispose()),
       ...retiring,
       // Settled, not successful: a superseded walk rejects by design, and what
       // matters here is that its cleanup finished.
-      ...opening.map(walk => walk.then(() => undefined, () => undefined)),
-    ])
-    const failures = settled.flatMap(result => result.status === 'rejected' ? [result.reason as unknown] : [])
-    if (failures.length > 0) throw new AggregateError(failures, 'lark-channel: session disposal failed')
+      ...opening.map((walk) =>
+        walk.then(
+          () => undefined,
+          () => undefined,
+        ),
+      ),
+    ]);
+    const failures = settled.flatMap((result) =>
+      result.status === "rejected" ? [result.reason as unknown] : [],
+    );
+    if (failures.length > 0)
+      throw new AggregateError(failures, "lark-channel: session disposal failed");
   }
 
   /**
@@ -394,20 +409,26 @@ export class ConversationSessions {
    * @param generation - the release epoch this walk belongs to.
    */
   private async bind(key: string, generation: number): Promise<OpenedSession> {
-    const opened = await this.reach(key)
-    if (this.opening.get(key) !== undefined && this.generation(key) === generation && !this.closed) {
-      this.opening.delete(key)
-      this.opened.set(key, opened)
-      this.keys.set(opened.handle.agent.session.id, key)
-      return opened
+    const opened = await this.reach(key);
+    if (
+      this.opening.get(key) !== undefined &&
+      this.generation(key) === generation &&
+      !this.closed
+    ) {
+      this.opening.delete(key);
+      this.opened.set(key, opened);
+      this.keys.set(opened.handle.agent.session.id, key);
+      return opened;
     }
     if (opened.owned) {
       await opened.handle.dispose().catch((error: unknown) => {
-        this.ladder.report(`lark-channel: disposing the late session for ${key} failed: ${failureDetail(error)}`)
-      })
+        this.ladder.report(
+          `lark-channel: disposing the late session for ${key} failed: ${failureDetail(error)}`,
+        );
+      });
     }
-    if (this.closed) throw new Error(`lark-channel: sessions closed while opening ${key}`)
-    throw new SupersededError(key)
+    if (this.closed) throw new Error(`lark-channel: sessions closed while opening ${key}`);
+    throw new SupersededError(key);
   }
 
   /**
@@ -418,12 +439,12 @@ export class ConversationSessions {
    * @throws when creation — the last rung — also fails.
    */
   private async reach(key: string): Promise<OpenedSession> {
-    const sessionId = this.idFor(key)
-    const live = this.ladder.lookup(sessionId)
+    const sessionId = this.idFor(key);
+    const live = this.ladder.lookup(sessionId);
     // Whoever created a live agent still owns taking it down.
-    if (live !== undefined) return { handle: live, owned: false }
+    if (live !== undefined) return { handle: live, owned: false };
     try {
-      return { handle: await this.ladder.resume(sessionId), owned: true }
+      return { handle: await this.ladder.resume(sessionId), owned: true };
     } catch (error) {
       // The registry offers no existence probe, so a rejection is the only
       // signal that this conversation was never served here — and an unreadable
@@ -431,8 +452,8 @@ export class ConversationSessions {
       // from passing silently as first contact.
       this.ladder.report(
         `lark-channel: resuming session for ${key} failed, starting a new one: ${failureDetail(error)}`,
-      )
+      );
     }
-    return { handle: await this.ladder.create(sessionId), owned: true }
+    return { handle: await this.ladder.create(sessionId), owned: true };
   }
 }

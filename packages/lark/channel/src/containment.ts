@@ -11,8 +11,8 @@
  * @module dsh-lark-channel/containment
  */
 
-import { realpathSync } from 'node:fs'
-import { sep } from 'node:path'
+import { realpathSync } from "node:fs";
+import { sep } from "node:path";
 
 /**
  * One path's canonical form, or undefined when the filesystem will not produce
@@ -22,9 +22,9 @@ import { sep } from 'node:path'
  */
 export function canonicalPathOf(path: string): string | undefined {
   try {
-    return realpathSync(path)
+    return realpathSync(path);
   } catch {
-    return undefined
+    return undefined;
   }
 }
 
@@ -39,6 +39,6 @@ export function canonicalPathOf(path: string): string | undefined {
  * @returns true when the path is the container or below it.
  */
 export function isWithinContainer(path: string, container: string): boolean {
-  if (path === container) return true
-  return path.startsWith(container.endsWith(sep) ? container : `${container}${sep}`)
+  if (path === container) return true;
+  return path.startsWith(container.endsWith(sep) ? container : `${container}${sep}`);
 }

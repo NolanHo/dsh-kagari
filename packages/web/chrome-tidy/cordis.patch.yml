@@ -4,4 +4,4 @@
 # client-bundle scan (dsh.client) serves lib/client.js.
 - insert:
     - id: chrome-tidy
-      name: 'dsh-chrome-tidy'
+      name: "dsh-chrome-tidy"

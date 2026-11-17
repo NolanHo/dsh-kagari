@@ -3,28 +3,28 @@
  * @module dsh-lark-channel/runtime
  */
 
-import { createLarkChannel, registerApp } from '@larksuite/channel'
-import type { LarkChannelOptions, PolicyConfig } from '@larksuite/channel'
-import type { Context } from '@deepseek-ai/cordis'
-import { Config, resolveConfig } from './config.ts'
-import type { ObserveConfig, ResolvedConfig } from './config.ts'
-import { installBridge, type CatchUpHook, type ChannelPort, type ObserveSink } from './bridge.ts'
-import { createHistoryClient, runCatchUp } from './catchup.ts'
-import { contentBudget, ObserveStore } from './observe.ts'
-import type { ObservedRecord } from './observe.ts'
-import { migrateAppSecret, resolveAppSecret, storeAppSecret } from './credentials.ts'
-import type { HostCredentials } from './credentials.ts'
-import { instanceIdentity } from './instance.ts'
-import type { CotEvent, CotHandle } from './cot.ts'
-import type { PanelCommand } from './slash-panel.ts'
-import { beginOnboarding } from './onboarding.ts'
-import type { LarkCredentials, OnboardedApp, RegisterAppPort } from './onboarding.ts'
-import { describeAuthorization, resolveAuthorization } from './authorization.ts'
-import type { Authorization } from './authorization.ts'
-import type { HostLoader, HostSettings } from './host.ts'
+import { createLarkChannel, registerApp } from "@larksuite/channel";
+import type { LarkChannelOptions, PolicyConfig } from "@larksuite/channel";
+import type { Context } from "@deepseek-ai/cordis";
+import { Config, resolveConfig } from "./config.ts";
+import type { ObserveConfig, ResolvedConfig } from "./config.ts";
+import { installBridge, type CatchUpHook, type ChannelPort, type ObserveSink } from "./bridge.ts";
+import { createHistoryClient, runCatchUp } from "./catchup.ts";
+import { contentBudget, ObserveStore } from "./observe.ts";
+import type { ObservedRecord } from "./observe.ts";
+import { migrateAppSecret, resolveAppSecret, storeAppSecret } from "./credentials.ts";
+import type { HostCredentials } from "./credentials.ts";
+import { instanceIdentity } from "./instance.ts";
+import type { CotEvent, CotHandle } from "./cot.ts";
+import type { PanelCommand } from "./slash-panel.ts";
+import { beginOnboarding } from "./onboarding.ts";
+import type { LarkCredentials, OnboardedApp, RegisterAppPort } from "./onboarding.ts";
+import { describeAuthorization, resolveAuthorization } from "./authorization.ts";
+import type { Authorization } from "./authorization.ts";
+import type { HostLoader, HostSettings } from "./host.ts";
 
 /** Resolved configuration whose credentials are present; the transport can be built. */
-export type ChannelConfig = ResolvedConfig & LarkCredentials
+export type ChannelConfig = ResolvedConfig & LarkCredentials;
 
 /**
  * Where a session's replies are rendered.
@@ -35,8 +35,8 @@ export type ChannelConfig = ResolvedConfig & LarkCredentials
  * this channel owns is part of the answer.
  */
 export interface LarkRoute {
-  readonly chatId: string
-  readonly chatType: string
+  readonly chatId: string;
+  readonly chatType: string;
   /**
    * The platform's own id for the most recent inbound message dispatched to
    * this session, absent until one has been. The host mints a fresh
@@ -46,7 +46,7 @@ export interface LarkRoute {
    * than invented for a session bound by anything other than a message — an
    * operator's `/session` pick resumes one that no inbound message reached.
    */
-  readonly messageId?: string
+  readonly messageId?: string;
 }
 
 /**
@@ -73,7 +73,7 @@ export interface LarkRoutes {
    * @returns where that session's output renders, if this process ever rendered
    *   any; an unknown id answers rather than throws.
    */
-  chatOfSession(sessionId: string): LarkRoute | undefined
+  chatOfSession(sessionId: string): LarkRoute | undefined;
 }
 
 /**
@@ -85,7 +85,7 @@ export interface LarkRoutes {
  * images, a chat share — belongs to this channel's own reply paths. A caller
  * that cannot name one cannot post one.
  */
-export type LarkSendInput = { markdown: string } | { text: string }
+export type LarkSendInput = { markdown: string } | { text: string };
 
 /**
  * The channel's in-process surfaces for a sibling plugin: where a session's
@@ -115,7 +115,7 @@ export interface LarkBridge extends LarkRoutes {
    *   A failure is the transport's own, told to the caller: one call, no retry,
    *   no queue.
    */
-  send(chatId: string, input: LarkSendInput): Promise<{ messageId: string }>
+  send(chatId: string, input: LarkSendInput): Promise<{ messageId: string }>;
 }
 
 /**
@@ -144,7 +144,7 @@ export interface LarkObserve {
    *   negative or non-finite budget returns none rather than every one.
    * @returns pending records, oldest arrival first.
    */
-  pending(limit?: number): ObservedRecord[]
+  pending(limit?: number): ObservedRecord[];
   /**
    * Put messages out of the pending queue, naming the batch that took them.
    * The rows are kept: only a human deletes what was collected.
@@ -152,7 +152,7 @@ export interface LarkObserve {
    * @param batchId - what to record on each row.
    * @returns how many ids named a stored row.
    */
-  markProcessed(ids: readonly string[], batchId: string): number
+  markProcessed(ids: readonly string[], batchId: string): number;
   /**
    * Messages whose content contains `query`, in the one room the caller names.
    *
@@ -166,7 +166,7 @@ export interface LarkObserve {
    * @param options - `chatId` names the room to read; `limit` bounds the result.
    * @returns matching records, newest message first.
    */
-  search(query: string, options: { chatId: string; limit?: number }): ObservedRecord[]
+  search(query: string, options: { chatId: string; limit?: number }): ObservedRecord[];
   /**
    * One room's last few messages, in the order the conversation reads.
    *
@@ -191,7 +191,7 @@ export interface LarkObserve {
   recent(
     chatId: string,
     options?: { limit?: number; sinceMs?: number; exclude?: readonly string[] },
-  ): ObservedRecord[]
+  ): ObservedRecord[];
   /**
    * The messages around one message, in reading order.
    *
@@ -203,7 +203,7 @@ export interface LarkObserve {
    * @param limit - how many rows to return in total.
    * @returns the records as stored, oldest message first.
    */
-  around(chatId: string, messageId: string, limit?: number): ObservedRecord[]
+  around(chatId: string, messageId: string, limit?: number): ObservedRecord[];
   /**
    * Which rooms the store has rows for, newest activity first.
    *
@@ -219,26 +219,26 @@ export interface LarkObserve {
    * @returns one entry per room with rows inside the bound, newest first.
    */
   rooms(options?: { limit?: number; sinceMs?: number }): {
-    chatId: string
-    chatType: string
-    lastAt: number
-    rows: number
-  }[]
+    chatId: string;
+    chatType: string;
+    lastAt: number;
+    rows: number;
+  }[];
   /**
    * How much has been collected and how much is still waiting for a pass.
    * @returns the counters, read so they agree with each other.
    */
-  status(): { total: number; pending: number; lastIngestedAt: number | null }
+  status(): { total: number; pending: number; lastIngestedAt: number | null };
 }
 
 /** The app-config endpoint for the bot's slash-command panel; the SDK has no method for it. */
-const SLASH_COMMAND_API = '/open-apis/application/v7/app_slash_commands'
+const SLASH_COMMAND_API = "/open-apis/application/v7/app_slash_commands";
 
 /**
  * The thinking-process endpoint: `POST` opens one, `PUT` appends events, and a
  * terminal `RUN_FINISHED` closes it without a further call.
  */
-const COT_API = '/open-apis/im/v1/message_cot'
+const COT_API = "/open-apis/im/v1/message_cot";
 
 /**
  * Narrow a resolved configuration to one carrying live credentials.
@@ -246,8 +246,12 @@ const COT_API = '/open-apis/im/v1/message_cot'
  * @returns whether both credential fields are non-empty strings.
  */
 function hasCredentials(config: ResolvedConfig): config is ChannelConfig {
-  return typeof config.appId === 'string' && config.appId !== ''
-    && typeof config.appSecret === 'string' && config.appSecret !== ''
+  return (
+    typeof config.appId === "string" &&
+    config.appId !== "" &&
+    typeof config.appSecret === "string" &&
+    config.appSecret !== ""
+  );
 }
 
 /**
@@ -265,34 +269,34 @@ export function channelOptions(
   config: ChannelConfig,
   authorization: Authorization,
   // nolan: not an upstream parameter; see `channelLogger` for why it exists.
-  logger?: LarkChannelOptions['logger'],
+  logger?: LarkChannelOptions["logger"],
 ): LarkChannelOptions {
   // Transport-level defense in depth. The plugin's own inbound check is the
   // authority (it runs where the agent is driven), but leaving the transport at
   // its `dmMode: 'open'` default would let unauthorized traffic reach this
   // process at all — and an allowlist the transport enforces never depends on
   // this plugin's handler being reached.
-  const policy: PolicyConfig = { requireMention: config.requireMention }
+  const policy: PolicyConfig = { requireMention: config.requireMention };
   // Only narrow when a deployment asked to. Who may open a conversation with
   // the bot at all is the app's visibility scope, set in the developer console;
   // restricting again here by default would duplicate that decision.
   if (authorization.directSenders.size > 0) {
-    policy.dmMode = 'allowlist'
-    policy.dmAllowlist = [...authorization.directSenders]
+    policy.dmMode = "allowlist";
+    policy.dmAllowlist = [...authorization.directSenders];
   }
-  if (config.groupAllowlist.length > 0) policy.groupAllowlist = config.groupAllowlist
+  if (config.groupAllowlist.length > 0) policy.groupAllowlist = config.groupAllowlist;
   const options: LarkChannelOptions = {
     appId: config.appId,
     appSecret: config.appSecret,
     policy,
-    source: 'dsh-lark-channel',
+    source: "dsh-lark-channel",
     respectProxyEnv: true,
     // M5: the transcript keeps the platform's own JSON, not just what the
     // normalizer extracted (`docs/m5-ingest-queue-spec.md` §4.1). The flag is
     // documented as off-by-default for payload size; the store is the one place
     // that needs the difference, so it is on for this channel.
     includeRawEvent: true,
-  }
+  };
   // The transport batches by CHAT: messages arriving within its window are
   // merged into one, `{...last, content: joined}` — the LAST sender's name on
   // everyone's words. This channel prefixes each group message with who said
@@ -301,10 +305,10 @@ export function channelOptions(
   // worse still, handing one conversation another's words. Nothing is lost by
   // closing the window: the agent's own inbox already drains several queued
   // messages into a single turn.
-  options.safety = { batch: { text: { delayMs: 0 }, media: { delayMs: 0 } } }
-  if (config.domain !== undefined) options.domain = config.domain
-  if (logger !== undefined) options.logger = logger
-  return options
+  options.safety = { batch: { text: { delayMs: 0 }, media: { delayMs: 0 } } };
+  if (config.domain !== undefined) options.domain = config.domain;
+  if (logger !== undefined) options.logger = logger;
+  return options;
 }
 
 // nolan: not upstream — the transport is handed this plugin's logger so the
@@ -324,7 +328,7 @@ export function channelOptions(
  * @param logger - the plugin's logger.
  * @returns a logger `createLarkChannel` accepts.
  */
-function channelLogger(logger: Context['logger']): NonNullable<LarkChannelOptions['logger']> {
+function channelLogger(logger: Context["logger"]): NonNullable<LarkChannelOptions["logger"]> {
   // Forwarded as-is: whatever the proxy hands over — the call's arguments
   // collected into one array, not the argument list the call site wrote — is
   // what the plugin's logger writes, at the severity the SDK chose.
@@ -334,15 +338,17 @@ function channelLogger(logger: Context['logger']): NonNullable<LarkChannelOption
   // extracted method called bare throws `TypeError: this is not a function` —
   // which is exactly what the SDK's first `logger.info('client ready')` did
   // inside `new Client`, failing the whole channel bootstrap (2026-09-22).
-  const forward = (method: (...args: any[]) => void) =>
-    (...args: any[]): void => method.call(logger, ...args)
+  const forward =
+    (method: (...args: any[]) => void) =>
+    (...args: any[]): void =>
+      method.call(logger, ...args);
   return {
     error: forward(logger.error),
     warn: forward(logger.warn),
     info: forward(logger.info),
     debug: forward(logger.debug),
     trace: forward(logger.debug),
-  }
+  };
 }
 
 /**
@@ -356,65 +362,70 @@ export function createLarkChannelPort(
   config: ChannelConfig,
   authorization: Authorization,
   // nolan: not an upstream parameter; forwarded to `channelOptions`.
-  logger?: LarkChannelOptions['logger'],
+  logger?: LarkChannelOptions["logger"],
 ): ChannelPort {
-  const channel = createLarkChannel(channelOptions(config, authorization, logger))
+  const channel = createLarkChannel(channelOptions(config, authorization, logger));
   // The slash-command panel has no SDK method; it is a plain app-config API,
   // reached through the transport's own authenticated client.
   const raw = channel.rawClient as {
-    request(payload: { method: string; url: string; data?: unknown }): Promise<unknown>
-  }
+    request(payload: { method: string; url: string; data?: unknown }): Promise<unknown>;
+  };
   return Object.assign(channel, {
     async listSlashCommands(): Promise<PanelCommand[]> {
       // The collection route requires a paging query; without one it 404s.
-      const response = await raw.request({
-        method: 'GET',
+      const response = (await raw.request({
+        method: "GET",
         url: `${SLASH_COMMAND_API}?page_size=50`,
-      }) as { data?: { items?: { command?: string; command_id?: string }[] } }
+      })) as { data?: { items?: { command?: string; command_id?: string }[] } };
       return (response.data?.items ?? [])
-        .filter((item): item is { command: string; command_id: string } =>
-          typeof item.command === 'string' && typeof item.command_id === 'string')
-        .map(item => ({ command: item.command, commandId: item.command_id }))
+        .filter(
+          (item): item is { command: string; command_id: string } =>
+            typeof item.command === "string" && typeof item.command_id === "string",
+        )
+        .map((item) => ({ command: item.command, commandId: item.command_id }));
     },
     async deleteSlashCommand(commandId: string): Promise<void> {
-      await raw.request({ method: 'DELETE', url: `${SLASH_COMMAND_API}/${commandId}` })
+      await raw.request({ method: "DELETE", url: `${SLASH_COMMAND_API}/${commandId}` });
     },
-    async createCot(chatId: string, options: { replyTo?: string; hidden: boolean }): Promise<CotHandle> {
-      const response = await raw.request({
-        method: 'POST',
+    async createCot(
+      chatId: string,
+      options: { replyTo?: string; hidden: boolean },
+    ): Promise<CotHandle> {
+      const response = (await raw.request({
+        method: "POST",
         url: `${COT_API}?receive_id_type=chat_id`,
         data: {
           receive_id: chatId,
-          ...options.replyTo === undefined ? {} : { origin_message_id: options.replyTo },
+          ...(options.replyTo === undefined ? {} : { origin_message_id: options.replyTo }),
           cot_hidden: options.hidden,
           // A thinking process is not news: it must not raise an unread badge
           // or pull the conversation to the top of the list on every turn.
           enable_badge: false,
           update_feed_rank: false,
         },
-      }) as { data?: { cot_id?: string; message_id?: string } }
-      const cotId = response.data?.cot_id
-      const messageId = response.data?.message_id
+      })) as { data?: { cot_id?: string; message_id?: string } };
+      const cotId = response.data?.cot_id;
+      const messageId = response.data?.message_id;
       if (cotId === undefined || messageId === undefined) {
-        throw new Error('lark-channel: the platform returned no cot_id/message_id')
+        throw new Error("lark-channel: the platform returned no cot_id/message_id");
       }
-      return { cotId, messageId }
+      return { cotId, messageId };
     },
     async writeCotEvents(handle: CotHandle, events: readonly CotEvent[]): Promise<void> {
       await raw.request({
-        method: 'PUT',
+        method: "PUT",
         url: COT_API,
         data: { events, message_id: handle.messageId, cot_id: handle.cotId },
-      })
+      });
     },
     async createSlashCommand(command: string, description: string): Promise<void> {
       await raw.request({
-        method: 'POST',
+        method: "POST",
         url: SLASH_COMMAND_API,
         data: { command, description: { default_value: description } },
-      })
+      });
     },
-  })
+  });
 }
 
 /** Substitutable production boundaries; tests replace them with fakes. */
@@ -422,17 +433,17 @@ export const internals: {
   createPort: (
     config: ChannelConfig,
     authorization: Authorization,
-    logger?: LarkChannelOptions['logger'],
-  ) => ChannelPort
-  registerApp: RegisterAppPort
+    logger?: LarkChannelOptions["logger"],
+  ) => ChannelPort;
+  registerApp: RegisterAppPort;
   /** Operator console line; the default profile composes no logger printer. */
-  notify: (line: string) => void
+  notify: (line: string) => void;
   /** Shortest gap between two issued QR codes; absent keeps the onboarding default. */
-  reissueFloorMs?: number
+  reissueFloorMs?: number;
   /** Reconnect-watchdog deadline override; absent keeps the bridge default. */
-  reconnectDeadlineMs?: number
+  reconnectDeadlineMs?: number;
   /** How an onboarded secret is stored; substituted in tests. */
-  storeSecret: typeof storeAppSecret
+  storeSecret: typeof storeAppSecret;
   /**
    * The `fetch` the catch-up client uses; absent is the global one.
    *
@@ -440,15 +451,15 @@ export const internals: {
    * platform, and a case that wants the client has to hand it its own
    * transport.
    */
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch;
 } = {
   createPort: createLarkChannelPort,
   registerApp,
   storeSecret: storeAppSecret,
   // Stamped because the incident this console exists for was dated off a file
   // mtime: the log itself could not answer WHEN its last line was written.
-  notify: (line) => void process.stderr.write(`[${new Date().toLocaleString('sv-SE')}] ${line}\n`),
-}
+  notify: (line) => void process.stderr.write(`[${new Date().toLocaleString("sv-SE")}] ${line}\n`),
+};
 
 /**
  * Refuse to serve a deployment this process is not.
@@ -459,14 +470,14 @@ export const internals: {
  * @param required - the role this configuration row serves; absent or empty interlocks nothing.
  */
 function requireDeploymentRole(required: string | undefined): void {
-  if (required === undefined || required === '') return
-  const held = process.env.DSH_ROLE
-  if (held === required) return
+  if (required === undefined || required === "") return;
+  const held = process.env.DSH_ROLE;
+  if (held === required) return;
   // Both values, always: a message naming one of them cannot say which
   // deployment and which process disagreed.
   throw new Error(
-    `lark-channel: requireRole is "${required}" but DSH_ROLE is ${held === undefined || held === '' ? 'unset' : `"${held}"`}`,
-  )
+    `lark-channel: requireRole is "${required}" but DSH_ROLE is ${held === undefined || held === "" ? "unset" : `"${held}"`}`,
+  );
 }
 
 /**
@@ -483,17 +494,17 @@ function requireDeploymentRole(required: string | undefined): void {
  * @throws naming the key at fault and the value it held.
  */
 function checkedObservePath(observe: ObserveConfig): string {
-  const path = observe.dbPath
+  const path = observe.dbPath;
   // Enabled with nowhere to write is a misconfiguration and not a runtime
   // condition: refusing to install is what keeps it from looking like a
   // deployment that simply collects nothing.
-  if (path === undefined || path === '') {
-    throw new Error('lark-channel: observe.dbPath is required when observe.enabled is true')
+  if (path === undefined || path === "") {
+    throw new Error("lark-channel: observe.dbPath is required when observe.enabled is true");
   }
   // Asked for its throw, not its answer: a budget this store would refuse must
   // fail the deployment, not be quietly replaced with a working one.
-  contentBudget(observe.maxContentChars)
-  return path
+  contentBudget(observe.maxContentChars);
+  return path;
 }
 
 /**
@@ -502,11 +513,11 @@ function checkedObservePath(observe: ObserveConfig): string {
  * @returns the open store; the fiber that installed this plugin closes it.
  */
 function openObserveStore(observe: ObserveConfig): ObserveStore {
-  const path = checkedObservePath(observe)
+  const path = checkedObservePath(observe);
   return new ObserveStore({
     path,
-    ...observe.maxContentChars === undefined ? {} : { maxContentChars: observe.maxContentChars },
-  })
+    ...(observe.maxContentChars === undefined ? {} : { maxContentChars: observe.maxContentChars }),
+  });
 }
 
 /**
@@ -522,10 +533,10 @@ function openObserveStore(observe: ObserveConfig): ObserveStore {
  */
 function openInstalledStore(ctx: Context, observe: ObserveConfig): ObserveStore | undefined {
   try {
-    return openObserveStore(observe)
+    return openObserveStore(observe);
   } catch (error) {
-    refuseToInstall(ctx, error)
-    return undefined
+    refuseToInstall(ctx, error);
+    return undefined;
   }
 }
 
@@ -541,9 +552,9 @@ function openInstalledStore(ctx: Context, observe: ObserveConfig): ObserveStore 
  * @param error - what the check refused with.
  */
 function refuseToInstall(ctx: Context, error: unknown): void {
-  const reason = error instanceof Error ? error.message : String(error)
-  ctx.logger.error('lark-channel: %s', reason)
-  internals.notify(`lark-channel: not installing this channel — ${reason}`)
+  const reason = error instanceof Error ? error.message : String(error);
+  ctx.logger.error("lark-channel: %s", reason);
+  internals.notify(`lark-channel: not installing this channel — ${reason}`);
 }
 
 /**
@@ -559,31 +570,36 @@ export function apply(ctx: Context, config: Config): void {
   // plugin does, and they throw rather than log: a deployment that is
   // misconfigured has to stop where the loader can report it, not come up
   // looking like a bot with no traffic.
-  requireDeploymentRole(config.requireRole)
+  requireDeploymentRole(config.requireRole);
   // The entry config's own observe block is checked here, synchronously, for
   // the same reason. It cannot be OPENED here: the settings service is read
   // later and may override every key of the block — including turning
   // collection on for a deployment whose entry config says nothing about it —
   // so the store is built once, in `bootstrap`, from the configuration that
   // actually applies. See the interlock there.
-  if (config.observe?.enabled === true) checkedObservePath(config.observe)
+  if (config.observe?.enabled === true) checkedObservePath(config.observe);
 
-  let active = true
-  let started = false
-  ctx.effect(() => () => { active = false }, 'lark:lifetime')
+  let active = true;
+  let started = false;
+  ctx.effect(
+    () => () => {
+      active = false;
+    },
+    "lark:lifetime",
+  );
 
   // Where refused messages are kept once the configuration that applies is
   // known and a deployment asked for collection; closed by this fiber.
   // Silent collection is the one inbound path that writes to disk, so undefined
   // — the default — wires the bridge exactly as upstream, with nothing read and
   // nothing written behind a refusal.
-  let observeSink: ObserveSink | undefined
+  let observeSink: ObserveSink | undefined;
   /** The gap-recovery pass, wired only on a deployment that keeps a store. */
-  let catchUp: CatchUpHook | undefined
+  let catchUp: CatchUpHook | undefined;
   /** This bot's own open id, read from the transport once it has connected. */
-  let botIdentity: (() => string | undefined) | undefined
+  let botIdentity: (() => string | undefined) | undefined;
   /** The configuration `start()` actually ran with, credentials included. */
-  let activeResolved: ChannelConfig | undefined
+  let activeResolved: ChannelConfig | undefined;
 
   /**
    * Install the bridge once credentials are known, stating this channel's reach
@@ -593,16 +609,16 @@ export function apply(ctx: Context, config: Config): void {
   // Durable plugin state (onboarded credentials, workspace switches) goes
   // through the settings section when one is composed; false tells the writer
   // the value lives in memory only.
-  let persistState = async (_patch: object): Promise<boolean> => false
+  let persistState = async (_patch: object): Promise<boolean> => false;
 
   const start = (resolved: ChannelConfig): void => {
-    if (!active || started) return
-    started = true
-    activeResolved = resolved
-    const authorization = resolveAuthorization(resolved)
-    internals.notify(describeAuthorization(authorization))
-    const port = internals.createPort(resolved, authorization, channelLogger(ctx.logger))
-    botIdentity = () => port.getBotIdentity?.()?.openId
+    if (!active || started) return;
+    started = true;
+    activeResolved = resolved;
+    const authorization = resolveAuthorization(resolved);
+    internals.notify(describeAuthorization(authorization));
+    const port = internals.createPort(resolved, authorization, channelLogger(ctx.logger));
+    botIdentity = () => port.getBotIdentity?.()?.openId;
     const routes = installBridge(
       ctx,
       resolved,
@@ -610,10 +626,12 @@ export function apply(ctx: Context, config: Config): void {
       internals.notify,
       authorization,
       persistState,
-      internals.reconnectDeadlineMs === undefined ? undefined : { deadlineMs: internals.reconnectDeadlineMs },
+      internals.reconnectDeadlineMs === undefined
+        ? undefined
+        : { deadlineMs: internals.reconnectDeadlineMs },
       observeSink,
       catchUp,
-    )
+    );
     // Both surfaces go on the context in this same synchronous block, and the
     // no-await rule stated above the store's registration applies verbatim:
     // `ctx.provide` registers on this fiber, which a disposal during an await
@@ -630,49 +648,54 @@ export function apply(ctx: Context, config: Config): void {
     // that asked for the send surface can post" would describe the declaration
     // instead of the object in hand. Both members are closures over this
     // install's own state, so neither needs the handle as its receiver.
-    ctx.provide('larkRoutes', { chatOfSession: routes.chatOfSession })
-    ctx.provide('larkSend', { send: routes.send })
-  }
+    ctx.provide("larkRoutes", { chatOfSession: routes.chatOfSession });
+    ctx.provide("larkSend", { send: routes.send });
+  };
 
   const bootstrap = async (): Promise<void> => {
     // Loader siblings mount concurrently; whether the optional settings
     // service exists is only decided once the application settles.
-    await (ctx.get('loader') as HostLoader | undefined)?.await()
-    if (!active) return
+    await (ctx.get("loader") as HostLoader | undefined)?.await();
+    if (!active) return;
 
-    let resolved = resolveConfig(config)
+    let resolved = resolveConfig(config);
     // A named row keys its settings, its credential, and its session ids apart
     // from every other row; an unnamed one keeps the original identifiers.
-    const identity = instanceIdentity(resolved.instance)
-    let persist = async (_app: OnboardedApp): Promise<boolean> => false
-    const credentials = ctx.get('credentials') as HostCredentials | undefined
-    const settings = ctx.get('settings') as HostSettings | undefined
+    const identity = instanceIdentity(resolved.instance);
+    let persist = async (_app: OnboardedApp): Promise<boolean> => false;
+    const credentials = ctx.get("credentials") as HostCredentials | undefined;
+    const settings = ctx.get("settings") as HostSettings | undefined;
     if (settings !== undefined) {
       try {
-        const scope = settings.register(identity.settingsNamespace, Config, { base: config })
-        resolved = resolveConfig(scope.get() as Config)
+        const scope = settings.register(identity.settingsNamespace, Config, { base: config });
+        resolved = resolveConfig(scope.get() as Config);
         persistState = async (patch) => {
-          await scope.update(patch)
-          return true
-        }
+          await scope.update(patch);
+          return true;
+        };
         // Onboarding hands the secret to the credentials seam and records only
         // the reference, so the settings document never learns it.
         persist = async (app) => {
-          const stored = await internals.storeSecret(credentials, app.appSecret, internals.notify, identity.secretRef)
+          const stored = await internals.storeSecret(
+            credentials,
+            app.appSecret,
+            internals.notify,
+            identity.secretRef,
+          );
           return persistState({
             ...app,
-            ...stored.ref === undefined ? {} : { appSecretRef: stored.ref },
+            ...(stored.ref === undefined ? {} : { appSecretRef: stored.ref }),
             // Blanked rather than omitted: the patch deep-merges, so a key is
             // overwritten and never removed, and an empty secret is an absent
             // one everywhere here.
-            ...stored.inSettings ? {} : { appSecret: '' },
-          })
-        }
+            ...(stored.inSettings ? {} : { appSecret: "" }),
+          });
+        };
       } catch (error) {
         ctx.logger.error(
-          'settings registration failed; continuing with entry config only: %s',
+          "settings registration failed; continuing with entry config only: %s",
           error instanceof Error ? error.message : error,
-        )
+        );
       }
     }
 
@@ -683,24 +706,24 @@ export function apply(ctx: Context, config: Config): void {
     // process — or asked for collection and got no store, no rows, and no
     // error to read. Neither check may leave a bridge behind it.
     try {
-      requireDeploymentRole(resolved.requireRole)
+      requireDeploymentRole(resolved.requireRole);
     } catch (error) {
-      refuseToInstall(ctx, error)
-      return
+      refuseToInstall(ctx, error);
+      return;
     }
     if (resolved.observe.enabled) {
       // The one and only construction of the store: it happens where the
       // configuration that applies is known, and the sink below is what
       // `start()` hands the bridge.
-      const store = openInstalledStore(ctx, resolved.observe)
-      if (store === undefined) return
+      const store = openInstalledStore(ctx, resolved.observe);
+      if (store === undefined) return;
       // No `await` may be introduced between the `if (!active)` guard above and
       // this registration: the guard is only as fresh as the last await before
       // it, and `ctx.effect` throws INACTIVE_EFFECT once the fiber has been
       // disposed — which a disposal during such an await would silently have
       // done, turning a live store into a leaked file handle. `ctx.provide`
       // below registers on this same fiber and under the same rule.
-      ctx.effect(() => () => store.close(), 'lark:observe-store')
+      ctx.effect(() => () => store.close(), "lark:observe-store");
       // The store goes onto the context here, in the scope it was opened in,
       // and only here: a deployment that collects nothing provides nothing, so
       // a consumer reads `undefined` instead of an empty queue that would look
@@ -708,49 +731,55 @@ export function apply(ctx: Context, config: Config): void {
       // object is typed as it so a change to either side fails the build
       // rather than a consumer.
       const api: LarkObserve = {
-        pending: limit => store.pending(limit),
+        pending: (limit) => store.pending(limit),
         markProcessed: (ids, batchId) => store.markProcessed(ids, batchId),
         // The room is checked here, not just typed: a caller reaching this from
         // JavaScript would otherwise be handed every room's rows, which is the
         // read §4.7 exists to remove rather than a shape it left to the types.
         search: (query, options) => {
-          const chatId = options?.chatId
-          if (chatId === undefined || chatId === '') {
+          const chatId = options?.chatId;
+          if (chatId === undefined || chatId === "") {
             throw new Error(
-              'lark-channel: observing needs the chat (room) a search reads — pass { chatId }; '
-              + 'an unscoped read over every room is not offered',
-            )
+              "lark-channel: observing needs the chat (room) a search reads — pass { chatId }; " +
+                "an unscoped read over every room is not offered",
+            );
           }
-          return store.search(query, { ...options, chatId })
+          return store.search(query, { ...options, chatId });
         },
         recent: (chatId, options) => store.recent(chatId, options),
         around: (chatId, messageId, limit) => store.around(chatId, messageId, limit),
-        rooms: options => store.rooms(options),
+        rooms: (options) => store.rooms(options),
         status: () => store.status(),
-      }
+      };
       // M5 §4.1 retention: the payload is the expensive column, and nothing
       // reads it after the fact except a human. Drop the old ones at boot and
       // once a day; the rows, their text and the index stay.
       const pruneRaw = (): void => {
-        const days = resolved.observe.rawRetentionDays
-        if (!Number.isFinite(days) || days <= 0) return
+        const days = resolved.observe.rawRetentionDays;
+        if (!Number.isFinite(days) || days <= 0) return;
         try {
-          const dropped = store.pruneRawPayloadsBefore(Date.now() - days * 24 * 60 * 60_000)
-          if (dropped > 0) ctx.logger.info('observe: dropped the raw payloads of %d message(s)', dropped)
+          const dropped = store.pruneRawPayloadsBefore(Date.now() - days * 24 * 60 * 60_000);
+          if (dropped > 0)
+            ctx.logger.info("observe: dropped the raw payloads of %d message(s)", dropped);
         } catch (error) {
           // The boundary lives here, not at each caller: the same callback runs
           // at boot and from a timer, and a throw from the timer would be an
           // unhandled rejection that takes the process with it.
-          ctx.logger.warn('observe: pruning raw payloads failed: %s', error instanceof Error ? error.message : error)
+          ctx.logger.warn(
+            "observe: pruning raw payloads failed: %s",
+            error instanceof Error ? error.message : error,
+          );
         }
-      }
-      pruneRaw()
+      };
+      pruneRaw();
       ctx.effect(() => {
-        const timer = setInterval(pruneRaw, 24 * 60 * 60_000)
-        ;(timer as { unref?: () => void }).unref?.()
-        return () => { clearInterval(timer) }
-      }, 'lark:raw-retention')
-      ctx.provide('larkObserve', api)
+        const timer = setInterval(pruneRaw, 24 * 60 * 60_000);
+        (timer as { unref?: () => void }).unref?.();
+        return () => {
+          clearInterval(timer);
+        };
+      }, "lark:raw-retention");
+      ctx.provide("larkObserve", api);
       // M5 §4.5: the turn-facing read is served through this same surface — a
       // plugin that already holds the tool registry registers the model-facing
       // tool and calls `around` here. Registering it from this package would
@@ -759,26 +788,29 @@ export function apply(ctx: Context, config: Config): void {
 
       observeSink = {
         chats: resolved.observe.chats,
-        persist: message => store.persist(message),
+        persist: (message) => store.persist(message),
         // M5 §4.4: the inline path claims the row it is about to answer and
         // reports what became of it; the recovery pass has the same three calls,
         // so both paths leave the same trail in the same columns.
         markSeen: (messageId, chatId, reason) => store.markSeen(messageId, chatId, reason),
-        wasSeen: messageId => store.wasSeen(messageId),
-        claimMessage: (messageId, owner) => store.claimMessage(messageId, owner === undefined ? {} : { owner }),
+        wasSeen: (messageId) => store.wasSeen(messageId),
+        claimMessage: (messageId, owner) =>
+          store.claimMessage(messageId, owner === undefined ? {} : { owner }),
         completeWork: (messageId, outcome, owner) => store.completeWork(messageId, outcome, owner),
         failWork: (messageId, options) => store.failWork(messageId, options ?? {}),
-        claimWork: options => store.claimWork(options),
-      }
+        claimWork: (options) => store.claimWork(options),
+      };
 
       // Gap recovery (M5 §4.3): the transport never replays, so the history API
       // is the only place a message that arrived while this process was down
       // still exists. The pass is bounded per room and per pass, and it runs on
       // the boot, on every reconnect, and on a timer — the three moments the
       // hole can be there.
-      let historyClient: { readonly key: string; readonly client: ReturnType<typeof createHistoryClient> } | undefined
+      let historyClient:
+        | { readonly key: string; readonly client: ReturnType<typeof createHistoryClient> }
+        | undefined;
       const clientFor = (current: ChannelConfig): ReturnType<typeof createHistoryClient> => {
-        const key = `${current.appId}\u0000${current.appSecret}\u0000${current.domain ?? ''}`
+        const key = `${current.appId}\u0000${current.appSecret}\u0000${current.domain ?? ""}`;
         if (historyClient?.key !== key) {
           historyClient = {
             key,
@@ -788,38 +820,38 @@ export function apply(ctx: Context, config: Config): void {
               ...(current.domain === undefined ? {} : { domain: current.domain }),
               ...(internals.fetchImpl === undefined ? {} : { fetchImpl: internals.fetchImpl }),
             }),
-          }
+          };
         }
-        return historyClient.client
-      }
-      let running = false
-      const runPass = (reason: 'start' | 'reconnect' | 'interval'): void => {
-        const current = activeResolved
-        if (!resolved.catchUp.enabled || running) return
-        if (current === undefined || current.appId === '' || current.appSecret === '') return
+        return historyClient.client;
+      };
+      let running = false;
+      const runPass = (reason: "start" | "reconnect" | "interval"): void => {
+        const current = activeResolved;
+        if (!resolved.catchUp.enabled || running) return;
+        if (current === undefined || current.appId === "" || current.appSecret === "") return;
         // Resolved BEFORE `running` is set and inside a guard: `getBotIdentity`
         // throws until the transport has connected, and a throw from the timer
         // callback would both escape as an uncaught exception and leave the
         // in-flight flag stuck, which stops catch-up for the rest of the process
         // — in exactly the "booted without network" case this feature is for.
-        let openId: string | undefined
+        let openId: string | undefined;
         try {
-          openId = botIdentity?.()
+          openId = botIdentity?.();
         } catch {
-          openId = undefined
+          openId = undefined;
         }
         if (openId === undefined) {
           // Without this bot's own id a recovered mention cannot be told from
           // chatter, and storing it as unaddressed is permanent: the row exists,
           // so a later pass's INSERT OR IGNORE never reclassifies it. Deferring
           // costs one interval; guessing costs the message.
-          ctx.logger.debug('catch-up deferred: this bot identity is not resolved yet (%s)', reason)
-          return
+          ctx.logger.debug("catch-up deferred: this bot identity is not resolved yet (%s)", reason);
+          return;
         }
-        running = true
+        running = true;
         // A narrowed allowlist must narrow what is read, not just what is
         // written: a room the deployment dropped is not this pass's business.
-        const allowed = resolved.observe.chats
+        const allowed = resolved.observe.chats;
         void runCatchUp({
           store,
           client: clientFor(current),
@@ -832,59 +864,91 @@ export function apply(ctx: Context, config: Config): void {
           maxChats: resolved.catchUp.maxChats,
           deadlineMs: resolved.catchUp.deadlineMs,
           onError: (error, chatId) => {
-            ctx.logger.warn('catch-up for %s failed: %s', chatId, error instanceof Error ? error.message : error)
+            ctx.logger.warn(
+              "catch-up for %s failed: %s",
+              chatId,
+              error instanceof Error ? error.message : error,
+            );
           },
-        }).then(result => {
-          if (result.inserted > 0 || result.filled > 0 || result.failed > 0) {
-            ctx.logger.info(
-              'catch-up (%s): %d room(s), %d page(s), %d new, %d filled, %d failed',
-              reason, result.chats, result.pages, result.inserted, result.filled, result.failed,
-            )
-          }
-        }).catch(error => {
-          ctx.logger.warn('catch-up failed: %s', error instanceof Error ? error.message : error)
-        }).finally(() => {
-          running = false
         })
-      }
-      catchUp = reason => { runPass(reason) }
+          .then((result) => {
+            if (result.inserted > 0 || result.filled > 0 || result.failed > 0) {
+              ctx.logger.info(
+                "catch-up (%s): %d room(s), %d page(s), %d new, %d filled, %d failed",
+                reason,
+                result.chats,
+                result.pages,
+                result.inserted,
+                result.filled,
+                result.failed,
+              );
+            }
+          })
+          .catch((error) => {
+            ctx.logger.warn("catch-up failed: %s", error instanceof Error ? error.message : error);
+          })
+          .finally(() => {
+            running = false;
+          });
+      };
+      catchUp = (reason) => {
+        runPass(reason);
+      };
       if (resolved.catchUp.enabled && resolved.catchUp.intervalMs > 0) {
         ctx.effect(() => {
-          const timer = setInterval(() => { runPass('interval') }, resolved.catchUp.intervalMs)
+          const timer = setInterval(() => {
+            runPass("interval");
+          }, resolved.catchUp.intervalMs);
           // A timer must never be the reason the process stays alive.
-          ;(timer as { unref?: () => void }).unref?.()
-          return () => { clearInterval(timer) }
-        }, 'lark:catchup-timer')
+          (timer as { unref?: () => void }).unref?.();
+          return () => {
+            clearInterval(timer);
+          };
+        }, "lark:catchup-timer");
       }
     }
 
     // A secret already sitting in the settings document moves behind a
     // reference on this boot, so a bot onboarded before the seam was used is
     // repaired by restarting rather than by scanning again.
-    const migratedRef = await migrateAppSecret(credentials, resolved, persistState, internals.notify, identity.secretRef)
-    if (migratedRef !== undefined) resolved = { ...resolved, appSecret: '', appSecretRef: migratedRef }
+    const migratedRef = await migrateAppSecret(
+      credentials,
+      resolved,
+      persistState,
+      internals.notify,
+      identity.secretRef,
+    );
+    if (migratedRef !== undefined)
+      resolved = { ...resolved, appSecret: "", appSecretRef: migratedRef };
 
-    const secret = await resolveAppSecret(credentials, resolved, internals.notify)
-    if (secret !== undefined) resolved = { ...resolved, appSecret: secret }
+    const secret = await resolveAppSecret(credentials, resolved, internals.notify);
+    if (secret !== undefined) resolved = { ...resolved, appSecret: secret };
 
     if (hasCredentials(resolved)) {
-      start(resolved)
-      return
+      start(resolved);
+      return;
     }
-    const base = resolved
+    const base = resolved;
     beginOnboarding({
       ctx,
       register: internals.registerApp,
       notify: internals.notify,
       persist,
-      onCredentials: app => { start({ ...base, ...app }) },
+      onCredentials: (app) => {
+        start({ ...base, ...app });
+      },
       appId: resolved.appId,
-      ...identity.name === undefined ? {} : { instance: identity.name },
-      ...internals.reissueFloorMs === undefined ? {} : { reissueFloorMs: internals.reissueFloorMs },
-    })
-  }
+      ...(identity.name === undefined ? {} : { instance: identity.name }),
+      ...(internals.reissueFloorMs === undefined
+        ? {}
+        : { reissueFloorMs: internals.reissueFloorMs }),
+    });
+  };
 
   void bootstrap().catch((error: unknown) => {
-    ctx.logger.error('lark-channel bootstrap failed: %s', error instanceof Error ? error.message : error)
-  })
+    ctx.logger.error(
+      "lark-channel bootstrap failed: %s",
+      error instanceof Error ? error.message : error,
+    );
+  });
 }

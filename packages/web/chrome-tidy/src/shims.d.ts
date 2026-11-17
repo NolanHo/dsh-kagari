@@ -4,17 +4,17 @@
  * so the upstream augmentations do not reach this Context; the member below
  * mirrors the actual runtime shape.
  */
-declare module 'cordis' {
+declare module "cordis" {
   interface Context {
     /** The DSH-vendored lifecycle helper (auto-disposes the returned disposer). */
-    effect(execute: () => (() => void) | void, label?: string): void
+    effect(execute: () => (() => void) | void, label?: string): void;
   }
 }
 
-declare module '@deepseek-ai/cordis' {
+declare module "@deepseek-ai/cordis" {
   interface Context {
-    effect(execute: () => (() => void) | void, label?: string): void
+    effect(execute: () => (() => void) | void, label?: string): void;
   }
 }
 
-export {}
+export {};

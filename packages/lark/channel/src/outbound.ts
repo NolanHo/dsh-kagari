@@ -8,9 +8,14 @@
  * @module dsh-lark-channel/outbound
  */
 
-import type { MarkdownStreamController, SendInput, SendOptions, SendResult } from '@larksuite/channel'
-import type { HostSessionEvent } from './host.ts'
-export type { HostSessionEvent }
+import type {
+  MarkdownStreamController,
+  SendInput,
+  SendOptions,
+  SendResult,
+} from "@larksuite/channel";
+import type { HostSessionEvent } from "./host.ts";
+export type { HostSessionEvent };
 import {
   assistantText,
   isAssistantChunkEvent,
@@ -19,38 +24,38 @@ import {
   isToolCallEvent,
   isTurnEndEvent,
   turnErrorDetail,
-} from './host.ts'
+} from "./host.ts";
 
 /** The outbound half of the transport, as the renderers use it. */
 export interface OutboundPort {
-  send(to: string, input: SendInput, opts?: SendOptions): Promise<SendResult>
+  send(to: string, input: SendInput, opts?: SendOptions): Promise<SendResult>;
   stream(
     to: string,
     input: { markdown: (controller: MarkdownStreamController) => Promise<void> },
     opts?: SendOptions,
-  ): Promise<SendResult>
+  ): Promise<SendResult>;
 }
 
 /** Where one reply is delivered inside its chat. */
 export interface ReplyTarget {
   /** The message being replied to. */
-  readonly messageId: string
+  readonly messageId: string;
   /** Present when the trigger sat inside a topic thread, so the reply stays in it. */
-  readonly threadId?: string
+  readonly threadId?: string;
 }
 
 /** Renders one owned chat's session events as chat output. */
 export interface OutboundRenderer {
   /** Handle one session event of the owned chat. */
-  handle(event: HostSessionEvent): void
+  handle(event: HostSessionEvent): void;
   /** Settle every open output; awaited during disposal. */
-  close(): Promise<void>
+  close(): Promise<void>;
   /**
    * Aim subsequent output at the message that triggered it; `undefined` returns
    * to plain chat sends. A renderer outlives one turn, so the target moves with
    * every inbound message.
    */
-  aim(target: ReplyTarget | undefined): void
+  aim(target: ReplyTarget | undefined): void;
 }
 
 /**
@@ -60,10 +65,11 @@ export interface OutboundRenderer {
  * so this presentation guard removes the whole block; an unterminated opener
  * (a truncated stream) cuts to the end of the text.
  */
-const TOOL_CALL_MARKUP = /<｜｜DSML｜｜tool_calls>[\s\S]*?(?:<\/｜｜DSML｜｜tool_calls>|$)/g
+const TOOL_CALL_MARKUP = /<｜｜DSML｜｜tool_calls>[\s\S]*?(?:<\/｜｜DSML｜｜tool_calls>|$)/g;
 
 /** Appended once when {@link stripToolCallMarkup} removed a block, so a swallowed attempt is not read as a finished thought. */
-const MARKUP_NOTICE = '\n\n⚠️ 模型输出了未被识别的工具调用标记，已省略——通常意味着本次请求没有可用工具。'
+const MARKUP_NOTICE =
+  "\n\n⚠️ 模型输出了未被识别的工具调用标记，已省略——通常意味着本次请求没有可用工具。";
 
 /**
  * Remove off-protocol tool-call markup from model text.
@@ -71,10 +77,10 @@ const MARKUP_NOTICE = '\n\n⚠️ 模型输出了未被识别的工具调用标�
  * @returns the text without markup blocks, plus one notice when any was removed.
  */
 export function stripToolCallMarkup(text: string): string {
-  if (!TOOL_CALL_MARKUP.test(text)) return text
-  TOOL_CALL_MARKUP.lastIndex = 0
-  const stripped = text.replace(TOOL_CALL_MARKUP, '').trimEnd()
-  return `${stripped}${MARKUP_NOTICE}`
+  if (!TOOL_CALL_MARKUP.test(text)) return text;
+  TOOL_CALL_MARKUP.lastIndex = 0;
+  const stripped = text.replace(TOOL_CALL_MARKUP, "").trimEnd();
+  return `${stripped}${MARKUP_NOTICE}`;
 }
 
 /**
@@ -83,7 +89,7 @@ export function stripToolCallMarkup(text: string): string {
  * @returns the markdown line inserted into a streaming card.
  */
 function activityLine(label: string): string {
-  return `\n\n🔧 ${label}\n`
+  return `\n\n🔧 ${label}\n`;
 }
 
 /**
@@ -94,16 +100,16 @@ function activityLine(label: string): string {
 /** What a tool's own presenter says about one call: its label and its category. */
 export interface PresentedCall {
   /** Short, always-visible label describing what THIS call does. */
-  readonly title: string
+  readonly title: string;
   /** The host's tool-call kind, when the tool declared one; drives icon choice. */
-  readonly kind?: string
+  readonly kind?: string;
 }
 
 /** Describe one pending call for a surface that shows an icon beside it. */
-export type ToolPresentation = (name: string, argumentsJson: string) => PresentedCall
+export type ToolPresentation = (name: string, argumentsJson: string) => PresentedCall;
 
 /** Final content for a card whose turn ended without producing anything. */
-const IDLE_TURN_NOTE = '（本轮没有产生输出）'
+const IDLE_TURN_NOTE = "（本轮没有产生输出）";
 
 /**
  * Guidance appended when a failure will repeat on every later turn.
@@ -113,8 +119,9 @@ const IDLE_TURN_NOTE = '（本轮没有产生输出）'
  * included. So the turn does not just fail: the conversation does, and saying
  * only the error code leaves someone retrying it forever.
  */
-const POISONED_HISTORY_HINT = '\n\n此会话历史中已包含模型无法处理的内容，'
-  + '之后每轮都会以同样原因失败。需要换一个会话才能继续。'
+const POISONED_HISTORY_HINT =
+  "\n\n此会话历史中已包含模型无法处理的内容，" +
+  "之后每轮都会以同样原因失败。需要换一个会话才能继续。";
 
 /**
  * Render a failed turn as one chat line.
@@ -122,8 +129,8 @@ const POISONED_HISTORY_HINT = '\n\n此会话历史中已包含模型无法处理
  * @returns the operator-facing failure line.
  */
 function failureLine(detail: string): string {
-  const line = `⚠️ 本轮任务失败 ${detail}`.trimEnd()
-  return detail.startsWith('UNSUPPORTED_CONTENT') ? `${line}${POISONED_HISTORY_HINT}` : line
+  const line = `⚠️ 本轮任务失败 ${detail}`.trimEnd();
+  return detail.startsWith("UNSUPPORTED_CONTENT") ? `${line}${POISONED_HISTORY_HINT}` : line;
 }
 
 /**
@@ -145,13 +152,13 @@ export function replyOptions(target: ReplyTarget | undefined): SendOptions {
     // colleague reaches them, and leaving the mention out ends the exchange,
     // which is exactly what a person means by either.
     resolveMentionsInText: true,
-    ...target === undefined
+    ...(target === undefined
       ? {}
       : {
-        replyTo: target.messageId,
-        ...target.threadId === undefined ? {} : { replyInThread: true },
-      },
-  }
+          replyTo: target.messageId,
+          ...(target.threadId === undefined ? {} : { replyInThread: true }),
+        }),
+  };
 }
 
 /**
@@ -169,41 +176,39 @@ export function createMessageRenderer(
   onFailure: (error: unknown) => void,
 ): OutboundRenderer {
   /** Options carried by every send; a reply target adds its aim to them. */
-  let aimed: SendOptions = replyOptions(undefined)
+  let aimed: SendOptions = replyOptions(undefined);
   const send = (input: SendInput): void => {
-    void port.send(chatId, input, aimed).catch(onFailure)
-  }
+    void port.send(chatId, input, aimed).catch(onFailure);
+  };
   return {
     handle(event) {
       if (isAssistantMessageEvent(event)) {
-        const text = stripToolCallMarkup(assistantText(event.data))
-        if (text !== '') send({ markdown: text })
-        return
+        const text = stripToolCallMarkup(assistantText(event.data));
+        if (text !== "") send({ markdown: text });
+        return;
       }
-      if (isTurnEndEvent(event) && event.data.reason.kind === 'error') {
-        send({ text: failureLine(turnErrorDetail(event.data)) })
+      if (isTurnEndEvent(event) && event.data.reason.kind === "error") {
+        send({ text: failureLine(turnErrorDetail(event.data)) });
       }
     },
     close: () => Promise.resolve(),
     aim(target) {
-      aimed = replyOptions(target)
+      aimed = replyOptions(target);
     },
-  }
+  };
 }
 
 /** One queued controller operation, applied in arrival order by the producer. */
-type StreamOp =
-  | { kind: 'append'; text: string }
-  | { kind: 'set'; text: string }
+type StreamOp = { kind: "append"; text: string } | { kind: "set"; text: string };
 
 /** A live streaming card: buffered operations plus its settlement. */
 interface StreamHandle {
   /** Queue a typewriter append. */
-  append(text: string): void
+  append(text: string): void;
   /** Queue a whole-content replacement, correcting what already streamed. */
-  set(text: string): void
+  set(text: string): void;
   /** Close the producer and await the stream's settlement, including any fallback. */
-  finish(): Promise<void>
+  finish(): Promise<void>;
 }
 
 /**
@@ -224,84 +229,95 @@ function openStream(
   opts: SendOptions | undefined,
   onFailure: (error: unknown) => void,
 ): StreamHandle {
-  const ops: StreamOp[] = []
+  const ops: StreamOp[] = [];
   /** Everything the card should hold, for the plain-message fallback. */
-  let full = ''
-  let done = false
-  let wake: (() => void) | undefined
+  let full = "";
+  let done = false;
+  let wake: (() => void) | undefined;
   const release = (): void => {
-    const resume = wake
-    wake = undefined
-    resume?.()
-  }
+    const resume = wake;
+    wake = undefined;
+    resume?.();
+  };
 
-  const settled = port.stream(chatId, {
-    markdown: async (controller: MarkdownStreamController) => {
-      for (;;) {
-        const op = ops.shift()
-        if (op === undefined) {
-          if (done) return
-          await new Promise<void>((resolve) => { wake = resolve })
-          continue
-        }
-        if (op.kind === 'append') await controller.append(op.text)
-        else await controller.setContent(op.text)
-      }
-    },
-  }, opts).then(() => true, (error: unknown) => {
-    onFailure(error)
-    return false
-  })
+  const settled = port
+    .stream(
+      chatId,
+      {
+        markdown: async (controller: MarkdownStreamController) => {
+          for (;;) {
+            const op = ops.shift();
+            if (op === undefined) {
+              if (done) return;
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+              });
+              continue;
+            }
+            if (op.kind === "append") await controller.append(op.text);
+            else await controller.setContent(op.text);
+          }
+        },
+      },
+      opts,
+    )
+    .then(
+      () => true,
+      (error: unknown) => {
+        onFailure(error);
+        return false;
+      },
+    );
 
   return {
     append(text) {
-      full += text
-      ops.push({ kind: 'append', text })
-      release()
+      full += text;
+      ops.push({ kind: "append", text });
+      release();
     },
     set(text) {
-      full = text
-      ops.push({ kind: 'set', text })
-      release()
+      full = text;
+      ops.push({ kind: "set", text });
+      release();
     },
     async finish() {
-      done = true
-      release()
-      if (await settled) return
-      if (full === '') return
-      await port.send(chatId, { markdown: full }, opts).catch(onFailure)
+      done = true;
+      release();
+      if (await settled) return;
+      if (full === "") return;
+      await port.send(chatId, { markdown: full }, opts).catch(onFailure);
     },
-  }
+  };
 }
 
 /** The turn currently rendered into one streaming card. */
 interface LiveTurn {
-  readonly turn: number
-  readonly handle: StreamHandle
+  readonly turn: number;
+  readonly handle: StreamHandle;
   /** Committed step texts, kept reasoning, and activity lines — the card's authoritative content. */
-  readonly segments: string[]
+  readonly segments: string[];
   /** This step's text deltas, until its commit replaces them. */
-  liveText: string
+  liveText: string;
   /**
    * Reasoning shown on the card but not yet resolved. It is deliberately absent
    * from {@link segments}: whatever rewrites the card either folds it in
    * (`keep`) or drops it (`transient`).
    */
-  pendingReasoning: string
+  pendingReasoning: string;
   /** Whether a commit changed what already streamed, so the card needs correcting. */
-  dirty: boolean
+  dirty: boolean;
   /** Whether an answer, activity, or failure reached the card — reasoning alone does not count. */
-  produced: boolean
+  produced: boolean;
 }
 
 /** Options for {@link createStreamRenderer}. */
 export interface StreamRendererOptions {
   /** Whether the agent's reasoning and tool calls appear in the card. */
-  readonly showProcess: boolean
+  readonly showProcess: boolean;
   /** Names what one tool call does, for the activity line. */
-  readonly presentCall: ToolPresentation
+  readonly presentCall: ToolPresentation;
   /** Report an outbound failure. */
-  readonly onFailure: (error: unknown) => void
+  readonly onFailure: (error: unknown) => void;
 }
 
 /**
@@ -324,20 +340,20 @@ export function createStreamRenderer(
   chatId: string,
   options: StreamRendererOptions,
 ): OutboundRenderer {
-  const { showProcess, presentCall, onFailure } = options
-  let live: LiveTurn | undefined
+  const { showProcess, presentCall, onFailure } = options;
+  let live: LiveTurn | undefined;
   /** Options carried by every card opened, and every send made, while a reply target is aimed. */
-  let aimed: SendOptions = replyOptions(undefined)
+  let aimed: SendOptions = replyOptions(undefined);
   /** Settlements of turns already closed, awaited by {@link OutboundRenderer.close}. */
-  const closing = new Set<Promise<void>>()
+  const closing = new Set<Promise<void>>();
 
   const track = (settling: Promise<void>): void => {
-    closing.add(settling)
-    void settling.finally(() => closing.delete(settling))
-  }
+    closing.add(settling);
+    void settling.finally(() => closing.delete(settling));
+  };
 
   /** The card's authoritative content: everything committed, plus this step's text. */
-  const render = (turn: LiveTurn): string => turn.segments.join('') + turn.liveText
+  const render = (turn: LiveTurn): string => turn.segments.join("") + turn.liveText;
 
   /**
    * Drop the reasoning currently on the card, which is what makes the answer
@@ -346,26 +362,26 @@ export function createStreamRenderer(
    * @returns whether the card now diverges from {@link render} and must be rewritten.
    */
   const settleReasoning = (turn: LiveTurn): boolean => {
-    if (turn.pendingReasoning === '') return false
-    turn.pendingReasoning = ''
-    return true
-  }
+    if (turn.pendingReasoning === "") return false;
+    turn.pendingReasoning = "";
+    return true;
+  };
 
   /** The card for `turn`, opened lazily so a turn with no content sends nothing. */
   const ensure = (turn: number): LiveTurn => {
-    if (live !== undefined && live.turn === turn) return live
-    if (live !== undefined) track(live.handle.finish())
+    if (live !== undefined && live.turn === turn) return live;
+    if (live !== undefined) track(live.handle.finish());
     live = {
       turn,
       handle: openStream(port, chatId, aimed, onFailure),
       segments: [],
-      liveText: '',
-      pendingReasoning: '',
+      liveText: "",
+      pendingReasoning: "",
       dirty: false,
       produced: false,
-    }
-    return live
-  }
+    };
+    return live;
+  };
 
   return {
     handle(event) {
@@ -373,88 +389,89 @@ export function createStreamRenderer(
       // own time to first token. Nothing is written: an empty card is the
       // placeholder the transport already shows.
       if (isStepStartEvent(event)) {
-        ensure(event.data.turn)
-        return
+        ensure(event.data.turn);
+        return;
       }
       if (isAssistantChunkEvent(event)) {
-        const { chunk } = event.data
-        if (chunk.text === undefined || chunk.text === '') return
-        if (chunk.type === 'reasoning-delta') {
-          if (!showProcess) return
-          const turn = ensure(event.data.turn)
-          turn.pendingReasoning += chunk.text
-          turn.handle.append(chunk.text)
-          return
+        const { chunk } = event.data;
+        if (chunk.text === undefined || chunk.text === "") return;
+        if (chunk.type === "reasoning-delta") {
+          if (!showProcess) return;
+          const turn = ensure(event.data.turn);
+          turn.pendingReasoning += chunk.text;
+          turn.handle.append(chunk.text);
+          return;
         }
         // Tool-call deltas are raw JSON fragments; `tool/call` reports them.
-        if (chunk.type !== 'text-delta') return
-        const turn = ensure(event.data.turn)
-        turn.produced = true
-        turn.liveText += chunk.text
+        if (chunk.type !== "text-delta") return;
+        const turn = ensure(event.data.turn);
+        turn.produced = true;
+        turn.liveText += chunk.text;
         // One rewrite at the thinking-to-answer transition, then plain appends.
-        if (settleReasoning(turn)) turn.handle.set(render(turn))
-        else turn.handle.append(chunk.text)
-        return
+        if (settleReasoning(turn)) turn.handle.set(render(turn));
+        else turn.handle.append(chunk.text);
+        return;
       }
       if (isAssistantMessageEvent(event)) {
-        const raw = assistantText(event.data)
-        const clean = stripToolCallMarkup(raw)
-        const turn = ensure(event.data.turn)
-        turn.produced = true
-        if (settleReasoning(turn)) turn.dirty = true
-        turn.segments.push(clean)
-        turn.liveText = ''
+        const raw = assistantText(event.data);
+        const clean = stripToolCallMarkup(raw);
+        const turn = ensure(event.data.turn);
+        turn.produced = true;
+        if (settleReasoning(turn)) turn.dirty = true;
+        turn.segments.push(clean);
+        turn.liveText = "";
         // The card streamed the raw deltas; only a strip makes it wrong.
-        if (clean !== raw) turn.dirty = true
-        return
+        if (clean !== raw) turn.dirty = true;
+        return;
       }
       if (isToolCallEvent(event)) {
-        if (!showProcess) return
-        const turn = ensure(event.data.turn)
-        turn.produced = true
-        const line = activityLine(presentCall(event.data.name, event.data.arguments).title)
-        const rewrite = settleReasoning(turn)
-        turn.segments.push(line)
-        if (rewrite) turn.handle.set(render(turn))
-        else turn.handle.append(line)
-        return
+        if (!showProcess) return;
+        const turn = ensure(event.data.turn);
+        turn.produced = true;
+        const line = activityLine(presentCall(event.data.name, event.data.arguments).title);
+        const rewrite = settleReasoning(turn);
+        turn.segments.push(line);
+        if (rewrite) turn.handle.set(render(turn));
+        else turn.handle.append(line);
+        return;
       }
       if (isTurnEndEvent(event)) {
-        const failure = event.data.reason.kind === 'error' ? failureLine(turnErrorDetail(event.data)) : ''
+        const failure =
+          event.data.reason.kind === "error" ? failureLine(turnErrorDetail(event.data)) : "";
         // A turn that opened no card needs none; a failure still reaches the
         // chat as a plain message rather than opening an empty stream for it.
         if (live === undefined || live.turn !== event.data.turn) {
-          if (failure !== '') void port.send(chatId, { text: failure }, aimed).catch(onFailure)
-          return
+          if (failure !== "") void port.send(chatId, { text: failure }, aimed).catch(onFailure);
+          return;
         }
-        const turn = live
-        live = undefined
-        if (settleReasoning(turn)) turn.dirty = true
-        if (failure !== '') {
-          turn.segments.push(`\n\n${failure}`)
-          turn.dirty = true
+        const turn = live;
+        live = undefined;
+        if (settleReasoning(turn)) turn.dirty = true;
+        if (failure !== "") {
+          turn.segments.push(`\n\n${failure}`);
+          turn.dirty = true;
         }
         // A warmed-up card whose turn produced nothing would otherwise sit on
         // its placeholder, or on thinking the answer never replaced.
-        if (!turn.produced && failure === '' && turn.segments.length === 0) {
-          turn.segments.push(IDLE_TURN_NOTE)
-          turn.dirty = true
+        if (!turn.produced && failure === "" && turn.segments.length === 0) {
+          turn.segments.push(IDLE_TURN_NOTE);
+          turn.dirty = true;
         }
-        if (turn.dirty) turn.handle.set(render(turn))
-        track(turn.handle.finish())
+        if (turn.dirty) turn.handle.set(render(turn));
+        track(turn.handle.finish());
       }
     },
     async close() {
-      const pending = [...closing]
+      const pending = [...closing];
       if (live !== undefined) {
-        const turn = live
-        live = undefined
-        pending.push(turn.handle.finish())
+        const turn = live;
+        live = undefined;
+        pending.push(turn.handle.finish());
       }
-      await Promise.allSettled(pending)
+      await Promise.allSettled(pending);
     },
     aim(target) {
-      aimed = replyOptions(target)
+      aimed = replyOptions(target);
     },
-  }
+  };
 }

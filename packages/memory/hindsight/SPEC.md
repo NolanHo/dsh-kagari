@@ -73,7 +73,7 @@ Both docker services are declarative (compose) and live outside the repos at
   the `app` profile as the reference definition; the deployed service runs from
   a host venv (`hindsight-all`, public PyPI) with the same environment against
   `127.0.0.1:5439`.
-- **LLM route (verified):** the key in the DSH credentials store is *not* valid
+- **LLM route (verified):** the key in the DSH credentials store is _not_ valid
   against `api.deepseek.com`; it authenticates against the internal
   OpenAI-compatible gateway (`HINDSIGHT_API_LLM_BASE_URL=https://pi-api-cn.macaron.xin/v1`,
   model `deepseek-flash`, HTTP 200 from the host).
@@ -141,6 +141,7 @@ memory:
     and the payload's recalled texts are in **`results[].text`** — an earlier
     draft of this spec said `results[].content`, which would have made recall
     silently empty forever.
+
 ### 4.4 Per-room isolation (owner requirement, 2026-09-12)
 
 Collected information must never cross rooms. A query filter would not be enough
@@ -181,15 +182,15 @@ structural: **one bank per room**, resolved at every call.
 
 ## 5. Acceptance criteria
 
-| # | Criterion | Evidence required |
-|---|---|---|
-| M2-A | ✅ **done** `9a05980` — `larkObserve` service exists iff observe is enabled and the store opened; on/off/settings-only/unopenable branches all tested | `packages/lark-channel/tests/observe.spec.ts` + 607-test suite green |
-| M2-B | ✅ **done** `b0d31dd`, extended by `d186e70` — plugin tests against a real `node:http` fake Hindsight + fake observe service: recall adds exactly one message, empty recall adds none, HTTP 500/timeout/refusal leaves the decision untouched; ingest marks only the rows it retained; the retain deadline is pinned apart from the recall deadline | `packages/memory-hindsight/tests/` (36 cases) |
-| M2-C | ✅ **passed live** 2026-09-12 — service up (metrics 200), retain 3 Chinese items, recall answers all three correctly (owner/date/plan) | `curl` transcripts in this session; runbook round-trip block |
-| M2-D | ✅ **passed live** 2026-09-12 — 6 seeded rows in 2 rooms → **exactly 2** completed retain requests (metrics counter 97→99), in-flight never above 1, `processed_at` on all 6, counter flat afterwards, recall returns the seeded facts | `docs/m2-acceptance.md` (M2-D row) + the ingest section of `/root/dsh-assistant/hindsight/README.md` |
-| M2-E | ✅ **passed live** 2026-09-12 — 20 Chinese questions over a 64-row corpus; hit@5 for Hindsight recall vs the store's own FTS5 query and two keyword brackets | `scripts/m2e-recall-ab.mjs` + `scripts/m2e-questions.json` + `docs/m2e-recall-ab-results.md` |
-| M2-F | ✅ **passed live** 2026-09-12 — assistant profile on `127.0.0.1:3085` boots with both plugins `link:`ed from this worktree and ingests on its interval; work instance `127.0.0.1:3080` untouched (HTTP 200); suites lark 607+2 skipped, memory-hindsight 36 | `docs/m2-acceptance.md` (M2-F row) |
-| M2-G | ✅ **done** — this SPEC, the package `README.md`, `packages/lark-channel/PROVENANCE.md`'s service row, the deployment runbook and the acceptance record all describe what was built | files in the diff |
+| #    | Criterion                                                                                                                                                                                                                                                                                                                                           | Evidence required                                                                                    |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| M2-A | ✅ **done** `9a05980` — `larkObserve` service exists iff observe is enabled and the store opened; on/off/settings-only/unopenable branches all tested                                                                                                                                                                                               | `packages/lark-channel/tests/observe.spec.ts` + 607-test suite green                                 |
+| M2-B | ✅ **done** `b0d31dd`, extended by `d186e70` — plugin tests against a real `node:http` fake Hindsight + fake observe service: recall adds exactly one message, empty recall adds none, HTTP 500/timeout/refusal leaves the decision untouched; ingest marks only the rows it retained; the retain deadline is pinned apart from the recall deadline | `packages/memory-hindsight/tests/` (36 cases)                                                        |
+| M2-C | ✅ **passed live** 2026-09-12 — service up (metrics 200), retain 3 Chinese items, recall answers all three correctly (owner/date/plan)                                                                                                                                                                                                              | `curl` transcripts in this session; runbook round-trip block                                         |
+| M2-D | ✅ **passed live** 2026-09-12 — 6 seeded rows in 2 rooms → **exactly 2** completed retain requests (metrics counter 97→99), in-flight never above 1, `processed_at` on all 6, counter flat afterwards, recall returns the seeded facts                                                                                                              | `docs/m2-acceptance.md` (M2-D row) + the ingest section of `/root/dsh-assistant/hindsight/README.md` |
+| M2-E | ✅ **passed live** 2026-09-12 — 20 Chinese questions over a 64-row corpus; hit@5 for Hindsight recall vs the store's own FTS5 query and two keyword brackets                                                                                                                                                                                        | `scripts/m2e-recall-ab.mjs` + `scripts/m2e-questions.json` + `docs/m2e-recall-ab-results.md`         |
+| M2-F | ✅ **passed live** 2026-09-12 — assistant profile on `127.0.0.1:3085` boots with both plugins `link:`ed from this worktree and ingests on its interval; work instance `127.0.0.1:3080` untouched (HTTP 200); suites lark 607+2 skipped, memory-hindsight 36                                                                                         | `docs/m2-acceptance.md` (M2-F row)                                                                   |
+| M2-G | ✅ **done** — this SPEC, the package `README.md`, `packages/lark-channel/PROVENANCE.md`'s service row, the deployment runbook and the acceptance record all describe what was built                                                                                                                                                                 | files in the diff                                                                                    |
 
 | M2-H | Isolation: `bankForTurn` truth table; the client addresses only the bank it is given; a turn in room A issues no request to room B's bank (asserted over every recorded path); ingest writes one request per room's bank; the tools resolve the caller's scope and accept no bank argument. | `tests/` cases + a live two-room probe |
 

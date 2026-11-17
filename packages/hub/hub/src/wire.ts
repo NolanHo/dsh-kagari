@@ -5,10 +5,10 @@
  *
  * @module dsh-hub/wire
  */
-import { createHash, timingSafeEqual } from 'node:crypto'
-import type { ServerResponse } from 'node:http'
-import type { HubErrorCode, HubFailure, HubOk } from './shared.ts'
-import { HUB_REQUEST_MAX } from './shared.ts'
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { ServerResponse } from "node:http";
+import type { HubErrorCode, HubFailure, HubOk } from "./shared.ts";
+import { HUB_REQUEST_MAX } from "./shared.ts";
 
 /** One API failure with its wire code and HTTP status. */
 export class HubError extends Error {
@@ -22,14 +22,14 @@ export class HubError extends Error {
     message: string,
     readonly status = 400,
   ) {
-    super(message)
-    this.name = 'HubError'
+    super(message);
+    this.name = "HubError";
   }
 }
 
 /** The request face {@link readJsonBody} consumes (node's IncomingMessage fits). */
 export interface HubApiRequest {
-  [Symbol.asyncIterator](): AsyncIterator<string | Uint8Array>
+  [Symbol.asyncIterator](): AsyncIterator<string | Uint8Array>;
 }
 
 /**
@@ -39,21 +39,21 @@ export interface HubApiRequest {
  * @throws HubError `bad-request` when the body is oversized or not JSON.
  */
 export async function readJsonBody(request: HubApiRequest): Promise<unknown> {
-  const chunks: Uint8Array[] = []
-  let total = 0
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   for await (const chunk of request) {
-    const buffer = typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk
-    total += buffer.byteLength
-    if (total > HUB_REQUEST_MAX) throw new HubError('bad-request', 'request body too large')
-    chunks.push(buffer)
+    const buffer = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
+    total += buffer.byteLength;
+    if (total > HUB_REQUEST_MAX) throw new HubError("bad-request", "request body too large");
+    chunks.push(buffer);
   }
-  if (chunks.length === 0) return {}
-  const text = Buffer.concat(chunks).toString('utf8')
-  if (text.trim() === '') return {}
+  if (chunks.length === 0) return {};
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (text.trim() === "") return {};
   try {
-    return JSON.parse(text) as unknown
+    return JSON.parse(text) as unknown;
   } catch {
-    throw new HubError('bad-request', 'request body is not valid JSON')
+    throw new HubError("bad-request", "request body is not valid JSON");
   }
 }
 
@@ -64,8 +64,8 @@ export async function readJsonBody(request: HubApiRequest): Promise<unknown> {
  * @param status - HTTP status; defaults to 200.
  */
 export function writeOk<T>(response: ServerResponse, value: T, status = 200): void {
-  const body: HubOk<T> = { ok: true, value }
-  writeJson(response, status, body)
+  const body: HubOk<T> = { ok: true, value };
+  writeJson(response, status, body);
 }
 
 /**
@@ -74,8 +74,8 @@ export function writeOk<T>(response: ServerResponse, value: T, status = 200): vo
  * @param failure - code, message and status.
  */
 export function writeError(response: ServerResponse, failure: HubError): void {
-  const body: HubFailure = { ok: false, error: { code: failure.code, message: failure.message } }
-  writeJson(response, failure.status, body)
+  const body: HubFailure = { ok: false, error: { code: failure.code, message: failure.message } };
+  writeJson(response, failure.status, body);
 }
 
 /**
@@ -85,13 +85,13 @@ export function writeError(response: ServerResponse, failure: HubError): void {
  * @param body - serializable value.
  */
 export function writeJson(response: ServerResponse, status: number, body: unknown): void {
-  const text = JSON.stringify(body)
+  const text = JSON.stringify(body);
   response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'content-length': Buffer.byteLength(text),
-    'cache-control': 'no-store',
-  })
-  response.end(text)
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+  });
+  response.end(text);
 }
 
 /**
@@ -102,10 +102,10 @@ export function writeJson(response: ServerResponse, status: number, body: unknow
  * @returns true only on an exact match.
  */
 export function tokenMatches(presented: string | undefined, expected: string): boolean {
-  if (presented === undefined) return false
-  const a = createHash('sha256').update(presented, 'utf8').digest()
-  const b = createHash('sha256').update(expected, 'utf8').digest()
-  return timingSafeEqual(a, b)
+  if (presented === undefined) return false;
+  const a = createHash("sha256").update(presented, "utf8").digest();
+  const b = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(a, b);
 }
 
 /**
@@ -114,7 +114,7 @@ export function tokenMatches(presented: string | undefined, expected: string): b
  * @returns the token, or undefined when the header is absent or not a bearer.
  */
 export function bearerOf(header: string | undefined): string | undefined {
-  if (header === undefined) return undefined
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-  return match === null ? undefined : match[1]
+  if (header === undefined) return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match === null ? undefined : match[1];
 }

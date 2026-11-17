@@ -9,7 +9,7 @@
 # the values that row uses.
 - insert:
     - id: lark-reactor
-      name: 'dsh-lark-reactor'
+      name: "dsh-lark-reactor"
       config:
         # Reaction-layer master switch. Off registers no hook, no store and no
         # tool — the plugin is inert, and an addressed turn runs without room

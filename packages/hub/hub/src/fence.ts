@@ -10,47 +10,52 @@
 
 /** The request facts the fence reads (structural subset of IncomingMessage). */
 export interface ApiTrustRequest {
-  headers: Record<string, string | string[] | undefined>
+  headers: Record<string, string | string[] | undefined>;
 }
 
-function header(headers: Record<string, string | string[] | undefined>, name: string): string | undefined {
-  const value = headers[name]
-  return typeof value === 'string' ? value : undefined
+function header(
+  headers: Record<string, string | string[] | undefined>,
+  name: string,
+): string | undefined {
+  const value = headers[name];
+  return typeof value === "string" ? value : undefined;
 }
 
 /** Normalized URL of a Host-header authority, or undefined when unparsable. */
 function parseAuthority(authority: string): URL | undefined {
   try {
-    return new URL(`http://${authority}`)
+    return new URL(`http://${authority}`);
   } catch {
-    return undefined
+    return undefined;
   }
 }
 
 /** Whether a normalized URL hostname names the local loopback authority. */
 export function isLoopbackHostname(hostname: string): boolean {
-  if (hostname === 'localhost' || hostname === '[::1]') return true
-  const parts = hostname.split('.')
-  return parts.length === 4
-    && parts[0] === '127'
-    && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+  if (hostname === "localhost" || hostname === "[::1]") return true;
+  const parts = hostname.split(".");
+  return (
+    parts.length === 4 &&
+    parts[0] === "127" &&
+    parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+  );
 }
 
 /** Canonical authority form: hostname, or hostname:port when a port was written. */
 function canonicalAuthority(entry: string, entryUrl: URL): string {
-  const port = entryUrl.port !== '' ? entryUrl.port : new URL(`https://${entry}`).port
-  return port === '' ? entryUrl.hostname : `${entryUrl.hostname}:${port}`
+  const port = entryUrl.port !== "" ? entryUrl.port : new URL(`https://${entry}`).port;
+  return port === "" ? entryUrl.hostname : `${entryUrl.hostname}:${port}`;
 }
 
 /** Whether the request authority matches a trustedHosts entry (exact or port-less). */
 function isTrustedAuthority(hostUrl: URL, trustedHosts: readonly string[]): boolean {
   return trustedHosts.some((entry) => {
-    const entryUrl = parseAuthority(entry)
-    if (entryUrl === undefined) return false
+    const entryUrl = parseAuthority(entry);
+    if (entryUrl === undefined) return false;
     return canonicalAuthority(entry, entryUrl) === entryUrl.hostname
       ? entryUrl.hostname === hostUrl.hostname
-      : entryUrl.host === hostUrl.host
-  })
+      : entryUrl.host === hostUrl.host;
+  });
 }
 
 /**
@@ -59,18 +64,22 @@ function isTrustedAuthority(hostUrl: URL, trustedHosts: readonly string[]): bool
  * @param trustedHosts - non-loopback authorities this deployment serves.
  * @returns true when the Host is ours (loopback or trusted) and browser markers are same-origin.
  */
-export function isTrustedApiRequest(request: ApiTrustRequest, trustedHosts: readonly string[]): boolean {
-  const host = header(request.headers, 'host')
-  if (host === undefined) return false
-  const hostUrl = parseAuthority(host)
-  if (hostUrl === undefined) return false
-  if (!isLoopbackHostname(hostUrl.hostname) && !isTrustedAuthority(hostUrl, trustedHosts)) return false
-  if (header(request.headers, 'sec-fetch-site') === 'cross-site') return false
-  const origin = header(request.headers, 'origin')
-  if (origin === undefined) return true
+export function isTrustedApiRequest(
+  request: ApiTrustRequest,
+  trustedHosts: readonly string[],
+): boolean {
+  const host = header(request.headers, "host");
+  if (host === undefined) return false;
+  const hostUrl = parseAuthority(host);
+  if (hostUrl === undefined) return false;
+  if (!isLoopbackHostname(hostUrl.hostname) && !isTrustedAuthority(hostUrl, trustedHosts))
+    return false;
+  if (header(request.headers, "sec-fetch-site") === "cross-site") return false;
+  const origin = header(request.headers, "origin");
+  if (origin === undefined) return true;
   try {
-    return new URL(origin).host === hostUrl.host
+    return new URL(origin).host === hostUrl.host;
   } catch {
-    return false
+    return false;
   }
 }

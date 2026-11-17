@@ -14,11 +14,11 @@
  * same key (another tab, another handle) neither loses its own records nor has
  * them resurrected.
  */
-import type { SnoozeRecord, SnoozeRecords } from './records.ts'
+import type { SnoozeRecord, SnoozeRecords } from "./records.ts";
 
 /** The persisted store state: every session's record. */
 export interface SnoozeState {
-  records: SnoozeRecords
+  records: SnoozeRecords;
 }
 
 /** The store's complete write set, bound to the instance that owns it. */
@@ -29,12 +29,12 @@ export interface SnoozeActions {
    * @param until - the deferral deadline (epoch ms).
    * @param activityAt - the session's `updatedAt` observed at write time.
    */
-  snooze(id: string, until: number, activityAt: number): void
+  snooze(id: string, until: number, activityAt: number): void;
   /**
    * Drop a session's deferral.
    * @param id - the session id.
    */
-  unsnooze(id: string): void
+  unsnooze(id: string): void;
 }
 
 /** The slice of the Web Storage API this store persists through. */
@@ -43,46 +43,46 @@ export interface StorageLike {
    * @param key - the storage key.
    * @returns the stored value, or null when the key is absent.
    */
-  getItem(key: string): string | null
+  getItem(key: string): string | null;
   /**
    * @param key - the storage key.
    * @param value - the value to store.
    */
-  setItem(key: string, value: string): void
+  setItem(key: string, value: string): void;
   /**
    * @param key - the storage key.
    */
-  removeItem(key: string): void
+  removeItem(key: string): void;
 }
 
 /** A live store instance: the snapshot source and its write set. */
 export interface SnoozeStoreInstance {
-  readonly actions: SnoozeActions
+  readonly actions: SnoozeActions;
   /**
    * @returns the current state; the same reference until the next write.
    */
-  getSnapshot(): SnoozeState
+  getSnapshot(): SnoozeState;
   /**
    * @param fn - the change callback.
    * @returns the unsubscribe function.
    */
-  subscribe(fn: () => void): () => void
+  subscribe(fn: () => void): () => void;
   /** Drop the persisted state, leaving live instances untouched. */
-  clearPersisted(): void
+  clearPersisted(): void;
 }
 
 /** The seat declaration plus the instance factory, cached by handle identity. */
 export interface SnoozeStoreHandle {
-  readonly spec: { init: () => SnoozeState; persist: string; actions: Record<string, unknown> }
+  readonly spec: { init: () => SnoozeState; persist: string; actions: Record<string, unknown> };
   /**
    * @param scopeKey - session-scope key; it suffixes the storage key so per-session seats persist independently.
    * @returns a fresh instance seeded from storage, or from `spec.init()` when nothing usable is stored.
    */
-  create(scopeKey?: string): SnoozeStoreInstance
+  create(scopeKey?: string): SnoozeStoreInstance;
 }
 
 /** The `localStorage` key the records live under. */
-export const STORAGE_KEY: string = 'dsh-session-snooze:v1'
+export const STORAGE_KEY: string = "dsh-session-snooze:v1";
 
 /**
  * Whether a parsed value is a plain object: an array or `null` is not one.
@@ -90,7 +90,7 @@ export const STORAGE_KEY: string = 'dsh-session-snooze:v1'
  * @returns whether the value is a non-null, non-array object.
  */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -99,7 +99,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * @returns whether the value is a positive finite number.
  */
 function isMarker(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
 /**
@@ -108,14 +108,14 @@ function isMarker(value: unknown): value is number {
  * @returns the record, or undefined when the entry carries no usable deadline.
  */
 function sanitizeRecord(value: unknown): SnoozeRecord | undefined {
-  if (!isPlainObject(value)) return undefined
-  const activityAt = value.activityAt
-  if (typeof activityAt !== 'number' || !Number.isFinite(activityAt)) return undefined
+  if (!isPlainObject(value)) return undefined;
+  const activityAt = value.activityAt;
+  if (typeof activityAt !== "number" || !Number.isFinite(activityAt)) return undefined;
 
   // A v1 payload's `doneAt` is not read: v2 has no handled state, and an entry
   // without a deadline is not a deferral.
-  if (!isMarker(value.snoozedUntil)) return undefined
-  return { snoozedUntil: value.snoozedUntil, activityAt }
+  if (!isMarker(value.snoozedUntil)) return undefined;
+  return { snoozedUntil: value.snoozedUntil, activityAt };
 }
 
 /**
@@ -125,16 +125,16 @@ function sanitizeRecord(value: unknown): SnoozeRecord | undefined {
  * @returns the state, or undefined when the payload is not a records object.
  */
 function sanitizeState(value: unknown): SnoozeState | undefined {
-  if (!isPlainObject(value)) return undefined
-  const raw = value.records
-  if (!isPlainObject(raw)) return undefined
+  if (!isPlainObject(value)) return undefined;
+  const raw = value.records;
+  if (!isPlainObject(raw)) return undefined;
 
-  const records: Record<string, SnoozeRecord> = {}
+  const records: Record<string, SnoozeRecord> = {};
   for (const [id, entry] of Object.entries(raw)) {
-    const record = sanitizeRecord(entry)
-    if (record !== undefined) records[id] = record
+    const record = sanitizeRecord(entry);
+    if (record !== undefined) records[id] = record;
   }
-  return { records }
+  return { records };
 }
 
 /**
@@ -145,9 +145,8 @@ function sanitizeState(value: unknown): SnoozeState | undefined {
  * @returns whether both hold the same two fields.
  */
 function sameRecord(left: SnoozeRecord | undefined, right: SnoozeRecord): boolean {
-  if (left === undefined) return false
-  return left.activityAt === right.activityAt
-    && left.snoozedUntil === right.snoozedUntil
+  if (left === undefined) return false;
+  return left.activityAt === right.activityAt && left.snoozedUntil === right.snoozedUntil;
 }
 
 /**
@@ -158,18 +157,21 @@ function sameRecord(left: SnoozeRecord | undefined, right: SnoozeRecord): boolea
  *   absent key is a valid empty read); `state` is the sanitized state when one
  *   was stored.
  */
-function readPersisted(storage: StorageLike, key: string): { ok: boolean; state: SnoozeState | undefined } {
+function readPersisted(
+  storage: StorageLike,
+  key: string,
+): { ok: boolean; state: SnoozeState | undefined } {
   try {
-    const payload = storage.getItem(key)
-    if (payload === null) return { ok: true, state: undefined }
-    const parsed: unknown = JSON.parse(payload)
-    const state = sanitizeState(parsed)
-    if (state === undefined) return { ok: false, state: undefined }
-    return { ok: true, state }
+    const payload = storage.getItem(key);
+    if (payload === null) return { ok: true, state: undefined };
+    const parsed: unknown = JSON.parse(payload);
+    const state = sanitizeState(parsed);
+    if (state === undefined) return { ok: false, state: undefined };
+    return { ok: true, state };
   } catch {
     // An unreadable storage or an unparsable payload tells us nothing about
     // the world: the commit keeps the live records instead of dropping them.
-    return { ok: false, state: undefined }
+    return { ok: false, state: undefined };
   }
 }
 
@@ -183,11 +185,11 @@ function readPersisted(storage: StorageLike, key: string): { ok: boolean; state:
  */
 function writePersisted(storage: StorageLike, key: string, state: SnoozeState): boolean {
   try {
-    storage.setItem(key, JSON.stringify(state))
-    return true
+    storage.setItem(key, JSON.stringify(state));
+    return true;
   } catch {
     // The live snapshot stays authoritative; only the durable copy is lost.
-    return false
+    return false;
   }
 }
 
@@ -198,7 +200,7 @@ function writePersisted(storage: StorageLike, key: string, state: SnoozeState): 
  */
 function removePersisted(storage: StorageLike, key: string): void {
   try {
-    storage.removeItem(key)
+    storage.removeItem(key);
   } catch {
     // Teardown races and private mode only skip the cleanup.
   }
@@ -211,10 +213,10 @@ function removePersisted(storage: StorageLike, key: string): void {
  * @param id - the session id.
  */
 function dropRecord(draft: SnoozeState, id: string): void {
-  if (!(id in draft.records)) return
-  const next = { ...draft.records }
-  delete next[id]
-  draft.records = next
+  if (!(id in draft.records)) return;
+  const next = { ...draft.records };
+  delete next[id];
+  draft.records = next;
 }
 
 /** The draft-form write set `create()` bakes into {@link SnoozeActions}. */
@@ -227,7 +229,7 @@ const actionDeclarations = {
    * @param activityAt - the session's `updatedAt` observed at write time.
    */
   snooze(draft: SnoozeState, id: string, until: number, activityAt: number): void {
-    draft.records = { ...draft.records, [id]: { snoozedUntil: until, activityAt } }
+    draft.records = { ...draft.records, [id]: { snoozedUntil: until, activityAt } };
   },
   /**
    * Drop a session's deferral.
@@ -235,19 +237,23 @@ const actionDeclarations = {
    * @param id - the session id.
    */
   unsnooze: dropRecord,
-}
+};
 
 /**
  * An in-memory storage for viewers without usable `localStorage`.
  * @returns a fresh, empty storage.
  */
 function memoryStorage(): StorageLike {
-  const entries = new Map<string, string>()
+  const entries = new Map<string, string>();
   return {
     getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => { entries.set(key, value) },
-    removeItem: (key) => { entries.delete(key) },
-  }
+    setItem: (key, value) => {
+      entries.set(key, value);
+    },
+    removeItem: (key) => {
+      entries.delete(key);
+    },
+  };
 }
 
 /**
@@ -261,12 +267,13 @@ function memoryStorage(): StorageLike {
  */
 export function defaultStorage(): StorageLike {
   try {
-    if (typeof window !== 'undefined' && window.localStorage !== undefined) return window.localStorage
+    if (typeof window !== "undefined" && window.localStorage !== undefined)
+      return window.localStorage;
   } catch {
     // An access that throws is a viewer without usable storage: fall through
     // to the in-memory implementation below.
   }
-  return memoryStorage()
+  return memoryStorage();
 }
 
 /**
@@ -279,33 +286,33 @@ export function defaultStorage(): StorageLike {
  * @returns the store handle.
  */
 export function createSnoozeStore(storage: StorageLike = defaultStorage()): SnoozeStoreHandle {
-  const spec: SnoozeStoreHandle['spec'] = {
+  const spec: SnoozeStoreHandle["spec"] = {
     init: (): SnoozeState => ({ records: {} }),
     persist: STORAGE_KEY,
     actions: actionDeclarations,
-  }
+  };
 
   return {
     spec,
     create(scopeKey?: string): SnoozeStoreInstance {
-      const persistKey = scopeKey === undefined ? STORAGE_KEY : `${STORAGE_KEY}.${scopeKey}`
+      const persistKey = scopeKey === undefined ? STORAGE_KEY : `${STORAGE_KEY}.${scopeKey}`;
       // Creating an instance only reads: what is stored stays byte-for-byte
       // as it was until an action writes.
-      let snapshot = readPersisted(storage, persistKey).state ?? spec.init()
-      const listeners = new Set<() => void>()
+      let snapshot = readPersisted(storage, persistKey).state ?? spec.init();
+      const listeners = new Set<() => void>();
       // Ids the commit in flight owns: the draft's record for them wins over
       // the persisted one, and their absence from the draft deletes them.
-      const touched = new Set<string>()
+      const touched = new Set<string>();
       // Whether the durable copy mirrors the snapshot, and the ids whose latest
       // value it does not hold. A stale payload must not drop live records, but
       // it still speaks for every id this instance did persist — otherwise a
       // failed write would durably resurrect another writer's deletion.
-      let durable = true
-      const pending = new Set<string>()
+      let durable = true;
+      const pending = new Set<string>();
       // Deletions among `pending`, with the record this instance removed: a
       // deletion re-applies only while the payload still holds that same
       // record, so another writer's newer value for the id survives.
-      const pendingDeletes = new Map<string, SnoozeRecord>()
+      const pendingDeletes = new Map<string, SnoozeRecord>();
 
       /**
        * Merge the draft's touched ids over a fresh read of the persisted
@@ -314,53 +321,53 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
        * @param draft - the post-action state whose records the touched ids win from.
        */
       const commit = (draft: SnoozeState): void => {
-        const read = readPersisted(storage, persistKey)
+        const read = readPersisted(storage, persistKey);
         // An unusable read cannot speak for any record; a usable read that this
         // instance failed to update cannot speak for the ids it never stored.
         const base: Record<string, SnoozeRecord> = read.ok
           ? { ...read.state?.records }
-          : { ...snapshot.records }
+          : { ...snapshot.records };
         if (read.ok && !durable) {
           for (const id of pending) {
-            const record: SnoozeRecord | undefined = snapshot.records[id]
+            const record: SnoozeRecord | undefined = snapshot.records[id];
             if (record !== undefined) {
-              base[id] = record
-              continue
+              base[id] = record;
+              continue;
             }
-            const removed = pendingDeletes.get(id)
-            if (removed !== undefined && sameRecord(base[id], removed)) delete base[id]
+            const removed = pendingDeletes.get(id);
+            if (removed !== undefined && sameRecord(base[id], removed)) delete base[id];
           }
         }
-        const committed = [...touched]
-        const removed = new Map<string, SnoozeRecord>()
+        const committed = [...touched];
+        const removed = new Map<string, SnoozeRecord>();
         for (const id of committed) {
-          const record: SnoozeRecord | undefined = draft.records[id]
+          const record: SnoozeRecord | undefined = draft.records[id];
           if (record !== undefined) {
-            base[id] = record
-            continue
+            base[id] = record;
+            continue;
           }
-          const previous: SnoozeRecord | undefined = snapshot.records[id]
-          if (previous !== undefined) removed.set(id, previous)
-          delete base[id]
+          const previous: SnoozeRecord | undefined = snapshot.records[id];
+          if (previous !== undefined) removed.set(id, previous);
+          delete base[id];
         }
-        touched.clear()
-        const next: SnoozeState = { records: base }
-        snapshot = next
-        durable = writePersisted(storage, persistKey, next)
+        touched.clear();
+        const next: SnoozeState = { records: base };
+        snapshot = next;
+        durable = writePersisted(storage, persistKey, next);
         if (durable) {
-          pending.clear()
-          pendingDeletes.clear()
-          for (const listener of [...listeners]) listener()
-          return
+          pending.clear();
+          pendingDeletes.clear();
+          for (const listener of [...listeners]) listener();
+          return;
         }
         for (const id of committed) {
-          pending.add(id)
-          const deleted = removed.get(id)
-          if (deleted === undefined) pendingDeletes.delete(id)
-          else pendingDeletes.set(id, deleted)
+          pending.add(id);
+          const deleted = removed.get(id);
+          if (deleted === undefined) pendingDeletes.delete(id);
+          else pendingDeletes.set(id, deleted);
         }
-        for (const listener of [...listeners]) listener()
-      }
+        for (const listener of [...listeners]) listener();
+      };
 
       /**
        * Bind one declaration to this instance: it runs on a fresh draft and
@@ -370,15 +377,17 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
        * @param mutate - the draft-form declaration to bind.
        * @returns the baked action.
        */
-      const bake = <Params extends readonly unknown[]>(
-        mutate: (draft: SnoozeState, id: string, ...params: Params) => void,
-      ): ((id: string, ...params: Params) => void) => (id, ...params): void => {
-        const draft: SnoozeState = { records: snapshot.records }
-        mutate(draft, id, ...params)
-        if (draft.records === snapshot.records) return
-        touched.add(id)
-        commit(draft)
-      }
+      const bake =
+        <Params extends readonly unknown[]>(
+          mutate: (draft: SnoozeState, id: string, ...params: Params) => void,
+        ): ((id: string, ...params: Params) => void) =>
+        (id, ...params): void => {
+          const draft: SnoozeState = { records: snapshot.records };
+          mutate(draft, id, ...params);
+          if (draft.records === snapshot.records) return;
+          touched.add(id);
+          commit(draft);
+        };
 
       return {
         actions: {
@@ -387,11 +396,15 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
         },
         getSnapshot: () => snapshot,
         subscribe: (fn) => {
-          listeners.add(fn)
-          return () => { listeners.delete(fn) }
+          listeners.add(fn);
+          return () => {
+            listeners.delete(fn);
+          };
         },
-        clearPersisted: () => { removePersisted(storage, persistKey) },
-      }
+        clearPersisted: () => {
+          removePersisted(storage, persistKey);
+        },
+      };
     },
-  }
+  };
 }

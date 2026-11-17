@@ -9,24 +9,24 @@
 
 /** One entry of Brave's `web.results[]`. */
 export interface BraveSearchResult {
-  title?: string | null
-  url?: string | null
-  description?: string | null
+  title?: string | null;
+  url?: string | null;
+  description?: string | null;
   /** Relative age label ("2 days ago"); not portable, so never mapped. */
-  age?: string | null
+  age?: string | null;
   /** ISO-8601 publication timestamp when Brave reports one. */
-  published_time?: string | null
+  published_time?: string | null;
 }
 
 /** Brave's search response envelope. */
 export interface BraveSearchResponse {
   web?: {
-    results?: BraveSearchResult[]
-  }
+    results?: BraveSearchResult[];
+  };
 }
 
 /** Brave's error response envelope (best-effort; fields vary by failure). */
 export interface BraveError {
-  message?: string
-  detail?: string
+  message?: string;
+  detail?: string;
 }

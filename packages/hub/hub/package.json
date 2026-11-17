@@ -1,8 +1,9 @@
 {
   "name": "dsh-hub",
   "version": "0.1.0",
+  "description": "DSH plugin: a human inbox — session attention, own data panels and external IM entries in one durable, host-authoritative list.",
+  "license": "MIT",
   "type": "module",
-  "description": "DSH plugin: a human inbox \u2014 session attention, own data panels and external IM entries in one durable, host-authoritative list.",
   "main": "lib/index.js",
   "exports": {
     ".": {
@@ -19,6 +20,31 @@
       "default": "./lib/client.js"
     }
   },
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.0",
+    "cordis": "^4.0.0-rc.7",
+    "react": "^18.3.1",
+    "tsdown": "^0.15.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "cordis": "^4.0.0-rc.7",
+    "react": "^18.2.0"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -31,31 +57,5 @@
         "@deepseek-ai/dsh-client-ui-session"
       ]
     }
-  },
-  "scripts": {
-    "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
-  },
-  "dependencies": {
-    "zod": "^3.25.76"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/schemastery": "^3.18.5",
-    "cordis": "^4.0.0-rc.7",
-    "react": "^18.2.0"
-  },
-  "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/schemastery": "^3.18.5",
-    "@types/node": "^24.0.0",
-    "cordis": "^4.0.0-rc.7",
-    "tsdown": "^0.15.0",
-    "typescript": "^5.9.0",
-    "vitest": "^3.2.0",
-    "@types/react": "^18.3.0",
-    "react": "^18.3.1"
-  },
-  "license": "MIT"
+  }
 }

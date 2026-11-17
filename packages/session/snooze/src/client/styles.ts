@@ -7,10 +7,10 @@
  */
 
 /** Class-name prefix; every selector this plugin owns starts with it. */
-export const PREFIX = 'dshsnooze'
+export const PREFIX = "dshsnooze";
 
 /** `data-plugin-css` value: the client module system's style ownership key. */
-export const STYLE_ID = 'dsh-session-snooze-styles'
+export const STYLE_ID = "dsh-session-snooze-styles";
 
 const RULES = `
 .${PREFIX}-row { display: flex; align-items: center; gap: 8px; }
@@ -20,20 +20,20 @@ const RULES = `
   margin: 8px 0 0; font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-state-error-primary);
 }
-`
+`;
 
 /**
  * Install the plugin's style tag once per activation.
  * @returns a disposer removing the tag this call installed.
  */
 export function injectStyles(): () => void {
-  if (document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`) !== null) return () => {}
-  const tag = document.createElement('style')
-  tag.dataset.plugin = 'dsh-session-snooze'
-  tag.dataset.pluginCss = STYLE_ID
-  tag.textContent = RULES
-  document.head.appendChild(tag)
+  if (document.querySelector(`style[data-plugin-css="${STYLE_ID}"]`) !== null) return () => {};
+  const tag = document.createElement("style");
+  tag.dataset.plugin = "dsh-session-snooze";
+  tag.dataset.pluginCss = STYLE_ID;
+  tag.textContent = RULES;
+  document.head.appendChild(tag);
   return () => {
-    tag.remove()
-  }
+    tag.remove();
+  };
 }

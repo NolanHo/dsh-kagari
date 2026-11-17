@@ -7,30 +7,32 @@
  * lets one call site use jsdom's document and a fake global (query string and
  * storage) at the same time.
  */
-import { deploymentBootScript } from '../src/boot.ts'
-import type { DeploymentStorage } from '../src/choices.ts'
+import { deploymentBootScript } from "../src/boot.ts";
+import type { DeploymentStorage } from "../src/choices.ts";
 
 /** In-memory stand-in for the browser's localStorage. */
 export class MemoryStorage implements DeploymentStorage {
-  readonly map = new Map<string, string>()
+  readonly map = new Map<string, string>();
 
   getItem(key: string): string | null {
-    return this.map.get(key) ?? null
+    return this.map.get(key) ?? null;
   }
 
   setItem(key: string, value: string): void {
-    this.map.set(key, value)
+    this.map.set(key, value);
   }
 
   removeItem(key: string): void {
-    this.map.delete(key)
+    this.map.delete(key);
   }
 }
 
 /** One storage stand-in whose every operation throws. */
 export function blockedStorage(): DeploymentStorage {
-  const fail = (): never => { throw new Error('storage blocked') }
-  return { getItem: fail, setItem: fail, removeItem: fail }
+  const fail = (): never => {
+    throw new Error("storage blocked");
+  };
+  return { getItem: fail, setItem: fail, removeItem: fail };
 }
 
 /** Run the injected body script against a document root and a fake global. */
@@ -39,13 +41,18 @@ export function bootDocument(
   storage?: DeploymentStorage,
   root: HTMLElement = document.documentElement,
 ): void {
-  const fakeGlobal: { location: { search: string }; localStorage?: DeploymentStorage } = { location: { search } }
-  if (storage !== undefined) fakeGlobal.localStorage = storage
-  new Function('document', 'globalThis', deploymentBootScript())({ documentElement: root }, fakeGlobal)
+  const fakeGlobal: { location: { search: string }; localStorage?: DeploymentStorage } = {
+    location: { search },
+  };
+  if (storage !== undefined) fakeGlobal.localStorage = storage;
+  new Function("document", "globalThis", deploymentBootScript())(
+    { documentElement: root },
+    fakeGlobal,
+  );
 }
 
 /** Clear the markers this package writes on the document root. */
 export function clearRoot(root: HTMLElement = document.documentElement): void {
-  delete root.dataset.dshTheme
-  delete root.dataset.reduceMotion
+  delete root.dataset.dshTheme;
+  delete root.dataset.reduceMotion;
 }

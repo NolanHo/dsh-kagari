@@ -12,142 +12,142 @@
  * (specificity 0-1-1), which beat a root-only block inside the app subtree;
  * `:root[data-dsh-theme] body` is 0-2-1 and wins in both modes.
  */
-import type { ThemeTokenOverrides } from '@deepseek-ai/dsh-client-ui-theme/client'
-import { THEME_MARKER } from './choices.ts'
+import type { ThemeTokenOverrides } from "@deepseek-ai/dsh-client-ui-theme/client";
+import { THEME_MARKER } from "./choices.ts";
 
 /** Every deployment palette token and its value. */
 export const DEPLOYMENT_PALETTE = {
-  '--dsw-alias-bg-base': '#141a2e',
-  '--dsw-alias-bg-layer-1': '#181f36',
-  '--dsw-alias-bg-layer-2': '#1d2540',
-  '--dsw-alias-bg-layer-3': '#222b4a',
-  '--dsw-alias-bg-overlay': '#2a3357d1',
-  '--dsw-alias-bg-module-platform': '#222b4ac7',
-  '--dsw-alias-bg-multi-select': '#222b4ac7',
-  '--dsw-alias-bg-skeleton': '#ffffff0f',
+  "--dsw-alias-bg-base": "#141a2e",
+  "--dsw-alias-bg-layer-1": "#181f36",
+  "--dsw-alias-bg-layer-2": "#1d2540",
+  "--dsw-alias-bg-layer-3": "#222b4a",
+  "--dsw-alias-bg-overlay": "#2a3357d1",
+  "--dsw-alias-bg-module-platform": "#222b4ac7",
+  "--dsw-alias-bg-multi-select": "#222b4ac7",
+  "--dsw-alias-bg-skeleton": "#ffffff0f",
 
-  '--dsw-alias-border-l1': '#ffffff12',
-  '--dsw-alias-border-l2': '#ffffff1f',
-  '--dsw-alias-border-l3': '#ffffff29',
-  '--dsw-alias-border-l4': '#fff3',
+  "--dsw-alias-border-l1": "#ffffff12",
+  "--dsw-alias-border-l2": "#ffffff1f",
+  "--dsw-alias-border-l3": "#ffffff29",
+  "--dsw-alias-border-l4": "#fff3",
 
-  '--dsw-alias-brand-primary': '#6ea8fe',
-  '--dsw-alias-brand-primary-invert': '#ffffff',
-  '--dsw-alias-brand-primary-new-colorprimary-new-color': '#8fbaff',
-  '--dsw-alias-brand-text': '#eaf2ff',
+  "--dsw-alias-brand-primary": "#6ea8fe",
+  "--dsw-alias-brand-primary-invert": "#ffffff",
+  "--dsw-alias-brand-primary-new-colorprimary-new-color": "#8fbaff",
+  "--dsw-alias-brand-text": "#eaf2ff",
 
   /* The deep-diving label and the default file-type icon ride the 450 static
      step; the shipped rgb(86 134 254) reads as near-black on the dusk panels,
      so the palette lifts it to the brand-light blue. */
-  '--dsw-static-deepseek-450': '#8fbaff',
+  "--dsw-static-deepseek-450": "#8fbaff",
 
-  '--dsw-alias-button-contrast-fill': '#141a2e',
-  '--dsw-alias-button-elevated-fill': '#222b4a',
-  '--dsw-alias-button-floating-fill': '#181f36',
-  '--dsw-alias-button-floating-hover': '#222b4a',
-  '--dsw-alias-button-ghost-active-border': '#4a5678',
-  '--dsw-alias-button-ghost-active-fill': '#2a3357',
-  '--dsw-alias-button-ghost-active-hover': '#333c63',
-  '--dsw-alias-button-info-fill': '#5b8cff',
-  '--dsw-alias-button-info-hover': '#6ea8fe',
-  '--dsw-alias-button-primary-dimmed': '#2a3357',
-  '--dsw-alias-button-primary-fill': '#5b8cff',
-  '--dsw-alias-button-primary-hover': '#6ea8fe',
-  '--dsw-alias-button-tool-bar-fill-invisible': '#2a33575c',
-  '--dsw-alias-button-tool-bar-fill': '#4a567880',
-  '--dsw-alias-button-tool-bar-hover': '#4a567899',
+  "--dsw-alias-button-contrast-fill": "#141a2e",
+  "--dsw-alias-button-elevated-fill": "#222b4a",
+  "--dsw-alias-button-floating-fill": "#181f36",
+  "--dsw-alias-button-floating-hover": "#222b4a",
+  "--dsw-alias-button-ghost-active-border": "#4a5678",
+  "--dsw-alias-button-ghost-active-fill": "#2a3357",
+  "--dsw-alias-button-ghost-active-hover": "#333c63",
+  "--dsw-alias-button-info-fill": "#5b8cff",
+  "--dsw-alias-button-info-hover": "#6ea8fe",
+  "--dsw-alias-button-primary-dimmed": "#2a3357",
+  "--dsw-alias-button-primary-fill": "#5b8cff",
+  "--dsw-alias-button-primary-hover": "#6ea8fe",
+  "--dsw-alias-button-tool-bar-fill-invisible": "#2a33575c",
+  "--dsw-alias-button-tool-bar-fill": "#4a567880",
+  "--dsw-alias-button-tool-bar-hover": "#4a567899",
 
-  '--dsw-alias-interactive-bg-active': '#eaf2ff24',
-  '--dsw-alias-interactive-bg-hover-accent': '#6ea8fe2e',
-  '--dsw-alias-interactive-bg-hover-danger': '#ff5c7a26',
-  '--dsw-alias-interactive-bg-hover-solid': '#222b4a',
-  '--dsw-alias-interactive-bg-hover': '#eaf2ff12',
+  "--dsw-alias-interactive-bg-active": "#eaf2ff24",
+  "--dsw-alias-interactive-bg-hover-accent": "#6ea8fe2e",
+  "--dsw-alias-interactive-bg-hover-danger": "#ff5c7a26",
+  "--dsw-alias-interactive-bg-hover-solid": "#222b4a",
+  "--dsw-alias-interactive-bg-hover": "#eaf2ff12",
 
-  '--dsw-alias-label-caption': '#8a94ab',
-  '--dsw-alias-label-dimmed': '#6b7590',
-  '--dsw-alias-label-primary': '#eaf2ff',
-  '--dsw-alias-label-primary-dimmed': '#dbe7ff',
-  '--dsw-alias-label-primary-foreground': '#ffffff',
-  '--dsw-alias-label-primary-inverted': '#141a2e',
-  '--dsw-alias-label-secondary': '#b9c6e0',
-  '--dsw-alias-label-tertiary': '#9dc2ff',
+  "--dsw-alias-label-caption": "#8a94ab",
+  "--dsw-alias-label-dimmed": "#6b7590",
+  "--dsw-alias-label-primary": "#eaf2ff",
+  "--dsw-alias-label-primary-dimmed": "#dbe7ff",
+  "--dsw-alias-label-primary-foreground": "#ffffff",
+  "--dsw-alias-label-primary-inverted": "#141a2e",
+  "--dsw-alias-label-secondary": "#b9c6e0",
+  "--dsw-alias-label-tertiary": "#9dc2ff",
 
-  '--dsw-alias-state-business-primary': '#6ea8fe',
-  '--dsw-alias-state-business-tertiary': '#6ea8fe2e',
-  '--dsw-alias-state-error-primary': '#ff7a8a',
-  '--dsw-alias-state-error-secondary': '#ff94a3',
-  '--dsw-alias-state-success-primary': '#7fd6a4',
-  '--dsw-alias-state-success-secondary': '#63c48e',
-  '--dsw-alias-state-success-tertiary': '#7fd6a429',
-  '--dsw-alias-state-warn-label': '#f6c177',
-  '--dsw-alias-state-warn-primary': '#f6c177',
-  '--dsw-alias-state-warn-secondary': '#e5a95e',
-  '--dsw-alias-state-warn-tertiary': '#f6c17729',
+  "--dsw-alias-state-business-primary": "#6ea8fe",
+  "--dsw-alias-state-business-tertiary": "#6ea8fe2e",
+  "--dsw-alias-state-error-primary": "#ff7a8a",
+  "--dsw-alias-state-error-secondary": "#ff94a3",
+  "--dsw-alias-state-success-primary": "#7fd6a4",
+  "--dsw-alias-state-success-secondary": "#63c48e",
+  "--dsw-alias-state-success-tertiary": "#7fd6a429",
+  "--dsw-alias-state-warn-label": "#f6c177",
+  "--dsw-alias-state-warn-primary": "#f6c177",
+  "--dsw-alias-state-warn-secondary": "#e5a95e",
+  "--dsw-alias-state-warn-tertiary": "#f6c17729",
 
-  '--dsw-alias-scrollbar-bg-l1': '#3a4468',
-  '--dsw-alias-scrollbar-bg-l2': '#3a4468',
-  '--dsw-alias-scrollbar-hover-l1': '#6ea8fe',
-  '--dsw-alias-scrollbar-hover-l2': '#8fbaff',
+  "--dsw-alias-scrollbar-bg-l1": "#3a4468",
+  "--dsw-alias-scrollbar-bg-l2": "#3a4468",
+  "--dsw-alias-scrollbar-hover-l1": "#6ea8fe",
+  "--dsw-alias-scrollbar-hover-l2": "#8fbaff",
 
-  '--dsw-alias-toast-bg': '#333c63',
-  '--dsw-alias-tooltip-bg': '#333c63',
+  "--dsw-alias-toast-bg": "#333c63",
+  "--dsw-alias-tooltip-bg": "#333c63",
 
-  '--dsw-specific-bubble': '#1d2540d9',
-  '--dsw-specific-bubble-highlight': '#2a3357e6',
-  '--dsw-specific-input-major': '#181f36d9',
-  '--dsw-specific-login-input': '#181f36d9',
-  '--dsw-specific-menu': '#222b4ae6',
-  '--dsw-specific-selector': '#222b4ae6',
-  '--dsw-specific-sidebar-fill': '#0c0f1ce6',
-  '--dsw-specific-sidebar-nav-item-active': '#2a3357',
-  '--dsw-specific-sidebar-nav-item-active-accent': '#6ea8fe38',
-  '--dsw-specific-sidebar-nav-item-hover': '#ffffff0d',
-  '--dsw-specific-tip': '#181f36d9',
+  "--dsw-specific-bubble": "#1d2540d9",
+  "--dsw-specific-bubble-highlight": "#2a3357e6",
+  "--dsw-specific-input-major": "#181f36d9",
+  "--dsw-specific-login-input": "#181f36d9",
+  "--dsw-specific-menu": "#222b4ae6",
+  "--dsw-specific-selector": "#222b4ae6",
+  "--dsw-specific-sidebar-fill": "#0c0f1ce6",
+  "--dsw-specific-sidebar-nav-item-active": "#2a3357",
+  "--dsw-specific-sidebar-nav-item-active-accent": "#6ea8fe38",
+  "--dsw-specific-sidebar-nav-item-hover": "#ffffff0d",
+  "--dsw-specific-tip": "#181f36d9",
 
   /* Markdown + syntax: Tokyo Night, shifted onto the dusk surfaces. The code
      surface moves from Tokyo's neutral #1a1b26 to the dusk deep blue, links
      take Tokyo's cyan, and the low-contrast comment/punctuation steps are
      lifted for the darker background. */
-  '--dsw-alias-link': '#7dcfff',
-  '--dsw-alias-markdown-citation': '#2a3151',
-  '--dsw-alias-markdown-code-block': '#161a2e',
-  '--dsw-alias-markdown-code-block-banner': '#1f2540',
-  '--dsw-alias-markdown-code-segment-selected': '#2b3358',
-  '--dsw-alias-markdown-code-segment-unselected': '#1b2138',
-  '--dsw-alias-markdown-inline-code': '#2b3358',
-  '--dsw-alias-markdown-placeholder': '#6b7590',
-  '--dsw-alias-markdown-tag': '#2a3151',
-  '--shiki-foreground': '#a9b1d6',
-  '--shiki-background': '#161a2e',
-  '--shiki-token-constant': '#ff9e64',
-  '--shiki-token-string': '#9ece6a',
-  '--shiki-token-comment': '#6b7394',
-  '--shiki-token-keyword': '#bb9af7',
-  '--shiki-token-parameter': '#e0af68',
-  '--shiki-token-function': '#7aa2f7',
-  '--shiki-token-string-expression': '#9ece6a',
-  '--shiki-token-punctuation': '#8f97b8',
-  '--shiki-token-link': '#7dcfff',
-} as const
+  "--dsw-alias-link": "#7dcfff",
+  "--dsw-alias-markdown-citation": "#2a3151",
+  "--dsw-alias-markdown-code-block": "#161a2e",
+  "--dsw-alias-markdown-code-block-banner": "#1f2540",
+  "--dsw-alias-markdown-code-segment-selected": "#2b3358",
+  "--dsw-alias-markdown-code-segment-unselected": "#1b2138",
+  "--dsw-alias-markdown-inline-code": "#2b3358",
+  "--dsw-alias-markdown-placeholder": "#6b7590",
+  "--dsw-alias-markdown-tag": "#2a3151",
+  "--shiki-foreground": "#a9b1d6",
+  "--shiki-background": "#161a2e",
+  "--shiki-token-constant": "#ff9e64",
+  "--shiki-token-string": "#9ece6a",
+  "--shiki-token-comment": "#6b7394",
+  "--shiki-token-keyword": "#bb9af7",
+  "--shiki-token-parameter": "#e0af68",
+  "--shiki-token-function": "#7aa2f7",
+  "--shiki-token-string-expression": "#9ece6a",
+  "--shiki-token-punctuation": "#8f97b8",
+  "--shiki-token-link": "#7dcfff",
+} as const;
 
 /** Token table handed to `ctx.theme.overrideTokens`; both modes carry the deployment value. */
 export const DEPLOYMENT_TOKENS: ThemeTokenOverrides = Object.fromEntries(
   Object.entries(DEPLOYMENT_PALETTE).map(([name, value]) => [name, { light: value, dark: value }]),
-)
+);
 
 /** Root selector carrying the deployment marker. */
-const MARKER = `:root[data-dsh-theme="${THEME_MARKER}"]`
+const MARKER = `:root[data-dsh-theme="${THEME_MARKER}"]`;
 
 /** Prefix a selector with the marker root. */
 function marked(selector: string): string {
-  return `${MARKER} ${selector}`
+  return `${MARKER} ${selector}`;
 }
 
 /** The marker-gated token block, rendered from {@link DEPLOYMENT_PALETTE}. */
 function tokenBlock(): string {
   return Object.entries(DEPLOYMENT_PALETTE)
     .map(([name, value]) => `  ${name}: ${value};`)
-    .join('\n')
+    .join("\n");
 }
 
 /**
@@ -177,21 +177,21 @@ ${tokenBlock()}
    \`data-dsh-md-surface\`. Two-tier headings put the top levels on Tokyo's
    blue and deeper levels on the bright foreground; links stay cyan, so no
    heading reuses the link color and a heading never reads as a link. */
-${marked(':is([data-chat-flow], [data-dsh-md-surface]) h1')},
-${marked(':is([data-chat-flow], [data-dsh-md-surface]) h2')} {
+${marked(":is([data-chat-flow], [data-dsh-md-surface]) h1")},
+${marked(":is([data-chat-flow], [data-dsh-md-surface]) h2")} {
   color: #7aa2f7;
 }
 
-${marked(':is([data-chat-flow], [data-dsh-md-surface]) :is(h3, h4, h5, h6)')} {
+${marked(":is([data-chat-flow], [data-dsh-md-surface]) :is(h3, h4, h5, h6)")} {
   color: #c8d3f5;
 }
 
-${marked(':is([data-chat-flow], [data-dsh-md-surface]) code:not(pre code)')} {
+${marked(":is([data-chat-flow], [data-dsh-md-surface]) code:not(pre code)")} {
   color: #9ece6a;
   border-color: #45507a;
 }
 
-${marked(':is([data-chat-flow], [data-dsh-md-surface]) th')} {
+${marked(":is([data-chat-flow], [data-dsh-md-surface]) th")} {
   color: #c8d3f5;
   background: #1f2540;
 }
@@ -219,5 +219,5 @@ ${marked('button[class*="mobileMenu"]')} {
   animation-duration: 1ms !important;
   animation-iteration-count: 1 !important;
 }
-`
+`;
 }

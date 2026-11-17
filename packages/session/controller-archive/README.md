@@ -28,7 +28,7 @@ subclass from the plugin made `ctx.get('sessionController')` unavailable at disp
 ```yaml
 - insert:
     - id: session-controller-archive
-      name: 'dsh-session-controller-archive'
+      name: "dsh-session-controller-archive"
 ```
 
 No config; the archive set is read from the registry on every call, so archiving and
@@ -36,11 +36,11 @@ unarchiving take effect immediately.
 
 ## Measured (isolated instance, corpus copy, 9,707 Sessions, 304 archived)
 
-| | list items | payload | latency |
-|---|---:|---:|---:|
-| without the wrapper | 9,707 | 7.28 MB | 1.41 s |
-| with the wrapper | **9,403** | 6.68 MB | 1.57 s |
-| 6 more archived | 9,397 | 6.61 MB | 1.49 s |
+|                     | list items | payload | latency |
+| ------------------- | ---------: | ------: | ------: |
+| without the wrapper |      9,707 | 7.28 MB |  1.41 s |
+| with the wrapper    |  **9,403** | 6.68 MB |  1.57 s |
+| 6 more archived     |      9,397 | 6.61 MB |  1.49 s |
 
 The last two rows are the honest part: filtering 304 of 9,707 saves 0.6 MB and no
 measurable time. The win scales with how much is archived; the cost that remains is the

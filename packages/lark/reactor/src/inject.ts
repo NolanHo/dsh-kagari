@@ -25,20 +25,20 @@
  * @module dsh-lark-reactor/inject
  */
 
-import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
-import type { AuditEntry, AuditSink } from './audit.ts'
-import { PLUGIN_NAME } from './config.ts'
-import type { ResolvedConfig } from './config.ts'
-import { buildContext } from './context.ts'
-import { renderThrown } from './errors.ts'
+import type { Context } from "@deepseek-ai/cordis";
+import type { Agent, PreStepDecision } from "@deepseek-ai/dsh-agent";
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import type { UserMessage } from "@deepseek-ai/dsh-llm";
+import type { AuditEntry, AuditSink } from "./audit.ts";
+import { PLUGIN_NAME } from "./config.ts";
+import type { ResolvedConfig } from "./config.ts";
+import { buildContext } from "./context.ts";
+import { renderThrown } from "./errors.ts";
 
 /** Where a session's replies are rendered (SPEC §4.1). */
 export interface LarkRoute {
-  readonly chatId: string
-  readonly chatType: string
+  readonly chatId: string;
+  readonly chatType: string;
   /**
    * Platform id of the most recent inbound message dispatched to this session
    * (M4 §4.4). The key is **absent** — not `undefined` — for a session created
@@ -47,13 +47,13 @@ export interface LarkRoute {
    * to the room's real message, so this id is what dedupe, the audit row and the
    * room read's `exclude` use.
    */
-  readonly messageId?: string
+  readonly messageId?: string;
 }
 
 /** Read-only session → room lookup, provided by `lark-channel`. */
 export interface LarkRoutes {
   /** The room a session's replies go to, or `undefined` when this process never bound it. */
-  chatOfSession(sessionId: string): LarkRoute | undefined
+  chatOfSession(sessionId: string): LarkRoute | undefined;
 }
 
 /**
@@ -63,15 +63,15 @@ export interface LarkRoutes {
  */
 export interface ObservedRow {
   /** The platform's message id. */
-  readonly messageId: string
+  readonly messageId: string;
   /** The room the message came from. */
-  readonly chatId: string
+  readonly chatId: string;
   /** Who said it; absent when the store never learned a name. */
-  readonly senderName?: string | null
+  readonly senderName?: string | null;
   /** The collected text. */
-  readonly content: string
+  readonly content: string;
   /** When the platform says the message was sent, in epoch milliseconds. */
-  readonly createTime: number
+  readonly createTime: number;
 }
 
 /** The `ctx.get('larkObserve')` surface this plugin calls. */
@@ -86,25 +86,25 @@ export interface ObserveService {
   recent(
     chatId: string,
     options?: { limit?: number; sinceMs?: number; exclude?: readonly string[] },
-  ): readonly ObservedRow[]
+  ): readonly ObservedRow[];
 }
 
 /** Everything one pre-step reaction reads; injected so the flow is testable without a plugin. */
 export interface PreStepInput {
   /** The agent proposing the step; its id is the session the turn ran in. */
-  readonly agent: Agent
+  readonly agent: Agent;
   /** The downstream decision; returned untouched on every skip and failure path. */
-  readonly decision: PreStepDecision
+  readonly decision: PreStepDecision;
   /** The step's admitted messages, in order. */
-  readonly messages: readonly UserMessage[]
+  readonly messages: readonly UserMessage[];
   /** The root context the two services are read from, per step. */
-  readonly ctx: Context
+  readonly ctx: Context;
   /** Resolved plugin configuration (caps, window, inject switch). */
-  readonly config: ResolvedConfig
+  readonly config: ResolvedConfig;
   /** The audit store, or `undefined` when a deployment has none. */
-  readonly audit: AuditSink | undefined
+  readonly audit: AuditSink | undefined;
   /** Clock used for the audit row and the window bound; defaults to `Date.now`. */
-  readonly now?: () => number
+  readonly now?: () => number;
 }
 
 /**
@@ -117,49 +117,49 @@ export interface PreStepInput {
  * @returns the decision, with at most one synthetic message appended.
  */
 export function runPreStep(input: PreStepInput): PreStepDecision {
-  const { decision, ctx } = input
+  const { decision, ctx } = input;
   try {
     // A rejected step reaches no model, and a step that is not entering admits
     // nothing this listener could add to.
-    if (decision.kind !== 'enter') return decision
-    const routes = ctx.get('larkRoutes') as LarkRoutes | undefined
-    if (routes === undefined) return decision
-    const observe = ctx.get('larkObserve') as ObserveService | undefined
+    if (decision.kind !== "enter") return decision;
+    const routes = ctx.get("larkRoutes") as LarkRoutes | undefined;
+    if (routes === undefined) return decision;
+    const observe = ctx.get("larkObserve") as ObserveService | undefined;
     // A deployment that collects nothing provides no observe service, and there
     // is then no room to package: untouched, and no row, because this plugin saw
     // nothing it could react to (SPEC §4.2 step 1).
-    if (observe === undefined) return decision
-    const route = routes.chatOfSession(input.agent.id)
+    if (observe === undefined) return decision;
+    const route = routes.chatOfSession(input.agent.id);
     // Every non-Feishu session in the process lands here. A row each would drown
     // the record, so no route means no row at all (SPEC §4.2 step 2).
-    if (route === undefined) return decision
-    const asked = latestUserMessage(input.messages)
+    if (route === undefined) return decision;
+    const asked = latestUserMessage(input.messages);
     // Later steps of the same turn carry no user message of their own; they are
     // the same turn, already packaged.
-    if (asked === undefined) return decision
+    if (asked === undefined) return decision;
     // One question has two identities. The route's platform id is stable across
     // deliveries and is the only one a later reader can tie back to the room, so
     // it is the turn's identity whenever the route carries one; the host id is a
     // fresh UUID per delivery and remains only as the fallback for a session
     // bound outside an inbound message (M4 §4.4).
-    const platformId = route.messageId
-    const turnId = platformId ?? asked.id
+    const platformId = route.messageId;
+    const turnId = platformId ?? asked.id;
     // The dedupe read comes before any room read: the second sighting of one
     // message — a redelivered platform event included — costs neither a note nor
     // a query.
-    if (input.audit?.has(input.agent.id, turnId) === true) return decision
-    const now = input.now?.() ?? Date.now()
+    if (input.audit?.has(input.agent.id, turnId) === true) return decision;
+    const now = input.now?.() ?? Date.now();
     const turn = {
       at: now,
       sessionId: input.agent.id,
       chatId: route.chatId,
       messageId: turnId,
-    }
+    };
     if (!input.config.inject) {
       // Audit only: the collected conversation is not read at all, and the row
       // says why nothing rode the turn (SPEC §4.4).
-      keepTurn(ctx, input.audit, { ...turn, outcome: 'disabled', rowsUsed: 0, chars: 0 })
-      return decision
+      keepTurn(ctx, input.audit, { ...turn, outcome: "disabled", rowsUsed: 0, chars: 0 });
+      return decision;
     }
     const rows = observe.recent(route.chatId, {
       limit: input.config.contextLimit,
@@ -169,45 +169,48 @@ export function runPreStep(input: PreStepInput): PreStepDecision {
       // selection: the note frames the room's history and never quotes the
       // question back. A route with no platform id has nothing to name, and the
       // key is then omitted rather than sent empty.
-      ...platformId === undefined ? {} : { exclude: [platformId] },
-    })
-    const built = buildContext(rows, { chatId: route.chatId, maxChars: input.config.contextMaxChars })
+      ...(platformId === undefined ? {} : { exclude: [platformId] }),
+    });
+    const built = buildContext(rows, {
+      chatId: route.chatId,
+      maxChars: input.config.contextMaxChars,
+    });
     // What the note carries, not how many rows the room offered, is what the
     // turn receives: an empty room, rows that hold only whitespace, and a cap too
     // small to fit even one line all build a header with no line under it.
     // Injecting that would put a note in the turn that says nothing, and calling
     // it `injected` would misreport what the turn got (SPEC §4.2 step 6).
     if (built.used === 0) {
-      keepTurn(ctx, input.audit, { ...turn, outcome: 'empty', rowsUsed: 0, chars: 0 })
-      return decision
+      keepTurn(ctx, input.audit, { ...turn, outcome: "empty", rowsUsed: 0, chars: 0 });
+      return decision;
     }
     // One message, `snapshot` form: the note is the room's current state, and the
     // next turn's note from this producer supersedes it. The `sections` entry
     // carries the same text the block does, so a consumer that renders sections
     // rather than blocks shows the note and not an empty row (SPEC §4.2 step 7).
     const note = createUserMessage({
-      content: [{ type: 'text', text: built.text }],
+      content: [{ type: "text", text: built.text }],
       source: {
-        kind: 'plugin',
+        kind: "plugin",
         plugin: PLUGIN_NAME,
-        form: 'snapshot',
+        form: "snapshot",
         sections: [{ name: PLUGIN_NAME, text: built.text }],
       },
-    })
+    });
     // Fail-open on the record, fail-closed on the turn: a lost audit row is one
     // line in a log, a lost note is context the answer needed.
     keepTurn(ctx, input.audit, {
       ...turn,
-      outcome: 'injected',
+      outcome: "injected",
       rowsUsed: built.used,
       chars: built.text.length,
-    })
+    });
     // Appended, never a replacement: what other listeners admitted is theirs.
-    return { ...decision, messages: [...decision.messages, note] }
+    return { ...decision, messages: [...decision.messages, note] };
   } catch (error: unknown) {
     // One line, one level, and the turn proceeds on the context it already has.
-    ctx.logger.warn(`${PLUGIN_NAME}: no room context for this step — ${renderThrown(error)}`)
-    return decision
+    ctx.logger.warn(`${PLUGIN_NAME}: no room context for this step — ${renderThrown(error)}`);
+    return decision;
   }
 }
 
@@ -222,19 +225,23 @@ export function runPreStep(input: PreStepInput): PreStepDecision {
  * @param audit - the open audit store.
  */
 export function installInject(ctx: Context, config: ResolvedConfig, audit: AuditSink): void {
-  ctx.on('agent/pre-step', async ({ agent }, next): Promise<PreStepDecision> => {
-    const decision = await next()
-    return runPreStep({
-      agent,
-      decision,
-      // The decision's own messages, not the payload's: the step's user message
-      // is the one the downstream listeners admitted.
-      messages: decision.kind === 'enter' ? decision.messages : [],
-      ctx,
-      config,
-      audit,
-    })
-  }, { prepend: true })
+  ctx.on(
+    "agent/pre-step",
+    async ({ agent }, next): Promise<PreStepDecision> => {
+      const decision = await next();
+      return runPreStep({
+        agent,
+        decision,
+        // The decision's own messages, not the payload's: the step's user message
+        // is the one the downstream listeners admitted.
+        messages: decision.kind === "enter" ? decision.messages : [],
+        ctx,
+        config,
+        audit,
+      });
+    },
+    { prepend: true },
+  );
 }
 
 /**
@@ -248,17 +255,17 @@ export function installInject(ctx: Context, config: ResolvedConfig, audit: Audit
  */
 function latestUserMessage(messages: readonly UserMessage[]): UserMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
+    const message = messages[index];
     // The payload is host-typed, but this listener must not be the thing that
     // throws on a malformed one: a skipped turn is free, a broken step is not.
-    if (message === undefined || message.source.kind !== 'user') continue
+    if (message === undefined || message.source.kind !== "user") continue;
     const text = message.content
-      .map(block => block.type === 'text' ? block.text : '')
-      .join('')
-      .trim()
-    if (text !== '') return message
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("")
+      .trim();
+    if (text !== "") return message;
   }
-  return undefined
+  return undefined;
 }
 
 /**
@@ -272,10 +279,10 @@ function latestUserMessage(messages: readonly UserMessage[]): UserMessage | unde
  * @param entry - the turn to record.
  */
 function keepTurn(ctx: Context, audit: AuditSink | undefined, entry: AuditEntry): void {
-  if (audit === undefined) return
+  if (audit === undefined) return;
   try {
-    audit.record(entry)
+    audit.record(entry);
   } catch (error: unknown) {
-    ctx.logger.warn(`${PLUGIN_NAME}: could not record the addressed turn — ${renderThrown(error)}`)
+    ctx.logger.warn(`${PLUGIN_NAME}: could not record the addressed turn — ${renderThrown(error)}`);
   }
 }

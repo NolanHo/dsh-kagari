@@ -4,27 +4,27 @@
  * @module dsh-lark-reactor/config
  */
 
-import z from '@deepseek-ai/schemastery'
+import z from "@deepseek-ai/schemastery";
 
 /** Cordis plugin name: the loader id, every log line's prefix, the injection source. */
-export const PLUGIN_NAME = 'dsh-lark-reactor'
+export const PLUGIN_NAME = "dsh-lark-reactor";
 
 /** Raw configuration as the profile spells it; every field optional (SPEC §4.2). */
 export interface ReactorConfig {
   /** Master switch (default `true`). Off registers no hook, no store and no tool. */
-  enabled?: boolean
+  enabled?: boolean;
   /** The audit database. Required and non-empty whenever {@link ReactorConfig.enabled}. */
-  dbPath?: string
+  dbPath?: string;
   /** Deployment interlock, same meaning as in `lark-channel` (default `''` = no interlock). */
-  requireRole?: string
+  requireRole?: string;
   /** `false` audits every addressed turn and never touches one (default `true`). */
-  inject?: boolean
+  inject?: boolean;
   /** How many collected messages may be packaged into one turn (default 20). */
-  contextLimit?: number
+  contextLimit?: number;
   /** Cap on the framed text, framing included (default 4000). */
-  contextMaxChars?: number
+  contextMaxChars?: number;
   /** Collected rows older than this are ignored (default 21600000, 6 h). */
-  contextWindowMs?: number
+  contextWindowMs?: number;
 }
 
 /**
@@ -40,23 +40,23 @@ export interface ReactorConfig {
  */
 export const Config: z<ReactorConfig> = z.object({
   enabled: z.boolean().default(true),
-  dbPath: z.string().default(''),
-  requireRole: z.string().default(''),
+  dbPath: z.string().default(""),
+  requireRole: z.string().default(""),
   inject: z.boolean().default(true),
   contextLimit: z.natural().min(1).default(20),
   contextMaxChars: z.natural().min(1).default(4000),
   contextWindowMs: z.natural().min(1).default(21_600_000),
-})
+});
 
 /** Configuration with every default applied; what the runtime code reads. */
 export interface ResolvedConfig {
-  enabled: boolean
-  dbPath: string
-  requireRole: string
-  inject: boolean
-  contextLimit: number
-  contextMaxChars: number
-  contextWindowMs: number
+  enabled: boolean;
+  dbPath: string;
+  requireRole: string;
+  inject: boolean;
+  contextLimit: number;
+  contextMaxChars: number;
+  contextWindowMs: number;
 }
 
 /** Reject a numeric field the runtime cannot use as written. */
@@ -64,7 +64,7 @@ function assertCount(label: string, value: number, minimum: number): void {
   if (!Number.isSafeInteger(value) || value < minimum) {
     throw new TypeError(
       `${PLUGIN_NAME}: ${label} must be a safe integer >= ${String(minimum)}, got ${String(value)}`,
-    )
+    );
   }
 }
 
@@ -84,15 +84,15 @@ export function resolveConfig(config: ReactorConfig): ResolvedConfig {
     enabled: config.enabled ?? true,
     // The resolved spelling of "no path configured" is the empty string rather
     // than `undefined`: one value to test for, and YAML has no `undefined`.
-    dbPath: config.dbPath ?? '',
-    requireRole: config.requireRole ?? '',
+    dbPath: config.dbPath ?? "",
+    requireRole: config.requireRole ?? "",
     inject: config.inject ?? true,
     contextLimit: config.contextLimit ?? 20,
     contextMaxChars: config.contextMaxChars ?? 4000,
     contextWindowMs: config.contextWindowMs ?? 21_600_000,
-  }
-  assertCount('contextLimit', resolved.contextLimit, 1)
-  assertCount('contextMaxChars', resolved.contextMaxChars, 1)
-  assertCount('contextWindowMs', resolved.contextWindowMs, 1)
-  return resolved
+  };
+  assertCount("contextLimit", resolved.contextLimit, 1);
+  assertCount("contextMaxChars", resolved.contextMaxChars, 1);
+  assertCount("contextWindowMs", resolved.contextWindowMs, 1);
+  return resolved;
 }

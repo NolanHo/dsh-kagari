@@ -1,8 +1,9 @@
 {
   "name": "dsh-hub-github",
   "version": "0.1.0",
-  "type": "module",
   "description": "DSH plugin: watch GitHub issues/PRs for human replies and state changes, and deliver them into dsh-hub.",
+  "license": "MIT",
+  "type": "module",
   "main": "lib/index.js",
   "exports": {
     ".": {
@@ -11,21 +12,10 @@
     },
     "./package.json": "./package.json"
   },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    }
-  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsdown",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0",
-    "@deepseek-ai/schemastery": "^3.18.5",
-    "cordis": "^4.0.0-rc.7"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -37,5 +27,15 @@
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"
   },
-  "license": "MIT"
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "cordis": "^4.0.0-rc.7"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
 }

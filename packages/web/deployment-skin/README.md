@@ -19,12 +19,12 @@ fork 里只剩通用的「插件可注入」能力，具体配色与动效策略
 
 ## 退出方式（per-browser，存在 localStorage）
 
-| 想恢复上游默认 | 一次性 URL | 之后持久保存 |
-| --- | --- | --- |
-| 上游配色 | `?theme=default`（也接受 `0` / `false`） | `localStorage['dsh:theme'] = 'default'` |
-| 重新启用部署配色 | `?theme=harbor` | 清除 `dsh:theme` |
-| 恢复动效 | `?reduce-motion=0`（也接受 `false`） | `localStorage['dsh:reduce-motion'] = '0'` |
-| 重新关闭动效 | `?reduce-motion=1` | 清除 `dsh:reduce-motion` |
+| 想恢复上游默认   | 一次性 URL                               | 之后持久保存                              |
+| ---------------- | ---------------------------------------- | ----------------------------------------- |
+| 上游配色         | `?theme=default`（也接受 `0` / `false`） | `localStorage['dsh:theme'] = 'default'`   |
+| 重新启用部署配色 | `?theme=harbor`                          | 清除 `dsh:theme`                          |
+| 恢复动效         | `?reduce-motion=0`（也接受 `false`）     | `localStorage['dsh:reduce-motion'] = '0'` |
+| 重新关闭动效     | `?reduce-motion=1`                       | 清除 `dsh:reduce-motion`                  |
 
 URL 参数优先并会写回 localStorage。退出部署配色后，client 半**既不加 token 覆盖层、也不写 dark 偏好**，整页走上游渲染；动效退出只影响 CSS 标记。localStorage 被禁用（隐私模式等）时只丢失持久化，部署默认值照常生效。
 

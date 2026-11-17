@@ -4,10 +4,10 @@
  * the client-bundle scan (dsh.client) serves lib/client.js at
  * /plugins/dsh-chrome-tidy/client.js.
  */
-import type { Context } from 'cordis'
+import type { Context } from "cordis";
 
 /** Plugin identity for cordis rows. */
-export const name = 'dsh-chrome-tidy'
+export const name = "dsh-chrome-tidy";
 
 /**
  * Host plugin body: nothing to mount on the node side.

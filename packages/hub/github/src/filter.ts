@@ -15,62 +15,62 @@
 
 /** One GitHub user reference as the REST API returns it. */
 export interface GhUser {
-  readonly login?: string
-  readonly type?: string
+  readonly login?: string;
+  readonly type?: string;
 }
 
 /** One repository reference. */
 export interface GhRepoRef {
-  readonly full_name: string
-  readonly private?: boolean
+  readonly full_name: string;
+  readonly private?: boolean;
 }
 
 /** One comment (issue comment or PR review comment). */
 export interface GhComment {
-  readonly id: number
-  readonly body?: string
-  readonly user?: GhUser
-  readonly created_at: string
-  readonly html_url: string
+  readonly id: number;
+  readonly body?: string;
+  readonly user?: GhUser;
+  readonly created_at: string;
+  readonly html_url: string;
 }
 
 /** The thread facts this package reads. */
 export interface GhThread {
-  readonly number: number
-  readonly title: string
-  readonly state: string
-  readonly html_url: string
-  readonly user?: GhUser
-  readonly closed_at?: string | null
-  readonly merged_at?: string | null
+  readonly number: number;
+  readonly title: string;
+  readonly state: string;
+  readonly html_url: string;
+  readonly user?: GhUser;
+  readonly closed_at?: string | null;
+  readonly merged_at?: string | null;
 }
 
 /** What one poll decided to deliver. */
 export interface Attention {
   /** Stable identity for idempotency. */
-  readonly dedupeKey: string
+  readonly dedupeKey: string;
   /** `github.comment` or `github.state`. */
-  readonly kind: 'github.comment' | 'github.state'
+  readonly kind: "github.comment" | "github.state";
   /** Entry title. */
-  readonly title: string
+  readonly title: string;
   /** Entry body. */
-  readonly body: string
+  readonly body: string;
   /** Link to the thread (or the comment). */
-  readonly url: string
+  readonly url: string;
   /** Notification policy for this entry. */
-  readonly notify: 'push' | 'badge'
+  readonly notify: "push" | "badge";
 }
 
 /** Filter configuration. */
 export interface FilterPolicy {
   /** Organizations whose repositories never notify. */
-  readonly orgDenylist: readonly string[]
+  readonly orgDenylist: readonly string[];
   /** Extra bot logins, beyond the generic rules. */
-  readonly botDenylist: readonly string[]
+  readonly botDenylist: readonly string[];
 }
 
 /** Defaults: no organization excluded, the usual bots recognized by shape. */
-export const DEFAULT_POLICY: FilterPolicy = { orgDenylist: [], botDenylist: [] }
+export const DEFAULT_POLICY: FilterPolicy = { orgDenylist: [], botDenylist: [] };
 
 /**
  * Whether a comment author is a machine account.
@@ -79,12 +79,12 @@ export const DEFAULT_POLICY: FilterPolicy = { orgDenylist: [], botDenylist: [] }
  * @returns true for bots, apps, `[bot]` logins and configured additions.
  */
 export function isBot(user: GhUser | undefined, policy: FilterPolicy): boolean {
-  const login = user?.login ?? ''
-  const type = user?.type ?? ''
-  if (type === 'Bot' || type === 'App') return true
-  if (/\[bot\]$/i.test(login)) return true
-  if (login === '') return true
-  return policy.botDenylist.some(entry => entry.toLowerCase() === login.toLowerCase())
+  const login = user?.login ?? "";
+  const type = user?.type ?? "";
+  if (type === "Bot" || type === "App") return true;
+  if (/\[bot\]$/i.test(login)) return true;
+  if (login === "") return true;
+  return policy.botDenylist.some((entry) => entry.toLowerCase() === login.toLowerCase());
 }
 
 /**
@@ -94,9 +94,9 @@ export function isBot(user: GhUser | undefined, policy: FilterPolicy): boolean {
  * @returns true when its activity may notify.
  */
 export function isAllowedRepo(repo: GhRepoRef, policy: FilterPolicy): boolean {
-  if (repo.private === true) return false
-  const owner = repo.full_name.split('/')[0] ?? ''
-  return !policy.orgDenylist.some(entry => entry.toLowerCase() === owner.toLowerCase())
+  if (repo.private === true) return false;
+  const owner = repo.full_name.split("/")[0] ?? "";
+  return !policy.orgDenylist.some((entry) => entry.toLowerCase() === owner.toLowerCase());
 }
 
 /**
@@ -113,17 +113,17 @@ export function attentionFromComment(
   comment: GhComment,
   policy: FilterPolicy,
 ): Attention | undefined {
-  if (!isAllowedRepo(repo, policy)) return undefined
-  if (isBot(comment.user, policy)) return undefined
-  const author = comment.user?.login ?? 'someone'
+  if (!isAllowedRepo(repo, policy)) return undefined;
+  if (isBot(comment.user, policy)) return undefined;
+  const author = comment.user?.login ?? "someone";
   return {
     dedupeKey: `${repo.full_name}#${thread.number}:comment:${comment.id}`,
-    kind: 'github.comment',
+    kind: "github.comment",
     title: `${repo.full_name}#${thread.number} ${author} 回复了`,
-    body: `《${thread.title}》\n\n${truncate(comment.body ?? '', 1200)}`,
+    body: `《${thread.title}》\n\n${truncate(comment.body ?? "", 1200)}`,
     url: comment.html_url,
-    notify: 'push',
-  }
+    notify: "push",
+  };
 }
 
 /**
@@ -140,26 +140,27 @@ export function attentionFromState(
   previous: { state?: string; merged?: boolean } | undefined,
   policy: FilterPolicy,
 ): Attention | undefined {
-  if (!isAllowedRepo(repo, policy)) return undefined
-  const merged = thread.merged_at !== null && thread.merged_at !== undefined
-  const state = thread.state
-  const changed = previous === undefined
-    ? state !== 'open' || merged
-    : (previous.state !== state || (previous.merged ?? false) !== merged)
-  if (!changed) return undefined
-  if (state !== 'closed' && !merged) return undefined
-  const what = merged ? '被合并了' : state === 'closed' ? '被关闭了' : '状态变了'
+  if (!isAllowedRepo(repo, policy)) return undefined;
+  const merged = thread.merged_at !== null && thread.merged_at !== undefined;
+  const state = thread.state;
+  const changed =
+    previous === undefined
+      ? state !== "open" || merged
+      : previous.state !== state || (previous.merged ?? false) !== merged;
+  if (!changed) return undefined;
+  if (state !== "closed" && !merged) return undefined;
+  const what = merged ? "被合并了" : state === "closed" ? "被关闭了" : "状态变了";
   return {
-    dedupeKey: `${repo.full_name}#${thread.number}:state:${state}:${merged ? 'merged' : 'closed'}`,
-    kind: 'github.state',
+    dedupeKey: `${repo.full_name}#${thread.number}:state:${state}:${merged ? "merged" : "closed"}`,
+    kind: "github.state",
     title: `${repo.full_name}#${thread.number} ${what}`,
     body: `《${thread.title}》`,
     url: thread.html_url,
-    notify: 'push',
-  }
+    notify: "push",
+  };
 }
 
 function truncate(text: string, max: number): string {
-  const collapsed = text.trim()
-  return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max - 1)}…`
+  const collapsed = text.trim();
+  return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max - 1)}…`;
 }

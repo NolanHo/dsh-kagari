@@ -6,18 +6,18 @@ Long-term memory for a DSH assistant instance, backed by a
 The plugin is the M2 memory layer of the assistant profile (SPEC: `SPEC.md` in
 this directory). It does three things:
 
-| Surface | What it does |
-|---|---|
+| Surface                           | What it does                                                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `agent/pre-step` hook (prepended) | Recalls memory for the step's own user question and appends **one** synthetic user message framing it as stale evidence. |
-| interval worker | Moves the messages `dsh-lark-channel` silently collected (`ctx.get('larkObserve')`) into memory, batched by room. |
-| tools | `memory_search(query)` reads the caller's room bank, `memory_add(text)` writes to it. |
+| interval worker                   | Moves the messages `dsh-lark-channel` silently collected (`ctx.get('larkObserve')`) into memory, batched by room.        |
+| tools                             | `memory_search(query)` reads the caller's room bank, `memory_add(text)` writes to it.                                    |
 
 ## Per-room isolation (the owner's rule)
 
 **Collected information must never cross rooms.** A query filter would not be
 enough — a bank's entity resolution and observations are bank-wide — so the
 boundary is structural: **one bank per room**, resolved on every single call.
-A bank is *derived*, never chosen, and no tool, hook, or worker takes a bank
+A bank is _derived_, never chosen, and no tool, hook, or worker takes a bank
 argument, so there is no call path that can forget the rule.
 
 - **A room's turn** (a session bound to a chat by `larkRoutes`) reads and writes
@@ -53,7 +53,7 @@ argument, so there is no call path that can forget the rule.
   message the step admitted, so the first step of a turn recalls (and a
   steer/interjection step recalls again); later steps of the same turn carry no
   user message and inject nothing.
-- **Ingest is optional, not required.** `larkObserve` is deliberately *not* in
+- **Ingest is optional, not required.** `larkObserve` is deliberately _not_ in
   `inject`: lark-channel provides that service only while its own
   `observe.enabled` is on, and requiring it would keep this plugin inactive on
   a deployment that collects nothing. The worker resolves it per pass and skips
@@ -90,8 +90,8 @@ argument, so there is no call path that can forget the rule.
   the client holds no bank of its own: a bank is always named by the caller that
   resolved it. In `room` mode that is a name the plugin derived, so an unsafe
   chat id is refused before a URL exists at all.
-- **`lib/` is committed**, as in the rest of this monorepo: the package is
-  installable without a build step on the consumer side.
+- **`lib/` is generated, not committed.** Build the KAGARI workspace before
+  linking the package; consumers see `lib/index.js` through package exports.
 
 ## Configuration
 
@@ -99,39 +99,39 @@ Every field is optional; the defaults are the SPEC §4.3 block. `cordis.patch.ym
 documents the same keys inline for a profile to uncomment.
 
 ```yaml
-memory-hindsight:            # this plugin's row in the profile
-  enabled: true              # off ⇒ no hook, no timer, no tool
+memory-hindsight: # this plugin's row in the profile
+  enabled: true # off ⇒ no hook, no timer, no tool
   baseUrl: http://127.0.0.1:8888
-  isolation: room            # room | single; see "Per-room isolation" above
-  ownerBankId: owner         # the no-route (owner console) bank in room mode
-  bankId: assistant          # read only under isolation: single
+  isolation: room # room | single; see "Per-room isolation" above
+  ownerBankId: owner # the no-route (owner console) bank in room mode
+  bankId: assistant # read only under isolation: single
   recallEnabled: true
-  recallBudget: mid          # low | mid | high, forwarded to the recall request
-  recallMaxChars: 2000       # cap on the joined recalled text (framing excluded)
+  recallBudget: mid # low | mid | high, forwarded to the recall request
+  recallMaxChars: 2000 # cap on the joined recalled text (framing excluded)
   ingestEnabled: true
-  ingestIntervalMs: 300000   # the first pass waits one full interval
+  ingestIntervalMs: 300000 # the first pass waits one full interval
   ingestBatchSize: 50
-  includeOutbound: false     # store both directions, extract only what people said
-  requestTimeoutMs: 10000    # recall deadline
-  retainTimeoutMs: 180000    # retain deadline; extraction is synchronous
+  includeOutbound: false # store both directions, extract only what people said
+  requestTimeoutMs: 10000 # recall deadline
+  retainTimeoutMs: 180000 # retain deadline; extraction is synchronous
 ```
 
-| Key | Default | Meaning |
-|---|---|---|
-| `enabled` | `true` | Master switch; off registers no hook, no timer, no tool. |
-| `baseUrl` | `http://127.0.0.1:8888` | Hindsight service origin (a trailing slash is trimmed). |
-| `isolation` | `room` | `room` derives one bank per chat plus an owner bank; `single` pins every call to `bankId`. |
-| `ownerBankId` | `owner` | Bank a session with no room route reads and writes (room mode only). |
-| `bankId` | `assistant` | The single bank, read **only** under `isolation: single`. |
-| `recallEnabled` | `true` | Run the pre-step recall injection. |
-| `recallBudget` | `mid` | `low`/`mid`/`high`, forwarded to the recall request. |
-| `recallMaxChars` | `2000` | Cap on the joined recalled text (the framing is not counted). |
-| `ingestEnabled` | `true` | Run the interval ingest worker. |
-| `ingestIntervalMs` | `300000` | Milliseconds between passes; the first waits one full interval. |
-| `includeOutbound` | `false` | Whether the extractor is handed the assistant's own replies too. The transcript always stores them; a skipped reply is taken off the queue with a `<pass>:outbound-skipped` batch id, so flipping this does not backfill what was already skipped. |
-| `ingestBatchSize` | `50` | Pending observe rows one pass asks for. |
-| `requestTimeoutMs` | `10000` | Recall deadline. |
-| `retainTimeoutMs` | `180000` | Retain deadline; extraction is synchronous, so it is sized in minutes. |
+| Key                | Default                 | Meaning                                                                                                                                                                                                                                            |
+| ------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`          | `true`                  | Master switch; off registers no hook, no timer, no tool.                                                                                                                                                                                           |
+| `baseUrl`          | `http://127.0.0.1:8888` | Hindsight service origin (a trailing slash is trimmed).                                                                                                                                                                                            |
+| `isolation`        | `room`                  | `room` derives one bank per chat plus an owner bank; `single` pins every call to `bankId`.                                                                                                                                                         |
+| `ownerBankId`      | `owner`                 | Bank a session with no room route reads and writes (room mode only).                                                                                                                                                                               |
+| `bankId`           | `assistant`             | The single bank, read **only** under `isolation: single`.                                                                                                                                                                                          |
+| `recallEnabled`    | `true`                  | Run the pre-step recall injection.                                                                                                                                                                                                                 |
+| `recallBudget`     | `mid`                   | `low`/`mid`/`high`, forwarded to the recall request.                                                                                                                                                                                               |
+| `recallMaxChars`   | `2000`                  | Cap on the joined recalled text (the framing is not counted).                                                                                                                                                                                      |
+| `ingestEnabled`    | `true`                  | Run the interval ingest worker.                                                                                                                                                                                                                    |
+| `ingestIntervalMs` | `300000`                | Milliseconds between passes; the first waits one full interval.                                                                                                                                                                                    |
+| `includeOutbound`  | `false`                 | Whether the extractor is handed the assistant's own replies too. The transcript always stores them; a skipped reply is taken off the queue with a `<pass>:outbound-skipped` batch id, so flipping this does not backfill what was already skipped. |
+| `ingestBatchSize`  | `50`                    | Pending observe rows one pass asks for.                                                                                                                                                                                                            |
+| `requestTimeoutMs` | `10000`                 | Recall deadline.                                                                                                                                                                                                                                   |
+| `retainTimeoutMs`  | `180000`                | Retain deadline; extraction is synchronous, so it is sized in minutes.                                                                                                                                                                             |
 
 ### Hindsight contract this plugin speaks
 
@@ -167,7 +167,7 @@ service, no database. They cover the recall happy path and every failure path
 (HTTP 500, timeout, refused connection, mid-request cancellation), one-message
 injection and its cap, batch ingest by room with exactly-once marking,
 skip-on-absent service, interval/disposal lifetime, and both tools. The
-isolation cases assert over *every* recorded request path — a turn in room A
+isolation cases assert over _every_ recorded request path — a turn in room A
 must not touch room B's bank even once — and cover the `bankForTurn` truth
 table, per-call bank addressing, the owner bank, `isolation: single`, a route
 rebound between steps, a `larkRoutes` provided after activation, and the

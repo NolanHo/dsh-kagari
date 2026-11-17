@@ -18,10 +18,10 @@
  * @module dsh-lark-reporter/schedule
  */
 
-import type { ResolvedConfig } from './config.ts'
+import type { ResolvedConfig } from "./config.ts";
 
 /** The two report cadences. One window per kind per local day/week, at most. */
-export type ReportKind = 'daily' | 'weekly'
+export type ReportKind = "daily" | "weekly";
 
 /**
  * One window a pass must produce, or one it must record as skipped.
@@ -32,35 +32,35 @@ export type ReportKind = 'daily' | 'weekly'
  * content does not depend on when the pass woke up.
  */
 export interface DueWindow {
-  readonly kind: ReportKind
+  readonly kind: ReportKind;
   /** Epoch ms of the previous occurrence: the start of the period this report covers. */
-  readonly windowStart: number
+  readonly windowStart: number;
   /** Epoch ms of the occurrence this report belongs to: the end of the period it covers. */
-  readonly windowEnd: number
+  readonly windowEnd: number;
   /**
    * How late this window is, `now - windowEnd`, never negative; `0` at the
    * exact `dailyAt` minute. It is what the index records as `late_ms`.
    */
-  readonly lateMs: number
+  readonly lateMs: number;
   /**
    * `true` when the window is older than `catchUpMs` and must be recorded as
    * skipped rather than reported: a week of downtime must not produce seven
    * reports on the next pass.
    */
-  readonly skipped: boolean
+  readonly skipped: boolean;
 }
 
 /** The wall clock a window ends at, as the two fields local `Date` building needs. */
 interface WallClock {
-  readonly hour: number
-  readonly minute: number
+  readonly hour: number;
+  readonly minute: number;
 }
 
 /** One local calendar day, as `Date` names it (month is 1-based). */
 interface LocalDay {
-  readonly year: number
-  readonly month: number
-  readonly day: number
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
 }
 
 /** The wall clock a configuration's `dailyAt` names. */
@@ -70,13 +70,13 @@ function clockOf(config: ResolvedConfig): WallClock {
   return {
     hour: Number(config.dailyAt.slice(0, 2)),
     minute: Number(config.dailyAt.slice(3, 5)),
-  }
+  };
 }
 
 /** The local calendar day one instant falls on. */
 function localDayOf(at: number): LocalDay {
-  const date = new Date(at)
-  return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() }
+  const date = new Date(at);
+  return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() };
 }
 
 /**
@@ -90,7 +90,7 @@ function localDayOf(at: number): LocalDay {
  * @returns the instant, in epoch ms.
  */
 function occurrenceOf(day: LocalDay, clock: WallClock): number {
-  return new Date(day.year, day.month - 1, day.day, clock.hour, clock.minute, 0, 0).getTime()
+  return new Date(day.year, day.month - 1, day.day, clock.hour, clock.minute, 0, 0).getTime();
 }
 
 /**
@@ -106,20 +106,20 @@ function occurrenceOf(day: LocalDay, clock: WallClock): number {
  * @returns epoch ms of that occurrence.
  */
 function mostRecentOccurrence(kind: ReportKind, now: number, config: ResolvedConfig): number {
-  const clock = clockOf(config)
-  const today = localDayOf(now)
-  const todayAt = occurrenceOf(today, clock)
-  if (kind === 'daily') {
-    return todayAt <= now ? todayAt : occurrenceOf({ ...today, day: today.day - 1 }, clock)
+  const clock = clockOf(config);
+  const today = localDayOf(now);
+  const todayAt = occurrenceOf(today, clock);
+  if (kind === "daily") {
+    return todayAt <= now ? todayAt : occurrenceOf({ ...today, day: today.day - 1 }, clock);
   }
-  if (todayAt <= now && new Date(todayAt).getDay() === config.weeklyOn) return todayAt
+  if (todayAt <= now && new Date(todayAt).getDay() === config.weeklyOn) return todayAt;
   // Seven days are enough to contain `weeklyOn` whichever way the week runs.
   for (let back = 1; back <= 7; back += 1) {
-    const candidate = occurrenceOf({ ...today, day: today.day - back }, clock)
-    if (candidate <= now && new Date(candidate).getDay() === config.weeklyOn) return candidate
+    const candidate = occurrenceOf({ ...today, day: today.day - back }, clock);
+    if (candidate <= now && new Date(candidate).getDay() === config.weeklyOn) return candidate;
   }
   // Unreachable: `weeklyOn` is 0-6, so one of the seven days above always matches.
-  return todayAt
+  return todayAt;
 }
 
 /**
@@ -134,9 +134,9 @@ function mostRecentOccurrence(kind: ReportKind, now: number, config: ResolvedCon
  * @returns epoch ms of the window's start.
  */
 function previousOccurrence(kind: ReportKind, occurrence: number, config: ResolvedConfig): number {
-  const day = localDayOf(occurrence)
-  const back = kind === 'weekly' ? 7 : 1
-  return occurrenceOf({ ...day, day: day.day - back }, clockOf(config))
+  const day = localDayOf(occurrence);
+  const back = kind === "weekly" ? 7 : 1;
+  return occurrenceOf({ ...day, day: day.day - back }, clockOf(config));
 }
 
 /**
@@ -173,34 +173,34 @@ export function dueWindows(
   lastFiredAt: number | undefined,
   config: ResolvedConfig,
 ): DueWindow[] {
-  const horizon = Math.max(config.lookbackMs, config.catchUpMs)
-  const newest = mostRecentOccurrence(kind, now, config)
+  const horizon = Math.max(config.lookbackMs, config.catchUpMs);
+  const newest = mostRecentOccurrence(kind, now, config);
   // A window that already ran is never due again, however late the next pass is.
-  if (lastFiredAt !== undefined && newest <= lastFiredAt) return []
-  const endings: number[] = []
+  if (lastFiredAt !== undefined && newest <= lastFiredAt) return [];
+  const endings: number[] = [];
   if (lastFiredAt === undefined) {
-    if (now - newest <= horizon) endings.push(newest)
+    if (now - newest <= horizon) endings.push(newest);
   } else {
     // Stepped in local calendar days, never in fixed milliseconds, so the walk
     // stays on `dailyAt` across a DST transition on the way back.
-    const step = kind === 'weekly' ? 7 : 1
-    let end = newest
+    const step = kind === "weekly" ? 7 : 1;
+    let end = newest;
     while (end > lastFiredAt && now - end <= horizon) {
-      endings.push(end)
-      const day = localDayOf(end)
-      end = occurrenceOf({ ...day, day: day.day - step }, clockOf(config))
+      endings.push(end);
+      const day = localDayOf(end);
+      end = occurrenceOf({ ...day, day: day.day - step }, clockOf(config));
     }
   }
   return endings.reverse().map((windowEnd) => {
-    const lateMs = Math.max(0, now - windowEnd)
+    const lateMs = Math.max(0, now - windowEnd);
     return {
       kind,
       windowStart: previousOccurrence(kind, windowEnd, config),
       windowEnd,
       lateMs,
       skipped: lateMs > config.catchUpMs,
-    }
-  })
+    };
+  });
 }
 
 /**
@@ -218,17 +218,17 @@ export function dueWindows(
  * @returns epoch ms of the next occurrence.
  */
 export function nextDueAt(kind: ReportKind, now: number, config: ResolvedConfig): number {
-  const clock = clockOf(config)
-  const today = localDayOf(now)
-  const todayAt = occurrenceOf(today, clock)
-  if (kind === 'daily') {
-    return todayAt > now ? todayAt : occurrenceOf({ ...today, day: today.day + 1 }, clock)
+  const clock = clockOf(config);
+  const today = localDayOf(now);
+  const todayAt = occurrenceOf(today, clock);
+  if (kind === "daily") {
+    return todayAt > now ? todayAt : occurrenceOf({ ...today, day: today.day + 1 }, clock);
   }
   // Seven days are enough to contain `weeklyOn` whichever way the week runs.
   for (let ahead = 0; ahead <= 7; ahead += 1) {
-    const candidate = occurrenceOf({ ...today, day: today.day + ahead }, clock)
-    if (candidate > now && new Date(candidate).getDay() === config.weeklyOn) return candidate
+    const candidate = occurrenceOf({ ...today, day: today.day + ahead }, clock);
+    if (candidate > now && new Date(candidate).getDay() === config.weeklyOn) return candidate;
   }
   // Unreachable: `weeklyOn` is 0-6, so one of the eight days above always matches.
-  return todayAt
+  return todayAt;
 }

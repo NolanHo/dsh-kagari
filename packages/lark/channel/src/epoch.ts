@@ -24,27 +24,29 @@
  */
 
 /** Start a fresh session for this conversation. Channel-owned: needs no agent. */
-export const NEW_COMMAND = 'new'
+export const NEW_COMMAND = "new";
 
 /** Entry value marking "explicitly the first epoch": a deep-merged patch cannot delete a key. */
-const DEFAULT_MARKER = ''
+const DEFAULT_MARKER = "";
 
 /** Construction options for {@link ChatEpochs}. */
 export interface ChatEpochsOptions {
   /** Persisted base-session-id → epoch; {@link DEFAULT_MARKER} means the first. */
-  readonly entries?: Record<string, string> | undefined
+  readonly entries?: Record<string, string> | undefined;
   /** Deep-merge one patch into the plugin's settings section; false = not composed. */
-  readonly persist?: ((patch: { chatEpochs: Record<string, string> }) => Promise<boolean>) | undefined
+  readonly persist?:
+    | ((patch: { chatEpochs: Record<string, string> }) => Promise<boolean>)
+    | undefined;
   /** Operator console line. */
-  readonly report?: ((line: string) => void) | undefined
+  readonly report?: ((line: string) => void) | undefined;
 }
 
 /** What one `/new` concluded. */
 export interface EpochChange {
   /** The epoch the conversation now runs on. */
-  readonly epoch: number
+  readonly epoch: number;
   /** Whether the move survives a restart. */
-  readonly durable: boolean
+  readonly durable: boolean;
 }
 
 /**
@@ -53,16 +55,16 @@ export interface EpochChange {
  * mirroring the workspace and model stores.
  */
 export class ChatEpochs {
-  private readonly entries: Map<string, string>
-  private readonly persist: (patch: { chatEpochs: Record<string, string> }) => Promise<boolean>
-  private readonly report: (line: string) => void
+  private readonly entries: Map<string, string>;
+  private readonly persist: (patch: { chatEpochs: Record<string, string> }) => Promise<boolean>;
+  private readonly report: (line: string) => void;
   /** The non-durable warning is orientation; once is enough. */
-  private warnedNotDurable = false
+  private warnedNotDurable = false;
 
   constructor(options: ChatEpochsOptions = {}) {
-    this.entries = new Map(Object.entries(options.entries ?? {}))
-    this.persist = options.persist ?? (async () => false)
-    this.report = options.report ?? (() => {})
+    this.entries = new Map(Object.entries(options.entries ?? {}));
+    this.persist = options.persist ?? (async () => false);
+    this.report = options.report ?? (() => {});
   }
 
   /**
@@ -71,12 +73,12 @@ export class ChatEpochs {
    * @returns the epoch; zero for a conversation that never started over.
    */
   epochOf(baseId: string): number {
-    const entry = this.entries.get(baseId)
-    if (entry === undefined || entry === DEFAULT_MARKER) return 0
-    const parsed = Number.parseInt(entry, 10)
+    const entry = this.entries.get(baseId);
+    if (entry === undefined || entry === DEFAULT_MARKER) return 0;
+    const parsed = Number.parseInt(entry, 10);
     // A malformed entry reads as the first epoch rather than throwing: a
     // hand-edited settings file must not be able to break every message.
-    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
   }
 
   /**
@@ -85,17 +87,21 @@ export class ChatEpochs {
    * @returns the new epoch, and whether it will survive a restart.
    */
   async startNew(baseId: string): Promise<EpochChange> {
-    const epoch = this.epochOf(baseId) + 1
-    this.entries.set(baseId, String(epoch))
-    const durable = await this.persist({ chatEpochs: { [baseId]: String(epoch) } }).catch((error: unknown) => {
-      this.report(`lark-channel: persisting the new session failed: ${String(error)}`)
-      return false
-    })
+    const epoch = this.epochOf(baseId) + 1;
+    this.entries.set(baseId, String(epoch));
+    const durable = await this.persist({ chatEpochs: { [baseId]: String(epoch) } }).catch(
+      (error: unknown) => {
+        this.report(`lark-channel: persisting the new session failed: ${String(error)}`);
+        return false;
+      },
+    );
     if (!durable && !this.warnedNotDurable) {
-      this.warnedNotDurable = true
-      this.report('lark-channel: new sessions are in-memory only (no settings service); they reset on restart')
+      this.warnedNotDurable = true;
+      this.report(
+        "lark-channel: new sessions are in-memory only (no settings service); they reset on restart",
+      );
     }
-    return { epoch, durable }
+    return { epoch, durable };
   }
 }
 
@@ -106,7 +112,7 @@ export class ChatEpochs {
  * @returns the id, unchanged at epoch zero.
  */
 export function epochSessionId(baseId: string, epoch: number): string {
-  return epoch <= 0 ? baseId : `${baseId}--e${epoch}`
+  return epoch <= 0 ? baseId : `${baseId}--e${epoch}`;
 }
 
 /**
@@ -121,8 +127,11 @@ export async function runNewCommand(
   epochs: ChatEpochs,
   release: () => Promise<void>,
 ): Promise<string> {
-  const result = await epochs.startNew(baseId)
-  await release()
-  const durability = result.durable ? '' : '\n（本部署未组合 settings，重启后会回到上一个会话。）'
-  return '🤖 已开新会话，下一条消息从空白上下文开始。\n之前的记录仍在，工作区和模型设置不变。' + durability
+  const result = await epochs.startNew(baseId);
+  await release();
+  const durability = result.durable ? "" : "\n（本部署未组合 settings，重启后会回到上一个会话。）";
+  return (
+    "🤖 已开新会话，下一条消息从空白上下文开始。\n之前的记录仍在，工作区和模型设置不变。" +
+    durability
+  );
 }

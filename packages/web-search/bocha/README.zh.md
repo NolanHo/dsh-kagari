@@ -29,32 +29,34 @@ dsh plugin --profile <profile> add dsh-web-search-bocha@0.1.0
 - [已知限制与延期工作](#known-limitations-and-deferred-work)
 - [开发备注](#dev-note)
 
------
+---
 
 <a id="use-this-package"></a>
+
 ## 使用本包
 
 这是一个**实现**包：它向 `ctx.web` 注册提供方，不拥有 `ctx.web` 键，也不注册面向模型的工具（后者属于 `@deepseek-ai/dsh-tool-web`）。与 `@deepseek-ai/dsh-llm-deepseek` 一样，它是函数／命名空间插件（`inject: ['web']`），负责注册后端，而非默认导出服务。
 
 ### 配置
 
-| 配置键 | 默认值 | 含义 |
-|---|---|---|
-| `apiKey` | `$BOCHA_API_KEY` | Bocha API 密钥。为空或缺失时提供方不可用。 |
-| `baseURL` | `https://api.bochaai.com` | 端点基址；追加 `/v1/web-search`。无法解析时提供方不可用。 |
-| `freshness` | `noLimit` | 以 Bocha `freshness` 发送的时效过滤。 |
-| `count` | `10` | 请求不含 `maxResults` 时以 `count` 发送的默认结果数。必须是正整数。 |
+| 配置键      | 默认值                    | 含义                                                                |
+| ----------- | ------------------------- | ------------------------------------------------------------------- |
+| `apiKey`    | `$BOCHA_API_KEY`          | Bocha API 密钥。为空或缺失时提供方不可用。                          |
+| `baseURL`   | `https://api.bochaai.com` | 端点基址；追加 `/v1/web-search`。无法解析时提供方不可用。           |
+| `freshness` | `noLimit`                 | 以 Bocha `freshness` 发送的时效过滤。                               |
+| `count`     | `10`                      | 请求不含 `maxResults` 时以 `count` 发送的默认结果数。必须是正整数。 |
 
 ```yaml
 - id: web-search-bocha
-  name: 'dsh-web-search-bocha'
+  name: "dsh-web-search-bocha"
   config:
     apiKey: !!js process.env.BOCHA_API_KEY
 ```
 
------
+---
 
 <a id="understand-the-implementation"></a>
+
 ## 理解实现
 
 <details>
@@ -66,9 +68,10 @@ Bocha 返回嵌套的 `data.webPages.value[]`，不返回生成答案，因此�
 
 </details>
 
------
+---
 
 <a id="further-exploration"></a>
+
 ## 进一步探索
 
 - [Web 包总览](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/README.zh.md) —— web 包族及其各自角色。
@@ -76,9 +79,10 @@ Bocha 返回嵌套的 `data.webPages.value[]`，不返回生成答案，因此�
 - [dsh-tool-web](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.zh.md) —— 面向模型的 `web_search` 与 `web_fetch` 工具。
 - Web 能力 seam 的决策说明（上游） —— 搜索与抓取为何共享同一提供方选择服务。
 
------
+---
 
 <a id="model-experience"></a>
+
 ## 模型体验
 
 通过 [`dsh-tool-web`](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.zh.md) 间接影响；该工具保留此提供方经 `maxResults` 限制的 URL、标题、首条 snippet 与发布日期，或将确切的错误消息 `Bocha search aborted`、`Bocha search request failed: <error>`、`Bocha API error (HTTP <status>)`、`Bocha API error (non-200 code)` 和 `Bocha returned an unprocessable response body: <error>` 置于消费方的错误包装层内；生成答案与提供方私有字段不进入上下文。
@@ -91,7 +95,6 @@ Bocha 返回嵌套的 `data.webPages.value[]`，不返回生成答案，因此�
 
 <a id="known-limitations-and-deferred-work"></a>
 
-
 这些限制界定了提供方自身尚不完整之处。它们是当前包约束。
 
 - **`snippet` 与 `summary` 都为空的条目会被整个丢弃**：没有可映射的可移植 snippet，因此返回源可能少于请求数量。
@@ -99,6 +102,7 @@ Bocha 返回嵌套的 `data.webPages.value[]`，不返回生成答案，因此�
 - **按错误形状分类中止**：只有 `DOMException` 且名为 `AbortError` 时才映射为 `WEB_ABORTED`；携带自定义原因的中止（例如 `dsh-timeout` 的 `TimeoutReason`）会呈现为 `WEB_PROVIDER_ERROR`。
 
 <a id="dev-note"></a>
+
 ### 开发备注
 
 <details>

@@ -22,9 +22,9 @@
 
 /** Where a resolved credential came from, as the provider reports it. */
 export interface ResolvedCredential {
-  readonly value: string
+  readonly value: string;
   /** `env`, `file`, or a dotenv path — an operator's answer to "which one is live?". */
-  readonly source?: string
+  readonly source?: string;
 }
 
 /** The `credentials` seam, narrowed to what this plugin does with it. */
@@ -34,13 +34,13 @@ export interface HostCredentials {
    * @param ref - the reference name.
    * @returns the value and its source, or undefined when nothing is stored.
    */
-  resolve(ref: string): Promise<ResolvedCredential | undefined>
+  resolve(ref: string): Promise<ResolvedCredential | undefined>;
   /**
    * Store one reference's value.
    * @param ref - the reference name.
    * @param value - the secret; providers reject an empty one.
    */
-  set(ref: string, value: string): Promise<void>
+  set(ref: string, value: string): Promise<void>;
 }
 
 /**
@@ -51,10 +51,10 @@ export interface HostCredentials {
  * because the local provider resolves an inherited environment variable before
  * anything it stores itself.
  */
-export const APP_SECRET_REF = 'LARK_APP_SECRET'
+export const APP_SECRET_REF = "LARK_APP_SECRET";
 
 /** A reference must be a shell identifier; the seam brands them that way. */
-const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Whether a configured reference is one the seam will accept.
@@ -62,7 +62,7 @@ const REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
  * @returns whether it is a shell identifier.
  */
 export function isCredentialRef(ref: string): boolean {
-  return REF_PATTERN.test(ref)
+  return REF_PATTERN.test(ref);
 }
 
 /**
@@ -82,34 +82,36 @@ export async function resolveAppSecret(
   config: { readonly appSecret?: string | undefined; readonly appSecretRef?: string | undefined },
   report: (line: string) => void,
 ): Promise<string | undefined> {
-  if (config.appSecret !== undefined && config.appSecret !== '') return config.appSecret
-  const ref = config.appSecretRef
-  if (ref === undefined || ref === '') return undefined
+  if (config.appSecret !== undefined && config.appSecret !== "") return config.appSecret;
+  const ref = config.appSecretRef;
+  if (ref === undefined || ref === "") return undefined;
   if (!isCredentialRef(ref)) {
-    report(`lark-channel: appSecretRef "${ref}" is not a valid credential reference; ignoring it`)
-    return undefined
+    report(`lark-channel: appSecretRef "${ref}" is not a valid credential reference; ignoring it`);
+    return undefined;
   }
   if (credentials === undefined) {
-    report(`lark-channel: no credentials provider is composed, so appSecretRef "${ref}" cannot be resolved`)
-    return undefined
+    report(
+      `lark-channel: no credentials provider is composed, so appSecretRef "${ref}" cannot be resolved`,
+    );
+    return undefined;
   }
   const resolved = await credentials.resolve(ref).catch((error: unknown) => {
-    report(`lark-channel: resolving credential "${ref}" failed: ${String(error)}`)
-    return undefined
-  })
-  if (resolved === undefined || resolved.value === '') {
-    report(`lark-channel: credential "${ref}" is not configured`)
-    return undefined
+    report(`lark-channel: resolving credential "${ref}" failed: ${String(error)}`);
+    return undefined;
+  });
+  if (resolved === undefined || resolved.value === "") {
+    report(`lark-channel: credential "${ref}" is not configured`);
+    return undefined;
   }
-  return resolved.value
+  return resolved.value;
 }
 
 /** What became of an attempt to put a secret behind a reference. */
 export interface SecretStored {
   /** The reference to record in settings, when the secret was stored behind one. */
-  readonly ref?: string
+  readonly ref?: string;
   /** Whether the secret itself still has to be written to settings. */
-  readonly inSettings: boolean
+  readonly inSettings: boolean;
 }
 
 /**
@@ -125,15 +127,17 @@ export async function storeAppSecret(
   report: (line: string) => void,
   ref: string = APP_SECRET_REF,
 ): Promise<SecretStored> {
-  if (credentials === undefined) return { inSettings: true }
+  if (credentials === undefined) return { inSettings: true };
   try {
-    await credentials.set(ref, secret)
-    return { ref, inSettings: false }
+    await credentials.set(ref, secret);
+    return { ref, inSettings: false };
   } catch (error) {
     // Worth a line rather than a throw: a bot that onboarded is more use than
     // one that refused to, and the operator can move the secret later.
-    report(`lark-channel: storing the app secret as "${ref}" failed (${String(error)}); keeping it in settings`)
-    return { inSettings: true }
+    report(
+      `lark-channel: storing the app secret as "${ref}" failed (${String(error)}); keeping it in settings`,
+    );
+    return { inSettings: true };
   }
 }
 
@@ -157,16 +161,20 @@ export async function migrateAppSecret(
   report: (line: string) => void,
   ref: string = APP_SECRET_REF,
 ): Promise<string | undefined> {
-  const secret = config.appSecret
-  if (secret === undefined || secret === '') return undefined
-  if (credentials === undefined) return undefined
-  const stored = await storeAppSecret(credentials, secret, report, ref)
-  if (stored.ref === undefined) return undefined
-  const persisted = await persist({ appSecret: '', appSecretRef: stored.ref }).catch((error: unknown) => {
-    report(`lark-channel: moving the app secret out of settings failed: ${String(error)}`)
-    return false
-  })
-  if (!persisted) return undefined
-  report(`lark-channel: moved the app secret out of user settings; it is now the credential "${stored.ref}"`)
-  return stored.ref
+  const secret = config.appSecret;
+  if (secret === undefined || secret === "") return undefined;
+  if (credentials === undefined) return undefined;
+  const stored = await storeAppSecret(credentials, secret, report, ref);
+  if (stored.ref === undefined) return undefined;
+  const persisted = await persist({ appSecret: "", appSecretRef: stored.ref }).catch(
+    (error: unknown) => {
+      report(`lark-channel: moving the app secret out of settings failed: ${String(error)}`);
+      return false;
+    },
+  );
+  if (!persisted) return undefined;
+  report(
+    `lark-channel: moved the app secret out of user settings; it is now the credential "${stored.ref}"`,
+  );
+  return stored.ref;
 }

@@ -2,8 +2,8 @@
   "name": "dsh-session-index",
   "version": "0.0.1",
   "private": true,
-  "type": "module",
   "description": "DSH plugin: derived SQLite metadata index over the JSONL session corpus, exposed as a session-query provider override (list path).",
+  "type": "module",
   "main": "src/persistence.ts",
   "exports": {
     "./persistence": "./src/persistence.ts",

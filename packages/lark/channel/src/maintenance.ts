@@ -19,7 +19,7 @@
  * @module dsh-lark-channel/maintenance
  */
 
-import type { HostAgent } from './host.ts'
+import type { HostAgent } from "./host.ts";
 
 /**
  * How many times one task re-claims the idle phase before giving up. A refusal
@@ -27,10 +27,10 @@ import type { HostAgent } from './host.ts'
  * claim — a race with the conversation's own traffic, which is worth losing a
  * few times and not worth losing forever.
  */
-const CLAIM_ATTEMPTS = 5
+const CLAIM_ATTEMPTS = 5;
 
 /** Why a host cannot run maintenance at all, said the way a chat can read it. */
-export const NO_IDLE_PHASE = 'this host does not offer an idle phase to run commands from'
+export const NO_IDLE_PHASE = "this host does not offer an idle phase to run commands from";
 
 /**
  * Whether one agent can lend its idle phase. Structural rather than versioned:
@@ -40,7 +40,7 @@ export const NO_IDLE_PHASE = 'this host does not offer an idle phase to run comm
  * @returns true when both halves of the contract are present.
  */
 export function lendsIdlePhase(agent: HostAgent): boolean {
-  return typeof agent.whenIdle === 'function' && typeof agent.runMaintenance === 'function'
+  return typeof agent.whenIdle === "function" && typeof agent.runMaintenance === "function";
 }
 
 /** One conversation's serialized maintenance work. */
@@ -55,16 +55,20 @@ export interface MaintenanceQueue {
    * @throws when the queue is closed, the work is cancelled, the host lends no
    * idle phase, or the task itself fails.
    */
-  run<T>(sessionId: string, agent: HostAgent, task: (signal: AbortSignal) => Promise<T>): Promise<T>
+  run<T>(
+    sessionId: string,
+    agent: HostAgent,
+    task: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T>;
   /**
    * Abort what one conversation has queued.
    * @param sessionId - the conversation to stop.
    * @returns when its work has unwound, so a caller may release the agent
    * knowing nothing is about to write to it.
    */
-  cancel(sessionId: string): Promise<void>
+  cancel(sessionId: string): Promise<void>;
   /** Abort everything and wait for it to unwind. Idempotent. */
-  close(): Promise<void>
+  close(): Promise<void>;
 }
 
 /**
@@ -76,17 +80,23 @@ export interface MaintenanceQueue {
 function aborted(signal: AbortSignal): Promise<never> {
   return new Promise((_resolve, reject) => {
     if (signal.aborted) {
-      reject(signal.reason as Error)
-      return
+      reject(signal.reason as Error);
+      return;
     }
-    signal.addEventListener('abort', () => { reject(signal.reason as Error) }, { once: true })
-  })
+    signal.addEventListener(
+      "abort",
+      () => {
+        reject(signal.reason as Error);
+      },
+      { once: true },
+    );
+  });
 }
 
 /** Cancellation, as its own type so a caller can tell it from a real failure. */
 export class MaintenanceCancelled extends Error {
   constructor(sessionId: string) {
-    super(`lark-channel: maintenance for ${sessionId} was cancelled`)
+    super(`lark-channel: maintenance for ${sessionId} was cancelled`);
   }
 }
 
@@ -97,10 +107,10 @@ export class MaintenanceCancelled extends Error {
  */
 export function createMaintenanceQueue(): MaintenanceQueue {
   /** The last promise queued per session; the next task chains onto it. */
-  const tails = new Map<string, Promise<unknown>>()
+  const tails = new Map<string, Promise<unknown>>();
   /** Live cancellation handles per session, so a release can abort them. */
-  const controllers = new Map<string, Set<AbortController>>()
-  let closed = false
+  const controllers = new Map<string, Set<AbortController>>();
+  let closed = false;
 
   /**
    * Claim the idle phase and run one task in it.
@@ -120,68 +130,73 @@ export function createMaintenanceQueue(): MaintenanceQueue {
     signal: AbortSignal,
     task: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> => {
-    if (!lendsIdlePhase(agent)) throw new Error(`lark-channel: ${NO_IDLE_PHASE}`)
+    if (!lendsIdlePhase(agent)) throw new Error(`lark-channel: ${NO_IDLE_PHASE}`);
     for (let attempt = 1; ; attempt += 1) {
-      signal.throwIfAborted()
+      signal.throwIfAborted();
       // Raced against cancellation, not awaited through it: `whenIdle`
       // resolves when the agent stops, which is exactly the thing a release or
       // a disposal is not willing to wait for.
-      await Promise.race([agent.whenIdle!(), aborted(signal)])
-      signal.throwIfAborted()
-      let started = false
+      await Promise.race([agent.whenIdle!(), aborted(signal)]);
+      signal.throwIfAborted();
+      let started = false;
       try {
-        return await agent.runMaintenance!(async inner => {
-          started = true
-          return task(AbortSignal.any([signal, inner]))
-        })
+        return await agent.runMaintenance!(async (inner) => {
+          started = true;
+          return task(AbortSignal.any([signal, inner]));
+        });
       } catch (error) {
         // The task ran and failed: that is an answer, not a busy signal.
-        if (started || attempt >= CLAIM_ATTEMPTS) throw error
+        if (started || attempt >= CLAIM_ATTEMPTS) throw error;
       }
     }
-  }
+  };
 
   return {
-    async run<T>(sessionId: string, agent: HostAgent, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
-      if (closed) throw new MaintenanceCancelled(sessionId)
-      const controller = new AbortController()
-      const live = controllers.get(sessionId) ?? new Set<AbortController>()
-      live.add(controller)
-      controllers.set(sessionId, live)
+    async run<T>(
+      sessionId: string,
+      agent: HostAgent,
+      task: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+      if (closed) throw new MaintenanceCancelled(sessionId);
+      const controller = new AbortController();
+      const live = controllers.get(sessionId) ?? new Set<AbortController>();
+      live.add(controller);
+      controllers.set(sessionId, live);
 
-      const previous = tails.get(sessionId) ?? Promise.resolve()
+      const previous = tails.get(sessionId) ?? Promise.resolve();
       const next = previous
         .catch(() => undefined)
-        .then(() => claim(agent, controller.signal, task))
+        .then(() => claim(agent, controller.signal, task));
       // The tail must never reject: it is only a place in line, and a failed
       // task must not fail the one queued behind it.
-      const place = next.catch(() => undefined)
-      tails.set(sessionId, place)
+      const place = next.catch(() => undefined);
+      tails.set(sessionId, place);
       try {
-        return await next
+        return await next;
       } finally {
-        live.delete(controller)
-        if (live.size === 0) controllers.delete(sessionId)
+        live.delete(controller);
+        if (live.size === 0) controllers.delete(sessionId);
         // Only the tail that is still ours: a successor already queued behind
         // this one owns the slot now.
-        if (tails.get(sessionId) === place) tails.delete(sessionId)
+        if (tails.get(sessionId) === place) tails.delete(sessionId);
       }
     },
     async cancel(sessionId: string): Promise<void> {
-      for (const controller of controllers.get(sessionId) ?? []) controller.abort(new MaintenanceCancelled(sessionId))
+      for (const controller of controllers.get(sessionId) ?? [])
+        controller.abort(new MaintenanceCancelled(sessionId));
       // Settled, not successful: the caller wants the writing to have stopped.
-      await Promise.allSettled([tails.get(sessionId)].filter(tail => tail !== undefined))
+      await Promise.allSettled([tails.get(sessionId)].filter((tail) => tail !== undefined));
     },
     async close(): Promise<void> {
-      closed = true
+      closed = true;
       for (const [sessionId, live] of controllers) {
-        for (const controller of live) controller.abort(new MaintenanceCancelled(sessionId))
+        for (const controller of live) controller.abort(new MaintenanceCancelled(sessionId));
       }
       // Settled, not successful: disposal waits for the work to stop touching
       // the session, and a task that failed on the way out has already stopped.
-      await Promise.allSettled([...tails.values()])
-      tails.clear()
-      controllers.clear()
+      await Promise.allSettled([...tails.values()]);
+      tails.clear();
+      controllers.clear();
     },
-  }
+  };
 }

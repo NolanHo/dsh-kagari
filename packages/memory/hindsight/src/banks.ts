@@ -11,21 +11,21 @@
  * @module dsh-memory-hindsight/banks
  */
 
-import { PLUGIN_NAME } from './config.ts'
-import type { ResolvedConfig } from './config.ts'
-import { renderThrown } from './errors.ts'
+import { PLUGIN_NAME } from "./config.ts";
+import type { ResolvedConfig } from "./config.ts";
+import { renderThrown } from "./errors.ts";
 
 /** Where a session's replies render, as `lark-channel` reports it (SPEC §4.1). */
 export interface LarkRoute {
   /** The platform chat id of the room. */
-  readonly chatId: string
+  readonly chatId: string;
   /** `group` or `p2p`; the bank resolution never reads it. */
-  readonly chatType: string
+  readonly chatType: string;
   /**
    * The message the session's current turn answers, when the channel knows it.
    * Optional here because an older channel or a fake need not carry one.
    */
-  readonly messageId?: string
+  readonly messageId?: string;
 }
 
 /**
@@ -41,22 +41,22 @@ export interface LarkRoutes {
    * never bound it.
    * @param sessionId - a session id as the host knows it.
    */
-  chatOfSession(sessionId: string): LarkRoute | undefined
+  chatOfSession(sessionId: string): LarkRoute | undefined;
 }
 
 /** Chat ids a bank name may be built from: the `oc_…`/`ou_…` token alphabet. */
-const SAFE_CHAT_ID = /^[A-Za-z0-9_-]+$/
+const SAFE_CHAT_ID = /^[A-Za-z0-9_-]+$/;
 
 /** A bank resolution that could not name a bank, and why. */
 export interface BankFailure {
   /** One line naming the offending id or the lookup's own failure. */
-  readonly message: string
+  readonly message: string;
 }
 
 /** What resolving a bank produced: a name, or the reason there is none. */
 export type BankResolution =
   | { readonly ok: true; readonly bankId: string }
-  | { readonly ok: false; readonly failure: BankFailure }
+  | { readonly ok: false; readonly failure: BankFailure };
 
 /**
  * The room bank of `chatId`, rejecting an id no bank name may be built from.
@@ -67,14 +67,16 @@ export type BankResolution =
  * refused, and the falsy-id check below can never be reached in that mode.
  */
 function roomBank(chatId: string, config: ResolvedConfig): string {
-  if (config.isolation === 'single') return config.bankId
+  if (config.isolation === "single") return config.bankId;
   if (!SAFE_CHAT_ID.test(chatId)) {
     // Escaping instead would address a bank nobody named; the design's premise
     // is that real ids (`oc_…`/`ou_…`) are already safe, so anything else is a
     // bug worth surfacing rather than a name worth inventing.
-    throw new Error(`${PLUGIN_NAME}: unsafe chat id ${JSON.stringify(chatId)} — refusing to derive a bank name from it`)
+    throw new Error(
+      `${PLUGIN_NAME}: unsafe chat id ${JSON.stringify(chatId)} — refusing to derive a bank name from it`,
+    );
   }
-  return `room-${chatId}`
+  return `room-${chatId}`;
 }
 
 /**
@@ -98,11 +100,11 @@ export function bankForTurn(
   sessionId: string,
   config: ResolvedConfig,
 ): string {
-  if (config.isolation === 'single') return config.bankId
-  if (routes === undefined || sessionId === '') return config.ownerBankId
-  const route = routes.chatOfSession(sessionId)
-  if (route === undefined) return config.ownerBankId
-  return roomBank(route.chatId, config)
+  if (config.isolation === "single") return config.bankId;
+  if (routes === undefined || sessionId === "") return config.ownerBankId;
+  const route = routes.chatOfSession(sessionId);
+  if (route === undefined) return config.ownerBankId;
+  return roomBank(route.chatId, config);
 }
 
 /**
@@ -118,7 +120,7 @@ export function bankForTurn(
  *   pending instead of inventing a bank for them.
  */
 export function bankForChat(chatId: string, config: ResolvedConfig): string {
-  return roomBank(chatId, config)
+  return roomBank(chatId, config);
 }
 
 /**
@@ -139,8 +141,8 @@ export function resolveBank(
   config: ResolvedConfig,
 ): BankResolution {
   try {
-    return { ok: true, bankId: bankForTurn(routes, sessionId, config) }
+    return { ok: true, bankId: bankForTurn(routes, sessionId, config) };
   } catch (error: unknown) {
-    return { ok: false, failure: { message: renderThrown(error) } }
+    return { ok: false, failure: { message: renderThrown(error) } };
   }
 }

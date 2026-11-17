@@ -29,32 +29,34 @@ For local development, link the checkout instead: `dsh plugin --profile <profile
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
 - [Dev Note](#dev-note)
 
------
+---
 
 <a id="use-this-package"></a>
+
 ## Use this package
 
 This is an **implementation** package: it registers a provider into `ctx.web`, it does not own the `ctx.web` key, and it does not register a model-facing tool (that is `@deepseek-ai/dsh-tool-web`). Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`) that registers its backend, not a default-export service.
 
 ### Config
 
-| Key | Default | Meaning |
-|---|---|---|
-| `apiKey` | `$BOCHA_API_KEY` | Bocha API key. Empty/absent makes the provider unavailable. |
-| `baseURL` | `https://api.bochaai.com` | Endpoint base; `/v1/web-search` is appended. An unparseable value makes the provider unavailable. |
-| `freshness` | `noLimit` | Recency filter sent as Bocha's `freshness`. |
-| `count` | `10` | Default result count sent as `count` when a request carries no `maxResults`. Must be a positive integer. |
+| Key         | Default                   | Meaning                                                                                                  |
+| ----------- | ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `apiKey`    | `$BOCHA_API_KEY`          | Bocha API key. Empty/absent makes the provider unavailable.                                              |
+| `baseURL`   | `https://api.bochaai.com` | Endpoint base; `/v1/web-search` is appended. An unparseable value makes the provider unavailable.        |
+| `freshness` | `noLimit`                 | Recency filter sent as Bocha's `freshness`.                                                              |
+| `count`     | `10`                      | Default result count sent as `count` when a request carries no `maxResults`. Must be a positive integer. |
 
 ```yaml
 - id: web-search-bocha
-  name: 'dsh-web-search-bocha'
+  name: "dsh-web-search-bocha"
   config:
     apiKey: !!js process.env.BOCHA_API_KEY
 ```
 
------
+---
 
 <a id="understand-the-implementation"></a>
+
 ## Understand the implementation
 
 <details>
@@ -66,9 +68,10 @@ Bocha returns nested `data.webPages.value[]` and no generated answer, so `conten
 
 </details>
 
------
+---
 
 <a id="further-exploration"></a>
+
 ## Further Exploration
 
 - [Web package map](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/README.md) — the web package family and each role.
@@ -76,9 +79,10 @@ Bocha returns nested `data.webPages.value[]` and no generated answer, so `conten
 - [dsh-tool-web](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.md) — the model-facing `web_search` and `web_fetch` tools over the seam.
 - The web capability seam design note (upstream) — why search and fetch share one provider-selection service.
 
------
+---
 
 <a id="model-experience"></a>
+
 ## Model Experience
 
 Indirectly, through [`dsh-tool-web`](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.md), which retains this provider's `maxResults`-bounded URLs, titles, first snippets, and publication dates or its exact `Bocha search aborted`, `Bocha search request failed: <error>`, `Bocha API error (HTTP <status>)`, `Bocha API error (non-200 code)`, and `Bocha returned an unprocessable response body: <error>` failures under the consumer's error wrapper while generated answers and provider-private fields remain outside context.
@@ -91,7 +95,6 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-
 These limits define when the provider is incomplete on its own. They are current package constraints.
 
 - **An entry with both `snippet` and `summary` blank is dropped entirely** — no portable snippet to map, so fewer sources than the requested count can return.
@@ -99,6 +102,7 @@ These limits define when the provider is incomplete on its own. They are current
 - **Abort classification is error-shape-based** — only a `DOMException` named `AbortError` maps to `WEB_ABORTED`; an abort carrying a custom reason (e.g. `dsh-timeout`'s `TimeoutReason`) surfaces as `WEB_PROVIDER_ERROR`.
 
 <a id="dev-note"></a>
+
 ### Dev Note
 
 <details>

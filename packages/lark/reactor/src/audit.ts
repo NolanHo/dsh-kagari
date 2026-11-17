@@ -22,16 +22,16 @@
  * @module dsh-lark-reactor/audit
  */
 
-import { chmodSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { PLUGIN_NAME } from './config.ts'
-import { renderThrown } from './errors.ts'
+import { chmodSync } from "node:fs";
+import { createRequire } from "node:module";
+import { PLUGIN_NAME } from "./config.ts";
+import { renderThrown } from "./errors.ts";
 
 /** Resolver for the driver, anchored to this module's URL so the bundle resolves it wherever it is installed. */
-const requireFromHere = createRequire(import.meta.url)
+const requireFromHere = createRequire(import.meta.url);
 
 /** What one addressed turn did: context packaged, audited only, or nothing to package. */
-export type AuditOutcome = 'injected' | 'empty' | 'disabled'
+export type AuditOutcome = "injected" | "empty" | "disabled";
 
 /**
  * One addressed turn, as the audit table records it: identities, counts and
@@ -40,36 +40,36 @@ export type AuditOutcome = 'injected' | 'empty' | 'disabled'
  */
 export interface AuditEntry {
   /** Milliseconds, when the turn was seen. */
-  readonly at: number
+  readonly at: number;
   /** The session the turn ran in. */
-  readonly sessionId: string
+  readonly sessionId: string;
   /** The room the reply renders into. */
-  readonly chatId: string
+  readonly chatId: string;
   /** The addressed message's id; the dedupe key together with {@link AuditEntry.sessionId}. */
-  readonly messageId: string
+  readonly messageId: string;
   /** What the turn did. */
-  readonly outcome: AuditOutcome
+  readonly outcome: AuditOutcome;
   /** How many collected rows were packaged. */
-  readonly rowsUsed: number
+  readonly rowsUsed: number;
   /** Length of the injected text; 0 when nothing was injected. */
-  readonly chars: number
+  readonly chars: number;
 }
 
 /** One stored row: the entry plus the table's own identity. */
 export interface AuditRow extends AuditEntry {
-  readonly id: number
+  readonly id: number;
 }
 
 /** What the store holds now, as an operator's one-line status. */
 export interface AuditStatus {
   /** Rows in the table. */
-  readonly rows: number
+  readonly rows: number;
   /** `at` of the newest row; absent on an empty table. */
-  readonly lastAt?: number
+  readonly lastAt?: number;
   /** `outcome` of the newest row; absent on an empty table. */
-  readonly lastOutcome?: AuditOutcome
+  readonly lastOutcome?: AuditOutcome;
   /** `chat_id` of the newest row; absent on an empty table. */
-  readonly lastChatId?: string
+  readonly lastChatId?: string;
 }
 
 /**
@@ -93,25 +93,27 @@ CREATE TABLE IF NOT EXISTS audit (
   chars      INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS audit_turn ON audit(session_id, message_id);
-`
+`;
 
 /**
  * Which tables a file already holds, so an observe-store file is refused before
  * anything of this plugin's is written into it.
  */
-const SELECT_FOREIGN = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'observed'"
+const SELECT_FOREIGN = "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'observed'";
 
 /** One turn; a `(session_id, message_id)` already stored is left exactly as it is. */
-const INSERT_ROW = 'INSERT OR IGNORE INTO audit'
-  + ' (at, session_id, chat_id, message_id, outcome, rows_used, chars)'
-  + ' VALUES (?, ?, ?, ?, ?, ?, ?)'
+const INSERT_ROW =
+  "INSERT OR IGNORE INTO audit" +
+  " (at, session_id, chat_id, message_id, outcome, rows_used, chars)" +
+  " VALUES (?, ?, ?, ?, ?, ?, ?)";
 
 /** The dedupe read: whether this exact turn is already on the record. */
-const SELECT_HAS = 'SELECT 1 AS present FROM audit WHERE session_id = ? AND message_id = ? LIMIT 1'
+const SELECT_HAS = "SELECT 1 AS present FROM audit WHERE session_id = ? AND message_id = ? LIMIT 1";
 
 /** The newest rows first — arrival order is the order an audit is read in. */
-const SELECT_RECENT = 'SELECT id, at, session_id, chat_id, message_id, outcome, rows_used, chars'
-  + ' FROM audit ORDER BY id DESC LIMIT ?'
+const SELECT_RECENT =
+  "SELECT id, at, session_id, chat_id, message_id, outcome, rows_used, chars" +
+  " FROM audit ORDER BY id DESC LIMIT ?";
 
 /**
  * The newest rows of one room, newest first.
@@ -121,16 +123,18 @@ const SELECT_RECENT = 'SELECT id, at, session_id, chat_id, message_id, outcome, 
  * let another room's rows consume the budget and answer a caller with fewer of
  * its own rows than it asked for.
  */
-const SELECT_RECENT_IN_ROOM = 'SELECT id, at, session_id, chat_id, message_id, outcome, rows_used, chars'
-  + ' FROM audit WHERE chat_id = ? ORDER BY id DESC LIMIT ?'
+const SELECT_RECENT_IN_ROOM =
+  "SELECT id, at, session_id, chat_id, message_id, outcome, rows_used, chars" +
+  " FROM audit WHERE chat_id = ? ORDER BY id DESC LIMIT ?";
 
 /**
  * The counters and the newest row in one statement, so the three cannot
  * disagree about the file. An empty table answers no row at all, which is how
  * `{ rows: 0 }` stays distinguishable from a stored turn.
  */
-const SELECT_STATUS = 'SELECT (SELECT COUNT(*) FROM audit) AS rows, at, outcome, chat_id'
-  + ' FROM audit ORDER BY id DESC LIMIT 1'
+const SELECT_STATUS =
+  "SELECT (SELECT COUNT(*) FROM audit) AS rows, at, outcome, chat_id" +
+  " FROM audit ORDER BY id DESC LIMIT 1";
 
 /**
  * The counters and the newest row of one room, in one statement (M4 §4.7).
@@ -141,14 +145,15 @@ const SELECT_STATUS = 'SELECT (SELECT COUNT(*) FROM audit) AS rows, at, outcome,
  * its own room. An empty room answers no row at all, exactly as an empty table
  * does.
  */
-const SELECT_STATUS_IN_ROOM = 'SELECT (SELECT COUNT(*) FROM audit WHERE chat_id = ?) AS rows, at, outcome, chat_id'
-  + ' FROM audit WHERE chat_id = ? ORDER BY id DESC LIMIT 1'
+const SELECT_STATUS_IN_ROOM =
+  "SELECT (SELECT COUNT(*) FROM audit WHERE chat_id = ?) AS rows, at, outcome, chat_id" +
+  " FROM audit WHERE chat_id = ? ORDER BY id DESC LIMIT 1";
 
 /** A value one SQLite column holds, as the driver reports it. */
-type SqlValue = null | number | bigint | string | Uint8Array
+type SqlValue = null | number | bigint | string | Uint8Array;
 
 /** One row as one of the statements above selects it. */
-type SqlRow = Record<string, SqlValue>
+type SqlRow = Record<string, SqlValue>;
 
 /**
  * The slice of `node:sqlite`'s `DatabaseSync` this store uses.
@@ -158,16 +163,16 @@ type SqlRow = Record<string, SqlValue>
  * `node:sqlite` is named in it exactly once — at the require below.
  */
 interface SqliteDatabase {
-  exec(sql: string): void
-  prepare(sql: string): SqliteStatement
-  close(): void
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+  close(): void;
 }
 
 /** The slice of `node:sqlite`'s `StatementSync` this store uses. */
 interface SqliteStatement {
-  run(...params: SqlValue[]): { changes: number | bigint }
-  all(...params: SqlValue[]): SqlRow[]
-  get(...params: SqlValue[]): SqlRow | undefined
+  run(...params: SqlValue[]): { changes: number | bigint };
+  all(...params: SqlValue[]): SqlRow[];
+  get(...params: SqlValue[]): SqlRow | undefined;
 }
 
 /**
@@ -183,15 +188,18 @@ interface SqliteStatement {
  */
 function loadDriver(): new (path: string) => SqliteDatabase {
   try {
-    const driver = requireFromHere('node:sqlite') as { DatabaseSync?: new (path: string) => SqliteDatabase }
-    if (driver.DatabaseSync === undefined) throw new Error('the module carries no DatabaseSync export')
-    return driver.DatabaseSync
+    const driver = requireFromHere("node:sqlite") as {
+      DatabaseSync?: new (path: string) => SqliteDatabase;
+    };
+    if (driver.DatabaseSync === undefined)
+      throw new Error("the module carries no DatabaseSync export");
+    return driver.DatabaseSync;
   } catch (error) {
     throw new Error(
-      `${PLUGIN_NAME}: the audit store needs the node:sqlite driver, which this Node runtime does not provide. `
-      + `Run Node 24 or newer, or Node 22 with --experimental-sqlite (${renderThrown(error)}).`,
+      `${PLUGIN_NAME}: the audit store needs the node:sqlite driver, which this Node runtime does not provide. ` +
+        `Run Node 24 or newer, or Node 22 with --experimental-sqlite (${renderThrown(error)}).`,
       { cause: error },
-    )
+    );
   }
 }
 
@@ -205,7 +213,7 @@ function loadDriver(): new (path: string) => SqliteDatabase {
  */
 function restrictToOwner(path: string): void {
   try {
-    chmodSync(path, 0o600)
+    chmodSync(path, 0o600);
   } catch {
     // No POSIX mode to set on this filesystem.
   }
@@ -221,15 +229,15 @@ function restrictToOwner(path: string): void {
  * instead of being accepted and dropped.
  */
 export class AuditStore {
-  private readonly db: SqliteDatabase
-  private readonly insertRow: SqliteStatement
-  private readonly selectHas: SqliteStatement
-  private readonly selectRecent: SqliteStatement
-  private readonly selectRecentInRoom: SqliteStatement
-  private readonly selectStatus: SqliteStatement
-  private readonly selectStatusInRoom: SqliteStatement
+  private readonly db: SqliteDatabase;
+  private readonly insertRow: SqliteStatement;
+  private readonly selectHas: SqliteStatement;
+  private readonly selectRecent: SqliteStatement;
+  private readonly selectRecentInRoom: SqliteStatement;
+  private readonly selectStatus: SqliteStatement;
+  private readonly selectStatusInRoom: SqliteStatement;
   /** `close()` is asked for twice in practice: once by the fiber, once by a caller unwinding. */
-  private closed = false
+  private closed = false;
 
   /**
    * Open (or create) one audit file.
@@ -238,59 +246,59 @@ export class AuditStore {
    *   initialised, or it already holds lark-channel's `observed` table.
    */
   constructor(options: { path: string }) {
-    const Database = loadDriver()
+    const Database = loadDriver();
     // Opening is what can fail without a handle to release; everything after it
     // runs under the catch below, because from here on there IS one.
-    const db = new Database(options.path)
-    this.db = db
+    const db = new Database(options.path);
+    this.db = db;
     try {
       // Tightened before anything is written, so the WAL sidecars this next
       // pragma may create inherit the same mode rather than the umask's.
-      restrictToOwner(options.path)
+      restrictToOwner(options.path);
       // Two writers on one audit file are ordinary here — a second bot process
       // or a maintenance reader — and without a timeout the losing insert raises
       // SQLITE_BUSY at once: an addressed turn with no row to replay. With one it
       // waits for the other writer to commit.
-      db.exec('PRAGMA busy_timeout = 5000')
+      db.exec("PRAGMA busy_timeout = 5000");
       // Refused BEFORE this store's schema exists: opening a second writer on the
       // collected conversation is the one thing the separate file prevents, and a
       // refusal that had already created an `audit` table there would have done
       // the damage it refuses.
-      const foreign = db.prepare(SELECT_FOREIGN).get()
+      const foreign = db.prepare(SELECT_FOREIGN).get();
       if (foreign !== undefined) {
         throw new Error(
-          `${PLUGIN_NAME}: refusing to open "${options.path}" as the audit store — it already holds `
-          + "lark-channel's \"observed\" table, and the collected conversation belongs to that store. "
-          + 'Point dbPath at a file of this plugin\'s own.',
-        )
+          `${PLUGIN_NAME}: refusing to open "${options.path}" as the audit store — it already holds ` +
+            'lark-channel\'s "observed" table, and the collected conversation belongs to that store. ' +
+            "Point dbPath at a file of this plugin's own.",
+        );
       }
       try {
         // Readers never block this writer and a crash cannot leave a half-written
         // file behind. Best effort: a filesystem that cannot host a WAL keeps the
         // rollback journal it already had, which is slower under concurrency and
         // no reason to refuse to record turns.
-        db.exec('PRAGMA journal_mode = WAL')
+        db.exec("PRAGMA journal_mode = WAL");
       } catch {
         // Left in the journal mode the file already uses.
       }
-      db.exec(SCHEMA)
-      this.insertRow = db.prepare(INSERT_ROW)
-      this.selectHas = db.prepare(SELECT_HAS)
-      this.selectRecent = db.prepare(SELECT_RECENT)
-      this.selectRecentInRoom = db.prepare(SELECT_RECENT_IN_ROOM)
-      this.selectStatus = db.prepare(SELECT_STATUS)
-      this.selectStatusInRoom = db.prepare(SELECT_STATUS_IN_ROOM)
+      db.exec(SCHEMA);
+      this.insertRow = db.prepare(INSERT_ROW);
+      this.selectHas = db.prepare(SELECT_HAS);
+      this.selectRecent = db.prepare(SELECT_RECENT);
+      this.selectRecentInRoom = db.prepare(SELECT_RECENT_IN_ROOM);
+      this.selectStatus = db.prepare(SELECT_STATUS);
+      this.selectStatusInRoom = db.prepare(SELECT_STATUS_IN_ROOM);
       // A sidecar left behind by a boot that predates the line above is not
       // covered by it, and it holds the same rows the file does.
-      restrictToOwner(`${options.path}-wal`)
-      restrictToOwner(`${options.path}-shm`)
+      restrictToOwner(`${options.path}-wal`);
+      restrictToOwner(`${options.path}-shm`);
     } catch (error) {
       // A half-built store holds an open file: its schema or one of its
       // statements was refused, so nothing here is usable and the caller is about
       // to be told why. Left open, the handle would hold the file — and its lock
       // — for the life of a process that never got a store.
-      db.close()
-      throw error
+      db.close();
+      throw error;
     }
   }
 
@@ -314,7 +322,7 @@ export class AuditStore {
       entry.outcome,
       entry.rowsUsed,
       entry.chars,
-    )
+    );
   }
 
   /**
@@ -324,7 +332,7 @@ export class AuditStore {
    * @returns `true` when the pair is on the record.
    */
   has(sessionId: string, messageId: string): boolean {
-    return this.selectHas.get(sessionId, messageId) !== undefined
+    return this.selectHas.get(sessionId, messageId) !== undefined;
   }
 
   /**
@@ -334,7 +342,7 @@ export class AuditStore {
    * @returns the rows.
    */
   recent(limit?: number): AuditRow[] {
-    return this.selectRecent.all(rowBudget(limit)).map(toRow)
+    return this.selectRecent.all(rowBudget(limit)).map(toRow);
   }
 
   /**
@@ -349,7 +357,7 @@ export class AuditStore {
    * @returns the rows.
    */
   recentInRoom(chatId: string, limit?: number): AuditRow[] {
-    return this.selectRecentInRoom.all(chatId, rowBudget(limit)).map(toRow)
+    return this.selectRecentInRoom.all(chatId, rowBudget(limit)).map(toRow);
   }
 
   /**
@@ -357,17 +365,17 @@ export class AuditStore {
    * @returns the status; an empty table answers `{ rows: 0 }` and nothing else.
    */
   status(): AuditStatus {
-    const row = this.selectStatus.get()
-    const rows = Number(row?.rows ?? 0)
+    const row = this.selectStatus.get();
+    const rows = Number(row?.rows ?? 0);
     // A zero count means the statement answered no row at all: there is no
     // newest turn, so there is nothing to name.
-    if (row === undefined || rows === 0) return { rows: 0 }
+    if (row === undefined || rows === 0) return { rows: 0 };
     return {
       rows,
       lastAt: Number(row.at),
       lastOutcome: row.outcome as AuditOutcome,
       lastChatId: row.chat_id as string,
-    }
+    };
   }
 
   /**
@@ -385,27 +393,27 @@ export class AuditStore {
   statusInRoom(chatId: string): AuditStatus {
     // The subquery binds first: SQLite numbers parameters in the order they
     // appear in the statement, and the SELECT list comes before the WHERE.
-    const row = this.selectStatusInRoom.get(chatId, chatId)
-    const rows = Number(row?.rows ?? 0)
-    if (row === undefined || rows === 0) return { rows: 0 }
+    const row = this.selectStatusInRoom.get(chatId, chatId);
+    const rows = Number(row?.rows ?? 0);
+    if (row === undefined || rows === 0) return { rows: 0 };
     return {
       rows,
       lastAt: Number(row.at),
       lastOutcome: row.outcome as AuditOutcome,
       lastChatId: row.chat_id as string,
-    }
+    };
   }
 
   /** Release the file handle. Safe to call twice; nothing is written after it. */
   close(): void {
-    if (this.closed) return
-    this.closed = true
-    this.db.close()
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
   }
 }
 
 /** The slice of the store the pre-step path writes through. */
-export type AuditSink = Pick<AuditStore, 'record' | 'has'>
+export type AuditSink = Pick<AuditStore, "record" | "has">;
 
 /**
  * Read one row back.
@@ -426,7 +434,7 @@ function toRow(row: SqlRow): AuditRow {
     outcome: row.outcome as AuditOutcome,
     rowsUsed: Number(row.rows_used),
     chars: Number(row.chars),
-  }
+  };
 }
 
 /**
@@ -440,7 +448,7 @@ function toRow(row: SqlRow): AuditRow {
  * @returns the `LIMIT` parameter.
  */
 function rowBudget(limit: number | undefined): number {
-  if (limit === undefined) return -1
-  if (!Number.isFinite(limit)) return 0
-  return Math.max(0, Math.trunc(limit))
+  if (limit === undefined) return -1;
+  if (!Number.isFinite(limit)) return 0;
+  return Math.max(0, Math.trunc(limit));
 }

@@ -21,26 +21,26 @@
  * @module dsh-lark-channel/outbound-file
  */
 
-import { statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { basename, relative, resolve } from 'node:path'
-import { canonicalPathOf, isWithinContainer } from './containment.ts'
-import { failureDetail, formatBytesForChat, formatBytesForModel } from './format.ts'
+import { statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { basename, relative, resolve } from "node:path";
+import { canonicalPathOf, isWithinContainer } from "./containment.ts";
+import { failureDetail, formatBytesForChat, formatBytesForModel } from "./format.ts";
 
 /** Why one outbound path cannot be sent. */
 export type OutboundRefusal =
-  | { readonly code: 'outside_workspace' }
-  | { readonly code: 'not_found' }
-  | { readonly code: 'not_a_file' }
-  | { readonly code: 'too_large'; readonly bytes: number; readonly limit: number }
+  | { readonly code: "outside_workspace" }
+  | { readonly code: "not_found" }
+  | { readonly code: "not_a_file" }
+  | { readonly code: "too_large"; readonly bytes: number; readonly limit: number };
 
 /** One file cleared for sending. */
 export interface OutboundFile {
   /** The canonical path the bytes come from. */
-  readonly path: string
+  readonly path: string;
   /** The name the chat will show, i.e. the canonical path's basename. */
-  readonly fileName: string
-  readonly bytes: number
+  readonly fileName: string;
+  readonly bytes: number;
   /**
    * Where the file sits inside the workspace: {@link OutboundFile.path}
    * expressed against the canonical workspace.
@@ -52,19 +52,19 @@ export interface OutboundFile {
    * names is the object the container check cleared, minus a prefix that says
    * nothing about it.
    */
-  readonly pathInWorkspace: string
+  readonly pathInWorkspace: string;
   /**
    * The workspace's own name, i.e. the canonical workspace directory's basename.
    * Enough to tell one conversation's workspace from another's without printing
    * the operator's home directory.
    */
-  readonly workspaceName: string
+  readonly workspaceName: string;
 }
 
 /** What one path turned out to be: a file cleared to leave, or a refusal. */
 export type OutboundVerdict =
   | { readonly ok: true; readonly file: OutboundFile }
-  | { readonly ok: false; readonly refusal: OutboundRefusal }
+  | { readonly ok: false; readonly refusal: OutboundRefusal };
 
 /**
  * What one workspace directory is called.
@@ -73,8 +73,8 @@ export type OutboundVerdict =
  * mounted at a filesystem root, whose name would otherwise come out empty.
  */
 function workspaceNameOf(container: string): string {
-  const name = basename(container)
-  return name === '' ? container : name
+  const name = basename(container);
+  return name === "" ? container : name;
 }
 
 /**
@@ -82,12 +82,14 @@ function workspaceNameOf(container: string): string {
  * @param path - a canonical path.
  * @returns whether it is a regular file and how big, or undefined when it cannot be examined.
  */
-function inspectFile(path: string): { readonly isFile: boolean; readonly bytes: number } | undefined {
+function inspectFile(
+  path: string,
+): { readonly isFile: boolean; readonly bytes: number } | undefined {
   try {
-    const stats = statSync(path)
-    return { isFile: stats.isFile(), bytes: stats.size }
+    const stats = statSync(path);
+    return { isFile: stats.isFile(), bytes: stats.size };
   } catch {
-    return undefined
+    return undefined;
   }
 }
 
@@ -109,22 +111,27 @@ function inspectFile(path: string): { readonly isFile: boolean; readonly bytes: 
  * @param maxBytes - the single-file ceiling.
  * @returns the cleared file, or why it is refused.
  */
-export function resolveOutboundFile(input: string, workspace: string, maxBytes: number): OutboundVerdict {
-  const requested = input.trim()
+export function resolveOutboundFile(
+  input: string,
+  workspace: string,
+  maxBytes: number,
+): OutboundVerdict {
+  const requested = input.trim();
   // Naming no file at all is not "the workspace is not a file" — which is what
   // resolving an empty path against it would conclude — it is a missing path.
-  if (requested === '') return { ok: false, refusal: { code: 'not_found' } }
+  if (requested === "") return { ok: false, refusal: { code: "not_found" } };
   // A workspace that cannot be canonicalized still bounds the check: its
   // resolved form is what every path under it will be compared against.
-  const container = canonicalPathOf(workspace) ?? resolve(workspace)
-  const canonical = canonicalPathOf(resolve(container, requested))
-  if (canonical === undefined) return { ok: false, refusal: { code: 'not_found' } }
-  if (!isWithinContainer(canonical, container)) return { ok: false, refusal: { code: 'outside_workspace' } }
-  const found = inspectFile(canonical)
-  if (found === undefined) return { ok: false, refusal: { code: 'not_found' } }
-  if (!found.isFile) return { ok: false, refusal: { code: 'not_a_file' } }
+  const container = canonicalPathOf(workspace) ?? resolve(workspace);
+  const canonical = canonicalPathOf(resolve(container, requested));
+  if (canonical === undefined) return { ok: false, refusal: { code: "not_found" } };
+  if (!isWithinContainer(canonical, container))
+    return { ok: false, refusal: { code: "outside_workspace" } };
+  const found = inspectFile(canonical);
+  if (found === undefined) return { ok: false, refusal: { code: "not_found" } };
+  if (!found.isFile) return { ok: false, refusal: { code: "not_a_file" } };
   if (found.bytes > maxBytes) {
-    return { ok: false, refusal: { code: 'too_large', bytes: found.bytes, limit: maxBytes } }
+    return { ok: false, refusal: { code: "too_large", bytes: found.bytes, limit: maxBytes } };
   }
   return {
     ok: true,
@@ -135,7 +142,7 @@ export function resolveOutboundFile(input: string, workspace: string, maxBytes: 
       pathInWorkspace: relative(container, canonical),
       workspaceName: workspaceNameOf(container),
     },
-  }
+  };
 }
 
 /**
@@ -162,9 +169,10 @@ export function resolveOutboundFile(input: string, workspace: string, maxBytes: 
  * @throws {Error} when the file vanished after it was cleared, or is no longer the size it cleared at.
  */
 export async function readOutboundFile(file: OutboundFile): Promise<Buffer> {
-  const bytes = await readFile(file.path)
-  if (bytes.byteLength !== file.bytes) throw new Error(`${file.fileName} changed size after it was cleared`)
-  return bytes
+  const bytes = await readFile(file.path);
+  if (bytes.byteLength !== file.bytes)
+    throw new Error(`${file.fileName} changed size after it was cleared`);
+  return bytes;
 }
 
 /**
@@ -188,12 +196,12 @@ export async function readOutboundFile(file: OutboundFile): Promise<Buffer> {
  * @returns the reason, carrying no absolute path.
  */
 export function describeReadFailure(error: unknown, file: OutboundFile): string {
-  const detail = failureDetail(error)
+  const detail = failureDetail(error);
   // Recovered from the two forms the verdict already holds rather than passed in
   // again: `<container>/` is exactly what the canonical path has and the
   // workspace-relative one does not.
-  const prefix = file.path.slice(0, file.path.length - file.pathInWorkspace.length)
-  return prefix === '' ? detail : detail.replaceAll(prefix, '')
+  const prefix = file.path.slice(0, file.path.length - file.pathInWorkspace.length);
+  return prefix === "" ? detail : detail.replaceAll(prefix, "");
 }
 
 /**
@@ -205,15 +213,17 @@ export function describeReadFailure(error: unknown, file: OutboundFile): string 
  */
 export function describeRefusalForModel(refusal: OutboundRefusal): string {
   switch (refusal.code) {
-    case 'outside_workspace':
-      return 'That path leaves the workspace; only files inside the current workspace can be sent.'
-    case 'not_found':
-      return 'There is no file at that path; check where you wrote it before sending.'
-    case 'not_a_file':
-      return 'That path is not a regular file, so it has no bytes to send; a directory cannot be sent as one file.'
-    case 'too_large':
-      return `That file is ${formatBytesForModel(refusal.bytes)}, over this chat's `
-        + `${formatBytesForModel(refusal.limit)} single-file limit; send a smaller file, or an excerpt in your reply.`
+    case "outside_workspace":
+      return "That path leaves the workspace; only files inside the current workspace can be sent.";
+    case "not_found":
+      return "There is no file at that path; check where you wrote it before sending.";
+    case "not_a_file":
+      return "That path is not a regular file, so it has no bytes to send; a directory cannot be sent as one file.";
+    case "too_large":
+      return (
+        `That file is ${formatBytesForModel(refusal.bytes)}, over this chat's ` +
+        `${formatBytesForModel(refusal.limit)} single-file limit; send a smaller file, or an excerpt in your reply.`
+      );
   }
 }
 
@@ -225,19 +235,19 @@ export function describeRefusalForModel(refusal: OutboundRefusal): string {
  */
 export function describeRefusalForChat(refusal: OutboundRefusal): string {
   switch (refusal.code) {
-    case 'outside_workspace':
-      return '只能发送工作区内的文件。'
-    case 'not_found':
-      return '这个路径下没有文件。'
-    case 'not_a_file':
-      return '这不是一个普通文件（目录不能作为一个文件发送）。'
-    case 'too_large':
-      return `文件有 ${formatBytesForChat(refusal.bytes)}，超过单个文件上限 ${formatBytesForChat(refusal.limit)}。`
+    case "outside_workspace":
+      return "只能发送工作区内的文件。";
+    case "not_found":
+      return "这个路径下没有文件。";
+    case "not_a_file":
+      return "这不是一个普通文件（目录不能作为一个文件发送）。";
+    case "too_large":
+      return `文件有 ${formatBytesForChat(refusal.bytes)}，超过单个文件上限 ${formatBytesForChat(refusal.limit)}。`;
   }
 }
 
 /** The tool that lets a model hand its own artifacts to the person who asked. */
-export const SEND_FILE_TOOL = 'send_file'
+export const SEND_FILE_TOOL = "send_file";
 
 /**
  * What the model is told the tool does.
@@ -251,10 +261,11 @@ export const SEND_FILE_TOOL = 'send_file'
  * into an attachment — the rule lives in the description because that is where
  * the model reads it.
  */
-const SEND_FILE_DESCRIPTION = 'Send one file from the current workspace to this chat, so the person who asked '
-  + 'can download it. Use it for artifacts: reports, diffs, generated images, exported data. Short content '
-  + 'belongs in your reply instead — never send a file just to say a few sentences. One call sends one file; '
-  + 'call it again for more.'
+const SEND_FILE_DESCRIPTION =
+  "Send one file from the current workspace to this chat, so the person who asked " +
+  "can download it. Use it for artifacts: reports, diffs, generated images, exported data. Short content " +
+  "belongs in your reply instead — never send a file just to say a few sentences. One call sends one file; " +
+  "call it again for more.";
 
 /** What the tool needs from the bridge to send one file. */
 export interface SendFilePorts {
@@ -270,22 +281,22 @@ export interface SendFilePorts {
    * the gate exists to prevent (ADR 0002).
    * @returns undefined on success, or the reason the send did not happen.
    */
-  deliver(sessionId: string, file: OutboundFile, signal?: AbortSignal): Promise<string | undefined>
+  deliver(sessionId: string, file: OutboundFile, signal?: AbortSignal): Promise<string | undefined>;
   /**
    * The conversation workspace one session runs in, or undefined when it has no chat.
    * @param sessionId - the agent's session.
    * @returns the workspace directory, or undefined.
    */
-  workspaceOf(sessionId: string): string | undefined
+  workspaceOf(sessionId: string): string | undefined;
   /** The single-file ceiling. */
-  readonly maxBytes: number
+  readonly maxBytes: number;
   /**
    * Operator console line. A path this check refuses never reaches
    * {@link SendFilePorts.deliver}, so this is the only place an attempt to leave
    * the workspace can be reported — and an escape attempt is an operator's
    * event, not just the model's error.
    */
-  readonly report: (line: string) => void
+  readonly report: (line: string) => void;
 }
 
 /**
@@ -302,36 +313,38 @@ export function sendFileTool(ports: SendFilePorts): object {
     name: SEND_FILE_TOOL,
     description: SEND_FILE_DESCRIPTION,
     parameters: {
-      type: 'object',
-      required: ['path'],
+      type: "object",
+      required: ["path"],
       properties: {
-        path: { type: 'string', description: 'Path to the file, inside the workspace.' },
+        path: { type: "string", description: "Path to the file, inside the workspace." },
       },
     },
     output: {
       schema: {
-        type: 'object',
+        type: "object",
         additionalProperties: false,
-        required: ['sent'],
-        properties: { sent: { type: 'boolean' } },
+        required: ["sent"],
+        properties: { sent: { type: "boolean" } },
       },
-      render: () => [{ type: 'text', text: 'The file was sent to the chat.' }],
+      render: () => [{ type: "text", text: "The file was sent to the chat." }],
     },
     async execute(args: unknown, exec: unknown): Promise<{ sent: true }> {
       // Total by construction: without `defineTool`'s validating wrapper this
       // body IS the validation, and a path-shaped argument that is not a string
       // must reach the ordinary refusal rather than throw a type error.
-      const requested = String((args as { path?: unknown } | null | undefined)?.path ?? '')
-      const context = exec as { agent?: { session?: { id?: string } }; signal?: AbortSignal }
-      const sessionId = context.agent?.session?.id
+      const requested = String((args as { path?: unknown } | null | undefined)?.path ?? "");
+      const context = exec as { agent?: { session?: { id?: string } }; signal?: AbortSignal };
+      const sessionId = context.agent?.session?.id;
       if (sessionId === undefined) {
-        throw new Error(`${SEND_FILE_TOOL} requires a calling agent (no chat to send a file to)`)
+        throw new Error(`${SEND_FILE_TOOL} requires a calling agent (no chat to send a file to)`);
       }
-      const workspace = ports.workspaceOf(sessionId)
+      const workspace = ports.workspaceOf(sessionId);
       if (workspace === undefined) {
-        throw new Error(`${SEND_FILE_TOOL} found no chat for this session, so there is nowhere to send a file`)
+        throw new Error(
+          `${SEND_FILE_TOOL} found no chat for this session, so there is nowhere to send a file`,
+        );
       }
-      const verdict = resolveOutboundFile(requested, workspace, ports.maxBytes)
+      const verdict = resolveOutboundFile(requested, workspace, ports.maxBytes);
       if (!verdict.ok) {
         // The ESCAPE is reported, and only the escape. A model reaching outside
         // its workspace is the shape an injected instruction takes, it never
@@ -341,26 +354,28 @@ export function sendFileTool(ports: SendFilePorts): object {
         // console lets a model that keeps guessing write to it at will.
         // Collapsed to one bounded line first, because the path is model-authored
         // text and a console line it could break in two is one it could forge.
-        if (verdict.refusal.code === 'outside_workspace') {
-          const attempted = requested.replace(/\s+/g, ' ').slice(0, 200)
-          ports.report(`lark-channel: ${SEND_FILE_TOOL} refused ${attempted} `
-            + `in session ${sessionId}: ${verdict.refusal.code}`)
+        if (verdict.refusal.code === "outside_workspace") {
+          const attempted = requested.replace(/\s+/g, " ").slice(0, 200);
+          ports.report(
+            `lark-channel: ${SEND_FILE_TOOL} refused ${attempted} ` +
+              `in session ${sessionId}: ${verdict.refusal.code}`,
+          );
         }
-        throw new Error(describeRefusalForModel(verdict.refusal))
+        throw new Error(describeRefusalForModel(verdict.refusal));
       }
       // Refused by its human, timed out, upload failed: one string, because to
       // the model they are one thing — the file did not arrive, and why. Those
       // are reported by the deliverer itself, which is the half that knows the
       // transport's own code for them.
-      const failure = await ports.deliver(sessionId, verdict.file, context.signal)
-      if (failure !== undefined) throw new Error(failure)
-      return { sent: true }
+      const failure = await ports.deliver(sessionId, verdict.file, context.signal);
+      if (failure !== undefined) throw new Error(failure);
+      return { sent: true };
     },
-  }
+  };
 }
 
 /** Send one workspace file to the chat. Channel-owned: it needs no agent. */
-export const GET_COMMAND = 'get'
+export const GET_COMMAND = "get";
 
 /**
  * Run one `/get` line: parse the path, clear it, hand it to the caller's send.
@@ -381,22 +396,26 @@ export async function runGetCommand(
   maxBytes: number,
   send: (file: OutboundFile, bytes: Buffer) => Promise<void>,
 ): Promise<string | undefined> {
-  const argument = line.trimStart().slice(1 + GET_COMMAND.length).trim()
-  if (argument === '') return `用法：\`/${GET_COMMAND} <路径>\`，把工作区里的一个文件发到这个聊天（相对路径按工作区解析）。`
-  const verdict = resolveOutboundFile(argument, workspace, maxBytes)
-  if (!verdict.ok) return `⚠️ ${describeRefusalForChat(verdict.refusal)}`
-  let bytes: Buffer
+  const argument = line
+    .trimStart()
+    .slice(1 + GET_COMMAND.length)
+    .trim();
+  if (argument === "")
+    return `用法：\`/${GET_COMMAND} <路径>\`，把工作区里的一个文件发到这个聊天（相对路径按工作区解析）。`;
+  const verdict = resolveOutboundFile(argument, workspace, maxBytes);
+  if (!verdict.ok) return `⚠️ ${describeRefusalForChat(verdict.refusal)}`;
+  let bytes: Buffer;
   try {
-    bytes = await readOutboundFile(verdict.file)
+    bytes = await readOutboundFile(verdict.file);
   } catch (error) {
     // The path the human typed one line ago, not the canonical one it resolved
     // to: `/get` answers in the chat, and in a group that is a room.
-    return `⚠️ 读取 \`${verdict.file.pathInWorkspace}\` 失败：${describeReadFailure(error, verdict.file)}`
+    return `⚠️ 读取 \`${verdict.file.pathInWorkspace}\` 失败：${describeReadFailure(error, verdict.file)}`;
   }
   try {
-    await send(verdict.file, bytes)
+    await send(verdict.file, bytes);
   } catch (error) {
-    return `⚠️ 发送 \`${verdict.file.fileName}\` 失败：${failureDetail(error)}`
+    return `⚠️ 发送 \`${verdict.file.fileName}\` 失败：${failureDetail(error)}`;
   }
-  return undefined
+  return undefined;
 }

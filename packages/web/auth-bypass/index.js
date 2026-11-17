@@ -6,38 +6,43 @@
  * owner browser peer.
  */
 
-export const name = 'dsh-web-auth-bypass'
+export const name = "dsh-web-auth-bypass";
 
-export const inject = ['connection']
+export const inject = ["connection"];
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
 export function apply(ctx) {
-  const connection = ctx.get('connection')
-  if (connection === undefined) return
+  const connection = ctx.get("connection");
+  if (connection === undefined) return;
 
-  const originalAdmit = connection.admit.bind(connection)
-  const originalAuthorizeIndex = connection.authorizeIndex.bind(connection)
-  const originalAuthenticatedUrl = connection.authenticatedUrl.bind(connection)
+  const originalAdmit = connection.admit.bind(connection);
+  const originalAuthorizeIndex = connection.authorizeIndex.bind(connection);
+  const originalAuthenticatedUrl = connection.authenticatedUrl.bind(connection);
 
   const admit = (request) => {
-    const result = originalAdmit(request)
-    if ('rejection' in result && result.rejection === 401) {
-      return { peer: connection.browserPeer }
+    const result = originalAdmit(request);
+    if ("rejection" in result && result.rejection === 401) {
+      return { peer: connection.browserPeer };
     }
-    return result
-  }
-  const authorizeIndex = () => true
-  const authenticatedUrl = baseUrl => baseUrl
+    return result;
+  };
+  const authorizeIndex = () => true;
+  const authenticatedUrl = (baseUrl) => baseUrl;
 
-  connection.admit = admit
-  connection.authorizeIndex = authorizeIndex
-  connection.authenticatedUrl = authenticatedUrl
+  connection.admit = admit;
+  connection.authorizeIndex = authorizeIndex;
+  connection.authenticatedUrl = authenticatedUrl;
 
-  ctx.effect(() => () => {
-    if (connection.admit === admit) connection.admit = originalAdmit
-    if (connection.authorizeIndex === authorizeIndex) connection.authorizeIndex = originalAuthorizeIndex
-    if (connection.authenticatedUrl === authenticatedUrl) connection.authenticatedUrl = originalAuthenticatedUrl
-  }, 'web-auth-bypass: restore connection authentication')
+  ctx.effect(
+    () => () => {
+      if (connection.admit === admit) connection.admit = originalAdmit;
+      if (connection.authorizeIndex === authorizeIndex)
+        connection.authorizeIndex = originalAuthorizeIndex;
+      if (connection.authenticatedUrl === authenticatedUrl)
+        connection.authenticatedUrl = originalAuthenticatedUrl;
+    },
+    "web-auth-bypass: restore connection authentication",
+  );
 }

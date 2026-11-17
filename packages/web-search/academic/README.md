@@ -29,30 +29,32 @@ For local development, link the checkout instead: `dsh plugin --profile <profile
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
 - [Dev Note](#dev-note)
 
------
+---
 
 <a id="use-this-package"></a>
+
 ## Use this package
 
 This is an **implementation** package: it registers a provider into `ctx.web`, it does not own the `ctx.web` key, and it does not register a model-facing tool (that is `@deepseek-ai/dsh-tool-web`). Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`) that registers its backend, not a default-export service.
 
 ### Config
 
-| Key | Default | Meaning |
-|---|---|---|
-| `arxivBaseURL` | `https://export.arxiv.org/api/query` | arXiv Atom API query endpoint. An unparseable value makes the provider unavailable. |
-| `s2BaseURL` | `https://api.semanticscholar.org/graph/v1` | Semantic Scholar Graph API base; `/paper/search` is appended. An unparseable value makes the provider unavailable. |
-| `count` | `5` | Per-backend result count and the fallback bound when a request carries no `maxResults`. Must be a positive integer. |
-| `minS2IntervalMs` | `1500` | Minimum interval between Semantic Scholar requests, in milliseconds. Must be a positive integer. |
+| Key               | Default                                    | Meaning                                                                                                             |
+| ----------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `arxivBaseURL`    | `https://export.arxiv.org/api/query`       | arXiv Atom API query endpoint. An unparseable value makes the provider unavailable.                                 |
+| `s2BaseURL`       | `https://api.semanticscholar.org/graph/v1` | Semantic Scholar Graph API base; `/paper/search` is appended. An unparseable value makes the provider unavailable.  |
+| `count`           | `5`                                        | Per-backend result count and the fallback bound when a request carries no `maxResults`. Must be a positive integer. |
+| `minS2IntervalMs` | `1500`                                     | Minimum interval between Semantic Scholar requests, in milliseconds. Must be a positive integer.                    |
 
 ```yaml
 - id: web-search-academic
-  name: 'dsh-web-search-academic'
+  name: "dsh-web-search-academic"
 ```
 
------
+---
 
 <a id="understand-the-implementation"></a>
+
 ## Understand the implementation
 
 <details>
@@ -64,9 +66,10 @@ Neither backend returns a generated answer, so `content` is omitted. The provide
 
 </details>
 
------
+---
 
 <a id="further-exploration"></a>
+
 ## Further Exploration
 
 - [Web package map](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/README.md) — the web package family and each role.
@@ -74,9 +77,10 @@ Neither backend returns a generated answer, so `content` is omitted. The provide
 - [dsh-tool-web](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.md) — the model-facing `web_search` and `web_fetch` tools over the seam.
 - The web capability seam design note (upstream) — why search and fetch share one provider-selection service.
 
------
+---
 
 <a id="model-experience"></a>
+
 ## Model Experience
 
 Indirectly, through [`dsh-tool-web`](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.md), which retains this provider's `maxResults`-bounded URLs, titles, abstracts, and publication dates or its exact `Academic search aborted`, `<backend> search request failed: <error>`, `<backend> API error (HTTP <status>)`, and `arXiv returned an unparseable Atom feed: <error>` failures under the consumer's error wrapper while generated answers and provider-private fields remain outside context.
@@ -89,7 +93,6 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-
 These limits define when the provider is incomplete on its own. They are current package constraints.
 
 - **An entry with a blank title is dropped entirely** — no portable citation to map, so fewer sources than the requested count can return.
@@ -97,6 +100,7 @@ These limits define when the provider is incomplete on its own. They are current
 - **Only title/abstract/URL/date fields are mapped** — arXiv authors and categories and Semantic Scholar citations/tldr wait on provider-neutral Service Definition fields.
 
 <a id="dev-note"></a>
+
 ### Dev Note
 
 <details>

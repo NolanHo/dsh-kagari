@@ -30,19 +30,19 @@
  * @module dsh-lark-channel/files
  */
 
-import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
-import { mkdir, rmdir, unlink } from 'node:fs/promises'
-import { basename, extname, join, resolve } from 'node:path'
-import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel'
-import { canonicalPathOf, isWithinContainer } from './containment.ts'
-import { failureDetail, formatBytesForChat } from './format.ts'
+import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { mkdir, rmdir, unlink } from "node:fs/promises";
+import { basename, extname, join, resolve } from "node:path";
+import type { NormalizedMessage, ResourceDescriptor } from "@larksuite/channel";
+import { canonicalPathOf, isWithinContainer } from "./containment.ts";
+import { failureDetail, formatBytesForChat } from "./format.ts";
 
 /** The channel's own directory inside a workspace. */
-const CHANNEL_DIRECTORY = '.dsh-lark'
+const CHANNEL_DIRECTORY = ".dsh-lark";
 
 /** Where inbound files land under it, one directory per message. */
-const INBOX_DIRECTORY = 'inbox'
+const INBOX_DIRECTORY = "inbox";
 
 /**
  * How many per-file budgets one message may spend. Deliberately not
@@ -50,68 +50,68 @@ const INBOX_DIRECTORY = 'inbox'
  * and it moves with the per-file limit by construction — a knob of its own
  * would answer no question the per-file limit leaves open.
  */
-export const MESSAGE_BYTES_FACTOR = 3
+export const MESSAGE_BYTES_FACTOR = 3;
 
 /**
  * The longest name a file may land under. Far below every filesystem's own
  * per-component limit, which leaves the duplicate counter room to append `-2`
  * without a second truncation pass.
  */
-const MAX_NAME_LENGTH = 120
+const MAX_NAME_LENGTH = 120;
 
 /** Stems Windows reserves, whatever extension follows them. */
-const RESERVED_STEMS = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+const RESERVED_STEMS = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /** What a name sanitized down to nothing lands under. */
-const FALLBACK_NAME = 'file'
+const FALLBACK_NAME = "file";
 
 /** The inbound half of the transport, as this module uses it. */
 export interface InboundFilePort {
   downloadResourceToFile(
     messageId: string,
     fileKey: string,
-    type: 'image' | 'file',
+    type: "image" | "file",
     destPath: string,
-  ): Promise<{ contentType?: string; bytesWritten: number }>
+  ): Promise<{ contentType?: string; bytesWritten: number }>;
 }
 
 /** One inbound file that reached the workspace. */
 export interface LandedFile {
-  readonly fileKey: string
-  readonly type: 'file' | 'image' | 'audio' | 'video'
+  readonly fileKey: string;
+  readonly type: "file" | "image" | "audio" | "video";
   /** Absolute path on disk. */
-  readonly path: string
-  readonly bytes: number
-  readonly contentType?: string | undefined
+  readonly path: string;
+  readonly bytes: number;
+  readonly contentType?: string | undefined;
   /** The sanitized name it landed under. */
-  readonly fileName: string
+  readonly fileName: string;
 }
 
 /** What one message's files became. */
 export interface CollectedFiles {
-  readonly landed: readonly LandedFile[]
+  readonly landed: readonly LandedFile[];
   /** One line per thing the model must know about, exactly as it rides the text. */
-  readonly notes: readonly string[]
+  readonly notes: readonly string[];
 }
 
 /** How {@link collectInboundFiles} is bounded and where it writes. */
 export interface InboundOptions {
   /** The conversation's workspace, i.e. what `/cd` currently points at. */
-  readonly workspace: string
+  readonly workspace: string;
   /** Whether this deployment accepts files at all. */
-  readonly enabled: boolean
-  readonly maxFileBytes: number
+  readonly enabled: boolean;
+  readonly maxFileBytes: number;
   /** Operator console line. */
-  readonly report: (line: string) => void
+  readonly report: (line: string) => void;
   /**
    * Whether this workspace has yet to be told where inbound files land; the
    * `.gitignore` hint rides the first landing rather than every message.
    */
-  readonly hintWorkspace?: boolean | undefined
+  readonly hintWorkspace?: boolean | undefined;
 }
 
 /** Everything a message can carry except a sticker: a sticker is not a file. */
-type LandableResource = ResourceDescriptor & { type: LandedFile['type'] }
+type LandableResource = ResourceDescriptor & { type: LandedFile["type"] };
 
 /**
  * Whether one resource is bytes worth keeping.
@@ -119,7 +119,7 @@ type LandableResource = ResourceDescriptor & { type: LandedFile['type'] }
  * @returns true for everything but a sticker.
  */
 function isLandableResource(resource: ResourceDescriptor): resource is LandableResource {
-  return resource.type !== 'sticker'
+  return resource.type !== "sticker";
 }
 
 /**
@@ -128,8 +128,8 @@ function isLandableResource(resource: ResourceDescriptor): resource is LandableR
  * @param type - the resource's normalized kind.
  * @returns the download type to pass.
  */
-function downloadTypeOf(type: LandedFile['type']): 'image' | 'file' {
-  return type === 'image' ? 'image' : 'file'
+function downloadTypeOf(type: LandedFile["type"]): "image" | "file" {
+  return type === "image" ? "image" : "file";
 }
 
 /**
@@ -140,8 +140,8 @@ function downloadTypeOf(type: LandedFile['type']): 'image' | 'file' {
  * @returns the name, with the stem suffixed when it is reserved.
  */
 function escapeReservedName(name: string): string {
-  const [stem = '', ...rest] = name.split('.')
-  return RESERVED_STEMS.test(stem) ? [`${stem}_`, ...rest].join('.') : name
+  const [stem = "", ...rest] = name.split(".");
+  return RESERVED_STEMS.test(stem) ? [`${stem}_`, ...rest].join(".") : name;
 }
 
 /**
@@ -151,11 +151,12 @@ function escapeReservedName(name: string): string {
  * @returns the name within {@link MAX_NAME_LENGTH}.
  */
 function truncateKeepingExtension(name: string): string {
-  if (name.length <= MAX_NAME_LENGTH) return name
-  const extension = extname(name)
+  if (name.length <= MAX_NAME_LENGTH) return name;
+  const extension = extname(name);
   // An "extension" that eats the whole budget is not one worth keeping.
-  if (extension.length === 0 || extension.length >= MAX_NAME_LENGTH) return name.slice(0, MAX_NAME_LENGTH)
-  return `${name.slice(0, MAX_NAME_LENGTH - extension.length)}${extension}`
+  if (extension.length === 0 || extension.length >= MAX_NAME_LENGTH)
+    return name.slice(0, MAX_NAME_LENGTH);
+  return `${name.slice(0, MAX_NAME_LENGTH - extension.length)}${extension}`;
 }
 
 /**
@@ -173,12 +174,12 @@ function truncateKeepingExtension(name: string): string {
  * @returns a single path component, never empty.
  */
 export function sanitizeFileName(name: string | undefined): string {
-  const stripped = basename(name ?? '')
-    .replace(/[\x00-\x1f\x7f]/g, '')
-    .replace(/[/\\]/g, '_')
-    .replace(/^\.+/, '')
-  const safe = truncateKeepingExtension(escapeReservedName(stripped))
-  return safe === '' ? FALLBACK_NAME : safe
+  const stripped = basename(name ?? "")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[/\\]/g, "_")
+    .replace(/^\.+/, "");
+  const safe = truncateKeepingExtension(escapeReservedName(stripped));
+  return safe === "" ? FALLBACK_NAME : safe;
 }
 
 /**
@@ -190,12 +191,13 @@ export function sanitizeFileName(name: string | undefined): string {
  * @returns the name to write: `app.log`, then `app-2.log`.
  */
 function claimFileName(taken: Set<string>, name: string): string {
-  const extension = extname(name)
-  const stem = name.slice(0, name.length - extension.length)
-  let candidate = name
-  for (let ordinal = 2; taken.has(candidate); ordinal += 1) candidate = `${stem}-${ordinal}${extension}`
-  taken.add(candidate)
-  return candidate
+  const extension = extname(name);
+  const stem = name.slice(0, name.length - extension.length);
+  let candidate = name;
+  for (let ordinal = 2; taken.has(candidate); ordinal += 1)
+    candidate = `${stem}-${ordinal}${extension}`;
+  taken.add(candidate);
+  return candidate;
 }
 
 /**
@@ -214,10 +216,11 @@ function claimFileName(taken: Set<string>, name: string): string {
  * @returns the absolute directory path.
  */
 function inboxDirectoryFor(msg: NormalizedMessage, workspace: string): string {
-  const sentAt = Number.isFinite(msg.createTime) && msg.createTime > 0 ? msg.createTime : Date.now()
-  const stamp = new Date(sentAt).toISOString().slice(0, 19).replace(/:/g, '')
-  const digest = createHash('sha256').update(msg.messageId).digest('hex').slice(0, 8)
-  return resolve(workspace, CHANNEL_DIRECTORY, INBOX_DIRECTORY, `${stamp}-${digest}`)
+  const sentAt =
+    Number.isFinite(msg.createTime) && msg.createTime > 0 ? msg.createTime : Date.now();
+  const stamp = new Date(sentAt).toISOString().slice(0, 19).replace(/:/g, "");
+  const digest = createHash("sha256").update(msg.messageId).digest("hex").slice(0, 8);
+  return resolve(workspace, CHANNEL_DIRECTORY, INBOX_DIRECTORY, `${stamp}-${digest}`);
 }
 
 /**
@@ -233,9 +236,11 @@ async function discardFile(path: string, report: (line: string) => void): Promis
   await unlink(path).catch((error: unknown) => {
     // Nothing there is the outcome asked for, not a failure: a download that
     // died before it created the file leaves nothing to remove.
-    if ((error as { code?: unknown } | null)?.code === 'ENOENT') return
-    report(`lark-channel: removing ${path} failed, so it stays in the workspace: ${failureDetail(error)}`)
-  })
+    if ((error as { code?: unknown } | null)?.code === "ENOENT") return;
+    report(
+      `lark-channel: removing ${path} failed, so it stays in the workspace: ${failureDetail(error)}`,
+    );
+  });
 }
 
 /**
@@ -247,7 +252,7 @@ async function discardFile(path: string, report: (line: string) => void): Promis
  * @param path - the message directory.
  */
 async function discardDirectory(path: string): Promise<void> {
-  await rmdir(path).catch(() => {})
+  await rmdir(path).catch(() => {});
 }
 
 /**
@@ -257,7 +262,7 @@ async function discardDirectory(path: string): Promise<void> {
  * @returns the note as it rides the message text.
  */
 function landedNote(landed: readonly LandedFile[]): string {
-  return `（收到 ${landed.length} 个文件，已存到工作区：\n${landed.map(file => `- ${file.path}`).join('\n')}）`
+  return `（收到 ${landed.length} 个文件，已存到工作区：\n${landed.map((file) => `- ${file.path}`).join("\n")}）`;
 }
 
 /**
@@ -276,8 +281,8 @@ export async function collectInboundFiles(
   port: InboundFilePort,
   options: InboundOptions,
 ): Promise<CollectedFiles> {
-  const resources = msg.resources.filter(isLandableResource)
-  if (resources.length === 0) return { landed: [], notes: [] }
+  const resources = msg.resources.filter(isLandableResource);
+  if (resources.length === 0) return { landed: [], notes: [] };
   if (!options.enabled) {
     // Told, not hidden: someone who attaches a log is talking about the log.
     //
@@ -288,18 +293,20 @@ export async function collectInboundFiles(
     // this switch actually costs the model is the path, and that is what it says.
     return {
       landed: [],
-      notes: [`（用户发送了 ${resources.length} 个文件，本渠道未把它们存入工作区，因此没有可读取的路径：receiveFiles 未开启）`],
-    }
+      notes: [
+        `（用户发送了 ${resources.length} 个文件，本渠道未把它们存入工作区，因此没有可读取的路径：receiveFiles 未开启）`,
+      ],
+    };
   }
 
-  const requested = inboxDirectoryFor(msg, options.workspace)
+  const requested = inboxDirectoryFor(msg, options.workspace);
   // The PROVEN directory, and what every path below is built from. Spelled and
   // canonical are two different directories whenever a link sits between them,
   // and a proof taken on one of them says nothing about the other.
-  let directory: string
+  let directory: string;
   try {
     // The transport streams into an existing directory; it does not make one.
-    await mkdir(requested, { recursive: true })
+    await mkdir(requested, { recursive: true });
     // And the directory it just made has to be PROVEN inside the workspace
     // rather than merely spelled that way. The sanitizer cannot see a symlink —
     // it judges one name, while `resolve` and `join` fold `..` and then answer
@@ -315,92 +322,96 @@ export async function collectInboundFiles(
     // `requested` after canonicalizing it would leave the same link free to be
     // swapped in between the check and the download, and the check would have
     // been about a directory nothing was written to.
-    const landing = realpathSync(requested)
-    const container = canonicalPathOf(options.workspace) ?? resolve(options.workspace)
+    const landing = realpathSync(requested);
+    const container = canonicalPathOf(options.workspace) ?? resolve(options.workspace);
     if (!isWithinContainer(landing, container)) {
-      throw new Error('the inbox directory does not resolve inside the workspace')
+      throw new Error("the inbox directory does not resolve inside the workspace");
     }
-    directory = landing
+    directory = landing;
   } catch (error) {
-    const detail = failureDetail(error)
+    const detail = failureDetail(error);
     // Nothing was downloaded, so whatever this attempt did create is an empty
     // directory nobody was promised — including one made through a link.
-    await discardDirectory(requested)
-    options.report(`lark-channel: could not create the inbox directory ${requested}: ${detail}`)
+    await discardDirectory(requested);
+    options.report(`lark-channel: could not create the inbox directory ${requested}: ${detail}`);
     return {
       landed: [],
-      notes: [`（收到 ${resources.length} 个文件，但无法在工作区创建 ${CHANNEL_DIRECTORY}/${INBOX_DIRECTORY}/：${detail}）`],
-    }
+      notes: [
+        `（收到 ${resources.length} 个文件，但无法在工作区创建 ${CHANNEL_DIRECTORY}/${INBOX_DIRECTORY}/：${detail}）`,
+      ],
+    };
   }
 
-  const landed: LandedFile[] = []
-  const skipped: string[] = []
-  const claimed = new Set<string>()
+  const landed: LandedFile[] = [];
+  const skipped: string[] = [];
+  const claimed = new Set<string>();
   // One name for the ceiling, so what the note quotes and what the loop
   // enforces cannot drift apart.
-  const messageCeiling = options.maxFileBytes * MESSAGE_BYTES_FACTOR
-  let budget = messageCeiling
+  const messageCeiling = options.maxFileBytes * MESSAGE_BYTES_FACTOR;
+  let budget = messageCeiling;
   for (const [index, resource] of resources.entries()) {
-    const fileName = claimFileName(claimed, sanitizeFileName(resource.fileName))
-    const destination = join(directory, fileName)
+    const fileName = claimFileName(claimed, sanitizeFileName(resource.fileName));
+    const destination = join(directory, fileName);
     try {
       const { contentType, bytesWritten } = await port.downloadResourceToFile(
         msg.messageId,
         resource.fileKey,
         downloadTypeOf(resource.type),
         destination,
-      )
+      );
       if (bytesWritten > options.maxFileBytes) {
-        await discardFile(destination, options.report)
+        await discardFile(destination, options.report);
         skipped.push(
-          `（文件 ${fileName} 有 ${formatBytesForChat(bytesWritten)}，`
-          + `超过单个文件上限 ${formatBytesForChat(options.maxFileBytes)}，未保存）`,
-        )
-        continue
+          `（文件 ${fileName} 有 ${formatBytesForChat(bytesWritten)}，` +
+            `超过单个文件上限 ${formatBytesForChat(options.maxFileBytes)}，未保存）`,
+        );
+        continue;
       }
       if (bytesWritten > budget) {
         // The message total is a ceiling, not a hint: the file that would break
         // it goes back off the disk, and everything behind it stays undownloaded.
-        await discardFile(destination, options.report)
+        await discardFile(destination, options.report);
         skipped.push(
-          `（单条消息总量上限 ${formatBytesForChat(messageCeiling)} 已用尽，`
-          + `还有 ${resources.length - index} 个文件未保存）`,
-        )
-        break
+          `（单条消息总量上限 ${formatBytesForChat(messageCeiling)} 已用尽，` +
+            `还有 ${resources.length - index} 个文件未保存）`,
+        );
+        break;
       }
-      budget -= bytesWritten
+      budget -= bytesWritten;
       landed.push({
         fileKey: resource.fileKey,
         type: resource.type,
         path: destination,
         bytes: bytesWritten,
-        ...contentType === undefined ? {} : { contentType },
+        ...(contentType === undefined ? {} : { contentType }),
         fileName,
-      })
+      });
     } catch (error) {
-      const detail = failureDetail(error)
+      const detail = failureDetail(error);
       // A half-streamed file is indistinguishable from a complete one once it
       // sits in the workspace, so the remains of a failed download go away.
-      await discardFile(destination, options.report)
-      options.report(`lark-channel: downloading ${fileName} of message ${msg.messageId} failed: ${detail}`)
-      skipped.push(`（文件 ${fileName} 下载失败：${detail}）`)
+      await discardFile(destination, options.report);
+      options.report(
+        `lark-channel: downloading ${fileName} of message ${msg.messageId} failed: ${detail}`,
+      );
+      skipped.push(`（文件 ${fileName} 下载失败：${detail}）`);
     }
   }
 
   // A message whose every file was refused would otherwise leave its directory
   // behind, one empty `<stamp>-<digest>/` per rejected message, accumulating in
   // exactly the directory the `.gitignore` hint sends people to look at.
-  if (landed.length === 0) await discardDirectory(directory)
+  if (landed.length === 0) await discardDirectory(directory);
 
   return {
     landed,
     notes: [
-      ...landed.length === 0 ? [] : [landedNote(landed)],
+      ...(landed.length === 0 ? [] : [landedNote(landed)]),
       ...skipped,
       // Only worth saying once something is actually sitting in the repository.
-      ...options.hintWorkspace === true && landed.length > 0
+      ...(options.hintWorkspace === true && landed.length > 0
         ? [`（提示：${CHANNEL_DIRECTORY}/ 未被 git 忽略，可加入 .gitignore）`]
-        : [],
+        : []),
     ],
-  }
+  };
 }

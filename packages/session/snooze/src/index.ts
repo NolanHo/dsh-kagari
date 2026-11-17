@@ -7,7 +7,7 @@
  * no-op.
  */
 
-export const name = 'dsh-session-snooze'
+export const name = "dsh-session-snooze";
 
 /**
  * Host-half entry point: intentionally empty.

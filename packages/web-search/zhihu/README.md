@@ -29,31 +29,33 @@ For local development, link the checkout instead: `dsh plugin --profile <profile
 - [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
 - [Dev Note](#dev-note)
 
------
+---
 
 <a id="use-this-package"></a>
+
 ## Use this package
 
 This is an **implementation** package: it registers a provider into `ctx.web`, it does not own the `ctx.web` key, and it does not register a model-facing tool (that is `@deepseek-ai/dsh-tool-web`). Like `@deepseek-ai/dsh-llm-deepseek`, it is a function/namespace plugin (`inject: ['web']`) that registers its backend, not a default-export service.
 
 ### Config
 
-| Key | Default | Meaning |
-|---|---|---|
-| `apiKey` | `$ZHIHU_ACCESS_SECRET` | Zhihu access secret. Empty/absent makes the provider unavailable. |
-| `baseURL` | `https://developer.zhihu.com` | Endpoint base; `/api/v1/content/<backend>` is appended. An unparseable value makes the provider unavailable. |
-| `count` | `5` | Per-backend result count and the fallback bound when a request carries no `maxResults`. Must be a positive integer. |
+| Key       | Default                       | Meaning                                                                                                             |
+| --------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `apiKey`  | `$ZHIHU_ACCESS_SECRET`        | Zhihu access secret. Empty/absent makes the provider unavailable.                                                   |
+| `baseURL` | `https://developer.zhihu.com` | Endpoint base; `/api/v1/content/<backend>` is appended. An unparseable value makes the provider unavailable.        |
+| `count`   | `5`                           | Per-backend result count and the fallback bound when a request carries no `maxResults`. Must be a positive integer. |
 
 ```yaml
 - id: web-search-zhihu
-  name: 'dsh-web-search-zhihu'
+  name: "dsh-web-search-zhihu"
   config:
     apiKey: !!js process.env.ZHIHU_ACCESS_SECRET
 ```
 
------
+---
 
 <a id="understand-the-implementation"></a>
+
 ## Understand the implementation
 
 <details>
@@ -65,9 +67,10 @@ Zhihu returns no generated answer, so `content` is omitted. The provider queries
 
 </details>
 
------
+---
 
 <a id="further-exploration"></a>
+
 ## Further Exploration
 
 - [Web package map](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/README.md) — the web package family and each role.
@@ -75,9 +78,10 @@ Zhihu returns no generated answer, so `content` is omitted. The provider queries
 - [dsh-tool-web](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.md) — the model-facing `web_search` and `web_fetch` tools over the seam.
 - The web capability seam design note (upstream) — why search and fetch share one provider-selection service.
 
------
+---
 
 <a id="model-experience"></a>
+
 ## Model Experience
 
 Indirectly, through [`dsh-tool-web`](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/web/tool-web/README.md), which retains this provider's `maxResults`-bounded URLs, titles, summaries, and publication dates or its exact `Zhihu search aborted`, `Zhihu search request failed: <error>`, and `Zhihu returned an unprocessable response body: <error>` failures under the consumer's error wrapper while generated answers and provider-private fields remain outside context.
@@ -90,7 +94,6 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-
 These limits define when the provider is incomplete on its own. They are current package constraints.
 
 - **An item with a blank title or URL is dropped entirely** — no portable citation to map, so fewer sources than the requested count can return.
@@ -98,6 +101,7 @@ These limits define when the provider is incomplete on its own. They are current
 - **Abort classification is error-shape-based** — only a `DOMException` named `AbortError` maps to `WEB_ABORTED`; an abort carrying a custom reason surfaces as `WEB_PROVIDER_ERROR`.
 
 <a id="dev-note"></a>
+
 ### Dev Note
 
 <details>

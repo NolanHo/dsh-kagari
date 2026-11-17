@@ -9,5 +9,5 @@
  * @returns the error's message, or its string form for a non-Error throw.
  */
 export function renderThrown(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof Error ? error.message : String(error);
 }

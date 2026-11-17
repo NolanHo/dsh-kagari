@@ -25,7 +25,7 @@ import {
   THEME_MARKER,
   THEME_STORAGE_KEY,
   resolveDeploymentChoices,
-} from './choices.ts'
+} from "./choices.ts";
 
 /**
  * Render the deployment boot script. The text is a classic script body (no
@@ -59,5 +59,5 @@ export function deploymentBootScript(): string {
   else delete root.dataset.reduceMotion
   if (choice.theme === 'default') delete root.dataset.dshTheme
   else root.dataset.dshTheme = choice.theme
-})()`
+})()`;
 }

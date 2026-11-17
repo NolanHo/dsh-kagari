@@ -16,86 +16,105 @@
  *
  * @module dsh-hub
  */
-import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Context } from 'cordis'
-import Schema from '@deepseek-ai/schemastery'
-import { hubDomainSpec, type HubStorageDomain } from './domain.ts'
-import { API_PREFIX, createHubHandler } from './routes.ts'
-import { HUB_DEFAULT_RETENTION, HubStore, type HubRetention } from './store.ts'
-import type { HubChange, HubIngest, HubIngestResult, HubItem, HubQuery, HubStatus } from './shared.ts'
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Context } from "cordis";
+import Schema from "@deepseek-ai/schemastery";
+import { hubDomainSpec, type HubStorageDomain } from "./domain.ts";
+import { API_PREFIX, createHubHandler } from "./routes.ts";
+import { HUB_DEFAULT_RETENTION, HubStore, type HubRetention } from "./store.ts";
+import type {
+  HubChange,
+  HubIngest,
+  HubIngestResult,
+  HubItem,
+  HubQuery,
+  HubStatus,
+} from "./shared.ts";
 
 /** Plugin identity for cordis rows. */
-export const name = 'dsh-hub'
+export const name = "dsh-hub";
 
 /** Deployment settings; every value has a documented default. */
 export interface Config {
   /** Bearer token adapters present on `POST /ingest`. Falls back to `DSH_HUB_TOKEN`. */
-  token?: string
+  token?: string;
   /** Retention applied on write and at startup. */
   retention?: {
     /** Entries kept per `kind`; 0 disables the cap. */
-    maxPerKind?: number
+    maxPerKind?: number;
     /** Days after which a non-unread entry is swept; 0 disables the sweep. */
-    maxAgeDays?: number
-  }
+    maxAgeDays?: number;
+  };
 }
 
 /** Schemastery schema of {@link Config}. */
 export const Config: Schema<Config> = Schema.object({
-  token: Schema.string().role('secret').description('Bearer token adapters present on POST /ingest; falls back to DSH_HUB_TOKEN.'),
+  token: Schema.string()
+    .role("secret")
+    .description("Bearer token adapters present on POST /ingest; falls back to DSH_HUB_TOKEN."),
   retention: Schema.object({
-    maxPerKind: Schema.natural().default(HUB_DEFAULT_RETENTION.maxPerKind).description('Entries kept per kind; 0 disables the cap.'),
-    maxAgeDays: Schema.natural().default(HUB_DEFAULT_RETENTION.maxAgeDays).description('Days after which a non-unread entry is swept; 0 disables the sweep.'),
-  }).default({ maxPerKind: HUB_DEFAULT_RETENTION.maxPerKind, maxAgeDays: HUB_DEFAULT_RETENTION.maxAgeDays }),
-})
+    maxPerKind: Schema.natural()
+      .default(HUB_DEFAULT_RETENTION.maxPerKind)
+      .description("Entries kept per kind; 0 disables the cap."),
+    maxAgeDays: Schema.natural()
+      .default(HUB_DEFAULT_RETENTION.maxAgeDays)
+      .description("Days after which a non-unread entry is swept; 0 disables the sweep."),
+  }).default({
+    maxPerKind: HUB_DEFAULT_RETENTION.maxPerKind,
+    maxAgeDays: HUB_DEFAULT_RETENTION.maxAgeDays,
+  }),
+});
 
 /** The service face this plugin provides as `ctx.hub`. */
 export interface HubService {
   /** Store one entry; duplicates of `(source, externalId)` return the existing one. */
-  push(input: HubIngest): Promise<HubIngestResult>
+  push(input: HubIngest): Promise<HubIngestResult>;
   /** List entries, newest first. */
-  list(query?: HubQuery): Promise<HubItem[]>
+  list(query?: HubQuery): Promise<HubItem[]>;
   /** Read entries by identity (a delivery layer re-checks state before acting). */
-  get(ids: readonly string[]): Promise<HubItem[]>
+  get(ids: readonly string[]): Promise<HubItem[]>;
   /** Move entries to a status. */
-  mark(ids: readonly string[], status: HubStatus): Promise<number>
+  mark(ids: readonly string[], status: HubStatus): Promise<number>;
   /** Observe durable changes; a delivery consumer uses this instead of watching Sessions. */
-  subscribe(listener: (change: HubChange) => void): Promise<() => void>
+  subscribe(listener: (change: HubChange) => void): Promise<() => void>;
 }
 
 /** Structural view of the host webserver row this plugin registers into. */
 interface HubWebServer {
   register(route: {
-    kind: 'prefix'
-    path: string
-    handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>
-  }): () => void
+    kind: "prefix";
+    path: string;
+    handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+  }): () => void;
 }
 
 /** Structural view of the host services this plugin injects. */
 interface HubHostServices {
-  storageDomain: HubStorageDomain
-  webServer: HubWebServer
-  on(name: 'session/event', listener: (session: HubSessionLike, event: HubSessionEventLike) => void): unknown
+  storageDomain: HubStorageDomain;
+  webServer: HubWebServer;
+  on(
+    name: "session/event",
+    listener: (session: HubSessionLike, event: HubSessionEventLike) => void,
+  ): unknown;
 }
 
 /** The Session face the append feed exposes (structural subset). */
 interface HubSessionLike {
-  readonly id: string
-  readonly header?: { readonly origin?: 'subagent' }
+  readonly id: string;
+  readonly header?: { readonly origin?: "subagent" };
 }
 
 /** One appended Session event (structural subset). */
 interface HubSessionEventLike {
-  readonly type: string
+  readonly type: string;
 }
 
-declare module 'cordis' {
+declare module "cordis" {
   interface Context {
     /** Provided by the web bundle; absent in headless profiles (loopback-only then). */
-    readonly webStartup?: { readonly trustedHosts?: readonly string[] }
+    readonly webStartup?: { readonly trustedHosts?: readonly string[] };
     /** The hub service this plugin provides. */
-    readonly hub?: HubService
+    readonly hub?: HubService;
   }
 }
 
@@ -108,56 +127,66 @@ export function apply(ctx: Context, config: Config = {}): void {
   const retention: HubRetention = {
     maxPerKind: config.retention?.maxPerKind ?? HUB_DEFAULT_RETENTION.maxPerKind,
     maxAgeDays: config.retention?.maxAgeDays ?? HUB_DEFAULT_RETENTION.maxAgeDays,
-  }
+  };
   const tokenOf = (): string | undefined => {
-    const configured = config.token ?? process.env.DSH_HUB_TOKEN
-    const trimmed = configured?.trim()
-    return trimmed === undefined || trimmed === '' ? undefined : trimmed
-  }
+    const configured = config.token ?? process.env.DSH_HUB_TOKEN;
+    const trimmed = configured?.trim();
+    return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+  };
 
   // The store is the product; the HTTP surface is optional (a headless profile
   // has no webserver, and an in-process producer still deserves a hub).
-  ctx.inject(['storageDomain'], (sctx: Context) => {
-    const services = sctx as unknown as HubHostServices
+  ctx.inject(["storageDomain"], (sctx: Context) => {
+    const services = sctx as unknown as HubHostServices;
     const ready: Promise<HubStore> = (async () => {
-      const domain = await services.storageDomain.open(hubDomainSpec)
-      const store = await HubStore.open(domain, { retention })
-      sctx.effect(() => () => { void store.close() }, 'dsh-hub.domain')
-      console.info('dsh-hub: domain open', { entries: store.size(), newestSeq: store.newestSeq })
-      const swept = await store.sweep()
-      if (swept > 0) console.info(`dsh-hub: swept ${swept} expired entries`)
-      return store
-    })()
+      const domain = await services.storageDomain.open(hubDomainSpec);
+      const store = await HubStore.open(domain, { retention });
+      sctx.effect(
+        () => () => {
+          void store.close();
+        },
+        "dsh-hub.domain",
+      );
+      console.info("dsh-hub: domain open", { entries: store.size(), newestSeq: store.newestSeq });
+      const swept = await store.sweep();
+      if (swept > 0) console.info(`dsh-hub: swept ${swept} expired entries`);
+      return store;
+    })();
     // A failed open must not take the host down; every route reports
     // `unavailable` instead until the domain is there.
-    ready.catch(error => { console.warn('dsh-hub: store unavailable', error) })
+    ready.catch((error) => {
+      console.warn("dsh-hub: store unavailable", error);
+    });
 
     const handler = createHubHandler({
       store: () => ready,
       token: tokenOf,
-      trustedHosts: () => sctx.get('webStartup')?.trustedHosts ?? [],
-    })
-    sctx.inject(['webServer'], (wctx: Context) => {
-      const web = (wctx as unknown as HubHostServices).webServer
-      wctx.effect(() => web.register({ kind: 'prefix', path: API_PREFIX, handler }), 'dsh-hub.routes')
-    })
+      trustedHosts: () => sctx.get("webStartup")?.trustedHosts ?? [],
+    });
+    sctx.inject(["webServer"], (wctx: Context) => {
+      const web = (wctx as unknown as HubHostServices).webServer;
+      wctx.effect(
+        () => web.register({ kind: "prefix", path: API_PREFIX, handler }),
+        "dsh-hub.routes",
+      );
+    });
     // Consumption path: a human message in the Session behind an entry means
     // the human is there, so the linked entries settle themselves. Subagent
     // children never drive this — the human only ever sees top-level Sessions.
     sctx.effect(() => {
       const listener = (session: HubSessionLike, event: HubSessionEventLike): void => {
-        if (event.type !== 'user/message') return
-        if (session.header?.origin === 'subagent') return
-        void ready.then(async store => store.markBySession(session.id)).catch(() => undefined)
-      }
-      return services.on('session/event', listener) as () => void
-    }, 'dsh-hub.consumption')
-    sctx.provide('hub', {
+        if (event.type !== "user/message") return;
+        if (session.header?.origin === "subagent") return;
+        void ready.then(async (store) => store.markBySession(session.id)).catch(() => undefined);
+      };
+      return services.on("session/event", listener) as () => void;
+    }, "dsh-hub.consumption");
+    sctx.provide("hub", {
       push: async (input: HubIngest) => (await ready).ingest(input),
       list: async (query: HubQuery = {}) => (await ready).list(query),
       get: async (ids: readonly string[]) => (await ready).getMany(ids),
       mark: async (ids: readonly string[], status: HubStatus) => (await ready).mark(ids, status),
       subscribe: async (listener: (change: HubChange) => void) => (await ready).subscribe(listener),
-    } satisfies HubService)
-  })
+    } satisfies HubService);
+  });
 }

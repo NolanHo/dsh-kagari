@@ -2,8 +2,17 @@
   "name": "dsh-session-snooze",
   "version": "0.2.0",
   "description": "DSH web plugin: set and clear a per-session reminder deferral (1h/8h/1d/3d or a custom length) from the session row's ⋯ menu. Expiry is silent.",
-  "type": "module",
   "license": "MIT",
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "lib/types/**/*.d.ts",
+    "src",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
   "exports": {
@@ -17,26 +26,6 @@
     },
     "./package.json": "./package.json"
   },
-  "engines": {
-    "node": ">=20"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web"
-    }
-  },
-  "files": [
-    "lib/index.js",
-    "lib/client.js",
-    "lib/types/**/*.d.ts",
-    "src",
-    "cordis.patch.yml",
-    "README.md",
-    "LICENSE"
-  ],
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",
     "typecheck": "tsc --noEmit",
@@ -52,5 +41,16 @@
     "tsdown": "^0.22.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
   }
 }

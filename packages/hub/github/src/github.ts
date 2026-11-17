@@ -5,7 +5,7 @@
  *
  * @module dsh-hub-github/github
  */
-import type { GhComment, GhThread } from './filter.ts'
+import type { GhComment, GhThread } from "./filter.ts";
 
 /** Failure carrying the HTTP status, so the caller can tell rate limits from outages. */
 export class GithubHttpError extends Error {
@@ -13,9 +13,12 @@ export class GithubHttpError extends Error {
    * @param status - HTTP status.
    * @param message - response text or transport message.
    */
-  constructor(readonly status: number, message: string) {
-    super(`GitHub answered ${String(status)}: ${message}`)
-    this.name = 'GithubHttpError'
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(`GitHub answered ${String(status)}: ${message}`);
+    this.name = "GithubHttpError";
   }
 }
 
@@ -27,7 +30,7 @@ export class GithubClient {
    */
   constructor(
     private readonly token: string,
-    private readonly apiBase = 'https://api.github.com',
+    private readonly apiBase = "https://api.github.com",
   ) {}
 
   /**
@@ -38,15 +41,15 @@ export class GithubClient {
    */
   async thread(repo: string, number: number): Promise<GhThread | undefined> {
     const raw = await this.request<{
-      number: number
-      title: string
-      state: string
-      html_url: string
-      user?: { login?: string; type?: string }
-      closed_at?: string | null
-      pull_request?: { merged_at?: string | null }
-    }>(`/repos/${repo}/issues/${String(number)}`)
-    if (raw === undefined) return undefined
+      number: number;
+      title: string;
+      state: string;
+      html_url: string;
+      user?: { login?: string; type?: string };
+      closed_at?: string | null;
+      pull_request?: { merged_at?: string | null };
+    }>(`/repos/${repo}/issues/${String(number)}`);
+    if (raw === undefined) return undefined;
     return {
       number: raw.number,
       title: raw.title,
@@ -55,7 +58,7 @@ export class GithubClient {
       ...(raw.user === undefined ? {} : { user: raw.user }),
       closed_at: raw.closed_at ?? null,
       merged_at: raw.pull_request?.merged_at ?? null,
-    }
+    };
   }
 
   /**
@@ -66,8 +69,12 @@ export class GithubClient {
    * @returns the comments.
    */
   async issueComments(repo: string, number: number, since: string): Promise<GhComment[]> {
-    const query = since === '' ? '' : `?since=${encodeURIComponent(since)}&per_page=100`
-    return await this.request<GhComment[]>(`/repos/${repo}/issues/${String(number)}/comments${query}`) ?? []
+    const query = since === "" ? "" : `?since=${encodeURIComponent(since)}&per_page=100`;
+    return (
+      (await this.request<GhComment[]>(
+        `/repos/${repo}/issues/${String(number)}/comments${query}`,
+      )) ?? []
+    );
   }
 
   /**
@@ -78,8 +85,12 @@ export class GithubClient {
    * @returns the comments.
    */
   async reviewComments(repo: string, number: number, since: string): Promise<GhComment[]> {
-    const query = since === '' ? '' : `?since=${encodeURIComponent(since)}&per_page=100`
-    return await this.request<GhComment[]>(`/repos/${repo}/pulls/${String(number)}/comments${query}`) ?? []
+    const query = since === "" ? "" : `?since=${encodeURIComponent(since)}&per_page=100`;
+    return (
+      (await this.request<GhComment[]>(
+        `/repos/${repo}/pulls/${String(number)}/comments${query}`,
+      )) ?? []
+    );
   }
 
   /**
@@ -88,21 +99,22 @@ export class GithubClient {
    * @returns the repository fact, or undefined when it cannot be read.
    */
   async repository(repo: string): Promise<{ full_name: string; private: boolean } | undefined> {
-    return await this.request<{ full_name: string; private: boolean }>(`/repos/${repo}`)
+    return await this.request<{ full_name: string; private: boolean }>(`/repos/${repo}`);
   }
 
   private async request<T>(path: string): Promise<T | undefined> {
     const response = await fetch(`${this.apiBase}${path}`, {
       headers: {
-        accept: 'application/vnd.github+json',
+        accept: "application/vnd.github+json",
         authorization: `Bearer ${this.token}`,
-        'user-agent': 'dsh-hub-github',
-        'x-github-api-version': '2022-11-28',
+        "user-agent": "dsh-hub-github",
+        "x-github-api-version": "2022-11-28",
       },
       signal: AbortSignal.timeout(15_000),
-    })
-    if (response.status === 404) return undefined
-    if (!response.ok) throw new GithubHttpError(response.status, (await response.text()).slice(0, 200))
-    return await response.json() as T
+    });
+    if (response.status === 404) return undefined;
+    if (!response.ok)
+      throw new GithubHttpError(response.status, (await response.text()).slice(0, 200));
+    return (await response.json()) as T;
   }
 }

@@ -9,26 +9,25 @@
  * @module dsh-lark-channel/commands
  */
 
-import type { HostAgent, HostCommands } from './host.ts'
-import { GET_COMMAND } from './outbound-file.ts'
-import { SESSIONS_COMMAND } from './sessions.ts'
-import { CD_COMMAND, WS_COMMAND } from './workspace.ts'
-import { MODEL_COMMAND } from './model.ts'
-import { STATUS_COMMAND } from './status.ts'
-import { NEW_COMMAND } from './epoch.ts'
+import type { HostAgent, HostCommands } from "./host.ts";
+import { GET_COMMAND } from "./outbound-file.ts";
+import { SESSIONS_COMMAND } from "./sessions.ts";
+import { CD_COMMAND, WS_COMMAND } from "./workspace.ts";
+import { MODEL_COMMAND } from "./model.ts";
+import { STATUS_COMMAND } from "./status.ts";
+import { NEW_COMMAND } from "./epoch.ts";
 
 /** Cancel the running turn. Not a host command: cancellation is an agent method. */
-export const STOP_COMMAND = 'stop'
+export const STOP_COMMAND = "stop";
 
 /** List what this chat accepts. Not a host command: the list is per surface. */
-export const HELP_COMMAND = 'help'
-
+export const HELP_COMMAND = "help";
 
 /** The cause recorded when a chat cancels its own turn. */
-const CANCEL_CAUSE = 'user'
+const CANCEL_CAUSE = "user";
 
 /** Leading slash plus the command name, the only part this module parses. */
-const COMMAND_LINE = /^\/([a-zA-Z][\w-]*)/
+const COMMAND_LINE = /^\/([a-zA-Z][\w-]*)/;
 
 /**
  * The command one line names, if it names one.
@@ -36,7 +35,7 @@ const COMMAND_LINE = /^\/([a-zA-Z][\w-]*)/
  * @returns the lowercase name without its slash, or undefined for prose.
  */
 export function commandName(text: string): string | undefined {
-  return COMMAND_LINE.exec(text.trimStart())?.[1]?.toLowerCase()
+  return COMMAND_LINE.exec(text.trimStart())?.[1]?.toLowerCase();
 }
 
 /**
@@ -45,15 +44,15 @@ export function commandName(text: string): string | undefined {
  * @returns whether it opens with a slash and names something.
  */
 export function isCommandLine(text: string): boolean {
-  return commandName(text) !== undefined
+  return commandName(text) !== undefined;
 }
 
 /** What a command line did, for the chat to report. */
 export interface CommandOutcome {
   /** Text to send back, empty when the command's own events already tell the story. */
-  readonly reply: string
+  readonly reply: string;
   /** Whether the line resolved at all; an unresolved one is a typo worth naming. */
-  readonly resolved: boolean
+  readonly resolved: boolean;
 }
 
 /**
@@ -73,10 +72,11 @@ export function helpText(commands: HostCommands | undefined, agent: HostAgent): 
     `\`/${NEW_COMMAND}\` — 开一个新会话，清空上下文`,
     `\`/${SESSIONS_COMMAND}\` — 列出可接续的会话，点一行就切过去`,
     `\`/${HELP_COMMAND}\` — 显示这条帮助`,
-  ]
-  const hosted = (commands?.list(agent) ?? [])
-    .map(descriptor => `\`/${descriptor.name}\` — ${descriptor.description}`)
-  return ['**可用命令**', ...hosted, ...own].join('\n')
+  ];
+  const hosted = (commands?.list(agent) ?? []).map(
+    (descriptor) => `\`/${descriptor.name}\` — ${descriptor.description}`,
+  );
+  return ["**可用命令**", ...hosted, ...own].join("\n");
 }
 
 /**
@@ -98,24 +98,25 @@ export async function runCommandLine(
   commands: HostCommands | undefined,
   signal: AbortSignal,
 ): Promise<CommandOutcome> {
-  const trimmed = line.trimStart()
-  const name = commandName(trimmed) ?? ''
+  const trimmed = line.trimStart();
+  const name = commandName(trimmed) ?? "";
   if (name === STOP_COMMAND) {
-    agent.cancel(CANCEL_CAUSE)
-    return { reply: '⏹ 已停止当前任务。', resolved: true }
+    agent.cancel(CANCEL_CAUSE);
+    return { reply: "⏹ 已停止当前任务。", resolved: true };
   }
   if (name === HELP_COMMAND) {
-    return { reply: helpText(commands, agent), resolved: true }
+    return { reply: helpText(commands, agent), resolved: true };
   }
   if (commands === undefined) {
-    return { reply: `⚠️ 本部署没有组合命令运行时，\`/${name}\` 无法执行。`, resolved: false }
+    return { reply: `⚠️ 本部署没有组合命令运行时，\`/${name}\` 无法执行。`, resolved: false };
   }
-  const execution = await commands.execute(agent, trimmed, signal)
+  const execution = await commands.execute(agent, trimmed, signal);
   if (execution === undefined) {
-    return { reply: `⚠️ 未知命令 \`/${name}\`。\n\n${helpText(commands, agent)}`, resolved: false }
+    return { reply: `⚠️ 未知命令 \`/${name}\`。\n\n${helpText(commands, agent)}`, resolved: false };
   }
-  const { result } = execution
-  if (result.kind === 'error') return { reply: `⚠️ \`/${name}\` 执行失败：${result.text}`, resolved: true }
+  const { result } = execution;
+  if (result.kind === "error")
+    return { reply: `⚠️ \`/${name}\` 执行失败：${result.text}`, resolved: true };
   // A command whose own session events carry the story needs no echo.
-  return { reply: result.text ?? '', resolved: true }
+  return { reply: result.text ?? "", resolved: true };
 }

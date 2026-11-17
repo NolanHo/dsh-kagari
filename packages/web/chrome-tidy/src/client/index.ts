@@ -6,12 +6,12 @@
  * The plugin consumes no service and no platform module: it decorates the
  * rendered DOM and ships its own stylesheet. The card lives in tidy.ts.
  */
-import type { Context } from '@deepseek-ai/cordis'
-import { liveLabels } from './labels.ts'
-import { installTidy } from './tidy.ts'
+import type { Context } from "@deepseek-ai/cordis";
+import { liveLabels } from "./labels.ts";
+import { installTidy } from "./tidy.ts";
 
 /** No service is required: the decoration is pure DOM work. */
-export const inject = []
+export const inject = [];
 
 /**
  * Activate the decoration for this document.
@@ -24,6 +24,6 @@ export const inject = []
 export function apply(ctx: Context): void {
   ctx.effect(
     () => installTidy(document, { labels: liveLabels() }),
-    'dsh-chrome-tidy: chrome decorations',
-  )
+    "dsh-chrome-tidy: chrome decorations",
+  );
 }

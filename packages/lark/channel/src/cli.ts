@@ -6,6 +6,6 @@
  * @module dsh-lark-channel/cli
  */
 
-import { main } from './provision.ts'
+import { main } from "./provision.ts";
 
-await main(process.argv.slice(2))
+await main(process.argv.slice(2));

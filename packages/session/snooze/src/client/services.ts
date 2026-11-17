@@ -9,12 +9,12 @@
  * fails at runtime instead of compiling against a type the deployed build does
  * not carry.
  */
-import type { ReactNode } from 'react'
+import type { ReactNode } from "react";
 
 /** The slice of the client locale service this plugin binds. */
 export interface LocaleServiceLike {
-  getSnapshot(): { active: string }
-  register(namespace: string, dictionaries: Record<string, Record<string, string>>): () => void
+  getSnapshot(): { active: string };
+  register(namespace: string, dictionaries: Record<string, Record<string, string>>): () => void;
 }
 
 /** A bare snapshot source: the currency of a registration's `hooks` compartment. */
@@ -22,38 +22,38 @@ export interface SnapshotSourceLike<T> {
   /**
    * @returns the current snapshot; the same reference until the next change.
    */
-  getSnapshot(): T
+  getSnapshot(): T;
   /**
    * @param listener - the change callback.
    * @returns the unsubscribe function.
    */
-  subscribe(listener: () => void): () => void
+  subscribe(listener: () => void): () => void;
 }
 
 /** One session row as far as a written record is concerned. */
 export interface SessionSummaryLike {
   /** The session's last human-input timestamp (epoch ms). */
-  updatedAt: number
+  updatedAt: number;
 }
 
 /** The session-list snapshot this plugin's rows read. */
 export interface SessionListStateLike {
   /** The listed rows by session id. */
-  byId: Readonly<Record<string, SessionSummaryLike | undefined>>
+  byId: Readonly<Record<string, SessionSummaryLike | undefined>>;
 }
 
 /** The client sessions service slice this plugin calls. */
 export interface SessionsServiceLike {
   /** The list feed: the `updatedAt` a written record must observe, as a live source. */
-  list: SnapshotSourceLike<SessionListStateLike>
+  list: SnapshotSourceLike<SessionListStateLike>;
 }
 
 /** One slot registration: the options this plugin uses. */
 export interface SlotEntryLike {
-  readonly name: string
-  readonly id: string
-  readonly order: number
-  readonly inject?: () => Record<string, unknown>
+  readonly name: string;
+  readonly id: string;
+  readonly order: number;
+  readonly inject?: () => Record<string, unknown>;
 }
 
 /** The client slots registry slice this plugin calls. */
@@ -66,11 +66,11 @@ export interface SlotsServiceLike {
    * @param install - creates the contribution disposer, or a generator of them
    *   to install several transactionally.
    */
-  inject(key: string, install: () => unknown): void
+  inject(key: string, install: () => unknown): void;
   /**
    * @param entry - the registration options.
    * @param component - the row or overlay the entry renders.
    * @returns the disposer removing the contribution.
    */
-  register<P extends object>(entry: SlotEntryLike, component: (props: P) => ReactNode): () => void
+  register<P extends object>(entry: SlotEntryLike, component: (props: P) => ReactNode): () => void;
 }

@@ -12,79 +12,76 @@
  *   erased before resolution, which is how the emitted `.d.ts` keeps exact
  *   theme types).
  */
-import type { UserConfig } from 'tsdown'
-import { builtinModules } from 'node:module'
+import type { UserConfig } from "tsdown";
+import { builtinModules } from "node:module";
 
-const NODE_BUILTINS = new Set([
-  ...builtinModules,
-  ...builtinModules.map(id => `node:${id}`),
-])
+const NODE_BUILTINS = new Set([...builtinModules, ...builtinModules.map((id) => `node:${id}`)]);
 
 /** Platform module-table entries the client factory resolves at runtime (none). */
-const CLIENT_EXTERNALS: readonly string[] = []
+const CLIENT_EXTERNALS: readonly string[] = [];
 
 /** Client-bundle purity gate: no upstream value import may enter the bundle. */
 const purityGate = {
-  name: 'dsh-deployment-skin-client-purity',
+  name: "dsh-deployment-skin-client-purity",
   resolveId(source: string) {
     if (NODE_BUILTINS.has(source)) {
       throw new Error(
         `client bundle purity: Node builtin "${source}" cannot run in the browser module table`,
-      )
+      );
     }
-    if (!source.startsWith('@deepseek-ai/')) return null
-    if (CLIENT_EXTERNALS.includes(source)) return null
+    if (!source.startsWith("@deepseek-ai/")) return null;
+    if (CLIENT_EXTERNALS.includes(source)) return null;
     throw new Error(
       `client bundle purity: "${source}" is not a platform module (CLIENT_EXTERNALS) — value imports are forbidden; collaborate through cordis services`,
-    )
+    );
   },
-}
+};
 
 const define = {
-  'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-  'import.meta.env.MODE': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-  'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
-  'import.meta.resolve': 'undefined',
-}
+  "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production"),
+  "import.meta.env.MODE": JSON.stringify(process.env.NODE_ENV ?? "production"),
+  "import.meta.env": JSON.stringify({ MODE: process.env.NODE_ENV ?? "production" }),
+  "import.meta.resolve": "undefined",
+};
 
 const client: UserConfig = {
-  entry: { client: 'src/client/index.ts' },
-  outDir: 'lib',
-  format: 'cjs',
-  platform: 'browser',
+  entry: { client: "src/client/index.ts" },
+  outDir: "lib",
+  format: "cjs",
+  platform: "browser",
   dts: false,
   sourcemap: true,
   clean: false,
   external: [...CLIENT_EXTERNALS],
   define,
   inputOptions: {
-    resolve: { conditionNames: ['browser', 'import', 'require', 'default'] },
+    resolve: { conditionNames: ["browser", "import", "require", "default"] },
   },
   noExternal: (id: string) => (CLIENT_EXTERNALS.includes(id) ? undefined : true),
   plugins: [purityGate],
   outputOptions: {
-    entryFileNames: 'client.js',
+    entryFileNames: "client.js",
     banner: 'window.__ModuleLoader__.load({ id: "dsh-deployment-skin", factory: (require) => {',
-    footer: 'return module.exports; } });',
-    intro: 'var module = { exports: {} }; var exports = module.exports;',
+    footer: "return module.exports; } });",
+    intro: "var module = { exports: {} }; var exports = module.exports;",
     codeSplitting: false,
   },
-}
+};
 
 const host: UserConfig = {
-  entry: { index: 'src/index.ts' },
-  outDir: 'lib',
-  format: 'esm',
-  platform: 'node',
+  entry: { index: "src/index.ts" },
+  outDir: "lib",
+  format: "esm",
+  platform: "node",
   dts: false,
   sourcemap: true,
   clean: false,
-  external: [/^node:/, 'cordis', /^@deepseek-ai\//],
+  external: [/^node:/, "cordis", /^@deepseek-ai\//],
   define,
   outputOptions: {
-    entryFileNames: 'index.js',
+    entryFileNames: "index.js",
     codeSplitting: false,
   },
-}
+};
 
-export default [host, client]
+export default [host, client];

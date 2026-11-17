@@ -7,7 +7,7 @@
 # defaults (the API key is read from the environment when omitted).
 - insert:
     - id: web-search-brave
-      name: 'dsh-web-search-brave'
+      name: "dsh-web-search-brave"
       config:
         # Brave API key. Falls back to `$BRAVE_API_KEY`; empty makes the
         # provider unavailable.
