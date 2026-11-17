@@ -336,9 +336,13 @@ function commandOutput() {
 }
 
 async function executeLocal(ctx, exec, argv, options) {
+  const cwd =
+    exec.agent === undefined
+      ? process.cwd()
+      : await ctx.workingDirectory.ensure(exec.agent, exec.signal);
   const spec = ctx.shell.resolve({
     command: [options.binary, ...argv].map(quote).join(" "),
-    workdir: process.cwd(),
+    workdir: cwd,
     dshEnv: {},
     timeoutMs: options.timeoutMs,
     onExpiry: "kill",
