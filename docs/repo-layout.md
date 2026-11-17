@@ -22,16 +22,14 @@ manifest, sources, assets, tests, and README.
 
 ## Package boundaries
 
-| Directory                      | Package                | Role                                                                                                                |
-| ------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `packages/bundles/kagari/`     | `dsh-kagari`           | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
-| `packages/subagent/agentport/` | `dsh-agentport`        | External-provider implementation and its bundle patch.                                                              |
-| `packages/web-search/*`        | `dsh-web-search-*`     | Search providers registered into `ctx.web`.                                                                         |
-| `packages/hub/*`               | `dsh-hub*`             | Inbox host, Session ingestion, and GitHub watch.                                                                    |
-| `packages/lark/*`              | `dsh-lark-*`           | Lark channel, reactor, and reporter packages.                                                                       |
-| `packages/memory/*`            | `dsh-memory-hindsight` | Long-term memory package.                                                                                           |
-| `packages/session/*`           | `dsh-session-*`        | Session archive, index, and snooze packages.                                                                        |
-| `packages/web/*`               | `dsh-*`                | Web UI, PWA push, deployment skin, and auth bypass packages.                                                        |
+| Directory                      | Package            | Role                                                                                                                |
+| ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `packages/bundles/kagari/`     | `dsh-kagari`       | The kagari preset bundle: `src/`, `presets/kagari/`, `tests/`, `cordis.patch.yml`, README, and its historical SPEC. |
+| `packages/subagent/agentport/` | `dsh-agentport`    | External-provider implementation and its bundle patch.                                                              |
+| `packages/web-search/*`        | `dsh-web-search-*` | Search providers registered into `ctx.web`.                                                                         |
+| `packages/hub/*`               | `dsh-hub*`         | Inbox host, Session ingestion, and GitHub watch.                                                                    |
+| `packages/session/*`           | `dsh-session-*`    | Session archive, index, and snooze packages.                                                                        |
+| `packages/web/*`               | `dsh-*`            | Web UI, PWA push, deployment skin, and auth bypass packages.                                                        |
 
 The `eng` and `research` bundles were removed after their session corpus was
 migrated to `standard`; the production profile no longer links either bundle.
@@ -45,6 +43,12 @@ migrated to `standard`; the production profile no longer links either bundle.
   - `test` runs every package's test script;
   - `build` runs every package's build script;
   - `typecheck` runs every package's typecheck script.
+- `tools/` owns the repository gates: `check-surface.mjs` compares the derived
+  host surface with `tools/dsh-surface.json`, `check-versions.mjs` enforces the
+  tested DSH release and range, `check-docs.mjs` checks links and package
+  indexes, `check-deps.mjs` checks runtime imports, `check-locale.mjs` checks
+  bilingual dictionaries, and `check-assembly.mjs` checks bundle/preset row
+  invariants. `pnpm run check:repo` runs all six.
 - Root `README.md` is the repository index. The kagari bundle README lives at
   `packages/bundles/kagari/README.md`.
 - Every TypeScript package builds to an ignored `lib/`; no generated output is
@@ -77,6 +81,10 @@ migrated to `standard`; the production profile no longer links either bundle.
 ## Acceptance
 
 - `pnpm install --frozen-lockfile` succeeds from a clean checkout.
+- `pnpm run check:repo` passes: the host surface matches its snapshot, every
+  host dependency uses the tested DSH release and range, documentation and
+  package indexes resolve, runtime imports are declared, locale keys agree, and
+  the recorded bundle/preset compositions are unchanged.
 - `pnpm test` runs the kagari `node:test` suite and the AgentPort Vitest suite
   from their package scripts; all tests pass.
 - `pnpm build` builds AgentPort and every TypeScript capability package;

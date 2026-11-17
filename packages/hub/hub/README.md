@@ -31,8 +31,8 @@ dsh plugin --profile web add link:/root/code/dsh-kagari/packages/hub/hub
 
 生产者在旁边装配，二者都只依赖 hub 的投递面：
 
-- [`dsh-hub-session`](../hub-session/README.md)：Session 事件 → 收件箱
-- [`dsh-hub-github`](../hub-github/README.md)：GitHub 线程 → 收件箱
+- [`dsh-hub-session`](../session/README.md)：Session 事件 → 收件箱
+- [`dsh-hub-github`](../github/README.md)：GitHub 线程 → 收件箱
 
 装完重启 dsh。
 

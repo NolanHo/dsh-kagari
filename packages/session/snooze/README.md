@@ -32,8 +32,8 @@
 ## 安装
 
 ```sh
-# 需要自带该槽位的构建：dsh-v0.1.7-rc.1 及以上（更早的 fork 构建没有这个槽位）
-dsh plugin --profile web add link:/path/to/packages/session-snooze
+# 需要自带该槽位的构建：dsh-v0.2.2-rc.2（更早的 fork 构建没有这个槽位）
+dsh plugin --profile web add link:/path/to/packages/session/snooze
 ```
 
 组合（`dsh.profile.bundles`）变化后需要重启 dsh；之后只改 client 半时刷新页面即可。
@@ -52,7 +52,7 @@ dsh plugin --profile web add link:/path/to/packages/session-snooze
 - 记录在浏览器 `localStorage`：换浏览器或清 storage 会丢；多标签写入合并但不实时同步；
 - v1 的「到期重新亮起」提醒已按需求移除；若之后想要行内标记/提醒，需要在宿主 UI 里再加一块行渲染补丁；
 - 语言切换后菜单文案在下一次渲染时跟随；
-- 客户端产物 require 的 `MenuItemButton` 从 `@deepseek-ai/dsh-client-ui-primitives@0.1.7-rc.1` 起才有；在更早的构建上槽位本身也不存在，因此菜单行不渲染（不会报错），但也没有任何入口；
+- 客户端产物 require 的 `MenuItemButton` 从 `@deepseek-ai/dsh-client-ui-primitives@0.2.2-rc.2` 起才有；在更早的构建上槽位本身也不存在，因此菜单行不渲染（不会报错），但也没有任何入口；
 - 菜单行的可见性由注册项的 `hooks` 驱动，没有针对组件的单测：组件只做 `cancelApplies` 的分支，规则本身由纯函数测试覆盖。
 
 ## 开发
@@ -61,4 +61,4 @@ dsh plugin --profile web add link:/path/to/packages/session-snooze
 pnpm install && pnpm test && pnpm typecheck && pnpm build
 ```
 
-契约与验收记录见仓库 `docs/plans/2026-09-22-session-snooze-v2.md`（v1 的旧契约保留在同目录，已被取代）。
+契约与验收记录随该包的来源仓库保留（本工作区未携带那份规划文档）。

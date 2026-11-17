@@ -17,7 +17,14 @@
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "oxlint .",
     "fmt": "oxfmt .",
-    "fmt:check": "oxfmt --check ."
+    "fmt:check": "oxfmt --check .",
+    "check:surface": "node tools/check-surface.mjs",
+    "check:versions": "node tools/check-versions.mjs",
+    "check:docs": "node tools/check-docs.mjs",
+    "check:deps": "node tools/check-deps.mjs",
+    "check:locale": "node tools/check-locale.mjs",
+    "check:assembly": "node tools/check-assembly.mjs",
+    "check:repo": "pnpm run check:surface && pnpm run check:versions && pnpm run check:docs && pnpm run check:deps && pnpm run check:locale && pnpm run check:assembly"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

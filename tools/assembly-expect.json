@@ -1,0 +1,46 @@
+{
+  "packages/bundles/kagari/cordis.patch.yml": {
+    "disabled": [
+      "compaction-basic",
+      "goal",
+      "goal-round-driver",
+      "command-goal",
+      "tool-goal",
+      "ui-goal"
+    ],
+    "insert": ["kagari", "kagari-wake-supervisor", "kagari-compaction", "dsh-better-goal"]
+  },
+  "packages/bundles/kagari/presets/kagari/agent.cordis.yml": {
+    "rows": [
+      "persona",
+      "agent-instructions",
+      "kagari-discipline",
+      "tool-bash",
+      "tool-pwsh",
+      "tool-fs",
+      "tool-fs-search",
+      "tool-jobs",
+      "tool-schedule",
+      "skill-filesystem",
+      "tool-skill",
+      "kagari-goal-prompt",
+      "planning",
+      "kagari-worklog-guard",
+      "kagari-spawn",
+      "kagari-control",
+      "kagari-read",
+      "kagari-wake",
+      "kagari-heartbeat",
+      "kagari-runner",
+      "admission",
+      "kagari-notify",
+      "workflows",
+      "tool-ask-user",
+      "tool-todo",
+      "tool-web",
+      "kagari-web-search",
+      "present",
+      "compaction"
+    ]
+  }
+}

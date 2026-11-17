@@ -1,0 +1,7 @@
+{
+  "packages/web/deployment-skin/README.md": {
+    "packages/client/web/src/fork/deployment-theme.ts": "upstream harness source path, not this workspace",
+    "packages/client/web/src/fork/themes.css": "upstream harness source path, not this workspace",
+    "packages/client/web/src/fork/reduce-motion.ts": "upstream harness source path, not this workspace"
+  }
+}

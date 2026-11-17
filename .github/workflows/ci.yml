@@ -26,6 +26,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm peers check
+      - run: pnpm run check:repo
       - run: pnpm lint
       - run: pnpm fmt:check
       - run: pnpm test

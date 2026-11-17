@@ -122,7 +122,7 @@ flowchart TB
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `0.2.2-rc.2`。包本身 `private: true`，尚未发布 npm。
+需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.2 <0.2.3`（测试基线 `0.2.2-rc.2`）。包本身 `private: true`，尚未发布 npm。
 
 ```sh
 # 根 workspace 安装会同时构建 AgentPort 的 lib/（lib/ 不入库）

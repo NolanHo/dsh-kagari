@@ -6,16 +6,14 @@ installable bundle and capability package lives under `packages/`.
 
 ## Packages
 
-| Family            | Directory                                                              | Packages                                                                                          |
-| ----------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| KAGARI bundle     | [`packages/bundles/kagari`](packages/bundles/kagari/README.md)         | `dsh-kagari`                                                                                      |
-| Subagent provider | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | `dsh-agentport`                                                                                   |
-| Search backends   | `packages/web-search/*`                                                | `dsh-web-search-academic`, `dsh-web-search-bocha`, `dsh-web-search-brave`, `dsh-web-search-zhihu` |
-| Inbox             | `packages/hub/*`                                                       | `dsh-hub`, `dsh-hub-session`, `dsh-hub-github`                                                    |
-| Lark              | `packages/lark/*`                                                      | `dsh-lark-channel`, `dsh-lark-reactor`, `dsh-lark-reporter`                                       |
-| Memory            | `packages/memory/*`                                                    | `dsh-memory-hindsight`                                                                            |
-| Session           | `packages/session/*`                                                   | `dsh-session-controller-archive`, `dsh-session-index`, `dsh-session-snooze`                       |
-| Web UI            | `packages/web/*`                                                       | `dsh-chrome-tidy`, `dsh-deployment-skin`, `dsh-pwa-push`, `dsh-web-auth-bypass`                   |
+| Family            | Directory                                                              | Packages                                                                        |
+| ----------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| KAGARI bundle     | [`packages/bundles/kagari`](packages/bundles/kagari/README.md)         | `dsh-kagari`                                                                    |
+| Subagent provider | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | `dsh-agentport`                                                                 |
+| Search backends   | `packages/web-search/*`                                                | `dsh-web-search-academic`, `dsh-web-search-brave`, `dsh-web-search-zhihu`       |
+| Inbox             | `packages/hub/*`                                                       | `dsh-hub`, `dsh-hub-session`, `dsh-hub-github`                                  |
+| Session           | `packages/session/*`                                                   | `dsh-session-controller-archive`, `dsh-session-index`, `dsh-session-snooze`     |
+| Web UI            | `packages/web/*`                                                       | `dsh-chrome-tidy`, `dsh-deployment-skin`, `dsh-pwa-push`, `dsh-web-auth-bypass` |
 
 Every package keeps its own README, license, tests, and `cordis.patch.yml`.
 Package names and versions are unchanged.
@@ -43,7 +41,8 @@ pnpm build      # every package's build script
 pnpm typecheck  # every package's typecheck script
 pnpm lint       # oxlint
 pnpm fmt        # oxfmt
-just check      # frozen install + peers + lint + test + build + typecheck
+pnpm check:repo # host surface, versions, docs, imports, locale, assembly
+just check      # frozen install + peers + repo checks + lint + test + build + typecheck
 ```
 
 `pnpm test` fans out to every package test: kagari uses `node:test`, the
