@@ -1,11 +1,11 @@
 /**
- * `kagari-notify` — default job observation and notification redirection.
+ * `kagari-job-watchdog` — default job watchdog.
  *
  * Every job owned by this composition gets a policy when it is registered, so
  * the model does not have to opt in: a job it forgets is still observed. The
  * policy carries the expected lifetime (`durationMs`) and longest silence
  * (`quietMs`); both use the deployment defaults until the model declares
- * `expect` on the `bash` call or overrides them with `job_notify`.
+ * `expect` on the `bash` call or overrides them with `job_watchdog`.
  *
  * Triggers:
  * - output: unread chars/lines threshold, or a keyword match;
@@ -23,7 +23,7 @@
  * model's consuming cursor.
  */
 
-export const name = "kagari-notify";
+export const name = "kagari-job-watchdog";
 
 export const inject = ["tools", "jobs", "agents"];
 
@@ -184,7 +184,7 @@ function buildNotice(policy, job, trigger) {
     id: crypto.randomUUID(),
     content: [{ type: "text", text }],
     source: {
-      kind: "plugin:kagari-notify",
+      kind: "plugin:kagari-job-watchdog",
       form: "notice",
       summary: `kagari job ${job.id}: ${trigger}`,
     },
@@ -495,7 +495,7 @@ export function apply(ctx, config = {}) {
           policies.delete(event.job.id);
         }
       }),
-    "kagari-notify.events",
+    "kagari-job-watchdog.events",
   );
 
   ctx.effect(
@@ -517,7 +517,7 @@ export function apply(ctx, config = {}) {
         },
         { prepend: true },
       ),
-    "kagari-notify.post-execute",
+    "kagari-job-watchdog.post-execute",
   );
 
   ctx.effect(
@@ -535,7 +535,7 @@ export function apply(ctx, config = {}) {
           policy.pendingNoticeTarget = undefined;
         }
       }),
-    "kagari-notify.claimed",
+    "kagari-job-watchdog.claimed",
   );
 
   const check = () => {
@@ -575,13 +575,13 @@ export function apply(ctx, config = {}) {
   };
   const timer = setInterval(check, TICK_MS);
   timer.unref?.();
-  ctx.effect(() => () => clearInterval(timer), "kagari-notify.timer");
+  ctx.effect(() => () => clearInterval(timer), "kagari-job-watchdog.timer");
   ctx.effect(
     () => () => {
       for (const policy of policies.values()) policy.abort?.abort();
       policies.clear();
     },
-    "kagari-notify.policies",
+    "kagari-job-watchdog.policies",
   );
 
   const expectSchema = {
@@ -595,14 +595,14 @@ export function apply(ctx, config = {}) {
   };
 
   ctx.tools.register({
-    name: "job_notify",
+    name: "job_watchdog",
     description:
       "Override the default observation policy for one job: keywords, output thresholds, expected lifetime, and longest silence. Every job is observed without this call; use it only to change how.",
     parameters: {
       type: "object",
       properties: {
         job_id: { type: "string", description: "Job id to adjust." },
-        notify_target: {
+        watch_target: {
           type: "string",
           description: "Session id to notify; defaults to the job owner.",
         },
@@ -704,7 +704,7 @@ export function apply(ctx, config = {}) {
       // result/job_bypass owns the arming, so it does not alert early.
       if (existing === undefined) policy.armed = true;
       policy.explicit = true;
-      policy.target = args.notify_target ?? policy.target ?? owner;
+      policy.target = args.watch_target ?? policy.target ?? owner;
       if (Array.isArray(args.keywords)) {
         policy.keywords = args.keywords.filter((word) => typeof word === "string");
       }

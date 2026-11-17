@@ -327,11 +327,11 @@
     - id: kagari-wait
       name: ./plugins/wait/index.js
 
-- id: kagari-notify
-  name: ./plugins/notify/index.js
+- id: kagari-job-watchdog
+  name: ./plugins/job-watchdog/index.js
   config:
     # Deployment defaults for every job's observation policy. A model-declared
-    # `expect` (on bash) or `job_notify` overrides them per job; `enabled` is
+    # `expect` (on bash) or `job_watchdog` overrides them per job; `enabled` is
     # the deployment-only switch, never a model-facing one. Keep the default
     # horizon short: long observation belongs to a scheduled check, not to a
     # forgotten background job.

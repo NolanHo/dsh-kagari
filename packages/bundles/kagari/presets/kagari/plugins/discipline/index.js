@@ -104,7 +104,7 @@ const TEXT = [
   //   不属于 job registry。
   // - admission 可能在执行前扣住命令；结果携带 job id；用 job_bypass 释放或用 job_kill 取消。
   //   被禁止的命令会明显失败，绝不运行。
-  // - 用 job_notify 附加触发条件，不要写 sleep/poll 循环；噪声大的 job 可转到 monitor session。
+  // - 用 job_watchdog 附加触发条件，不要写 sleep/poll 循环；噪声大的 job 可转到 monitor session。
   // - 产物保存在文件中并传路径；避免粘贴大输出。
   "## Background work",
   "",
@@ -125,7 +125,7 @@ const TEXT = [
   "- Admission may hold a command before execution. The result carries the",
   "  job id; release it with `job_bypass` or cancel it with `job_kill`.",
   "  Forbidden commands fail loudly and never run.",
-  "- Attach triggers with `job_notify` instead of writing a sleep/poll loop;",
+  "- Attach triggers with `job_watchdog` instead of writing a sleep/poll loop;",
   "  redirect noisy jobs to a monitor session when appropriate.",
   "- Keep artifacts in files and pass paths; avoid pasting large outputs.",
   "",

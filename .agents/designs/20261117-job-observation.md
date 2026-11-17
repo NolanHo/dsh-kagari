@@ -4,7 +4,7 @@ Status: 设计（2026-11-17）
 
 ## 问题
 
-当前 `kagari-notify` 同时承担了三种不同职责：
+当前 `kagari-job-watchdog` 同时承担了三种不同职责：
 
 - 短时间异常检测：job 静默、超预期、长时间没人看；
 - 长任务观察：希望定期知道 job 还在做什么；
@@ -41,7 +41,7 @@ Status: 设计（2026-11-17）
 - 被 `job_kill`、`job_output(wait)` 已收集、或显式 waiter 收集的 settlement 不重复发。
 - 这是终态权威；watchdog 和 scheduler 都不能替代它。
 
-### 2. Watchdog（`kagari-notify`）
+### 2. Watchdog（`kagari-job-watchdog`）
 
 只回答“这个 job 是否异常/被遗忘”，不负责持续汇报进展。
 
@@ -169,5 +169,5 @@ schedule_create(every 60s/5m, monitor session)
 1. 先落 watchdog 默认值（90s / 10m / 30m，已改）。
 2. 把 discipline 文案改为“长观察用 schedule，completion 负责终态”（已改）。
 3. 为 scheduler alarm 提供模板/提示，不自动创建。
-4. 若要自动化，再评估 `job_notify` 的 `watch`/scheduler 联动或 `job_watch` 工具；不要在 watchdog 里隐式创建 schedule。
+4. 若要自动化，再评估 `job_watchdog` 的 `watch`/scheduler 联动或 `job_watch` 工具；不要在 watchdog 里隐式创建 schedule。
 5. 单独处理 owner 释放与未结算 job 的保活问题。

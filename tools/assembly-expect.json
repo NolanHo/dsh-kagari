@@ -35,7 +35,7 @@
       "kagari-runner",
       "kagari-rexec",
       "admission",
-      "kagari-notify",
+      "kagari-job-watchdog",
       "workflows",
       "tool-ask-user",
       "tool-todo",

@@ -137,7 +137,7 @@ test("resolves the local discipline and read plugins to existing files", () => {
   assert.ok(local.some((url) => url.endsWith("/plugins/wake/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/notify/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/plugins/job-watchdog/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-prompt/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/worklog-guard/index.js")));
@@ -217,7 +217,7 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/plugins/heartbeat/index.js",
     "presets/kagari/plugins/runner/index.js",
     "presets/kagari/plugins/admission/index.js",
-    "presets/kagari/plugins/notify/index.js",
+    "presets/kagari/plugins/job-watchdog/index.js",
     "presets/kagari/plugins/wait/index.js",
     "presets/kagari/plugins/spawn/index.js",
     "presets/kagari/plugins/spawn/models.js",

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { apply } from "../presets/kagari/plugins/notify/index.js";
+import { apply } from "../presets/kagari/plugins/job-watchdog/index.js";
 
 const NOW = 1_000_000_000;
 
@@ -118,7 +118,7 @@ function harness(config) {
     },
     async post(name, args, value) {
       const handler = handlers.get("tools/post-execute");
-      assert.ok(handler, "notify registered a post-execute hook");
+      assert.ok(handler, "job-watchdog registered a post-execute hook");
       return handler(
         { name, arguments: args, agent: { id: "owner" } },
         { isError: false, content: [{ type: "text", text: "tool result" }], value },
@@ -127,11 +127,11 @@ function harness(config) {
     },
     claim(id) {
       const handler = handlers.get("agent/inbox/claimed");
-      assert.ok(handler, "notify registered an inbox-claimed hook");
+      assert.ok(handler, "job-watchdog registered an inbox-claimed hook");
       handler({ agent, message: { id } });
     },
-    notify(args) {
-      return tools.get("job_notify").execute(args, { agent: { id: "owner" } });
+    watchdog(args) {
+      return tools.get("job_watchdog").execute(args, { agent: { id: "owner" } });
     },
   };
 }
@@ -225,8 +225,8 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
     { command: "rm -r /tmp/x", description: "held", expect: { duration: "2m", quiet: "15s" } },
     { kind: "held", jobId: "bash-1" },
   );
-  // job_notify likewise must not arm the held policy early.
-  await h.notify({ job_id: "bash-1" });
+  // job_watchdog likewise must not arm the held policy early.
+  await h.watchdog({ job_id: "bash-1" });
   mock.timers.tick(60_000);
   assert.equal(h.notices.length, 0);
   await h.post("job_bypass", { job_id: "bash-1" }, { accepted: true, jobId: "bash-1" });
@@ -251,7 +251,7 @@ test("overdue is one-shot until the duration is extended", async (t) => {
   assert.equal(overdue().length, 1);
   tick(60_000);
   assert.equal(overdue().length, 1);
-  const out = await h.notify({ job_id: "bash-1", expect: { duration: "2m" } });
+  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "2m" } });
   assert.equal(out.expect.durationMs, 120_000);
   // The read keeps this assertion about the overdue state machine.
   await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
@@ -259,7 +259,7 @@ test("overdue is one-shot until the duration is extended", async (t) => {
   assert.equal(overdue().length, 2);
   h.claim(overdue()[1].id);
   // Re-declaring the same value is not an extension and must not re-arm.
-  await h.notify({ job_id: "bash-1", expect: { duration: "2m" } });
+  await h.watchdog({ job_id: "bash-1", expect: { duration: "2m" } });
   tick(15_000);
   assert.equal(overdue().length, 2);
 });
@@ -322,32 +322,32 @@ test("the wake budget degrades repeated notices to injection", async (t) => {
   );
 });
 
-test("job_notify adds keywords and expects without replacing the policy", async (t) => {
+test("job_watchdog adds keywords and expects without replacing the policy", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
-  const out = await h.notify({ job_id: "bash-1", keywords: ["ERROR"] });
+  const out = await h.watchdog({ job_id: "bash-1", keywords: ["ERROR"] });
   assert.equal(out.accepted, true);
   h.output("bash-1", "ERROR: failed");
   assert.equal(h.notices.length, 1);
   assert.match(h.notices[0].text, /keyword "ERROR"/);
 });
 
-test("job_notify clamps an extension to 2x and reports it", async (t) => {
+test("job_watchdog clamps an extension to 2x and reports it", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
-  const out = await h.notify({ job_id: "bash-1", expect: { duration: "8h", quiet: "5s" } });
+  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "8h", quiet: "5s" } });
   assert.equal(out.expect.durationMs, 60 * 60_000);
   assert.equal(out.expect.quietMs, 15_000);
   assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 8h to 1h")));
   assert.ok(out.expect.notes.some((note) => note.includes("quiet clamped from 5s to 15s")));
-  const rendered = h.tools.get("job_notify").output.render({}, out)[0].text;
+  const rendered = h.tools.get("job_watchdog").output.render({}, out)[0].text;
   assert.match(rendered, /expect: duration clamped/);
   // Each extension may not exceed 2x the previous value; the hard cap is 4h.
-  const second = await h.notify({ job_id: "bash-1", expect: { duration: "3h" } });
+  const second = await h.watchdog({ job_id: "bash-1", expect: { duration: "3h" } });
   assert.equal(second.expect.durationMs, 2 * 60 * 60_000);
-  const third = await h.notify({ job_id: "bash-1", expect: { duration: "10h" } });
+  const third = await h.watchdog({ job_id: "bash-1", expect: { duration: "10h" } });
   assert.equal(third.expect.durationMs, 4 * 60 * 60_000);
 });
 
@@ -355,7 +355,7 @@ test("a duration-only change still clamps quiet and reports it", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
-  const out = await h.notify({ job_id: "bash-1", expect: { duration: "1m" } });
+  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "1m" } });
   assert.equal(out.expect.durationMs, 60_000);
   assert.equal(out.expect.quietMs, 60_000);
   assert.ok(
@@ -367,7 +367,7 @@ test("an initial declaration is capped at 10 minutes even when observation is di
   enableClock(t);
   const h = harness({ enabled: false });
   h.addJob("bash-1");
-  const out = await h.notify({ job_id: "bash-1", expect: { duration: "2h" } });
+  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "2h" } });
   assert.equal(out.accepted, true);
   assert.equal(out.expect.durationMs, 10 * 60_000);
   assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 2h to 10m")));
@@ -390,7 +390,7 @@ test("an explicit policy owns the settlement notice", async (t) => {
   enableClock(t);
   const h = harness();
   const job = await running(h);
-  await h.notify({ job_id: "bash-1" });
+  await h.watchdog({ job_id: "bash-1" });
   h.fire({
     type: "settled",
     job: { ...job, status: "completed", detail: "exit code: 3" },
@@ -408,9 +408,9 @@ test("redirection and unknown jobs are handled", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
-  const out = await h.notify({ job_id: "bash-1", notify_target: "monitor" });
+  const out = await h.watchdog({ job_id: "bash-1", watch_target: "monitor" });
   assert.equal(out.target, "monitor");
-  const missing = await h.notify({ job_id: "bash-404" });
+  const missing = await h.watchdog({ job_id: "bash-404" });
   assert.deepEqual(missing, { accepted: false, jobId: "bash-404", target: "" });
 });
 
@@ -488,7 +488,7 @@ test("a settlement notice bypasses displacement suppression", async (t) => {
   enableClock(t);
   const h = harness({ minChars: 300, minLines: 20 });
   const job = await running(h);
-  await h.notify({ job_id: "bash-1" });
+  await h.watchdog({ job_id: "bash-1" });
   h.output("bash-1", "a".repeat(300));
   assert.equal(h.notices.length, 1);
   h.fire({
@@ -515,7 +515,7 @@ test("a job_output read releases a pending notice", async (t) => {
 test("the old every_ms parameter is gone", async (t) => {
   enableClock(t);
   const h = harness();
-  const parameters = h.tools.get("job_notify").parameters.properties;
+  const parameters = h.tools.get("job_watchdog").parameters.properties;
   assert.equal("every_ms" in parameters, false);
   assert.equal("expect" in parameters, true);
   assert.deepEqual(parameters.expect.properties.duration.oneOf, [
@@ -528,9 +528,9 @@ test("the old every_ms parameter is gone", async (t) => {
   ]);
 });
 
-test("job_notify has call and result cards", () => {
+test("job_watchdog has call and result cards", () => {
   const h = harness();
-  const tool = h.tools.get("job_notify");
+  const tool = h.tools.get("job_watchdog");
   assert.deepEqual(tool.presentCall({ job_id: "bash-1" }), {
     card: "generic",
     title: "Observe bash-1",
