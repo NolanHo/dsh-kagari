@@ -148,6 +148,10 @@ describe("AgentPort parity", () => {
 
     adapter.finishNext();
     await agent.whenIdle();
+    const completed = session.snapshotEvents().map((event) => event.type);
+    expect(completed.indexOf("request/header")).toBeLessThan(
+      completed.indexOf("assistant/message"),
+    );
     expect(agent.status).toBe("idle");
   });
 
@@ -237,5 +241,8 @@ describe("AgentPort parity", () => {
     await agent.whenIdle();
 
     expect(failures).toEqual(["adapter failed"]);
+    expect(agent.session.snapshotEvents().map((event) => event.type)).toContain(
+      "assistant/attempt",
+    );
   });
 });

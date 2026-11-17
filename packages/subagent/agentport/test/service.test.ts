@@ -782,7 +782,7 @@ describe("AgentPortService activity and turn causes", () => {
       expect(result.terminal).toMatchObject({
         outcome: "failure",
         stopReason: "error",
-        output: "partial",
+        output: "",
         failure: { message },
       });
       expect(turnEndReasons(h.childSession).at(-1)).toMatchObject({

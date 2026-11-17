@@ -10,6 +10,7 @@ import { agentEvents, type AgentEventDispatch } from "@deepseek-ai/dsh-agent";
 import {
   createAssistantMessage,
   createToolResultMessage,
+  ReasoningEffortId,
   ToolCallId,
   type ContentBlock,
   type FinishReason,
@@ -315,6 +316,21 @@ export class BridgeAgent implements Agent {
       this.session.append("user/message", message, { surfaceOp: "append" });
     }
 
+    const provider = "agentport";
+    const model = this.#runtime.model ?? this.#adapter.id;
+    this.session.append("request/header", {
+      header: {
+        config: {
+          provider,
+          model,
+          ...(this.#runtime.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: ReasoningEffortId(this.#runtime.reasoningEffort) }),
+        },
+      },
+      reason: active.step === 1 ? "initial" : "series",
+    });
+
     const stream = new AssistantStreamBridge(
       this.session.id,
       ++this.#streamAttempt,
@@ -454,50 +470,44 @@ export class BridgeAgent implements Agent {
           arguments: call.arguments,
         });
       }
-      if (content.length > 0) {
-        this.session.append("request/header", {
-          header: {
-            config: {
-              provider: "agentport",
-              model: this.#runtime.model ?? this.#adapter.id,
-            },
-          },
-          reason: active.step === 1 ? "initial" : "series",
-        });
-        const toolByIndex = new Map<number, { id: string; name: string; arguments: string }>();
-        for (const [key, index] of blockIndex) {
-          if (!key.startsWith("tool:")) continue;
-          const call = toolCalls.get(key.slice("tool:".length));
-          if (call !== undefined) toolByIndex.set(index, call);
+      const toolByIndex = new Map<number, { id: string; name: string; arguments: string }>();
+      for (const [key, index] of blockIndex) {
+        if (!key.startsWith("tool:")) continue;
+        const call = toolCalls.get(key.slice("tool:".length));
+        if (call !== undefined) toolByIndex.set(index, call);
+      }
+      const blocks = [...blockKind.entries()].sort(([left], [right]) => left - right);
+      for (const [index, kind] of blocks) {
+        let block: ContentBlock;
+        if (kind === "text") {
+          block = { type: "text", text };
+        } else if (kind === "reasoning") {
+          block = { type: "reasoning", text: reasoning };
+        } else {
+          const call = toolByIndex.get(index);
+          if (call === undefined) continue;
+          block = {
+            type: "tool-call",
+            id: ToolCallId(call.id),
+            name: call.name,
+            arguments: call.arguments,
+          };
         }
-        const blocks = [...blockKind.entries()].sort(([left], [right]) => left - right);
-        for (const [index, kind] of blocks) {
-          let block: ContentBlock;
-          if (kind === "text") {
-            block = { type: "text", text };
-          } else if (kind === "reasoning") {
-            block = { type: "reasoning", text: reasoning };
-          } else {
-            const call = toolByIndex.get(index);
-            if (call === undefined) continue;
-            block = {
-              type: "tool-call",
-              id: ToolCallId(call.id),
-              name: call.name,
-              arguments: call.arguments,
-            };
+        stream.chunk({ type: "block-end", index, block });
+      }
+      const finish: FinishReason = wasAborted
+        ? {
+            kind: "aborted",
+            failure: failure ?? { message: "aborted", code: "ABORTED" },
           }
-          stream.chunk({ type: "block-end", index, block });
-        }
-        const finish: FinishReason = wasAborted
-          ? {
-              kind: "aborted",
-              failure: failure ?? { message: "aborted", code: "ABORTED" },
-            }
-          : failure === undefined
-            ? { kind: "stop" }
-            : { kind: "error", failure };
-        stream.chunk({ type: "finish", reason: finish });
+        : failure === undefined
+          ? { kind: "stop" }
+          : { kind: "error", failure };
+      stream.chunk({ type: "finish", reason: finish });
+      const interrupted = wasAborted && content.length > 0;
+      const committed = interrupted || (failure === undefined && !wasAborted);
+      let advertised = false;
+      if (committed) {
         const event = this.session.append(
           "assistant/message",
           {
@@ -505,16 +515,23 @@ export class BridgeAgent implements Agent {
             step: active.step,
             message: createAssistantMessage({
               content,
-              source: { provider: "agentport", model: this.#runtime.model ?? this.#adapter.id },
+              source: { provider, model },
             }),
+            ...(interrupted ? { interrupted: true } : {}),
             stream: stream.records,
             ...(usage === undefined ? {} : { usage }),
           },
           { surfaceOp: "append" },
         );
-        stream.settle(event.seq);
+        stream.settle(event.seq, "assistant/message");
+        advertised = true;
       } else {
-        stream.abandon();
+        const event = this.session.append("assistant/attempt", {
+          turn,
+          step: active.step,
+          stream: stream.records,
+        });
+        stream.settle(event.seq, "assistant/attempt");
       }
 
       // The tool lifecycle is written only here, after the assistant/message
@@ -522,37 +539,39 @@ export class BridgeAgent implements Agent {
       // assistant/message advertised, and rejects a step that closes with an
       // unresolved call. A call the product never settled (the turn was
       // cancelled mid-tool) therefore still gets one closing error result.
-      for (const call of toolCalls.values()) {
-        this.session.append("tool/call", {
-          turn,
-          step: active.step,
-          callId: ToolCallId(call.id),
-          name: call.name,
-          arguments: call.arguments,
-        });
-        const result = toolResults.get(call.id);
-        const isError = result?.isError ?? true;
-        this.session.append(
-          "tool/result",
-          {
+      if (advertised) {
+        for (const call of toolCalls.values()) {
+          this.session.append("tool/call", {
             turn,
             step: active.step,
-            message: createToolResultMessage({
-              callId: ToolCallId(call.id),
-              content: [{ type: "text", text: result?.output ?? UNSETTLED_TOOL_OUTPUT }],
-              isError,
-            }),
-            ...(isError
-              ? {
-                  error: {
-                    name: "ToolExecutionError",
-                    code: "TOOL_ERROR",
-                  },
-                }
-              : {}),
-          },
-          { surfaceOp: "append" },
-        );
+            callId: ToolCallId(call.id),
+            name: call.name,
+            arguments: call.arguments,
+          });
+          const result = toolResults.get(call.id);
+          const isError = result?.isError ?? true;
+          this.session.append(
+            "tool/result",
+            {
+              turn,
+              step: active.step,
+              message: createToolResultMessage({
+                callId: ToolCallId(call.id),
+                content: [{ type: "text", text: result?.output ?? UNSETTLED_TOOL_OUTPUT }],
+                isError,
+              }),
+              ...(isError
+                ? {
+                    error: {
+                      name: "ToolExecutionError",
+                      code: "TOOL_ERROR",
+                    },
+                  }
+                : {}),
+            },
+            { surfaceOp: "append" },
+          );
+        }
       }
 
       this.#closeStep(active);

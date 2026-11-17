@@ -27,10 +27,6 @@ export class AssistantStreamBridge {
     this.#emit = emit;
   }
 
-  get ended(): boolean {
-    return this.#ended;
-  }
-
   start(turn: number, step: number): void {
     this.#emit({
       type: "start",
@@ -59,7 +55,7 @@ export class AssistantStreamBridge {
     this.chunk({ type: "usage", usage });
   }
 
-  settle(seq: SessionSeq): void {
+  settle(seq: SessionSeq, eventType: "assistant/message" | "assistant/attempt"): void {
     if (this.#ended) return;
     this.#ended = true;
     this.#emit({
@@ -67,19 +63,7 @@ export class AssistantStreamBridge {
       attemptId: this.attemptId,
       revision: this.#nextRevision(),
       index: this.#index,
-      outcome: { kind: "committed", eventType: "assistant/message", seq },
-    });
-  }
-
-  abandon(): void {
-    if (this.#ended) return;
-    this.#ended = true;
-    this.#emit({
-      type: "end",
-      attemptId: this.attemptId,
-      revision: this.#nextRevision(),
-      index: this.#index,
-      outcome: { kind: "abandoned" },
+      outcome: { kind: "committed", eventType, seq },
     });
   }
 }
