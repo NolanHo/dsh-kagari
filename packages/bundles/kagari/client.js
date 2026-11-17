@@ -1,0 +1,477 @@
+/**
+ * KAGARI browser presentation: elapsed timers for the blocking wait tools.
+ *
+ * `wait_for` and `subagent_read` use their own keyed Tool views. `job_output`
+ * keeps the Host's card and receives a timer from a DOM decorator, because its
+ * keyed cell is already occupied and no public row component exists to wrap.
+ * The decorator falls back to the untouched Host card with a console warning
+ * when the row, the call event, or the insertion point is unavailable.
+ */
+
+window.__ModuleLoader__.load({
+  id: "dsh-kagari",
+  factory(require) {
+    const React = require("react");
+
+    const NS = "kagari.wait";
+    const DEFAULT_LIMIT_MS = 600_000;
+    const TIMER_ATTR = "data-kagari-wait-timer";
+    const STYLE_ID = "kagari-wait-timer-styles";
+    const JOB_TOOL = "job_output";
+
+    const zh = {
+      waitFor: "等待",
+      read: "读取",
+      subagents: "个子会话",
+      result: "结果",
+      waiting: "等待中",
+    };
+    const en = {
+      waitFor: "Wait for",
+      read: "Read",
+      subagents: "subagent(s)",
+      result: "Result",
+      waiting: "Waiting",
+    };
+
+    function translated(t, key) {
+      try {
+        const value = typeof t === "function" ? t(key) : undefined;
+        return typeof value === "string" && value !== "" ? value : key;
+      } catch {
+        return key;
+      }
+    }
+
+    function callArguments(block) {
+      if ("kind" in block) return block.call?.argsRaw ?? "";
+      return block.argsRaw ?? "";
+    }
+
+    function parseArguments(block) {
+      const raw = callArguments(block);
+      if (raw === "") return {};
+      try {
+        const value = JSON.parse(raw);
+        return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function startedAtOf(block) {
+      return "kind" in block ? (block.callTime ?? block.time) : block.time;
+    }
+
+    function endedAtOf(block) {
+      return "kind" in block ? block.time : undefined;
+    }
+
+    function formatClock(milliseconds) {
+      const total = Math.max(0, Math.floor(milliseconds / 1_000));
+      const hours = Math.floor(total / 3_600);
+      const minutes = Math.floor((total % 3_600) / 60);
+      const seconds = total % 60;
+      const pair = (value) => String(value).padStart(2, "0");
+      return hours > 0
+        ? `${pair(hours)}:${pair(minutes)}:${pair(seconds)}`
+        : `${pair(minutes)}:${pair(seconds)}`;
+    }
+
+    function formatElapsed(elapsedMs, limitMs) {
+      const elapsed = formatClock(elapsedMs);
+      return Number.isFinite(limitMs) && limitMs > 0
+        ? `${elapsed} / ${formatClock(limitMs)}`
+        : elapsed;
+    }
+
+    function waitLimit(toolName, args, hasArguments) {
+      if (!hasArguments) return undefined;
+      if (toolName !== "wait_for" && toolName !== "subagent_read") return undefined;
+      if (args.timeout_ms === 0) return undefined;
+      return typeof args.timeout_ms === "number" &&
+        Number.isFinite(args.timeout_ms) &&
+        args.timeout_ms > 0
+        ? Math.min(args.timeout_ms, DEFAULT_LIMIT_MS)
+        : DEFAULT_LIMIT_MS;
+    }
+
+    function useNow(active) {
+      const [now, setNow] = React.useState(() => Date.now());
+      React.useEffect(() => {
+        if (!active) return undefined;
+        const timer = setInterval(() => setNow(Date.now()), 1_000);
+        return () => clearInterval(timer);
+      }, [active]);
+      return now;
+    }
+
+    /** Inline elapsed display shared by the two keyed rows. */
+    function Timer({ startedAt, endedAt, limit, t }) {
+      const active = endedAt === undefined;
+      const now = useNow(active);
+      const elapsed = (endedAt === undefined ? now : endedAt) - startedAt;
+      return React.createElement(
+        "span",
+        {
+          className: "kagari-wait-timer",
+          "data-kagari-wait-timer": "",
+          "aria-label": translated(t, "waiting"),
+        },
+        formatElapsed(elapsed, limit),
+      );
+    }
+
+    function conditionDetail(condition) {
+      if (condition === null || typeof condition !== "object") return "";
+      if (typeof condition.path === "string") return condition.path;
+      if (typeof condition.command === "string") return condition.command;
+      if (typeof condition.pid === "number") return `pid ${condition.pid}`;
+      if (typeof condition.ms === "number") return `${condition.ms}ms`;
+      return "";
+    }
+
+    function toolTitle(toolName, args, t) {
+      if (toolName === "wait_for") {
+        const condition = args.condition;
+        const kind =
+          condition !== null && typeof condition === "object" && typeof condition.kind === "string"
+            ? condition.kind
+            : "condition";
+        const detail = conditionDetail(condition);
+        return `${translated(t, "waitFor")} ${kind}${detail === "" ? "" : `: ${detail}`}`;
+      }
+      if (toolName === "subagent_read") {
+        const count = Array.isArray(args.subagent_ids) ? args.subagent_ids.length : 0;
+        return `${translated(t, "read")} ${count} ${translated(t, "subagents")}`;
+      }
+      return toolName;
+    }
+
+    function resultText(block) {
+      if (!("kind" in block)) return "";
+      const parts = [];
+      for (const content of block.content ?? []) {
+        if (content?.type === "text" && typeof content.text === "string") {
+          parts.push(content.text);
+          continue;
+        }
+        try {
+          parts.push(JSON.stringify(content, null, 2));
+        } catch {
+          // A non-serializable display block is omitted rather than breaking the row.
+        }
+      }
+      return parts.join("\n");
+    }
+
+    function WaitRow({ toolName, block, t }) {
+      const args = parseArguments(block);
+      const hasArguments = callArguments(block) !== "";
+      const startedAt = startedAtOf(block);
+      const endedAt = endedAtOf(block);
+      const waiting = !(toolName === "subagent_read" && args.peek === true);
+      const limit = waiting ? waitLimit(toolName, args, hasArguments) : undefined;
+      const output = resultText(block);
+      return React.createElement(
+        "div",
+        { className: "kagari-wait-row" },
+        React.createElement(
+          "div",
+          { className: "kagari-wait-head" },
+          React.createElement(
+            "span",
+            { className: "kagari-wait-title" },
+            toolTitle(toolName, args, t),
+          ),
+          waiting ? React.createElement(Timer, { startedAt, endedAt, limit, t }) : null,
+        ),
+        output === ""
+          ? null
+          : React.createElement(
+              "details",
+              { className: "kagari-wait-details" },
+              React.createElement("summary", null, translated(t, "result")),
+              React.createElement("pre", { className: "kagari-wait-output" }, output),
+            ),
+      );
+    }
+
+    function installStyles() {
+      if (typeof document === "undefined" || document.getElementById(STYLE_ID) !== null) return;
+      try {
+        const style = document.createElement("style");
+        style.id = STYLE_ID;
+        style.textContent = [
+          ".kagari-wait-row{display:flex;flex-direction:column;gap:4px;min-width:0}",
+          ".kagari-wait-head{display:flex;align-items:baseline;gap:8px;min-width:0}",
+          ".kagari-wait-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+          ".kagari-wait-timer{margin-left:auto;color:var(--dsw-text-secondary,inherit);font-size:12px;font-variant-numeric:tabular-nums;opacity:.8;white-space:nowrap}",
+          ".kagari-wait-details{margin:0}",
+          ".kagari-wait-output{margin:0;max-height:320px;overflow:auto;padding:8px;border-radius:6px;background:var(--dsw-surface-sunken,rgba(127,127,127,.08));font-family:var(--dsw-font-mono,monospace);font-size:12px;white-space:pre-wrap}",
+        ].join("");
+        document.head.append(style);
+      } catch (error) {
+        console.warn(`kagari wait timer: style injection failed: ${String(error)}`);
+      }
+    }
+
+    /** Read the paired tool/call event from the Session's loaded window. */
+    function findJobCall(sessions, sessionId, callId) {
+      try {
+        const binding = sessions?.binding?.(sessionId);
+        const entries = binding?.eventSource?.getSnapshot?.().entries;
+        if (!Array.isArray(entries)) return undefined;
+        for (const entry of entries) {
+          if (entry?.type !== "event") continue;
+          const event = entry.event;
+          if (
+            event?.type === "tool/call" &&
+            String(event.data?.callId) === callId &&
+            event.data?.name === JOB_TOOL
+          ) {
+            return event;
+          }
+        }
+      } catch {
+        // A missing or replaced Session binding falls back to first observation.
+      }
+      return undefined;
+    }
+
+    function jobWaitArguments(call) {
+      if (call === undefined) return undefined;
+      try {
+        const value = JSON.parse(call.data.arguments);
+        return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function jobTimeout(args) {
+      if (args?.wait !== true) return null;
+      return typeof args.timeout_ms === "number" &&
+        Number.isFinite(args.timeout_ms) &&
+        args.timeout_ms > 0
+        ? args.timeout_ms
+        : undefined;
+    }
+
+    /**
+     * Keep the Host's `job_output` card and append a timer to its row.
+     * Any unavailable input leaves the card untouched and warns once per call.
+     */
+    function installJobTimers(ctx, t) {
+      if (typeof document === "undefined" || document.body === null) return () => {};
+      if (typeof MutationObserver !== "function") {
+        console.warn(
+          "kagari wait timer: MutationObserver is unavailable; leaving Host cards unchanged",
+        );
+        return () => {};
+      }
+      const timers = new Map();
+      const callCache = new Map();
+      const warned = new Set();
+      const scheduleFrame =
+        typeof requestAnimationFrame === "function"
+          ? (callback) => requestAnimationFrame(callback)
+          : (callback) => setTimeout(callback, 0);
+
+      function warnOnce(callId, message) {
+        if (warned.has(callId)) return;
+        warned.add(callId);
+        console.warn(`kagari wait timer: ${message}`);
+      }
+
+      function cachedCall(sessionId, callId) {
+        const key = `${sessionId}\u0000${callId}`;
+        if (callCache.has(key)) return callCache.get(key);
+        const call = findJobCall(ctx.sessions, sessionId, callId);
+        if (call !== undefined) callCache.set(key, call);
+        return call;
+      }
+
+      function timerTarget(row) {
+        const tool = row.querySelector(`[data-tool="${JOB_TOOL}"]`);
+        if (tool === null) return undefined;
+        return { tool, host: tool.querySelector("[data-disclosure-header]") };
+      }
+
+      function appendTimer(host, callId) {
+        const existing = host.querySelector(`[${TIMER_ATTR}]`);
+        if (existing !== null) return existing;
+        try {
+          const timer = document.createElement("span");
+          timer.setAttribute(TIMER_ATTR, "");
+          timer.className = "kagari-wait-timer";
+          timer.setAttribute("aria-label", translated(t, "waiting"));
+          host.append(timer);
+          return timer;
+        } catch {
+          warnOnce(
+            callId,
+            "could not append the job_output timer; leaving the Host card unchanged",
+          );
+          return null;
+        }
+      }
+
+      function removeTimer(callId) {
+        const timer = timers.get(callId);
+        if (timer === undefined) return;
+        timer.el.remove();
+        timers.delete(callId);
+      }
+
+      function setTimerText(el, startedAt, limit, now) {
+        const text = formatElapsed(now - startedAt, limit);
+        if (el.textContent !== text) el.textContent = text;
+      }
+
+      function refresh() {
+        const now = Date.now();
+        for (const [callId, timer] of timers) {
+          if (!timer.el.isConnected) {
+            timers.delete(callId);
+            continue;
+          }
+          setTimerText(timer.el, timer.startedAt, timer.limit, now);
+        }
+      }
+
+      function scanRows() {
+        const present = new Set();
+        for (const row of document.querySelectorAll("[data-chat-call-id]")) {
+          const target = timerTarget(row);
+          if (target === undefined) continue;
+          const callId = row.getAttribute("data-chat-call-id");
+          if (callId === null || callId === "") continue;
+          if (target.host === null) {
+            warnOnce(callId, "tool row header is unavailable; leaving the Host card unchanged");
+            continue;
+          }
+          const state = target.tool.getAttribute("data-state");
+          if (state !== "running" && state !== "preparing") {
+            removeTimer(callId);
+            continue;
+          }
+          const sessionId = row
+            .closest("[data-conversation-session]")
+            ?.getAttribute("data-conversation-session");
+          if (sessionId === null || sessionId === undefined) {
+            warnOnce(callId, "no conversation session marker; leaving the Host card unchanged");
+            continue;
+          }
+          const call = cachedCall(sessionId, callId);
+          const args = jobWaitArguments(call);
+          if (args !== undefined && args.wait !== true) {
+            removeTimer(callId);
+            continue;
+          }
+          let startedAt;
+          let limit;
+          if (call !== undefined) {
+            startedAt = call.time;
+            limit = jobTimeout(args);
+          } else {
+            const previous = timers.get(callId);
+            startedAt = previous?.startedAt ?? Date.now();
+            limit = previous?.limit;
+            warnOnce(
+              callId,
+              "call event is outside the loaded window; timing starts at first observation",
+            );
+          }
+          if (!Number.isFinite(startedAt)) {
+            warnOnce(callId, "call start time is unavailable; leaving the Host card unchanged");
+            continue;
+          }
+          const timer = appendTimer(target.host, callId);
+          if (timer === null) continue;
+          timers.set(callId, { el: timer, startedAt, limit });
+          present.add(callId);
+          setTimerText(timer, startedAt, limit, Date.now());
+        }
+        for (const callId of timers.keys()) {
+          if (!present.has(callId)) removeTimer(callId);
+        }
+      }
+
+      function scan() {
+        try {
+          scanRows();
+        } catch (error) {
+          warnOnce("scan", `timer scan failed: ${String(error)}; leaving Host cards unchanged`);
+        }
+      }
+
+      let scheduled = false;
+      function schedule() {
+        if (scheduled) return;
+        scheduled = true;
+        scheduleFrame(() => {
+          scheduled = false;
+          scan();
+        });
+      }
+
+      const observer = new MutationObserver((mutations) => {
+        const relevant = mutations.some((mutation) => {
+          if (mutation.type === "attributes") return true;
+          return [...mutation.addedNodes, ...mutation.removedNodes].some((node) => {
+            if (node.nodeType !== 1) return false;
+            const selector =
+              '[data-chat-call-id],[data-tool="job_output"],[data-kagari-wait-timer]';
+            return node.matches(selector) || node.querySelector(selector) !== null;
+          });
+        });
+        if (relevant) schedule();
+      });
+      try {
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["data-state"],
+        });
+      } catch (error) {
+        console.warn(
+          `kagari wait timer: observer setup failed: ${String(error)}; leaving Host cards unchanged`,
+        );
+        observer.disconnect();
+        return () => {};
+      }
+      const interval = setInterval(refresh, 1_000);
+      scan();
+      return () => {
+        observer.disconnect();
+        clearInterval(interval);
+        for (const timer of timers.values()) timer.el.remove();
+        timers.clear();
+        document.getElementById(STYLE_ID)?.remove();
+      };
+    }
+
+    return {
+      inject: ["slots", "locale", "sessions"],
+      apply(ctx) {
+        installStyles();
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
+        ctx.slots.inject("tool.call.toolview", () =>
+          ctx.slots.register({ name: "tool.call.toolview", key: "wait_for", locale: NS }, WaitRow),
+        );
+        ctx.slots.inject("tool.call.toolview", () =>
+          ctx.slots.register(
+            { name: "tool.call.toolview", key: "subagent_read", locale: NS },
+            WaitRow,
+          ),
+        );
+        ctx.effect(
+          () => installJobTimers(ctx, ctx.locale.bind(NS)),
+          "kagari: job_output wait timer",
+        );
+      },
+    };
+  },
+});

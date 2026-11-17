@@ -13,6 +13,7 @@
     "src",
     "presets",
     "cordis.patch.yml",
+    "client.js",
     "README.md",
     "SPEC.md"
   ],
@@ -21,6 +22,7 @@
   "exports": {
     ".": "./src/index.js",
     "./wake-supervisor": "./src/wake-supervisor.js",
+    "./client": "./client.js",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -32,11 +34,13 @@
   },
   "devDependencies": {
     "dsh-agentport": "workspace:*",
-    "dsh-better-compact": "^0.4.1"
+    "dsh-better-compact": "^0.4.1",
+    "react": "^18.3.1"
   },
   "peerDependencies": {
     "dsh-agentport": "workspace:^",
-    "dsh-better-compact": "^0.4.1"
+    "dsh-better-compact": "^0.4.1",
+    "react": "^18.2.0"
   },
   "peerDependenciesMeta": {
     "dsh-agentport": {
@@ -50,6 +54,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
   }
 }

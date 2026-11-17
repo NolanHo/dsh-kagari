@@ -114,6 +114,8 @@ flowchart TB
 
 等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`spawn` 仍立即返回，`subagent_read` 仍是显式调用。
 
+长等待工具在 Web 里显示 elapsed：`wait_for` / `subagent_read` 由 KAGARI client toolview 渲染，`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
+
 ## 审查与模型
 
 - 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`spawn` 回报解析后的三元组。
@@ -186,7 +188,7 @@ pnpm --filter dsh-agentport test
 pnpm --filter dsh-agentport typecheck
 ```
 
-代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `../../subagent/agentport/`（external 子会话 provider，TypeScript，需 `pnpm --filter dsh-agentport build`）；残余收口规格见 [SPEC.md](SPEC.md)，目标形态的设计正文在 harness 仓库，本仓库只实现当前切片。
+代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `../../subagent/agentport/`（external 子会话 provider，TypeScript，需 `pnpm --filter dsh-agentport build`）；`client.js` 是 package 的 `dsh.client` 浏览器入口，负责长等待计时；残余收口规格见 [SPEC.md](SPEC.md)，目标形态的设计正文在 harness 仓库，本仓库只实现当前切片。
 
 ## 许可与致谢
 
