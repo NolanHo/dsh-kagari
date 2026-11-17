@@ -1342,3 +1342,22 @@ test("validates provider policy at load", () => {
     /no delegation provider is enabled/,
   );
 });
+
+test("interrupt has call and result cards", () => {
+  const h = harness();
+  const tool = h.tools.get("interrupt");
+  assert.deepEqual(tool.presentCall({ subagent_id: "child-1" }), {
+    card: "generic",
+    title: "Interrupt child-1",
+  });
+  const result = {
+    content: [{ type: "text", text: "interrupted child-1" }],
+    isError: false,
+    meta: { interrupted: true, childId: "child-1" },
+  };
+  assert.deepEqual(tool.presentResult({}, result), {
+    card: "generic",
+    title: "Child interrupted",
+    content: result.content,
+  });
+});

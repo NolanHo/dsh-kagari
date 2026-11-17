@@ -114,3 +114,18 @@ test("rejects empty code and missing background jobs", async () => {
     /background jobs are unavailable/,
   );
 });
+
+test("python and node have call and result cards", () => {
+  const { tools } = harness();
+  assert.deepEqual(tools.get("python").presentCall({ code: "print(1)" }), {
+    card: "generic",
+    title: "Run python",
+    content: [{ type: "text", text: "print(1)" }],
+  });
+  const result = { content: [{ type: "text", text: "exit code: 0" }], isError: false };
+  assert.deepEqual(tools.get("node").presentResult({}, result), {
+    card: "generic",
+    title: "node finished",
+    content: result.content,
+  });
+});

@@ -387,6 +387,20 @@ export function apply(ctx, config = {}) {
             : (value.reason ?? `no held job ${value.jobId}`),
         },
       ],
+      presentationMeta: (_args, value) => ({ accepted: value.accepted, jobId: value.jobId }),
+    },
+    presentCall(args) {
+      const jobId = typeof args?.job_id === "string" ? args.job_id : "held job";
+      return { card: "generic", title: `Release ${jobId}` };
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      const accepted = result.meta?.accepted === true;
+      return {
+        card: "generic",
+        title: accepted ? "Held job released" : "Held job not released",
+        content: result.content,
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {

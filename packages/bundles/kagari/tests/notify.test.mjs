@@ -527,3 +527,22 @@ test("the old every_ms parameter is gone", async (t) => {
     { type: "number" },
   ]);
 });
+
+test("job_notify has call and result cards", () => {
+  const h = harness();
+  const tool = h.tools.get("job_notify");
+  assert.deepEqual(tool.presentCall({ job_id: "bash-1" }), {
+    card: "generic",
+    title: "Observe bash-1",
+  });
+  const result = {
+    content: [{ type: "text", text: "notifications for bash-1 -> owner" }],
+    isError: false,
+    meta: { accepted: true, jobId: "bash-1", target: "owner" },
+  };
+  assert.deepEqual(tool.presentResult({}, result), {
+    card: "generic",
+    title: "Job notifications configured",
+    content: result.content,
+  });
+});

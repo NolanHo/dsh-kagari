@@ -273,3 +273,22 @@ test("rewrites the native promotion warning", async () => {
   assert.match(text, /job_output\("bash-7"\)/);
   assert.match(text, /tmux\/systemd/);
 });
+
+test("job_bypass has call and result cards", () => {
+  const h = harness();
+  const tool = h.tools.get("job_bypass");
+  assert.deepEqual(tool.presentCall({ job_id: "bash-held" }), {
+    card: "generic",
+    title: "Release bash-held",
+  });
+  const result = {
+    content: [{ type: "text", text: "job bash-held released" }],
+    isError: false,
+    meta: { accepted: true, jobId: "bash-held" },
+  };
+  assert.deepEqual(tool.presentResult({}, result), {
+    card: "generic",
+    title: "Held job released",
+    content: result.content,
+  });
+});

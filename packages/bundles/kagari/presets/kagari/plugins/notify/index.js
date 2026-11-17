@@ -664,6 +664,24 @@ export function apply(ctx, config = {}) {
         }
         return [{ type: "text", text: lines.join("\n") }];
       },
+      presentationMeta: (_args, value) => ({
+        accepted: value.accepted,
+        jobId: value.jobId,
+        target: value.target,
+      }),
+    },
+    presentCall(args) {
+      const jobId = typeof args?.job_id === "string" ? args.job_id : "job";
+      return { card: "generic", title: `Observe ${jobId}` };
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      const accepted = result.meta?.accepted === true;
+      return {
+        card: "generic",
+        title: accepted ? "Job notifications configured" : "Job notifications unchanged",
+        content: result.content,
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {

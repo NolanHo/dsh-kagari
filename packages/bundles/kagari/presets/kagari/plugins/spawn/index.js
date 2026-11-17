@@ -703,6 +703,23 @@ export function apply(ctx, config = {}) {
             : `cannot interrupt ${value.childId}`,
         },
       ],
+      presentationMeta: (_args, value) => ({
+        interrupted: value.interrupted,
+        childId: value.childId,
+      }),
+    },
+    presentCall(args) {
+      const childId = typeof args?.subagent_id === "string" ? args.subagent_id : "child";
+      return { card: "generic", title: `Interrupt ${childId}` };
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      const interrupted = result.meta?.interrupted === true;
+      return {
+        card: "generic",
+        title: interrupted ? "Child interrupted" : "Child not interrupted",
+        content: result.content,
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {

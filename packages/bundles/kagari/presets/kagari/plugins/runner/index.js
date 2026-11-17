@@ -168,6 +168,27 @@ function toolDefinition(ctx, language) {
       render: (_args, value) => [{ type: "text", text: render(value) }],
       presentationMeta: (_args, value) => ({ path: value.path, cwd: value.cwd }),
     },
+    presentCall(args) {
+      const background = args?.background === true;
+      const code =
+        typeof args?.code === "string" && args.code !== ""
+          ? [
+              {
+                type: "text",
+                text: args.code.length > 600 ? `${args.code.slice(0, 600)}…` : args.code,
+              },
+            ]
+          : undefined;
+      return {
+        card: "generic",
+        title: `Run ${language}${background ? " in background" : ""}`,
+        ...(code === undefined ? {} : { content: code }),
+      };
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      return { card: "generic", title: `${language} finished`, content: result.content };
+    },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       if (typeof args.code !== "string" || args.code.trim() === "") {
