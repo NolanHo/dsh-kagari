@@ -27,15 +27,17 @@ export const name = "kagari-job-watchdog";
 
 export const inject = ["tools", "jobs", "agents"];
 
+/** Job/subagent watchdog horizon; longer observation belongs to monitor. */
+const WATCHDOG_MAX_GAP_MS = 10 * 60 * 1000;
 /** Judgment tick; also the physical floor of `quietMs`. */
 const TICK_MS = 15_000;
 const MIN_QUIET_MS = TICK_MS;
-const MAX_QUIET_MS = 60 * 60 * 1000;
+const MAX_QUIET_MS = WATCHDOG_MAX_GAP_MS;
 const MIN_DURATION_MS = 10_000;
 /** First look is never later than this, whatever the declared expectation. */
-const INITIAL_DURATION_MAX_MS = 10 * 60 * 1000;
+const INITIAL_DURATION_MAX_MS = WATCHDOG_MAX_GAP_MS;
 /** Attention floor: no single expectation may exceed this, and no job may go this long unnoticed. */
-const MAX_DURATION_MS = 4 * 60 * 60 * 1000;
+const MAX_DURATION_MS = WATCHDOG_MAX_GAP_MS;
 const MIN_ATTENTION_FLOOR_MS = 60 * 1000;
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
 
@@ -46,9 +48,9 @@ const DEFAULTS = {
   // floor are what makes a forgotten job visible.
   minChars: Number.POSITIVE_INFINITY,
   minLines: Number.POSITIVE_INFINITY,
-  quietMs: 5 * 60 * 1000,
-  durationMs: 30 * 60 * 1000,
-  attentionFloorMs: MAX_DURATION_MS,
+  quietMs: 90_000,
+  durationMs: WATCHDOG_MAX_GAP_MS,
+  attentionFloorMs: WATCHDOG_MAX_GAP_MS,
   wakeBudget: 5,
 };
 
@@ -81,7 +83,7 @@ function parseDuration(value, field) {
   const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$/i.exec(value);
   if (match === null) {
     throw new Error(
-      `invalid expect.${field}: expected a duration like "90s", "5m", or "1h", got ${JSON.stringify(value)}`,
+      `invalid expect.${field}: expected a duration like "90s", "5m", or "10m", got ${JSON.stringify(value)}`,
     );
   }
   const unit = (match[2] ?? "ms").toLowerCase();
@@ -94,7 +96,7 @@ function resolveDuration(value, previousMs, initial) {
   let effective = clamp(requested, MIN_DURATION_MS, MAX_DURATION_MS);
   let reason =
     requested > MAX_DURATION_MS
-      ? "4h ceiling"
+      ? "10m ceiling"
       : requested < MIN_DURATION_MS
         ? "10s floor"
         : undefined;
@@ -123,7 +125,7 @@ function resolveQuiet(value, durationMs) {
   const requested = parseDuration(value, "quiet");
   let effective = clamp(requested, MIN_QUIET_MS, MAX_QUIET_MS);
   let reason =
-    requested > MAX_QUIET_MS ? "1h ceiling" : requested < MIN_QUIET_MS ? "15s floor" : undefined;
+    requested > MAX_QUIET_MS ? "10m ceiling" : requested < MIN_QUIET_MS ? "15s floor" : undefined;
   if (durationMs !== undefined && effective > durationMs) {
     effective = durationMs;
     reason = "job duration";
@@ -354,13 +356,17 @@ export function apply(ctx, config = {}) {
       policy.durationMs = clamp(expect.durationMs, MIN_DURATION_MS, MAX_DURATION_MS);
       policy.announced.overdue = false;
     }
+    let note;
     if (typeof expect.quietMs === "number") {
-      policy.quietMs = clamp(expect.quietMs, MIN_QUIET_MS, MAX_QUIET_MS);
+      const resolved = resolveQuiet(expect.quietMs, policy.durationMs);
+      policy.quietMs = resolved.value;
+      if (resolved.notes.length > 0) note = `[expect] ${resolved.notes.join("; ")}`;
     }
-    if (policy.quietMs <= policy.durationMs) return undefined;
-    policy.quietMs = policy.durationMs;
-    const declared = typeof expect.quietMs === "number" ? expect.quietMs : previousQuiet;
-    return `[expect] quiet clamped from ${formatDuration(declared)} to ${formatDuration(policy.quietMs)} (job duration)`;
+    if (policy.quietMs > policy.durationMs) {
+      policy.quietMs = policy.durationMs;
+      note ??= `[expect] quiet clamped from ${formatDuration(previousQuiet)} to ${formatDuration(policy.quietMs)} (job duration)`;
+    }
+    return note;
   };
 
   /**
@@ -629,12 +635,12 @@ export function apply(ctx, config = {}) {
             duration: {
               oneOf: [{ type: "string" }, { type: "number" }],
               description:
-                'Expected total runtime, e.g. "90m" or milliseconds. An extension is capped at 2x the current value and 4h.',
+                'Expected total runtime, e.g. "5m" or milliseconds. Job watchdogs cap it at 10m; use an explicit scheduled monitor for longer observation.',
             },
             quiet: {
               oneOf: [{ type: "string" }, { type: "number" }],
               description:
-                'Expected longest silence, e.g. "2m" or milliseconds. Range 15s-1h, at most the duration.',
+                'Expected longest silence, e.g. "2m" or milliseconds. Range 15s-10m, at most the duration.',
             },
           },
         },

@@ -10,7 +10,7 @@ Status: 设计（2026-11-17）
 - 长任务观察：希望定期知道 job 还在做什么；
 - 终态交付：job 结束时通知 owner。
 
-原默认 `quietMs: 5m`、`durationMs: 30m`、`attentionFloorMs: 4h` 把“短异常”和“长观察”混在了一起。结果是：
+原默认 `quietMs: 5m`、`durationMs: 30m`、`attentionFloorMs: 4h` 把“短异常”和“长观察”混在了一起；现在 job/subagent 统一封顶 10m。结果是：
 
 - 真正卡住的 job 可能 5 分钟后才被发现；
 - 长时间静默被当成正常；
@@ -50,8 +50,8 @@ Status: 设计（2026-11-17）
 | 项 | 值 | 含义 |
 |---|---:|---|
 | `quietMs` | 90s | 无输出多久后发 stalled |
-| `durationMs` | 10m | 默认预期总运行时间 |
-| `attentionFloorMs` | 30m | 即使持续有输出，多久没被读后提醒 |
+| `durationMs` | 10m | 默认预期总运行时间；硬上限 10m |
+| `attentionFloorMs` | 10m | 即使持续有输出，多久没被读后提醒；job/subagent 硬上限 |
 | `wakeBudget` | 5 | 最多唤醒次数，之后只 inject |
 | `minChars` / `minLines` | 关闭 | 内容阈值默认不打扰 |
 
@@ -117,13 +117,13 @@ schedule_create:
 ### 有限长 job
 
 ```text
-bash(run_in_background, expect: { duration: "30m", quiet: "5m" })
+bash(run_in_background, expect: { duration: "10m", quiet: "5m" })
 ```
 
 - completion 负责终态；
 - `expect` 调整 watchdog 的预期，避免不必要的 overdue；
 - 不需要 scheduler；
-- 如果 30m 后仍无终态，watchdog 提醒一次。
+- 如果 10m 后仍无终态，watchdog 提醒一次；更长观察改用 monitor。
 
 ### 长观察 / 需要中途判断
 
@@ -166,8 +166,8 @@ schedule_create(every 60s/5m, monitor session)
 
 ## 实施顺序
 
-1. 先落 watchdog 默认值（90s / 10m / 30m，已改）。
+1. 先落 watchdog 默认值（90s / 10m / 10m，已改）。
 2. 把 discipline 文案改为“长观察用 schedule，completion 负责终态”（已改）。
 3. 为 scheduler alarm 提供模板/提示，不自动创建。
-4. 若要自动化，再评估 `job_watchdog` 的 `watch`/scheduler 联动或 `job_watch` 工具；不要在 watchdog 里隐式创建 schedule。
+4. 若要自动化，再评估 `watchdog` 的 monitor policy 或 `watch` 工具；不要在 watchdog 里隐式创建 schedule。
 5. 单独处理 owner 释放与未结算 job 的保活问题。

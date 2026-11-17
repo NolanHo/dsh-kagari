@@ -298,6 +298,12 @@
 
 - id: kagari-heartbeat
   name: ./plugins/heartbeat/index.js
+  config:
+    # Subagent watchdog horizon: job/subagent notices are capped at 10m;
+    # longer observation belongs to an explicit monitor/scheduler policy.
+    firstIntervalMs: 600000
+    intervalMs: 600000
+    quietMs: 600000
 
 - id: kagari-runner
   name: ./plugins/runner/index.js
@@ -337,7 +343,7 @@
     # forgotten background job.
     quietMs: 90000
     durationMs: 600000
-    attentionFloorMs: 1800000
+    attentionFloorMs: 600000
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 

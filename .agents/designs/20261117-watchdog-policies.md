@@ -12,6 +12,9 @@ Status: 设计（2026-11-17）
 | `subagent` | direct child session / parent turn-end | turn-end 自动；progress 可选 |
 | `monitor` | 显式长观察任务 | 否，显式配置 |
 
+`job` 和 `subagent` 的最长通知间隔硬上限是 **10 分钟**；超过 10 分钟的观察必须使用
+`monitor` policy。`monitor` 不受这个上限约束。
+
 `kagari-job-watchdog`、`kagari-subagent-watchdog`、`kagari-heartbeat` 最终都收敛到
 这一个核心，不再各自持有 timer、wake budget、notice 去重和冷启动状态。
 
@@ -79,7 +82,8 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 沿用现有 `job watchdog`：
 
 - 每个 owned job 自动注册；
-- `quietMs: 90s`、`durationMs: 10m`、`attentionFloorMs: 30m`；
+- `quietMs: 90s`、`durationMs: 10m`、`attentionFloorMs: 10m`；
+- `expect.duration` / `expect.quiet` 和 attention floor 一律 cap 在 10m；
 - output/keywords/min chars 可选；
 - completion 仍由 host `tool-jobs` 负责，policy 只发 stalled/overdue/attention；
 - `job_output` 读会重置 activity/attention；
@@ -105,7 +109,7 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 ### `mode: "progress"`
 
 - 长任务进展心跳；
-- 由 `kagari-heartbeat` 的 10m/30m 逻辑迁入；
+- 由 `kagari-heartbeat` 的 最长 10m 逻辑迁入；
 - 只在需要低频进展时启用；
 - 与 turn-end 模式共享 target、wake budget、notice 去重。
 
@@ -118,7 +122,7 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 
 - 不由 job/subagent 自动创建；
 - 模型或用户明确要求“每隔 N 分钟检查”时才创建；
-- 60s 是最小间隔，5m/10m 是常见间隔；
+- 60s 是最小间隔，5m/10m 是常见间隔；`monitor` 是唯一允许超过 10m 间隔的 policy；
 - 实现可以是：
   - 适配 host `schedule` 服务，创建 recurring schedule，目标为 monitor session；
   - policy 只保存 schedule id、job/child/外部目标的引用和停止条件；
@@ -150,14 +154,14 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
     job:
       quietMs: 90000
       durationMs: 600000
-      attentionFloorMs: 1800000
+      attentionFloorMs: 600000
     subagent:
       turnEndGraceMs: 60000
       turnEndMaxReminders: 1
       progress:
         enabled: true
         firstIntervalMs: 600000
-        intervalMs: 1800000
+        intervalMs: 600000
         quietMs: 600000
     monitor:
       enabled: true
@@ -170,7 +174,7 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 2. 把当前 job 工具 `job_watchdog` 改成 `watchdog({ policy: "job", ... })`；
    更新 discipline、测试、assembly 期望。
 3. 把 subagent turn-end 设计实装为 `subagent` policy 的 turn-end 模式。
-4. 把 `kagari-heartbeat` 的 10m/30m progress 迁入 `subagent` policy 的 progress 模式；
+4. 把 `kagari-heartbeat` 的 最长 10m progress 迁入 `subagent` policy 的 progress 模式；
    或先保留 heartbeat 作为过渡，明确它是一个独立 watchdog policy。
 5. 增加 `monitor` policy 的 scheduler 适配层；不自动创建。
 6. 删除 `kagari-job-watchdog` / `kagari-subagent-watchdog` 旧行，不留别名。
@@ -182,7 +186,7 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 - wake budget 对所有 policy 一致生效。
 - job policy 行为与现有 `job watchdog` 测试完全一致。
 - subagent turn-end：parent idle + 60s + running child -> 一条聚合 notice，要求阻塞 read。
-- subagent progress：只按 10m/30m 低频提醒，不与 turn-end 叠加。
+- subagent progress：最长 10m 间隔，不与 turn-end 叠加。
 - monitor：只有显式创建才产生 scheduler；终态后 schedule 被删除。
 - target 释放/不存在：通知丢弃并记录，不无限重试。
 - 旧名 `job_notify` / `job_watchdog` / `kagari-notify` 不再出现。

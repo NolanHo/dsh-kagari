@@ -152,9 +152,7 @@ test("a background job is observed by default and stalls exactly once", async (t
   enableClock(t);
   const h = harness();
   await running(h);
-  mock.timers.tick(4 * 60_000);
-  assert.equal(h.notices.length, 0);
-  mock.timers.tick(60_000);
+  mock.timers.tick(90_000);
   assert.equal(h.notices.length, 1);
   assert.equal(h.notices[0].kind, "followup");
   assert.match(h.notices[0].text, /trigger: stalled/);
@@ -173,16 +171,16 @@ test("a job_output read resets the stall clock and the unread counters", async (
   enableClock(t);
   const h = harness();
   await running(h);
-  mock.timers.tick(5 * 60_000);
+  mock.timers.tick(90_000);
   assert.equal(h.notices.length, 1);
   await h.post(
     "job_output",
     { job_id: "bash-1" },
     { text: "", job: { id: "bash-1", output: { total: 0 } } },
   );
-  mock.timers.tick(4 * 60_000);
+  mock.timers.tick(89_999);
   assert.equal(h.notices.length, 1);
-  mock.timers.tick(60_000);
+  mock.timers.tick(1);
   assert.equal(h.notices.length, 2);
   assert.match(h.notices[1].text, /trigger: stalled/);
 });
@@ -333,22 +331,21 @@ test("job_watchdog adds keywords and expects without replacing the policy", asyn
   assert.match(h.notices[0].text, /keyword "ERROR"/);
 });
 
-test("job_watchdog clamps an extension to 2x and reports it", async (t) => {
+test("job_watchdog caps the duration gap at 10 minutes", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
   const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "8h", quiet: "5s" } });
-  assert.equal(out.expect.durationMs, 60 * 60_000);
+  assert.equal(out.expect.durationMs, 10 * 60_000);
   assert.equal(out.expect.quietMs, 15_000);
-  assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 8h to 1h")));
+  assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 8h to 10m")));
   assert.ok(out.expect.notes.some((note) => note.includes("quiet clamped from 5s to 15s")));
   const rendered = h.tools.get("job_watchdog").output.render({}, out)[0].text;
   assert.match(rendered, /expect: duration clamped/);
-  // Each extension may not exceed 2x the previous value; the hard cap is 4h.
   const second = await h.watchdog({ job_id: "bash-1", expect: { duration: "3h" } });
-  assert.equal(second.expect.durationMs, 2 * 60 * 60_000);
+  assert.equal(second.expect.durationMs, 10 * 60_000);
   const third = await h.watchdog({ job_id: "bash-1", expect: { duration: "10h" } });
-  assert.equal(third.expect.durationMs, 4 * 60 * 60_000);
+  assert.equal(third.expect.durationMs, 10 * 60_000);
 });
 
 test("a duration-only change still clamps quiet and reports it", async (t) => {
@@ -359,7 +356,7 @@ test("a duration-only change still clamps quiet and reports it", async (t) => {
   assert.equal(out.expect.durationMs, 60_000);
   assert.equal(out.expect.quietMs, 60_000);
   assert.ok(
-    out.expect.notes.some((note) => note.includes("quiet clamped from 5m to 1m (job duration)")),
+    out.expect.notes.some((note) => note.includes("quiet clamped from 90s to 1m (job duration)")),
   );
 });
 
@@ -424,7 +421,7 @@ test("a quiet-only declaration above the policy duration is reported in the resu
     { kind: "background", jobId: "bash-1", cwd: "/w", expect: { quietMs: 60 * 60_000 } },
   );
   const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 1h to 30m \(job duration\)/);
+  assert.match(text, /\[expect\] quiet clamped from 1h to 10m \(10m ceiling\)/);
 });
 
 test("a duration-only change reports the quiet it pulls down", async (t) => {
@@ -437,7 +434,7 @@ test("a duration-only change reports the quiet it pulls down", async (t) => {
     { kind: "background", jobId: "bash-1", cwd: "/w", expect: { durationMs: 60_000 } },
   );
   const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 5m to 1m \(job duration\)/);
+  assert.match(text, /\[expect\] quiet clamped from 90s to 1m \(job duration\)/);
 });
 
 test("a held decision reports the quiet clamp and stays unarmed", async (t) => {
@@ -450,7 +447,7 @@ test("a held decision reports the quiet clamp and stays unarmed", async (t) => {
     { kind: "held", jobId: "bash-1" },
   );
   const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 1h to 30m \(job duration\)/);
+  assert.match(text, /\[expect\] quiet clamped from 1h to 10m \(10m ceiling\)/);
   mock.timers.tick(60_000);
   assert.equal(h.notices.length, 0);
 });

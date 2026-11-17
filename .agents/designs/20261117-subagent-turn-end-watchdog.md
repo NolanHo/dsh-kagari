@@ -4,7 +4,7 @@ Status: 设计（2026-11-17）
 
 ## 背景
 
-`kagari-heartbeat` 解决的是“child 长时间运行，parent 需要周期进展”的问题：首轮 10m，之后 30m。它不是“parent 回合结束但 child 还没结束”的提醒。
+`kagari-heartbeat` 解决的是“child 长时间运行，parent 需要周期进展”的问题：首轮和后续间隔都封顶 10m。它不是“parent 回合结束但 child 还没结束”的提醒。
 
 job 侧已经有独立的 watchdog / completion；subagent 侧需要一条平行机制：
 
@@ -16,7 +16,7 @@ job 侧已经有独立的 watchdog / completion；subagent 侧需要一条平行
 
 - 不创建 `schedule_*` 任务；
 - 不依赖 `kagari-job-watchdog` 的 job 观察窗口；
-- 不把 `kagari-heartbeat` 改成 1 分钟轮询；
+- 不把 `kagari-heartbeat` 改成 1 分钟轮询；subagent 的独立通知间隔不超过 10m；
 - 只对 direct children，只在 parent idle 后触发；
 - 一次 parent idle 期最多提醒一次；下一次 parent turn end 重新计算。
 
@@ -25,7 +25,7 @@ job 侧已经有独立的 watchdog / completion；subagent 侧需要一条平行
 | 机制 | 触发 | 目的 | 交付方式 |
 |---|---|---|---|
 | `subagent/end` / host settlement | child 终态 | 终态权威 | followup / inject |
-| `kagari-heartbeat` | child 运行 10m/30m | 长任务进展 | followup / steer / inject |
+| `kagari-heartbeat` | child 运行，最长 10m 间隔 | 长任务进展 | followup / steer / inject |
 | `kagari-subagent-watchdog` | parent turn end + 60s | 防止 parent 忘了还在跑的 child | followup / inject，内容要求 `subagent_read` |
 | `schedule_create` | 显式定期 | 长外部观察/周期取证 | scheduled turn |
 
@@ -161,5 +161,5 @@ waiting; the next parent turn end re-arms this watch.
 2. 在 kagari preset 挂载，默认 `graceMs=60000`。
 3. 增加 notice 模板，明确 `subagent_read` 阻塞语义。
 4. 补 fake clock 测试，覆盖上述验收场景。
-5. 不改 `kagari-heartbeat` 的 10m/30m 默认；两者职责不同。
+5. 不改 `kagari-heartbeat` 的 10m 上限；两者职责不同。
 6. 不创建 scheduler；不把 watch 状态写进 schedule。

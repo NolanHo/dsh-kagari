@@ -27,10 +27,13 @@ export const name = "kagari-heartbeat";
 
 export const inject = ["agents", "sessionPersistence"];
 
+/** Subagent watchdog horizon; longer observation belongs to a monitor policy. */
+const WATCHDOG_MAX_GAP_MS = 10 * 60 * 1000;
+
 const DEFAULTS = {
-  firstIntervalMs: 10 * 60 * 1000,
-  intervalMs: 30 * 60 * 1000,
-  quietMs: 10 * 60 * 1000,
+  firstIntervalMs: WATCHDOG_MAX_GAP_MS,
+  intervalMs: WATCHDOG_MAX_GAP_MS,
+  quietMs: WATCHDOG_MAX_GAP_MS,
   wakeBudget: 5,
   checkMs: 60 * 1000,
 };
@@ -202,7 +205,20 @@ export const settlementOf = settleTail;
 let checking = false;
 
 export function apply(ctx, config = {}) {
-  const settings = { ...DEFAULTS, ...config };
+  const bounded = (value, fallback) =>
+    value === 0
+      ? 0
+      : Math.min(
+          typeof value === "number" && Number.isFinite(value) ? value : fallback,
+          WATCHDOG_MAX_GAP_MS,
+        );
+  const settings = {
+    ...DEFAULTS,
+    ...config,
+    firstIntervalMs: bounded(config.firstIntervalMs, DEFAULTS.firstIntervalMs),
+    intervalMs: bounded(config.intervalMs, DEFAULTS.intervalMs),
+    quietMs: bounded(config.quietMs, DEFAULTS.quietMs),
+  };
   const watches = sharedWatches();
 
   // A lifecycle start edge is a cheap hint, not the source of truth: it never
