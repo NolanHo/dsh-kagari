@@ -911,7 +911,13 @@ export class AgentPortService {
       }
       if (live.agent.adapter.isAlive?.(live.agent.remote) === false) {
         const released = await this.#releaseIfIdle(live);
-        if (!released) return live;
+        if (!released) {
+          // A concurrent settlement release may already have won the race.
+          // Wait for it before deciding whether this child is still usable.
+          const releasing = this.#releasing.get(childId);
+          if (releasing !== undefined) await releasing;
+          if (this.#children.get(childId) === live) return live;
+        }
       } else {
         return live;
       }
