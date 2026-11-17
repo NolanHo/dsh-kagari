@@ -49,11 +49,11 @@ function logOf(events) {
   };
 }
 
-test("rejects a wait longer than one minute", async () => {
+test("rejects a wait longer than ten minutes", async () => {
   const h = harness();
   await assert.rejects(
-    h.tool().execute({ subagent_ids: ["child"], timeout_ms: 120_000 }, exec()),
-    /120000.*60000/,
+    h.tool().execute({ subagent_ids: ["child"], timeout_ms: 900_000 }, exec()),
+    /900000.*600000/,
   );
 });
 

@@ -15,6 +15,7 @@ window.__ModuleLoader__.load({
 
     const NS = "kagari.wait";
     const WAIT_LIMIT_MS = 60_000;
+    const SUBAGENT_READ_LIMIT_MS = 600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
     const JOB_TOOL = "job_output";
@@ -89,7 +90,7 @@ window.__ModuleLoader__.load({
       if (!hasArguments) return undefined;
       if (toolName !== "wait_for" && toolName !== "subagent_read") return undefined;
       if (args.timeout_ms === 0) return undefined;
-      const limit = WAIT_LIMIT_MS;
+      const limit = toolName === "subagent_read" ? SUBAGENT_READ_LIMIT_MS : WAIT_LIMIT_MS;
       return typeof args.timeout_ms === "number" &&
         Number.isFinite(args.timeout_ms) &&
         args.timeout_ms > 0

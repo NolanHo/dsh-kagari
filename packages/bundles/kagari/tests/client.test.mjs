@@ -234,12 +234,12 @@ test("leaves a settled wait's observed duration static", async () => {
   const { ctx, registered } = fakeContext();
   plugin.apply(ctx);
   const row = registered.find((entry) => entry.spec.key === "subagent_read").component;
-  const callTime = Date.now() - 42_000;
+  const callTime = Date.now() - 72_000;
   const tree = row({
     toolName: "subagent_read",
     block: {
       kind: "tool-result",
-      time: callTime + 42_000,
+      time: callTime + 72_000,
       callTime,
       call: { argsRaw: JSON.stringify({ subagent_ids: ["child-1"] }) },
       content: [],
@@ -248,7 +248,7 @@ test("leaves a settled wait's observed duration static", async () => {
   });
   const timer = tree.children[0].children[1];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
-  assert.equal(rendered.children[0], "00:42 / 01:00");
+  assert.equal(rendered.children[0], "01:12 / 10:00");
 });
 
 test("peek does not start a subagent-read timer", async () => {

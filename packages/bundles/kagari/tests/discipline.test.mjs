@@ -101,14 +101,12 @@ test("tells a child when to report QUESTION/CONFLICT without repeating the how",
   assert.match(text, /wait for its reply before continuing/i);
 });
 
-test("states the one-minute wait cap before the model asks", () => {
+test("states the wait caps before the model asks", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
-  assert.match(text, /Waits cap at one minute/i);
-  assert.match(
-    text,
-    /`wait_for`, `job_output\(wait: true\)`, and `subagent_read` default to and reject more than 60000ms/i,
-  );
+  assert.match(text, /Wait limits:/i);
+  assert.match(text, /`wait_for` and `job_output\(wait: true\)` cap at 60000ms/i);
+  assert.match(text, /`subagent_read` defaults to and accepts up to 600000ms/i);
   assert.doesNotMatch(text, /10-minute timeout/i);
 });
 

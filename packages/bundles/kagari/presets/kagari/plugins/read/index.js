@@ -5,7 +5,7 @@
  * fact plus the child's own verbatim closing message. A child that already
  * settled is read from its session log; a live child is observed through the
  * scoped `subagent/end` event. One call is bounded (default and maximum
- * 60000 ms) and returns the ids still running.
+ * 600000 ms) and returns the ids still running.
  *
  * Spawn uses parent delivery, so the manager pushes one settlement notice per
  * final state. This tool is the explicit harvest: it returns a child's terminal
@@ -31,9 +31,9 @@ export const name = "kagari-read";
 
 export const inject = ["tools", "subagents", "agents", "sessionPersistence"];
 
-const MAX_WAIT_MS = 60_000;
+const MAX_WAIT_MS = 600_000;
 /** Idle threshold applied when the caller does not pass `stall_after_ms`. */
-const DEFAULT_STALL_MS = 30_000;
+const DEFAULT_STALL_MS = 300_000;
 /** Upper bound on unread settlement observations held by this plugin. */
 const MAX_SETTLED = 256;
 
@@ -457,7 +457,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: "subagent_read",
     description:
-      "Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child's own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 60000 ms); a larger timeout_ms is rejected. Spawn pushes one settlement notice at a final state; call this tool for the child's verbatim terminal fact or when you must block. When this call returns a child, its duplicate notice is suppressed. Pass peek: true to return at once with what each running child is doing instead of waiting.",
+      "Read one or more direct child sessions. Waits until ANY target settles, then returns the terminal reason and the child's own verbatim closing message; ids still running are listed so another call can wait for them. A target that is running a later turn is waited on rather than returning its previous settlement. One call is bounded (default and maximum 600000 ms); a larger timeout_ms is rejected. Spawn pushes one settlement notice at a final state; call this tool for the child's verbatim terminal fact or when you must block. When this call returns a child, its duplicate notice is suppressed. Pass peek: true to return at once with what each running child is doing instead of waiting.",
     parameters: {
       type: "object",
       properties: {
@@ -470,12 +470,12 @@ export function apply(ctx) {
         timeout_ms: {
           type: "integer",
           description:
-            "Optional maximum wait in milliseconds, default and maximum 60000; omit for the ceiling.",
+            "Optional maximum wait in milliseconds, default and maximum 600000; omit for the ceiling.",
         },
         stall_after_ms: {
           type: "integer",
           description:
-            "Optional idle threshold in milliseconds (default 30000): when every still-running target has been idle at least this long, return early with stalled=true and per-target idle facts.",
+            "Optional idle threshold in milliseconds (default 300000): when every still-running target has been idle at least this long, return early with stalled=true and per-target idle facts.",
         },
         peek: {
           type: "boolean",
