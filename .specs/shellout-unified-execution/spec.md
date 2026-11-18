@@ -167,6 +167,50 @@ bash({ command, host? })
 - shellout execution core 只负责启动、流、超时、取消、spill、后台；
 - 先 adapter + delegate，再评估是否替换 native tool。
 
+## REXEC 工具审计
+
+当前模型面有 7 个 rexec 工具：
+
+| 工具            | 作用                                    | 建议                                                                |
+| --------------- | --------------------------------------- | ------------------------------------------------------------------- |
+| `rexec_hosts`   | 列出 SSH host / 过滤                    | 可移除；host allowlist 放进 bash tool 配置/描述和错误提示           |
+| `rexec_history` | list/show/grep/stats/fetch 本地运行历史 | 可移除模型入口；改用 shellout SQLite history / job 输出             |
+| `rexec_init`    | 安装远程依赖（rsync、sh）               | 改为 remote transport 首次执行的内部 provisioning，不暴露为模型工具 |
+| `rexec_python`  | 安装/查看远程 CPython runtime           | 改为 runtime adapter 的内部能力                                     |
+| `rexec_plan`    | dry-run 路由/部署/launch command        | 折叠为 `bash({ host, dry_run: true })`                              |
+| `rexec_run`     | 远程执行命令                            | 合并为 `bash({ host })`                                             |
+| `rexec_script`  | 上传脚本并远程执行                      | 合并为 `bash({ host, script })`                                     |
+
+推荐模型面 **0 个 rexec 专用工具**：远程 host 是 `bash` 的参数，控制面进入
+transport：host 解析、认证、approval、plan、history、首次 provisioning 都由
+transport/核心处理。若实际使用中 host 发现必须独立，最多保留一个只读
+`rexec_hosts`；`plan` 和 `history` 不建议作为独立模型工具。
+
+这不等于砍掉远程能力：远程能力仍是 bash execution 的一种 transport，只是
+不再有独立的 rexec 执行生命周期。
+
+## Scratch 生命周期与 GC
+
+Python/Node 的脚本文件是**执行核心的透明实现**，不是 agent 的工作步骤：
+
+- tool 继续接收 inline code；agent 不需要先 `write`；
+- execution core 决定 materialize 策略；默认选择最鲁棒的一条，避免两套实现；
+- `script_path` 模式用于 agent 已显式写好的文件，不复制、不纳入 scratch GC；
+- scratch 文件放在 shellout 的 state 目录，权限 0600；
+- shellout host 持有 SQLite 元数据（可复用 history.sqlite 或独立 scratch.sqlite）：
+  `execution_id / owner_session / language / path / bytes / digest / created_at /
+  last_used_at / remote_host / retention_class`；
+- 活跃 execution 不可回收；终端 execution 按年龄、总大小、owner 释放和
+  retention class 回收；
+- 启动时、执行结束后、定时 tick 都做 GC；文件缺失时只清 SQLite 行；
+- 远程 scratch 由 transport 在终态/过期后清理，不能只清本地；
+- 不在 SQLite 存脚本正文，正文只存在文件；SQLite 存路径和摘要；
+- 模型结果不要求暴露 scratch 路径；路径可以进入审计/调试元数据，但不成为
+  调用方的必填步骤。
+
+推荐默认：**Python/Node 总是 materialize 到 scratch**，统一审计、复现、远程上传
+和 spill；本机极短代码的 stdin/`-c` 优化后置，只有在测量证明必要时才增加。
+
 ## 迁移顺序
 
 1. 定义 `ExecutionSpec` / `ExecutionResult` / host service；现有 tool 行为不变。
