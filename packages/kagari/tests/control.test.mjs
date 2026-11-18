@@ -46,6 +46,7 @@ function harness(options = {}) {
         return children;
       },
       async listDescendants() {
+        if (options.descendants !== undefined) return options.descendants;
         return [
           ...children.map((child) => ({ ...child, parentId: "parent-1", depth: 1 })),
           ...(options.children === undefined
@@ -62,7 +63,9 @@ function harness(options = {}) {
         ];
       },
     },
-    agents: { get: (id) => (id === "child-1" ? { status: "running" } : undefined) },
+    agents: options.agents ?? {
+      get: (id) => (id === "child-1" ? { status: "running" } : undefined),
+    },
     sessionPersistence: {
       async open(id) {
         const name = options.names?.[id];
@@ -244,6 +247,258 @@ test("list includes external AgentPort rows with their label", async () => {
   assert.match(h.tools.get("list").output.render({}, out)[0].text, /ext-name/);
 });
 
+test("list projects a host-cataloged external row with its name, adapter, and live status", async () => {
+  // The host catalogs a parent-delivered external execution itself: mode
+  // "external", no `source` field, and a live Agent while the child is resident.
+  const h = harness({
+    children: [
+      {
+        id: "agentport-reviewer",
+        mode: "external",
+        name: "agentport-reviewer",
+        label: "agentport-reviewer",
+        activity: "running",
+        adapter: "codex",
+      },
+    ],
+    agents: { get: (id) => (id === "agentport-reviewer" ? { status: "running" } : undefined) },
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.deepEqual(
+    out,
+    [
+      {
+        kind: "child",
+        id: "agentport-reviewer",
+        label: "agentport-reviewer",
+        name: "agentport-reviewer",
+        status: "running",
+        settled: false,
+        pendingSettlements: 0,
+        adapter: "codex",
+      },
+    ],
+    "a host-cataloged external row belongs in list with its name, adapter, and live status",
+  );
+  assert.match(
+    h.tools.get("list").output.render({}, out)[0].text,
+    /agentport-reviewer \[running\] adapter=codex — agentport-reviewer/,
+  );
+});
+
+test("list projects a host-cataloged external row whose activity is inactive", async () => {
+  // No live Agent: the durable activity is the only status fact, and it must
+  // render the row instead of dropping it.
+  const h = harness({
+    children: [
+      {
+        id: "ext-idle",
+        mode: "external",
+        name: "agentport-reviewer",
+        label: "agentport-reviewer",
+        activity: "inactive",
+      },
+    ],
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.deepEqual(
+    out,
+    [
+      {
+        kind: "child",
+        id: "ext-idle",
+        label: "agentport-reviewer",
+        name: "agentport-reviewer",
+        status: "inactive",
+        settled: true,
+        pendingSettlements: 0,
+      },
+    ],
+    "an external row with inactive activity is listed, not dropped",
+  );
+});
+
+test("list keeps a host-cataloged external row whose status is unknown", async () => {
+  // Neither `activity` nor a live Agent, and no durable name: the row still
+  // belongs in the list, falls back to its label, and never reads the child's
+  // session log to recover a name.
+  const h = harness({
+    names: { "ext-unknown": "logged-title" },
+    children: [{ id: "ext-unknown", mode: "external", label: "agentport-worker" }],
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.deepEqual(
+    out,
+    [
+      {
+        kind: "child",
+        id: "ext-unknown",
+        label: "agentport-worker",
+        name: "agentport-worker",
+        status: "inactive",
+        settled: true,
+        pendingSettlements: 0,
+      },
+    ],
+    "an external row with no status fact is listed and named from its label",
+  );
+});
+
+test("list accepts an external row whatever `source` the bridge stamped", async () => {
+  // Three shapes reach this projection: a bare host row, today's bridge row
+  // (which stamps `source: "native"` on every host row), and the post-fix
+  // bridge row. The bridge label is a fact about the adapter, never about
+  // whether the child is external: `mode` is the host's durable statement.
+  const shapes = [
+    {
+      description: "no source field",
+      entry: { id: "ext-raw", mode: "external", label: "agentport-reviewer" },
+    },
+    {
+      description: 'source "native"',
+      entry: {
+        id: "ext-mislabelled",
+        mode: "external",
+        source: "native",
+        label: "agentport-reviewer",
+      },
+    },
+    {
+      description: 'source "external"',
+      entry: {
+        id: "ext-enriched",
+        mode: "external",
+        source: "external",
+        label: "agentport-reviewer",
+        adapter: "codex",
+      },
+    },
+  ];
+  for (const shape of shapes) {
+    const h = harness({ children: [shape.entry] });
+    const out = await h.tools.get("list").execute({}, exec());
+    assert.deepEqual(
+      out.map((row) => row.id),
+      [shape.entry.id],
+      `an external row with ${shape.description} must be listed`,
+    );
+    assert.equal(
+      out[0].adapter,
+      shape.entry.adapter,
+      `an external row with ${shape.description} reports the adapter it carries`,
+    );
+  }
+});
+
+test("a live agent decides an external row's status over the durable activity", async () => {
+  // The host's activity means "a resident Session exists", so a child between
+  // turns still reads running; only the live Agent knows it is idle.
+  const h = harness({
+    children: [
+      { id: "ext-between-turns", mode: "external", label: "between", activity: "running" },
+      { id: "ext-in-turn", mode: "external", label: "open-turn", activity: "inactive" },
+    ],
+    agents: {
+      get: (id) => {
+        if (id === "ext-between-turns") return { status: "idle" };
+        if (id === "ext-in-turn") return { status: "running" };
+        return undefined;
+      },
+    },
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  const byId = new Map(out.map((row) => [row.id, row]));
+  assert.equal(
+    byId.get("ext-between-turns")?.status,
+    "inactive",
+    "a resident external child between turns is inactive, not running",
+  );
+  assert.equal(
+    byId.get("ext-in-turn")?.status,
+    "running",
+    "a live running agent outranks an inactive durable activity",
+  );
+});
+
+test("a native row keeps the baseline status rule when no live Agent backs it", async () => {
+  // The durable `activity` is a fallback for external rows only: a native row
+  // with a resident Session but no live Agent is still inactive.
+  const h = harness({
+    children: [{ id: "native-1", mode: "continuable", label: "worker", activity: "running" }],
+    agents: { get: () => undefined },
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.equal(out.length, 1);
+  assert.equal(out[0].status, "inactive", "a native row with no live Agent stays inactive");
+  assert.equal(out[0].settled, true);
+});
+
+test("list does not fail when the agent service is absent", async () => {
+  const h = harness({
+    agents: {},
+    children: [
+      { id: "ext-noservice", mode: "external", label: "agentport-reviewer", activity: "running" },
+    ],
+  });
+  const out = await h.tools
+    .get("list")
+    .execute({}, exec())
+    .catch((error) => error);
+  assert.ok(Array.isArray(out), "a missing agent service must not fail or empty the list");
+  assert.equal(out[0]?.status, "running", "the durable activity is the fallback status");
+});
+
+test("list renders the adapter and the AgentPort activity kind", async () => {
+  const now = Date.now();
+  const activityAt = now - 4_000;
+  const h = harness({
+    children: [
+      {
+        id: "agentport-reviewer",
+        mode: "external",
+        name: "agentport-reviewer",
+        label: "agentport-reviewer",
+        activity: "running",
+        adapter: "codex",
+      },
+    ],
+    agents: { get: (id) => (id === "agentport-reviewer" ? { status: "running" } : undefined) },
+    events: [
+      { type: "turn/start", time: now - 60_000, data: { turn: 1 } },
+      // Mid-turn liveness: the child's transcript lands only at turn end.
+      {
+        type: "plugin:agentport/activity",
+        time: activityAt,
+        data: { at: activityAt, kind: "thinking" },
+      },
+    ],
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.equal(out.length, 1, "a host-cataloged external row must be listed");
+  assert.equal(out[0].lastActivityAt, activityAt);
+  assert.equal(out[0].lastActivityKind, "thinking", "list must report the AgentPort activity kind");
+  // The rendered seconds are a wall-clock difference, so only its shape is
+  // stable; the exact instant is asserted on the JSON above.
+  assert.match(
+    h.tools.get("list").output.render({}, out)[0].text,
+    /agentport-reviewer \[running\] adapter=codex — agentport-reviewer · active \d+s ago \(thinking\)$/,
+  );
+});
+
+test("the list item schema carries the adapter and the activity kind", () => {
+  const schema = harness().tools.get("list").output.schema;
+  assert.equal(
+    schema.items.properties.adapter?.type,
+    "string",
+    "the item schema must accept an adapter",
+  );
+  assert.equal(
+    schema.items.properties.lastActivityKind?.type,
+    "string",
+    "the item schema must accept an activity kind",
+  );
+});
+
 test("list descendants carries parent and depth", async () => {
   const h = harness();
   const out = await h.tools.get("list").execute({ scope: "descendants" }, exec());
@@ -269,6 +524,73 @@ test("list descendants carries parent and depth", async () => {
       depth: 2,
     },
   ]);
+});
+
+test("list descendants carries an external row at depth 2 with its parent and depth", async () => {
+  const h = harness({
+    descendants: [
+      { id: "child-1", mode: "continuable", label: "worker", parentId: "parent-1", depth: 1 },
+      {
+        id: "agentport-reviewer",
+        mode: "external",
+        name: "agentport-reviewer",
+        label: "agentport-reviewer",
+        activity: "running",
+        adapter: "codex",
+        parentId: "child-1",
+        depth: 2,
+      },
+    ],
+  });
+  const out = await h.tools.get("list").execute({ scope: "descendants" }, exec());
+  assert.deepEqual(
+    out,
+    [
+      {
+        kind: "child",
+        id: "child-1",
+        label: "worker",
+        status: "running",
+        settled: false,
+        pendingSettlements: 0,
+        parent: "parent-1",
+        depth: 1,
+      },
+      {
+        kind: "child",
+        id: "agentport-reviewer",
+        label: "agentport-reviewer",
+        name: "agentport-reviewer",
+        status: "running",
+        settled: false,
+        pendingSettlements: 0,
+        adapter: "codex",
+        parent: "child-1",
+        depth: 2,
+      },
+    ],
+    "a depth-2 external row keeps its parent and depth",
+  );
+});
+
+test("native rows render exactly as before", async () => {
+  const h = harness();
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.deepEqual(out, [
+    {
+      kind: "child",
+      id: "child-1",
+      label: "worker",
+      status: "running",
+      settled: false,
+      pendingSettlements: 0,
+    },
+  ]);
+  assert.equal(
+    h.tools.get("list").output.render({}, out)[0].text,
+    "child-1 [running] — worker",
+    "a native row gains neither an adapter nor an activity kind",
+  );
 });
 
 test("list filters by status and carries the brief audit", async () => {

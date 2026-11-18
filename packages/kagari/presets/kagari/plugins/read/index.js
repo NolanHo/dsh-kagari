@@ -18,9 +18,11 @@
  * Idle and stall facts fold every session event's time, so the AgentPort
  * `plugin:agentport/activity` records emitted while Codex reasons, streams, or
  * runs tools reset the clock exactly like a tool call does. There is no
- * separate liveness probe.
+ * separate liveness probe. The same record names the kind of work in progress,
+ * so a peek reports what a running external child is doing.
  */
 
+import { newestAgentPortActivity } from "../lib/activity.js";
 import { KAGARI_NAME_EVENT, readChildName } from "../lib/name.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
 import { lastSnapshotAt, markRead, markSnapshot } from "../lib/state.js";
@@ -275,8 +277,12 @@ export async function readTerminal(ctx, id, signal, options = {}) {
         lastToolCalls = toolCalls;
       }
     }
+    // Mid-turn the child log holds AgentPort activity records only: they say
+    // what the child is doing before its transcript lands at turn end.
+    const agentPortActivity = newestAgentPortActivity(events, inherited);
     const activity = {
       ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+      ...(agentPortActivity === undefined ? {} : { lastActivityKind: agentPortActivity.kind }),
       toolCallsSinceLastRead,
       recent,
     };
@@ -403,8 +409,9 @@ function render(value) {
     if (result.output !== "") lines.push("", result.output);
   }
   for (const child of value.pending ?? []) {
+    const kind = child.lastActivityKind === undefined ? "" : ` (${child.lastActivityKind})`;
     lines.push(
-      `  running: ${child.sessionId} idle ${Math.round((child.idleMs ?? 0) / 1000)}s; tool calls since last read: ${child.toolCallsSinceLastRead ?? 0}`,
+      `  running: ${child.sessionId} idle ${Math.round((child.idleMs ?? 0) / 1000)}s${kind}; tool calls since last read: ${child.toolCallsSinceLastRead ?? 0}`,
     );
   }
   if (value.waitMs !== undefined) lines.push("", `read waited ${Math.round(value.waitMs / 1000)}s`);
@@ -485,8 +492,11 @@ export function apply(ctx) {
         },
         peek: {
           type: "boolean",
+          // 中文：peek 立即返回每个运行中子会话正在做什么——最近的工具调用与助手文本，
+          // 或（AgentPort 子会话在回合进行中还没有这两样时）它最新的活动类型
+          // （text/thinking/tool）；总之不等待结算。
           description:
-            "Return immediately with what each running child is doing — its recent tool calls and assistant text — instead of waiting for it to settle.",
+            "Return immediately with what each running child is doing — its recent tool calls and assistant text, or for an AgentPort child mid-turn its newest activity kind (text, thinking, or tool) — instead of waiting for it to settle.",
         },
       },
       required: ["subagent_ids"],
@@ -565,6 +575,7 @@ export function apply(ctx) {
                 sessionId: { type: "string" },
                 lastActivityAt: { type: "number" },
                 idleMs: { type: "integer" },
+                lastActivityKind: { type: "string" },
                 toolCallsSinceLastRead: { type: "integer" },
                 settled: { type: "boolean" },
                 recentActivity: {
@@ -636,6 +647,9 @@ export function apply(ctx) {
             ? {}
             : { lastActivityAt, idleMs: Math.max(0, Date.now() - lastActivityAt) }),
           toolCallsSinceLastRead: activity.toolCallsSinceLastRead ?? 0,
+          ...(activity.lastActivityKind === undefined
+            ? {}
+            : { lastActivityKind: activity.lastActivityKind }),
           ...(Array.isArray(activity.recent) && activity.recent.length > 0
             ? { recentActivity: activity.recent }
             : {}),

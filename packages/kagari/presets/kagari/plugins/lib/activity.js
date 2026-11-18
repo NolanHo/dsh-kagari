@@ -2,7 +2,8 @@
  * Lightweight session-log peek shared by the list projection.
  *
  * `list` shows a one-line activity/usage brief per child. The fold keeps only
- * facts: last event time, context peak from assistant usage, and output tokens.
+ * facts: last event time, context peak from assistant usage, output tokens, and
+ * the newest AgentPort turn-activity kind (the only mid-turn liveness record).
  */
 
 function isNotice(event) {
@@ -20,6 +21,38 @@ function textOf(blocks) {
     }
   }
   return text
+}
+
+/** Durable liveness record AgentPort appends at most every 10 s inside a turn. */
+const AGENTPORT_ACTIVITY_EVENT = 'plugin:agentport/activity'
+
+/**
+ * Newest AgentPort turn-activity record in one event window.
+ *
+ * Selection: records are appended in order, so the last matching record wins;
+ * an earlier one is preferred only when both carry a numeric `at` and that
+ * winner is newer, which keeps an out-of-order window from reporting a stale
+ * kind. `at` is the record's own `data.at` when it is a number and the event
+ * time otherwise, and `data.at` always outranks `event.time`.
+ * @param events - the child's session events, oldest first.
+ * @param inherited - leading events inherited from the fork prefix.
+ * @returns `{ at, kind }` of the newest own record, or undefined when none.
+ */
+export function newestAgentPortActivity(events, inherited = 0) {
+  let newest
+  let index = -1
+  for (const event of events) {
+    index += 1
+    if (index < inherited) continue
+    if (event.type !== AGENTPORT_ACTIVITY_EVENT) continue
+    const kind = event.data?.kind
+    if (typeof kind !== 'string') continue
+    const at = typeof event.data.at === 'number' ? event.data.at : event.time
+    if (newest !== undefined
+      && typeof at === 'number' && typeof newest.at === 'number' && at < newest.at) continue
+    newest = { at, kind }
+  }
+  return newest
 }
 
 /** Fold a child's session events into list-facing facts. */
@@ -48,11 +81,13 @@ export function foldActivity(events, inherited = 0) {
     if (context > contextPeak) contextPeak = context
     if (typeof usage.outputTokens === 'number') outputTokens += usage.outputTokens
   }
+  const activity = newestAgentPortActivity(events, inherited)
   return {
     ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
     ...(contextPeak === 0 ? {} : { contextPeak }),
     outputTokens,
     ...(firstUserText === undefined ? {} : { firstUserText }),
+    ...(activity === undefined ? {} : { lastActivityKind: activity.kind }),
   }
 }
 

@@ -56,7 +56,7 @@ scheduler tool surface (spawn / send_message / subagent_read / interrupt / list)
 - **Host-managed lifecycle.** External starts go through
   `ctx.subagents.startActivation`, so the host owns the activation lifecycle,
   capacity, and settlement. The catalog bridge merges AgentPort rows into
-  `ctx.subagents.listChildren`; see the durable-projection note in
+  `ctx.subagents.listDescendants`; see the durable-projection note in
   [DSH integration](#dsh-integration). When the activation closes, AgentPort
   stops the resident product process and keeps only the durable child; a later
   follow-up cold-resumes it.
@@ -310,17 +310,21 @@ model, depth, and seed semantics stay with DSH.
 
 AgentPort participates in the existing DSH subagent surfaces:
 
-- **Catalog and transcript:** AgentPort wraps `ctx.subagents.listChildren` so
-  external children appear beside native rows with `source`, `adapter`,
-  `status`, and the terminal fact. AgentPort external children are reported as
-  `continuable` because they own a real DSH child Session, so a direct-listing
-  reader can open their transcript; `source: "external"` still distinguishes
-  them. The provider start path does not append a durable `subagent/catalog`
-  event, so a reader that folds only the parent's durable
-  `subagentCatalog` projection (for example web lineage) may omit an external
-  child started with caller delivery. `ctx.agents.get(externalId)` exposes the
-  BridgeAgent; its `terminalFact()` and `cancel()` map to the durable fact and
-  interrupt operation.
+- **Catalog and transcript:** AgentPort wraps `ctx.subagents.listDescendants`
+  so external children appear beside native rows with `source`, `adapter`,
+  `activity`, and the terminal fact. A child the host cataloged itself (a row
+  carrying `mode: "external"`) is enriched in place: the bridge adds
+  `source: "external"`, the adapter, the terminal fact, and the live-turn
+  `activity`, so the child is never listed twice. A child the host did not
+  catalog is appended as `continuable` because it owns a real DSH child
+  Session, so a direct-listing reader can open its transcript; the
+  `source: "external"` label still distinguishes them, and native rows keep
+  the `source: "native"` label. The provider start path does not append a
+  durable `subagent/catalog` event, so a reader that folds only the parent's
+  durable `subagentCatalog` projection (for example web lineage) may omit an
+  external child started with caller delivery. `ctx.agents.get(externalId)`
+  exposes the BridgeAgent; its `terminalFact()` and `cancel()` map to the
+  durable fact and interrupt operation.
 - **Composer / Stop:** `subagents/prompt` and `subagents/interruptByParent`.
 - **Agent controls:** the global continuable-child `send_message`,
   `interrupt_agent`, and `list_agents` (when enabled) use
