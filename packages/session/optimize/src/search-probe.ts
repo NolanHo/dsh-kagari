@@ -6,7 +6,7 @@
 // the answer comes from the running process instead of from reading the provider.
 import { mkdirSync, writeFileSync } from "node:fs";
 
-export const name = "session-index-search-probe";
+export const name = "session-optimize-search-probe";
 
 const OUT = "/var/tmp/fork-removal/probe/search-probe.json";
 

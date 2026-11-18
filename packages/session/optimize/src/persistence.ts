@@ -15,7 +15,16 @@
 import Schema from "@deepseek-ai/schemastery";
 import SessionPersistence from "@deepseek-ai/dsh-session-persistence";
 import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
-import { loadIndex, persistIndex, scanCorpus, stateFor, statsFor, type Row } from "./store.ts";
+import {
+  catalogRows,
+  debug,
+  loadIndex,
+  persistIndex,
+  scanCorpus,
+  stateFor,
+  statsFor,
+  type Row,
+} from "./store.ts";
 
 /** Loader schema: the JSONL backend's keys plus the index settings. */
 export const Config = Schema.object({
@@ -58,7 +67,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     this.innerReady = fiber.await().then(() => {
       const inner = isolated.get("sessionPersistence");
       if (inner === undefined)
-        throw new Error("session-index: upstream JSONL backend did not register");
+        throw new Error("session-optimize: upstream JSONL backend did not register");
       return inner;
     });
     // Disposed after this wrapper (effects unwind last-in-first-out), so handles
@@ -67,7 +76,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       () => () => {
         void fiber.dispose();
       },
-      "session-index: inner JSONL backend",
+      "session-optimize: inner JSONL backend",
     );
     ctx.effect(
       () => () => {
@@ -81,7 +90,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         state.rows = undefined;
         state.identities = undefined;
       },
-      "session-index: index handle",
+      "session-optimize: index handle",
     );
   }
 
@@ -113,6 +122,33 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
   /** @param id - Session id. @param options - cancellation. */
   async stat(id: any, options?: any): Promise<any> {
     return (await this.innerReady).stat(id, options);
+  }
+
+  /**
+   * List the stored catalog through SQL, excluding subagent rows when asked.
+   * Falls back to the full listing when any artifact changed so the SQL answer
+   * cannot omit a new Session or keep a removed one.
+   * @param options - cancellation and row-class selection.
+   * @returns parsed snapshots, or undefined when the full listing must answer.
+   */
+  async listCatalog(options?: {
+    includeSubagents?: boolean;
+    signal?: AbortSignal;
+  }): Promise<readonly any[] | undefined> {
+    const settings = this.listSettings;
+    const state = stateFor(this.indexKey);
+    const signal = options?.signal;
+    signal?.throwIfAborted?.();
+    if (state.rows === undefined) loadIndex(settings.indexPath, state);
+    const walked = scanCorpus(settings.corpusRoot, signal);
+    const cachedIdentities = state.identities ?? new Map();
+    if (cachedIdentities.size !== walked.size) return undefined;
+    for (const [id, identity] of walked) {
+      const known = cachedIdentities.get(id);
+      if (known === undefined || known.mtime !== identity.mtime) return undefined;
+      if (known.size !== -1 && known.size !== identity.size) return undefined;
+    }
+    return catalogRows(settings.indexPath, state, options?.includeSubagents ?? true);
   }
 
   /**
@@ -154,6 +190,24 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       }
 
       const inner = await this.innerReady;
+      // A missing index, or a change set spanning a large share of the corpus,
+      // is one bulk upstream listing. The per-Session `stat` path scans every
+      // project directory for each id, so rebuilding 9,797 Sessions that way
+      // measured 53 s against ~2 s for one listing.
+      if (cachedRows.size === 0 || changed.length > Math.max(128, walked.size / 4)) {
+        const snapshots = await inner.list(options);
+        const complete = new Map<string, Row>();
+        for (const snapshot of snapshots) complete.set(snapshot.header.id, snapshot as Row);
+        for (const id of walked.keys()) {
+          if (!complete.has(id))
+            throw new Error(`session-optimize: upstream listing omitted ${id}`);
+        }
+        state.refreshed += changed.length;
+        state.listed += 1;
+        persistIndex(settings.indexPath, state, complete, new Map(walked));
+        debug(`bulk rebuild: ${complete.size} Sessions in ${changed.length} changed ids`);
+        return snapshots;
+      }
       const rows = new Map(cachedRows);
       const identities = new Map(cachedIdentities);
       for (const id of removed) {
@@ -179,7 +233,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
           identities.set(id, { size: -1, mtime: identity.mtime });
           if (known?.size !== -1 || known.mtime !== identity.mtime) {
             console.error(
-              "[session-index] stat failed for",
+              "[session-optimize] stat failed for",
               id,
               String((error as Error)?.message ?? error).slice(0, 200),
             );
@@ -195,14 +249,15 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         const complete = new Map<string, Row>();
         for (const snapshot of snapshots) complete.set(snapshot.header.id, snapshot as Row);
         for (const id of walked.keys()) {
-          if (!complete.has(id)) throw new Error(`session-index: upstream listing omitted ${id}`);
+          if (!complete.has(id))
+            throw new Error(`session-optimize: upstream listing omitted ${id}`);
         }
         state.refreshed += changed.length;
         state.listed += 1;
         state.fellBack += 1;
         persistIndex(settings.indexPath, state, complete, new Map(walked));
         console.error(
-          `[session-index] incomplete index (${rows.size}/${walked.size}); served the complete upstream list`,
+          `[session-optimize] incomplete index (${rows.size}/${walked.size}); served the complete upstream list`,
         );
         return snapshots;
       }
@@ -214,7 +269,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       if (signal?.aborted === true) throw error;
       state.fellBack += 1;
       console.error(
-        "[session-index] persistence list fallback:",
+        "[session-optimize] persistence list fallback:",
         String((error as any)?.message ?? error).slice(0, 200),
       );
       return (await this.innerReady).list(options);

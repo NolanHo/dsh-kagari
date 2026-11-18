@@ -4,7 +4,7 @@
 // (b) derive the live provider class from the mounted service instance?
 import { mkdirSync, writeFileSync } from "node:fs";
 
-export const name = "session-index-probe";
+export const name = "session-optimize-probe";
 
 const OUT = "/var/tmp/fork-removal/probe";
 

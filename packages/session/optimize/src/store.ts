@@ -43,12 +43,14 @@ const DDL = [
      size INTEGER NOT NULL,
      mtime REAL NOT NULL
    ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS rows_origin
+     ON rows(json_extract(record_json, '$.header.origin'))`,
 ];
 
 /** Diagnostics stay off unless `DSH_SESSION_INDEX_DEBUG` is set. */
 export const debug = (...parts: unknown[]): void => {
   if (process.env.DSH_SESSION_INDEX_DEBUG === undefined) return;
-  console.log("[session-index]", ...parts);
+  console.log("[session-optimize]", ...parts);
 };
 
 /**
@@ -139,9 +141,41 @@ function openIndex(indexPath: string, state: IndexState): DatabaseSync {
   mkdirSync(dirname(indexPath), { recursive: true });
   const db = new DatabaseSync(indexPath);
   db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA busy_timeout = 2000");
   for (const statement of DDL) db.exec(statement);
   state.db = db;
   return db;
+}
+
+/**
+ * Read the catalog rows through SQL, optionally excluding subagent Sessions.
+ * @param indexPath - index database path.
+ * @param state - bucket state owning the database handle.
+ * @param includeSubagents - keep `origin: "subagent"` rows.
+ * @returns parsed snapshots, or undefined when the database is unavailable.
+ */
+export function catalogRows(
+  indexPath: string,
+  state: IndexState,
+  includeSubagents: boolean,
+): Row[] | undefined {
+  try {
+    const db = openIndex(indexPath, state);
+    const statement = includeSubagents
+      ? "SELECT record_json FROM rows"
+      : "SELECT record_json FROM rows WHERE COALESCE(json_extract(record_json, '$.header.origin'), '') != 'subagent'";
+    const rows: Row[] = [];
+    for (const record of db.prepare(statement).all() as Array<{ record_json: string }>) {
+      try {
+        rows.push(JSON.parse(record.record_json) as Row);
+      } catch {
+        // One unreadable row costs one Session, not the listing.
+      }
+    }
+    return rows;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

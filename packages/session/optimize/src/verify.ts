@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 
-export const name = "session-index-verify";
+export const name = "session-optimize-verify";
 
 const OUT = "/var/tmp/fork-removal/probe";
 const sha = (value: unknown): string =>

@@ -1,66 +1,116 @@
-# dsh-session-index
+# dsh-session-optimize
 
-A DSH `sessionPersistence` provider that answers `list()` from a **derived, incrementally
-refreshed index** over the JSONL session corpus instead of re-reading every Session on each
-listing.
-
-Wired the way the other external providers are: the upstream row is disabled and this package
-is inserted in its place, so nothing in the DSH repository changes.
+External Session-path plugins that keep the JSONL logs authoritative while removing work from
+the list and cold-history paths. One package, three independently mounted entries; nothing in
+the DSH repository changes and no controller private state is read.
 
 ```yaml
 - id: session-persistence-jsonl
   disabled: true
 - insert:
     - id: session-persistence-index
-      name: "dsh-session-index/persistence"
+      name: "dsh-session-optimize/persistence"
       config:
-        root: $DSH_HOME/sessions-jsonl # the JSONL backend's root
+        root: $DSH_HOME/sessions-jsonl
         indexPath: $DSH_HOME/session-index.sqlite
         corpusRoot: $DSH_HOME/sessions-jsonl
+    - id: session-query-sqlite
+      name: "dsh-session-optimize/query"
+      config:
+        path: $DSH_HOME/session-query.sqlite
+        openAt: first-search
+        includeSubagents: false
+    - id: session-history-fast
+      name: "dsh-session-optimize/history"
+      config:
+        cacheRoot: $DSH_HOME/storages/session_projcache/sessions
+        activation: on-prompt
 ```
 
-`sessionQuery` keeps its upstream engine: it derives its session records from
-`sessionPersistence.list()`, so it inherits the speedup without a second index.
+## `./persistence` — derived listing index
 
-## How the index stays correct
-
-The JSONL logs are authoritative; the index stores, per Session, the snapshot `list()`
-returned **and** the artifact identity (`size`, `mtime`) it was read from.
-
-Each listing walks the corpus (one `stat` per Session, ~110–190 ms synchronously — the same
-walk through the shared libuv pool measured 1.2–7 s) and compares identities:
+Answers `sessionPersistence.list()` from a **derived, incrementally refreshed index** over the
+JSONL corpus instead of re-reading every Session on each listing. Per Session it stores the
+snapshot `list()` returned and the artifact identity (`size`, `mtime`):
 
 - unchanged ⇒ the cached snapshot is returned as-is;
 - changed or new ⇒ that one Session is re-read through the upstream backend (`stat`);
 - vanished ⇒ its row is dropped;
 - unreadable at this identity ⇒ the row is dropped once and the Session is not retried until
-  its file changes, so a handful of broken logs cannot slow every listing.
+  its file changes.
 
-Why per-Session identity instead of one corpus stamp: any event append touches a Session's
-file, and a Session writes events on every turn, so a corpus-wide stamp invalidated on every
-activity and re-listed all 9,694 Sessions — about three seconds even when only one Session
-had changed.
+The index is derived and rebuildable: delete `indexPath` and the next listing rebuilds it.
+Reads, writes, search, and traces stay upstream's. `listCatalog()` answers the query provider
+through SQL (`origin` filtering happens in the database), so a steady listing does not
+materialize every header in JavaScript.
 
-## Measured (9,694 Sessions, corpus copy, isolated instance)
+## `./query` — public listing filter
 
-| call                                    | incremental index | stamp-based index | upstream only |
-| --------------------------------------- | ----------------: | ----------------: | ------------: |
-| `sessionPersistence.list()` cold / warm |  **132 / 112 ms** |  3,560 / 3,210 ms |         ~10 s |
-| `sessionQuery.listSessions()`           |  **174 / 127 ms** |  3,410 / 2,973 ms |         ~10 s |
-| `sessionController.list()`              |        **918 ms** |          3,791 ms |         7.7 s |
+`SqliteSessionQueryEngine` subclass that narrows the public `listSessions` result:
 
-Note on `searchSessions`: upstream reads and replays every Session log, so a full-corpus
-search is expensive regardless of this provider (it is not on the list path).
+- `includeSubagents: false` drops `origin: "subagent"` rows (the workspace tree hides them and
+  the parent's `subagentCatalog` projection carries their identities);
+- `hideArchived` optionally drops the workspace registry's archived ids.
+
+The inherited `load()` path still resolves a child by id through the corpus, so direct links
+and unarchiving keep working. Search visibility uses the same `listSessions` set.
+
+## `./history` — windowed cold reads
+
+Replaces the live controller's public `follow`, `page`, and `projections` methods and delegates
+to the saved originals whenever a gate cannot prove an answer. The window reader:
+
+- reads only the Zstandard frames needed for the requested page;
+- restores projections from `<cacheRoot>/<session-id>.json` with the public
+  `sessionProjections.restore` face, folding only the suffix after the checkpoint floor;
+- when a registered unit has no usable checkpoint row (for example a plugin added after that
+  Session was last checkpointed), serves the durable cache block at its own `asOfSeq` instead
+  of refolding the whole log; the client lets later frames supersede that watermark;
+- applies the core's own `paginate` rule to the decoded suffix;
+- reuses a derived `frames` table in the same index database: a cold Session's first read
+  builds frame spans in the background, and later opens read only the needed byte ranges
+  (including older pages); a changed artifact invalidates the spans;
+- bails on non-current/`seeded` Sessions, torn tails, a page cut below the decoded window, or
+  an artifact that changes during the read; a missing checkpoint only disables the exact fold,
+  not the page;
+- bounds one read to 20,000 decoded events and 64 MiB of decoded plaintext (`maxWindowEvents`,
+  `maxWindowBytes`); a window above either bound falls back instead of growing RSS.
+
+`activation: on-prompt` leaves Agent attachment to the first prompt; `eager` schedules the
+same background `resolveAgent` the core performs, after the snapshot is yielded.
+`indexPath` should name the same database as `./persistence`; the frame-span build runs once
+per unchanged artifact (1.7 s for the 64 MiB sample) after the first whole-log page.
+
+Measured on this deployment's corpus (9,797 Sessions, largest 64 MiB / 71,699 events):
+
+| path                 |                 before |                           windowed |
+| -------------------- | ---------------------: | ---------------------------------: |
+| `persistence.list()` |                 ~2.2 s |                         112–174 ms |
+| first history page   | 2.4–3.3 s parse + fold | 65–543 ms decode + checkpoint fold |
+| warm page, 64 MiB    |            223 ms full |        130–144 ms with frame spans |
+
+On the isolated 51 MiB / 111,372-event Session the fast opening returned in **185 ms** while the
+whole-log observation took **6.7 s**; the page, cursor, and `hasMore` were identical. The
+checkpoint block lacked one newly registered unit, so its `asOfSeq` stayed at the stored
+watermark instead of the log end.
+
+The windowed page was byte-identical to the whole-log page (same cut, records, cursor,
+`hasMore`) on the sampled 111k/71k-event Sessions; projections are exact whenever every
+registered unit has a usable checkpoint row.
 
 ## Frames, not just bytes
 
-The backend writes one Zstandard frame per record and requires the first frame to hold exactly
-the header line. Rewriting a log as a single frame makes the file unreadable even though its
-records are valid; `tools/repair-agentport-logs.mjs` therefore re-emits one frame per record and
-validates each candidate with the shipped `assertReleasedV4Relationships` before writing.
+The backend writes independently decodable Zstandard frames and requires the first frame to
+hold exactly the header line. Rewriting a log as a single frame makes the file unreadable even
+though its records are valid; `tools/repair-agentport-logs.mjs` therefore re-emits one frame per
+record and validates each candidate with the shipped `assertReleasedV4Relationships` before
+writing.
 
 ## Known limits
 
-- Only `list` is overridden. Reads, writes, search and traces stay upstream's.
-- The index is derived and rebuildable: delete `indexPath` and the next listing rebuilds it.
-- `corpusRoot` must be the JSONL backend's root; other persistence backends are out of scope.
+- The window reader understands the current v4 `zstd` generation and unseeded Sessions; every
+  other shape falls back to the upstream whole-log read.
+- Projection restoration reads the documented per-record `session_projcache` JSON layout. A
+  different cache backend disables the fast projection path, not the page path.
+- The controller adapter depends on the public method signatures of
+  `@deepseek-ai/dsh-api-session-controller` 0.2.2-rc.2; the package pins that range.
