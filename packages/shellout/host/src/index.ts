@@ -13,6 +13,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import type { Context } from "@deepseek-ai/cordis";
 import { ShelloutClient } from "./core/client.js";
 import { ShelloutExecutor, resolveConfig, type ShelloutConfig } from "./dsh/provider.js";
@@ -36,6 +37,7 @@ export const name = "shellout";
  */
 export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<void> {
   const resolved = resolveConfig(config);
+  mkdirSync(resolved.spillDir, { recursive: true, mode: 0o700 });
   const connect = async (argv: readonly string[]) =>
     await ShelloutClient.connect({
       transport: { kind: "command", argv },

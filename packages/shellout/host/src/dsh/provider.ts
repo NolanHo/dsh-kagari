@@ -11,7 +11,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import { appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
@@ -101,6 +100,12 @@ export interface ShelloutConfig {
   fallback?: "local" | "none";
   /** Settings for the fallback executor. */
   local?: LocalExecutorConfig;
+  /**
+   * Directory for complete-output spill files. Defaults beside the runner
+   * socket, never the system temp directory; a large command must not fill
+   * `/tmp` with output the caller can already read from the runner state.
+   */
+  spillDir?: string;
   /**
    * Named hosts the `shell` tool can target. Empty keeps the surface as it is;
    * a non-empty map adds the tool.
@@ -194,6 +199,8 @@ export interface ResolvedShelloutConfig {
   readonly heartbeatMs: number;
   readonly fallback: "local" | "none";
   readonly local: Omit<Required<LocalExecutorConfig>, "cwd"> & { readonly cwd?: string };
+  /** Local spill directory; remote executions use the host's `/tmp`. */
+  readonly spillDir: string;
   /** Configured hosts for the `shell` tool. */
   readonly hosts: Hosts;
   /** Whether ssh config aliases are accepted as hosts; defaults to true. */
@@ -333,6 +340,7 @@ export function resolveConfig(
     mirrorRetainBytes: config.mirrorRetainBytes ?? 1_048_576,
     heartbeatMs: config.heartbeatMs ?? 5_000,
     fallback: config.fallback ?? "local",
+    spillDir: config.spillDir ?? join(dirname(socketPath), "spill"),
     hosts: config.hosts ?? {},
     autoAliases: config.autoAliases ?? true,
     ...(config.runnerPath === undefined ? {} : { runnerPath: config.runnerPath }),
@@ -696,7 +704,7 @@ function toSpawnSpec(
       stdoutMaxBytes: spec.stdoutMaxBytes,
       stderrMaxBytes: config.local.maxOutputBytes,
       spillMaxBytes: config.local.maxSpillBytes,
-      spillDir: tmpdir(),
+      spillDir: remote || config.remoteHost !== undefined ? "/tmp" : config.spillDir,
     },
   };
 }
