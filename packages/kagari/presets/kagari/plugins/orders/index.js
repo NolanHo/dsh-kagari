@@ -10,7 +10,7 @@
  */
 
 import { join } from "node:path";
-import { deliver } from "./lib/gate.js";
+import { deliver, tryFinish } from "./lib/gate.js";
 import { createOrderStore, createOrderStoreAt } from "./lib/store.js";
 import { summarize } from "./lib/order.js";
 
@@ -108,8 +108,17 @@ export function apply(ctx, config = {}) {
       const order = orders.find((candidate) => candidate.childId === info.id);
       if (order === undefined || order.state !== "working") return;
       const result = await deliver(store, order.id, textOf(info.lastAssistantMessage));
-      if (result.outcome === "done" && result.order !== undefined)
+      if (result.outcome === "done" && result.order !== undefined) {
         await syncTask(result.order, "complete");
+        // A review order finishing may be the last thing the reviewed order
+        // was waiting for; re-check it so the dispatcher need not redispatch.
+        if (result.order.reviews !== undefined) {
+          const reviewed = await tryFinish(store, result.order.reviews);
+          if (reviewed.outcome === "done" && reviewed.order !== undefined) {
+            await syncTask(reviewed.order, "complete");
+          }
+        }
+      }
     } catch (error) {
       ctx.logger?.warn?.("kagari-orders: delivery gate failed", error);
     }

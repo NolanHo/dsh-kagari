@@ -5,8 +5,7 @@
  * instead of trusting a summary.
  */
 
-import { validateReport } from "./order.js";
-import { transition } from "./order.js";
+import { reviewStatus, transition, validateReport } from "./order.js";
 
 /**
  * Pull the report object out of a closing message.
@@ -117,8 +116,41 @@ export async function deliver(store, orderId, closingText, options = {}) {
     });
     return { outcome: "blocked", order: updated };
   }
+  const orders = await store.list();
+  const reviews = reviewStatus({ ...withReport, report }, orders);
+  if (reviews.missing > 0) {
+    const updated = await store.comment(orderId, {
+      author: "system",
+      kind: "event",
+      body:
+        `report accepted; waiting for ${reviews.missing} more independent review(s) ` +
+        `(${reviews.present}/${reviews.required} for risk ${order.risk}). ` +
+        `Dispatch a review order with reviews: "${order.id}".`,
+    });
+    return { outcome: "awaiting-reviews", missing: reviews.missing, order: updated };
+  }
   const done = await store.update(orderId, current =>
     transition({ ...current, report: withReport.report }, "done", { now: options.at }),
   );
+  return { outcome: "done", order: done };
+}
+
+/**
+ * Finish an order whose report is already attached and whose reviews have all
+ * arrived. Called after a review order settles, so the reviewed order does not
+ * need a second dispatch to learn it is done.
+ * @param {object} store
+ * @param {string} orderId
+ * @returns {Promise<{ outcome: string, order?: object }>}
+ */
+export async function tryFinish(store, orderId) {
+  const order = await store.get(orderId);
+  if (order === undefined || order.state !== "working" || order.report === undefined) {
+    return { outcome: "not-ready" };
+  }
+  if (order.report.status !== "complete") return { outcome: "not-ready" };
+  const reviews = reviewStatus(order, await store.list());
+  if (reviews.missing > 0) return { outcome: "awaiting-reviews", order };
+  const done = await store.update(orderId, current => transition(current, "done"));
   return { outcome: "done", order: done };
 }

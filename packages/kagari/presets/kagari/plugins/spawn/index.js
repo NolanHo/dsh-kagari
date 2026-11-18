@@ -393,7 +393,8 @@ export function apply(ctx, config = {}) {
     throw new Error('kagari-spawn: "orders" must be an object');
   }
   const ordersRequired = orders.required !== false;
-  const ordersBase = typeof orders.base === "string" && orders.base.trim() !== "" ? orders.base.trim() : undefined;
+  const ordersBase =
+    typeof orders.base === "string" && orders.base.trim() !== "" ? orders.base.trim() : undefined;
 
   ctx.tools.register({
     name: "spawn",
@@ -429,16 +430,29 @@ export function apply(ctx, config = {}) {
                 },
               },
             },
-            writeSet: { type: "array", items: { type: "string" }, description: "Allowed path prefixes; [] means read-only work." },
+            writeSet: {
+              type: "array",
+              items: { type: "string" },
+              description: "Allowed path prefixes; [] means read-only work.",
+            },
             risk: { type: "string", enum: ["low", "normal", "high"] },
             taskId: { type: "string", description: "Optional Team task this order advances." },
+            reviews: {
+              type: "string",
+              description: "When this order reviews another order, that order's id.",
+            },
           },
         },
         order_id: {
           type: "string",
-          description: "Existing open work order in this session; the child is dispatched against it.",
+          description:
+            "Existing open work order in this session; the child is dispatched against it.",
         },
-        prompt: { type: "string", description: "First user message for the child. Optional when an order supplies the goal." },
+        prompt: {
+          type: "string",
+          description:
+            "First user message for the child. Optional when an order supplies the goal.",
+        },
         role: {
           type: "string",
           description:
@@ -820,7 +834,9 @@ export function apply(ctx, config = {}) {
       let dispatchedOrder;
       if (order !== undefined) {
         try {
-          dispatchedOrder = await orderStore.transition(order.id, "working", { childId: started.childId });
+          dispatchedOrder = await orderStore.transition(order.id, "working", {
+            childId: started.childId,
+          });
         } catch (error) {
           ctx.logger?.warn?.("kagari-spawn: order transition failed after dispatch", error);
         }

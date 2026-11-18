@@ -13,6 +13,13 @@
 /** Risk decides how many independent reviews an order needs. */
 export const RISKS = ["low", "normal", "high"];
 
+/**
+ * Independent reviews a finished order needs before it may call itself done.
+ * `low` is a change the dispatcher's own acceptance check covers; `normal` is
+ * the two-axis review; `high` adds a falsifier that reads neither verdict.
+ */
+export const REQUIRED_REVIEWS = { low: 0, normal: 2, high: 3 };
+
 /** Order states. `done` and `aborted` are terminal. */
 export const STATES = ["open", "working", "blocked", "done", "aborted"];
 
@@ -97,6 +104,9 @@ export function validateOrderInput(input) {
   if (order.taskId !== undefined && (typeof order.taskId !== "string" || order.taskId.trim() === "")) {
     errors.push("order.taskId must be a non-empty string when present");
   }
+  if (order.reviews !== undefined && (typeof order.reviews !== "string" || order.reviews.trim() === "")) {
+    errors.push("order.reviews must be the reviewed order id when present");
+  }
   return { ok: errors.length === 0, errors };
 }
 
@@ -147,6 +157,7 @@ export function createOrder(input, context) {
     writeSet: [...order.writeSet],
     risk: order.risk,
     ...(order.taskId === undefined ? {} : { taskId: order.taskId }),
+    ...(order.reviews === undefined ? {} : { reviews: order.reviews }),
     ...(context.role === undefined ? {} : { role: context.role }),
     ...(context.model === undefined ? {} : { model: context.model }),
     comments: [],
@@ -241,4 +252,18 @@ export function summarize(order) {
   const last = order.comments.at(-1);
   const tail = last === undefined ? "" : ` · last: [${last.kind}] ${last.body.split("\n")[0]}`;
   return `${order.id} ${order.state} risk=${order.risk} ${order.goal}${tail}`;
+}
+
+/**
+ * Reviews a finished order still needs.
+ * @param {object} order - the order that reported complete.
+ * @param {readonly object[]} allOrders - every order in the session.
+ * @returns {{ required: number, present: number, missing: number }}
+ */
+export function reviewStatus(order, allOrders) {
+  const required = REQUIRED_REVIEWS[order.risk] ?? 0;
+  const present = allOrders.filter(
+    candidate => candidate.reviews === order.id && candidate.state === "done",
+  ).length;
+  return { required, present, missing: Math.max(0, required - present) };
 }

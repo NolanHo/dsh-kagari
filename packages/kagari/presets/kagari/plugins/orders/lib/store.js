@@ -62,8 +62,8 @@ function createStore(dir, nowFn) {
     await mkdir(dir, { recursive: true });
   }
 
-  async function loadAll() {
-    if (loaded) return;
+  async function loadAll(force = false) {
+    if (loaded && !force) return;
     loaded = true;
     let entries;
     try {
@@ -98,7 +98,9 @@ function createStore(dir, nowFn) {
 
     /** @returns {Promise<object[]>} */
     async list() {
-      await loadAll();
+      // Orders are also written by other sessions (a child posts a comment
+      // through the order file), so a listing re-reads the directory.
+      await loadAll(true);
       return [...cache.values()].sort((a, b) => a.createdAt - b.createdAt);
     },
 

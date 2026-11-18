@@ -22,7 +22,7 @@ const validInput = () => ({
     { claim: "tests pass", verify: { kind: "command", spec: "node --test tests/orders.test.mjs" } },
   ],
   writeSet: ["packages/kagari/presets/kagari/plugins/orders/"],
-  risk: "normal",
+  risk: "low",
 });
 
 test("accepts a complete order payload", () => {
@@ -139,7 +139,7 @@ test("summaries name the state, the risk, and the last comment", () => {
     body: "kicking off",
   });
   const line = summarize(order);
-  assert.match(line, /W-1 open risk=normal/);
+  assert.match(line, /W-1 open risk=low/);
   assert.match(line, /kicking off/);
 });
 
@@ -508,6 +508,87 @@ test("a revision conflict on the team task is recorded, not fatal", async () => 
     assert.equal(aborted.state, "aborted");
     assert.equal(h.updates.length, 1);
     assert.equal(h.updates[0].action, "release");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// --- Risk grades the review requirement ---
+
+test("a normal order waits for two independent reviews", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-reviews-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create({ ...validInput(), risk: "normal" }, { parent: "s-1" });
+    await store.transition(order.id, "working");
+    const pending = await deliver(store, order.id, JSON.stringify(settledReport()));
+    assert.equal(pending.outcome, "awaiting-reviews");
+    assert.equal(pending.missing, 2);
+    assert.equal(pending.order.state, "working");
+
+    for (const axis of ["contract", "quality"]) {
+      const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "s-1" });
+      await store.transition(review.id, "working");
+      await store.update(review.id, (current) => transition(current, "done"));
+    }
+    const finished = await deliver(store, order.id, JSON.stringify(settledReport()));
+    assert.equal(finished.outcome, "done");
+    assert.equal(finished.order.state, "done");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a high-risk order needs a third falsifier", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-reviews-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create({ ...validInput(), risk: "high" }, { parent: "s-1" });
+    await store.transition(order.id, "working");
+    const pending = await deliver(store, order.id, JSON.stringify(settledReport()));
+    assert.equal(pending.missing, 3);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a blocked report never waits on reviews", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-reviews-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create({ ...validInput(), risk: "high" }, { parent: "s-1" });
+    await store.transition(order.id, "working");
+    const result = await deliver(
+      store,
+      order.id,
+      JSON.stringify({ status: "blocked", verification: [] }),
+    );
+    assert.equal(result.outcome, "blocked");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("the last review finishes the reviewed order without a second dispatch", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-reviews-"));
+  try {
+    const h = await writebackHarness(base, { teams: false });
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create({ ...validInput(), risk: "normal" }, { parent: "boss" });
+    await store.transition(order.id, "working", { childId: "kid" });
+    await deliver(store, order.id, JSON.stringify(settledReport()));
+    for (const axis of ["contract", "quality"]) {
+      const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "boss" });
+      await store.transition(review.id, "working", { childId: `rev-${axis}` });
+      h.settle({
+        parentSessionId: "boss",
+        id: `rev-${axis}`,
+        lastAssistantMessage: [{ type: "text", text: JSON.stringify(settledReport()) }],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const settled = await createOrderStore({ sessionId: "boss", base }).get(order.id);
+    assert.equal(settled.state, "done");
   } finally {
     await rm(base, { recursive: true, force: true });
   }
