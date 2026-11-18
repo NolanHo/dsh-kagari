@@ -1,7 +1,7 @@
 # dsh-shellout
 
 Host plugin for the out-of-process shell execution plane. It implements the harness `ctx.shell`
-seam over a Unix socket, registers the per-call remote `shell` tool when hosts are configured, and
+seam over a Unix socket, registers the per-call remote `shell` tool when hosts are configured; `shell` requires a host and never runs local commands, and
 falls back to the in-process executor when the runner does not answer within `connectRetryMs`.
 
 The plugin also publishes `shelloutHosts`, one shared host-binding service used by the `shell` tool

@@ -77,17 +77,14 @@ async function harness() {
 }
 
 describe.skipIf(!localReady)("shell tool", () => {
-  it("runs locally without a host", async () => {
+  it("refuses a local call without a host", async () => {
     const { ctx, captured, runnerProcess } = await harness();
     try {
       const tool = captured.find((candidate) => candidate.name === "shell");
       expect(tool, `registered tools: ${captured.map((c) => c.name).join(", ")}`).toBeDefined();
-      const local = await tool!.execute(
-        { command: "printf local-ok" },
-        { signal: new AbortController().signal },
-      );
-      expect(local).toContain("host: local");
-      expect(local).toContain("local-ok");
+      await expect(
+        tool!.execute({ command: "printf local-ok" }, { signal: new AbortController().signal }),
+      ).rejects.toThrow(/host/);
     } finally {
       ctx.dispose?.();
       runnerProcess.kill("SIGTERM");
@@ -102,7 +99,7 @@ describe.skipIf(!localReady)("shell tool", () => {
         const tool = captured.find((candidate) => candidate.name === "shell");
         expect(tool).toBeDefined();
         const remote = await tool!.execute(
-          { command: "printf remote-ok", remote_host: "test-host" },
+          { command: "printf remote-ok", host: "test-host" },
           { signal: new AbortController().signal },
         );
         expect(remote).toContain("host: test-host");
@@ -121,11 +118,8 @@ describe.skipIf(!localReady)("shell tool", () => {
     try {
       const tool = captured.find((candidate) => candidate.name === "shell")!;
       await expect(
-        tool.execute(
-          { command: "true", remote_host: "nope" },
-          { signal: new AbortController().signal },
-        ),
-      ).rejects.toThrow(/unknown remote_host "nope"/);
+        tool.execute({ command: "true", host: "nope" }, { signal: new AbortController().signal }),
+      ).rejects.toThrow(/unknown host "nope"/);
     } finally {
       ctx.dispose?.();
       runnerProcess.kill("SIGTERM");

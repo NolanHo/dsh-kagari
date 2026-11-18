@@ -45,7 +45,6 @@ describe.skipIf(!ready)("shell tool direct host", () => {
     });
     await registerShellTool(ctx as never, {
       hosts,
-      local: {} as never,
       readScript: async (path) => ({
         path,
         bytes: Buffer.from("#!/bin/sh\nprintf from-fs-bytes\n"),
@@ -64,38 +63,6 @@ describe.skipIf(!ready)("shell tool direct host", () => {
     expect(result).toContain("path: ssh (no runner there)");
     expect(result).toContain("from-fs-bytes");
     expect(result).toContain("exit: 0");
-    hosts.close();
-  }, 30_000);
-
-  it("runs a local tty script without trying to upload it", async () => {
-    const tools: Array<{
-      execute: (args: Record<string, unknown>, exec: unknown) => Promise<string>;
-    }> = [];
-    const ctx = {
-      inject: (_services: string[], callback: (scope: unknown) => void) =>
-        callback({ tools: { register: (tool: (typeof tools)[number]) => tools.push(tool) } }),
-      effect: () => {},
-    };
-    const hosts = new ShelloutHosts({
-      hosts: {},
-      autoAliases: false,
-      config,
-      connect: async () => {
-        throw new Error("not used");
-      },
-    });
-    await registerShellTool(ctx as never, {
-      hosts,
-      local: {} as never,
-      readScript: async (path) => ({ path, bytes: Buffer.from("") }),
-    });
-    const source = join(mkdtempSync(join(tmpdir(), "shellout-tool-tty-")), "run.sh");
-    writeFileSync(source, "#!/bin/sh\nprintf local-tty\n");
-    const result = await tools[0]!.execute(
-      { script: source, tty: true },
-      { signal: new AbortController().signal },
-    );
-    expect(result).toContain("local-tty");
     hosts.close();
   }, 30_000);
 });

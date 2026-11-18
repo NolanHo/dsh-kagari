@@ -182,7 +182,7 @@ describe.skipIf(!ready)("host service", () => {
   it("refuses an unknown host before touching a transport", async () => {
     const hosts = service();
     try {
-      expect(() => hosts.entryFor("missing")).toThrow(/unknown remote_host/);
+      expect(() => hosts.entryFor("missing")).toThrow(/unknown host/);
     } finally {
       hosts.close();
     }

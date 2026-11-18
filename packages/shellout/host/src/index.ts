@@ -81,7 +81,6 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     // keeps exactly the surface it had.
     if (Object.keys(resolved.hosts).length > 0) {
       await registerShellTool(ctx, {
-        local: executor!,
         hosts,
         readScript: async (path, exec) => {
           const fs = ctx.get("fs") as

@@ -131,7 +131,7 @@ export function resolveHost(
   const shown = known.slice(0, 20).join(", ");
   const more = known.length > 20 ? `, and ${String(known.length - 20)} more` : "";
   return fail(
-    `unknown remote_host "${alias}".${hint}${known.length > 0 ? ` Known hosts: ${shown}${more}.` : " No hosts are configured and the ssh config defines none."}`,
+    `unknown host "${alias}".${hint}${known.length > 0 ? ` Known hosts: ${shown}${more}.` : " No hosts are configured and the ssh config defines none."}`,
   );
 }
 

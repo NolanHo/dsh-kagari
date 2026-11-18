@@ -44,11 +44,10 @@ adoption or history. That is a visible mode, not a silent fallback.
 ## The `shell` tool: naming a host
 
 `bash` runs on this machine by definition. A deployment with more than one
-machine adds the `shell` tool, which takes an optional `host` (or legacy
-`remote_host`) naming an entry under the plugin's `hosts` configuration; without
-it the command runs on the local runner through the same code path, so the two
-results read alike. Python and node take the same `host` value through the
-`shelloutHosts` service.
+machine adds the `shell` tool, which requires a `host` naming an entry under the
+plugin's `hosts` configuration. Local commands stay on `bash`; `shell` has no
+local branch, so there is one local tool and one remote tool. Python and node
+take the same `host` value through the `shelloutHosts` service.
 
 ```yaml
 hosts:
@@ -78,7 +77,7 @@ rest of the tool, and the difference is stated rather than hidden:
   separated from it, so the result is marked merged.
 - A terminal run is bound to this connection. Nothing is indexed, nothing is
   adopted after a drop, and a runner-managed uploaded script is removed after
-  the call.
+  the call. Local terminals are not part of this tool.
 - The deadline kills the process group, not one process.
 
 Everything else — exit status, host selection, alias checking — behaves as it

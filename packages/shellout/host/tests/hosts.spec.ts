@@ -40,13 +40,13 @@ describe("host registry", () => {
   it("accepts a name the ssh config defines, but not an unconfigured address", () => {
     const aliases = ["gpu-a", "workstation"];
     expect(resolveHost(hosts, "workstation", { aliases })).toEqual({ target: "workstation" });
-    expect(() => resolveHost({}, "root@10.0.0.5:2222", { aliases })).toThrow(/unknown remote_host/);
+    expect(() => resolveHost({}, "root@10.0.0.5:2222", { aliases })).toThrow(/unknown host/);
     expect(resolveHost({ db: { target: "root@10.0.0.5:2222" } }, "db")).toEqual({
       target: "root@10.0.0.5:2222",
     });
     // Without the ssh list the same name is refused, so the fallback is what
     // makes it work rather than a loosened check.
-    expect(() => resolveHost(hosts, "workstation")).toThrow(/unknown remote_host/);
+    expect(() => resolveHost(hosts, "workstation")).toThrow(/unknown host/);
   });
 
   it("accepts bracketed IPv6 destinations", () => {

@@ -7,7 +7,7 @@
 已落地：
 
 - `shelloutHosts`：host 解析、runner/direct-ssh 路径选择、连接缓存、`ShellExecRequest` 执行。
-- `shell({ host, script, args })`：单脚本自动上传；不再有 `sync` 参数或 rsync 依赖。
+- `shell({ host, script, args })`：远程专用，`host` 必填，单脚本自动上传；本地命令仍由 native `bash` 承担。不再有 `sync` 参数或 rsync 依赖。
 - `python({ host, code|script|file })` / `node(...)`：本地 inline code 走 scratch；远端 inline code 走 stdin；远端单脚本自动上传；后台仍进 `ctx.jobs`。
 - 模型面 `rexec_*` 全部移除；host 能力归入 `shell` / `python` / `node`。
 - 本地 scratch 使用 SQLite ledger 记录 owner/path/bytes/digest/active，终态后按年龄和总大小回收；agent 显式写出的文件不纳入 GC。
@@ -22,7 +22,7 @@
 - host-service 测试覆盖 direct-ssh 执行、live 输出、截断标记、单脚本上传/清理、远端 stdin python、connection loss 结算、per-host cwd。
 - 双塔 review 已连续跑三轮；最终行为 review 无发现，安全 review 无新增可利用缺陷。SSH option 注入、allowlist 绕过、script 绕过 fs、stdin EPIPE、上传/清理 deadline、连接丢失结算、local TTY、direct 截断标记、job admission 泄漏、per-host cwd、显式 cwd、IPv6 target、truncation render、per-root ledger、abort 竞态均已修复并有回归测试。
 
-与文字草案的偏差：上游 native `bash` 是本地工具；远程 bash 由 `shell` 工具承担（同一 transport/服务），因此没有给上游 `bash` 增加 `host` 参数。多文件同步仍由 agent 的 `bash`/`rsync` 完成。
+与文字草案的偏差：上游 native `bash` 不可修改，仍是本地工具；远程 bash 由 `shell` 工具承担（同一 transport/服务），且 `shell` 不接受本地调用。没有给上游 `bash` 增加 `host` 参数，也没有重写 native bash 的 background/sandbox/promotion 语义。多文件同步仍由 agent 的 `bash`/`rsync` 完成。
 
 ## 目标
 
