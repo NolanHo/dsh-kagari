@@ -42,7 +42,7 @@ import {
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
-import { orderTemplate, renderCard, validateOrderInput } from "../orders/lib/order.js";
+import { dispatch, orderTemplate, renderCard, transition, validateOrderInput } from "../orders/lib/order.js";
 import { createOrderStore } from "../orders/lib/store.js";
 
 export const name = "kagari-spawn";

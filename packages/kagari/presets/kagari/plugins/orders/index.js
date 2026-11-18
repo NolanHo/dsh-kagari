@@ -9,7 +9,7 @@
  * done.
  */
 
-import { join } from "node:path";
+import { basename, dirname } from "node:path";
 import { deliver, tryFinish } from "./lib/gate.js";
 import { createOrderStore, createOrderStoreAt } from "./lib/store.js";
 import { summarize } from "./lib/order.js";
@@ -17,7 +17,7 @@ import { summarize } from "./lib/order.js";
 export const name = "kagari-orders";
 
 /** Terminal facts arrive through the subagent service. */
-export const inject = ["subagents", "tools", "agents"];
+export const inject = ["tools", "agents"];
 
 /** Kinds a child may post on its own order; verdicts belong to reviewers. */
 const CHILD_KINDS = ["note", "question", "answer"];
@@ -74,8 +74,8 @@ export function apply(ctx, config = {}) {
    */
   async function syncTask(order, action) {
     if (order.taskId === undefined) return;
-    const teams = ctx.agentTeams;
-    if (teams === undefined) return;
+    const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : ctx.agentTeams;
+    if (teams === undefined || teams === null) return;
     const agent = ctx.agents?.get(order.parent);
     if (agent === undefined) return;
     try {
@@ -121,6 +121,20 @@ export function apply(ctx, config = {}) {
       }
     } catch (error) {
       ctx.logger?.warn?.("kagari-orders: delivery gate failed", error);
+      try {
+        const store = storeFor(info.parentSessionId);
+        const orders = await store.list();
+        const order = orders.find(candidate => candidate.childId === info.id);
+        if (order !== undefined) {
+          await store.comment(order.id, {
+            author: "system",
+            kind: "event",
+            body: `delivery gate failed: ${error instanceof Error ? error.message : String(error)}`,
+          });
+        }
+      } catch {
+        // Nothing left to record onto; the warning above stays the only trace.
+      }
     }
   }
 
@@ -134,11 +148,8 @@ export function apply(ctx, config = {}) {
   async function locate(args, caller) {
     if (typeof args.order_file === "string" && args.order_file.trim() !== "") {
       const file = args.order_file.trim();
-      const store = createOrderStoreAt({ dir: join(file, "..") });
-      const derived = file
-        .split("/")
-        .at(-1)
-        ?.replace(/\.json$/u, "");
+      const store = createOrderStoreAt({ dir: dirname(file) });
+      const derived = basename(file).replace(/\.json$/u, "");
       const id = args.order_id ?? derived;
       if (id === undefined || id === "")
         throw new Error("orders: cannot derive the order id from order_file");

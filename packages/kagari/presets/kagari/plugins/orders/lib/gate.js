@@ -129,9 +129,7 @@ export async function deliver(store, orderId, closingText, options = {}) {
     });
     return { outcome: "awaiting-reviews", missing: reviews.missing, order: updated };
   }
-  const done = await store.update(orderId, current =>
-    transition({ ...current, report: withReport.report }, "done", { now: options.at }),
-  );
+  const done = await store.update(orderId, current => transition(current, "done", { now: options.at }));
   return { outcome: "done", order: done };
 }
 

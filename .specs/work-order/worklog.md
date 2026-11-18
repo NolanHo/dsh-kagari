@@ -77,7 +77,7 @@
 
 ## 2026-11-18 13:15 D9 完成：双塔降级规则进 delivery 技能
 
-- 落点：nolanho-harness 的 `skills/delivery/SKILL.md`（另一个仓库，按该仓库惯例直接提交 main，不属于本 PR）。
+- 落点：nolanho-harness 仓库里的 delivery 技能正文（另一个仓库，按该仓库惯例直接提交 main，不属于本 PR）。
 - 三档写死：完整双塔（契约轴 codex gpt-6.1-sol + 质量轴内部 deepseek-flash）→ 降级双塔（gpt-6.1-sol 不可用时契约轴退到内部 deepseek-flash，披露「单语料双塔」）→ 单塔（只剩一轴，写明缺席的是哪条轴）。
 - 不可用只重试一次，之后按表降级；降级事实写进交付报告，不写进代码注释。
 - harness 侧 `check-skills.py` 0 failing。

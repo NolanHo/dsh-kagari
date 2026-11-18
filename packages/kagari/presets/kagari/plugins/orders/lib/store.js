@@ -10,7 +10,7 @@
 
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createOrder, transition, addComment, attachReport } from "./order.js";
 
@@ -83,9 +83,12 @@ function createStore(dir, nowFn) {
     }
   }
 
+  /** Serializes read-modify-write pairs inside this process. */
+  let queue = Promise.resolve();
+
   async function save(order) {
     await ensureDir();
-    const target = join(dir, `${order.id}.json`);
+    const target = join(dir, `${basename(String(order.id))}.json`);
     const temp = join(dir, `.${order.id}.${randomUUID()}.tmp`);
     await writeFile(temp, `${JSON.stringify(order, null, 2)}\n`, "utf8");
     await rename(temp, target);
@@ -98,8 +101,9 @@ function createStore(dir, nowFn) {
 
     /** @returns {Promise<object[]>} */
     async list() {
-      // Orders are also written by other sessions (a child posts a comment
-      // through the order file), so a listing re-reads the directory.
+      // Orders are written by more than one store instance in this process (the
+      // dispatcher's plugin store and a child's file-scoped store), so every
+      // read re-reads the directory instead of trusting the cache.
       await loadAll(true);
       return [...cache.values()].sort((a, b) => a.createdAt - b.createdAt);
     },
@@ -109,7 +113,7 @@ function createStore(dir, nowFn) {
      * @returns {Promise<object | undefined>}
      */
     async get(id) {
-      await loadAll();
+      await loadAll(true);
       return cache.get(id);
     },
 
@@ -131,10 +135,21 @@ function createStore(dir, nowFn) {
      * @param {(order: object) => object} mutate
      */
     async update(id, mutate) {
-      await loadAll();
-      const current = cache.get(id);
-      if (current === undefined) throw new Error(`order ${id}: not found`);
-      return save(mutate(current));
+      // Read-modify-write must start from disk: a cached snapshot may already be
+      // behind a write from another store instance, and saving it would drop that
+      // write (a lost comment or a reused comment id).
+      const run = async () => {
+        await loadAll(true);
+        const current = cache.get(id);
+        if (current === undefined) throw new Error(`order ${id}: not found`);
+        return save(mutate(current));
+      };
+      const next = queue.then(run, run);
+      queue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
     },
 
     /**
@@ -175,7 +190,10 @@ function createStore(dir, nowFn) {
       if (order === undefined) return;
       const marks = await readMarks(dir);
       marks[reader] = order.comments.at(-1)?.id ?? 0;
-      await writeFile(join(dir, "reads.json"), `${JSON.stringify(marks, null, 2)}\n`, "utf8");
+      const target = join(dir, "reads.json");
+      const temp = join(dir, `.reads.${randomUUID()}.tmp`);
+      await writeFile(temp, `${JSON.stringify(marks, null, 2)}\n`, "utf8");
+      await rename(temp, target);
     },
 
     /** Attach a child report. */

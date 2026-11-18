@@ -161,6 +161,7 @@ export function createOrder(input, context) {
     ...(context.role === undefined ? {} : { role: context.role }),
     ...(context.model === undefined ? {} : { model: context.model }),
     comments: [],
+    nextCommentId: 1,
     createdAt: now,
     updatedAt: now,
   };
@@ -192,14 +193,20 @@ export function addComment(order, comment) {
   if (typeof comment.body !== "string" || comment.body.trim() === "") {
     throw new Error(`order ${order.id}: comment body must be non-empty`);
   }
+  const nextId = order.nextCommentId ?? (order.comments.at(-1)?.id ?? 0) + 1;
   const entry = {
-    id: order.comments.length + 1,
+    id: nextId,
     author: comment.author,
     kind: comment.kind,
     body: comment.body,
     at: comment.at ?? Date.now(),
   };
-  return { ...order, comments: [...order.comments, entry], revision: order.revision + 1 };
+  return {
+    ...order,
+    comments: [...order.comments, entry],
+    nextCommentId: nextId + 1,
+    revision: order.revision + 1,
+  };
 }
 
 /**
@@ -266,4 +273,18 @@ export function reviewStatus(order, allOrders) {
     candidate => candidate.reviews === order.id && candidate.state === "done",
   ).length;
   return { required, present, missing: Math.max(0, required - present) };
+}
+
+/**
+ * Record the child a dispatch created. The field belongs to the model, so the
+ * delivery gate can rely on it without a second convention.
+ * @param {object} order
+ * @param {string} childId
+ * @param {{ now?: number }} [options]
+ */
+export function dispatch(order, childId, options = {}) {
+  if (typeof childId !== "string" || childId.trim() === "") {
+    throw new Error(`order ${order.id}: dispatch needs a child id`);
+  }
+  return { ...order, childId, revision: order.revision + 1, updatedAt: options.now ?? Date.now() };
 }

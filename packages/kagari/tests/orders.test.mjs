@@ -593,3 +593,85 @@ test("the last review finishes the reviewed order without a second dispatch", as
     await rm(base, { recursive: true, force: true });
   }
 });
+
+// --- Regressions: the store must not serve state another writer already moved ---
+
+test("a comment reaches an order another store instance just created", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-regress-"));
+  try {
+    const h = await toolHarness(base);
+    // Simulate the dispatcher: the plugin's store is created first, then spawn's
+    // own store instance creates an order behind it.
+    await h.call("order_list", {}, "boss");
+    const dispatcherStore = createOrderStore({ sessionId: "boss", base });
+    const order = await dispatcherStore.create(validInput(), { parent: "boss" });
+    const posted = await h.call("order_comment", { order_id: order.id, kind: "note", body: "late" }, "boss");
+    assert.equal(posted.orderId, order.id);
+    assert.equal(posted.comments, 1);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a child's comment survives the dispatcher's next write", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-regress-"));
+  try {
+    const h = await toolHarness(base);
+    const dispatcherStore = createOrderStore({ sessionId: "boss", base });
+    const order = await dispatcherStore.create(validInput(), { parent: "boss" });
+    await dispatcherStore.transition(order.id, "working", { childId: "kid" });
+    const file = join(dispatcherStore.dir, `${order.id}.json`);
+    await h.call("order_comment", { order_file: file, kind: "question", body: "which branch?" }, "kid");
+    await h.call("order_comment", { order_id: order.id, kind: "answer", body: "main" }, "boss");
+    const reloaded = await createOrderStore({ sessionId: "boss", base }).get(order.id);
+    assert.deepEqual(
+      reloaded.comments.map(comment => `${comment.id}:${comment.kind}`),
+      ["1:question", "2:answer"],
+    );
+    assert.equal(reloaded.state, "working");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a team task failure is written to the thread and does not roll the order back", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-regress-"));
+  try {
+    const warnings = [];
+    const tools = new Map();
+    const ctx = {
+      effect: factory => {
+        factory();
+        return () => {};
+      },
+      on: () => () => {},
+      tools: { register: tool => tools.set(tool.name, tool) },
+      agents: { get: id => ({ id }) },
+      get: name =>
+        name === "agentTeams"
+          ? {
+              getTask: () => ({ id: "task-1", revision: 2, status: "in_progress" }),
+              updateTask: async () => {
+                throw new Error("revision conflict");
+              },
+            }
+          : undefined,
+      logger: { warn: (...args) => warnings.push(args) },
+    };
+    const { apply } = await import("../presets/kagari/plugins/orders/index.js");
+    apply(ctx, { base });
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create({ ...validInput(), taskId: "task-1" }, { parent: "boss" });
+    await store.transition(order.id, "working");
+    const result = await tools.get("order_state").execute(
+      { order_id: order.id, action: "abort", reason: "superseded" },
+      { agent: { id: "boss" } },
+    );
+    assert.equal(result.state, "aborted");
+    const reloaded = await createOrderStore({ sessionId: "boss", base }).get(order.id);
+    assert.match(reloaded.comments.at(-1).body, /not updated/);
+    assert.match(reloaded.comments.at(-1).body, /revision conflict/);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
