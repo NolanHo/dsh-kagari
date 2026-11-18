@@ -1,0 +1,137 @@
+/**
+ * File-backed order store.
+ *
+ * A plugin outside the host repository cannot append `plugin:` records — the
+ * helper lives in the host's session package, which the preset does not
+ * resolve — so the durable record is one JSON file per order under the DSH
+ * home. Writes are atomic (temp file + rename) so a crash cannot leave a
+ * half-written order behind, and reads are cached in memory per session.
+ */
+
+import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { createOrder, transition, addComment, attachReport } from "./order.js";
+
+/**
+ * Root directory for order files.
+ * @param {string} [base] - override for tests.
+ * @returns {string}
+ */
+export function ordersRoot(base) {
+  return base ?? join(process.env.DSH_HOME ?? join(homedir(), ".dsh"), "kagari", "orders");
+}
+
+/**
+ * @param {string} sessionId
+ * @param {string} [base]
+ */
+export function sessionOrderDir(sessionId, base) {
+  return join(ordersRoot(base), encodeURIComponent(sessionId));
+}
+
+/**
+ * Create a store scoped to one session.
+ * @param {{ sessionId: string, base?: string, now?: () => number }} options
+ */
+export function createOrderStore(options) {
+  const dir = sessionOrderDir(options.sessionId, options.base);
+  const now = options.now ?? (() => Date.now());
+  /** @type {Map<string, object>} */
+  const cache = new Map();
+  let loaded = false;
+
+  async function ensureDir() {
+    await mkdir(dir, { recursive: true });
+  }
+
+  async function loadAll() {
+    if (loaded) return;
+    loaded = true;
+    let entries;
+    try {
+      entries = await readdir(dir);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      try {
+        const text = await readFile(join(dir, entry), "utf8");
+        const order = JSON.parse(text);
+        if (typeof order?.id === "string") cache.set(order.id, order);
+      } catch {
+        // A corrupt file is skipped, not fatal: the caller still sees the rest.
+      }
+    }
+  }
+
+  async function save(order) {
+    await ensureDir();
+    const target = join(dir, `${order.id}.json`);
+    const temp = join(dir, `.${order.id}.${randomUUID()}.tmp`);
+    await writeFile(temp, `${JSON.stringify(order, null, 2)}\n`, "utf8");
+    await rename(temp, target);
+    cache.set(order.id, order);
+    return order;
+  }
+
+  return {
+    dir,
+
+    /** @returns {Promise<object[]>} */
+    async list() {
+      await loadAll();
+      return [...cache.values()].sort((a, b) => a.createdAt - b.createdAt);
+    },
+
+    /**
+     * @param {string} id
+     * @returns {Promise<object | undefined>}
+     */
+    async get(id) {
+      await loadAll();
+      return cache.get(id);
+    },
+
+    /**
+     * Create an order in the `open` state.
+     * @param {object} input - validated payload.
+     * @param {{ parent: string, role?: string, model?: string }} context
+     */
+    async create(input, context) {
+      await loadAll();
+      const id = `W-${new Date(now()).toISOString().slice(0, 10).replaceAll("-", "")}-${randomUUID().slice(0, 6)}`;
+      const order = createOrder(input, { ...context, id, now: now() });
+      return save(order);
+    },
+
+    /**
+     * Apply a mutation to an order and persist it.
+     * @param {string} id
+     * @param {(order: object) => object} mutate
+     */
+    async update(id, mutate) {
+      await loadAll();
+      const current = cache.get(id);
+      if (current === undefined) throw new Error(`order ${id}: not found`);
+      return save(mutate(current));
+    },
+
+    /** Move an order to another state. */
+    async transition(id, next) {
+      return this.update(id, order => transition(order, next, { now: now() }));
+    },
+
+    /** Append one comment to the thread. */
+    async comment(id, comment) {
+      return this.update(id, order => addComment(order, { ...comment, at: now() }));
+    },
+
+    /** Attach a child report. */
+    async report(id, report) {
+      return this.update(id, order => attachReport(order, report));
+    },
+  };
+}

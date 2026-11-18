@@ -42,6 +42,8 @@ import {
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
+import { orderTemplate, renderCard, validateOrderInput } from "../orders/lib/order.js";
+import { createOrderStore } from "../orders/lib/store.js";
 
 export const name = "kagari-spawn";
 
@@ -386,6 +388,12 @@ export function apply(ctx, config = {}) {
     throw new Error('kagari-spawn: "delegation" must be an object');
   }
   if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault);
+  const orders = config.orders ?? {};
+  if (orders === null || typeof orders !== "object" || Array.isArray(orders)) {
+    throw new Error('kagari-spawn: "orders" must be an object');
+  }
+  const ordersRequired = orders.required !== false;
+  const ordersBase = typeof orders.base === "string" && orders.base.trim() !== "" ? orders.base.trim() : undefined;
 
   ctx.tools.register({
     name: "spawn",
@@ -399,7 +407,38 @@ export function apply(ctx, config = {}) {
     parameters: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "First user message / task for the child." },
+        order: {
+          type: "object",
+          description:
+            "Inline work order for this dispatch: goal, acceptance (each with an executable verify), writeSet, risk. Created, dispatched, and recorded in one call.",
+          properties: {
+            goal: { type: "string", description: "One sentence with the done criterion." },
+            acceptance: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  claim: { type: "string" },
+                  verify: {
+                    type: "object",
+                    properties: {
+                      kind: { type: "string", enum: ["command", "grep", "diff", "repro"] },
+                      spec: { type: "string" },
+                    },
+                  },
+                },
+              },
+            },
+            writeSet: { type: "array", items: { type: "string" }, description: "Allowed path prefixes; [] means read-only work." },
+            risk: { type: "string", enum: ["low", "normal", "high"] },
+            taskId: { type: "string", description: "Optional Team task this order advances." },
+          },
+        },
+        order_id: {
+          type: "string",
+          description: "Existing open work order in this session; the child is dispatched against it.",
+        },
+        prompt: { type: "string", description: "First user message for the child. Optional when an order supplies the goal." },
         role: {
           type: "string",
           description:
@@ -446,7 +485,7 @@ export function apply(ctx, config = {}) {
             "Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.",
         },
       },
-      required: ["prompt"],
+      required: [],
     },
     output: {
       schema: {
@@ -461,6 +500,9 @@ export function apply(ctx, config = {}) {
           taskId: { type: "string" },
           taskRevision: { type: "integer" },
           taskStatus: { type: "string" },
+          orderId: { type: "string" },
+          orderState: { type: "string" },
+          orderRevision: { type: "integer" },
           backend: { type: "string" },
           model: { type: "string" },
           reasoningEffort: { type: "string" },
@@ -553,8 +595,44 @@ export function apply(ctx, config = {}) {
       if (isReviewChild(parent.id)) {
         throw new Error("spawn: the goal reviewer is read-only and cannot spawn children");
       }
-      if (typeof args.prompt !== "string" || args.prompt.trim() === "") {
-        throw new Error("spawn requires a non-empty prompt");
+      const orderStore = createOrderStore({
+        sessionId: parent.id,
+        ...(ordersBase === undefined ? {} : { base: ordersBase }),
+      });
+      const requestedOrderId =
+        typeof args.order_id === "string" && args.order_id.trim() !== ""
+          ? args.order_id.trim()
+          : undefined;
+      if (args.order_id !== undefined && requestedOrderId === undefined) {
+        throw new Error('spawn: "order_id" must be a non-empty string when provided');
+      }
+      if (args.order !== undefined && requestedOrderId !== undefined) {
+        throw new Error('spawn: give "order" or "order_id", not both');
+      }
+      if (args.order !== undefined) {
+        const check = validateOrderInput(args.order);
+        if (!check.ok) throw new Error(`spawn: invalid order — ${check.errors.join("; ")}`);
+      }
+      let existingOrder;
+      if (requestedOrderId !== undefined) {
+        existingOrder = await orderStore.get(requestedOrderId);
+        if (existingOrder === undefined) {
+          throw new Error(`spawn: order "${requestedOrderId}" not found in this session`);
+        }
+        if (existingOrder.state !== "open") {
+          throw new Error(
+            `spawn: order "${requestedOrderId}" is ${existingOrder.state}; only an open order can be dispatched`,
+          );
+        }
+      }
+      const orderInput = args.order ?? existingOrder;
+      if (orderInput === undefined && ordersRequired) throw new Error(orderTemplate());
+      const promptText =
+        typeof args.prompt === "string" && args.prompt.trim() !== ""
+          ? args.prompt
+          : orderInput?.goal;
+      if (typeof promptText !== "string" || promptText.trim() === "") {
+        throw new Error("spawn requires a non-empty prompt or an order with a goal");
       }
       const taskId =
         typeof args.task_id === "string" && args.task_id.trim() !== ""
@@ -629,12 +707,12 @@ export function apply(ctx, config = {}) {
         (resolved.mode === "fork" || (provider?.capabilities ?? {})[roleCapability] !== true);
       const rendered =
         role === undefined
-          ? { prompt: args.prompt }
+          ? { prompt: promptText }
           : nativeRoleFallback
-            ? { prompt: `${role.prompt}\n\n${args.prompt}` }
+            ? { prompt: `${role.prompt}\n\n${promptText}` }
             : renderRolePrompt(
                 role,
-                args.prompt,
+                promptText,
                 // The AgentPort provider carries both channels through agentOptions.agentport;
                 // its adapter/harness validates support before the external process starts.
                 external
@@ -661,7 +739,28 @@ export function apply(ctx, config = {}) {
           : dispatch.entry === undefined
             ? undefined
             : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
-      const prompt = [{ type: "text", text: rendered.prompt }];
+      const order =
+        orderInput === undefined
+          ? undefined
+          : existingOrder !== undefined
+            ? existingOrder
+            : await orderStore.create(orderInput, {
+                parent: parent.id,
+                ...(typeof args.role === "string" ? { role: args.role } : {}),
+                ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
+              });
+      const card =
+        order === undefined
+          ? undefined
+          : renderCard(order, {
+              ...(typeof args.role === "string" ? { role: args.role } : {}),
+              ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
+              ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
+            });
+      const prompt = [
+        ...(card === undefined ? [] : [{ type: "text", text: card }]),
+        { type: "text", text: rendered.prompt },
+      ];
       if (external && images !== undefined) {
         prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
       }
@@ -708,13 +807,23 @@ export function apply(ctx, config = {}) {
       } catch (error) {
         ctx.logger?.warn?.("kagari-spawn: child watch not persisted", error);
       }
-      const audit = briefAudit(args.prompt);
+      const audit = briefAudit(promptText);
       setBrief(started.childId, audit);
       const persistedName =
         childName === undefined || external
           ? undefined
           : appendChildName(ctx, ctx.agents.get(started.childId), childName);
       const reportedName = external ? childName : persistedName;
+      // The order moves to `working` only after the child exists: a failed
+      // dispatch leaves it `open` so the caller can fix the brief and retry.
+      let dispatchedOrder;
+      if (order !== undefined) {
+        try {
+          dispatchedOrder = await orderStore.transition(order.id, "working");
+        } catch (error) {
+          ctx.logger?.warn?.("kagari-spawn: order transition failed after dispatch", error);
+        }
+      }
       let assignedTask;
       if (teamTask !== undefined) {
         try {
@@ -743,6 +852,13 @@ export function apply(ctx, config = {}) {
               taskStatus: assignedTask.status,
             }),
         ...(reportedName === undefined ? {} : { name: reportedName }),
+        ...(dispatchedOrder === undefined
+          ? {}
+          : {
+              orderId: dispatchedOrder.id,
+              orderState: dispatchedOrder.state,
+              orderRevision: dispatchedOrder.revision,
+            }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
         backend: dispatch.backend,
         ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),

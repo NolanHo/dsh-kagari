@@ -77,6 +77,9 @@ function harness() {
   };
   applySpawn(ctx, {
     maxDepth: 3,
+    // Dispatch mechanics here predate the work-order gate, which has its own
+    // tests in spawn.test.mjs.
+    orders: { required: false },
     defaultModel: "deepseek-flash",
     models: [{ alias: "deepseek-flash", provider: "p", model: "m" }],
   });
