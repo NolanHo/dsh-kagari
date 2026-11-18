@@ -1,0 +1,186 @@
+# Shellout 统一执行面
+
+状态：草案（2026-11-17，讨论中）
+
+## 目标
+
+把 kagari 的执行面收敛到一个 execution backend：
+
+- 模型面继续保留 `bash`、`python`、`node` 等 tool，但 tool 只做参数校验和结果渲染；
+- shellout 的 executor/shim 负责进程生命周期：spawn、stdout/stderr、超时、取消、spill、后台提升；
+- 宿主的 `ctx.jobs` 继续拥有 durable job id、输出游标、wait/kill、completion 和 watchdog 语义；
+- Python/Node 不再各自维护一套进程启动和后台逻辑；
+- 远程执行通过同一套 execution spec 传输，不再维护独立进程生命周期；
+- PTY 作为独立 runtime，而不是伪装成一次性命令。
+
+## 非目标
+
+- 不把模型面 tool 合并成一个通用 `exec`；参数、审批和结果卡片仍属于各 tool。
+- 不重建 `ctx.jobs`；shellout 不拥有第二套 durable job registry。
+- 不改 completion 的宿主权威地位。
+- 不把 bash 的 shell 语义交给 shellout 自己解析。
+
+## 现状
+
+### Shellout
+
+已有三层：
+
+```text
+hub       只读 dashboard / history
+  executor  supervision，处理 host protocol、admission、execution 记录
+    shim    每个 execution 的父进程，拥有进程组、deadline、状态文件
+```
+
+host 侧保留 `ctx.jobs` 的 records、ring、cursors；runner 通过 socket 执行命令。当前 README 明确把 PTY、MCP、subagent CLI 等排除在 shellout 之外，PTY 是后续独立决定。
+
+### kagari 执行面
+
+- `bash`：DSH 原生 tool；admission 在 pre-execute 阶段判定。
+- `python` / `node`：kagari runner；tool 接收 inline code，先写 scratch 文件，再执行；后台走 jobs。
+- `shellout`：out-of-process shell 执行包。
+- `rexec`：远程 host、plan、run、script、history。
+- `ctx.jobs`：所有长任务共享的 durable 记录和 completion。
+- watchdog：观察 job/subagent，不替代 completion。
+
+## 目标结构
+
+```text
+模型面 tools
+  bash(host?) · python · node · pty · rexec 控制面
+        ↓ 只做 tool schema / 参数 / 结果渲染
+ExecutionCore
+  ExecutionSpec / stream / timeout / cancel / spill / background
+        ↓
+executor + shim
+  进程组、退出事实、状态文件、可恢复执行
+        ↓
+runtime adapters                 transport adapters
+  bash                             local socket
+  python                           shellout runner
+  node                             SSH / remote runner
+  pty
+        ↓
+宿主 ctx.jobs
+  job id / output / wait / completion / watchdog
+```
+
+## Ownership
+
+| 事                                                      | Owner                        |
+| ------------------------------------------------------- | ---------------------------- |
+| tool schema、参数、结果卡片                             | 各 tool adapter              |
+| ExecutionSpec、stream、timeout、cancel、spill、后台提升 | ExecutionCore                |
+| bash/python/node/pty 命令或会话构造                     | runtime adapter              |
+| local/remote 通信、host 选择、认证                      | transport adapter            |
+| durable job id/output/wait                              | 宿主 `ctx.jobs`              |
+| completion                                              | 宿主 `tool-jobs`             |
+| admission                                               | 执行前策略，可挂在 tool/core |
+| watchdog                                                | job/subagent/progress policy |
+
+## ExecutionSpec / Result 草案
+
+```text
+ExecutionSpec
+  kind: shell | python | node | pty
+  source:
+    command?      shell 命令
+    code?         inline python/node code
+    file?         script path
+  cwd
+  env
+  timeoutMs
+  background
+  transport: local | ssh(host)
+  tty?: { rows, cols }
+  capture: { stdout, stderr, spill }
+
+ExecutionResult
+  executionId
+  jobId?
+  exitCode / signal
+  stdout / stderr / spillPath
+  timedOut / aborted
+  startedAt / finishedAt
+```
+
+具体字段在实现前定稿；不要先造两套近似 schema。
+
+## 讨论点 1：PTY runtime
+
+建议增加 `pty` runtime，但它不是普通一次执行：
+
+- 需要双向 stdin；开始后仍持续接收输入；
+- 需要 resize、信号、终端模式和屏幕/行缓冲；
+- 生命周期比 `exec` 长，可能跨越多个 agent turn；
+- detach/reattach 与会话释放需要单独定义；
+- shellout 当前明确排除 PTY，加入它会扩大 executor/shim 的职责。
+
+结论倾向：把 PTY 作为独立 runtime/capability，复用 execution core 的 job 身份和状态文件，但保留独立的 API，不把它伪装成一次性 result。
+
+## 讨论点 2：REXEC 融入 bash
+
+倾向合并：
+
+```text
+bash({ command, host? })
+```
+
+- `host` 缺省 = 本地；
+- 有 `host` = 远程 transport；
+- `rexec_hosts`、`rexec_plan`、`rexec_history` 可保留为控制面；
+- `rexec_run` 和 `rexec_script` 不再作为独立执行面。
+
+必须保留：
+
+- host registry、SSH/认证、cwd/env；
+- plan/approval/审计；
+- 远程 stdout/stderr、timeout、cancel、background；
+- 远程文件上传/scratch 策略；
+- 远程错误分类和 history。
+
+不能把远程执行简化成“本地 bash 多一个字符串参数”，否则会丢掉认证、审批和审计。
+
+## 讨论点 3：Python/Node 是否写文件
+
+当前事实：
+
+- agent 调 `python` / `node` tool 时传 inline code；
+- tool 自己写 scratch 文件，再执行；
+- agent 不需要先调 `write`。
+
+所以现在已经是“tool 内部写文件”，不是“agent 先写文件”。
+
+需要决定的是 core 的策略，而不是让 agent 多一步：
+
+- 本机短 code：可直接 `python -c` / `node -e` 或 stdin，避免额外文件；
+- 远程执行、大脚本、需要审计/复现/spill：写 scratch 文件；
+- `script_path` 模式允许 agent 明确执行已有文件；
+- 由 ExecutionCore 统一决定，不要 python/node 各写一套。
+
+倾向：保留 inline code 的 tool 入口，core 可按 transport/长度/远程需求选择 stdin 或 scratch；文件是执行策略，不是模型步骤。
+
+## 讨论点 4：Bash 的边界
+
+- 不重新实现 shell builtin、环境、`cwd`、approval、promotion；
+- 把 native bash executor 当作 bash runtime adapter；
+- shellout execution core 只负责启动、流、超时、取消、spill、后台；
+- 先 adapter + delegate，再评估是否替换 native tool。
+
+## 迁移顺序
+
+1. 定义 `ExecutionSpec` / `ExecutionResult` / host service；现有 tool 行为不变。
+2. python/node 改走 shellout core；保留 scratch 策略作为 core 选项。
+3. bash adapter 委托 native bash executor；跑齐 builtin/approval/promotion/cancel。
+4. rexec transport 接入统一 spec；保留控制面。
+5. 增加 pty runtime，单独定义交互生命周期。
+6. 删除重复 process/lifecycle 代码；`ctx.jobs` 与 watchdog 不动。
+
+## 验收方向
+
+- 同一 `ExecutionSpec` 在 local/remote 返回同一 `ExecutionResult` 形状。
+- bash 的 shell 语义、approval、后台 promotion 不回归。
+- python/node 的 inline code、scratch、远程执行和后台 job 使用同一 core。
+- rexec 的 host/plan/approval/history 不丢失。
+- PTY 的输入、resize、信号、detach/reattach 有独立测试。
+- `ctx.jobs` completion 与 watchdog 仍按现有契约工作，不出现第二套生命周期。
