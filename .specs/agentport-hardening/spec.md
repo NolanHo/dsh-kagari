@@ -67,7 +67,7 @@ The change covers the concrete failure classes found in the local session corpus
 Baseline observed before this change; retained as the problem statement. The
 contract below is the target, not a claim about the current tree.
 
-The relevant implementation lives in `packages/subagent/agentport`:
+The relevant implementation lives in `packages/agentport`:
 
 - `src/adapters/codex.ts`: app-server JSON-RPC adapter. `#permission` is adapter-global;
   `prompt()` opens an `EventQueue` and waits for notifications. `#onNotification()`
@@ -220,10 +220,10 @@ Required behavior:
 
 ### C. KAGARI liveness and role dispatch
 
-Files: `packages/bundles/kagari/presets/kagari/plugins/spawn/index.js`,
-`packages/bundles/kagari/presets/kagari/plugins/read/index.js`,
-`packages/bundles/kagari/presets/kagari/plugins/heartbeat/index.js`,
-`packages/bundles/kagari/tests/{spawn,read,heartbeat,discipline}.test.mjs` as applicable.
+Files: `packages/kagari/presets/kagari/plugins/spawn/index.js`,
+`packages/kagari/presets/kagari/plugins/read/index.js`,
+`packages/kagari/presets/kagari/plugins/heartbeat/index.js`,
+`packages/kagari/tests/{spawn,read,heartbeat,discipline}.test.mjs` as applicable.
 
 Required behavior:
 
@@ -238,8 +238,8 @@ Required behavior:
 
 ### D. Documentation and integration
 
-Files: `packages/subagent/agentport/README.md`,
-`packages/subagent/agentport/SPEC.md`, `packages/bundles/kagari/README.md`, and this spec.
+Files: `packages/agentport/README.md`,
+`packages/agentport/SPEC.md`, `packages/kagari/README.md`, and this spec.
 
 Required behavior:
 

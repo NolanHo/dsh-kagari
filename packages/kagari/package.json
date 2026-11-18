@@ -1,0 +1,62 @@
+{
+  "name": "dsh-kagari",
+  "version": "0.1.0",
+  "private": true,
+  "description": "篝火模式（kagari）：DeepSeek Harness 的会话调度层 agent preset 与本地插件。",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/kagari"
+  },
+  "files": [
+    "src",
+    "presets",
+    "cordis.patch.yml",
+    "client.js",
+    "README.md",
+    "SPEC.md"
+  ],
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./wake-supervisor": "./src/wake-supervisor.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "dsh-better-goal": "^0.4.4",
+    "yaml": "^2.9.0"
+  },
+  "devDependencies": {
+    "dsh-agentport": "workspace:*",
+    "dsh-better-compact": "^0.4.1",
+    "react": "^18.3.1"
+  },
+  "peerDependencies": {
+    "dsh-agentport": "workspace:^",
+    "dsh-better-compact": "^0.4.1",
+    "react": "^18.2.0"
+  },
+  "peerDependenciesMeta": {
+    "dsh-agentport": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.2 <0.2.3",
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

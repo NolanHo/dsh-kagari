@@ -10,9 +10,9 @@
 ## Boundaries
 
 - The root `package.json` is a private workspace; it is not a DSH bundle.
-- `packages/bundles/*` are preset bundles; `packages/subagent/agentport` and
-  the family directories under `packages/*/*` are capability packages. Do not
-  make the root resolve as a package or bundle.
+- `packages/kagari` is the preset bundle; `packages/agentport` and the family
+  directories under `packages/*/*` are capability packages. Do not make the
+  root resolve as a package or bundle.
 - Package names, preset ids, and bundle order are public contracts. Renaming a
   package or changing its bundle patch requires updating the production profile
   and the package README in the same change.

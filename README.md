@@ -8,9 +8,9 @@ installable bundle and capability package lives under `packages/`.
 
 | Family            | Directory                                                              | Packages                                              |
 | ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------- |
-| KAGARI bundle     | [`packages/bundles/kagari`](packages/bundles/kagari/README.md)         | `dsh-kagari`                                          |
-| Subagent provider | [`packages/subagent/agentport`](packages/subagent/agentport/README.md) | `dsh-agentport`                                       |
-| Search backends   | `packages/web-search/search`                                           | `dsh-web-search`                                      |
+| KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                          |
+| Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                       |
+| Search backends   | `packages/web/search`                                           | `dsh-web-search`                                      |
 | Inbox             | `packages/hub/*`                                                       | `dsh-hub`, `dsh-hub-github`                           |
 | Session           | `packages/session/*`                                                   | `dsh-session-optimize`, `dsh-session-snooze`          |
 | Web UI            | `packages/web/*`                                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push` |
@@ -58,11 +58,11 @@ pnpm install
 pnpm build
 
 # external roles need AgentPort; internal-only profiles may skip it
-dsh plugin --profile <profile> add 'link:<repo>/packages/subagent/agentport'
-dsh plugin --profile <profile> add 'link:<repo>/packages/bundles/kagari'
+dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
+dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 # extension packages, for example:
-dsh plugin --profile <profile> add 'link:<repo>/packages/web-search/search'
+dsh plugin --profile <profile> add 'link:<repo>/packages/web/search'
 ```
 
 Profile links point at this workspace; after changing package source, rebuild

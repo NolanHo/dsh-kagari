@@ -21,11 +21,12 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspaceManifests } from "./workspace-manifests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "tools", "dsh-surface.json");
 const requireFromKagari = createRequire(
-  join(ROOT, "packages", "bundles", "kagari", "package.json"),
+  join(ROOT, "packages", "kagari", "package.json"),
 );
 const YAML = requireFromKagari("yaml");
 
@@ -70,16 +71,7 @@ function readJson(file) {
 /** Every workspace package manifest, keyed by package name. */
 function workspacePackages() {
   const out = new Map();
-  for (const family of readdirSync(join(ROOT, "packages"), { withFileTypes: true })) {
-    if (!family.isDirectory()) continue;
-    for (const name of readdirSync(join(ROOT, "packages", family.name), { withFileTypes: true })) {
-      if (!name.isDirectory()) continue;
-      const manifest = join(ROOT, "packages", family.name, name.name, "package.json");
-      if (!existsSync(manifest)) continue;
-      const parsed = readJson(manifest);
-      out.set(parsed.name, { dir: dirname(manifest), manifest: parsed });
-    }
-  }
+  for (const { dir, manifest } of workspaceManifests(ROOT)) out.set(manifest.name, { dir, manifest });
   return out;
 }
 
@@ -190,12 +182,12 @@ function derive() {
   for (const file of sourceFiles) collectSourceSurface(file, surface, clientEntries);
 
   // The kagari preset keeps its plugins outside `src/`; scan them too.
-  for (const file of walk(join(ROOT, "packages", "bundles", "kagari", "presets"), (path) =>
+  for (const file of walk(join(ROOT, "packages", "kagari", "presets"), (path) =>
     SOURCE_EXTENSIONS.has(path.slice(path.lastIndexOf("."))),
   )) {
     collectSourceSurface(file, surface, clientEntries);
   }
-  const kagariClient = join(ROOT, "packages", "bundles", "kagari", "client.js");
+  const kagariClient = join(ROOT, "packages", "kagari", "client.js");
   if (existsSync(kagariClient)) collectSourceSurface(kagariClient, surface, clientEntries);
 
   return {

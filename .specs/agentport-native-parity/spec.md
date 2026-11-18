@@ -107,4 +107,4 @@ node tools/check-repo.mjs
 ## Related
 
 - [AgentPort hardening](../agentport-hardening/spec.md)
-- [AgentPort README](../../packages/subagent/agentport/README.md)
+- [AgentPort README](../../packages/agentport/README.md)

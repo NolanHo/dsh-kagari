@@ -18,10 +18,11 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspaceManifests } from "./workspace-manifests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const requireFromKagari = createRequire(
-  join(ROOT, "packages", "bundles", "kagari", "package.json"),
+  join(ROOT, "packages", "kagari", "package.json"),
 );
 const YAML = requireFromKagari("yaml");
 
@@ -54,18 +55,9 @@ function walk(dir, filter, out = []) {
 }
 
 function manifests() {
-  for (const family of readdirSync(join(ROOT, "packages"), { withFileTypes: true })) {
-    if (!family.isDirectory()) continue;
-    for (const name of readdirSync(join(ROOT, "packages", family.name), { withFileTypes: true })) {
-      if (!name.isDirectory()) continue;
-      const file = join(ROOT, "packages", family.name, name.name, "package.json");
-      if (existsSync(file)) {
-        const manifest = JSON.parse(readFileSync(file, "utf8"));
-        workspaceNames.add(manifest.name);
-        if (manifest.dsh?.client !== undefined)
-          clientPackages.push({ dir: dirname(file), manifest });
-      }
-    }
+  for (const { file, manifest } of workspaceManifests(ROOT)) {
+    workspaceNames.add(manifest.name);
+    if (manifest.dsh?.client !== undefined) clientPackages.push({ dir: dirname(file), manifest });
   }
 }
 manifests();

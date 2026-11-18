@@ -13,6 +13,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspaceManifests } from "./workspace-manifests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "tools", "dsh-surface.json");
@@ -39,16 +40,7 @@ if (range !== expectedRange) {
 }
 
 function manifests() {
-  const out = [];
-  for (const family of readdirSync(join(ROOT, "packages"), { withFileTypes: true })) {
-    if (!family.isDirectory()) continue;
-    for (const name of readdirSync(join(ROOT, "packages", family.name), { withFileTypes: true })) {
-      if (!name.isDirectory()) continue;
-      const file = join(ROOT, "packages", family.name, name.name, "package.json");
-      if (existsSync(file)) out.push({ file, manifest: JSON.parse(readFileSync(file, "utf8")) });
-    }
-  }
-  return out;
+  return workspaceManifests(ROOT).map(({ file, manifest }) => ({ file, manifest }));
 }
 
 function hostEntries(section) {
@@ -103,7 +95,7 @@ for (const { file, manifest } of manifests()) {
 
 // The user-facing README records the tested release next to the badge.
 {
-  const readme = readFileSync(join(ROOT, "packages", "bundles", "kagari", "README.md"), "utf8");
+  const readme = readFileSync(join(ROOT, "packages", "kagari", "README.md"), "utf8");
   const badge = `DSH-${tested.replaceAll("-", "--")}`;
   if (!readme.includes(badge)) {
     problems.push(`kagari README: missing badge ${badge}`);

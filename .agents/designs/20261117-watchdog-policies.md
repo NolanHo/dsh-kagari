@@ -168,10 +168,10 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 
 ## 当前实现
 
-- core：`presets/kagari/plugins/watchdog/index.js`
-- job policy：`presets/kagari/plugins/job-watchdog/index.js`，模型入口 `watchdog`
-- subagent policy：`presets/kagari/plugins/watchdog/subagent.js`
-- progress policy：`presets/kagari/plugins/heartbeat/index.js`
+- core：`packages/kagari/presets/kagari/plugins/watchdog/index.js`
+- job policy：`packages/kagari/presets/kagari/plugins/job-watchdog/index.js`，模型入口 `watchdog`
+- subagent policy：`packages/kagari/presets/kagari/plugins/watchdog/subagent.js`
+- progress policy：`packages/kagari/presets/kagari/plugins/heartbeat/index.js`
 - preset 只保留 `kagari-watchdog` 一行；单独 job-watchdog/heartbeat 行已删除
 - monitor policy 尚未实装；它仍由显式 scheduler 承担
 

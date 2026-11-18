@@ -130,6 +130,6 @@
     "webserver/index-inject"
   ],
   "clientEntries": {
-    "packages/bundles/kagari/client.js": 1
+    "packages/kagari/client.js": 1
   }
 }

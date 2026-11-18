@@ -1,5 +1,5 @@
 {
-  "packages/bundles/kagari/cordis.patch.yml": {
+  "packages/kagari/cordis.patch.yml": {
     "disabled": [
       "compaction-basic",
       "goal",
@@ -10,7 +10,7 @@
     ],
     "insert": ["kagari", "kagari-wake-supervisor", "kagari-compaction", "dsh-better-goal"]
   },
-  "packages/bundles/kagari/presets/kagari/agent.cordis.yml": {
+  "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [
       "persona",
       "agent-instructions",

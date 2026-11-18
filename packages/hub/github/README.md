@@ -1,6 +1,6 @@
 # dsh-hub-github
 
-跟踪 GitHub issue / PR 上需要人接的活动——人类回复、issue 关闭、PR 合并或关闭——并投递进 [`dsh-hub`](../hub/README.md)。另给 agent 一个 `hub_watch` 工具，把正在等待的上游线程登记进收件箱。
+跟踪 GitHub issue / PR 上需要人接的活动——人类回复、issue 关闭、PR 合并或关闭——并投递进 [`dsh-hub`](../host/README.md)。另给 agent 一个 `hub_watch` 工具，把正在等待的上游线程登记进收件箱。
 
 ## 它做什么
 

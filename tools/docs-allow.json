@@ -3,9 +3,18 @@
     "tools/pre-execute": "event name, not a path",
     "tools/post-execute": "event name, not a path"
   },
-  "packages/web/deployment-skin/README.md": {
+  "packages/web/personal/README.md": {
     "packages/client/web/src/fork/deployment-theme.ts": "upstream harness source path, not this workspace",
     "packages/client/web/src/fork/themes.css": "upstream harness source path, not this workspace",
     "packages/client/web/src/fork/reduce-motion.ts": "upstream harness source path, not this workspace"
+  },
+  "docs/repo-layout.md": {
+    "packages/bundles/kagari": "historical migration source path",
+    "packages/subagent/agentport": "historical migration source path",
+    "packages/hub/hub": "historical migration source path",
+    "packages/web-search/search": "historical migration source path",
+    "packages/bundles": "removed family directory",
+    "packages/subagent": "removed family directory",
+    "packages/web-search": "removed family directory"
   }
 }

@@ -1,4 +1,6 @@
 packages:
+  - packages/kagari
+  - packages/agentport
   - packages/*/*
 
 allowBuilds:

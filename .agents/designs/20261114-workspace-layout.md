@@ -6,8 +6,8 @@ The repository moved from a root-level bundle that also contained one workspace
 package to a private workspace with two packages:
 
 ```text
-packages/bundles/kagari
-packages/subagent/agentport
+packages/kagari
+packages/agentport
 ```
 
 The temporary `eng` and `research` bundles were retired on 2026-11-15 after

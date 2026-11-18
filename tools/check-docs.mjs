@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspaceManifests } from "./workspace-manifests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SKIP_DIRS = new Set([
@@ -137,17 +138,7 @@ function checkInlinePaths(file, text, allow) {
 
 function manifests() {
   const out = new Map();
-  for (const family of readdirSync(join(ROOT, "packages"), { withFileTypes: true })) {
-    if (!family.isDirectory()) continue;
-    for (const name of readdirSync(join(ROOT, "packages", family.name), { withFileTypes: true })) {
-      if (!name.isDirectory()) continue;
-      const dir = join(ROOT, "packages", family.name, name.name);
-      const manifest = join(dir, "package.json");
-      if (!existsSync(manifest)) continue;
-      const parsed = JSON.parse(readFileSync(manifest, "utf8"));
-      out.set(parsed.name, { dir, manifest: parsed });
-    }
-  }
+  for (const { dir, manifest } of workspaceManifests(ROOT)) out.set(manifest.name, { dir, manifest });
   return out;
 }
 
