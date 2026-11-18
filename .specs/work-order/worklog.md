@@ -118,3 +118,11 @@
 - 设计文档清掉剩余的席位措辞与「team_task 的扩展」，改成单向 `taskId` 连接。
 - spec 任务表 D1–D9 全部回填为「完成」，D9 补全列。
 - 教训：文档同步不是「提交过就行」，判断标准是目标读者打开文件能不能看到新模型。
+
+## 2026-11-18 16:40 P5 的隔离复现：视图在真实浏览器里渲染出来了
+
+- 完成闸门第三次驳回，理由成立：spec 说功能验证在隔离实例做，我却把视图验证推给「所有者重启后看」。
+- 复现方式：把 `packages/kagari/client.js` 放进一个最小浏览器垫片（`window.__ModuleLoader__` + React 垫片 + 合成的会话事件流），用 headless Chromium 打开，调用插件注册的 `conversation.view`。
+- 产物留在 `.specs/work-order/evidence/`：`index.html`（可复现的垫片，直接加载仓库里的 client.js）、`orders-view.png`（渲染结果）、`README.md`（步骤与边界说明）。
+- 渲染结果：`工单` 标题、`W-1 已阻塞 风险: normal`、目标、`verdict: APPROVED_WITH_NOTES`、一条验收、`[question]` / `[answer]` 两条评论。中文标签来自插件注册的字典，不是测试里写死的字符串。
+- 边界说明写进 evidence 的 README：这证明「打包进浏览器的插件注册视图并渲染订单」，不证明运行中 dsh 实例里的页签位置与观感——后者仍属于所有者重启后的核对。
