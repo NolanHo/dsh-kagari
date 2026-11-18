@@ -19,10 +19,13 @@
  * `plugin:agentport/activity` records emitted while Codex reasons, streams, or
  * runs tools reset the clock exactly like a tool call does. There is no
  * separate liveness probe. The same record names the kind of work in progress,
- * so a peek reports what a running external child is doing.
+ * so a peek reports what a running external child is doing. AgentPort flushes
+ * that log only at settlement, so an external child's catalog row also carries
+ * the live activity facts; they win over the fold, and the fold remains the
+ * fallback for every row that carries none.
  */
 
-import { newestAgentPortActivity } from "../lib/activity.js";
+import { newestAgentPortActivity, rowActivity } from "../lib/activity.js";
 import { KAGARI_NAME_EVENT, readChildName } from "../lib/name.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
 import { lastSnapshotAt, markRead, markSnapshot } from "../lib/state.js";
@@ -633,13 +636,19 @@ export function apply(ctx) {
         const terminal = entries.get(id)?.terminal;
         return terminal === undefined ? undefined : terminalFact(terminal, id);
       };
-      /** Activity facts for a still-running child, used by pending/stall reporting. */
+      /**
+       * Activity facts for a still-running child, used by pending/stall reporting.
+       * An AgentPort child's catalog row is fresher than its session log, which
+       * the service flushes only at settlement; every other child folds the log.
+       */
       const activityOf = async (id) => {
+        const row = rowActivity(entries.get(id));
         const terminal = await readTerminal(ctx, id, exec.signal, {
           since: lastSnapshotAt(id),
         }).catch(() => ({ found: false }));
         const activity = terminal.activity ?? {};
-        const lastActivityAt = activity.lastActivityAt;
+        const lastActivityAt = row.lastActivityAt ?? activity.lastActivityAt;
+        const lastActivityKind = row.lastActivityKind ?? activity.lastActivityKind;
         return {
           sessionId: id,
           settled: false,
@@ -647,9 +656,7 @@ export function apply(ctx) {
             ? {}
             : { lastActivityAt, idleMs: Math.max(0, Date.now() - lastActivityAt) }),
           toolCallsSinceLastRead: activity.toolCallsSinceLastRead ?? 0,
-          ...(activity.lastActivityKind === undefined
-            ? {}
-            : { lastActivityKind: activity.lastActivityKind }),
+          ...(lastActivityKind === undefined ? {} : { lastActivityKind }),
           ...(Array.isArray(activity.recent) && activity.recent.length > 0
             ? { recentActivity: activity.recent }
             : {}),

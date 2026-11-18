@@ -117,3 +117,24 @@ export function usageBrief(facts) {
   if (typeof facts.outputTokens === 'number' && facts.outputTokens > 0) parts.push(`out${Math.round(facts.outputTokens / 1000)}k`)
   return parts.length === 0 ? undefined : parts.join(' ')
 }
+
+/**
+ * Live activity facts a catalog row carries, if any.
+ *
+ * AgentPort adds these to a child's row because it flushes the child session log
+ * only at settlement, so the durable fold cannot see a running turn. The pair
+ * crosses a package boundary as untyped row fields, so each one is type-narrowed
+ * here: the readers compare them against the log fold without re-deriving the
+ * validation discipline. A row carrying neither yields empty facts, and the
+ * caller's log fold then stands.
+ * @param entry - one catalog row from the host's child listing.
+ * @returns `{ lastActivityAt?, lastActivityKind? }`; empty when the row has none.
+ */
+export function rowActivity(entry) {
+  const at = entry?.lastActivityAt
+  const kind = entry?.lastActivityKind
+  return {
+    ...(typeof at === 'number' ? { lastActivityAt: at } : {}),
+    ...(typeof kind === 'string' ? { lastActivityKind: kind } : {}),
+  }
+}

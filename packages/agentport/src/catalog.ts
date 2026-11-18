@@ -8,6 +8,8 @@ type BridgedRow = SubagentDescendantListEntry & {
   readonly source?: "native" | "external";
   readonly adapter?: string;
   readonly terminal?: unknown;
+  readonly lastActivityAt?: number;
+  readonly lastActivityKind?: "text" | "thinking" | "tool";
 };
 
 /**
@@ -42,10 +44,29 @@ export function installCatalogBridge(ctx: Context, service: AgentPortService): v
       }));
       for (const record of service.listByParent(rootSessionId)) {
         const childId = SessionId(record.childId);
-        const agent = ctx.agents.get(childId);
-        // The live Agent is turn-level; without one the durable value stands.
+        // The service's resident child and the host registry answer the same
+        // BridgeAgent: the service registers exactly that instance into
+        // `ctx.agents` on publication and detaches it on release, so the host
+        // lookup only covers the window where the service entry is gone first.
+        // Without either, the host's durable values stand.
+        const live = service.get(record.childId);
+        const liveAgent = live?.agent ?? ctx.agents.get(childId);
+        // The live Agent is turn-level; `status` alone decides `activity`.
         const activity =
-          agent === undefined ? undefined : agent.status === "running" ? "running" : "inactive";
+          liveAgent === undefined
+            ? undefined
+            : liveAgent.status === "running"
+              ? "running"
+              : "inactive";
+        // The activity clock lives on the BridgeAgent. `LiveChild.lastActivityAt`
+        // is the admission/LRU clock (last start, send, or settled turn), not a
+        // sign of work, so it is never read here.
+        const liveActivityAt = live?.agent.lastActivityAt();
+        const liveActivityKind = live?.agent.lastActivityKind();
+        const liveFacts = {
+          ...(liveActivityAt === undefined ? {} : { lastActivityAt: liveActivityAt }),
+          ...(liveActivityKind === undefined ? {} : { lastActivityKind: liveActivityKind }),
+        };
         const index = merged.findIndex((row) => row.kind === "child" && row.id === childId);
         if (index >= 0) {
           merged[index] = {
@@ -54,6 +75,7 @@ export function installCatalogBridge(ctx: Context, service: AgentPortService): v
             adapter: record.adapter,
             ...(record.terminal === undefined ? {} : { terminal: record.terminal }),
             ...(activity === undefined ? {} : { activity }),
+            ...liveFacts,
           };
           continue;
         }
@@ -69,6 +91,7 @@ export function installCatalogBridge(ctx: Context, service: AgentPortService): v
           source: "external",
           adapter: record.adapter,
           ...(record.terminal === undefined ? {} : { terminal: record.terminal }),
+          ...liveFacts,
         });
       }
       return merged;

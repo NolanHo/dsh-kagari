@@ -312,13 +312,20 @@ AgentPort participates in the existing DSH subagent surfaces:
 
 - **Catalog and transcript:** AgentPort wraps `ctx.subagents.listDescendants`
   so external children appear beside native rows with `source`, `adapter`,
-  `activity`, and the terminal fact. A child the host cataloged itself (a row
-  carrying `mode: "external"`) is enriched in place: the bridge adds
-  `source: "external"`, the adapter, the terminal fact, and the live-turn
-  `activity`, so the child is never listed twice. A child the host did not
-  catalog is appended as `continuable` because it owns a real DSH child
-  Session, so a direct-listing reader can open its transcript; the
-  `source: "external"` label still distinguishes them, and native rows keep
+  `activity`, `lastActivityAt`, `lastActivityKind`, and the terminal fact. The
+  two activity facts are the live child's newest sign of work and its kind
+  (`text`, `thinking`, or `tool`), taken from the `BridgeAgent` the service
+  exposes; they are needed because the child session log is flushed only at
+  settlement, release, or `wait`, so a durable fold of that log cannot see the
+  turn in flight and would report a working child as long idle. A row carries
+  neither field unless a live child has already streamed something, and
+  otherwise the host's own durable values stand. A child the host cataloged
+  itself (a row carrying `mode: "external"`) is enriched in place: the bridge
+  adds `source: "external"`, the adapter, the terminal fact, the live-turn
+  `activity`, and the live activity facts, so the child is never listed twice.
+  A child the host did not catalog is appended as `continuable` because it owns
+  a real DSH child Session, so a direct-listing reader can open its transcript;
+  the `source: "external"` label still distinguishes them, and native rows keep
   the `source: "native"` label. The provider start path does not append a
   durable `subagent/catalog` event, so a reader that folds only the parent's
   durable `subagentCatalog` projection (for example web lineage) may omit an
