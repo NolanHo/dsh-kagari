@@ -21,6 +21,17 @@ The 2026-11-17 consolidation merged the hub session producer into the hub
 package, the three search providers into `dsh-web-search`, and the personal web
 layer into `dsh-web-personal`; the old package names are no longer installed.
 
+## Architecture
+
+The repository map and ownership boundaries are in
+[`docs/architecture.md`](docs/architecture.md). Mechanism docs:
+
+- [execution and jobs](docs/mechanisms/execution-and-jobs.md)
+- [subagents](docs/mechanisms/subagents.md)
+- [watchdog](docs/mechanisms/watchdog.md)
+- [waiting and scheduling](docs/mechanisms/waiting-and-scheduling.md)
+- [context and compaction](docs/mechanisms/context-and-compaction.md)
+
 ## Build artifacts
 
 TypeScript packages build to `lib/`, which is **not committed**. Before linking

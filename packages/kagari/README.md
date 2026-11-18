@@ -47,6 +47,14 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                   |
 | `nolanho-harness`                                        | 角色 prompt 与技能正文所在仓库；kagari 只挂表面，不携带正文                                |
 
+机制的总体分层、ownership 和运行时数据流见
+[docs/architecture.md](../../docs/architecture.md)：
+[execution/jobs](../../docs/mechanisms/execution-and-jobs.md) ·
+[subagents](../../docs/mechanisms/subagents.md) ·
+[watchdog](../../docs/mechanisms/watchdog.md) ·
+[waiting/scheduling](../../docs/mechanisms/waiting-and-scheduling.md) ·
+[context/compaction](../../docs/mechanisms/context-and-compaction.md)。
+
 ## 能力地图
 
 | 能力             | 做什么                                                                                                                                                |
