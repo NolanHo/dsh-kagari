@@ -16,36 +16,91 @@
 
 一张**工单**由三个面组成：
 
-| 面 | 回答什么 | 例子 |
-| --- | --- | --- |
-| 席位 | 谁来做 | 角色 `implementer`、模型别名、cwd 或 worktree |
-| 契约 | 做到什么算完 | 验收项，每项都带验证方式 |
-| 位置 | 处在组织的哪里 | 上游输入、下游审查者、阻塞依赖 |
+| 面   | 回答什么       | 例子                                          |
+| ---- | -------------- | --------------------------------------------- |
+| 席位 | 谁来做         | 角色 `implementer`、模型别名、cwd 或 worktree |
+| 契约 | 做到什么算完   | 验收项，每项都带验证方式                      |
+| 位置 | 处在组织的哪里 | 上游输入、下游审查者、阻塞依赖                |
 
 于是「组织」不需要另造概念：**组织 = 席位集合 + 工单 DAG + 审计边**。派发者发一张工单，子会话把工单当作自己身份的一部分领走，审查者在工单上签字。
+
+## 工单是一个帖子
+
+工单不只是一张字段表，它是一个**线程**——像 issue 那样：有开单正文、有持续的评论、有人订阅、有未读。
+
+理由是派发本来就在对话：子会话卡住会报 `QUESTION:`、派发者要回、审查者要给裁决、修复要说明改了什么。现在这些交流散在 `send_message` 与结算通知里，过一遍就没了；工单有了评论流，这些就是**挂在契约上的记录**，而不是会话里的回声。
+
+### 帖子的结构
+
+`comments[]` 是**只追加**的（issue 语义）：不能改、不能删，更正靠再发一条。每条：
+
+| 字段     | 含义                                                                                                                                                       |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`     | 评论 id，单调递增                                                                                                                                          |
+| `author` | 席位或会话（`dispatcher` / 某子会话 / 某个审查者 / `system`）                                                                                              |
+| `kind`   | `note`（补充说明）、`question`（提问）、`answer`（应答）、`verdict`（审查裁决）、`change-request`（变更请求）、`event`（系统事件：派发、开始、结算、关闭） |
+| `body`   | 正文；`verdict` 带四态结论与 findings，`event` 带状态转移                                                                                                  |
+| `at`     | 时间戳                                                                                                                                                     |
+| `refs`   | 可选：引用的工单、文件、行号、上游评论 id                                                                                                                  |
+
+### 谁在帖子里说话
+
+| 作者   | 能发                                           | 说明                                               |
+| ------ | ---------------------------------------------- | -------------------------------------------------- |
+| 派发者 | 全部 kind                                      | 问答、裁决变更请求、关闭                           |
+| 子会话 | `note` / `question` / `answer`(回应派发者提问) | 不能发 `verdict`，不能改状态                       |
+| 审查者 | `note` / `verdict`                             | 只读工件；结论必须落在 `verdict`                   |
+| 系统   | `event`                                        | 状态转移、派发、结算、回收；由调度器写，不经过模型 |
+
+**字段是单写者的，帖子是多写者的。** 工单的字段与状态只有调度器（受派发者指令）能改；评论谁都能追加。这两条同时成立，帖子才不会变成"谁都能改契约"。
+
+### 评论如何驱动状态
+
+| 事件                             | 状态变化                                    | 闸门               |
+| -------------------------------- | ------------------------------------------- | ------------------ |
+| 子会话发 `question`              | `running → blocked`                         | 无                 |
+| 派发者发 `answer`                | `blocked → running`                         | 该问题必须已有应答 |
+| 子会话结算并挂上 `report`        | `running → delivered`                       | G3 报告            |
+| 审查者发 `verdict`               | `reviewing → accepted` / `changes_required` | G4 双塔（见下）    |
+| 派发者发 `change-request` 的裁决 | 工单字段按裁决更新，记一条 `event`          | 只有派发者可改字段 |
+| 派发者 `interrupt`               | `running → cancelled`                       | 记录回收判断       |
+
+字段一旦变更，必须同时留一条 `event` 评论说明改了什么、为什么——否则字段的历史不可读。
+
+### 密封期：双塔互不可见
+
+审查是唯一需要**暂时不可见**的地方。两条轴的 `verdict` 在各自返回前互相看不到，派发者能看到；两条轴都返回后才在同一帖子里对所有人可见，分歧作为 finding 处理。实现上就是评论的可见性白名单：`sealed:[axis]`，轴关闭后转为全员可见。
+
+这也是 `single` 与 `chain` 的差别之一：`single` 只有一条轴，没有密封期。
+
+### 通知与未读
+
+- 新评论 → 通知工单的订阅者：派发者、当前席位、尚未返回的审查轴。
+- `question` → 派发者是必须应答方；超过预期没有应答，它就是一个可被回收的工单（判断写进 `event`）。
+- `list` 是帖子的入口：每条工单显示状态、最近一条评论的摘要、未读数。这同时补上 issue #35 里"外部子会话没有进度面"的问题——进度面就是帖子。
 
 ## 字段
 
 必填程度按工单种类区分：`single`（一个子会话、一个产物）可以省 `reviewers`；`chain`（多单元、跨轮）不可以。
 
-| 字段 | 类型 | 必填 | 谁写 | 谁读 | 闸门 |
-| --- | --- | --- | --- | --- | --- |
-| `orderId` | string | 总是 | 调度器 | 双方 | — |
-| `revision` | integer | 总是 | 调度器 | 双方 | 每次更新都做 CAS |
-| `parent` | orderId 或 sessionId | 总是 | 派发者 | 子会话 | 必须存在 |
-| `seat` | `{role, model?, cwd?, skills?}` | 总是 | 派发者 | 子会话、调度器 | 角色可解析、模型别名可解析 |
-| `goal` | string | 总是 | 派发者 | 子会话、审查者 | 非空、一句话 |
-| `acceptance` | `{claim, verify{kind, spec}}[]` | 总是 | 派发者 | 子会话、审查者 | 非空；每项都要有可执行的 `verify` |
-| `inputs` | `{orderId 或 path}[]` | 有上游时 | 派发者 | 子会话 | 可解析；不允许内联内容 |
-| `deliverable` | `{path, format}` | 总是 | 派发者 | 子会话、调度器 | 必须落在写集内 |
-| `writeSet` | string[]（路径前缀） | 总是 | 派发者 | 子会话、调度器 | 非空，或显式声明只读 |
-| `forbidden` | string[] | 建议填 | 派发者 | 子会话 | — |
-| `interaction` | `{ask, report}` | 总是 | 派发者 | 子会话 | 必须点名报告 schema |
-| `reviewers` | `{axis, role, required}[]` | `chain` 必填 | 派发者 | 调度器 | 角色可解析；要求双轴时至少两条不同轴 |
-| `blockedBy` | orderId[] | 有依赖时 | 派发者 | 调度器 | 每个上游都 `accepted` 才能派发 |
-| `report` | 见下 | 子会话产出 | 子会话 | 派发者、审查者 | 必须匹配 schema |
-| `state` | 枚举 | 总是 | 调度器 | 双方 | 只能按状态机转移 |
-| `outcome` | `{acceptedBy, closedAt, notes}` | 关闭时 | 调度器 | 双方 | 只写一次 |
+| 字段          | 类型                            | 必填         | 谁写   | 谁读           | 闸门                                 |
+| ------------- | ------------------------------- | ------------ | ------ | -------------- | ------------------------------------ |
+| `orderId`     | string                          | 总是         | 调度器 | 双方           | —                                    |
+| `revision`    | integer                         | 总是         | 调度器 | 双方           | 每次更新都做 CAS                     |
+| `parent`      | orderId 或 sessionId            | 总是         | 派发者 | 子会话         | 必须存在                             |
+| `seat`        | `{role, model?, cwd?, skills?}` | 总是         | 派发者 | 子会话、调度器 | 角色可解析、模型别名可解析           |
+| `goal`        | string                          | 总是         | 派发者 | 子会话、审查者 | 非空、一句话                         |
+| `acceptance`  | `{claim, verify{kind, spec}}[]` | 总是         | 派发者 | 子会话、审查者 | 非空；每项都要有可执行的 `verify`    |
+| `inputs`      | `{orderId 或 path}[]`           | 有上游时     | 派发者 | 子会话         | 可解析；不允许内联内容               |
+| `deliverable` | `{path, format}`                | 总是         | 派发者 | 子会话、调度器 | 必须落在写集内                       |
+| `writeSet`    | string[]（路径前缀）            | 总是         | 派发者 | 子会话、调度器 | 非空，或显式声明只读                 |
+| `forbidden`   | string[]                        | 建议填       | 派发者 | 子会话         | —                                    |
+| `interaction` | `{ask, report}`                 | 总是         | 派发者 | 子会话         | 必须点名报告 schema                  |
+| `reviewers`   | `{axis, role, required}[]`      | `chain` 必填 | 派发者 | 调度器         | 角色可解析；要求双轴时至少两条不同轴 |
+| `blockedBy`   | orderId[]                       | 有依赖时     | 派发者 | 调度器         | 每个上游都 `accepted` 才能派发       |
+| `report`      | 见下                            | 子会话产出   | 子会话 | 派发者、审查者 | 必须匹配 schema                      |
+| `state`       | 枚举                            | 总是         | 调度器 | 双方           | 只能按状态机转移                     |
+| `outcome`     | `{acceptedBy, closedAt, notes}` | 关闭时       | 调度器 | 双方           | 只写一次                             |
 
 子会话唯一负责写的是 `report`：
 
@@ -74,17 +129,17 @@ accepted ──G5──▶ closed
 running ──回收──▶ cancelled        （载体死亡，判断记录在工单上）
 ```
 
-| 转移 | 谁能触发 | 闸门 |
-| --- | --- | --- |
-| `draft → ready` | 派发者 | **G1 完整性**：goal、带可执行 verify 的 acceptance、落在写集内的 deliverable、点名了报告的 interaction；`chain` 还必须有 reviewers |
-| `ready → assigned` | 派发者经 `spawn({order_id})` | **G2 可派性**：席位可解析、`blockedBy` 全部 `accepted`、写集不与处于 `running` 的工单重叠 |
-| `assigned → running` | 子会话 | — |
-| `running → blocked` 及回程 | 子会话报 `QUESTION:` / `CONFLICT:`，派发者应答 | 应答内容记录在工单上 |
-| `running → delivered` | 子会话结算 | **G3 报告**：schema 匹配；除非 blocked，`verification` 不得为空 |
-| `delivered → reviewing` | 调度器 | 要求的审查席位空闲 |
-| `reviewing → accepted` 或 `changes_required` | 审查者 | **G4 双塔**：每条要求的轴都有裁决，且裁决会话既不是作者、也不是另一条轴的同一会话 |
-| `accepted → closed` | 派发者 | **G5 关闭**：无未决项、报告已挂、outcome 已写 |
-| `running → cancelled` | 派发者经 `interrupt` | 回收判断已记录 |
+| 转移                                         | 谁能触发                                       | 闸门                                                                                                                               |
+| -------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `draft → ready`                              | 派发者                                         | **G1 完整性**：goal、带可执行 verify 的 acceptance、落在写集内的 deliverable、点名了报告的 interaction；`chain` 还必须有 reviewers |
+| `ready → assigned`                           | 派发者经 `spawn({order_id})`                   | **G2 可派性**：席位可解析、`blockedBy` 全部 `accepted`、写集不与处于 `running` 的工单重叠                                          |
+| `assigned → running`                         | 子会话                                         | —                                                                                                                                  |
+| `running → blocked` 及回程                   | 子会话报 `QUESTION:` / `CONFLICT:`，派发者应答 | 应答内容记录在工单上                                                                                                               |
+| `running → delivered`                        | 子会话结算                                     | **G3 报告**：schema 匹配；除非 blocked，`verification` 不得为空                                                                    |
+| `delivered → reviewing`                      | 调度器                                         | 要求的审查席位空闲                                                                                                                 |
+| `reviewing → accepted` 或 `changes_required` | 审查者                                         | **G4 双塔**：每条要求的轴都有裁决，且裁决会话既不是作者、也不是另一条轴的同一会话                                                  |
+| `accepted → closed`                          | 派发者                                         | **G5 关闭**：无未决项、报告已挂、outcome 已写                                                                                      |
+| `running → cancelled`                        | 派发者经 `interrupt`                           | 回收判断已记录                                                                                                                     |
 
 终态只有 `closed` 与 `cancelled`。被取消的工单保留报告与判断，让后来的人能看出它为什么停下。
 
@@ -94,13 +149,14 @@ running ──回收──▶ cancelled        （载体死亡，判断记录在
 
 ## 与现有实现的映射
 
-| 现在的东西 | 变成 |
-| --- | --- |
-| `team_task` 的 subject / description / blockedBy / write_scopes / owner / revision | 工单的 goal / acceptance+inputs / blockedBy / writeSet / seat / revision |
-| `spawn` prompt 里的六字段 brief | 工单字段本身；`spawn({order_id})` 把席位绑到已有工单 |
-| `goal-review` 的 fork reviewer | G4 的形态：代码能读的裁决 |
-| `worklog-guard` 的编辑拦截 | 写集约束的形态 |
-| 现在的 `list`（只有会话） | 工单及其状态——这同时补上 issue #35 里外部子会话不可见的那块 |
+| 现在的东西                                                                         | 变成                                                                            |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `team_task` 的 subject / description / blockedBy / write_scopes / owner / revision | 工单的 goal / acceptance+inputs / blockedBy / writeSet / seat / revision        |
+| `spawn` prompt 里的六字段 brief                                                    | 工单字段本身；`spawn({order_id})` 把席位绑到已有工单                            |
+| `goal-review` 的 fork reviewer                                                     | G4 的形态：代码能读的裁决                                                       |
+| `worklog-guard` 的编辑拦截                                                         | 写集约束的形态                                                                  |
+| 现在的 `list`（只有会话）                                                          | 工单及其状态——这同时补上 issue #35 里外部子会话不可见的那块                     |
+| `send_message` 里的问答、`subagent_read` 读到的结算                                | 工单帖子里的 `question` / `answer` / `event` 评论，附着在契约上而不是散在会话里 |
 
 宿主面不需要新增东西：`team_task` 已经持久化了 subject、blockers、scopes、revision，工单是它的扩展，而不是第二张表。
 
@@ -118,6 +174,7 @@ running ──回收──▶ cancelled        （载体死亡，判断记录在
 可写：<前缀>。禁止触碰：<清单>。
 上游：W-…-1c07 已完成。下游：契约轴 reviewer。
 卡住时：向 <parent> 报 QUESTION: / CONFLICT: 后停止。
+帖子：有 2 条未读（1 条派发者回答、1 条系统事件）。
 报告：{"status","commit","verification","open","decisions"}
 ```
 
@@ -127,19 +184,21 @@ running ──回收──▶ cancelled        （载体死亡，判断记录在
 2. **写集越界**：在文件编辑的缝上硬拒（像 `worklog-guard`），还是记录成偏离、交给审查者权衡？
 3. **双塔分级**：`chain` 一律两轴，还是加一个 `risk` 字段决定轴数？
 4. **存储**：以团队 journal 为真源、`worklog.md` 做投影，还是以文件为真源、journal 当缓存？
-5. **工单能否被改**：`ready` 之后是否只有派发者能改，子会话只能提变更请求、由派发者批准？
+5. **变更请求**：`ready` 之后子会话只能发 `change-request`、由派发者裁决——确认这条边界；裁决采用"接受 / 拒绝并说明 / 重开一张新工单"三态，还是更简单？
 6. **与 goal 的关系**：一个会话一个 goal、goal 下多张工单——确认；以及工单能否活得比 goal 久。
+7. **密封后的可见性**：两条轴的 `verdict` 在双塔关闭后是否对彼此、对子会话永久可见？我倾向"对派发者永久、对彼此关闭后可见、对子会话只给结论不给逐条 findings"。
+8. **帖子的公开面**：工单帖子是否会出现在 Web GUI 里（像 issue 那样可点开），还是先只做模型侧的 `list` / `read`？前者更符合你说的"像开帖子"，但要动 web 层。
 
 ## 分阶段与验收
 
-| 阶段 | 做什么 | 验收判据 |
-| --- | --- | --- |
-| P0 | 本文档 | 所有者认可字段表与闸门 |
-| P1 | 数据模型 + 身份卡渲染，不装闸门 | 子会话能收到身份卡；`list` 能显示工单状态；现有派发不受影响 |
-| P2 | G1 + G3 | 缺验收的派发在子会话创建前被拒；没有验证记录的结算不算 `delivered` |
-| P3 | G2 | 上游未完成或写集冲突的派发被拒，并点名冲突的工单 |
-| P4 | G4 + G5 | `accepted` 必须有来自不同非作者会话的必需裁决；`closed` 必须写 outcome |
-| P5 | 把 `team_task` 合并进工单表 | 只剩一张表；旧任务字段作为工单字段存活；兼容测试通过 |
+| 阶段 | 做什么                          | 验收判据                                                               |
+| ---- | ------------------------------- | ---------------------------------------------------------------------- |
+| P0   | 本文档                          | 所有者认可字段表与闸门                                                 |
+| P1   | 数据模型 + 身份卡渲染，不装闸门 | 子会话能收到身份卡；`list` 能显示工单状态；现有派发不受影响            |
+| P2   | G1 + G3                         | 缺验收的派发在子会话创建前被拒；没有验证记录的结算不算 `delivered`     |
+| P3   | G2                              | 上游未完成或写集冲突的派发被拒，并点名冲突的工单                       |
+| P4   | G4 + G5                         | `accepted` 必须有来自不同非作者会话的必需裁决；`closed` 必须写 outcome |
+| P5   | 把 `team_task` 合并进工单表     | 只剩一张表；旧任务字段作为工单字段存活；兼容测试通过                   |
 
 ## 边界
 
