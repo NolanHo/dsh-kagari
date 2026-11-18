@@ -58,21 +58,21 @@ reviewer:
 
 评论驱动状态：`question` → `blocked`；`answer` → `working`；`report` → `done`；`verdict` 只影响验收判断，不改状态。字段一旦变更必须留一条 `event` 说明改了什么。
 
-**审查隔离来自派发**：两个督战单是两张独立工单，各自只有自己的席位与输入；子会话是闭世界，所以两条轴天然互不可见，不需要密封机制。唯一要守的纪律是指挥自己——派第二轴时不能把第一轴的结论塞进 brief。
+**审查隔离来自派发**：两个督战单是两张独立工单，各自只有自己的角色与输入；子会话是闭世界，所以两条轴天然互不可见，不需要密封机制。唯一要守的纪律是指挥自己——派第二轴时不能把第一轴的结论塞进 brief。
 
 ## 字段
 
 组织形态承担了「谁做什么、权限怎么分」，工单只承担一件事：**这次的承诺可查**。所以字段很窄。
 
-| 字段                                                   | 必填       | 谁写          | 说明                                      |
-| ------------------------------------------------------ | ---------- | ------------- | ----------------------------------------- |
-| `orderId` / `parent` / `seat`                          | 总是       | 调度器 / 指挥 | 身份与席位；`seat` 同时决定席位族与报告口 |
-| `goal`                                                 | 总是       | 指挥          | 一句话目标 + Done 判据                    |
-| `acceptance`                                           | 总是       | 指挥          | 至少一条，带可执行的验证方式              |
-| `writeSet`                                             | 执行单     | 指挥          | 允许写的路径前缀；侦察与督战单为只读      |
-| `risk`                                                 | 总是       | 指挥          | `low` / `normal` / `high`，决定督战单数量 |
-| `report`                                               | 子会话产出 | 子会话        | 见下；`blocked` 时 `verification` 可为空  |
-| `inputs` / `deliverable` / `forbidden` / `interaction` | 可选       | 指挥          | 有上游、有产物边界、有服务对象时才写      |
+| 字段                                                   | 必填       | 谁写          | 说明                                         |
+| ------------------------------------------------------ | ---------- | ------------- | -------------------------------------------- |
+| `orderId` / `parent` / `role`                          | 总是       | 调度器 / 指挥 | 身份与本次解析出的角色、模型；它们决定报告口 |
+| `goal`                                                 | 总是       | 指挥          | 一句话目标 + Done 判据                       |
+| `acceptance`                                           | 总是       | 指挥          | 至少一条，带可执行的验证方式                 |
+| `writeSet`                                             | 执行单     | 指挥          | 允许写的路径前缀；侦察与督战单为只读         |
+| `risk`                                                 | 总是       | 指挥          | `low` / `normal` / `high`，决定督战单数量    |
+| `report`                                               | 子会话产出 | 子会话        | 见下；`blocked` 时 `verification` 可为空     |
+| `inputs` / `deliverable` / `forbidden` / `interaction` | 可选       | 指挥          | 有上游、有产物边界、有服务对象时才写         |
 
 子会话唯一的产出是 `report`：
 
@@ -86,7 +86,7 @@ reviewer:
 }
 ```
 
-`kind`、`reviewers`、`authority` 不再是工单字段——**由编制推导**：席位决定单据类型，`risk` 与编制决定要几张督战单。
+`kind`、`reviewers`、`authority` 不是工单字段：`role` 决定这段 prompt 说什么，`risk` 决定要几张督战单。
 
 ## 状态与闸门
 
@@ -132,12 +132,12 @@ open ──派发──▶ working ⇄ blocked ──▶ done
 | 现在的东西                                                                         | 变成                                                           |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | `team_task` 的 subject / description / blockedBy / write_scopes / owner / revision | 工单的 goal / acceptance / inputs / writeSet / seat / revision |
-| `spawn` prompt 里的六字段 brief                                                    | 工单字段本身；`spawn({order_id})` 把席位绑到已有工单           |
+| `spawn` prompt 里的六字段 brief                                                    | 工单字段本身；`spawn({order_id})` 把角色绑到已有工单           |
 | `goal-review` 的 fork reviewer                                                     | 督战单的形态：代码能读的裁决                                   |
 | `send_message` 里的问答、结算通知                                                  | 工单帖子里的 `question` / `answer` / `event`                   |
 | 现在的 `list`（只有会话）                                                          | 工单与帖子——同时补上 issue #35 里外部子会话不可见的那块        |
 
-宿主面不需要新增东西：`team_task` 已经持久化了 subject、blockers、scopes、revision，工单是它的扩展，不是第二张表。
+宿主面不需要新增东西：工单是 kagari 自己的文件存储，任务板通过 `taskId` 单向连接（终态回写），不是同一张表。
 
 ## 身份卡
 
@@ -145,7 +145,7 @@ open ──派发──▶ working ⇄ blocked ──▶ done
 
 ```
 工单 W-20261118-3f2a（revision 2）
-席位：执行（implementer, deepseek-flash），cwd <worktree>
+角色：implementer（deepseek-flash），cwd <worktree>
 目标：<一句话>
 验收：1. <claim> —— 验证方式：<命令 / 对比 / 复现>
 输入：W-…-1c07 的报告；<路径>

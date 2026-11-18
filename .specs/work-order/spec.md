@@ -117,15 +117,15 @@
 
 | #   | 交付物                                                                                        | 依赖   | 写集                                                                                                               | 状态 |
 | --- | --------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------ | ---- |
-| D1  | 订单模型：事件类型、折叠函数、id 与 revision                                                  | —      | `packages/kagari/presets/kagari/plugins/orders/`、`plugins/lib/`                                                   | 待做 |
-| D2  | `spawn`：订单校验、内联建任务与绑定、身份卡渲染                                               | D1     | `plugins/spawn/index.js`、`plugins/lib/brief.js`                                                                   | 待做 |
-| D3  | 两道闸门（开单完整性、交付证据）                                                              | D1, D2 | `plugins/orders/gates.js`                                                                                          | 待做 |
-| D4  | 帖子与 `list` 面（评论追加、未读、状态驱动）                                                  | D1     | `plugins/orders/thread.js`、`plugins/read/index.js` 或新工具                                                       | 待做 |
-| D5  | 督战单按 `risk` 派生                                                                          | D3, D4 | `plugins/orders/review.js`                                                                                         | 待做 |
-| D6  | 与任务板的 `taskId` 引用与终态回写                                                            | D3     | `plugins/orders/link.js`                                                                                           | 待做 |
-| D7  | Web 只读视图（含数据路径 spike）                                                              | D1, D4 | `packages/kagari/client.js`                                                                                        | 待做 |
-| D9  | 双塔审查的模型降级规则写入 `delivery` 技能（nolanho-harness，独立提交，不进本 PR）            |
-| D8  | 文档与设计同步：设计文档删掉「与 team_task 合并」那一阶段、编号与本文对齐、写入任务板联动规则 | D1–D7  | `.agents/designs/20261118-work-order-contract.md`、`docs/mechanisms/collaboration.md`、`packages/kagari/README.md` | 待做 |
+| D1  | 订单模型：事件类型、折叠函数、id 与 revision                                                  | —      | `packages/kagari/presets/kagari/plugins/orders/`、`plugins/lib/`                                                   | 完成 |
+| D2  | `spawn`：订单校验、内联建任务与绑定、身份卡渲染                                               | D1     | `plugins/spawn/index.js`、`plugins/lib/brief.js`                                                                   | 完成 |
+| D3  | 两道闸门（开单完整性、交付证据）                                                              | D1, D2 | `plugins/orders/gates.js`                                                                                          | 完成 |
+| D4  | 帖子与 `list` 面（评论追加、未读、状态驱动）                                                  | D1     | `plugins/orders/thread.js`、`plugins/read/index.js` 或新工具                                                       | 完成 |
+| D5  | 督战单按 `risk` 派生                                                                          | D3, D4 | `plugins/orders/review.js`                                                                                         | 完成 |
+| D6  | 与任务板的 `taskId` 引用与终态回写                                                            | D3     | `plugins/orders/link.js`                                                                                           | 完成 |
+| D7  | Web 只读视图（含数据路径 spike）                                                              | D1, D4 | `packages/kagari/client.js`                                                                                        | 完成 |
+| D9  | 双塔审查的模型降级规则写入 `delivery` 技能                                                    | —      | nolanho-harness 仓库（独立提交，不进本 PR）                                                                        | 完成 |
+| D8  | 文档与设计同步：设计文档删掉「与 team_task 合并」那一阶段、编号与本文对齐、写入任务板联动规则 | D1–D7  | `.agents/designs/20261118-work-order-contract.md`、`docs/mechanisms/collaboration.md`、`packages/kagari/README.md` | 完成 |
 
 ## 交付流程与授权
 
