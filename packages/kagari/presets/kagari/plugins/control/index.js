@@ -6,7 +6,7 @@
  * hidden; external AgentPort rows stay listable with their AgentPort label.
  */
 
-import { peekActivity, usageBrief } from "../lib/activity.js";
+import { peekActivity, rowActivity, usageBrief } from "../lib/activity.js";
 import { lastSettlement } from "../lib/child-log.js";
 import { sharedLedger } from "../lib/wake-ledger.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
@@ -56,6 +56,11 @@ async function project(ctx, entry, position, signal) {
   // own durable title: the catalog `name` is only a reserved sibling name.
   const name = external ? (entry.name ?? entry.label) : await readChildName(ctx, entry.id, signal);
   const activity = await peekActivity(ctx, entry.id, signal);
+  // A live external child's catalog row is fresher than its session log, which
+  // AgentPort flushes only at settlement; the log fold covers everything else.
+  const row = rowActivity(entry);
+  const lastActivityAt = row.lastActivityAt ?? activity?.lastActivityAt;
+  const lastActivityKind = row.lastActivityKind ?? activity?.lastActivityKind;
   const brief =
     (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText)) ??
     getBrief(entry.id);
@@ -70,10 +75,8 @@ async function project(ctx, entry, position, signal) {
     settled: status !== "running",
     pendingSettlements: sharedLedger().pendingCount(entry.id),
     ...(brief === undefined ? {} : { briefComplete: brief }),
-    ...(activity?.lastActivityAt === undefined ? {} : { lastActivityAt: activity.lastActivityAt }),
-    ...(activity?.lastActivityKind === undefined
-      ? {}
-      : { lastActivityKind: activity.lastActivityKind }),
+    ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
+    ...(lastActivityKind === undefined ? {} : { lastActivityKind }),
     ...(entry.adapter === undefined ? {} : { adapter: entry.adapter }),
     ...(briefText === undefined ? {} : { usageBrief: briefText }),
     ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),

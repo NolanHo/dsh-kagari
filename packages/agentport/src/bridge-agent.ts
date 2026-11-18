@@ -94,6 +94,8 @@ export class BridgeAgent implements Agent {
   #streamAttempt = 0;
   #streamRevision = 0;
   #activity: Promise<void> = Promise.resolve();
+  #lastActivityAt: number | undefined;
+  #lastActivityKind: "text" | "thinking" | "tool" | undefined;
   #active: AbortController | undefined;
   #maintenance: Maintenance | undefined;
   #driver: Driver | undefined;
@@ -191,6 +193,34 @@ export class BridgeAgent implements Agent {
       this.#driver?.controller.abort(cause);
       this.#active?.abort(cause);
     }
+  }
+
+  /**
+   * Wall time of the newest activity the product has streamed to this agent, or
+   * `undefined` before the first one. It is stamped on every streamed event
+   * rather than once per {@link ACTIVITY_INTERVAL_MS}, so it is fresher than the
+   * durable `plugin:agentport/activity` record.
+   *
+   * It is a high-water mark over this **Agent instance's** lifetime: a released
+   * and readmitted child gets a new `BridgeAgent` and starts from `undefined`
+   * again. A new turn does not clear it, which has two consequences. It survives
+   * turn boundaries, so it is the newest sign of work and *not* evidence that a
+   * turn is open — a reader that needs "is it running now" must combine it with
+   * the turn-level `status`. And a child that just started a turn is reported
+   * from its last sign of work instead of from a session log the service flushes
+   * only at settlement.
+   */
+  lastActivityAt(): number | undefined {
+    return this.#lastActivityAt;
+  }
+
+  /**
+   * Kind of that newest activity, or `undefined` before the first one. Stamped
+   * together with {@link lastActivityAt} and outliving a turn the same way; the
+   * two are never set independently.
+   */
+  lastActivityKind(): "text" | "thinking" | "tool" | undefined {
+    return this.#lastActivityKind;
   }
 
   terminalFact(): AgentPortTerminalFact | undefined {
@@ -589,16 +619,20 @@ export class BridgeAgent implements Agent {
 
   /**
    * Append one durable activity record per {@link ACTIVITY_INTERVAL_MS} while
-   * the turn is open. Throttling is per turn, so a follow-up that starts soon
-   * after the previous turn still refreshes the idle clock immediately. The
-   * record is a non-model-visible plugin record, so it never enters the
-   * assistant transcript or tool history.
+   * the turn is open. The in-memory facts are stamped on every call, before the
+   * throttle, so a reader that cannot wait for the next durable record still
+   * sees the freshest sign of work. Throttling is per turn, so a follow-up that
+   * starts soon after the previous turn still refreshes the idle clock
+   * immediately. The record is a non-model-visible plugin record, so it never
+   * enters the assistant transcript or tool history.
    * @param active - turn whose liveness the event proves.
    * @param kind - streamed activity kind that arrived.
    */
   #recordActivity(active: ActiveTurn, kind: "text" | "thinking" | "tool"): void {
     if (!active.turnOpen) return;
     const now = Date.now();
+    this.#lastActivityAt = now;
+    this.#lastActivityKind = kind;
     if (now - active.activityAt < ACTIVITY_INTERVAL_MS) return;
     active.activityAt = now;
     appendPluginRecord(this.session, "plugin:agentport/activity", { at: now, kind });

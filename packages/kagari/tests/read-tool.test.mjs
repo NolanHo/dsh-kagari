@@ -336,6 +336,85 @@ test("peek reports the AgentPort activity kind of a running child", async () => 
   assert.match(text, /^ {2}running: child idle \d+s \(thinking\); tool calls since last read: 0$/m);
 });
 
+test("peek uses the catalog row's live activity when the log holds no events", async (t) => {
+  t.mock.timers.enable({ apies: ["Date"], now: 1_000_000 });
+  // The child log is flushed only at settlement, so mid-turn it holds nothing;
+  // the catalog row is the only live statement about this external child.
+  const rowAt = 996_000;
+  const h = harness({
+    agents: { get: () => ({ status: "running" }) },
+    subagents: {
+      listChildren: async () => [
+        {
+          id: "ext-live-row",
+          source: "external",
+          mode: "external",
+          label: "ext-live-row",
+          activity: "running",
+          lastActivityAt: rowAt,
+          lastActivityKind: "tool",
+        },
+      ],
+    },
+  });
+  const out = await h.tool().execute({ subagent_ids: ["ext-live-row"], peek: true }, exec());
+  assert.equal(out.pending.length, 1);
+  assert.equal(
+    out.pending[0].lastActivityKind,
+    "tool",
+    "the row's kind must reach the pending item when the log is empty",
+  );
+  assert.equal(out.pending[0].lastActivityAt, rowAt);
+  assert.equal(
+    out.pending[0].idleMs,
+    4_000,
+    "idle is derived from the row timestamp, not from an empty log",
+  );
+  assert.equal(out.pending[0].toolCallsSinceLastRead, 0);
+  assert.equal(
+    h.tool().output.render({}, out)[0].text,
+    "  running: ext-live-row idle 4s (tool); tool calls since last read: 0",
+  );
+});
+
+test("peek on a native child without row facts keeps the rendered line byte for byte", async (t) => {
+  t.mock.timers.enable({ apies: ["Date"], now: 1_000_000 });
+  const at = 995_000;
+  const h = harness({
+    agents: { get: () => ({ status: "running" }) },
+    subagents: { listChildren: async () => [{ id: "child-native-line" }] },
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            {
+              type: "tool/call",
+              time: at,
+              data: { name: "bash", arguments: '{"command":"pnpm test"}' },
+            },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  });
+  const out = await h.tool().execute({ subagent_ids: ["child-native-line"], peek: true }, exec());
+  assert.equal(out.pending.length, 1);
+  assert.equal(
+    "lastActivityKind" in out.pending[0],
+    false,
+    "a native row carries no catalog activity kind",
+  );
+  assert.equal(out.pending[0].lastActivityAt, at);
+  assert.equal(out.pending[0].idleMs, 5_000);
+  assert.equal(out.pending[0].toolCallsSinceLastRead, 1);
+  assert.equal(
+    h.tool().output.render({}, out)[0].text,
+    "  running: child-native-line idle 5s; tool calls since last read: 1",
+    "the log-derived idle line keeps today's bytes when the row says nothing",
+  );
+});
+
 test("peek leaves the idle line byte-identical when no fresh kind is known", async () => {
   const now = Date.now();
   const inheritedAt = now - 4_000;

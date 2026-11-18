@@ -499,6 +499,73 @@ test("the list item schema carries the adapter and the activity kind", () => {
   );
 });
 
+test("list prefers the row's live activity over an older log fold", async () => {
+  const logAt = 12_000;
+  const rowAt = 900_000;
+  const h = harness({
+    children: [
+      {
+        id: "agentport-reviewer",
+        mode: "external",
+        name: "agentport-reviewer",
+        label: "agentport-reviewer",
+        activity: "running",
+        adapter: "codex",
+        // The row knows the turn in flight; the child log is flushed only at
+        // settlement, so here it deliberately disagrees: an older time and
+        // another kind.
+        lastActivityAt: rowAt,
+        lastActivityKind: "tool",
+      },
+    ],
+    agents: { get: (id) => (id === "agentport-reviewer" ? { status: "running" } : undefined) },
+    events: [
+      { type: "turn/start", time: 10_000, data: { turn: 1 } },
+      {
+        type: "plugin:agentport/activity",
+        time: logAt,
+        data: { at: logAt, kind: "thinking" },
+      },
+    ],
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.equal(out.length, 1);
+  assert.equal(out[0].lastActivityAt, rowAt, "the row's live timestamp must win over the log");
+  assert.equal(out[0].lastActivityKind, "tool", "the row's live kind must win over the log");
+  assert.match(
+    h.tools.get("list").output.render({}, out)[0].text,
+    /agentport-reviewer \[running\] adapter=codex — agentport-reviewer · active \d+s ago \(tool\)$/,
+  );
+});
+
+test("a row without live activity facts keeps the log-derived values", async () => {
+  const logAt = 1_234;
+  const h = harness({
+    children: [{ id: "child-1", mode: "continuable", label: "worker" }],
+    agents: { get: () => ({ status: "running" }) },
+    events: [
+      { type: "turn/start", time: 1_000, data: { turn: 1 } },
+      {
+        type: "plugin:agentport/activity",
+        time: logAt,
+        data: { at: logAt, kind: "text" },
+      },
+    ],
+  });
+  const out = await h.tools.get("list").execute({}, exec());
+  assert.equal(out.length, 1);
+  assert.equal(
+    out[0].lastActivityAt,
+    logAt,
+    "without row facts the session-log fold is still the activity baseline",
+  );
+  assert.equal(
+    out[0].lastActivityKind,
+    "text",
+    "without row facts the log's activity record is still the reported kind",
+  );
+});
+
 test("list descendants carries parent and depth", async () => {
   const h = harness();
   const out = await h.tools.get("list").execute({ scope: "descendants" }, exec());
