@@ -408,15 +408,15 @@ const SECTIONS = [
     "  created it.",
   ].join("\n"),
 
-  // 中文：委派政策。怎么拆、六字段 brief、写集分区与载体契约都在 combined-fleet；
+  // 中文：委派政策。怎么拆、六字段 brief、写集分区与载体契约都在 delivery；
   // 双塔 gate 的适用性在 dev-sop 步骤 3、定义在
   // git-workflow/pr.md。重资源（GPU/端口/共享服务/部署重启/e2e/大构建）由主线
   // 程独占串行；委派深度一层；角色契约必须进派发 prompt；模型面以运行时 preset
-  // 为准，多样性拿不到时记录限制；群体智能按 collective-intel 的触发条件开。
+  // 为准，多样性拿不到时记录限制；群体智能按 delivery/consult 的触发条件开。
   [
     "## Delegation",
     "",
-    "- `combined-fleet` owns how work is split, dispatched, and briefed; the",
+    "- `delivery` owns how work is split, dispatched, and briefed; the",
     "  review gate's applicability is `dev-sop` step 3 and its definition",
     "  `git-workflow/pr.md`.",
     "- Heavy shared resources belong to the main thread alone and run serialized:",
@@ -432,7 +432,7 @@ const SECTIONS = [
     "  did.",
     "- Group intelligence triggers on analysis that needs a decision, a hard",
     "  problem, a second failure of the same problem, non-converging review,",
-    "  unclear trade-offs, or blind spots: run it per `collective-intel`, seating",
+    "  unclear trade-offs, or blind spots: run it per `delivery` (consult), seating",
     "  `consult` roles rather than reaching for an outside CLI. A second failure",
     "  escalates from self-work to one strong consult, then to a multi-seat",
     "  panel.",
@@ -453,8 +453,8 @@ const SECTIONS = [
     "| Locating files, definitions, or references; syntax-aware rewrite | `code-search` |",
     "| Private facts, documentation, or memory writes | the runtime's memory skill |",
     "| Any search, fact check, or page read | `search-sop` |",
-    "| Dispatching subagents or splitting work | `combined-fleet` |",
-    "| Hard, repeated, or non-converging problems; analysis with a decision | `collective-intel` |",
+    "| Dispatching, delivery chains, or staged collaboration | `delivery` |",
+    "| Hard, repeated, or non-converging problems; analysis with a decision | `delivery` (consult) |",
     "| Work records, staged reports, handover | `secretary` |",
     "| Git, commit, branch, PR, review | `git-workflow` |",
     "| Credentials or secrets in a command | `secrets` |",

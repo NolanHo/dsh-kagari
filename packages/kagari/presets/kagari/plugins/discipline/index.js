@@ -151,14 +151,14 @@ const TEXT = [
   "  Use `background: true` for long runs.",
   "",
   // 中文：委托 brief。
-  // - 按 combined-fleet 组织每个 brief（六个字段加上 global、intent、interaction 视图）；
-  //   combined-fleet 同时是承载方指南。若该 skill 不可用，退化为 GLOBAL GOAL（原样任务）、
+  // - 按 delivery 组织每个 brief（六个字段加上 global、intent、interaction 视图）；
+  //   delivery 同时是承载方指南。若该 skill 不可用，退化为 GLOBAL GOAL（原样任务）、
   //   ACCEPTANCE（可验证完成的标准）、CONSTRAINTS（隐含限制和非目标）、SCOPE（拥有和不可触碰的
   //   范围），并带上每个 brief 必须有的升级条款：
   // - INTERACTION: 见下方 INTERACTION_GUIDANCE。
   "## Delegation brief",
   "",
-  "Shape every brief per `combined-fleet` (six fields plus the global, intent and",
+  "Shape every brief per `delivery` (six fields plus the global, intent and",
   "interaction views), which is also the carrier-side guide. If that skill is",
   "unavailable, fall back to `GLOBAL GOAL` (the task, verbatim),",
   "`ACCEPTANCE` (what makes the deliverable verifiably done), `CONSTRAINTS`",
@@ -198,7 +198,7 @@ const TEXT = [
   "",
 
   // 中文：并行。
-  // 原则和决策规则在 combined-fleet（“独立性与模式选择”）；本节只说明调度器如何应用它们。
+  // 原则和决策规则在 delivery（载体选择与独立性）；本节只说明调度器如何应用它们。
   //
   // 并行化独立于你当前工作的工作，以及只有保持独立才有效的角色。
   //
@@ -220,7 +220,7 @@ const TEXT = [
   // 简单事实保持 inline。
   "## Parallelism",
   "",
-  "The principle and its decision rules live in `combined-fleet`",
+  "The principle and its decision rules live in `delivery`",
   '("独立性与模式选择"); this section only states how the scheduler applies them.',
   "",
   "Parallelize work that is independent of what you are doing, and roles that",

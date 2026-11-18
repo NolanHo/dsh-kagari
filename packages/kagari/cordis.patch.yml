@@ -11,6 +11,16 @@
 - id: compaction-basic
   disabled: true
 
+# ── teams: every kagari session starts with Agent Teams on ─────────────────
+# The collaboration model assumes the task board is available (see the
+# constitution's `Carriers` section), so the bundle turns it on at session
+# creation instead of leaving every session to enable it by hand. A patch row
+# replaces the whole config, so the base row's maxTasks is restated here.
+- id: agent-team
+  config:
+    maxTasks: 256
+    defaultEnabled: true
+
 - insert:
     - id: kagari
       name: "dsh-kagari"
