@@ -153,6 +153,16 @@ export class BridgeAgent implements Agent {
     return this.#adapter;
   }
 
+  /**
+   * Whether {@link dispose} has already run. A disposed agent still answers
+   * reads, but input handed to it is dropped instead of starting a turn, so a
+   * caller routing a delivery by resident identity must treat it as unusable
+   * rather than live.
+   */
+  get disposed(): boolean {
+    return this.#disposed;
+  }
+
   send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
     if (this.#disposed) return;
     // Waking input cannot join an aborted activity, so it starts the next turn.

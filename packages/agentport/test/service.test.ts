@@ -1036,4 +1036,102 @@ describe("AgentPortService activity and turn causes", () => {
     expect(turns).toHaveLength(turnsBefore + 1);
     await h.service.disposeAll();
   });
+
+  it("cold-resumes a disposed resident instead of dropping the delivery", async () => {
+    // #39 C2: a child can be disposed while it is still the resident its parent
+    // routes deliveries to (the host holds the activation, the service holds the
+    // child). The delivery must heal that zombie rather than be accepted and
+    // discarded. This is the resumable half of the disposed branch in
+    // `#restoreIfNeeded`: evict the resident, then `#restore` cold-resumes it.
+    let resumed = 0;
+    let prompts = 0;
+    const adapter: ExternalAdapter = {
+      id: "disposed-resumable",
+      label: "Disposed resumable",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-disposed", cwd: "/tmp" };
+      },
+      async resume() {
+        resumed += 1;
+        return { remoteId: "remote-disposed-again", cwd: "/tmp" };
+      },
+      async *prompt() {
+        prompts += 1;
+        yield { kind: "text_delta", text: "resumed work" };
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    const zombie = h.service.get(childId)!;
+    await zombie.agent.whenIdle();
+    await zombie.agent.dispose();
+    // Disposed, yet still the resident the service routes deliveries to.
+    expect(h.service.get(childId)?.agent).toBe(zombie.agent);
+    const before = h.childSession.snapshotEvents().length;
+
+    const messageId = await h.service.send(h.parent, childId, [{ type: "text", text: "heal me" }]);
+    expect(typeof messageId).toBe("string");
+
+    const healed = h.service.get(childId);
+    expect(healed).toBeDefined();
+    expect(healed).not.toBe(zombie);
+    expect(healed!.agent).not.toBe(zombie.agent);
+    expect(resumed).toBe(1);
+    await waitFor(
+      () =>
+        h.childSession
+          .snapshotEvents()
+          .slice(before)
+          .some((event) => event.type === "turn/end"),
+      "the healed child's turn to end",
+    );
+    const addedEvents = h.childSession.snapshotEvents().slice(before);
+    const added = addedEvents.map((event) => event.type);
+    expect(added).toEqual(expect.arrayContaining(["turn/start", "turn/end"]));
+    // The delivery reached a real turn through the resumed resident, not just a
+    // resumed process nobody fed.
+    expect(prompts).toBe(2);
+    const delivered = addedEvents.flatMap((event) =>
+      event.type === "user/message" ? [event.data] : [],
+    );
+    expect(delivered).toEqual([
+      expect.objectContaining({ id: messageId, content: [{ type: "text", text: "heal me" }] }),
+    ]);
+    await h.service.disposeAll();
+  });
+
+  it("rejects a delivery to a disposed resident that cannot be cold-resumed", async () => {
+    // The non-resumable half of the same disposed branch: the eviction succeeds
+    // and control falls into `#restore`, which throws because this adapter has
+    // no `resume`. The rejection must name that path; nothing may be accepted.
+    // (The separate "is disposed and cannot be evicted" throw is not reachable
+    // here: `#releaseIfIdle` succeeds for a settled, published resident whose
+    // agent is idle with no pending input.)
+    const adapter = fakeAdapter([
+      { kind: "text_delta", text: "first turn" },
+      { kind: "turn_end", stopReason: "end_turn" },
+    ]);
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    const agent = h.service.get(childId)!.agent;
+    await agent.whenIdle();
+
+    await agent.dispose();
+    expect(h.service.get(childId)?.agent).toBe(agent);
+    const before = h.childSession.snapshotEvents().length;
+
+    await expect(
+      h.service.send(h.parent, childId, [{ type: "text", text: "lost" }]),
+    ).rejects.toThrow(/cannot resume/);
+
+    const added = h.childSession.snapshotEvents().slice(before);
+    expect(added.filter((event) => event.type === "turn/start")).toHaveLength(0);
+    await h.service.disposeAll();
+  });
 });

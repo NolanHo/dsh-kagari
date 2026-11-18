@@ -380,6 +380,12 @@ export class AgentPortService {
     };
   }
 
+  /**
+   * Hand `content` to a child that can take it, cold-resuming or evicting an
+   * unusable resident first. It rejects rather than resolves when no resident
+   * can accept the input, so a delivery that cannot start work never looks
+   * accepted.
+   */
   async send(
     parent: Agent,
     childId: string,
@@ -394,12 +400,18 @@ export class AgentPortService {
       this.#pendingSends.set(childId, (this.#pendingSends.get(childId) ?? 0) + 1);
       pending = true;
       await child.ready;
+      // Publication awaits, and a dispose may land in that window: fail before
+      // this delivery mutates the record of a resident that drops input.
+      this.#assertDeliverable(child);
       this.#touch(child);
       const { terminal: _terminal, ...recordWithoutTerminal } = child.record;
       child.record = recordWithoutTerminal;
       child.agent.setTerminalFact(undefined);
       await this.#registry.set(child.record).catch(() => undefined);
       const message = createUserMessage({ content, source: { kind: "user" } });
+      // Recording the send awaits too, so this is the last point before the
+      // input goes to the agent.
+      this.#assertDeliverable(child);
       if (delivery === "steer") child.agent.steer(message);
       else child.agent.followup(message);
       this.#trackSettlement(child);
@@ -911,14 +923,26 @@ export class AgentPortService {
       if (live.record.parentId !== parent.id) {
         throw new Error(`agentport: child "${childId}" is not owned by session "${parent.id}"`);
       }
-      if (live.agent.adapter.isAlive?.(live.agent.remote) === false) {
+      // A disposed resident is as unusable as a dead one: its agent drops input
+      // instead of starting a turn. Evicting it here makes the delivery a cold
+      // resume (a fresh resident, or an adapter error the caller sees) instead
+      // of an accepted message nothing ever reads.
+      if (live.agent.disposed || live.agent.adapter.isAlive?.(live.agent.remote) === false) {
         const released = await this.#releaseIfIdle(live);
         if (!released) {
           // A concurrent settlement release may already have won the race.
           // Wait for it before deciding whether this child is still usable.
-          const releasing = this.#releasing.get(childId);
-          if (releasing !== undefined) await releasing;
-          if (this.#children.get(childId) === live) return live;
+          const pendingRelease = this.#releasing.get(childId);
+          if (pendingRelease !== undefined) await pendingRelease;
+          if (this.#children.get(childId) === live) {
+            // Reporting success for a resident that still cannot be evicted
+            // would discard the message silently, which is the failure this
+            // check exists to remove.
+            if (live.agent.disposed) {
+              throw new Error(`agentport: child "${childId}" is disposed and cannot be evicted`);
+            }
+            return live;
+          }
         }
       } else {
         return live;
@@ -1087,6 +1111,21 @@ export class AgentPortService {
       throw new Error(`agentport: child "${childId}" is not owned by session "${parent.id}"`);
     }
     return child;
+  }
+
+  /**
+   * Refuse a delivery to a resident whose agent was disposed: the input would
+   * be dropped and `send` would report a message nothing ever reads. `send`
+   * checks on both sides of the awaits that make up a delivery, so a dispose
+   * landing in either window rejects instead of vanishing. The resident stays
+   * in `#children` for the next attempt to evict and cold-resume.
+   */
+  #assertDeliverable(child: LiveChild): void {
+    if (child.agent.disposed) {
+      throw new Error(
+        `agentport: child "${child.record.childId}" was disposed before this delivery`,
+      );
+    }
   }
 
   #createChildSession(parent: Agent, cwd: string): Session {
