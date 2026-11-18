@@ -138,7 +138,8 @@ function checkInlinePaths(file, text, allow) {
 
 function manifests() {
   const out = new Map();
-  for (const { dir, manifest } of workspaceManifests(ROOT)) out.set(manifest.name, { dir, manifest });
+  for (const { dir, manifest } of workspaceManifests(ROOT))
+    out.set(manifest.name, { dir, manifest });
   return out;
 }
 

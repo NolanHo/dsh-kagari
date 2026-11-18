@@ -19,13 +19,13 @@ So every execution gets a **shim** — the same binary in `--mode shim`. The shi
 the command's parent, so it survives the executor, and it keeps everything that
 matters about the execution in files:
 
-| Concern | Owner |
-|---|---|
-| process group, `TERM`→`KILL`, deadline | shim |
-| stdout/stderr bytes | shim → files, append-only |
-| exit facts | shim → `status.json`, written atomically |
-| admission, reporting to the host, history rows | executor |
-| dashboard, history reader, availability state | hub |
+| Concern                                        | Owner                                    |
+| ---------------------------------------------- | ---------------------------------------- |
+| process group, `TERM`→`KILL`, deadline         | shim                                     |
+| stdout/stderr bytes                            | shim → files, append-only                |
+| exit facts                                     | shim → `status.json`, written atomically |
+| admission, reporting to the host, history rows | executor                                 |
+| dashboard, history reader, availability state  | hub                                      |
 
 ## State directory
 
@@ -65,10 +65,10 @@ the one exception — it proves the command never started, so a still-waiting
 
 Terminal facts other than the exit status:
 
-| Field | Meaning |
-|---|---|
-| `termination` | `deadline`, `request`, `lease` or `drain` — who ended the execution |
-| `spawnError` | why the command could not be started; its presence fails a still-waiting `exec` synchronously |
+| Field         | Meaning                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------- |
+| `termination` | `deadline`, `request`, `lease` or `drain` — who ended the execution                           |
+| `spawnError`  | why the command could not be started; its presence fails a still-waiting `exec` synchronously |
 
 An execution whose stream a detached descendant keeps open is published as
 `lossy` rather than blocking: the shim bounds the join, records the loss, and
@@ -94,38 +94,38 @@ rename — so the published path never names a partially copied stream. The host
 
 ## Executor lifetime
 
-* **One executor per state directory.** It takes `flock(LOCK_EX|LOCK_NB)` on
+- **One executor per state directory.** It takes `flock(LOCK_EX|LOCK_NB)` on
   `<state>/.lock` before it unlinks or binds the socket, and exits with an
   error naming the lock when another executor holds it. Two executors would
   each adopt the other's shims, and the older lease would terminate the newer
   one's commands.
-* On start, the executor scans the state directory and **adopts** every shim
+- On start, the executor scans the state directory and **adopts** every shim
   that is still alive: it checks the recorded supervisor start time (pid +
   `/proc/<pid>/stat` field 22) and re-registers the execution, serving its
   output from the files.
-* Liveness is a property of the **shim**, not of the command: a shim that has
+- Liveness is a property of the **shim**, not of the command: a shim that has
   already reaped its direct child is still terminating the group and draining
   the pipes, and the execution stays `running` until the shim publishes its
   terminal facts. Loading and polling use the same predicate, so a restart
   can never disagree with a running executor about the same file.
-* When the supervisor is gone, or its start time differs (pid reuse), the
+- When the supervisor is gone, or its start time differs (pid reuse), the
   execution is marked `lost` — a fact, not a guess.
-* A directory whose shim has not published `status.json` yet is adopted as
+- A directory whose shim has not published `status.json` yet is adopted as
   `running`, because the shim writes its identity as its first act. If nothing
   is published within the startup grace, the execution is marked `lost`.
-* History is a projection of the state directory. A `running` row with no
+- History is a projection of the state directory. A `running` row with no
   directory behind it becomes `lost` at startup, and a row only ever moves
   from `running` to a terminal state: a terminal row is never rewritten or
   regressed. An execution id whose row is already terminal is refused, never
   silently reused.
-* Admission does not block the runtime: the executor waits for the shim's
+- Admission does not block the runtime: the executor waits for the shim's
   first report on a blocking thread and holds no admission lock while it
   waits, so an unrelated request is answered while a spawn is in flight.
-* An admission still in flight counts against `--max-concurrent`, and a
+- An admission still in flight counts against `--max-concurrent`, and a
   duplicate in-flight `operationId` is refused across connections: a burst of
   requests cannot overshoot the limit, or start one operation twice, before any
   shim has reported a pid.
-* SIGTERM: the executor stops serving and exits without signalling shims or commands.
+- SIGTERM: the executor stops serving and exits without signalling shims or commands.
   On adoption, a host boot receives a fresh lease window to reconnect; deadlines
   remain owned by the shim while the executor is absent.
 
@@ -140,12 +140,12 @@ host re-handshakes and recovers the facts; events are never silently skipped.
 
 ## Hub lifetime
 
-* Opens history **read-only**. Only the executor writes rows.
-* Live state comes from an `observe` RPC: no `hello`, no lease, no event
+- Opens history **read-only**. Only the executor writes rows.
+- Live state comes from an `observe` RPC: no `hello`, no lease, no event
   subscription, a total deadline, and a cap on concurrent calls.
-* `/` and `/health` never call the executor; `/api/*` degrade to history-only
+- `/` and `/health` never call the executor; `/api/*` degrade to history-only
   and report `executor: "unreachable"` instead of inventing zeroes.
-* Dashboard counters are derived from history, so an executor restart cannot
+- Dashboard counters are derived from history, so an executor restart cannot
   reset them and a refused spawn is counted like any other failure. The history
   keeps them as one maintained row, advanced in the same transaction as the row
   it counts, so an observation costs the same on a long history as on a new one.
@@ -155,17 +155,17 @@ host re-handshakes and recovers the facts; events are never silently skipped.
 The shim is the command's parent, so anything that signals a process **group**
 terminates supervised commands with it:
 
-* The service manager must signal the executor process only: `KillMode=process`
+- The service manager must signal the executor process only: `KillMode=process`
   under systemd, `killasgroup=false`/`stopasgroup=false` under supervisor, or
   shims placed in their own scope. A control-group kill reaches every shim the
   executor started.
-* The executor must not be PID 1 in a container. PID 1 inherits orphaned
+- The executor must not be PID 1 in a container. PID 1 inherits orphaned
   children, so a signalled init takes the shims — and their commands — with it.
-* `disconnectGraceMs` on the host must exceed the worst-case executor restart,
+- `disconnectGraceMs` on the host must exceed the worst-case executor restart,
   including process start, the state-directory scan and the handshake. A
   restart that is merely slower than the window is indistinguishable from a
   lost runner, and its executions settle as `killed`.
-* Deployment replaces the binary file and restarts the executor. A running
+- Deployment replaces the binary file and restarts the executor. A running
   executor starts each shim through `/proc/self/exe`, the image it is already
   executing, so unlinking or renaming the old path does not break later
   executions; the restart is what moves the service to the new build.
@@ -178,27 +178,27 @@ cap.
 
 ## Guarantees
 
-| Event | Running commands | History | Dashboard |
-|---|---|---|---|
-| hub restart | untouched | untouched | ~1 s gap |
-| executor restart | **survive**, settle with the real exit code | preserved | live rows return on reconnect |
-| shim crash | that execution is lost | row marked `lost` | visible |
-| history write failure | unaffected | the failure is reported in the API and logged, never silent | visible |
+| Event                 | Running commands                            | History                                                     | Dashboard                     |
+| --------------------- | ------------------------------------------- | ----------------------------------------------------------- | ----------------------------- |
+| hub restart           | untouched                                   | untouched                                                   | ~1 s gap                      |
+| executor restart      | **survive**, settle with the real exit code | preserved                                                   | live rows return on reconnect |
+| shim crash            | that execution is lost                      | row marked `lost`                                           | visible                       |
+| history write failure | unaffected                                  | the failure is reported in the API and logged, never silent | visible                       |
 
 ## Configuration and capture
 
 Both modes resolve paths through the same resolver. Flags override environment:
 
-| Flag | Environment | Default |
-|---|---|---|
-| `--state` | `DSH_SHELLOUT_STATE` | `<DSH_HOME>/shellout/state` |
-| `--history` | `DSH_SHELLOUT_HISTORY` | `<DSH_HOME>/shellout/history.sqlite` |
-| `--socket` | `DSH_SHELLOUT_SOCKET` | `<DSH_HOME>/shellout/control.sock` |
-| `--executor-socket` | `DSH_SHELLOUT_EXECUTOR_SOCKET` | resolved `--socket` |
-| `--listen` | `DSH_SHELLOUT_LISTEN` | `127.0.0.1:3001` (hub HTTP only) |
-| `--state-retention-ms` | — | `15000` |
-| `--spill-retention-ms` | — | `600000` |
-| `--spill-max-bytes` | — | `268435456` |
+| Flag                   | Environment                    | Default                              |
+| ---------------------- | ------------------------------ | ------------------------------------ |
+| `--state`              | `DSH_SHELLOUT_STATE`           | `<DSH_HOME>/shellout/state`          |
+| `--history`            | `DSH_SHELLOUT_HISTORY`         | `<DSH_HOME>/shellout/history.sqlite` |
+| `--socket`             | `DSH_SHELLOUT_SOCKET`          | `<DSH_HOME>/shellout/control.sock`   |
+| `--executor-socket`    | `DSH_SHELLOUT_EXECUTOR_SOCKET` | resolved `--socket`                  |
+| `--listen`             | `DSH_SHELLOUT_LISTEN`          | `127.0.0.1:3001` (hub HTTP only)     |
+| `--state-retention-ms` | —                              | `15000`                              |
+| `--spill-retention-ms` | —                              | `600000`                             |
+| `--spill-max-bytes`    | —                              | `268435456`                          |
 
 Absent `DSH_HOME`, use `$HOME/.dsh`. The executor has no HTTP listener;
 `--dashboard` and `DSH_SHELLOUT_DASHBOARD` are rejected. Start the hub with `--mode hub --listen <address>`.

@@ -43,7 +43,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 邻居                                                     | 关系                                                                                       |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造 |
-| `packages/agentport`（本仓库）                  | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                   |
+| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                   |
 | [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                   |
 | `nolanho-harness`                                        | 角色 prompt 与技能正文所在仓库；kagari 只挂表面，不携带正文                                |
 

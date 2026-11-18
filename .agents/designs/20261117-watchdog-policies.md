@@ -6,11 +6,11 @@ Status: core/job/subagent/progress implemented（2026-11-17）；monitor adapter
 
 统一一个 `kagari-watchdog` 核心，内置三种 policy：
 
-| policy | 观察对象 | 默认是否自动创建 |
-|---|---|---|
-| `job` | `ctx.jobs` 后台任务 | 是，每个 job |
+| policy     | 观察对象                               | 默认是否自动创建             |
+| ---------- | -------------------------------------- | ---------------------------- |
+| `job`      | `ctx.jobs` 后台任务                    | 是，每个 job                 |
 | `subagent` | direct child session / parent turn-end | turn-end 自动；progress 可选 |
-| `monitor` | 显式长观察任务 | 否，显式配置 |
+| `monitor`  | 显式长观察任务                         | 否，显式配置                 |
 
 `job` 和 `subagent` 的最长通知间隔硬上限是 **10 分钟**；超过 10 分钟的观察必须使用
 `monitor` policy。`monitor` 不受这个上限约束。
@@ -42,8 +42,8 @@ Status: core/job/subagent/progress implemented（2026-11-17）；monitor adapter
 ```ts
 interface WatchdogPolicy {
   readonly kind: "job" | "subagent" | "monitor";
-  readonly key: string;                 // stable policy key
-  readonly target: SessionId;           // delivery target
+  readonly key: string; // stable policy key
+  readonly target: SessionId; // delivery target
   readonly wakeBudget: number;
 
   arm(): void;

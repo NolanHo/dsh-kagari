@@ -1,1 +1,0 @@
-{"id":"limit-3","operationId":"op-limit-3","digest":"limit","bootId":"boot-limit-3","argv":["/bin/sh","-c","exit 0"],"cwd":"/tmp","env":{},"stdin":null,"timeoutMs":10000,"onExpiry":"kill","graceMs":100,"capture":{"stdoutMaxBytes":64000,"stderrMaxBytes":64000,"spillMaxBytes":1048576,"spillDir":"/tmp"}}

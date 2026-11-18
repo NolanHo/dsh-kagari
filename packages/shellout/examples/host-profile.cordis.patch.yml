@@ -5,7 +5,7 @@
 
 - insert:
     - id: shellout
-      name: 'dsh-shellout'
+      name: "dsh-shellout"
       config:
         # Defaults to $DSH_HOME/shellout/control.sock when omitted.
         mirrorPollMs: 150

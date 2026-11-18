@@ -35,15 +35,15 @@ Single-child families (`bundles/`, `subagent/`, `web-search/`) were removed.
 
 ## Package boundaries
 
-| Directory                      | Package          | Role |
-| ------------------------------ | ---------------- | ---- |
-| `packages/kagari/`             | `dsh-kagari`     | Preset bundle: `src/`, `presets/kagari/`, tests, patch, README, SPEC. |
-| `packages/agentport/`          | `dsh-agentport`  | External-provider implementation and its bundle patch. |
-| `packages/hub/host/`           | `dsh-hub`        | Inbox host with the bundled Session producer. |
-| `packages/hub/github/`         | `dsh-hub-github` | GitHub watch integration. |
-| `packages/session/*`           | `dsh-session-*`  | Session optimize and snooze. |
-| `packages/web/*`               | `dsh-*`          | Personal web layer, chrome tidy, PWA push, and search. |
-| `packages/shellout/*`          | `dsh-shellout*`  | Shell execution host, protocol, runners, and test app. |
+| Directory              | Package          | Role                                                                  |
+| ---------------------- | ---------------- | --------------------------------------------------------------------- |
+| `packages/kagari/`     | `dsh-kagari`     | Preset bundle: `src/`, `presets/kagari/`, tests, patch, README, SPEC. |
+| `packages/agentport/`  | `dsh-agentport`  | External-provider implementation and its bundle patch.                |
+| `packages/hub/host/`   | `dsh-hub`        | Inbox host with the bundled Session producer.                         |
+| `packages/hub/github/` | `dsh-hub-github` | GitHub watch integration.                                             |
+| `packages/session/*`   | `dsh-session-*`  | Session optimize and snooze.                                          |
+| `packages/web/*`       | `dsh-*`          | Personal web layer, chrome tidy, PWA push, and search.                |
+| `packages/shellout/*`  | `dsh-shellout*`  | Shell execution host, protocol, runners, and test app.                |
 
 The `eng` and `research` bundles were removed after their sessions moved to
 `standard`; the production profile links neither.

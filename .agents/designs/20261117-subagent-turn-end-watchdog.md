@@ -22,12 +22,12 @@ job 侧已经有独立的 watchdog / completion；subagent 侧需要一条平行
 
 ## 与现有机制的关系
 
-| 机制 | 触发 | 目的 | 交付方式 |
-|---|---|---|---|
-| `subagent/end` / host settlement | child 终态 | 终态权威 | followup / inject |
-| `kagari-heartbeat` | child 运行，最长 10m 间隔 | 长任务进展 | followup / steer / inject |
-| `kagari-watchdog:subagent` | parent turn end + 60s | 防止 parent 忘了还在跑的 child | followup / inject，内容要求 `subagent_read` |
-| `schedule_create` | 显式定期 | 长外部观察/周期取证 | scheduled turn |
+| 机制                             | 触发                      | 目的                           | 交付方式                                    |
+| -------------------------------- | ------------------------- | ------------------------------ | ------------------------------------------- |
+| `subagent/end` / host settlement | child 终态                | 终态权威                       | followup / inject                           |
+| `kagari-heartbeat`               | child 运行，最长 10m 间隔 | 长任务进展                     | followup / steer / inject                   |
+| `kagari-watchdog:subagent`       | parent turn end + 60s     | 防止 parent 忘了还在跑的 child | followup / inject，内容要求 `subagent_read` |
+| `schedule_create`                | 显式定期                  | 长外部观察/周期取证            | scheduled turn                              |
 
 `subagent-watch` 不替代 completion，也不替代 heartbeat。heartbeat 可以继续低频报进展；watch 只负责 parent 回合结束后的“收尾提醒”。
 
@@ -123,10 +123,10 @@ waiting; the next parent turn end re-arms this watch.
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
   config:
-    graceMs: 60000          # parent turn end 后等待 1 分钟
-    tickMs: 15000           # 定时扫描；保证约 1m，而不是固定 sleep
-    maxReminders: 1         # 每个 parent idle epoch 的提醒上限
-    wakeBudget: 2           # 超过后 inject，不无限 followup
+    graceMs: 60000 # parent turn end 后等待 1 分钟
+    tickMs: 15000 # 定时扫描；保证约 1m，而不是固定 sleep
+    maxReminders: 1 # 每个 parent idle epoch 的提醒上限
+    wakeBudget: 2 # 超过后 inject，不无限 followup
     maxChildrenInNotice: 8
 ```
 

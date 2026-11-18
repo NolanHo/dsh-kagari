@@ -21,9 +21,7 @@ import { fileURLToPath } from "node:url";
 import { workspaceManifests } from "./workspace-manifests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const requireFromKagari = createRequire(
-  join(ROOT, "packages", "kagari", "package.json"),
-);
+const requireFromKagari = createRequire(join(ROOT, "packages", "kagari", "package.json"));
 const YAML = requireFromKagari("yaml");
 
 const SKIP_DIRS = new Set([

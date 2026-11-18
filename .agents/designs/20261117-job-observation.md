@@ -47,13 +47,13 @@ Status: 设计（2026-11-17）
 
 默认策略：
 
-| 项 | 值 | 含义 |
-|---|---:|---|
-| `quietMs` | 90s | 无输出多久后发 stalled |
-| `durationMs` | 10m | 默认预期总运行时间；硬上限 10m |
-| `attentionFloorMs` | 10m | 即使持续有输出，多久没被读后提醒；job/subagent 硬上限 |
-| `wakeBudget` | 5 | 最多唤醒次数，之后只 inject |
-| `minChars` / `minLines` | 关闭 | 内容阈值默认不打扰 |
+| 项                      |   值 | 含义                                                  |
+| ----------------------- | ---: | ----------------------------------------------------- |
+| `quietMs`               |  90s | 无输出多久后发 stalled                                |
+| `durationMs`            |  10m | 默认预期总运行时间；硬上限 10m                        |
+| `attentionFloorMs`      |  10m | 即使持续有输出，多久没被读后提醒；job/subagent 硬上限 |
+| `wakeBudget`            |    5 | 最多唤醒次数，之后只 inject                           |
+| `minChars` / `minLines` | 关闭 | 内容阈值默认不打扰                                    |
 
 行为：
 

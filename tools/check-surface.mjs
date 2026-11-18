@@ -25,9 +25,7 @@ import { workspaceManifests } from "./workspace-manifests.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SNAPSHOT = join(ROOT, "tools", "dsh-surface.json");
-const requireFromKagari = createRequire(
-  join(ROOT, "packages", "kagari", "package.json"),
-);
+const requireFromKagari = createRequire(join(ROOT, "packages", "kagari", "package.json"));
 const YAML = requireFromKagari("yaml");
 
 const SKIP_DIRS = new Set([
@@ -71,7 +69,8 @@ function readJson(file) {
 /** Every workspace package manifest, keyed by package name. */
 function workspacePackages() {
   const out = new Map();
-  for (const { dir, manifest } of workspaceManifests(ROOT)) out.set(manifest.name, { dir, manifest });
+  for (const { dir, manifest } of workspaceManifests(ROOT))
+    out.set(manifest.name, { dir, manifest });
   return out;
 }
 

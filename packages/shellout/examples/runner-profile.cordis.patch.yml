@@ -3,7 +3,7 @@
 # start that profile with `dsh --profile <runner-profile>`.
 - insert:
     - id: shellout-runner
-      name: 'dsh-shellout-runner'
+      name: "dsh-shellout-runner"
       config:
         leaseTtlMs: 60000
         maxConcurrent: 64

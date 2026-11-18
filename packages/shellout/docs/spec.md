@@ -65,11 +65,11 @@ host process                                 runner process
 
 Two packages plus a composition:
 
-| Package | Role |
-|---|---|
-| `dsh-shellout-protocol` | Wire types, framing, version negotiation. No harness dependency. |
-| `dsh-shellout` | Host plugin. Implements the harness `ShellExecutor` seam over the wire. |
-| `dsh-shellout-runner` | Runner plugin. Serves the wire protocol, delegating to a real shell executor inside the runner process. |
+| Package                 | Role                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `dsh-shellout-protocol` | Wire types, framing, version negotiation. No harness dependency.                                        |
+| `dsh-shellout`          | Host plugin. Implements the harness `ShellExecutor` seam over the wire.                                 |
+| `dsh-shellout-runner`   | Runner plugin. Serves the wire protocol, delegating to a real shell executor inside the runner process. |
 
 The runner is an ordinary harness profile whose composition mounts a shell executor (the stock
 local one), the sandbox policy, and `dsh-shellout-runner`. It runs `dsh --profile shellout-runner`
@@ -137,19 +137,19 @@ Envelope:
 
 Methods (all host → runner unless marked event):
 
-| Method | Payload | Reply | Notes |
-|---|---|---|---|
-| `hello` | `{ protocol, clientBuild, bootId, capabilities }` | `{ protocol, runnerBuild, runnerBootId, descriptor, maxFrameBytes, heartbeatMs, leaseTtlMs, executions }` | First frame on every connection. Version mismatch is fatal. `executions` lists what this boot still owns, with each execution's terminal facts. |
-| `resolve` | `{ request }` | `{ spec }` | Optional: used by diagnostics and tests; the host normally resolves locally. |
-| `exec` | `{ operationId, executionId, spec }` | `{ executionId }` | Idempotent per `operationId`: a repeated `exec` with the same `(operationId, specDigest)` returns the same execution; a different digest is rejected. |
-| `readOutput` | `{ executionId }` | `ShellProcessRead` | Consuming; the runner advances its cursor. |
-| `readStream` | `{ executionId, stream, offset, limit }` | `{ text, nextOffset, lossy, spillPath? }` | Non-consuming offset read, bounded by `limit` bytes. |
-| `kill` | `{ executionId }` | `{ requested: boolean }` | Idempotent. |
-| `state` | `{ executionId }` | `{ state, exitCode, signal, sandbox? }` | Reconciliation after a reconnect. |
-| `ping` | `{ bootId }` | `{ ok: true }` | Refreshes the boot lease. |
-| `drain` | `{ timeoutMs }` | `{ live: number }` | Stops accepting `exec`; terminates or waits for live executions. |
-| `shutdown` | `{}` | `{}` | Clean stop after drain. |
-| `settled` (event) | `{ executionId, status, exitCode, signal, termination?, sandbox?, detail? }` | — | Sent once per execution, after its final output is readable. A settlement nobody was subscribed for is recovered from the `hello` reply, which also replays the retained settlements of that boot on the connection that just handshaked for it. |
+| Method            | Payload                                                                      | Reply                                                                                                     | Notes                                                                                                                                                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hello`           | `{ protocol, clientBuild, bootId, capabilities }`                            | `{ protocol, runnerBuild, runnerBootId, descriptor, maxFrameBytes, heartbeatMs, leaseTtlMs, executions }` | First frame on every connection. Version mismatch is fatal. `executions` lists what this boot still owns, with each execution's terminal facts.                                                                                                  |
+| `resolve`         | `{ request }`                                                                | `{ spec }`                                                                                                | Optional: used by diagnostics and tests; the host normally resolves locally.                                                                                                                                                                     |
+| `exec`            | `{ operationId, executionId, spec }`                                         | `{ executionId }`                                                                                         | Idempotent per `operationId`: a repeated `exec` with the same `(operationId, specDigest)` returns the same execution; a different digest is rejected.                                                                                            |
+| `readOutput`      | `{ executionId }`                                                            | `ShellProcessRead`                                                                                        | Consuming; the runner advances its cursor.                                                                                                                                                                                                       |
+| `readStream`      | `{ executionId, stream, offset, limit }`                                     | `{ text, nextOffset, lossy, spillPath? }`                                                                 | Non-consuming offset read, bounded by `limit` bytes.                                                                                                                                                                                             |
+| `kill`            | `{ executionId }`                                                            | `{ requested: boolean }`                                                                                  | Idempotent.                                                                                                                                                                                                                                      |
+| `state`           | `{ executionId }`                                                            | `{ state, exitCode, signal, sandbox? }`                                                                   | Reconciliation after a reconnect.                                                                                                                                                                                                                |
+| `ping`            | `{ bootId }`                                                                 | `{ ok: true }`                                                                                            | Refreshes the boot lease.                                                                                                                                                                                                                        |
+| `drain`           | `{ timeoutMs }`                                                              | `{ live: number }`                                                                                        | Stops accepting `exec`; terminates or waits for live executions.                                                                                                                                                                                 |
+| `shutdown`        | `{}`                                                                         | `{}`                                                                                                      | Clean stop after drain.                                                                                                                                                                                                                          |
+| `settled` (event) | `{ executionId, status, exitCode, signal, termination?, sandbox?, detail? }` | —                                                                                                         | Sent once per execution, after its final output is readable. A settlement nobody was subscribed for is recovered from the `hello` reply, which also replays the retained settlements of that boot on the connection that just handshaked for it. |
 
 Error codes: `protocol`, `version`, `unknown-execution`, `busy`, `rejected` (admission refused),
 `internal`. An `err` frame for a request the host no longer tracks is logged and ignored.
@@ -221,38 +221,38 @@ from the `hello` reply. A replay never reaches another boot's connection.
 
 ### 5.7 Configuration (host plugin)
 
-| Key | Default | Meaning |
-|---|---|---|
-| `socketPath` | `$DSH_HOME/shellout/control.sock` | Runner socket |
-| `connectTimeoutMs` | `5000` | Startup handshake bound; failure is fatal at load |
-| `mirrorPollMs` | `150` | Output poll cadence |
-| `mirrorRetainBytes` | `1048576` | Local mirror window |
-| `heartbeatMs` | `5000` | Boot-lease ping cadence |
-| `maxFrameBytes` | `8388608` | Frame cap the host accepts |
+| Key                 | Default                           | Meaning                                           |
+| ------------------- | --------------------------------- | ------------------------------------------------- |
+| `socketPath`        | `$DSH_HOME/shellout/control.sock` | Runner socket                                     |
+| `connectTimeoutMs`  | `5000`                            | Startup handshake bound; failure is fatal at load |
+| `mirrorPollMs`      | `150`                             | Output poll cadence                               |
+| `mirrorRetainBytes` | `1048576`                         | Local mirror window                               |
+| `heartbeatMs`       | `5000`                            | Boot-lease ping cadence                           |
+| `maxFrameBytes`     | `8388608`                         | Frame cap the host accepts                        |
 
 Runner plugin config: `socketPath`, `leaseTtlMs`, `maxConcurrent`, `settleRetentionMs`,
 `disposeGraceMs`, `spillDir`.
 
 ## 6. Behaviour table
 
-| Situation | Required behaviour |
-|---|---|
-| Command exits 0 | `status: 'exited'`, `exitCode: 0`; `result()` resolves with split streams |
-| Command exits nonzero | Same, with the code as `exitCode`; not an error |
-| Killed by signal | `status: 'killed'`, `signal` set; `result()` resolves (not rejects) |
-| Timeout with `onExpiry: 'kill'` | Runner kills at the deadline; `result().timedOut === true` |
-| Timeout with `onExpiry: 'none'` | Execution keeps running; no kill |
-| `signal` aborted before spawn | `execute` throws without creating a process |
-| `signal` aborted after publication | The runner kills the group; `result().aborted === true` |
-| Spawn failure (bad cwd, missing exe) | `execute` throws the preparation error |
-| Spawn still starting after the `go` verdict | `execute` returns the handle; the command runs once and settles with its real status (never a refusal the host would retry) |
-| Output exceeds the cap | Non-lossy reads up to the cap; beyond it `lossy: true` (a truncated capture has no complete file, so no `spillPath`) |
-| Executor restarts mid-execution | The command keeps running; the host settles it with its real exit code |
-| Executor is replaced and no longer holds the execution | `done` resolves, `status: 'killed'`, stderr carries `shellout: runner lost` |
-| Host dies mid-execution | Runner terminates the group at lease expiry; history records `killed` with `termination: "lease"` |
-| Socket reconnect inside lease | Executions continue; host reconciles via `state` and resumes mirroring |
-| Duplicate `exec` (same operation) | One process; same `executionId` returned (a duplicate while the first is still being admitted is refused) |
-| `kill` after settlement | Returns `{ requested: false }` |
+| Situation                                              | Required behaviour                                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Command exits 0                                        | `status: 'exited'`, `exitCode: 0`; `result()` resolves with split streams                                                   |
+| Command exits nonzero                                  | Same, with the code as `exitCode`; not an error                                                                             |
+| Killed by signal                                       | `status: 'killed'`, `signal` set; `result()` resolves (not rejects)                                                         |
+| Timeout with `onExpiry: 'kill'`                        | Runner kills at the deadline; `result().timedOut === true`                                                                  |
+| Timeout with `onExpiry: 'none'`                        | Execution keeps running; no kill                                                                                            |
+| `signal` aborted before spawn                          | `execute` throws without creating a process                                                                                 |
+| `signal` aborted after publication                     | The runner kills the group; `result().aborted === true`                                                                     |
+| Spawn failure (bad cwd, missing exe)                   | `execute` throws the preparation error                                                                                      |
+| Spawn still starting after the `go` verdict            | `execute` returns the handle; the command runs once and settles with its real status (never a refusal the host would retry) |
+| Output exceeds the cap                                 | Non-lossy reads up to the cap; beyond it `lossy: true` (a truncated capture has no complete file, so no `spillPath`)        |
+| Executor restarts mid-execution                        | The command keeps running; the host settles it with its real exit code                                                      |
+| Executor is replaced and no longer holds the execution | `done` resolves, `status: 'killed'`, stderr carries `shellout: runner lost`                                                 |
+| Host dies mid-execution                                | Runner terminates the group at lease expiry; history records `killed` with `termination: "lease"`                           |
+| Socket reconnect inside lease                          | Executions continue; host reconciles via `state` and resumes mirroring                                                      |
+| Duplicate `exec` (same operation)                      | One process; same `executionId` returned (a duplicate while the first is still being admitted is refused)                   |
+| `kill` after settlement                                | Returns `{ requested: false }`                                                                                              |
 
 ## 7. Acceptance criteria
 

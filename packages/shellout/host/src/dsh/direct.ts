@@ -8,43 +8,43 @@
  * gives up the parts that need state on the host: nothing is indexed, and a
  * command outliving the connection cannot be adopted.
  */
-import { spawn } from 'node:child_process'
+import { spawn } from "node:child_process";
 
-import { splitTarget, sshWordsFor, type HostEntry } from './hosts.js'
+import { splitTarget, sshWordsFor, type HostEntry } from "./hosts.js";
 
 /** One direct run. */
 export interface DirectRequest {
   /** Command line handed to the shell on the host. */
-  readonly command: string
+  readonly command: string;
   /** Working directory on the host. */
-  readonly cwd?: string
+  readonly cwd?: string;
   /** Shell on the host; defaults to `bash`. */
-  readonly shell?: string
+  readonly shell?: string;
   /** Deadline in milliseconds. */
-  readonly timeoutMs?: number
+  readonly timeoutMs?: number;
   /** Caller cancellation. */
-  readonly signal?: AbortSignal
+  readonly signal?: AbortSignal;
 }
 
 /** What a direct run produced. */
 export interface DirectResult {
   /** Standard output, as the host sent it. */
-  readonly stdout: string
+  readonly stdout: string;
   /** Standard error, kept apart from stdout. */
-  readonly stderr: string
+  readonly stderr: string;
   /** Remote exit status; `255` also means the ssh connection itself failed. */
-  readonly exitCode: number | null
+  readonly exitCode: number | null;
   /** Signal that ended the local ssh process, if any. */
-  readonly signal: string | null
+  readonly signal: string | null;
   /** True when the deadline ended the run. */
-  readonly timedOut: boolean
+  readonly timedOut: boolean;
 }
 
 /** Default deadline, matching the runner path's foreground cap. */
-const DEFAULT_TIMEOUT_MS = 120_000
+const DEFAULT_TIMEOUT_MS = 120_000;
 
 /** Bytes kept per stream. */
-const MAX_STREAM_BYTES = 4 * 1024 * 1024
+const MAX_STREAM_BYTES = 4 * 1024 * 1024;
 
 /**
  * Quote one word for a POSIX shell.
@@ -52,7 +52,7 @@ const MAX_STREAM_BYTES = 4 * 1024 * 1024
  * @returns the word quoted so a shell reproduces it exactly.
  */
 function quote(word: string): string {
-  return `'${word.replaceAll("'", `'\\''`)}'`
+  return `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
 /**
@@ -65,9 +65,9 @@ function quote(word: string): string {
  * @returns the script handed to the host login shell.
  */
 export function directScript(request: DirectRequest): string {
-  const shell = request.shell ?? 'bash'
-  const change = request.cwd === undefined ? '' : `cd ${quote(request.cwd)} || exit 255; `
-  return `${change}exec ${shell} -c ${quote(request.command)}`
+  const shell = request.shell ?? "bash";
+  const change = request.cwd === undefined ? "" : `cd ${quote(request.cwd)} || exit 255; `;
+  return `${change}exec ${shell} -c ${quote(request.command)}`;
 }
 
 /**
@@ -76,9 +76,16 @@ export function directScript(request: DirectRequest): string {
  * @param request - what to run.
  * @returns the program and its arguments.
  */
-export function directArgv(entry: HostEntry, request: DirectRequest): { readonly program: string; readonly args: readonly string[] } {
-  const words = [...sshWordsFor(entry), splitTarget(entry.target).destination, directScript(request)]
-  return { program: words[0]!, args: words.slice(1) }
+export function directArgv(
+  entry: HostEntry,
+  request: DirectRequest,
+): { readonly program: string; readonly args: readonly string[] } {
+  const words = [
+    ...sshWordsFor(entry),
+    splitTarget(entry.target).destination,
+    directScript(request),
+  ];
+  return { program: words[0]!, args: words.slice(1) };
 }
 
 /**
@@ -89,32 +96,42 @@ export function directArgv(entry: HostEntry, request: DirectRequest): { readonly
  * @throws when ssh itself cannot be started.
  */
 export async function runDirect(entry: HostEntry, request: DirectRequest): Promise<DirectResult> {
-  const { program, args } = directArgv(entry, request)
-  const child = spawn(program, [...args], { stdio: ['ignore', 'pipe', 'pipe'] })
-  let stdout = ''
-  let stderr = ''
+  const { program, args } = directArgv(entry, request);
+  const child = spawn(program, [...args], { stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
   const keep = (current: string, chunk: Buffer): string =>
-    current.length >= MAX_STREAM_BYTES ? current : current + chunk.toString()
-  child.stdout.on('data', (chunk: Buffer) => { stdout = keep(stdout, chunk) })
-  child.stderr.on('data', (chunk: Buffer) => { stderr = keep(stderr, chunk) })
+    current.length >= MAX_STREAM_BYTES ? current : current + chunk.toString();
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdout = keep(stdout, chunk);
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr = keep(stderr, chunk);
+  });
 
-  let timedOut = false
+  let timedOut = false;
   const deadline = setTimeout(() => {
-    timedOut = true
-    child.kill('SIGTERM')
-  }, request.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-  const onAbort = (): void => { child.kill('SIGTERM') }
-  request.signal?.addEventListener('abort', onAbort, { once: true })
+    timedOut = true;
+    child.kill("SIGTERM");
+  }, request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const onAbort = (): void => {
+    child.kill("SIGTERM");
+  };
+  request.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
-    const { code, signal } = await new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
-      child.once('error', reject)
-      child.once('exit', (exitCode, exitSignal) => { resolve({ code: exitCode, signal: exitSignal }) })
-    })
-    return { stdout, stderr, exitCode: code, signal, timedOut }
+    const { code, signal } = await new Promise<{ code: number | null; signal: string | null }>(
+      (resolve, reject) => {
+        child.once("error", reject);
+        child.once("exit", (exitCode, exitSignal) => {
+          resolve({ code: exitCode, signal: exitSignal });
+        });
+      },
+    );
+    return { stdout, stderr, exitCode: code, signal, timedOut };
   } finally {
-    clearTimeout(deadline)
-    request.signal?.removeEventListener('abort', onAbort)
+    clearTimeout(deadline);
+    request.signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -123,9 +140,11 @@ export async function runDirect(entry: HostEntry, request: DirectRequest): Promi
  * @param entry - target host.
  * @returns `uname -s` and `uname -m`, or undefined when the probe failed.
  */
-export async function probePlatform(entry: HostEntry): Promise<{ readonly os: string; readonly arch: string } | undefined> {
-  const result = await runDirect(entry, { command: 'uname -s; uname -m', timeoutMs: 20_000 })
-  if (result.exitCode !== 0) return undefined
-  const [os, arch] = result.stdout.trim().split('\n')
-  return os === undefined || arch === undefined ? undefined : { os: os.trim(), arch: arch.trim() }
+export async function probePlatform(
+  entry: HostEntry,
+): Promise<{ readonly os: string; readonly arch: string } | undefined> {
+  const result = await runDirect(entry, { command: "uname -s; uname -m", timeoutMs: 20_000 });
+  if (result.exitCode !== 0) return undefined;
+  const [os, arch] = result.stdout.trim().split("\n");
+  return os === undefined || arch === undefined ? undefined : { os: os.trim(), arch: arch.trim() };
 }

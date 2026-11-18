@@ -7,11 +7,11 @@ same durability — while `rexec` keeps doing what it does well.
 
 ## Boundary with rexec
 
-| Concern | Owner |
-|---|---|
-| Host resolution, `ProxyJump`, keys, port | ssh (and rexec's own resolution when it drives the call) |
-| File synchronization | **rexec** — `rsync` semantics are not reimplemented here |
-| Process supervision, output capture, settlement, history | **runner** |
+| Concern                                                  | Owner                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------- |
+| Host resolution, `ProxyJump`, keys, port                 | ssh (and rexec's own resolution when it drives the call) |
+| File synchronization                                     | **rexec** — `rsync` semantics are not reimplemented here |
+| Process supervision, output capture, settlement, history | **runner**                                               |
 
 Nothing in this design changes rexec's behaviour. rexec's contract is that a
 remote command survives a dropped connection, that its output can be resumed,
@@ -69,10 +69,10 @@ the local runner through the same code path, so the two results read alike.
 ```yaml
 hosts:
   gpu-a:
-    target: root@gpu-a.example     # ssh alias or user@host
-    ssh: ['ssh', '-i', '/root/.ssh/key', '-p', '2222']
-    root: /root/.dsh-shellout      # defaults to the account's ~/.dsh-shellout
-    cwd: /workspace                # defaults to the account's home
+    target: root@gpu-a.example # ssh alias or user@host
+    ssh: ["ssh", "-i", "/root/.ssh/key", "-p", "2222"]
+    root: /root/.dsh-shellout # defaults to the account's ~/.dsh-shellout
+    cwd: /workspace # defaults to the account's home
 ```
 
 An unknown alias is refused with the closest configured names. It is never
@@ -133,12 +133,12 @@ directory is refused, and a bridge is just another client.
 The shim is the parent of the command, so the guarantees already documented for
 the local plane hold unchanged:
 
-| Event | Command | History | Dashboard |
-|---|---|---|---|
-| ssh connection drops | keeps running (shim owns it) | intact | remote rows resume on the next attach |
-| remote executor killed | keeps running; the next attach adopts it by pid+start time | intact | idem |
-| owner dies while a session is bridged | keeps running; the next attach serves the state root again | intact | resumes after that attach |
-| remote host reboots | lost (processes are gone) | rows reconcile to `lost` on the next attach | visible as `lost` |
+| Event                                 | Command                                                    | History                                     | Dashboard                             |
+| ------------------------------------- | ---------------------------------------------------------- | ------------------------------------------- | ------------------------------------- |
+| ssh connection drops                  | keeps running (shim owns it)                               | intact                                      | remote rows resume on the next attach |
+| remote executor killed                | keeps running; the next attach adopts it by pid+start time | intact                                      | idem                                  |
+| owner dies while a session is bridged | keeps running; the next attach serves the state root again | intact                                      | resumes after that attach             |
+| remote host reboots                   | lost (processes are gone)                                  | rows reconcile to `lost` on the next attach | visible as `lost`                     |
 
 The reconnect path is the existing settlement replay plus the handshake's
 terminal facts — no new state machine.
@@ -179,8 +179,7 @@ Attach performs, in order, each step separately diagnosable:
 The digest is checked as the bytes are written; a binary already at
 `bin/<version>-<arch>/runner` is trusted because it is the one this version
 pushed. Rebuilding the controller without changing its version therefore keeps
-the cached copy until the version or the root changes.
-5. Exec `… --mode stdio --state <root>/state` and speak frames.
+the cached copy until the version or the root changes. 5. Exec `… --mode stdio --state <root>/state` and speak frames.
 
 Every step reports what it found, so a host that fails says which precondition
 failed instead of "worker died".
@@ -191,16 +190,16 @@ Measured on one host both tools could reach (`mint-dev-2500x-worker-1`), same
 commands, same working directory. "Code" is the caller's process exit status,
 which is what a tool result depends on.
 
-| case | this plane | rexec |
-|---|---|---|
-| `echo hello` | stdout `hello\n`, code 0 | stdout `hello\n`, code 0, stderr carries `Remote PID: …` and `✓ Remote process exited` |
-| `pwd` | `/tmp` (the requested directory) | `/root` |
-| `exit 1` | code **1** | code **0**, the failure only appears as text |
-| `printf 'a\nb\n' \| wc -l` | `2` | `2` |
-| two streams | stdout `out-line`, stderr `err-line` | stdout `out-line`, stderr `Remote PID: …` + `err-line` |
-| partial output then failure | stdout `partial`, code **42** | stdout `partial`, code **0**, `✗ … code 42` in text |
-| `sleep 2; echo slept` | `slept`, code 0 | `slept`, code 0 |
-| directory sync | identical `md5sum` listing | identical `md5sum` listing |
+| case                        | this plane                           | rexec                                                                                  |
+| --------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
+| `echo hello`                | stdout `hello\n`, code 0             | stdout `hello\n`, code 0, stderr carries `Remote PID: …` and `✓ Remote process exited` |
+| `pwd`                       | `/tmp` (the requested directory)     | `/root`                                                                                |
+| `exit 1`                    | code **1**                           | code **0**, the failure only appears as text                                           |
+| `printf 'a\nb\n' \| wc -l`  | `2`                                  | `2`                                                                                    |
+| two streams                 | stdout `out-line`, stderr `err-line` | stdout `out-line`, stderr `Remote PID: …` + `err-line`                                 |
+| partial output then failure | stdout `partial`, code **42**        | stdout `partial`, code **0**, `✗ … code 42` in text                                    |
+| `sleep 2; echo slept`       | `slept`, code 0                      | `slept`, code 0                                                                        |
+| directory sync              | identical `md5sum` listing           | identical `md5sum` listing                                                             |
 
 Two differences decide a tool result: this plane returns the command's real exit
 status and keeps the two streams apart, while rexec reports success and puts the
@@ -231,17 +230,17 @@ deployment step, not a code edit here:
 Every capability the old path offered, checked against this plane so the switch
 is one step rather than a migration:
 
-| rexec | here | state |
-|---|---|---|
-| `run` on a host | `shell` | verified on a Linux host and on macOS |
-| `run --sync from:to` | `sync: { from, to }` | verified: identical `md5sum` listing; rsync, `--delete` off by default |
-| `script ./x.sh -- args` | `sync` the file, then run it | verified on macOS (`script ok from-args`, mode preserved) |
-| `-p` / `user@host:port` | `ssh` words, or the same shorthand in `target` | verified by unit test |
-| `init` (install remote deps) | probe once, then choose runner or ssh | verified: a non-Linux host is served without installing anything |
-| `list` (ssh aliases) | configured `hosts`, and an unknown alias lists them | by design: a target must be deliberate |
-| `history list/show/grep`, `attach` | per-host SQLite history, adoption, `--mode status`, dashboard | verified earlier: seven scenarios against a real ssh host |
-| `--python` | none | dropped: a host runs its own interpreter |
-| macOS remote | `mode: ssh` | verified; the runner path cannot serve a Darwin host and says so |
+| rexec                              | here                                                          | state                                                                  |
+| ---------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `run` on a host                    | `shell`                                                       | verified on a Linux host and on macOS                                  |
+| `run --sync from:to`               | `sync: { from, to }`                                          | verified: identical `md5sum` listing; rsync, `--delete` off by default |
+| `script ./x.sh -- args`            | `sync` the file, then run it                                  | verified on macOS (`script ok from-args`, mode preserved)              |
+| `-p` / `user@host:port`            | `ssh` words, or the same shorthand in `target`                | verified by unit test                                                  |
+| `init` (install remote deps)       | probe once, then choose runner or ssh                         | verified: a non-Linux host is served without installing anything       |
+| `list` (ssh aliases)               | configured `hosts`, and an unknown alias lists them           | by design: a target must be deliberate                                 |
+| `history list/show/grep`, `attach` | per-host SQLite history, adoption, `--mode status`, dashboard | verified earlier: seven scenarios against a real ssh host              |
+| `--python`                         | none                                                          | dropped: a host runs its own interpreter                               |
+| macOS remote                       | `mode: ssh`                                                   | verified; the runner path cannot serve a Darwin host and says so       |
 
 ### What the old path got wrong, found while comparing
 
@@ -273,13 +272,13 @@ Stated so nobody discovers them at the wrong moment:
 
 ## Degradations, stated rather than assumed
 
-| Condition | Behaviour |
-|---|---|
-| No `/proc` (unusual containers) | adoption cannot verify identity; executions settle from `status.json` but are never adopted — reported as `lost` on attach |
-| Read-only home | state root moves to `/tmp/dsh-shellout-<uid>` (0700, created by us and checked for ownership before every write), and history there is not durable across a reboot |
-| `noexec` home | the push lands and `--mode status` fails to execute, which is reported with the host's own error; there is no silent fallback to `/tmp` |
-| No `sha256sum`/`shasum` | attach refuses: an unverified binary is not executed |
-| Non-Linux remote | refused with the detected platform, by design |
+| Condition                       | Behaviour                                                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| No `/proc` (unusual containers) | adoption cannot verify identity; executions settle from `status.json` but are never adopted — reported as `lost` on attach                                         |
+| Read-only home                  | state root moves to `/tmp/dsh-shellout-<uid>` (0700, created by us and checked for ownership before every write), and history there is not durable across a reboot |
+| `noexec` home                   | the push lands and `--mode status` fails to execute, which is reported with the host's own error; there is no silent fallback to `/tmp`                            |
+| No `sha256sum`/`shasum`         | attach refuses: an unverified binary is not executed                                                                                                               |
+| Non-Linux remote                | refused with the detected platform, by design                                                                                                                      |
 
 ## Security
 

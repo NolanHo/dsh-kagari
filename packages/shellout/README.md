@@ -89,22 +89,22 @@ $ ps -o pid= --ppid <web-instance pid>
 The end-to-end script creates its own `DSH_HOME`, socket, and profiles under the system temp
 directory; it never touches a running harness. It asserts:
 
-| Check | What it proves |
-|---|---|
-| basic | stdout, stderr and exit code match a local run |
-| lag | a core-burning command in the runner leaves the host event loop idle (max lag in ms) |
-| background | a command that leaves a descendant still reports its own exit |
-| isolation | the host process has no child in the execution's group |
-| lease | after the host dies, the runner terminates the group when the boot lease expires |
-| runner crash | a live execution settles as `killed` with a `shellout: runner lost` note |
+| Check        | What it proves                                                                       |
+| ------------ | ------------------------------------------------------------------------------------ |
+| basic        | stdout, stderr and exit code match a local run                                       |
+| lag          | a core-burning command in the runner leaves the host event loop idle (max lag in ms) |
+| background   | a command that leaves a descendant still reports its own exit                        |
+| isolation    | the host process has no child in the execution's group                               |
+| lease        | after the host dies, the runner terminates the group when the boot lease expires     |
+| runner crash | a live execution settles as `killed` with a `shellout: runner lost` note             |
 
 ## Layout
 
-| Package | Role |
-|---|---|
+| Package    | Role                                                             |
+| ---------- | ---------------------------------------------------------------- |
 | `protocol` | Wire types, framing, version negotiation (no harness dependency) |
-| `host` | Host plugin: implements the harness shell seam over the socket |
-| `runner` | Runner plugin: serves the protocol, owns process groups |
+| `host`     | Host plugin: implements the harness shell seam over the socket   |
+| `runner`   | Runner plugin: serves the protocol, owns process groups          |
 
 ## Development
 

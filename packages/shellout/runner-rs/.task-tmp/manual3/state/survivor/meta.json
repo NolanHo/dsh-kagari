@@ -1,1 +1,0 @@
-{"id":"survivor","operationId":"op-survivor","digest":"x","bootId":"b","argv":["/bin/sh","-c","trap '' TERM; (sleep 30) & exit 3"],"cwd":"/tmp","env":{},"stdin":null,"timeoutMs":10000,"onExpiry":"kill","graceMs":6000,"capture":{"stdoutMaxBytes":64000,"stderrMaxBytes":64000,"spillMaxBytes":1048576,"spillDir":"/tmp"}}

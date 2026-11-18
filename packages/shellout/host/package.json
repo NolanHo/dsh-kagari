@@ -2,13 +2,17 @@
   "name": "dsh-shellout",
   "version": "0.1.0",
   "description": "Host plugin for DSH-shellout: implements the harness shell seam over a supervised runner process",
-  "type": "module",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/NolanHo/dsh-kagari.git",
     "directory": "packages/shellout/host"
   },
+  "files": [
+    "lib",
+    "src"
+  ],
+  "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "exports": {
@@ -21,13 +25,10 @@
       "default": "./lib/core/index.js"
     }
   },
-  "files": [
-    "lib",
-    "src"
-  ],
-  "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.2.3",
-    "node": ">=22"
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "dsh-shellout-protocol": "workspace:*"
@@ -60,9 +61,8 @@
       "optional": true
     }
   },
-  "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+  "engines": {
+    "dsh": ">=0.2.2-rc.2 <0.2.3",
+    "node": ">=22"
   }
 }

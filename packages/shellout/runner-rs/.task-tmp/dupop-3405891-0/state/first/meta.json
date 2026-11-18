@@ -1,1 +1,0 @@
-{"id":"first","operationId":"shared-operation","digest":"shared","bootId":"boot-dup-1","argv":["/bin/sh","-c","exit 0"],"cwd":"/tmp","env":{},"stdin":null,"timeoutMs":10000,"onExpiry":"kill","graceMs":100,"capture":{"stdoutMaxBytes":64000,"stderrMaxBytes":64000,"spillMaxBytes":1048576,"spillDir":"/tmp"}}

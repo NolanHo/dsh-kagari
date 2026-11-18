@@ -6,15 +6,15 @@ installable bundle and capability package lives under `packages/`.
 
 ## Packages
 
-| Family            | Directory                                                              | Packages                                              |
-| ----------------- | ---------------------------------------------------------------------- | ----------------------------------------------------- |
-| KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                          |
-| Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                       |
-| Search backends   | `packages/web/search`                                           | `dsh-web-search`                                      |
-| Inbox             | `packages/hub/*`                                                       | `dsh-hub`, `dsh-hub-github`                           |
-| Session           | `packages/session/*`                                                   | `dsh-session-optimize`, `dsh-session-snooze`          |
-| Web UI            | `packages/web/*`                                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push` |
-| Shellout runner   | `packages/shellout/*`                                                   | `dsh-shellout`, `dsh-shellout-protocol`, `dsh-shellout-runner`, `dsh-shellout-testapp` |
+| Family            | Directory                                            | Packages                                                                               |
+| ----------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)       | `dsh-kagari`                                                                           |
+| Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                                                        |
+| Search backends   | `packages/web/search`                                | `dsh-web-search`                                                                       |
+| Inbox             | `packages/hub/*`                                     | `dsh-hub`, `dsh-hub-github`                                                            |
+| Session           | `packages/session/*`                                 | `dsh-session-optimize`, `dsh-session-snooze`                                           |
+| Web UI            | `packages/web/*`                                     | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`                                  |
+| Shellout runner   | `packages/shellout/*`                                | `dsh-shellout`, `dsh-shellout-protocol`, `dsh-shellout-runner`, `dsh-shellout-testapp` |
 
 Every package keeps its own README, license, tests, and `cordis.patch.yml`.
 The 2026-11-17 consolidation merged the hub session producer into the hub
