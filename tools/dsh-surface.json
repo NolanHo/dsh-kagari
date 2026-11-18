@@ -89,6 +89,7 @@
     "agents",
     "attachments",
     "commands",
+    "compaction",
     "connection",
     "fs",
     "hub",

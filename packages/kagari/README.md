@@ -129,7 +129,7 @@ flowchart TB
 
 ### 与 DSH Agent Teams 的边界
 
-DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI preset 额外注册一个 scoped `team:policy`，在某个根会话开启 Team 时覆盖通用的 Team 提示。覆盖文本只把任务板接到 KAGARI 的 `spawn` / `send_message` / `subagent_read` / `interrupt` / `list` 工具面，避免模型被指向 KAGARI 没有挂载的 `subagent`、`list_agents`、`wait_agent`。
+DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则作为 `kagari-discipline` 的条件段落。根会话开启 Team 时，这段规则和普通调度纪律一起组装，并覆盖 base bundle 的通用 Team 提示；Team 关闭时整段不出现。规则使用 KAGARI 的 `spawn` / `send_message` / `subagent_read` / `interrupt` / `list` 工具面。
 
 两者职责不重叠：
 
@@ -138,6 +138,7 @@ DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI preset 
 - Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `subagent_read` / `wait_for`。
 - Team 假设成员共享工作目录；KAGARI 允许不同 `cwd` 或 AgentPort 远端会话，`writeScopes` 仍只是提示，不是文件锁。
 - `worklog.md` 仍是 append-only 的长期审计；任务板是实时协调视图，不替代 worklog。
+- compaction 会通过 `kagari-team-compaction` 把 active tasks 注入摘要；压缩后仍应调用 `team_task_list` 读取最新 revision。
 
 Lead 用 `spawn({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGARI 校验后创建 child，并把任务 reassign 给该 child。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与收割，Team 只负责分工和进度；任务完成后仍用 `subagent_read` 取结果。
 

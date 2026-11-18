@@ -41,12 +41,6 @@
 - id: kagari-discipline
   name: ./plugins/discipline/index.js
 
-# Agent Teams is a base-bundle row. When a root session enables it, this scoped
-# section replaces the generic Team policy so task-board guidance names KAGARI's
-# scheduler tools instead of the standard subagent controls KAGARI does not mount.
-- id: kagari-team-policy
-  name: ./plugins/team-policy/index.js
-
 # ── files and execution ─────────────────────────────────────────────────────
 
 - id: tool-bash
@@ -105,8 +99,8 @@
 # that message so the model sees the objective, not the budget.
 - id: kagari-goal-prompt
   name: ./plugins/goal-prompt/index.js
-- id: kagari-goal-pause-review
-  name: ./plugins/goal-pause-review/index.js
+- id: kagari-goal-review
+  name: ./plugins/goal-review/index.js
 
 # ── plan mode ───────────────────────────────────────────────────────────────
 
@@ -419,6 +413,11 @@
     # patch), because the engine reads its configuration from that service.
     - id: dsh-better-compact-engine
       name: dsh-better-compact/engine
+
+    # The engine's summarize hook gets one bounded authoritative Team task
+    # snapshot, so a compaction does not drop durable ownership/dependency state.
+    - id: kagari-team-compaction
+      name: ./plugins/team-compaction/index.js
 
     - id: command-compact
       name: "@deepseek-ai/dsh-command-compact"

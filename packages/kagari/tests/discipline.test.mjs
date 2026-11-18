@@ -25,6 +25,30 @@ function body(waitByDefault) {
   return disciplineText(waitByDefault);
 }
 
+function teamSection(teamEnabled) {
+  let registered;
+  apply({
+    effect(run) {
+      run();
+      return () => {};
+    },
+    get(service) {
+      assert.equal(service, "agentTeams");
+      return {
+        isEnabled() {
+          return teamEnabled;
+        },
+      };
+    },
+    systemPrompt: {
+      section(config) {
+        registered = config;
+      },
+    },
+  });
+  return registered;
+}
+
 test("registers one scheduler-discipline prompt section", () => {
   resetWaitByDefault();
   const registered = section();
@@ -34,6 +58,35 @@ test("registers one scheduler-discipline prompt section", () => {
   assert.equal(registered.order, 1);
   assert.equal(typeof registered.text, "function", "posture is resolved at assembly time");
   assert.ok(registered.text().length > 0);
+});
+
+test("adds Team coordination rules only when Agent Teams is enabled", () => {
+  resetWaitByDefault();
+  const plain = disciplineText(false, false).replace(/\s+/g, " ");
+  assert.doesNotMatch(plain, /## Team coordination/i);
+
+  const team = disciplineText(false, true).replace(/\s+/g, " ");
+  assert.match(team, /## Team coordination/i);
+  assert.match(team, /two or more execution units/i);
+  assert.match(team, /blockedBy/i);
+  assert.match(team, /multiple turns or compactions/i);
+  assert.match(team, /In plan mode, write the task graph into the spec/i);
+  assert.match(team, /Do not create Team tasks and do not spawn execution children before `\/go`/i);
+  assert.match(team, /spawn\(\{ task_id \}\)/i);
+  assert.match(team, /task readiness never starts a child/i);
+  assert.match(team, /After compaction, call `team_task_list`/i);
+  assert.match(team, /write_scopes.*advisory, not a filesystem lock/i);
+});
+
+test("reads the caller's Team mode at assembly time", () => {
+  resetWaitByDefault();
+  const enabled = teamSection(true);
+  const disabled = teamSection(false);
+  assert.match(enabled.text({ agent: { id: "child" } }), /## Team coordination/i);
+  assert.doesNotMatch(disabled.text({ agent: { id: "child" } }), /## Team coordination/i);
+  // The same section still serves callers without a context (tests and
+  // non-agent assembly), and defaults to no Team rules.
+  assert.doesNotMatch(enabled.text(), /## Team coordination/i);
 });
 
 test("states the instruction precedence", () => {

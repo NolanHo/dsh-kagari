@@ -2,6 +2,10 @@
 
 Agent Teams 是 DSH 的协作平面：一棵 subagent 树围绕同一块 durable 任务板协调 owner、依赖和进度。kagari 不重写 Team service，也不把任务板当成第二个 scheduler；它只负责把 Team 的任务语义接到自己的 `spawn` / `subagent_read` / `send_message` / `interrupt` / `list` 工具面。
 
+![kagari + Agent Teams 架构](../diagrams/teams-flow.png)
+
+可编辑源文件：[diagrams/teams-flow.drawio](../diagrams/teams-flow.drawio)
+
 ## 为什么需要 kagari adapter
 
 DSH 的 Team policy 假设调用方使用标准 subagent 工具：
@@ -16,19 +20,36 @@ kagari 的调度面不是这一组：
 spawn / send_message / subagent_read / interrupt / list
 ```
 
-如果直接启用 Team，模型会同时收到两套不匹配的指令。kagari preset 因此注册一个 scoped `team:policy`，在根 Session 开启 Team 时覆盖通用 Team policy；文本使用 kagari 的真实工具面，并说明任务板和结算的关系。
+如果直接启用 Team，模型会同时收到两套不匹配的指令。kagari 不注册独立的 Team policy；Team 规则是 `kagari:discipline` 的条件段落，根 Session 开启 Team 时随调度纪律一起组装，关闭时不出现。这样只有一份宪法，Team 规则使用 kagari 的真实工具面，并说明任务板和结算的关系。
 
-Team service、任务表 schema 和 Web 任务板仍然由 DSH 提供；kagari 只增加绑定和协议。
+Team service、任务表 schema 和 Web 任务板仍然由 DSH 提供；kagari 只增加绑定、纪律和 compaction context。
 
 ## 分层
 
-| 层                  | 负责                                                          | 不负责                         |
-| ------------------- | ------------------------------------------------------------- | ------------------------------ |
-| Team service        | durable task board、owner、依赖、revision、UI projection      | 创建 child、投递消息、读取结算 |
-| kagari scheduler    | `spawn`、工具调用、child Session、settlement、`subagent_read` | 任务板的 owner 和依赖规则      |
-| kagari Team adapter | `spawn({ task_id })` 校验与绑定、scoped policy                | 重写 Team schema 或自动完成    |
+| 层                  | 负责                                                                   | 不负责                         |
+| ------------------- | ---------------------------------------------------------------------- | ------------------------------ |
+| Team service        | durable task board、owner、依赖、revision、UI projection               | 创建 child、投递消息、读取结算 |
+| kagari scheduler    | `spawn`、工具调用、child Session、settlement、`subagent_read`          | 任务板的 owner 和依赖规则      |
+| kagari Team adapter | `spawn({ task_id })` 校验与绑定、discipline 内规则、compaction context | 重写 Team schema 或自动完成    |
 
-Team mode 按根 Session 保存，整棵 kagari 子树继承。关闭 Team 会隐藏任务工具和 Team policy，但保留任务、child 和 Session。
+Team mode 按根 Session 保存，整棵 kagari 子树继承。关闭 Team 会隐藏任务工具和规则，但保留任务、child 和 Session。
+
+## 何时使用
+
+只有满足以下任一条件时才使用任务板：
+
+- 两个以上执行单元共享 owner 或写风险；
+- 存在 `blockedBy` 依赖链；
+- 进度需要跨多个 turn / compaction；
+- 需要 owner 和审计可见性。
+
+单 child、只读 scout、Lead 能用 `spawn` + `list` 直接跟踪的工作不建任务，直接 spawn。
+
+### Plan 与 /go
+
+plan 阶段把任务图写进 spec：subject、acceptance、依赖和建议 write scope。`/go` 之前不创建 Team tasks，也不 spawn 执行型 child；只读侦察与 consultation 仍按 plan mode 规则运行，不需要任务板。
+
+`/go` 之后才物化任务图：Lead 对每个 ready 任务调用 `spawn({ task_id })`，KAGARI 校验并 reassign。完成仍要显式 `team_task_update`。
 
 ## 任务生命周期
 
@@ -108,6 +129,12 @@ subagent_read(child)
 ```
 
 不要反过来把任务完成当成“child 已经结束”的证据。外部 AgentPort child 也不一定拥有 DSH Team 工具；完成通常由 Lead 在收割后执行，native child 只有在确实加载 Team 工具时才自己完成。
+
+### 压缩后的任务板
+
+`kagari-team-compaction` 包装 compaction engine 的 `summarize()`，把当前 active tasks（pending / in_progress）作为一段有界 user context 放进摘要请求。摘要仍由 better-compact 生成，任务正文不会变成普通对话消息，也不会写入 Session。
+
+任务数上限为 24；每个字段会截断并声明省略数量。摘要中的任务快照是**压缩时**的 revision，不是永久权威值。压缩完成后，下一步仍要先 `team_task_list` 读取最新 revision，再 update 或 complete。
 
 ## 并发和 workspace
 

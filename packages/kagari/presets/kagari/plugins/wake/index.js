@@ -22,6 +22,7 @@ import { sharedLedger, wakeMessageId, wakeText } from "../lib/wake-ledger.js";
 import { lastSettlement, readSuffix, settleTail } from "../lib/child-log.js";
 import { sharedScanIndex } from "../lib/scan-index.js";
 import { advanceEpoch, sharedWatches } from "../lib/watch.js";
+import { isReviewChild } from "../lib/review-children.js";
 
 export const name = "kagari-wake";
 
@@ -159,7 +160,7 @@ export function apply(ctx, config = {}) {
     () =>
       ctx.on("subagent/start", (info) => {
         const id = info?.id;
-        if (typeof id !== "string") return;
+        if (typeof id !== "string" || isReviewChild(id)) return;
         const parentId = ctx.agents.get(id)?.session?.header?.parentSession;
         if (typeof parentId !== "string") return;
         parents.set(id, parentId);
@@ -378,7 +379,7 @@ export function apply(ctx, config = {}) {
     () =>
       ctx.on("subagent/end", (info) => {
         const childId = info?.id;
-        if (typeof childId !== "string") return;
+        if (typeof childId !== "string" || isReviewChild(childId)) return;
         Promise.resolve(parentOf(childId))
           .then(async (parentId) => {
             if (typeof parentId !== "string") return;

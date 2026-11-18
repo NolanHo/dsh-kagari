@@ -1,0 +1,140 @@
+/**
+ * `kagari-team-compaction` — put the active Team task board into the
+ * summarization request.
+ *
+ * Team tasks live in the root Session log and are not part of the conversation
+ * surface. Without this adapter a compaction summary would retain the goal and
+ * recent children but lose the durable task ownership that the next turn needs.
+ * The adapter wraps the engine's `summarize()` hook, appends one bounded
+ * user-context message, and leaves the engine's transaction and checkpoint
+ * format untouched.
+ */
+
+export const name = "kagari-team-compaction";
+
+/** The compaction service is owned by the engine row in this isolation group. */
+export const inject = ["compaction"];
+
+/** Maximum active tasks rendered into one summary request. */
+const MAX_TASKS = 24;
+/** Maximum characters for one task subject or description. */
+const MAX_TASK_CHARS = 240;
+
+/**
+ * Clip one model-facing field and collapse its whitespace.
+ * @param {unknown} value
+ * @param {number} limit
+ * @returns {string}
+ */
+function clipped(value, limit = MAX_TASK_CHARS) {
+  const text = String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length <= limit ? text : `${text.slice(0, Math.max(0, limit - 1))}…`;
+}
+
+/** Read active state from the Team service, or nothing when unavailable. */
+function activeTasks(ctx, agent) {
+  try {
+    const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
+    if (teams === undefined || agent === undefined) return [];
+    if (teams.isEnabled(agent) !== true) return [];
+    const tasks = teams.listTasks(agent);
+    if (!Array.isArray(tasks)) return [];
+    return tasks.filter(
+      (task) =>
+        task !== null &&
+        typeof task === "object" &&
+        (task.status === "pending" || task.status === "in_progress"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Render one bounded authoritative task-board message.
+ * @param {readonly any[]} tasks
+ * @returns {string}
+ */
+export function teamContextText(tasks) {
+  const shown = tasks.slice(0, MAX_TASKS);
+  const lines = [
+    "## KAGARI Team task board at compaction time",
+    "",
+    "Authoritative state from the root Session. This is coordination state, not conversation history.",
+    "Preserve these task ids, owners, dependencies, and statuses. After compaction, call",
+    "`team_task_list` before acting; the task board is not replayed by the summary.",
+    "",
+  ];
+  for (const task of shown) {
+    const owner = task.ownerName ?? task.ownerId ?? "unowned";
+    const blockers =
+      Array.isArray(task.blockedBy) && task.blockedBy.length > 0
+        ? task.blockedBy.join(", ")
+        : "none";
+    const scopes =
+      Array.isArray(task.writeScopes) && task.writeScopes.length > 0
+        ? task.writeScopes.join(", ")
+        : "none";
+    lines.push(
+      `- ${clipped(task.id, 80)} [${task.status}] owner=${clipped(owner, 120)} ` +
+        `revision=${task.revision} ready=${task.ready === true}`,
+      `  subject: ${clipped(task.subject)}`,
+      `  blockedBy: ${clipped(blockers, 160)}`,
+      `  writeScopes: ${clipped(scopes, 160)}`,
+    );
+  }
+  if (tasks.length > shown.length) {
+    lines.push("", `- ${tasks.length - shown.length} more active task(s) omitted.`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Append Team state to one summarization input. The caller keeps the original
+ * input object; only the messages array is copied.
+ * @param {object} ctx
+ * @param {object} input
+ * @param {unknown} agent
+ * @returns {object}
+ */
+export function withTeamContext(ctx, input, agent) {
+  const tasks = activeTasks(ctx, agent);
+  if (tasks.length === 0) return input;
+  return {
+    ...input,
+    messages: [
+      ...input.messages,
+      {
+        role: "user",
+        source: { kind: "user" },
+        content: [{ type: "text", text: teamContextText(tasks) }],
+      },
+    ],
+  };
+}
+
+/**
+ * Wrap the engine's summarize hook for this isolation group.
+ * @param {object} ctx
+ */
+export function apply(ctx) {
+  const engine = ctx.compaction;
+  if (engine === undefined || typeof engine.summarize !== "function") {
+    throw new Error(
+      "kagari-team-compaction: the compaction engine does not expose summarize(); " +
+        "mount it after the KAGARI compaction engine",
+    );
+  }
+  const original = engine.summarize;
+  const wrapped = async function summarizeWithTeamState(input, agent, signal) {
+    return await original.call(this, withTeamContext(ctx, input, agent), agent, signal);
+  };
+  ctx.effect(() => {
+    engine.summarize = wrapped;
+    return () => {
+      if (engine.summarize === wrapped) engine.summarize = original;
+    };
+  }, "kagari-team-compaction.summarize()");
+}

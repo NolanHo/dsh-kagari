@@ -28,6 +28,7 @@ kagari 使用 `dsh-better-compact` 的 `goal` 模式，自动压缩和手动 `/c
 - worklog 是 append-only 的 owner 审计记录。
 - Team task board 是实时协作状态，不是 worklog；task 的 owner/依赖/进度记录在任务板，决定与理由仍写入 worklog。
 - `goal` 模式的压缩会携带 durable goal、todos、jobs 和 children 进入自动/手动摘要。
+- `kagari-team-compaction` 在 engine 的 `summarize()` 前注入 active Team tasks；摘要得到压缩时的任务快照，但压缩后仍要 `team_task_list` 读取最新 revision。
 
 ## 相关文档
 

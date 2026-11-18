@@ -41,6 +41,7 @@ import {
 } from "./models.js";
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
+import { isReviewChild } from "../lib/review-children.js";
 
 export const name = "kagari-spawn";
 
@@ -549,6 +550,9 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const parent = exec.agent;
       if (parent === undefined) throw new Error("spawn requires a calling agent");
+      if (isReviewChild(parent.id)) {
+        throw new Error("spawn: the goal reviewer is read-only and cannot spawn children");
+      }
       if (typeof args.prompt !== "string" || args.prompt.trim() === "") {
         throw new Error("spawn requires a non-empty prompt");
       }

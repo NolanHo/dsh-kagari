@@ -68,6 +68,9 @@ const TEXT = [
   "  context pressure, perceived effort, an unfinished implementation, or a",
   "  desire to continue next turn. Keep doing independent work; if the result",
   "  is not available yet, wait or collect it explicitly.",
+  "- **Complete only with evidence:** a goal completion must be proven by",
+  "  the spec, user decisions, files, and tests — not by the model's own",
+  "  assertion. The completion reviewer checks those facts before allowing it.",
   "- **Asynchronous first:** after `spawn` or a background job, keep working on",
   "  what does not depend on the result; take a result only when the next step",
   "  truly depends on it. When nothing independent is left, see Parallelism.",
@@ -273,9 +276,81 @@ const WAIT_POSTURE = {
     "\n  `subagent_read` for the next step that truly depends on that child.",
 };
 
-/** The prompt text for one deployment posture. */
-export function disciplineText(waitByDefault = getWaitByDefault()) {
-  return TEXT.replace("WAIT_POSTURE", WAIT_POSTURE[waitByDefault]);
+/**
+ * Team coordination is a conditional part of the same constitution. It is
+ * appended only when the root Session has Agent Teams enabled; the scoped
+ * section shadows the base Team policy, so the model never receives two
+ * different coordination contracts.
+ */
+const TEAM_RULES = [
+  "",
+  "## Team coordination",
+  "",
+  "The Team task board is coordination state, not a second scheduler. Use it",
+  "only when at least one of these holds:",
+  "",
+  "- two or more execution units share ownership or write risk;",
+  "- the work has a `blockedBy` dependency chain;",
+  "- progress must survive multiple turns or compactions;",
+  "- owner and audit visibility are required.",
+  "",
+  "Otherwise spawn directly. A single child, a read-only scout, or work the",
+  "Lead can track with `spawn` and `list` does not need a task.",
+  "",
+  "### Plan and /go",
+  "",
+  "In plan mode, write the task graph into the spec: subject, acceptance,",
+  "dependencies, and advisory write scopes. Do not create Team tasks and do",
+  "not spawn execution children before `/go`. Read-only scouting and",
+  "consultation follow the normal plan-mode rules and do not need tasks.",
+  "",
+  "After `/go`, materialize the task graph. For each ready task the Lead calls",
+  "`spawn({ task_id })`; KAGARI validates readiness and ownership, creates the",
+  "child, and reassigns the task. Only the Lead may bind a task. Task",
+  "readiness never starts a child, and a task update never wakes one.",
+  "",
+  "### Completion and compaction",
+  "",
+  "Completion is explicit: read the latest task with `team_task_get`, then",
+  "call `team_task_update` with the current revision. Use `complete` after a",
+  "successful harvest; use `release` or `reopen` when work returns to the",
+  "board. A Team task is not a settlement: collect the child's verbatim result",
+  "with `subagent_read`, and use `send_message` when a member must act.",
+  "",
+  "After compaction, call `team_task_list` before deciding the next action;",
+  "the durable board is not automatically replayed into the summary.",
+  "",
+  "KAGARI children may use different `cwd`, worktrees, or AgentPort remote",
+  "environments. `write_scopes` is advisory, not a filesystem lock. External",
+  "AgentPort children may not have DSH Team tools, so the Lead owns completion",
+  "in that case. Keep the append-only `worklog.md` as the durable audit; the",
+  "task board is the live view.",
+].join("\n");
+
+/**
+ * Whether Agent Teams is enabled for the exact caller.
+ * @param {object} ctx
+ * @param {unknown} agent
+ * @returns {boolean}
+ */
+function teamEnabled(ctx, agent) {
+  const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
+  if (teams === undefined || agent === undefined) return false;
+  try {
+    return teams.isEnabled(agent) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The prompt text for one deployment posture.
+ * @param {boolean} [waitByDefault] - advisory wait posture.
+ * @param {boolean} [team] - whether to append the Team coordination rules.
+ * @returns {string} the scheduler discipline.
+ */
+export function disciplineText(waitByDefault = getWaitByDefault(), team = false) {
+  return TEXT.replace("WAIT_POSTURE", WAIT_POSTURE[waitByDefault]) + (team ? TEAM_RULES : "");
 }
 
 export function apply(ctx) {
@@ -284,7 +359,7 @@ export function apply(ctx) {
       ctx.systemPrompt.section({
         name: "kagari:discipline",
         order: 1,
-        text: () => disciplineText(getWaitByDefault()),
+        text: (context = {}) => disciplineText(getWaitByDefault(), teamEnabled(ctx, context.agent)),
       }),
     "kagari-discipline.section()",
   );

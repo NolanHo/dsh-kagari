@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { apply } from "../presets/kagari/plugins/goal-pause-review/index.js";
+import { apply } from "../presets/kagari/plugins/goal-review/index.js";
 
 const agent = {
   id: "agent-1",
   session: { header: { id: "session-1" }, snapshotEvents: () => [] },
 };
 
-function harness({ allow = false, reason = "independent work remains", result } = {}) {
+function harness({
+  action = "pause",
+  allow = false,
+  reason = "independent work remains",
+  result,
+} = {}) {
   let handler;
   let start;
   const ctx = {
@@ -44,7 +49,7 @@ function harness({ allow = false, reason = "independent work remains", result } 
     start: () => start,
     exec: {
       name: "goal",
-      arguments: { action: "pause" },
+      arguments: { action },
       agent,
       signal: new AbortController().signal,
     },
@@ -68,10 +73,10 @@ test("allows a pause the fork reviewer approves", async () => {
   assert.equal(decision.kind, "accept");
 });
 
-test("does not gate non-pause actions or reviewer subagents", async () => {
+test("does not gate unrelated goal actions or reviewer subagents", async () => {
   const h = harness();
-  const complete = await h.handler({ ...h.exec, arguments: { action: "complete" } }, h.next);
-  assert.equal(complete.kind, "accept");
+  const get = await h.handler({ ...h.exec, arguments: { action: "get" } }, h.next);
+  assert.equal(get.kind, "accept");
   const child = {
     ...agent,
     session: {
@@ -81,6 +86,17 @@ test("does not gate non-pause actions or reviewer subagents", async () => {
   };
   const childDecision = await h.handler({ ...h.exec, agent: child }, h.next);
   assert.equal(childDecision.kind, "accept");
+});
+
+test("gates goal completion with the evidence review", async () => {
+  const h = harness({ action: "complete", allow: false, reason: "tests not run" });
+  const decision = await h.handler(h.exec, h.next);
+  assert.equal(decision.kind, "deny");
+  assert.match(decision.reason, /tests not run/);
+  assert.equal(h.start().label, "goal completion review");
+
+  const allowed = harness({ action: "complete", allow: true, reason: "spec and tests verified" });
+  assert.equal((await allowed.handler(allowed.exec, allowed.next)).kind, "accept");
 });
 
 test("rejects when the reviewer has no valid decision", async () => {

@@ -23,12 +23,12 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 | 内核        | DSH                | agent loop、turn/step、LLM 请求、tool batch、inbox、取消、status                               |
 | 持久状态    | DSH                | Session log、projection、resume、settlement fact                                               |
 | 能力 seam   | DSH                | `ctx.tools`、`ctx.systemPrompt`、`ctx.subagents`、`ctx.jobs`、`ctx.schedule`、`ctx.agentTeams` |
-| Preset 组合 | kagari             | host rows、prompt section、模型别名、调度操作、Team policy                                     |
+| Preset 组合 | kagari             | host rows、prompt section、模型别名、调度操作、Team rules                                      |
 | 执行策略    | kagari + 可选包    | admission、python/node runner、shellout、remote host transport                                 |
 | 委派策略    | kagari + AgentPort | spawn/read/control、settlement ledger、外部 provider                                           |
-| 协作策略    | DSH + kagari       | Agent Teams 任务板；kagari 的 spawn 绑定、scoped policy、显式完成                              |
+| 协作策略    | DSH + kagari       | Agent Teams 任务板；kagari 的 spawn 绑定、discipline 内规则、显式完成                          |
 | 观察策略    | kagari             | job、subagent、progress watchdog；completion 仍归宿主                                          |
-| 上下文策略  | kagari + 可选包    | compaction、goal、plan、worklog                                                                |
+| 上下文策略  | kagari + 可选包    | compaction、Team task context、goal、plan、worklog                                             |
 
 ## 运行时数据流
 
