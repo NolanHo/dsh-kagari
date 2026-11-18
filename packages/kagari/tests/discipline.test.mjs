@@ -68,9 +68,11 @@ test("adds Team coordination rules only when Agent Teams is enabled", () => {
 
   const team = disciplineText(false, true).replace(/\s+/g, " ");
   assert.match(team, /## Team coordination/i);
-  assert.match(team, /two or more execution units/i);
-  assert.match(team, /blockedBy/i);
-  assert.match(team, /multiple turns or compactions/i);
+  // The board decision lives in kagari:constitution; this section only drives
+  // a task that already exists.
+  assert.match(team, /whether the board is warranted is the constitution's decision/i);
+  // The board's eligibility list (`blockedBy`, survival across turns) is the
+  // constitution's; this section starts from a task that already exists.
   assert.match(team, /In plan mode, write the task graph into the spec/i);
   assert.match(team, /Do not create Team tasks and do not spawn execution children before `\/go`/i);
   assert.match(team, /spawn\(\{ task_id \}\)/i);

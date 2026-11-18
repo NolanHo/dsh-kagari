@@ -273,21 +273,18 @@ const WAIT_POSTURE = {
  * appended only when the root Session has Agent Teams enabled; the scoped
  * section shadows the base Team policy, so the model never receives two
  * different coordination contracts.
+ *
+ * 中文：是否该用任务板属于决策，归 kagari:constitution 的 Carriers 一节；
+ * 本节只讲任务板已经存在时调度层怎么驱动它（plan/go 物化、绑定、显式完成、
+ * worklog 审计），参数以工具描述为准。
  */
 const TEAM_RULES = [
   "",
   "## Team coordination",
   "",
-  "The Team task board is coordination state, not a second scheduler. Use it",
-  "only when at least one of these holds:",
-  "",
-  "- two or more execution units share ownership or write risk;",
-  "- the work has a `blockedBy` dependency chain;",
-  "- progress must survive multiple turns or compactions;",
-  "- owner and audit visibility are required.",
-  "",
-  "Otherwise spawn directly. A single child, a read-only scout, or work the",
-  "Lead can track with `spawn` and `list` does not need a task.",
+  "Whether the board is warranted is the constitution's decision. Once a task",
+  "exists, this section states how the scheduler drives it; the tool",
+  "descriptions own the arguments.",
   "",
   "### Plan and /go",
   "",

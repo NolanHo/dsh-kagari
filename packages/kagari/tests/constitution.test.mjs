@@ -128,7 +128,12 @@ test("every section carries its load-bearing rule", () => {
       /runs to completion or to a real blocker/i,
       /Never close a turn by asking whether to continue/i,
     ],
-    Collaboration: [/enters collaboration mode/i, /questions never reach the user verbatim/i],
+    Collaboration: [
+      /enters collaboration mode/i,
+      /questions never reach the user verbatim/i,
+      /Choose the carrier before writing a prompt/i,
+      /Review is a separate carrier by construction/i,
+    ],
     "Language and expression": [
       /Reply in Chinese by default/i,
       /Reason in English whatever the reply language/i,
