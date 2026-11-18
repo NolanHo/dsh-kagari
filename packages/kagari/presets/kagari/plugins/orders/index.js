@@ -124,7 +124,7 @@ export function apply(ctx, config = {}) {
       try {
         const store = storeFor(info.parentSessionId);
         const orders = await store.list();
-        const order = orders.find(candidate => candidate.childId === info.id);
+        const order = orders.find((candidate) => candidate.childId === info.id);
         if (order !== undefined) {
           await store.comment(order.id, {
             author: "system",
@@ -188,6 +188,16 @@ export function apply(ctx, config = {}) {
                 goal: { type: "string" },
                 summary: { type: "string" },
                 unread: { type: "integer" },
+                acceptance: { type: "array", items: { type: "string" } },
+                verdict: { type: "string" },
+                comments: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: { kind: { type: "string" }, body: { type: "string" } },
+                  },
+                },
               },
             },
           },
@@ -208,6 +218,13 @@ export function apply(ctx, config = {}) {
             goal: order.goal,
             summary: summarize(order),
             unread: await store.unread(order.id, caller),
+            acceptance: order.acceptance.map(
+              (item) => `${item.claim} — ${item.verify.kind}: ${item.verify.spec}`,
+            ),
+            ...(order.report?.verdict === undefined ? {} : { verdict: order.report.verdict }),
+            comments: order.comments
+              .slice(-5)
+              .map((comment) => ({ kind: comment.kind, body: comment.body })),
           })),
         ),
       };

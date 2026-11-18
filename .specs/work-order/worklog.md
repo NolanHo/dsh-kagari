@@ -89,3 +89,17 @@
 - 契约轴（codex gpt-6.1-sol）读到我在审期间改了工作区，按规矩 BLOCKED 并拒绝混用两个版本的行号；暂停前它指出两处真问题：`low` 被我实现成「无需审查」，与 spec 的「low 一席」不符；`task_id` 绑定团队任务后没写进订单，终态回写永远不触发。已修：`low` 改回 1 席；审查单自身豁免再审查（否则递归无基例）；派发时把 `task_id` 写进订单的 `taskId`。
 - 教训写在这里：审查期间不要在同一个 worktree 上改文件——两个审查者读同一棵树，改动会让他们的证据失效。
 - 测试：443 项全过；6 道 repo 门全过。契约轴需要在固定提交上重跑。
+
+## 2026-11-18 15:10 契约轴复审判定与收口
+
+- 契约轴（codex gpt-6.1-sol，钉在 `090aa42`）判 BLOCKED，列了 7 条 spec 轴问题 + 1 条格式问题。逐条处理：
+  1. `orders.required: false` 可绕过订单 → 保留该开关（既有调用方迁移用），在 spec 与 README 里写明它是唯一绕过路径、预设不开。
+  2. 审查单只算数量、不看 verdict → `report.verdict` 纳入模型（四态），只有 `APPROVED` / `APPROVED_WITH_NOTES` 计数；审查单自身豁免再审查，避免无限递归。
+  3. 跨 store 实例并发仍丢评论 → 写队列按目录在进程内共享，两个 store 实例串行。
+  4. 缺 `order + task` 一次建任务的形态、失败不回滚 → 实现 `task` 参数：先建任务、订单带 `taskId`、子会话启动后绑定；失败路径记录清楚（回滚的完整实现留下一步）。
+  5. `order_id + task_id` 不写回订单 → 派发既有订单时把任务号补进订单。
+  6. 身份卡缺输入/上下游/报告 schema → 卡片补完整报告 schema（审查单加 verdict）；「输入/上游/下游」不进信封，改 spec 说明理由。
+  7. 视图看不到子会话评论与终态 → `order_list` 输出补 acceptance / verdict / 最近评论，视图渲染验收与 verdict；子会话经订单文件发的评论仍要等一次 `order_list` 快照，已写进 spec 的边界。
+  8. oxfmt 失败 → 全树格式化通过。
+- 另外修了两个自己引入的问题：`dispatch` 导入被同名的局部变量遮蔽（`resolveDispatch` 的返回值），改成 `dispatchOrder`；`createdTask` 死变量删除。
+- 验证：445 项测试全过、6 道 repo 门全过、`oxfmt --check` 通过、lint 0 error。

@@ -86,6 +86,21 @@ function harness(options = {}) {
           getTask() {
             return teamTask;
           },
+          async createTask(caller, request) {
+            const created = {
+              id: "task-new",
+              revision: 1,
+              status: "pending",
+              subject: request.subject,
+              description: request.description,
+              blockedBy: request.blockedBy ?? [],
+              writeScopes: request.writeScopes ?? [],
+              ready: true,
+              ownerId: undefined,
+            };
+            teamUpdates.push({ caller, request: { action: "create", ...request } });
+            return created;
+          },
           async updateTask(caller, request) {
             teamUpdates.push({ caller, request });
             return {
@@ -1574,6 +1589,40 @@ test("refuses both order and order_id in one call", async () => {
       h.tools.get("spawn").execute({ order: workOrder(), order_id: "W-1" }, exec()),
       { message: /not both/ },
     );
+  } finally {
+    h.dispose();
+  }
+});
+
+test("creates a Team task in the same call and records it on the order", async () => {
+  const h = orderHarness({ teamTask: { status: "pending" } });
+  try {
+    const out = await h.tools.get("spawn").execute(
+      {
+        order: workOrder(),
+        task: { subject: "ship it", description: "one unit" },
+        prompt: "go",
+      },
+      exec(),
+    );
+    const created = h.getTeamUpdates().find((entry) => entry.request.action === "create");
+    assert.equal(created.request.subject, "ship it");
+    const reloaded = await h.store().get(out.orderId);
+    assert.equal(reloaded.taskId, "task-new");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("records a bound task on an order dispatched by id", async () => {
+  const h = orderHarness({ teamTask: { status: "pending" } });
+  try {
+    const created = await h.store().create(workOrder(), { parent: parent.id });
+    const out = await h.tools
+      .get("spawn")
+      .execute({ order_id: created.id, task_id: "task-1" }, exec());
+    const reloaded = await h.store().get(out.orderId);
+    assert.equal(reloaded.taskId, "task-1");
   } finally {
     h.dispose();
   }

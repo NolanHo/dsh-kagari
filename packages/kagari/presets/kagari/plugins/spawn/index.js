@@ -42,7 +42,13 @@ import {
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
-import { dispatch, orderTemplate, renderCard, transition, validateOrderInput } from "../orders/lib/order.js";
+import {
+  dispatch as dispatchOrder,
+  orderTemplate,
+  renderCard,
+  transition,
+  validateOrderInput,
+} from "../orders/lib/order.js";
 import { createOrderStore } from "../orders/lib/store.js";
 
 export const name = "kagari-spawn";
@@ -475,6 +481,17 @@ export function apply(ctx, config = {}) {
             "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.",
         },
         cwd: { type: "string", description: "Absolute working directory for the child." },
+        task: {
+          type: "object",
+          description:
+            "Create a Team task for this dispatch in the same call: subject, description, optional writeScopes and blockedBy. Requires Agent Teams; mutually exclusive with task_id.",
+          properties: {
+            subject: { type: "string" },
+            description: { type: "string" },
+            writeScopes: { type: "array", items: { type: "string" } },
+            blockedBy: { type: "array", items: { type: "string" } },
+          },
+        },
         task_id: {
           type: "string",
           description:
@@ -655,7 +672,25 @@ export function apply(ctx, config = {}) {
       if (args.task_id !== undefined && taskId === undefined) {
         throw new Error('spawn: "task_id" must be a non-empty string when provided');
       }
-      const teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
+      let teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
+      if (args.task !== undefined) {
+        if (taskId !== undefined) throw new Error('spawn: give "task" or "task_id", not both');
+        if (typeof args.task.subject !== "string" || args.task.subject.trim() === "") {
+          throw new Error('spawn: "task.subject" must be a non-empty string');
+        }
+        const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : ctx.agentTeams;
+        if (teams === undefined || teams === null) {
+          throw new Error('spawn: "task" requires Agent Teams in this profile');
+        }
+        const created = await teams.createTask(parent, {
+          subject: args.task.subject,
+          description: typeof args.task.description === "string" ? args.task.description : "",
+          ...(Array.isArray(args.task.writeScopes) ? { writeScopes: args.task.writeScopes } : {}),
+          ...(Array.isArray(args.task.blockedBy) ? { blockedBy: args.task.blockedBy } : {}),
+        });
+        teamTask = { teams, task: created };
+      }
+      const boundTaskId = teamTask?.task?.id;
       const role = args.role === undefined ? undefined : roles.get(args.role);
       if (args.role !== undefined && role === undefined) {
         const available = [...roles.keys()].join(", ");
@@ -761,14 +796,25 @@ export function apply(ctx, config = {}) {
             : await orderStore.create(
                 {
                   ...orderInput,
-                  ...(orderInput.taskId === undefined && taskId !== undefined ? { taskId } : {}),
+                  ...(orderInput.taskId === undefined && boundTaskId !== undefined
+                    ? { taskId: boundTaskId }
+                    : {}),
                 },
                 {
-                parent: parent.id,
-                ...(typeof args.role === "string" ? { role: args.role } : {}),
-                ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
+                  parent: parent.id,
+                  ...(typeof args.role === "string" ? { role: args.role } : {}),
+                  ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
                 },
               );
+      if (
+        existingOrder !== undefined &&
+        boundTaskId !== undefined &&
+        existingOrder.taskId === undefined &&
+        order !== undefined
+      ) {
+        await orderStore.update(order.id, (current) => ({ ...current, taskId: boundTaskId }));
+        order.taskId = boundTaskId;
+      }
       const card =
         order === undefined
           ? undefined
@@ -840,9 +886,9 @@ export function apply(ctx, config = {}) {
       let dispatchedOrder;
       if (order !== undefined) {
         try {
-          dispatchedOrder = await orderStore.transition(order.id, "working", {
-            childId: started.childId,
-          });
+          dispatchedOrder = await orderStore.update(order.id, current =>
+            dispatchOrder(transition(current, "working"), started.childId),
+          );
         } catch (error) {
           ctx.logger?.warn?.("kagari-spawn: order transition failed after dispatch", error);
         }

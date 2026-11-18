@@ -23,6 +23,9 @@ export const REQUIRED_REVIEWS = { low: 1, normal: 2, high: 3 };
 /** Order states. `done` and `aborted` are terminal. */
 export const STATES = ["open", "working", "blocked", "done", "aborted"];
 
+/** Verdicts a review report may carry; the first two allow the reviewed order to finish. */
+export const VERDICTS = ["APPROVED", "APPROVED_WITH_NOTES", "CHANGES_REQUIRED", "BLOCKED"];
+
 /** Comment kinds a thread may carry. */
 export const COMMENT_KINDS = ["note", "question", "answer", "verdict", "event"];
 
@@ -132,6 +135,9 @@ export function validateReport(report) {
   }
   if (value.commit !== undefined && typeof value.commit !== "string") {
     errors.push("report.commit must be a string when present");
+  }
+  if (value.verdict !== undefined && !VERDICTS.includes(value.verdict)) {
+    errors.push(`report.verdict must be one of ${VERDICTS.join(", ")}`);
   }
   return { ok: errors.length === 0, errors };
 }
@@ -246,7 +252,10 @@ export function renderCard(order, seat = {}) {
   if (seat.file !== undefined) lines.push(`Order file: ${seat.file}`);
   lines.push(`If blocked: report QUESTION: or CONFLICT: to ${order.parent}, then stop.`);
   lines.push(`Post: ${seat.unread ?? 0} unread comment(s).`);
-  lines.push('Report back with {"status","commit","verification","open","decisions"}.');
+  lines.push(
+    'Report back with {"status":"complete|blocked","commit","verification":[…],"open":[…],"decisions":[…]}' +
+      (order.reviews === undefined ? "." : ' plus "verdict":"APPROVED|APPROVED_WITH_NOTES|CHANGES_REQUIRED|BLOCKED".'),
+  );
   return lines.join("\n");
 }
 
@@ -272,9 +281,13 @@ export function reviewStatus(order, allOrders) {
   // bottom out.
   if (order.reviews !== undefined) return { required: 0, present: 0, missing: 0 };
   const required = REQUIRED_REVIEWS[order.risk] ?? 0;
-  const present = allOrders.filter(
-    candidate => candidate.reviews === order.id && candidate.state === "done",
-  ).length;
+  const present = allOrders.filter(candidate => {
+    if (candidate.reviews !== order.id || candidate.state !== "done") return false;
+    const verdict = candidate.report?.verdict;
+    // A review that never stated a pass does not count: a count alone lets a
+    // blocking review satisfy the requirement.
+    return verdict === "APPROVED" || verdict === "APPROVED_WITH_NOTES";
+  }).length;
   return { required, present, missing: Math.max(0, required - present) };
 }
 

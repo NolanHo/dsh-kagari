@@ -44,6 +44,33 @@ export function createOrderStoreAt(options) {
  * Create a store scoped to one session.
  * @param {{ sessionId: string, base?: string, now?: () => number }} options
  */
+/** One write queue per directory, shared by every store instance in the process. */
+const queues = new Map();
+
+/**
+ * @param {string} dir
+ * @returns {{ then: (onFulfilled?: any, onRejected?: any) => Promise<any>, set: (value: Promise<any>) => void }}
+ */
+function queueFor(dir) {
+  let entry = queues.get(dir);
+  if (entry === undefined) {
+    entry = { tail: Promise.resolve() };
+    queues.set(dir, entry);
+  }
+  const held = entry;
+  return {
+    then(onFulfilled, onRejected) {
+      return held.tail.then(onFulfilled, onRejected);
+    },
+    set(value) {
+      held.tail = value.then(
+        () => undefined,
+        () => undefined,
+      );
+    },
+  };
+}
+
 export function createOrderStore(options) {
   return createStore(sessionOrderDir(options.sessionId, options.base), options.now);
 }
@@ -84,7 +111,7 @@ function createStore(dir, nowFn) {
   }
 
   /** Serializes read-modify-write pairs inside this process. */
-  let queue = Promise.resolve();
+  const queue = queueFor(dir);
 
   async function save(order) {
     await ensureDir();
@@ -145,10 +172,7 @@ function createStore(dir, nowFn) {
         return save(mutate(current));
       };
       const next = queue.then(run, run);
-      queue = next.then(
-        () => undefined,
-        () => undefined,
-      );
+      queue.set(next);
       return next;
     },
 

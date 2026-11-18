@@ -181,12 +181,16 @@ test("two sessions keep separate order directories", async () => {
 
 import { deliver, extractReport } from "../presets/kagari/plugins/orders/lib/gate.js";
 
-
 /** Finish one review order for `orderId`, satisfying the low-risk requirement. */
 async function reviewOnce(store, orderId) {
   const review = await store.create({ ...validInput(), reviews: orderId }, { parent: "s-1" });
   const working = await store.transition(review.id, "working");
-  await store.update(review.id, current => transition(current, "done"));
+  await store.report(review.id, {
+    status: "complete",
+    verification: ["read the diff"],
+    verdict: "APPROVED",
+  });
+  await store.update(review.id, (current) => transition(current, "done"));
   return working;
 }
 
@@ -225,7 +229,12 @@ test("a complete report with evidence moves the order to done", async () => {
     const working = await store.transition(order.id, "working", { childId: "child-9" });
     const review = await store.create({ ...validInput(), reviews: working.id }, { parent: "s-1" });
     await store.transition(review.id, "working");
-    await store.update(review.id, current => transition(current, "done"));
+    await store.report(review.id, {
+      status: "complete",
+      verification: ["read the diff"],
+      verdict: "APPROVED",
+    });
+    await store.update(review.id, (current) => transition(current, "done"));
     const result = await deliver(store, working.id, JSON.stringify(settledReport()));
     assert.equal(result.outcome, "done");
     assert.equal(result.order.state, "done");
@@ -308,9 +317,17 @@ test("the plugin watches settlement and finishes the matching order", async () =
     const store = createOrderStore({ sessionId: "session-x", base });
     const order = await store.create(validInput(), { parent: "session-x" });
     await store.transition(order.id, "working", { childId: "child-7" });
-    const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "session-x" });
+    const review = await store.create(
+      { ...validInput(), reviews: order.id },
+      { parent: "session-x" },
+    );
     await store.transition(review.id, "working");
-    await store.update(review.id, current => transition(current, "done"));
+    await store.report(review.id, {
+      status: "complete",
+      verification: ["read the diff"],
+      verdict: "APPROVED",
+    });
+    await store.update(review.id, (current) => transition(current, "done"));
     handler({
       parentSessionId: "session-x",
       id: "child-7",
@@ -488,7 +505,12 @@ test("finishing an order completes its team task", async () => {
     await store.transition(order.id, "working", { childId: "kid" });
     const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "boss" });
     await store.transition(review.id, "working");
-    await store.update(review.id, current => transition(current, "done"));
+    await store.report(review.id, {
+      status: "complete",
+      verification: ["read the diff"],
+      verdict: "APPROVED",
+    });
+    await store.update(review.id, (current) => transition(current, "done"));
     await h.call("order_list", {}, "boss");
     h.settle({
       parentSessionId: "boss",
@@ -547,7 +569,7 @@ test("a normal order waits for two independent reviews", async () => {
     for (const axis of ["contract", "quality"]) {
       const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "s-1" });
       await store.transition(review.id, "working");
-      await store.update(review.id, (current) => transition(current, "done"));
+      await deliver(store, review.id, JSON.stringify({ ...settledReport(), verdict: "APPROVED" }));
     }
     const finished = await deliver(store, order.id, JSON.stringify(settledReport()));
     assert.equal(finished.outcome, "done");
@@ -601,7 +623,9 @@ test("the last review finishes the reviewed order without a second dispatch", as
       h.settle({
         parentSessionId: "boss",
         id: `rev-${axis}`,
-        lastAssistantMessage: [{ type: "text", text: JSON.stringify(settledReport()) }],
+        lastAssistantMessage: [
+          { type: "text", text: JSON.stringify({ ...settledReport(), verdict: "APPROVED" }) },
+        ],
       });
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -623,7 +647,11 @@ test("a comment reaches an order another store instance just created", async () 
     await h.call("order_list", {}, "boss");
     const dispatcherStore = createOrderStore({ sessionId: "boss", base });
     const order = await dispatcherStore.create(validInput(), { parent: "boss" });
-    const posted = await h.call("order_comment", { order_id: order.id, kind: "note", body: "late" }, "boss");
+    const posted = await h.call(
+      "order_comment",
+      { order_id: order.id, kind: "note", body: "late" },
+      "boss",
+    );
     assert.equal(posted.orderId, order.id);
     assert.equal(posted.comments, 1);
   } finally {
@@ -639,11 +667,15 @@ test("a child's comment survives the dispatcher's next write", async () => {
     const order = await dispatcherStore.create(validInput(), { parent: "boss" });
     await dispatcherStore.transition(order.id, "working", { childId: "kid" });
     const file = join(dispatcherStore.dir, `${order.id}.json`);
-    await h.call("order_comment", { order_file: file, kind: "question", body: "which branch?" }, "kid");
+    await h.call(
+      "order_comment",
+      { order_file: file, kind: "question", body: "which branch?" },
+      "kid",
+    );
     await h.call("order_comment", { order_id: order.id, kind: "answer", body: "main" }, "boss");
     const reloaded = await createOrderStore({ sessionId: "boss", base }).get(order.id);
     assert.deepEqual(
-      reloaded.comments.map(comment => `${comment.id}:${comment.kind}`),
+      reloaded.comments.map((comment) => `${comment.id}:${comment.kind}`),
       ["1:question", "2:answer"],
     );
     assert.equal(reloaded.state, "working");
@@ -658,14 +690,14 @@ test("a team task failure is written to the thread and does not roll the order b
     const warnings = [];
     const tools = new Map();
     const ctx = {
-      effect: factory => {
+      effect: (factory) => {
         factory();
         return () => {};
       },
       on: () => () => {},
-      tools: { register: tool => tools.set(tool.name, tool) },
-      agents: { get: id => ({ id }) },
-      get: name =>
+      tools: { register: (tool) => tools.set(tool.name, tool) },
+      agents: { get: (id) => ({ id }) },
+      get: (name) =>
         name === "agentTeams"
           ? {
               getTask: () => ({ id: "task-1", revision: 2, status: "in_progress" }),
@@ -681,10 +713,12 @@ test("a team task failure is written to the thread and does not roll the order b
     const store = createOrderStore({ sessionId: "boss", base });
     const order = await store.create({ ...validInput(), taskId: "task-1" }, { parent: "boss" });
     await store.transition(order.id, "working");
-    const result = await tools.get("order_state").execute(
-      { order_id: order.id, action: "abort", reason: "superseded" },
-      { agent: { id: "boss" } },
-    );
+    const result = await tools
+      .get("order_state")
+      .execute(
+        { order_id: order.id, action: "abort", reason: "superseded" },
+        { agent: { id: "boss" } },
+      );
     assert.equal(result.state, "aborted");
     const reloaded = await createOrderStore({ sessionId: "boss", base }).get(order.id);
     assert.match(reloaded.comments.at(-1).body, /not updated/);

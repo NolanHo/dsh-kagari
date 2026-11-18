@@ -584,6 +584,14 @@ window.__ModuleLoader__.load({
               risk: String(row.risk ?? existing.risk ?? ""),
               state: String(row.state ?? existing.state ?? "open"),
               unread: Number(row.unread ?? 0),
+              ...(Array.isArray(row.acceptance) ? { acceptance: row.acceptance.map(String) } : {}),
+              ...(typeof row.verdict === "string" ? { verdict: row.verdict } : {}),
+              comments: Array.isArray(row.comments)
+                ? row.comments.map((comment) => ({
+                    kind: String(comment.kind ?? "note"),
+                    body: String(comment.body ?? ""),
+                  }))
+                : existing.comments,
             });
           }
         }
@@ -660,6 +668,22 @@ window.__ModuleLoader__.load({
                   ),
             ),
             React.createElement("div", { style: { fontSize: "13px" } }, row.goal),
+            row.verdict === undefined
+              ? null
+              : React.createElement(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.8 } },
+                  `verdict: ${row.verdict}`,
+                ),
+            (row.acceptance ?? []).length === 0
+              ? null
+              : React.createElement(
+                  "div",
+                  { style: { fontSize: "12px", opacity: 0.85, display: "grid", gap: "2px" } },
+                  ...row.acceptance.map((line, index) =>
+                    React.createElement("div", { key: `${row.id}-a${index}` }, `• ${line}`),
+                  ),
+                ),
             row.comments.length === 0
               ? null
               : React.createElement(
