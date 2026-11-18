@@ -74,4 +74,5 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 - [Watchdog](mechanisms/watchdog.md)
 - [等待与定时](mechanisms/waiting-and-scheduling.md)
 - [上下文与压缩](mechanisms/context-and-compaction.md)
+- [协作与开发流程](mechanisms/collaboration.md)
 - [仓库布局](repo-layout.md)
