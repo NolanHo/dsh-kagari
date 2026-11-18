@@ -116,7 +116,7 @@ test("loads the kagari preset definition from the YAML sources", () => {
   assert.doesNotMatch(text, /backgroundMode/);
 });
 
-test("resolves the local discipline and read plugins to existing files", () => {
+test("resolves the local constitution, discipline, and read plugins to existing files", () => {
   const preset = loadPreset();
   const local = [];
   const walk = (rows) => {
@@ -126,8 +126,9 @@ test("resolves the local discipline and read plugins to existing files", () => {
     }
   };
   walk(preset.plugins);
-  assert.equal(local.length, 16);
+  assert.equal(new Set(local).size, local.length, "a plugin row is listed twice");
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url);
+  assert.ok(local.some((url) => url.endsWith("/plugins/constitution/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/discipline/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/team-compaction/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-review/index.js")));

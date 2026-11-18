@@ -45,7 +45,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造 |
 | `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                   |
 | [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                   |
-| `nolanho-harness`                                        | 角色 prompt 与技能正文所在仓库；kagari 只挂表面，不携带正文                                |
+| `nolanho-harness`                                        | 角色 prompt 与技能正文所在仓库；kagari 只解析角色路径，宪法正文随包自带（见「宪法层」）    |
 
 机制的总体分层、ownership 和运行时数据流见
 [docs/architecture.md](../../docs/architecture.md)：
@@ -77,7 +77,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 | 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
 | ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-discipline` + `delegation.waitByDefault`                            |
+| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-constitution` + `kagari-discipline` + `delegation.waitByDefault`    |
 | 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission、wake 账本                                  |
 | 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
 | 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
@@ -110,6 +110,23 @@ flowchart TB
 | `wait_for`      | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
 
 结算重复时以收割为准：当 `subagent_read` 真正返回某个 child，它那条重复的宿主通知会被移除。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
+
+## 宪法层
+
+preset 注入两条政策型 section，按 `order` 升序组装；这两条的顺序常量在 `presets/kagari/plugins/lib/sections.js`，工具提示段（例如 `tool:web_search`）的 order 仍来自宿主 slot：
+
+| 段       | section name          | 职责                                                                              |
+| -------- | --------------------- | --------------------------------------------------------------------------------- |
+| 宪法     | `kagari:constitution` | 可移植的共性：原则、硬 Gate、协作与委派政策、编辑与产物落位、部署验证、任务路由表 |
+| 调度纪律 | `kagari:discipline`   | 调度机制：异步优先、等待上限、后台任务观测、工具面                                |
+
+每一节内部的小节清单以插件正文为准，`tests/constitution.test.mjs` 的锚点表逐个守住它们。
+
+宪法随包发布，所以每个 kagari 会话（主会话与子代理、任意 workspace）都常驻持有，不依赖本机是否部署了全局 `AGENTS.md`。
+
+**它不装什么**：本机绝对路径、私有知识库、外部账号与服务、默认语言、包管理器与工具别名——这些属于 workspace 指令。`tests/constitution.test.mjs` 按形状守这条边界（路径、endpoint、端口、账号名、CJK、字节预算）。
+
+**跨引用单向**：常驻层可以指向 skill，skill 之间不互相指路；路由的唯一 home 是宪法里的 `Workflow routing` 表。
 
 ## 调度准则
 
@@ -184,6 +201,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
 - 角色 prompt 与技能正文在 `nolanho-harness`，本仓库只解析路径。
+- **宪法正文在本仓库**：`kagari:constitution` 是可移植层，不从 `nolanho-harness` 取正文（见「宪法层」）；角色 prompt 与技能正文仍只存在于该仓库。
 
 ## 边界与未实现
 

@@ -20,7 +20,7 @@ kagari 的调度面不是这一组：
 spawn / send_message / subagent_read / interrupt / list
 ```
 
-如果直接启用 Team，模型会同时收到两套不匹配的指令。kagari 不注册独立的 Team policy；Team 规则是 `kagari:discipline` 的条件段落，根 Session 开启 Team 时随调度纪律一起组装，关闭时不出现。这样只有一份宪法，Team 规则使用 kagari 的真实工具面，并说明任务板和结算的关系。
+如果直接启用 Team，模型会同时收到两套不匹配的指令。kagari 不注册独立的 Team policy；Team 规则是 `kagari:discipline` 的条件段落，根 Session 开启 Team 时随调度纪律一起组装，关闭时不出现。这样 Team 规则只有一份，使用 kagari 的真实工具面，并说明任务板和结算的关系。
 
 Team service、任务表 schema 和 Web 任务板仍然由 DSH 提供；kagari 只增加绑定、纪律和 compaction context。
 

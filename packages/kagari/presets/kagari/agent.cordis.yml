@@ -38,6 +38,9 @@
   config:
     maxBytes: 65536
 
+- id: kagari-constitution
+  name: ./plugins/constitution/index.js
+
 - id: kagari-discipline
   name: ./plugins/discipline/index.js
 

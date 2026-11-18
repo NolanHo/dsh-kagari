@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  apply,
+  constitutionText,
+  inject,
+  name,
+} from "../presets/kagari/plugins/constitution/index.js";
+import {
+  apply as applyDiscipline,
+  disciplineText,
+} from "../presets/kagari/plugins/discipline/index.js";
+import { SECTION_ORDER } from "../presets/kagari/plugins/lib/sections.js";
+import { findSibling } from "./paths.mjs";
+
+function section(register) {
+  let registered;
+  register({
+    effect(run) {
+      run();
+      return () => {};
+    },
+    systemPrompt: {
+      section(config) {
+        registered = config;
+      },
+    },
+  });
+  return registered;
+}
+
+/** Split the prompt text into heading → body blocks. */
+function blocks(source) {
+  const found = new Map();
+  const headings = [...source.matchAll(/^(#{1,2}) (.+)$/gm)].filter(
+    (heading) => (source.slice(0, heading.index).match(/```/g)?.length ?? 0) % 2 === 0,
+  );
+  for (const [index, heading] of headings.entries()) {
+    const start = heading.index + heading[0].length;
+    const end = index + 1 < headings.length ? headings[index + 1].index : source.length;
+    found.set(heading[2].trim(), source.slice(start, end).trim());
+  }
+  return found;
+}
+
+/** Parse the routing table into trigger → skill rows. */
+function routes(source) {
+  const rows = new Map();
+  for (const line of source.split("\n")) {
+    if (!line.startsWith("|") || !line.endsWith("|")) continue;
+    const cells = line
+      .split("|")
+      .slice(1, -1)
+      .map((cell) => cell.trim());
+    if (cells.length !== 2 || cells[0] === "Trigger" || cells[0] === "---") continue;
+    rows.set(cells[0], cells[1]);
+  }
+  return rows;
+}
+
+/** Skill names named in the routing table's skill column. */
+function routedSkills(source) {
+  const found = new Set();
+  for (const skill of routes(source).values()) {
+    for (const [, name] of skill.matchAll(/`([a-z][a-z-]*)`/g)) found.add(name);
+  }
+  return [...found];
+}
+
+/**
+ * Every language name the platform can display.
+ *
+ * The two-letter codes cover the common BCP-47 tags; filtering out codes the
+ * platform echoes back keeps the list to real names.
+ */
+function languageNames() {
+  const display = new Intl.DisplayNames(["en"], { type: "language" });
+  const names = new Set();
+  for (let first = 97; first <= 122; first += 1) {
+    for (let second = 97; second <= 122; second += 1) {
+      const code = String.fromCharCode(first, second);
+      const name = display.of(code);
+      if (name === undefined || name.toLowerCase() === code) continue;
+      if (!/^[A-Za-z][A-Za-z -]*$/.test(name)) continue;
+      names.add(name.toLowerCase());
+    }
+  }
+  return [...names];
+}
+
+const text = constitutionText();
+
+test("registers the constitution ahead of the scheduler discipline", () => {
+  const registered = section(apply);
+  assert.equal(name, "kagari-constitution");
+  assert.deepEqual(inject, ["systemPrompt"]);
+  assert.equal(registered.name, "kagari:constitution");
+  assert.equal(registered.order, SECTION_ORDER.constitution);
+  assert.equal(typeof registered.text, "function", "the section reads the live text");
+  assert.equal(registered.text(), constitutionText());
+
+  const discipline = section(applyDiscipline);
+  assert.equal(discipline.order, SECTION_ORDER.discipline);
+  assert.ok(
+    SECTION_ORDER.constitution < SECTION_ORDER.discipline,
+    "policy precedes the scheduler mechanics it constrains",
+  );
+});
+
+test("every section carries its load-bearing rule", () => {
+  const bodies = blocks(text);
+  const anchors = {
+    "kagari constitution": [/ships with the preset/i, /portable layer/i],
+    "Scope and precedence": [/Host-enforced policy/i, /never repeal a rule/i],
+    "Evidence and honesty": [
+      /passing linter is not runtime behavior/i,
+      /token usage or context pressure/i,
+      /estimate human time/i,
+    ],
+    "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
+    "Editing and artifacts": [
+      /parser, AST query, or language server/i,
+      /never dropped beside the source file/i,
+    ],
+    "Working with the user": [
+      /runs to completion or to a real blocker/i,
+      /Never close a turn by asking whether to continue/i,
+    ],
+    Collaboration: [/enters collaboration mode/i, /questions never reach the user verbatim/i],
+    "Hard gates": [/explicit authorization/i, /`rm -rf \/`/i, /`killall`/i],
+    "Project scope": [/repository root, toolchain, package manager/i, /never overrides/i],
+    "Shell and processes": [/non-interactive commands/i, /recursive\s+`find`/i],
+    Currency: [/official documentation/i, /installed version/i],
+    "Deployment verification and test isolation": [
+      /read-only/i,
+      /isolated instance/i,
+      /belongs to the owner/i,
+    ],
+    Delegation: [
+      /one level deep/i,
+      /Heavy shared resources/i,
+      /persona and skill text are not loaded automatically/i,
+    ],
+    "Workflow routing": [/Load the skill before acting/i, /not a blocker/i],
+  };
+
+  assert.deepEqual(
+    [...bodies.keys()].sort(),
+    Object.keys(anchors).sort(),
+    "every heading needs an anchor set, and every anchor set needs its heading",
+  );
+  for (const [heading, patterns] of Object.entries(anchors)) {
+    // Prompt lines are hard-wrapped, so match against a single-line projection.
+    const body = bodies.get(heading).replace(/\s+/g, " ");
+    for (const pattern of patterns) {
+      assert.match(body, pattern, `section "${heading}" lost its rule: ${pattern}`);
+    }
+  }
+});
+
+test("keeps the hard gates enforceable", () => {
+  assert.match(text, /`rm -rf \/`/);
+  assert.match(text, /`chmod -R 777 \/`/);
+  assert.match(text, /no `pkill`, no `killall`/);
+  assert.match(text, /SIGTERM/);
+  assert.match(text, /`kill -9 <PID>`/);
+  assert.match(text, /names the exact target and operation/i);
+});
+
+test("routes each trigger to its skill, one row per pair", () => {
+  assert.deepEqual(Object.fromEntries(routes(text)), {
+    "Software development: writing or changing code": "`dev-sop`",
+    "Locating files, definitions, or references; syntax-aware rewrite": "`code-search`",
+    "Private facts, documentation, or memory writes": "the runtime's memory skill",
+    "Any search, fact check, or page read": "`search-sop`",
+    "Dispatching subagents or splitting work": "`combined-fleet`",
+    "Hard, repeated, or non-converging problems; analysis with a decision": "`collective-intel`",
+    "Work records, staged reports, handover": "`secretary`",
+    "Long replies, documents, outward artifacts": "`expression`",
+    "Git, commit, branch, PR, review": "`git-workflow`",
+    "Credentials or secrets in a command": "`secrets`",
+    "Unknown skill choice, or a specialist domain": "`skill-search`",
+  });
+});
+
+test(
+  "routes only to skills the sibling harness actually ships",
+  { skip: !existsSync(findSibling("nolanho-harness")) },
+  () => {
+    const skillsRoot = join(findSibling("nolanho-harness"), "skills");
+    for (const skill of routedSkills(text)) {
+      assert.ok(
+        existsSync(join(skillsRoot, skill, "SKILL.md")),
+        `routing table names an unknown skill: ${skill}`,
+      );
+    }
+  },
+);
+
+test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
+  assert.doesNotMatch(
+    text,
+    /(?:^|[\s`(])\/(?:root|home|data|etc|usr|opt|srv|var|tmp|mnt|Users)\//m,
+    "an absolute host path leaked into the shipped prompt",
+  );
+  assert.doesNotMatch(
+    text,
+    /(?:localhost|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]|::1)/i,
+    "a loopback endpoint leaked",
+  );
+  assert.doesNotMatch(text, /:\d{2,5}\b/, "a concrete port leaked");
+  assert.doesNotMatch(text, /\bport\s+\d{2,5}\b/i, "a concrete port leaked");
+  assert.doesNotMatch(text, /[\u4e00-\u9fff]/, "prompt text must not carry CJK characters");
+
+  // Ask the platform for every language name instead of enumerating a few: a
+  // hand-picked list passes the next language somebody injects (Arabic, Hindi,
+  // Finnish, Latin …) and the gate would be decorative.
+  for (const language of languageNames()) {
+    assert.ok(
+      !new RegExp(`\\b${language}\\b`, "i").test(text),
+      `a language preference leaked into the prompt: ${language}`,
+    );
+  }
+
+  // Owner accounts, private services, and machine-specific toolchains stay in
+  // the workspace instructions, so the case-insensitive match covers both the
+  // capitalized name and any lowercase route.
+  const lowered = text.toLowerCase();
+  for (const token of [
+    "kanon",
+    "nolanho",
+    "feishu",
+    "lark",
+    "codex",
+    "claude",
+    "deepseek",
+    "mise",
+    "justfile",
+    "pnpm",
+    "yarn",
+    "note.py",
+    "~/.dsh",
+  ]) {
+    assert.ok(!lowered.includes(token), `constitution leaked owner-specific token: ${token}`);
+  }
+});
+
+test("keeps a byte budget so workspace rules cannot creep back in", () => {
+  const bytes = Buffer.byteLength(text);
+  assert.ok(bytes <= 13312, `constitution grew to ${bytes} bytes; move detail into a skill`);
+});
+
+test("assembled preset sections name only references the deployment resolves", () => {
+  for (const [label, body] of [
+    ["constitution", text],
+    ["discipline", disciplineText(false)],
+  ]) {
+    // Role bodies live in the harness generator repository, not in the deployed
+    // skill tree, so a bare `subagents/...` path cannot be opened at runtime.
+    assert.doesNotMatch(body, /subagents\/README\.md/, `${label} points at an unreadable path`);
+  }
+});

@@ -7,6 +7,7 @@
 
 import { INTERACTION_GUIDANCE } from "../lib/brief.js";
 import { getWaitByDefault } from "../lib/delegation.js";
+import { SECTION_ORDER } from "../lib/sections.js";
 
 export const name = "kagari-discipline";
 
@@ -22,24 +23,15 @@ const TEXT = [
   "",
   // 中文：每个 session 工具的具体契约在其 description 中；读那里，不要读这里的摘要。
   //
-  // 指令优先级：
-  // 1. Host 强制策略（sandbox、approval、permissions、tool schemas）是权威，文本不能覆盖。
-  // 2. 活跃的 mode section（例如 plan mode）覆盖冲突的通用执行指导；不存在时使用普通 KAGARI 纪律。
-  // 3. KAGARI discipline 负责调度策略；具体工具机制和参数来自 tool description/schema。
-  // 4. Workspace、role、MCP 等 scoped instructions 在其范围内生效，但不能覆盖 1–3。
-  // 5. 如果仍有冲突，报告 CONFLICT: 并列出双方来源，不要静默选择。
-  "## Instruction precedence",
+  // 中文：优先级阶梯只有一处 home——kagari:constitution 的 Scope and precedence
+  // （它在 order 上先于本节组装）。本节只补充自己独占的事实：本节讲调度机制，
+  // 具体工具参数来自 tool description/schema；冲突按宪法的规则上报，不静默选择。
+  "## What this layer owns",
   "",
-  "1. Host-enforced policy (sandbox, approvals, permissions, and tool schemas)",
-  "   is authoritative; prose cannot override it.",
-  "2. An active mode section, such as plan mode, overrides conflicting general",
-  "   execution guidance; when it is absent, the normal kagari discipline applies.",
-  "3. KAGARI discipline owns scheduler policy; exact tool mechanics and",
-  "   arguments come from the tool description/schema.",
-  "4. Workspace, role, MCP, and other scoped instructions apply within their",
-  "   scope but do not override 1–3.",
-  "5. If a conflict remains, report `CONFLICT:` with both sources instead of",
-  "   silently choosing.",
+  "The constitution owns policy, precedence, and conflict handling. This",
+  "section adds only what the scheduler layer owns: exact tool arguments come",
+  "from the tool description and schema, and a remaining conflict is reported",
+  "as `CONFLICT:` with both sources instead of being chosen silently.",
   "",
   // 中文：工作纪律。
   // - 异步优先：spawn 或后台任务后，继续做不依赖结果的工作；只有下一步真正依赖结果时才取回。
@@ -160,15 +152,15 @@ const TEXT = [
   "",
   // 中文：委托 brief。
   // - 按 combined-fleet 组织每个 brief（六个字段加上 global、intent、interaction 视图）；
-  //   subagents/README.md 是承载方指南。若该 skill 不可用，退化为 GLOBAL GOAL（原样任务）、
+  //   combined-fleet 同时是承载方指南。若该 skill 不可用，退化为 GLOBAL GOAL（原样任务）、
   //   ACCEPTANCE（可验证完成的标准）、CONSTRAINTS（隐含限制和非目标）、SCOPE（拥有和不可触碰的
   //   范围），并带上每个 brief 必须有的升级条款：
   // - INTERACTION: 见下方 INTERACTION_GUIDANCE。
   "## Delegation brief",
   "",
   "Shape every brief per `combined-fleet` (six fields plus the global, intent and",
-  "interaction views); `subagents/README.md` is the carrier-side guide. If that",
-  "skill is unavailable, fall back to `GLOBAL GOAL` (the task, verbatim),",
+  "interaction views), which is also the carrier-side guide. If that skill is",
+  "unavailable, fall back to `GLOBAL GOAL` (the task, verbatim),",
   "`ACCEPTANCE` (what makes the deliverable verifiably done), `CONSTRAINTS`",
   "(implicit limits and non-goals), `SCOPE` (owned, and must-not-touch), plus the",
   "escalation clause every brief must carry:",
@@ -357,8 +349,9 @@ export function apply(ctx) {
   ctx.effect(
     () =>
       ctx.systemPrompt.section({
+        // 中文：顺序来自 plugins/lib/sections.js——调度纪律排在宪法之后。
         name: "kagari:discipline",
-        order: 1,
+        order: SECTION_ORDER.discipline,
         text: (context = {}) => disciplineText(getWaitByDefault(), teamEnabled(ctx, context.agent)),
       }),
     "kagari-discipline.section()",

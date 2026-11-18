@@ -3,6 +3,7 @@ import test from "node:test";
 import { apply, disciplineText, inject, name } from "../presets/kagari/plugins/discipline/index.js";
 import { INTERACTION_GUIDANCE } from "../presets/kagari/plugins/lib/brief.js";
 import { resetWaitByDefault, setWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
+import { SECTION_ORDER } from "../presets/kagari/plugins/lib/sections.js";
 
 function section() {
   let registered;
@@ -55,7 +56,7 @@ test("registers one scheduler-discipline prompt section", () => {
   assert.equal(name, "kagari-discipline");
   assert.deepEqual(inject, ["systemPrompt"]);
   assert.equal(registered.name, "kagari:discipline");
-  assert.equal(registered.order, 1);
+  assert.equal(registered.order, SECTION_ORDER.discipline);
   assert.equal(typeof registered.text, "function", "posture is resolved at assembly time");
   assert.ok(registered.text().length > 0);
 });
@@ -89,17 +90,15 @@ test("reads the caller's Team mode at assembly time", () => {
   assert.doesNotMatch(enabled.text(), /## Team coordination/i);
 });
 
-test("states the instruction precedence", () => {
+test("states what the scheduler layer owns", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
-  assert.match(text, /# Instruction precedence/i);
-  assert.match(text, /Host-enforced policy .* authoritative/i);
-  assert.match(
-    text,
-    /An active mode section, such as plan mode, overrides conflicting general execution guidance/i,
-  );
-  assert.match(text, /exact tool mechanics and arguments come from the tool description\/schema/i);
-  assert.match(text, /report `CONFLICT:` with both sources/i);
+  assert.match(text, /# What this layer owns/i);
+  // The ladder itself lives in kagari:constitution; this section only names
+  // what the scheduler layer adds on top of it.
+  assert.match(text, /The constitution owns policy, precedence, and conflict handling/i);
+  assert.match(text, /exact tool arguments come from the tool description and schema/i);
+  assert.match(text, /`CONFLICT:` with both sources/i);
 });
 
 test("leaves child collection mechanics to the tool descriptions", () => {

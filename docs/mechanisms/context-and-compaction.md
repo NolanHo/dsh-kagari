@@ -6,7 +6,7 @@
 
 - Session events 记录 turn、step、user message、assistant message、tool call/result、inbox splice 和 terminal reason。
 - Projection 重建实时读视图，不另造一份日志。
-- Context assembly 和 prompt section 属于宿主 seam；kagari 增加 preset 的 persona 和 discipline section。
+- Context assembly 和 prompt section 属于宿主 seam；kagari 增加 preset 的 persona 与提示词 section（清单见 [kagari README](../../packages/kagari/README.md) 的「宪法层」）。
 
 ## 压缩
 

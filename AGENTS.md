@@ -50,12 +50,12 @@ each package's `lib/` and are not committed.
 
 - Keep changes inside the package that owns the behavior.
 - **Prompt surfaces carry Chinese comments.** When adding or changing a
-  model-visible prompt source in this repository — the `kagari-discipline`
-  text, plan-mode `section:` overlays, or tool descriptions — add or update
-  adjacent Chinese comments that translate or explain each block. Keep the
-  prompt text itself English, update the comments with the prompt text, and
-  never let comments enter the assembled prompt. The discipline plugin is the
-  reference implementation.
+  model-visible prompt source in this repository — the `kagari-constitution`
+  or `kagari-discipline` text, plan-mode `section:` overlays, or tool
+  descriptions — add or update adjacent Chinese comments that translate or
+  explain each block. Keep the prompt text itself English, update the comments
+  with the prompt text, and never let comments enter the assembled prompt. The
+  discipline plugin is the reference implementation.
 - Update the package README and the repository spec when a package boundary or
   command changes.
 - When a package directory moves, update every profile `link:` path, bundle
