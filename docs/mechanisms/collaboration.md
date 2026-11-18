@@ -74,12 +74,12 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 
 ## 改哪一层、跑什么门禁
 
-| 想改的东西                      | 改这里                                         | 门禁                                                                |
-| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------- |
+| 想改的东西                      | 改这里                                                         | 门禁                                                                |
+| ------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------- |
 | 原则、硬 Gate、载体判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
 | 调度机制、等待姿态、任务板驱动  | `packages/kagari/presets/kagari/plugins/discipline/index.js`   | 同上                                                                |
-| 交付形态、brief、波次、会诊     | `nolanho-harness` 的 `skills/delivery/`        | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
-| 开发流程与领域细则              | `nolanho-harness` 的 `skills/dev-sop/`         | 同上                                                                |
+| 交付形态、brief、波次、会诊     | `nolanho-harness` 的 `skills/delivery/`                        | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
+| 开发流程与领域细则              | `nolanho-harness` 的 `skills/dev-sop/`                         | 同上                                                                |
 
 宪法与技能正文都有测试锚点：改条款要同步改锚点，否则测试会红——这是刻意的，锚点表本身就是「这条规则还在」的台账。
 
