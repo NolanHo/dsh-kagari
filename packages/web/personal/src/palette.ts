@@ -157,7 +157,7 @@ function tokenBlock(): string {
  * @returns the stylesheet text, safe to embed in a `<style>` element.
  */
 export function deploymentStyle(): string {
-  return `/* dsh-deployment-skin: the dusk-blue deployment palette and the
+  return `/* dsh-web-personal: the dusk-blue deployment palette and the
    reduced-motion default. The boot script marks the root before any bundle
    loads; an opt-out page carries no marker and renders upstream's theme. */
 ${MARKER},

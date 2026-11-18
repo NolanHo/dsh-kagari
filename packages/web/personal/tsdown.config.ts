@@ -1,11 +1,11 @@
 /**
- * tsdown build for dsh-deployment-skin:
+ * tsdown build for dsh-web-personal:
  * - lib/index.js — the node half (ESM): a cordis plugin row that contributes
  *   the palette stylesheet and the pre-plugin boot script to every index
  *   render, and exists so the client-modules host scan composes this
  *   package's `dsh.client` declaration into the web boot graph.
  * - lib/client.js — the browser half: a CJS closure registered with
- *   window.__ModuleLoader__.load({ id: 'dsh-deployment-skin', factory }). It
+ *   window.__ModuleLoader__.load({ id: 'dsh-web-personal', factory }). It
  *   has no platform module dependencies at all; the theme service arrives
  *   through Cordis injection, so the purity gate fails the build if any
  *   `@deepseek-ai/*` value import enters the bundle (type-only imports are
@@ -22,7 +22,7 @@ const CLIENT_EXTERNALS: readonly string[] = [];
 
 /** Client-bundle purity gate: no upstream value import may enter the bundle. */
 const purityGate = {
-  name: "dsh-deployment-skin-client-purity",
+  name: "dsh-web-personal-client-purity",
   resolveId(source: string) {
     if (NODE_BUILTINS.has(source)) {
       throw new Error(
@@ -61,7 +61,7 @@ const client: UserConfig = {
   plugins: [purityGate],
   outputOptions: {
     entryFileNames: "client.js",
-    banner: 'window.__ModuleLoader__.load({ id: "dsh-deployment-skin", factory: (require) => {',
+    banner: 'window.__ModuleLoader__.load({ id: "dsh-web-personal", factory: (require) => {',
     footer: "return module.exports; } });",
     intro: "var module = { exports: {} }; var exports = module.exports;",
     codeSplitting: false,

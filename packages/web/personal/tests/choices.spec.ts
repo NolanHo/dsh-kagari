@@ -73,9 +73,9 @@ describe("client activation", () => {
     vi.stubGlobal("localStorage", new MemoryStorage());
     const { ctx, overrideTokens, setTheme, labels } = bench();
     apply(ctx);
-    expect(overrideTokens).toHaveBeenCalledWith("deployment-skin", DEPLOYMENT_TOKENS);
+    expect(overrideTokens).toHaveBeenCalledWith("web-personal", DEPLOYMENT_TOKENS);
     expect(setTheme).toHaveBeenCalledWith("dark");
-    expect(labels).toEqual(["dsh-deployment-skin: palette tokens"]);
+    expect(labels).toEqual(["dsh-web-personal: palette tokens"]);
   });
 
   it("leaves the theme untouched when the reader opted out", () => {

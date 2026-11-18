@@ -1,6 +1,6 @@
-# dsh-deployment-skin
+# dsh-web-personal
 
-DSH Web 的「部署皮肤」：把黄昏蓝 palette（dusk-blue）和「默认关闭动效」这两项**部署级默认值**做成一个独立插件。
+DSH Web 的个人表现层：黄昏蓝 palette、默认关闭动效，以及可显式挂载的前置代理认证旁路。
 
 它替代 fork 里原先写死的三块代码：
 
@@ -13,7 +13,7 @@ fork 里只剩通用的「插件可注入」能力，具体配色与动效策略
 ## 它做什么
 
 - **第一帧就是部署配色**：host 半在每个 index 页面的 `<head>` 注入一段 `<style>`，在 `<body>` 开头注入一段 classic script；脚本在任何 bundle 加载前给 `<html>` 打上 `data-dsh-theme="harbor"` 与 `data-reduce-motion`，样式表只认这两个标记，因此首帧就带配色、也不会播放入场动画。
-- **theme 服务同步**：client 半注入 `theme`，激活时把同一张 palette 表通过 `ctx.theme.overrideTokens('deployment-skin', tokens)` 叠加到当前主题上（每个 token 的 `light`/`dark` 都是同一个黄昏蓝值），并在读者没有主动退出部署主题时把基础配色切到 `dark`。
+- **theme 服务同步**：client 半注入 `theme`，激活时把同一张 palette 表通过 `ctx.theme.overrideTokens('web-personal', tokens)` 叠加到当前主题上（每个 token 的 `light`/`dark` 都是同一个黄昏蓝值），并在读者没有主动退出部署主题时把基础配色切到 `dark`。
 - **默认关动效**：`data-reduce-motion` 只把动画压缩成一步完成（`animation-duration: 1ms !important; animation-iteration-count: 1 !important`），**不动** `transition-duration`——右侧栏的 panel 机制会把「所有 transition 都是 1ms」判定为不可用。
 - **fork 的 boot patch 不再需要**：原先 `AppWebEntry` 构造函数里的 `applyReduceMotion(document.documentElement, location.search)` 与 `applyTheme(document.documentElement, location.search)` 由注入脚本在 bundle 加载前等价完成，两个标记的写入顺序也与 fork 保持一致（先动效、后配色）。
 
@@ -64,10 +64,22 @@ palette 值只维护在 `src/palette.ts` 的 `DEPLOYMENT_PALETTE` 一处；样�
 ## 安装
 
 ```sh
-dsh plugin --profile web add link:/path/to/packages/deployment-skin
+dsh plugin --profile web add link:/path/to/packages/web/personal
 ```
 
 profile bundle 变化后重启 dsh；之后只改 client 半刷新页面即可。卸载插件即恢复上游配色与动效。
+
+## 认证旁路子路径
+
+`dsh-web-personal/auth-bypass` 是独立的 host-only 子路径，**不会被包的 bundle patch 自动挂载**。仅在监听器绑定 loopback、前置代理已经认证每个请求时，显式加入 profile patch：
+
+```yaml
+- insert:
+    - id: web-auth-bypass
+      name: "dsh-web-personal/auth-bypass"
+```
+
+它注入 `connection`，把 401 认证拒绝转给已有的 owner browser peer；Host/Origin fence 仍然先执行。没有前置认证边界时不要启用它。
 
 ## 开发
 

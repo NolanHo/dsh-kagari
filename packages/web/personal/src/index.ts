@@ -1,5 +1,5 @@
 /**
- * Host half of dsh-deployment-skin.
+ * Host half of dsh-web-personal.
  *
  * Each index render receives two rows, in this order:
  * 1. a `style` row with the dusk-blue palette (gated on
@@ -18,7 +18,7 @@ import { deploymentBootScript } from "./boot.ts";
 import { deploymentStyle } from "./palette.ts";
 
 /** Plugin name; the bundle patch mounts this row. */
-export const name = "dsh-deployment-skin";
+export const name = "dsh-web-personal";
 
 /**
  * Contribute the deployment stylesheet and the pre-plugin boot script to

@@ -1,5 +1,5 @@
 /**
- * Browser half of dsh-deployment-skin.
+ * Browser half of dsh-web-personal.
  *
  * The host half already marked the root before any bundle loaded; this half
  * carries the same choices into the live theme service: it stacks the
@@ -73,8 +73,8 @@ export function apply(ctx: DeploymentSkinContext): void {
   });
   if (choice.theme === "default") return;
   ctx.effect(
-    () => ctx.theme.overrideTokens("deployment-skin", DEPLOYMENT_TOKENS),
-    "dsh-deployment-skin: palette tokens",
+    () => ctx.theme.overrideTokens("web-personal", DEPLOYMENT_TOKENS),
+    "dsh-web-personal: palette tokens",
   );
   ctx.theme.setTheme("dark");
 }

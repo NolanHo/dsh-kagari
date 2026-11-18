@@ -6,7 +6,7 @@
  * owner browser peer.
  */
 
-export const name = "dsh-web-auth-bypass";
+export const name = "dsh-web-personal/auth-bypass";
 
 export const inject = ["connection"];
 
@@ -43,6 +43,6 @@ export function apply(ctx) {
       if (connection.authenticatedUrl === authenticatedUrl)
         connection.authenticatedUrl = originalAuthenticatedUrl;
     },
-    "web-auth-bypass: restore connection authentication",
+    "web-personal/auth-bypass: restore connection authentication",
   );
 }
