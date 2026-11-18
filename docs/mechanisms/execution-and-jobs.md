@@ -1,71 +1,59 @@
-# Execution and jobs
+# 执行与 job
 
-Execution and jobs are separate concepts:
+执行和 job 是两件事：
 
-- an **execution surface** runs a process;
-- a **job** owns the lifecycle and observation of a long-running execution.
+- **执行面**负责跑一个进程；
+- **job** 负责长任务的生命周期和观察。
 
-A job is not “a bash job” or “a python job”. Any tool that registers work with
-`ctx.jobs` gets the same read, wait, kill, and completion behavior.
+Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的执行，都得到同一套 read、wait、kill 和 completion 行为。
 
-## Execution surfaces
+## 执行面
 
-| Surface           | Role                                                             |
-| ----------------- | ---------------------------------------------------------------- |
-| `bash`            | DSH's native shell tool; foreground or promoted background       |
-| `python` / `node` | kagari runner; writes a durable scratch script, then executes it |
-| `shellout`        | out-of-process host execution package                            |
-| `rexec`           | remote execution surface                                         |
+| 执行面            | 角色                                                |
+| ----------------- | --------------------------------------------------- |
+| `bash`            | DSH 原生 shell 工具；前台执行或提升为后台           |
+| `python` / `node` | kagari runner；先把脚本落到 durable scratch，再执行 |
+| `shellout`        | out-of-process 宿主执行包                           |
+| `rexec`           | 远程执行面                                          |
 
-The python/node runner writes under the DSH home's scratch directory, never in
-the working tree. A foreground call is bounded; `background: true` routes the
-process through the jobs registry.
+python/node runner 把脚本写在 DSH home 的 scratch 目录，不写进工作区。前台调用有超时；`background: true` 会把进程交给 jobs registry。
 
-## Job lifecycle
+## Job 生命周期
 
 ```text
 tool call
-  → foreground, or background registration
+  → 前台执行，或后台注册
   → ctx.jobs.start / registered
   → output / progress / wait
-  → settle (producer, kill, teardown)
-  → host completion notice
+  → settle（producer、kill、teardown）
+  → 宿主 completion notice
 ```
 
-`job_output`, `job_kill`, and the wait path belong to the host job tools. The
-job record is the authoritative handle; a model does not need a second registry.
+`job_output`、`job_kill` 和等待路径属于宿主 job 工具。job record 是权威 handle，模型不需要第二套 registry。
 
-## What kagari adds
+## kagari 增加的部分
 
-- **Admission** before execution: forbidden commands fail without running;
-  held commands register a job that waits for `job_bypass` or expires.
-- **Runner**: python/node dependency and scratch-file handling.
-- **Wait reporting**: `job_output(wait: true)` has an explicit cap and reports
-  the job's own runtime instead of pretending the wait equals the job.
-- **Watchdog**: stopped, overdue, and attention reminders. This policy never
-  replaces the host completion notice.
+- **Admission**：执行前判定。forbidden 命令直接失败、不运行；held 命令注册一个 job，等待 `job_bypass` 或超时。
+- **Runner**：python/node 的依赖和 scratch 文件处理。
+- **Wait 报告**：`job_output(wait: true)` 有明确上限，并报告 job 自己的运行时长，而不是把等待时长当成 job 时长。
+- **Watchdog**：stalled、overdue、attention 提醒。它不替代宿主 completion。
 
 ## Completion
 
-The host `tool-jobs` listener sends the terminal notice. An idle owner receives
-a `followup` and wakes; a busy owner receives an `inject` for its next step. A
-notice already collected by a read or a live wait is not duplicated.
+宿主 `tool-jobs` 监听事件并发送终态通知。owner 空闲时收到 `followup` 并开新一轮；owner 忙碌时收到 `inject`，在下一步消费。已被 read 或 live wait 收走的 notice 不会重复。
 
-## The 10-minute horizon
+## 10 分钟边界
 
-`kagari-watchdog` caps job notification gaps at 10 minutes:
+`kagari-watchdog` 对 job 通知间隔设置 10 分钟上限：
 
-- 90 seconds without output → stalled;
-- 10 minutes elapsed → overdue;
-- 10 minutes without attention → attention floor.
+- 90 秒无输出 → stalled；
+- 运行 10 分钟 → overdue；
+- 10 分钟未被关注 → attention floor。
 
-Longer observation is not a reason to widen these values. Use a scheduled
-monitor (`monitor` policy / `schedule_*`) when the work genuinely needs
-hour-scale checks; use `expect` on a bash call only for a finite job whose
-expected lifetime is known.
+真正需要小时级观察时，不要放大这些值；使用显式 scheduled monitor（`monitor` policy / `schedule_*`）。有限长 job 可以用 bash 的 `expect` 声明预期时长。
 
-## Related
+## 相关文档
 
 - [Watchdog](watchdog.md)
-- [Waiting and scheduling](waiting-and-scheduling.md)
-- [Architecture](../architecture.md)
+- [等待与定时](waiting-and-scheduling.md)
+- [架构](../architecture.md)

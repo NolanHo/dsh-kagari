@@ -1,43 +1,35 @@
-# Context and compaction
+# 上下文与压缩
 
-Context is a separate plane from execution and delegation. The Session log is
-the durable source of truth; compaction is a policy over that log.
+上下文是独立于执行和委派的平面。Session log 是 durable 事实来源；compaction 是对这份日志的策略。
 
-## Durable context
+## Durable 上下文
 
-- Session events record turns, steps, user messages, assistant messages, tool
-  calls/results, inbox splices, and terminal reasons.
-- Projections reconstruct the live read view without inventing a second log.
-- Context assembly and prompt sections belong to the host seams; kagari adds
-  the preset's persona and discipline sections.
+- Session events 记录 turn、step、user message、assistant message、tool call/result、inbox splice 和 terminal reason。
+- Projection 重建实时读视图，不另造一份日志。
+- Context assembly 和 prompt section 属于宿主 seam；kagari 增加 preset 的 persona 和 discipline section。
 
-## Compaction
+## 压缩
 
-kagari uses `dsh-better-compact` in `goal` mode for automatic and manual
-compaction. The profile owns the model policy; the preset owns the goal context
-that a compaction summary must preserve.
+kagari 使用 `dsh-better-compact` 的 `goal` 模式，自动压缩和手动 `/compact` 使用同一套规则。profile 拥有 model policy；preset 负责确保 goal 上下文被保留。
 
-The deployment's current policy:
+当前部署策略：
 
-- 1M-window models trigger at 600,000 tokens;
-- the 1,048,576-token Gemini window uses the exact ratio for 600,000;
-- smaller windows keep their own policy;
-- usage is measured against the routed request's context window, not a global
-  ratio.
+- 1M 窗口模型在 600,000 tokens 触发；
+- 1,048,576 窗口的 Gemini 使用精确比例得到 600,000；
+- 小窗口模型使用自己的策略；
+- 计量基于当前路由请求的 context window，不是全局比例。
 
-Longer context policy belongs in the profile companion row, not in a plugin
-constant.
+更长的上下文策略属于 profile 的伴随行，不应该写成 plugin 常量。
 
-## Goal, plan, worklog
+## Goal、Plan、Worklog
 
-- `dsh-better-goal` owns the goal domain and the `/goal` command.
-- `plan` mode is a scheduler state; the owner's `/go` exits and authorizes.
-- `worklog` is append-only and is the owner's audit trail.
-- compaction carries the durable goal, todos, jobs, and children into
-  automatic and manual summaries in `goal` mode.
+- `dsh-better-goal` 拥有 goal 域和 `/goal` 命令。
+- plan mode 是 scheduler 状态；owner 的 `/go` 退出 plan 并授权执行。
+- worklog 是 append-only 的 owner 审计记录。
+- `goal` 模式的压缩会携带 durable goal、todos、jobs 和 children 进入自动/手动摘要。
 
-## Related
+## 相关文档
 
-- [Architecture](../architecture.md)
-- [Execution and jobs](execution-and-jobs.md)
-- [Repository layout](../repo-layout.md)
+- [架构](../architecture.md)
+- [执行与 job](execution-and-jobs.md)
+- [仓库布局](../repo-layout.md)

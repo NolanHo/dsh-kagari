@@ -1,81 +1,67 @@
-# Architecture
+# 架构
 
-This document is the map for the kagari repository. It separates what the
-DeepSeek Harness (DSH) host owns from what this preset composes, and gives each
-mechanism one home. Package details stay in package READMEs; decisions stay in
-`.agents/`.
+本文是 kagari 仓库的总览：哪些能力属于 DeepSeek Harness（DSH）宿主，哪些由本 preset 组合，以及每个机制应该写在哪里。包细节放在各包 README，决策记录放在 `.agents/`。
 
-![Architecture](diagrams/architecture.png)
+![架构图](diagrams/architecture.png)
 
-Editable source: [diagrams/architecture.drawio](diagrams/architecture.drawio)
+可编辑源文件：[diagrams/architecture.drawio](diagrams/architecture.drawio)
 
-## The short version
+## 一句话
 
-Agent behavior starts in the DSH **agent loop**. kagari does not fork or replace
-it. kagari is a preset that composes host seams and adds policy around them:
+Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替换它。kagari 是一个 preset，负责组合宿主 seam，并围绕这些 seam 增加策略：
 
-- the same `agent-loop`, `Session`, tools, LLM, and system-prompt seams;
-- the host `ctx.subagents`, `ctx.jobs`, and `ctx.schedule` services;
-- kagari-owned admission, execution wrappers, scheduler operations, wake
-  delivery, and watchdog policies.
+- 同一套 `agent-loop`、`Session`、工具、LLM、system prompt；
+- 宿主提供的 `ctx.subagents`、`ctx.jobs`、`ctx.schedule`；
+- kagari 自己的 admission、执行包装、调度操作、wake 投递和 watchdog 策略。
 
-That distinction is the main rule for reading the rest of the docs.
+这是阅读后续文档时最重要的边界。
 
-## Layers
+## 分层
 
-| Layer              | Owner                      | What lives here                                                                |
-| ------------------ | -------------------------- | ------------------------------------------------------------------------------ |
-| Kernel             | DSH                        | agent loop, turn/step, LLM requests, tool batches, inbox, cancellation, status |
-| Durable state      | DSH                        | Session log, projections, resume, settlement facts                             |
-| Capability seams   | DSH                        | `ctx.tools`, `ctx.systemPrompt`, `ctx.subagents`, `ctx.jobs`, `ctx.schedule`   |
-| Preset composition | kagari                     | host rows, prompt sections, model aliases, scheduler operations                |
-| Execution policy   | kagari + optional packages | admission, python/node runner, shellout, rexec                                 |
-| Delegation policy  | kagari + AgentPort         | spawn/read/control, settlement ledger, external providers                      |
-| Observation policy | kagari                     | job, subagent, progress watchdogs; completion remains host-owned               |
-| Context policy     | kagari + optional packages | compaction, goal, plan, worklog                                                |
+| 层          | 归属               | 内容                                                                         |
+| ----------- | ------------------ | ---------------------------------------------------------------------------- |
+| 内核        | DSH                | agent loop、turn/step、LLM 请求、tool batch、inbox、取消、status             |
+| 持久状态    | DSH                | Session log、projection、resume、settlement fact                             |
+| 能力 seam   | DSH                | `ctx.tools`、`ctx.systemPrompt`、`ctx.subagents`、`ctx.jobs`、`ctx.schedule` |
+| Preset 组合 | kagari             | host rows、prompt section、模型别名、调度操作                                |
+| 执行策略    | kagari + 可选包    | admission、python/node runner、shellout、rexec                               |
+| 委派策略    | kagari + AgentPort | spawn/read/control、settlement ledger、外部 provider                         |
+| 观察策略    | kagari             | job、subagent、progress watchdog；completion 仍归宿主                        |
+| 上下文策略  | kagari + 可选包    | compaction、goal、plan、worklog                                              |
 
-## Runtime flow
+## 运行时数据流
 
 ```text
-user message
-  → agent-loop turn
+用户消息
+  → agent-loop 开启 turn
   → tool call
-      ├─ execution surface (bash / python / node / shellout / rexec)
-      │    └─ long-running work becomes ctx.jobs
-      ├─ delegation (spawn / send_message / interrupt)
-      │    └─ native provider or AgentPort → child Agent + Session
-      └─ scheduler-owned wait (wait_for / schedule)
-  → session events
-  → completion notice, or a kagari watchdog reminder
-  → next turn / parent wake
+      ├─ 执行面（bash / python / node / shellout / rexec）
+      │    └─ 长任务进入 ctx.jobs
+      ├─ 委派（spawn / send_message / interrupt）
+      │    └─ native provider 或 AgentPort → child Agent + Session
+      └─ scheduler 等待（wait_for / schedule）
+  → Session events
+  → completion notice，或 kagari watchdog 提醒
+  → 下一轮 / 唤醒 parent
 ```
 
-The agent loop never reads kagari's watchdog state. kagari observes agent and
-session events and delivers notices back through the normal Agent API
-(`followup`, `inject`, or `subagent_read`).
+Agent loop 从不读取 kagari 的 watchdog 状态。kagari 观察 agent/session 事件，并通过正常的 Agent API 把 notice 投递回去（`followup`、`inject` 或 `subagent_read`）。
 
-## Ownership rules
+## Ownership 规则
 
-- **No kernel fork.** kagari does not edit DSH's agent loop or package internals.
-- **Package ids are public.** `dsh-kagari`, `dsh-agentport`, `dsh-hub`,
-  `dsh-web-search`, and the `kagari` preset id stay stable across directory
-  moves.
-- **Completion is authoritative.** A watchdog is a reminder, not a terminal
-  result.
-- **Execution ≠ jobs.** Bash, python, node, shellout, and rexec are execution
-  surfaces; `ctx.jobs` is the shared lifecycle for long-running execution.
-- **Subagents use the host seam.** Native and AgentPort children publish the
-  same durable Session events and settlement facts.
-- **One observation core.** job, subagent, and progress policies live under
-  `kagari-watchdog`; monitor is the explicit scheduler-backed exception.
-- **Time has three tools.** `wait_for`, `schedule_*`, and watchdog timers solve
-  different problems and must not be described as one mechanism.
+- **不 fork 内核。** kagari 不修改 DSH 的 agent loop 或包内部实现。
+- **包名是公开契约。** `dsh-kagari`、`dsh-agentport`、`dsh-hub`、`dsh-web-search` 和 preset id `kagari` 不随目录迁移变化。
+- **Completion 是终态权威。** watchdog 只是提醒，不负责决定终态。
+- **执行不等于 job。** bash、python、node、shellout、rexec 是执行面；`ctx.jobs` 是长任务共享的生命周期。
+- **Subagent 用宿主 seam。** native 和 AgentPort child 都产出同一套 durable Session 事件和 settlement fact。
+- **观察逻辑只有一个 core。** job、subagent、progress 三种 policy 都在 `kagari-watchdog` 下；monitor 是显式 scheduler-backed 的例外。
+- **时间有三种工具。** `wait_for`、`schedule_*`、watchdog timer 解决不同问题，不能当成一个机制写。
 
-## Read next
+## 继续阅读
 
-- [Execution and jobs](mechanisms/execution-and-jobs.md)
-- [Subagents](mechanisms/subagents.md)
+- [执行与 job](mechanisms/execution-and-jobs.md)
+- [Subagent](mechanisms/subagents.md)
 - [Watchdog](mechanisms/watchdog.md)
-- [Waiting and scheduling](mechanisms/waiting-and-scheduling.md)
-- [Context and compaction](mechanisms/context-and-compaction.md)
-- [Repository layout](repo-layout.md)
+- [等待与定时](mechanisms/waiting-and-scheduling.md)
+- [上下文与压缩](mechanisms/context-and-compaction.md)
+- [仓库布局](repo-layout.md)

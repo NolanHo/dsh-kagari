@@ -1,21 +1,19 @@
-# Repository layout
+# 仓库布局
 
-Status: accepted; flattened single-child package families on 2026-11-17.
+状态：已接受；2026-11-17 合并了只有一个子包的 family 目录。
 
-## Goal
+## 目标
 
-Keep the repository a conventional private pnpm workspace. The root is the
-repository boundary; every installable bundle or capability package owns its
-manifest, sources, assets, tests, and README. Package ids, preset ids, and
-bundle order remain public contracts; directory names describe roles, not
-duplicate package ids.
+保持标准的私有 pnpm workspace。根目录是仓库边界；每个可安装的 bundle 或 capability package 拥有自己的 manifest、源码、资产、测试和 README。
 
-## Tree
+包名、preset id 和 bundle 顺序是公开契约；目录名描述角色，不重复包名。
+
+## 目录树
 
 ```text
 packages/
-  kagari/                    # dsh-kagari bundle; src/, presets/kagari/, tests/
-  agentport/                 # dsh-agentport external-provider package
+  kagari/                    # dsh-kagari bundle；src/、presets/kagari/、tests/
+  agentport/                 # dsh-agentport external provider
   hub/
     host/                    # dsh-hub
     github/                  # dsh-hub-github
@@ -24,86 +22,61 @@ packages/
     snooze/                  # dsh-session-snooze
   shellout/
     host/ protocol/ runner/ testapp/   # dsh-shellout* packages
-    docs/ examples/ scripts/           # family-owned material
+    docs/ examples/ scripts/           # family 自有材料
   web/
     chrome-tidy/ personal/ pwa-push/   # dsh-* web packages
     search/                            # dsh-web-search
 ```
 
-Single-child families (`bundles/`, `subagent/`, `web-search/`) were removed.
-`hub/hub` became `hub/host`; `web-search/search` became `web/search`.
+已移除只剩一个子包的 family：`bundles/`、`subagent/`、`web-search/`。`hub/hub` 改为 `hub/host`，`web-search/search` 改为 `web/search`。
 
-## Package boundaries
+## 包边界
 
-| Directory              | Package          | Role                                                                  |
-| ---------------------- | ---------------- | --------------------------------------------------------------------- |
-| `packages/kagari/`     | `dsh-kagari`     | Preset bundle: `src/`, `presets/kagari/`, tests, patch, README, SPEC. |
-| `packages/agentport/`  | `dsh-agentport`  | External-provider implementation and its bundle patch.                |
-| `packages/hub/host/`   | `dsh-hub`        | Inbox host with the bundled Session producer.                         |
-| `packages/hub/github/` | `dsh-hub-github` | GitHub watch integration.                                             |
-| `packages/session/*`   | `dsh-session-*`  | Session optimize and snooze.                                          |
-| `packages/web/*`       | `dsh-*`          | Personal web layer, chrome tidy, PWA push, and search.                |
-| `packages/shellout/*`  | `dsh-shellout*`  | Shell execution host, protocol, runners, and test app.                |
+| 目录                   | 包               | 角色                                                                 |
+| ---------------------- | ---------------- | -------------------------------------------------------------------- |
+| `packages/kagari/`     | `dsh-kagari`     | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC |
+| `packages/agentport/`  | `dsh-agentport`  | external provider 实现及其 bundle patch                              |
+| `packages/hub/host/`   | `dsh-hub`        | 带内置 Session producer 的收件箱宿主                                 |
+| `packages/hub/github/` | `dsh-hub-github` | GitHub watch 集成                                                    |
+| `packages/session/*`   | `dsh-session-*`  | session optimize 与 snooze                                           |
+| `packages/web/*`       | `dsh-*`          | personal web layer、chrome tidy、PWA push、search                    |
+| `packages/shellout/*`  | `dsh-shellout*`  | shell 执行宿主、protocol、runner 和 test app                         |
 
-The `eng` and `research` bundles were removed after their sessions moved to
-`standard`; the production profile links neither.
+`eng` 和 `research` bundle 在 session 迁移到 `standard` 后已移除；生产 profile 不再链接它们。
 
-## Root
+## 根目录
 
-- `package.json` is private workspace metadata only. It has no `main`,
-  `exports`, `files`, or `dsh.bundle`; it does not resolve as a DSH bundle.
-- `pnpm-workspace.yaml` covers the two flattened packages directly and the
-  family packages under `packages/*/*`.
-- Root scripts fan out to package scripts:
-  - `test` runs every package's test script;
-  - `build` runs every package's build script;
-  - `typecheck` runs every package's typecheck script.
-- `tools/` owns the repository gates: `check-surface.mjs` compares the derived
-  host surface with `tools/dsh-surface.json`, `check-versions.mjs` enforces the
-  tested DSH release and range, `check-docs.mjs` checks links and package
-  indexes, `check-deps.mjs` checks runtime imports, `check-locale.mjs` checks
-  bilingual dictionaries, and `check-assembly.mjs` checks bundle/preset row
-  invariants. `pnpm run check:repo` runs all six.
-- Root `README.md` is the repository index. The kagari bundle README lives at
-  `packages/kagari/README.md`.
-- Every TypeScript package builds to an ignored `lib/`; no generated output is
-  committed. A profile link is usable only after `pnpm build`.
-- `docs/repo-layout.md` is this specification.
+- `package.json` 只是私有 workspace 元数据。它没有 `main`、`exports`、`files` 或 `dsh.bundle`，不能作为 DSH bundle 解析。
+- `pnpm-workspace.yaml` 直接覆盖两个扁平包，以及 `packages/*/*` 下的 family 包。
+- 根脚本转发到各包脚本：
+  - `test` 运行每个包的 test；
+  - `build` 运行每个包的 build；
+  - `typecheck` 运行每个包的 typecheck。
+- `tools/` 拥有仓库 gate：`check-surface.mjs` 对比 host surface 与 `tools/dsh-surface.json`；`check-versions.mjs` 检查 DSH 版本与范围；`check-docs.mjs` 检查链接和包索引；`check-deps.mjs` 检查 runtime import；`check-locale.mjs` 检查双语字典；`check-assembly.mjs` 检查 bundle/preset row 不变量。`pnpm run check:repo` 运行全部六个。
+- 根 `README.md` 是仓库索引；kagari bundle README 在 `packages/kagari/README.md`。
+- 所有 TypeScript 包构建到被忽略的 `lib/`；不提交生成物。profile link 只有在 `pnpm build` 后才可用。
+- `docs/repo-layout.md` 是这份布局规范。
 
-## Migration record
+## 迁移记录
 
-The 2026-11-17 flattening changed directories only:
+2026-11-17 的扁平化只改目录：
 
 1. `packages/bundles/kagari` → `packages/kagari`
 2. `packages/subagent/agentport` → `packages/agentport`
 3. `packages/hub/hub` → `packages/hub/host`
 4. `packages/web-search/search` → `packages/web/search`
-5. Empty `packages/bundles`, `packages/subagent`, and `packages/web-search`
-   were removed.
-6. Ignored root compatibility symlinks `src`, `presets`, and
-   `cordis.patch.yml` were removed.
-7. Package ids (`dsh-kagari`, `dsh-agentport`, `dsh-hub`, `dsh-web-search`),
-   preset id `kagari`, row ids, and bundle order did not change.
-8. The production profile `link:` paths were updated to the new directories;
-   `dsh-agentport` remains before `dsh-kagari` in bundle order.
+5. 删除空的 `packages/bundles`、`packages/subagent`、`packages/web-search`
+6. 删除根目录本地兼容 symlink：`src`、`presets`、`cordis.patch.yml`
+7. 包名（`dsh-kagari`、`dsh-agentport`、`dsh-hub`、`dsh-web-search`）、preset id `kagari`、row id 和 bundle 顺序均未变化。
+8. 生产 profile 的 `link:` 路径更新到新目录；bundle 顺序仍是 `dsh-agentport` 在 `dsh-kagari` 前。
 
-## Acceptance
+## 验收
 
-- `pnpm install --frozen-lockfile` succeeds from a clean checkout.
-- `pnpm run check:repo` passes: the host surface matches its snapshot, every
-  host dependency uses the tested DSH release and range, documentation and
-  package indexes resolve, runtime imports are declared, locale keys agree, and
-  the recorded bundle/preset compositions are unchanged.
-- `pnpm test` runs the kagari `node:test` suite and the AgentPort Vitest suite
-  from their package scripts; all tests pass.
-- `pnpm build` builds AgentPort and every TypeScript capability package;
-  `pnpm typecheck` passes for packages that declare it.
-- Every profile link resolves to a built `lib/` entry; `dsh-session-optimize`
-  continues to launch from source through tsx as the recorded exception.
-- The kagari package still exposes `./wake-supervisor`, resolves its preset
-  assets, and loads roles from the sibling harness checkout.
-- The production profile imports `dsh-kagari` and `dsh-agentport` from
-  `packages/kagari` and `packages/agentport`, both bundle names remain in
-  `dsh.profile.bundles`, and the service starts with no plugin load errors.
-- No root-level `src/`, `presets/`, `tests/`, `cordis.patch.yml`, or `SPEC.md`
-  remains.
+- 干净 checkout 下 `pnpm install --frozen-lockfile` 成功。
+- `pnpm run check:repo` 通过：host surface 与快照一致；版本/范围正确；文档和包索引可解析；runtime import 已声明；locale 字典一致；记录过的 bundle/preset 组合未变化。
+- `pnpm test` 通过 kagari 的 `node:test` 和 AgentPort 的 Vitest。
+- `pnpm build` 构建 AgentPort 和所有 TypeScript capability package；`pnpm typecheck` 对声明它的包通过。
+- 每个 profile link 都指向已构建的 `lib/`；`dsh-session-optimize` 继续通过 tsx 从源码启动，是记录在案的例外。
+- kagari 包仍暴露 `./wake-supervisor`、能解析 preset 资产，并从 sibling harness checkout 加载角色。
+- 生产 profile 从 `packages/kagari` 和 `packages/agentport` 导入，两个 bundle 名仍在 `dsh.profile.bundles`，服务启动无 plugin load error。
+- 根目录不再有 `src/`、`presets/`、`tests/`、`cordis.patch.yml` 或 `SPEC.md`。

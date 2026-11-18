@@ -1,12 +1,10 @@
 # dsh-kagari
 
-Private pnpm workspace for the kagari scheduling preset, AgentPort, and the
-personal DSH extension packages. The root is repository metadata only; every
-installable bundle and capability package lives under `packages/`.
+kagari 调度 preset、AgentPort 和个人 DSH 扩展包的私有 pnpm workspace。根目录只是仓库元数据；所有可安装的 bundle 和 capability package 都位于 `packages/` 下。
 
-## Packages
+## 包
 
-| Family            | Directory                                            | Packages                                                                               |
+| Family            | 目录                                                 | 包                                                                                     |
 | ----------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)       | `dsh-kagari`                                                                           |
 | Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                                                        |
@@ -16,73 +14,60 @@ installable bundle and capability package lives under `packages/`.
 | Web UI            | `packages/web/*`                                     | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`                                  |
 | Shellout runner   | `packages/shellout/*`                                | `dsh-shellout`, `dsh-shellout-protocol`, `dsh-shellout-runner`, `dsh-shellout-testapp` |
 
-Every package keeps its own README, license, tests, and `cordis.patch.yml`.
-The 2026-11-17 consolidation merged the hub session producer into the hub
-package, the three search providers into `dsh-web-search`, and the personal web
-layer into `dsh-web-personal`; the old package names are no longer installed.
+每个包都有自己的 README、license、测试和 `cordis.patch.yml`。2026-11-17 的整合把 hub session producer 并入 hub 包、把三个 search provider 合并为 `dsh-web-search`、把 personal web layer 合并为 `dsh-web-personal`；旧包名不再安装。
 
 ## Architecture
 
-The repository map and ownership boundaries are in
-[`docs/architecture.md`](docs/architecture.md). Mechanism docs:
+仓库地图和 ownership 边界见 [`docs/architecture.md`](docs/architecture.md)。机制文档：
 
-- [execution and jobs](docs/mechanisms/execution-and-jobs.md)
-- [subagents](docs/mechanisms/subagents.md)
-- [watchdog](docs/mechanisms/watchdog.md)
-- [waiting and scheduling](docs/mechanisms/waiting-and-scheduling.md)
-- [context and compaction](docs/mechanisms/context-and-compaction.md)
+- [执行与 job](docs/mechanisms/execution-and-jobs.md)
+- [Subagent](docs/mechanisms/subagents.md)
+- [Watchdog](docs/mechanisms/watchdog.md)
+- [等待与定时](docs/mechanisms/waiting-and-scheduling.md)
+- [上下文与压缩](docs/mechanisms/context-and-compaction.md)
 
-## Build artifacts
+## 构建产物
 
-TypeScript packages build to `lib/`, which is **not committed**. Before linking
-a package into a DSH profile, build the workspace:
+TypeScript 包构建到 `lib/`，**不提交**。把包 link 进 DSH profile 前先构建 workspace：
 
 ```sh
 pnpm install
 pnpm build
 ```
 
-`lib/` is needed by `main`/`exports` and `dsh.client`; a link to an unbuilt
-checkout will fail to load. The same applies after changing any package source
-and before restarting DSH.
+`main`/`exports` 和 `dsh.client` 需要 `lib/`；link 未构建的 checkout 会加载失败。修改包源码后、重启 DSH 前也要重新构建。
 
-## Commands
+## 命令
 
 ```sh
 pnpm install
-pnpm test       # every package's test script
-pnpm build      # every package's build script
-pnpm typecheck  # every package's typecheck script
+pnpm test       # 每个包的 test
+pnpm build      # 每个包的 build
+pnpm typecheck  # 每个包的 typecheck
 pnpm lint       # oxlint
 pnpm fmt        # oxfmt
-pnpm check:repo # host surface, versions, docs, imports, locale, assembly
-just check      # frozen install + peers + repo checks + lint + test + build + typecheck
+pnpm check:repo # host surface、版本、文档、import、locale、assembly
+just check      # frozen install + peers + repo gates + lint + test + build + typecheck
 ```
 
-`pnpm test` fans out to every package test: kagari uses `node:test`, the
-TypeScript packages use Vitest.
+`pnpm test` 会 fan out 到每个包的 test：kagari 使用 `node:test`，TypeScript 包使用 Vitest。
 
-## Install into a profile
+## 安装到 profile
 
 ```sh
 pnpm install
 pnpm build
 
-# external roles need AgentPort; internal-only profiles may skip it
+# external role 需要 AgentPort；只用 internal role 可以跳过
 dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
 dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
-# extension packages, for example:
+# 扩展包示例
 dsh plugin --profile <profile> add 'link:<repo>/packages/web/search'
 ```
 
-Profile links point at this workspace; after changing package source, rebuild
-before the restart.
+Profile link 指向本 workspace；修改包源码后，重启前先重新构建。
 
-The eng and research presets were retired on 2026-11-15 after their sessions
-were migrated to `standard`; no bundle link is needed for them.
+`eng` 和 `research` preset 在 2026-11-15 session 迁移到 `standard` 后退役；不再需要 link 这两个 bundle。
 
-The layout decision and acceptance criteria are in
-[`docs/repo-layout.md`](docs/repo-layout.md). Repository working rules are in
-[`AGENTS.md`](AGENTS.md); decisions and standards live under
-[`.agents/`](.agents/README.md).
+布局决策与验收标准见 [`docs/repo-layout.md`](docs/repo-layout.md)。仓库工作规则见 [`AGENTS.md`](AGENTS.md)；决策与规范在 [`.agents/`](.agents/README.md)。

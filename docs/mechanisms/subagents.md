@@ -1,67 +1,51 @@
-# Subagents
+# Subagent
 
-Subagents are the durable delegation plane: a child is a Session plus an Agent,
-not a short-lived process return value.
+Subagent 是 durable 的委派平面：child 是一个 Session 加一个 Agent，而不是一次短生命周期进程的返回值。
 
-## Host seam
+## 宿主 seam
 
-`ctx.subagents` provides the provider registry, activation, catalog, and
-settlement lifecycle. kagari uses that seam; it does not own a second subagent
-registry.
+`ctx.subagents` 提供 provider registry、activation、catalog 和 settlement 生命周期。kagari 使用这个 seam，不维护第二套 subagent registry。
 
-Two provider families share the same child-visible contract:
+两类 provider 共享同一个 child 对外契约：
 
-| Provider  | Execution                                                                          |
-| --------- | ---------------------------------------------------------------------------------- |
-| native    | host spawn/fork, in-process child Agent                                            |
-| AgentPort | external OMP / Codex / Claude process, bridged into a real child Agent and Session |
+| Provider  | 执行方式                                                            |
+| --------- | ------------------------------------------------------------------- |
+| native    | 宿主 spawn/fork，进程内 child Agent                                 |
+| AgentPort | 外部 OMP / Codex / Claude 进程，桥接成真实的 child Agent 和 Session |
 
-The child Session log, inbox semantics, assistant/tool events, turn/step
-boundaries, cancellation causes, and terminal facts are the contract. AgentPort
-adapts the external product to that contract; it does not invent a parallel one.
+child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、取消原因和 terminal fact 都是契约。AgentPort 只负责把外部产品适配到这套契约，不另造一套。
 
-## Scheduler operations
+## 调度操作
 
-| Operation       | Role                                                               |
-| --------------- | ------------------------------------------------------------------ |
-| `spawn`         | create a child Session and deliver its first message               |
-| `send_message`  | address an existing child by durable id                            |
-| `subagent_read` | return terminal facts and closing text; may block for a settlement |
-| `interrupt`     | cancel the active turn, optionally preserving queued input         |
-| `list`          | enumerate children and pending settlements                         |
+| 操作            | 角色                                                   |
+| --------------- | ------------------------------------------------------ |
+| `spawn`         | 创建 child Session 并投递首条消息                      |
+| `send_message`  | 按 durable id 给已有 child 发消息                      |
+| `subagent_read` | 返回 terminal fact 和结束原文；可以阻塞等待 settlement |
+| `interrupt`     | 取消当前 turn，可选择保留排队输入                      |
+| `list`          | 枚举 child 和未收割的 settlement                       |
 
-`spawn` returns immediately. The settlement notice is pushed to the parent; a
-parent that needs the child's own closing text calls `subagent_read`. The wake
-ledger makes delivery recoverable when the parent is not materialized.
+`spawn` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递。
 
-## Roles and dispatch
+## Role 与 dispatch
 
-A role supplies prompt text, a model alias, and channel. A role-less `spawn`
-selects a configured model alias. The backend is configuration-owned, not a
-model-facing parameter: an internal alias uses the host native provider, an
-`agentport:<adapter>` alias uses the external provider.
+Role 提供 prompt 文本、model alias 和 channel。无 role 的 `spawn` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
 
-## Observation
+## 观察
 
-- completion notice: host settlement path, terminal fact;
-- `watchdog:subagent`: parent turn ends while a direct child is still running,
-  then one aggregated reminder after 60 seconds to call blocking
-  `subagent_read`;
-- `watchdog:progress`: low-frequency facts for a long-running child, at most
-  every 10 minutes;
-- no scheduler is created for the turn-end reminder.
+- completion notice：宿主 settlement 路径，terminal fact；
+- `watchdog:subagent`：parent turn 结束时 direct child 仍在 running，60 秒后发一条聚合提醒，要求调用阻塞的 `subagent_read`；
+- `watchdog:progress`：长 child 的低频事实通知，最长 10 分钟一次；
+- turn-end 提醒不会创建 scheduler。
 
-The turn-end policy is an idle-epoch policy: one reminder per parent idle
-period, cancelled by read, settlement, or the next parent turn.
+Turn-end policy 按 parent idle epoch 工作：一个 idle 周期最多一次提醒；read、settlement 或 parent 开下一轮都会取消它。
 
-## External products
+## 外部产品
 
-OMP, Codex, and Claude keep their own native background work. That work is not
-a DSH job and does not receive a DSH completion notice. Use an explicit
-scheduled monitor if external state must be checked over time.
+OMP、Codex、Claude 自己启动的后台任务不是 DSH job，也不会收到 DSH completion notice。需要长时间检查外部状态时，使用显式 scheduled monitor。
 
-## Related
+## 相关文档
 
 - [Watchdog](watchdog.md)
 - [AgentPort README](../../packages/agentport/README.md)
-- [Architecture](../architecture.md)
+- [架构](../architecture.md)

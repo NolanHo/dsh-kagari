@@ -167,7 +167,7 @@ for (const [name, { dir, manifest }] of packages) {
 // The root package index matches the manifests, one name per package.
 {
   const readme = readFileSync(join(ROOT, "README.md"), "utf8");
-  const section = readme.split(/^## Packages$/m)[1]?.split(/^## /m)[0] ?? "";
+  const section = readme.split(/^## (?:Packages|包)$/m)[1]?.split(/^## /m)[0] ?? "";
   const listed = new Set();
   for (const match of section.matchAll(/`([^`]+)`/g)) {
     const token = match[1];
