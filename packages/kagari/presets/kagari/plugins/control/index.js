@@ -18,8 +18,26 @@ export const name = "kagari-control";
 
 export const inject = ["tools", "subagents", "agents", "sessionPersistence"];
 
-function statusOf(ctx, id) {
-  return ctx.agents.get(id)?.status === "running" ? "running" : "inactive";
+/**
+ * An external entry is a host-cataloged AgentPort child. `mode` is the host's
+ * durable statement; `source` only covers a bridge row whose mode the host did
+ * not record. Both observed bridge shapes (`source: "native"` and
+ * `source: "external"`) are external children.
+ */
+function isExternal(entry) {
+  return entry.mode === "external" || entry.source === "external";
+}
+
+/**
+ * A live Agent's status is turn-level; the host's durable `activity` only says
+ * a resident Session exists, so an external child between turns still reads
+ * running. `activity` is only a fallback for an external row: a native row
+ * keeps the baseline rule that no live Agent means inactive.
+ */
+function statusOf(ctx, entry, external) {
+  const agent = ctx.agents?.get?.(entry.id);
+  if (agent !== undefined) return agent.status === "running" ? "running" : "inactive";
+  return external && entry.activity === "running" ? "running" : "inactive";
 }
 
 async function project(ctx, entry, position, signal) {
@@ -31,24 +49,32 @@ async function project(ctx, entry, position, signal) {
       ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
     };
   }
-  if (entry.mode !== "continuable" && entry.source !== "external") return undefined;
-  const name =
-    entry.source === "external" ? entry.label : await readChildName(ctx, entry.id, signal);
+  const external = isExternal(entry);
+  if (!external && entry.mode !== "continuable") return undefined;
+  // An external child has no `session/title` log of its own; its catalog `name`
+  // or AgentPort label is the whole durable name. A continuable child keeps its
+  // own durable title: the catalog `name` is only a reserved sibling name.
+  const name = external ? (entry.name ?? entry.label) : await readChildName(ctx, entry.id, signal);
   const activity = await peekActivity(ctx, entry.id, signal);
   const brief =
     (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText)) ??
     getBrief(entry.id);
   const briefText = usageBrief(activity);
+  const status = statusOf(ctx, entry, external);
   return {
     kind: "child",
     id: entry.id,
     label: entry.label,
     ...(name === undefined ? {} : { name }),
-    status: statusOf(ctx, entry.id),
-    settled: statusOf(ctx, entry.id) !== "running",
+    status,
+    settled: status !== "running",
     pendingSettlements: sharedLedger().pendingCount(entry.id),
     ...(brief === undefined ? {} : { briefComplete: brief }),
     ...(activity?.lastActivityAt === undefined ? {} : { lastActivityAt: activity.lastActivityAt }),
+    ...(activity?.lastActivityKind === undefined
+      ? {}
+      : { lastActivityKind: activity.lastActivityKind }),
+    ...(entry.adapter === undefined ? {} : { adapter: entry.adapter }),
     ...(briefText === undefined ? {} : { usageBrief: briefText }),
     ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
   };
@@ -63,12 +89,14 @@ function render(entries) {
         return `${entry.childId} [${entry.status}] settled ${new Date(entry.settledAt).toISOString()} attempts=${entry.attempts}`;
       }
       if (entry.kind !== "child") return `${entry.id} [diagnostic: ${entry.reason}]${at}`;
+      const adapter = entry.adapter === undefined ? "" : ` adapter=${entry.adapter}`;
       const brief = entry.usageBrief === undefined ? "" : ` · ${entry.usageBrief}`;
+      const kind = entry.lastActivityKind === undefined ? "" : ` (${entry.lastActivityKind})`;
       const active =
         entry.lastActivityAt === undefined
           ? ""
-          : ` · active ${Math.round((Date.now() - entry.lastActivityAt) / 1000)}s ago`;
-      return `${entry.id} [${entry.status}]${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}${brief}${active}`;
+          : ` · active ${Math.round((Date.now() - entry.lastActivityAt) / 1000)}s ago${kind}`;
+      return `${entry.id} [${entry.status}]${adapter}${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}${brief}${active}`;
     })
     .join("\n");
 }
@@ -86,6 +114,8 @@ const itemSchema = {
     settled: { type: "boolean" },
     pendingSettlements: { type: "number" },
     lastActivityAt: { type: "number" },
+    lastActivityKind: { type: "string" },
+    adapter: { type: "string" },
     usageBrief: { type: "string" },
     briefComplete: {
       type: "object",
@@ -258,8 +288,11 @@ export function apply(ctx) {
 
   ctx.tools.register({
     name: "list",
+    // 中文：list 返回自己启动的会话——id、持久名、label 与 running/inactive 状态；
+    // 外部 AgentPort 行额外带 adapter 与最新活动类型。children（默认）列直接子会话，
+    // descendants 列整棵树并带 parent/depth。
     description:
-      "List the sessions you started: ids, durable names, labels, and running/inactive status. children (default) lists direct children; descendants lists the whole tree with parent and depth.",
+      "List the sessions you started: ids, durable names, labels, and running/inactive status. An external AgentPort row also carries its adapter and its newest activity kind. children (default) lists direct children; descendants lists the whole tree with parent and depth.",
     parameters: {
       type: "object",
       properties: {

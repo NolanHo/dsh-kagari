@@ -106,7 +106,7 @@ flowchart TB
 | `send_message`  | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                   |
 | `subagent_read` | 等到任一目标结算，返回终态与子会话自己的原文；也可以显式阻塞等待                                                 |
 | `interrupt`     | 中止当前回合并保留队列，会话仍可寻址                                                                             |
-| `list`          | 枚举子会话目录，也列出未收割的结算                                                                               |
+| `list`          | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                    |
 | `wait_for`      | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
 
 结算重复时以收割为准：当 `subagent_read` 真正返回某个 child，它那条重复的宿主通知会被移除。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。

@@ -293,6 +293,88 @@ test("peek returns at once with what a running child is doing", async () => {
   assert.match(recent.find((entry) => entry.kind === "tool").text, /pnpm test/);
 });
 
+test("peek reports the AgentPort activity kind of a running child", async () => {
+  const now = Date.now();
+  const activityAt = now - 4_000;
+  const h = harness({
+    agents: { get: () => ({ status: "running" }) },
+    sessionPersistence: {
+      open: async () => ({
+        read: async () => ({
+          events: [
+            { type: "turn/start", time: now - 60_000, data: { turn: 1 } },
+            // Mid-turn the child log holds the activity record only; the
+            // transcript lands at turn end.
+            {
+              type: "plugin:agentport/activity",
+              time: activityAt,
+              data: { at: activityAt, kind: "thinking" },
+            },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  });
+  const started = Date.now();
+  const out = await h.tool().execute({ subagent_ids: ["child"], peek: true }, exec());
+  assert.ok(Date.now() - started < 2_000, "a peek must not wait for a settlement");
+  assert.equal(out.pending.length, 1);
+  assert.equal(
+    out.pending[0].lastActivityKind,
+    "thinking",
+    "peek must report the AgentPort activity kind of a running child",
+  );
+  // The rendered seconds are a wall-clock difference, so only its shape is
+  // stable; the exact instant is asserted on the JSON.
+  assert.equal(out.pending[0].lastActivityAt, activityAt);
+  assert.ok(
+    out.pending[0].idleMs < 60_000,
+    "the activity record, not the turn start, is the idle baseline",
+  );
+  const text = h.tool().output.render({}, out)[0].text;
+  assert.match(text, /^ {2}running: child idle \d+s \(thinking\); tool calls since last read: 0$/m);
+});
+
+test("peek leaves the idle line byte-identical when no fresh kind is known", async () => {
+  const now = Date.now();
+  const inheritedAt = now - 4_000;
+  const h = harness({
+    agents: { get: () => ({ status: "running" }) },
+    sessionPersistence: {
+      open: async () => ({
+        inheritedEventCount: 1,
+        read: async () => ({
+          events: [
+            // Inherited from the forked-from turn: not this child's liveness.
+            {
+              type: "plugin:agentport/activity",
+              time: inheritedAt,
+              data: { at: inheritedAt, kind: "thinking" },
+            },
+            { type: "turn/start", time: now - 3_000, data: { turn: 1 } },
+          ],
+        }),
+        close: async () => {},
+      }),
+    },
+  });
+  const out = await h.tool().execute({ subagent_ids: ["child"], peek: true }, exec());
+  assert.equal(out.pending[0].lastActivityKind, undefined);
+  const text = h.tool().output.render({}, out)[0].text;
+  assert.match(text, /^ {2}running: child idle \d+s; tool calls since last read: 0$/m);
+  assert.doesNotMatch(text, /\(thinking\)/);
+});
+
+test("the pending item schema carries the activity kind", () => {
+  const schema = harness().tool().output.schema;
+  assert.equal(
+    schema.properties.pending.items.properties.lastActivityKind?.type,
+    "string",
+    "the pending item schema must accept an activity kind",
+  );
+});
+
 test("marks the requested child collected when the fact reports a remote id", async () => {
   // An AgentPort terminal fact carries the remote transcript path as its
   // sessionId; the wake ledger is keyed by the child session the caller named.
@@ -306,7 +388,7 @@ test("marks the requested child collected when the fact reports a remote id", as
         {
           id: "ext-1",
           terminal: {
-            sessionId: "/root/.omp/agent/sessions/x.jsonl",
+            sessionId: "/remote/omp/sessions/x.jsonl",
             outcome: "success",
             stopReason: "completed",
             output: "done",
@@ -320,7 +402,7 @@ test("marks the requested child collected when the fact reports a remote id", as
   assert.equal(out.results.length, 1);
   assert.equal(
     out.results[0].sessionId,
-    "/root/.omp/agent/sessions/x.jsonl",
+    "/remote/omp/sessions/x.jsonl",
     "the fact keeps its remote id",
   );
   assert.equal(ledger.pendingCount("parent"), 0, "the requested child id is what gets collected");
