@@ -126,9 +126,10 @@ test("resolves the local discipline and read plugins to existing files", () => {
     }
   };
   walk(preset.plugins);
-  assert.equal(local.length, 14);
+  assert.equal(local.length, 15);
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url);
   assert.ok(local.some((url) => url.endsWith("/plugins/discipline/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/plugins/team-policy/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/job-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/web-search/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/read/index.js")));

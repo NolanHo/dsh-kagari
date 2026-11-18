@@ -21,6 +21,20 @@ function harness(options = {}) {
   const tools = new Map();
   const appends = [];
   const renames = [];
+  const teamUpdates = [];
+  const teamTask =
+    options.teamTask === undefined
+      ? undefined
+      : {
+          id: "task-1",
+          revision: 1,
+          status: "pending",
+          ownerId: undefined,
+          blockedBy: [],
+          writeScopes: [],
+          ready: true,
+          ...options.teamTask,
+        };
   let activation;
   let cancelled;
   let childStatus = options.childStatus ?? "running";
@@ -63,6 +77,25 @@ function harness(options = {}) {
     get(name) {
       if (name === "sessionTitle") return sessionTitle;
       if (name === "attachments") return attachments;
+      if (name === "agentTeams" && teamTask !== undefined) {
+        return {
+          isEnabled() {
+            return options.teamEnabled !== false;
+          },
+          getTask() {
+            return teamTask;
+          },
+          async updateTask(caller, request) {
+            teamUpdates.push({ caller, request });
+            return {
+              ...teamTask,
+              revision: teamTask.revision + 1,
+              status: "in_progress",
+              ownerId: request.owner,
+            };
+          },
+        };
+      }
       return undefined;
     },
     tools: {
@@ -89,6 +122,9 @@ function harness(options = {}) {
           };
         }
         return undefined;
+      },
+      rootOf(agent) {
+        return options.callerIsRoot === false ? { id: "root-1" } : agent;
       },
       async startActivation(spec) {
         // The current host takes a flat activation spec; keep `request` as an
@@ -160,6 +196,7 @@ function harness(options = {}) {
   return {
     tools,
     getActivation: () => activation,
+    getTeamUpdates: () => teamUpdates,
     getCancelled: () => cancelled,
     getAppends: () => appends,
     getRenames: () => renames,
@@ -192,6 +229,64 @@ test("spawns a parent-delivered native activation", async () => {
   assert.equal(activation.request.parent, parent);
   assert.equal(activation.request.maxDepth, 3);
   assert.deepEqual(activation.request.prompt, [{ type: "text", text: "do work" }]);
+});
+
+test("binds a ready Team task to the spawned child", async () => {
+  const h = harness({ teamTask: {} });
+  const out = await h.tools.get("spawn").execute({ prompt: "do work", task_id: "task-1" }, exec());
+  assert.equal(out.taskId, "task-1");
+  assert.equal(out.taskRevision, 2);
+  assert.equal(out.taskStatus, "in_progress");
+  assert.deepEqual(h.getTeamUpdates(), [
+    {
+      caller: parent,
+      request: {
+        taskId: "task-1",
+        expectedRevision: 1,
+        action: "reassign",
+        owner: "child-1",
+      },
+    },
+  ]);
+});
+
+test("rejects a Team binding before spawning when the task is unavailable", async () => {
+  const missing = harness();
+  await assert.rejects(
+    missing.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    /requires Agent Teams/,
+  );
+  assert.equal(missing.getActivation(), undefined);
+
+  const disabled = harness({ teamTask: {}, teamEnabled: false });
+  await assert.rejects(
+    disabled.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    /requires Agent Teams enabled/,
+  );
+  assert.equal(disabled.getActivation(), undefined);
+
+  const blocked = harness({ teamTask: { ready: false } });
+  await assert.rejects(
+    blocked.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    /is not ready/,
+  );
+  assert.equal(blocked.getActivation(), undefined);
+
+  const owned = harness({ teamTask: { ownerId: "other-child", status: "in_progress" } });
+  await assert.rejects(
+    owned.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    /already owned/,
+  );
+  assert.equal(owned.getActivation(), undefined);
+});
+
+test("rejects Team task binding from a non-Lead caller", async () => {
+  const h = harness({ teamTask: {}, callerIsRoot: false });
+  await assert.rejects(
+    h.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    /can only be bound by the Team Lead/,
+  );
+  assert.equal(h.getActivation(), undefined);
 });
 
 test("delegation.waitByDefault changes no tool schema", () => {

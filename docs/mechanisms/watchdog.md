@@ -49,10 +49,12 @@ Job 和 subagent 的通知间隔不能超过 10 分钟。这是对“忘记后�
 
 - 持续输出不代表不会遗忘；仍受 attention floor 约束。
 - child 在 parent 空闲时继续运行，只在一个 idle epoch 提醒一次阻塞 read；`subagent_read` 是动作，不是轮询循环。
+- Team task 的 owner/依赖变化不是 watch 事件，也不会产生 notice；需要驱动成员时用 `send_message`。
 - 长外部观察使用显式 scheduled monitor，并写清终态后删除或暂停 schedule 的条件。
 
 ## 相关文档
 
 - [执行与 job](execution-and-jobs.md)
 - [Subagent](subagents.md)
+- [Agent Teams](teams.md)
 - [等待与定时](waiting-and-scheduling.md)

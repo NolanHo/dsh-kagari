@@ -41,6 +41,12 @@
 - id: kagari-discipline
   name: ./plugins/discipline/index.js
 
+# Agent Teams is a base-bundle row. When a root session enables it, this scoped
+# section replaces the generic Team policy so task-board guidance names KAGARI's
+# scheduler tools instead of the standard subagent controls KAGARI does not mount.
+- id: kagari-team-policy
+  name: ./plugins/team-policy/index.js
+
 # ── files and execution ─────────────────────────────────────────────────────
 
 - id: tool-bash

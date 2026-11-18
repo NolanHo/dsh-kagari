@@ -306,6 +306,36 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
   };
 }
 
+/**
+ * Resolve the Team task a spawn should bind before any child exists.
+ * @param {object} ctx
+ * @param {unknown} parent
+ * @param {string} taskId
+ * @returns {{ teams: any, task: any }}
+ */
+function prepareTeamTask(ctx, parent, taskId) {
+  const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
+  if (teams === undefined) {
+    throw new Error('spawn: "task_id" requires Agent Teams in this profile');
+  }
+  if (typeof teams.isEnabled !== "function" || teams.isEnabled(parent) !== true) {
+    throw new Error('spawn: "task_id" requires Agent Teams enabled for this root session');
+  }
+  const root =
+    typeof ctx.subagents?.rootOf === "function" ? ctx.subagents.rootOf(parent) : undefined;
+  if (root !== parent) {
+    throw new Error('spawn: "task_id" can only be bound by the Team Lead');
+  }
+  const task = teams.getTask(parent, taskId);
+  if (task.ownerId !== undefined) {
+    throw new Error(`spawn: Team task "${taskId}" is already owned`);
+  }
+  if (task.status !== "pending" || task.ready !== true) {
+    throw new Error(`spawn: Team task "${taskId}" is not ready (status ${task.status})`);
+  }
+  return { teams, task };
+}
+
 export function apply(ctx, config = {}) {
   const catalog = loadModelCatalog(config.models);
   if (
@@ -362,6 +392,7 @@ export function apply(ctx, config = {}) {
       "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child's verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. " +
       "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
       "External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. " +
+      "When Agent Teams is enabled, pass `task_id` to bind a ready, unowned Team task to the new child; only the Team Lead may bind, and the task is reassigned to the child before spawn returns. Task completion is still explicit: use team_task_update after collecting the child's result. " +
       "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
     parameters: {
@@ -390,6 +421,11 @@ export function apply(ctx, config = {}) {
             "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.",
         },
         cwd: { type: "string", description: "Absolute working directory for the child." },
+        task_id: {
+          type: "string",
+          description:
+            "Optional Team task id. Requires Agent Teams enabled for the root session; the task must be ready and unowned, and only the Team Lead can bind it.",
+        },
         mode: {
           type: "string",
           enum: ["spawn", "fork"],
@@ -421,6 +457,9 @@ export function apply(ctx, config = {}) {
           external: { type: "boolean" },
           name: { type: "string" },
           messageId: { type: "string" },
+          taskId: { type: "string" },
+          taskRevision: { type: "integer" },
+          taskStatus: { type: "string" },
           backend: { type: "string" },
           model: { type: "string" },
           reasoningEffort: { type: "string" },
@@ -459,7 +498,10 @@ export function apply(ctx, config = {}) {
         return [
           {
             type: "text",
-            text: `spawned ${value.childId} (${facts.join(", ")}); a settlement notice will arrive, or collect with subagent_read`,
+            text:
+              `spawned ${value.childId} (${facts.join(", ")})` +
+              (value.taskId === undefined ? "" : `, Team task ${value.taskId}`) +
+              "; a settlement notice will arrive, or collect with subagent_read",
           },
         ];
       },
@@ -510,6 +552,14 @@ export function apply(ctx, config = {}) {
       if (typeof args.prompt !== "string" || args.prompt.trim() === "") {
         throw new Error("spawn requires a non-empty prompt");
       }
+      const taskId =
+        typeof args.task_id === "string" && args.task_id.trim() !== ""
+          ? args.task_id.trim()
+          : undefined;
+      if (args.task_id !== undefined && taskId === undefined) {
+        throw new Error('spawn: "task_id" must be a non-empty string when provided');
+      }
+      const teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
       const role = args.role === undefined ? undefined : roles.get(args.role);
       if (args.role !== undefined && role === undefined) {
         const available = [...roles.keys()].join(", ");
@@ -661,9 +711,33 @@ export function apply(ctx, config = {}) {
           ? undefined
           : appendChildName(ctx, ctx.agents.get(started.childId), childName);
       const reportedName = external ? childName : persistedName;
+      let assignedTask;
+      if (teamTask !== undefined) {
+        try {
+          assignedTask = await teamTask.teams.updateTask(parent, {
+            taskId: teamTask.task.id,
+            expectedRevision: teamTask.task.revision,
+            action: "reassign",
+            owner: started.childId,
+          });
+        } catch (error) {
+          throw new Error(
+            `spawn: child ${started.childId} started but Team task "${taskId}" assignment failed: ` +
+              (error instanceof Error ? error.message : String(error)),
+            { cause: error },
+          );
+        }
+      }
       return {
         childId: started.childId,
         external,
+        ...(assignedTask === undefined
+          ? {}
+          : {
+              taskId: assignedTask.id,
+              taskRevision: assignedTask.revision,
+              taskStatus: assignedTask.status,
+            }),
         ...(reportedName === undefined ? {} : { name: reportedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
         backend: dispatch.backend,

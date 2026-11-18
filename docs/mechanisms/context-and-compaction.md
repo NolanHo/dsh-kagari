@@ -26,10 +26,12 @@ kagari 使用 `dsh-better-compact` 的 `goal` 模式，自动压缩和手动 `/c
 - `dsh-better-goal` 拥有 goal 域和 `/goal` 命令。
 - plan mode 是 scheduler 状态；owner 的 `/go` 退出 plan 并授权执行。
 - worklog 是 append-only 的 owner 审计记录。
+- Team task board 是实时协作状态，不是 worklog；task 的 owner/依赖/进度记录在任务板，决定与理由仍写入 worklog。
 - `goal` 模式的压缩会携带 durable goal、todos、jobs 和 children 进入自动/手动摘要。
 
 ## 相关文档
 
 - [架构](../architecture.md)
 - [执行与 job](execution-and-jobs.md)
+- [Agent Teams](teams.md)
 - [仓库布局](../repo-layout.md)

@@ -5,7 +5,7 @@
 - **执行面**负责跑一个进程；
 - **job** 负责长任务的生命周期和观察。
 
-Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的执行，都得到同一套 read、wait、kill 和 completion 行为。
+Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的执行，都得到同一套 read、wait、kill 和 completion 行为。Team task 也不是 job：它是协作状态，不进入 jobs registry，也不会产生 job completion notice。
 
 ## 执行面
 
@@ -56,4 +56,5 @@ tool call
 
 - [Watchdog](watchdog.md)
 - [等待与定时](waiting-and-scheduling.md)
+- [Agent Teams](teams.md)
 - [架构](../architecture.md)

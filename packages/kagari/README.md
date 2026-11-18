@@ -127,6 +127,20 @@ flowchart TB
 
 `job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`subagent_read` 的默认和上限为 600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
+### 与 DSH Agent Teams 的边界
+
+DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI preset 额外注册一个 scoped `team:policy`，在某个根会话开启 Team 时覆盖通用的 Team 提示。覆盖文本只把任务板接到 KAGARI 的 `spawn` / `send_message` / `subagent_read` / `interrupt` / `list` 工具面，避免模型被指向 KAGARI 没有挂载的 `subagent`、`list_agents`、`wait_agent`。
+
+两者职责不重叠：
+
+- KAGARI 负责子会话生命周期、结算送达和结果收割。
+- Team 负责任务的 owner、依赖、状态和共享视图。
+- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `subagent_read` / `wait_for`。
+- Team 假设成员共享工作目录；KAGARI 允许不同 `cwd` 或 AgentPort 远端会话，`writeScopes` 仍只是提示，不是文件锁。
+- `worklog.md` 仍是 append-only 的长期审计；任务板是实时协调视图，不替代 worklog。
+
+Lead 用 `spawn({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGARI 校验后创建 child，并把任务 reassign 给该 child。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与收割，Team 只负责分工和进度；任务完成后仍用 `subagent_read` 取结果。
+
 ## 审查与模型
 
 - 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`spawn` 回报解析后的三元组。

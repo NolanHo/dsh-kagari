@@ -15,6 +15,7 @@
       "persona",
       "agent-instructions",
       "kagari-discipline",
+      "kagari-team-policy",
       "tool-bash",
       "tool-pwsh",
       "tool-fs",
