@@ -118,18 +118,21 @@ ExecutionResult
 
 结论倾向：把 PTY 作为独立 runtime/capability，复用 execution core 的 job 身份和状态文件，但保留独立的 API，不把它伪装成一次性 result。
 
-## 讨论点 2：REXEC 融入 bash
+## 讨论点 2：REXEC 融入 bash/python/node
 
 倾向合并：
 
 ```text
 bash({ command, host? })
+python({ code, host? })
+node({ code, host? })
 ```
 
 - `host` 缺省 = 本地；
 - 有 `host` = 远程 transport；
-- `rexec_hosts`、`rexec_plan`、`rexec_history` 可保留为控制面；
-- `rexec_run` 和 `rexec_script` 不再作为独立执行面。
+- `rexec_hosts`、`rexec_plan`、`rexec_history` 均不再作为模型工具；
+- `rexec_run`、`rexec_script`、`rexec_python` 不再作为独立执行面；
+- `rexec_plan` 的语义仅保留为 `bash({ host, plan: true })` 的 transport plan。
 
 必须保留：
 
@@ -183,11 +186,15 @@ bash({ command, host? })
 
 推荐模型面 **0 个 rexec 专用工具**：远程 host 是 `bash` 的参数，控制面进入
 transport：host 解析、认证、approval、plan、history、首次 provisioning 都由
-transport/核心处理。若实际使用中 host 发现必须独立，最多保留一个只读
-`rexec_hosts`；`plan` 和 `history` 不建议作为独立模型工具。
+transport/核心处理。
 
-这不等于砍掉远程能力：远程能力仍是 bash execution 的一种 transport，只是
-不再有独立的 rexec 执行生命周期。
+`plan` 只能规划 transport：host 解析、路由、worker 部署、launch command。
+它不能证明任意命令无副作用，也不能替代命令级 dry-run；文档和 tool 描述必须
+明确这一点。`python({ host })` 和 `node({ host })` 使用同一个 remote runtime
+adapter；`rexec_python` 的运行时安装不再是模型工具。
+
+这不等于砍掉远程能力：远程能力仍是 bash/python/node execution 的一种 transport，
+只是不再有独立的 rexec 执行生命周期。
 
 ## Scratch 生命周期与 GC
 
