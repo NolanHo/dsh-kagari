@@ -207,7 +207,7 @@ export function attachReport(order, report) {
  * Render the identity card a child receives as the first block of its prompt.
  * English, because it enters the model-visible prompt.
  * @param {object} order - the order.
- * @param {{ role?: string, model?: string, cwd?: string, unread?: number }} seat - resolved dispatch facts.
+ * @param {{ role?: string, model?: string, cwd?: string, unread?: number, file?: string }} seat - resolved dispatch facts.
  * @returns {string}
  */
 export function renderCard(order, seat = {}) {
@@ -225,6 +225,7 @@ export function renderCard(order, seat = {}) {
       : `You may write: ${order.writeSet.join(", ")}.`,
   );
   if (order.taskId !== undefined) lines.push(`Team task: ${order.taskId}`);
+  if (seat.file !== undefined) lines.push(`Order file: ${seat.file}`);
   lines.push(`If blocked: report QUESTION: or CONFLICT: to ${order.parent}, then stop.`);
   lines.push(`Post: ${seat.unread ?? 0} unread comment(s).`);
   lines.push('Report back with {"status","commit","verification","open","decisions"}.');

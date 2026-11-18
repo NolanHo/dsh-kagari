@@ -32,12 +32,28 @@ export function sessionOrderDir(sessionId, base) {
 }
 
 /**
+ * Create a store over an explicit directory (used when a child holds the order
+ * file path from its identity card).
+ * @param {{ dir: string, now?: () => number }} options
+ */
+export function createOrderStoreAt(options) {
+  return createStore(options.dir, options.now);
+}
+
+/**
  * Create a store scoped to one session.
  * @param {{ sessionId: string, base?: string, now?: () => number }} options
  */
 export function createOrderStore(options) {
-  const dir = sessionOrderDir(options.sessionId, options.base);
-  const now = options.now ?? (() => Date.now());
+  return createStore(sessionOrderDir(options.sessionId, options.base), options.now);
+}
+
+/**
+ * @param {string} dir
+ * @param {(() => number) | undefined} [nowFn]
+ */
+function createStore(dir, nowFn) {
+  const now = nowFn ?? (() => Date.now());
   /** @type {Map<string, object>} */
   const cache = new Map();
   let loaded = false;
@@ -134,9 +150,47 @@ export function createOrderStore(options) {
       return this.update(id, order => addComment(order, { ...comment, at: now() }));
     },
 
+    /**
+     * Comments the given reader has not seen yet.
+     * @param {string} id
+     * @param {string} reader - session id of the reader.
+     */
+    async unread(id, reader) {
+      const order = await this.get(id);
+      if (order === undefined) return 0;
+      const marks = await readMarks(dir);
+      const seen = marks[reader] ?? 0;
+      return order.comments.filter(comment => comment.id > seen && comment.author !== reader).length;
+    },
+
+    /**
+     * Record that a reader has seen the thread up to its latest comment.
+     * @param {string} id
+     * @param {string} reader
+     */
+    async markRead(id, reader) {
+      const order = await this.get(id);
+      if (order === undefined) return;
+      const marks = await readMarks(dir);
+      marks[reader] = order.comments.at(-1)?.id ?? 0;
+      await writeFile(join(dir, "reads.json"), `${JSON.stringify(marks, null, 2)}\n`, "utf8");
+    },
+
     /** Attach a child report. */
     async report(id, report) {
       return this.update(id, order => attachReport(order, report));
     },
   };
+}
+
+/**
+ * @param {string} dir
+ * @returns {Promise<Record<string, number>>}
+ */
+async function readMarks(dir) {
+  try {
+    return JSON.parse(await readFile(join(dir, "reads.json"), "utf8"));
+  } catch {
+    return {};
+  }
 }

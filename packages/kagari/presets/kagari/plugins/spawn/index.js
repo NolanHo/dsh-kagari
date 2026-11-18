@@ -756,6 +756,7 @@ export function apply(ctx, config = {}) {
               ...(typeof args.role === "string" ? { role: args.role } : {}),
               ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
               ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
+              file: `${orderStore.dir}/${order.id}.json`,
             });
       const prompt = [
         ...(card === undefined ? [] : [{ type: "text", text: card }]),

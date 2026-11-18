@@ -288,6 +288,8 @@ test("the plugin watches settlement and finishes the matching order", async () =
         if (event === "subagent/end") handler = listener;
         return () => {};
       },
+      tools: { register: () => {} },
+      logger: { warn: () => {} },
     };
     const { apply } = await import("../presets/kagari/plugins/orders/index.js");
     apply(ctx, { base });
@@ -302,6 +304,210 @@ test("the plugin watches settlement and finishes the matching order", async () =
     await new Promise((resolve) => setTimeout(resolve, 50));
     const settled = await createOrderStore({ sessionId: "session-x", base }).get(order.id);
     assert.equal(settled.state, "done");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// --- Thread tools: list, comment, and state changes across the two roles ---
+
+async function toolHarness(base) {
+  const tools = new Map();
+  const ctx = {
+    effect: (factory) => {
+      factory();
+      return () => {};
+    },
+    on: () => () => {},
+    tools: { register: (tool) => tools.set(tool.name, tool) },
+    logger: { warn: () => {} },
+  };
+  const { apply } = await import("../presets/kagari/plugins/orders/index.js");
+  apply(ctx, { base });
+  const call = (name, args, sessionId) =>
+    tools.get(name).execute(args, { agent: { id: sessionId } });
+  return { call, tools };
+}
+
+test("the dispatcher lists orders with unread counts", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-tools-"));
+  try {
+    const h = await toolHarness(base);
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create(validInput(), { parent: "boss" });
+    await store.comment(order.id, { author: "kid", kind: "note", body: "hello" });
+    const result = await h.call("order_list", {}, "boss");
+    assert.equal(result.orders.length, 1);
+    assert.equal(result.orders[0].id, order.id);
+    assert.equal(result.orders[0].unread, 1);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a child posts through the order file path and cannot post a verdict", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-tools-"));
+  try {
+    const h = await toolHarness(base);
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create(validInput(), { parent: "boss" });
+    const file = join(store.dir, `${order.id}.json`);
+    const posted = await h.call(
+      "order_comment",
+      { order_file: file, order_id: order.id, kind: "note", body: "working on it" },
+      "kid",
+    );
+    assert.equal(posted.orderId, order.id);
+    await assert.rejects(
+      h.call(
+        "order_comment",
+        { order_file: file, order_id: order.id, kind: "verdict", body: "pass" },
+        "kid",
+      ),
+      /note, question, answer/,
+    );
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a child question blocks the order and the dispatcher's answer resumes it", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-tools-"));
+  try {
+    const h = await toolHarness(base);
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create(validInput(), { parent: "boss" });
+    await store.transition(order.id, "working", { childId: "kid" });
+    const file = join(store.dir, `${order.id}.json`);
+    const asked = await h.call(
+      "order_comment",
+      { order_file: file, kind: "question", body: "which branch?" },
+      "kid",
+    );
+    assert.equal(asked.state, "blocked");
+    const answered = await h.call(
+      "order_comment",
+      { order_id: order.id, kind: "answer", body: "main" },
+      "boss",
+    );
+    assert.equal(answered.state, "working");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("only the dispatcher may abort an order", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-tools-"));
+  try {
+    const h = await toolHarness(base);
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create(validInput(), { parent: "boss" });
+    await store.transition(order.id, "working");
+    const file = join(store.dir, `${order.id}.json`);
+    await assert.rejects(
+      h.call("order_state", { order_file: file, order_id: order.id, action: "abort" }, "kid"),
+      /only the dispatcher/,
+    );
+    const aborted = await h.call(
+      "order_state",
+      { order_id: order.id, action: "abort", reason: "superseded" },
+      "boss",
+    );
+    assert.equal(aborted.state, "aborted");
+    const reloaded = await createOrderStore({ sessionId: "boss", base }).get(order.id);
+    assert.match(reloaded.comments.at(-1).body, /superseded/);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// --- Team board writeback: the order finishes the plan row, never the reverse ---
+
+async function writebackHarness(base, options = {}) {
+  const tools = new Map();
+  const updates = [];
+  let settleHandler;
+  const ctx = {
+    effect: (factory) => {
+      factory();
+      return () => {};
+    },
+    on: (event, listener) => {
+      if (event === "subagent/end") settleHandler = listener;
+      return () => {};
+    },
+    tools: { register: (tool) => tools.set(tool.name, tool) },
+    agents: { get: (id) => (id === "boss" ? { id } : undefined) },
+    ...(options.teams === false
+      ? {}
+      : {
+          agentTeams: {
+            getTask: () => ({
+              id: "task-1",
+              revision: 3,
+              status: options.taskStatus ?? "in_progress",
+            }),
+            updateTask: async (_agent, request) => {
+              updates.push(request);
+              return request;
+            },
+          },
+        }),
+    logger: { warn: () => {} },
+  };
+  const { apply } = await import("../presets/kagari/plugins/orders/index.js");
+  apply(ctx, { base });
+  return {
+    updates,
+    call: (name, args, sessionId) => tools.get(name).execute(args, { agent: { id: sessionId } }),
+    settle: (info) => settleHandler(info),
+  };
+}
+
+test("finishing an order completes its team task", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-task-"));
+  try {
+    const h = await writebackHarness(base);
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create({ ...validInput(), taskId: "task-1" }, { parent: "boss" });
+    await store.transition(order.id, "working", { childId: "kid" });
+    await h.call("order_list", {}, "boss");
+    h.settle({
+      parentSessionId: "boss",
+      id: "kid",
+      lastAssistantMessage: [
+        {
+          type: "text",
+          text: JSON.stringify({ status: "complete", verification: ["node --test → pass"] }),
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const settled = await createOrderStore({ sessionId: "boss", base }).get(order.id);
+    assert.equal(settled.state, "done");
+    assert.equal(h.updates.length, 1);
+    assert.equal(h.updates[0].action, "complete");
+    assert.equal(h.updates[0].taskId, "task-1");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a revision conflict on the team task is recorded, not fatal", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-task-"));
+  try {
+    const h = await writebackHarness(base);
+    const store = createOrderStore({ sessionId: "boss", base });
+    const order = await store.create({ ...validInput(), taskId: "task-1" }, { parent: "boss" });
+    await store.transition(order.id, "working");
+    const aborted = await h.call(
+      "order_state",
+      { order_id: order.id, action: "abort", reason: "superseded" },
+      "boss",
+    );
+    assert.equal(aborted.state, "aborted");
+    assert.equal(h.updates.length, 1);
+    assert.equal(h.updates[0].action, "release");
   } finally {
     await rm(base, { recursive: true, force: true });
   }

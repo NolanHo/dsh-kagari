@@ -40,3 +40,12 @@
 - 这一层的取向是「不拦孩子，只决定订单能不能自称完成」——孩子已经跑完了，改变的是记账。
 - 已在预设里注册 `kagari-orders` 行（在 `kagari-read` 之前），并同步 `tools/assembly-expect.json` 的行顺序。
 - 测试：订单相关 22 项（新增 8 项交付闸门与插件接线），全包 429 项全过；6 道 repo 门全过。
+
+## 2026-11-18 11:30 P3 完成：帖子与列表，任务板单向回写
+
+- 三个工具：`order_list`（本会话订单 + 未读数）、`order_comment`（note / question / answer，只追加）、`order_state`（abort / block / unblock，仅派发者）。
+- 子会话的落点：身份卡里带 `Order file` 绝对路径，`order_comment` / `order_state` 支持 `order_file`，从路径反解目录与订单号；这是预设插件无法访问父会话上下文时的替代方案。
+- 状态联动：子会话发 `question` 自动 `working → blocked`；派发者发 `answer` 自动 `blocked → working`；其余评论只记录不改状态。
+- 未读：`reads.json` 存每个读者最后读到的评论号，`order_list` 返回未读数；读取时自动标记。
+- 任务板回写（D6）：订单终态 `done` → `agentTeams.updateTask(…, {action:"complete"})`；`aborted` → `release`。回写带 revision，失败（任务不存在、版本冲突、Team 未开启）只记一条 `event`，不回滚订单状态。
+- 测试：订单相关 28 项（新增评论/列表/权限/回写），全包 435 项全过；6 道 repo 门全过。
