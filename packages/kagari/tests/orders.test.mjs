@@ -181,6 +181,15 @@ test("two sessions keep separate order directories", async () => {
 
 import { deliver, extractReport } from "../presets/kagari/plugins/orders/lib/gate.js";
 
+
+/** Finish one review order for `orderId`, satisfying the low-risk requirement. */
+async function reviewOnce(store, orderId) {
+  const review = await store.create({ ...validInput(), reviews: orderId }, { parent: "s-1" });
+  const working = await store.transition(review.id, "working");
+  await store.update(review.id, current => transition(current, "done"));
+  return working;
+}
+
 const settledReport = (overrides = {}) => ({
   status: "complete",
   verification: ["node --test → pass"],
@@ -214,6 +223,9 @@ test("a complete report with evidence moves the order to done", async () => {
     const store = createOrderStore({ sessionId: "s-1", base });
     const order = await store.create(validInput(), { parent: "s-1" });
     const working = await store.transition(order.id, "working", { childId: "child-9" });
+    const review = await store.create({ ...validInput(), reviews: working.id }, { parent: "s-1" });
+    await store.transition(review.id, "working");
+    await store.update(review.id, current => transition(current, "done"));
     const result = await deliver(store, working.id, JSON.stringify(settledReport()));
     assert.equal(result.outcome, "done");
     assert.equal(result.order.state, "done");
@@ -296,6 +308,9 @@ test("the plugin watches settlement and finishes the matching order", async () =
     const store = createOrderStore({ sessionId: "session-x", base });
     const order = await store.create(validInput(), { parent: "session-x" });
     await store.transition(order.id, "working", { childId: "child-7" });
+    const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "session-x" });
+    await store.transition(review.id, "working");
+    await store.update(review.id, current => transition(current, "done"));
     handler({
       parentSessionId: "session-x",
       id: "child-7",
@@ -471,6 +486,9 @@ test("finishing an order completes its team task", async () => {
     const store = createOrderStore({ sessionId: "boss", base });
     const order = await store.create({ ...validInput(), taskId: "task-1" }, { parent: "boss" });
     await store.transition(order.id, "working", { childId: "kid" });
+    const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "boss" });
+    await store.transition(review.id, "working");
+    await store.update(review.id, current => transition(current, "done"));
     await h.call("order_list", {}, "boss");
     h.settle({
       parentSessionId: "boss",

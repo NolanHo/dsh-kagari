@@ -18,7 +18,7 @@ export const RISKS = ["low", "normal", "high"];
  * `low` is a change the dispatcher's own acceptance check covers; `normal` is
  * the two-axis review; `high` adds a falsifier that reads neither verdict.
  */
-export const REQUIRED_REVIEWS = { low: 0, normal: 2, high: 3 };
+export const REQUIRED_REVIEWS = { low: 1, normal: 2, high: 3 };
 
 /** Order states. `done` and `aborted` are terminal. */
 export const STATES = ["open", "working", "blocked", "done", "aborted"];
@@ -268,6 +268,9 @@ export function summarize(order) {
  * @returns {{ required: number, present: number, missing: number }}
  */
 export function reviewStatus(order, allOrders) {
+  // A review order is itself a review: requiring reviews of it would never
+  // bottom out.
+  if (order.reviews !== undefined) return { required: 0, present: 0, missing: 0 };
   const required = REQUIRED_REVIEWS[order.risk] ?? 0;
   const present = allOrders.filter(
     candidate => candidate.reviews === order.id && candidate.state === "done",

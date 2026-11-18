@@ -758,11 +758,17 @@ export function apply(ctx, config = {}) {
           ? undefined
           : existingOrder !== undefined
             ? existingOrder
-            : await orderStore.create(orderInput, {
+            : await orderStore.create(
+                {
+                  ...orderInput,
+                  ...(orderInput.taskId === undefined && taskId !== undefined ? { taskId } : {}),
+                },
+                {
                 parent: parent.id,
                 ...(typeof args.role === "string" ? { role: args.role } : {}),
                 ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-              });
+                },
+              );
       const card =
         order === undefined
           ? undefined

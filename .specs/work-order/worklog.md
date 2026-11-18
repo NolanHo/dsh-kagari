@@ -81,3 +81,11 @@
 - 三档写死：完整双塔（契约轴 codex gpt-6.1-sol + 质量轴内部 deepseek-flash）→ 降级双塔（gpt-6.1-sol 不可用时契约轴退到内部 deepseek-flash，披露「单语料双塔」）→ 单塔（只剩一轴，写明缺席的是哪条轴）。
 - 不可用只重试一次，之后按表降级；降级事实写进交付报告，不写进代码注释。
 - harness 侧 `check-skills.py` 0 failing。
+
+## 2026-11-18 14:20 双审结果与修复
+
+- 质量轴（internal deepseek-flash）给出 CHANGES_REQUIRED，两条阻塞项都带可复现脚本：store 的读缓存只在 `list()` 上失效，导致「派发后立刻评论 → unknown order」；评论 id 由数组长度派生，`update` 又把缓存快照整体写回，导致子会话的提问被父会话的回答整条覆盖、id 复用。已修：所有读路径都重读目录，`update` 在单 store 队列里做 read-modify-write，评论 id 改成持久化的 `nextCommentId`，`reads.json` 也走临时文件 + rename，文件名用 `basename` 归一化，子会话路径改用 `dirname`/`basename`。
+- 同一轮还修：`dispatch()` 接管 `childId`（不再由 spawn 往未声明字段打补丁）；Team 服务改走 `ctx.get("agentTeams")`；`subagents` 从 inject 移除（未使用）；结算失败要往帖子写 `event` 而不是只打 warn；交付闸门不再重复写报告。
+- 契约轴（codex gpt-6.1-sol）读到我在审期间改了工作区，按规矩 BLOCKED 并拒绝混用两个版本的行号；暂停前它指出两处真问题：`low` 被我实现成「无需审查」，与 spec 的「low 一席」不符；`task_id` 绑定团队任务后没写进订单，终态回写永远不触发。已修：`low` 改回 1 席；审查单自身豁免再审查（否则递归无基例）；派发时把 `task_id` 写进订单的 `taskId`。
+- 教训写在这里：审查期间不要在同一个 worktree 上改文件——两个审查者读同一棵树，改动会让他们的证据失效。
+- 测试：443 项全过；6 道 repo 门全过。契约轴需要在固定提交上重跑。
