@@ -165,6 +165,7 @@ function startHost(scenario, extraEnv = {}, options = {}) {
     "      config:",
     `        socketPath: ${hostSocket}`,
     "        mirrorPollMs: 50",
+    "        foregroundDirect: false",
     `        fallback: ${fallback}`,
     `        connectRetryMs: ${String(retryMs)}`,
     "        disconnectGraceMs: 2500",

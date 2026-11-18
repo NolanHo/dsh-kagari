@@ -32,7 +32,7 @@ async function boot(): Promise<{ ctx: Context; shell: ShellExecutor; backend: Fa
     registry.dispose();
     await rm(dir, { recursive: true, force: true });
   });
-  await apply(ctx, { socketPath, mirrorPollMs: 20 });
+  await apply(ctx, { socketPath, mirrorPollMs: 20, foregroundDirect: false });
   const shell = ctx.get("shell") as ShellExecutor | undefined;
   if (shell === undefined) throw new Error("shell service was not registered");
   return { ctx, shell, backend };

@@ -73,7 +73,7 @@ async function boot(): Promise<Wiring> {
   const ctx = new Context();
   const executor = new ShelloutExecutor(
     ctx,
-    resolveConfig({ mirrorPollMs: 20, reconnectDelayMs: 20 }),
+    resolveConfig({ mirrorPollMs: 20, reconnectDelayMs: 20, foregroundDirect: false }),
     client,
   );
   const disconnect = (): void => {

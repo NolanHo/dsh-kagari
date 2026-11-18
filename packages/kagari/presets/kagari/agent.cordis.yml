@@ -46,6 +46,11 @@
 - id: tool-bash
   name: "@deepseek-ai/dsh-tool-bash"
   disabled: !!js process.platform === 'win32'
+  config:
+    # Foreground calls use the executor's direct local path; background calls
+    # still go through the durable runner. There is no timeout promotion: use
+    # run_in_background when durable execution is required.
+    promoteOnTimeout: false
 
 - id: tool-pwsh
   name: "@deepseek-ai/dsh-tool-pwsh"

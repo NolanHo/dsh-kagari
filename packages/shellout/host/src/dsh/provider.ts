@@ -33,6 +33,7 @@ import { ShelloutClient } from "../core/client.js";
 import type { TransportOptions } from "../core/transport.js";
 import type { Hosts } from "./hosts.js";
 import { RemoteExecution } from "../core/execution.js";
+import { startLocalDirect } from "./local-direct.js";
 
 /** Local executor settings used by the fallback path. */
 export interface LocalExecutorConfig {
@@ -100,6 +101,12 @@ export interface ShelloutConfig {
   fallback?: "local" | "none";
   /** Settings for the fallback executor. */
   local?: LocalExecutorConfig;
+  /**
+   * Run foreground local commands directly in this process, without a runner
+   * shim or state files. Background and promoted jobs still use the runner.
+   * Defaults to true for a self-rescuing bash tool.
+   */
+  foregroundDirect?: boolean;
   /**
    * Directory for complete-output spill files. Defaults beside the runner
    * socket, never the system temp directory; a large command must not fill
@@ -199,6 +206,8 @@ export interface ResolvedShelloutConfig {
   readonly heartbeatMs: number;
   readonly fallback: "local" | "none";
   readonly local: Omit<Required<LocalExecutorConfig>, "cwd"> & { readonly cwd?: string };
+  /** Whether foreground local commands bypass the runner. */
+  readonly foregroundDirect: boolean;
   /** Local spill directory; remote executions use the host's `/tmp`. */
   readonly spillDir: string;
   /** Configured hosts for the `shell` tool. */
@@ -341,6 +350,7 @@ export function resolveConfig(
     heartbeatMs: config.heartbeatMs ?? 5_000,
     fallback: config.fallback ?? "local",
     spillDir: config.spillDir ?? join(dirname(socketPath), "spill"),
+    foregroundDirect: config.foregroundDirect ?? true,
     hosts: config.hosts ?? {},
     autoAliases: config.autoAliases ?? true,
     ...(config.runnerPath === undefined ? {} : { runnerPath: config.runnerPath }),
@@ -455,6 +465,16 @@ export class ShelloutExecutor extends ShellExecutor {
    */
 
   async execute(spec: ShellExecSpec): Promise<ShellExecution> {
+    if (
+      this.config.foregroundDirect &&
+      this.config.remoteHost === undefined &&
+      spec.onExpiry === "kill"
+    ) {
+      return startLocalDirect(spec, {
+        maxOutputBytes: this.config.local.maxOutputBytes,
+        graceMs: this.config.local.graceMs,
+      });
+    }
     const started = await startOn(this.client, this.config, spec);
     this.live.add(started.remote);
     void started.remote.done.then(() => {

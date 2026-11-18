@@ -8,6 +8,7 @@
 
 - `shelloutHosts`：host 解析、runner/direct-ssh 路径选择、连接缓存、`ShellExecRequest` 执行。
 - `shell({ host, script, args })`：远程专用，`host` 必填，单脚本自动上传；本地命令仍由 native `bash` 承担。不再有 `sync` 参数或 rsync 依赖。
+- 前台本地执行（`onExpiry: "kill"`）走 direct local `bash -c`，不创建 shim/state/spill；background 仍走 runner。
 - `python({ host, code|script|file })` / `node(...)`：本地 inline code 走 scratch；远端 inline code 走 stdin；远端单脚本自动上传；后台仍进 `ctx.jobs`。
 - 模型面 `rexec_*` 全部移除；host 能力归入 `shell` / `python` / `node`。
 - 本地 scratch 使用 SQLite ledger 记录 owner/path/bytes/digest/active，终态后按年龄和总大小回收；agent 显式写出的文件不纳入 GC。

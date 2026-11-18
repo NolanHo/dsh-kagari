@@ -16,7 +16,7 @@ Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的�
 | `shellout`        | out-of-process 宿主执行包                                      |
 | remote host       | `shell` / `python` / `node` 的 `host` 参数；shellout transport |
 
-python/node runner 把本地脚本写在 DSH home 的 scratch 目录，不写进工作区；远端单脚本由 transport 自动上传。前台调用有超时；`background: true` 会把进程交给 jobs registry。
+前台本地命令走 direct local 执行，不落 shim/state/spill；后台和 promoted 执行才走 runner。python/node 本地脚本写在 DSH home 的 scratch 目录，远端单脚本由 transport 自动上传；`background: true` 会把进程交给 jobs registry。
 
 ## Job 生命周期
 
