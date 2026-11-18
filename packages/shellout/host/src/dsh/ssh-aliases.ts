@@ -6,7 +6,7 @@
  * host on its own; only names nobody defines are refused, so a typo still cannot
  * reach an unintended machine.
  *
- * Only literal `Host` patterns count. A wildcard block (`Host *`, `Host 10.0.0.*`)
+ * Only literal `Host` patterns count. A wildcard block (`Host *`, `Host 192.0.2.*`)
  * describes defaults, not a host, and treating it as a name would accept every
  * typo anyone types.
  */

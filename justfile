@@ -25,12 +25,13 @@ lint:
 fmt:
     pnpm fmt
 
+# Build must precede the repo gates; see .agents/designs/20261117-host-surface-and-repo-gates.md
 check:
     pnpm install --frozen-lockfile
     pnpm peers check
-    node tools/check-repo.mjs
     pnpm lint
     pnpm fmt:check
     pnpm test
     pnpm build
+    node tools/check-repo.mjs
     pnpm typecheck

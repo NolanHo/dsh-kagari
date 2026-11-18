@@ -47,7 +47,7 @@ pnpm typecheck  # 每个包的 typecheck
 pnpm lint       # oxlint
 pnpm fmt        # oxfmt
 pnpm check:repo # host surface、版本、文档、import、locale、assembly
-just check      # frozen install + peers + repo gates + lint + test + build + typecheck
+just check      # frozen install + peers + lint + fmt:check + test + build + repo gates + typecheck
 ```
 
 `pnpm test` 会 fan out 到每个包的 test：kagari 使用 `node:test`，TypeScript 包使用 Vitest。

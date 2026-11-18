@@ -18,11 +18,11 @@ describe("direct runs", () => {
   });
 
   it("passes the account ssh words through, so a ProxyCommand applies", () => {
-    const entry: HostEntry = { target: "nolan-mac", ssh: ["ssh", "-o", "BatchMode=yes"] };
+    const entry: HostEntry = { target: "mac-1.example.test", ssh: ["ssh", "-o", "BatchMode=yes"] };
     const { program, args } = directArgv(entry, { command: "true" });
     expect(program).toBe("ssh");
     expect(args.slice(0, 2)).toEqual(["-o", "BatchMode=yes"]);
-    expect(args).toContain("nolan-mac");
+    expect(args).toContain("mac-1.example.test");
   });
 });
 

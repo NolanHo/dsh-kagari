@@ -10,21 +10,51 @@ import { loadModelCatalog } from "../presets/kagari/plugins/spawn/models.js";
 import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
 import { findSibling } from "./paths.mjs";
 
+/** The roles root a caller named, or undefined. An empty value counts as unset,
+ * exactly as `roles.js` reads the variable. */
+function namedRolesRoot() {
+  const configured = process.env.KAGARI_ROLES_ROOT;
+  return configured === undefined || configured === "" ? undefined : configured;
+}
+
+/**
+ * Roles root for the shipped registry.
+ *
+ * The composition ships a preset-relative `rolesRoot`, which `roles.js` resolves
+ * against the preset root inside whatever checkout the preset lives in: from a
+ * nested worktree that is a sibling of the worktree, where no harness content
+ * exists. The roles therefore load from the sibling checkout beside this repo —
+ * `findSibling` walks up, so the lookup does not depend on how deep the worktree
+ * sits. `KAGARI_ROLES_ROOT` keeps its documented precedence over that default.
+ *
+ * A function rather than a constant: `roles.js` resolves the variable on every
+ * `loadRoles` call, so the test reads it the same way instead of freezing an
+ * import-time snapshot with a different lifetime from the code that owns it.
+ * @returns the directory relative role sources resolve against.
+ */
+function rolesRoot() {
+  return namedRolesRoot() ?? findSibling("nolanho-harness");
+}
+
 function shippedRoles() {
   const preset = loadPreset();
   const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
   const models = loadModelCatalog(spawn.config.models);
   const roles = loadRoles(spawn.config.roles, {
-    root: process.env.KAGARI_ROLES_ROOT ?? spawn.config.rolesRoot,
+    root: rolesRoot(),
     models,
     defaultModel: spawn.config.defaultModel,
   });
   return { preset, spawn, models, roles };
 }
 
+// The skip admits one honest absence: nobody named a root and no sibling
+// checkout is here. A named `KAGARI_ROLES_ROOT` claims where that content lives,
+// so a wrong claim fails the test loudly instead of quietly skipping the
+// registry it was meant to validate.
 test(
   "loads the shipped role registry from relative sources",
-  { skip: !existsSync(findSibling("nolanho-harness")) },
+  { skip: namedRolesRoot() === undefined && !existsSync(findSibling("nolanho-harness")) },
   () => {
     const { roles, models } = shippedRoles();
     assert.equal(roles.size, 9);

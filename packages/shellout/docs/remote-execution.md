@@ -1,5 +1,10 @@
 # Remote execution
 
+> Host names, machine names and addresses in the measured examples below are
+> reserved placeholders (`*.example.test`, `192.0.2.10`), not the endpoints that
+> were measured. Every measurement, exit status, count and quoted tool output is
+> the one from the original sessions, unchanged.
+
 The runner supervises commands on the machine that hosts DSH. This document
 defines the second plane: running the same protocol against a host reached over
 SSH, with the same supervision, settlement facts and durability. There is no
@@ -166,7 +171,7 @@ failed instead of "worker died".
 
 ## Compared with rexec on what an agent actually runs
 
-Measured on one host both tools could reach (`mint-dev-2500x-worker-1`), same
+Measured on one host both tools could reach (`worker-1.example.test`), same
 commands, same working directory. "Code" is the caller's process exit status,
 which is what a tool result depends on.
 
@@ -184,7 +189,7 @@ which is what a tool result depends on.
 Two differences decide a tool result: this plane returns the command's real exit
 status and keeps the two streams apart, while rexec reports success and puts the
 outcome in text. A third difference is availability: on
-`mint-dev-2700x-worker-1`, rexec refused to connect (`TCP connecting to
+`worker-2.example.test`, rexec refused to connect (`TCP connecting to
 127.0.0.1:27001: Connection refused`) while the same host answered every case
 here, because the plane uses the account's own `ssh` rather than its own tunnel.
 
@@ -219,11 +224,12 @@ is one step rather than a migration:
 
 - **Exit status swallowed.** `rexec host run -- 'exit 1'` exits **0**; the failure
   is text on stderr, so any caller that checks the process status sees success.
-- **`ProxyCommand` ignored.** `ssh nolan-mac` reaches the machine through the
-  SOCKS proxy in the account config, while `rexec nolan-mac run` times out
-  connecting to `192.168.5.15:22` directly. Any host reached through a proxy,
-  tunnel, or `-J` chain written as a `ProxyCommand` is unreachable this way.
-- **Its own tunnel breaks where ssh works.** On `mint-dev-2700x-worker-1` it
+- **`ProxyCommand` ignored.** `ssh mac-1.example.test` reaches the machine
+  through the SOCKS proxy in the account config, while
+  `rexec mac-1.example.test run` times out connecting to `192.0.2.10:22`
+  directly. Any host reached through a proxy, tunnel, or `-J` chain written as a
+  `ProxyCommand` is unreachable this way.
+- **Its own tunnel breaks where ssh works.** On `worker-2.example.test` it
   reported `TCP connecting to 127.0.0.1:27001: Connection refused` while the same
   host answered every case here through the account's ssh.
 - **Directory sync deletes by default.** `do_sync` passes `--delete` for a

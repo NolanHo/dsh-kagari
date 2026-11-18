@@ -36,7 +36,7 @@
 
 ```sh
 just install      # pnpm install
-just check        # frozen install, lint, test, build, typecheck
+just check        # frozen install, peers, lint, fmt:check, test, build, repo gates, typecheck
 just test         # all package tests
 just lint         # oxlint .
 just fmt          # oxfmt .

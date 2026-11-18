@@ -25,21 +25,21 @@ describe("ssh config aliases", () => {
   it("collects literal host names and follows Include", () => {
     const path = configTree(
       `Include config.d/*.conf
-Host nolan-mac
-  HostName nolanho-mac.local
+Host mac-1.example.test
+  HostName 192.0.2.10
 Host *.example.com
   User ops
 Host * !excluded
   IdentityFile ~/.ssh/default
 `,
-      { "config.d/work.conf": "Host workstation\n  HostName 10.0.0.9\n" },
+      { "config.d/work.conf": "Host workstation\n  HostName 192.0.2.9\n" },
     );
     const aliases = aliasesFromSshConfig(path);
-    expect(aliases).toEqual(["nolan-mac", "workstation"]);
+    expect(aliases).toEqual(["mac-1.example.test", "workstation"]);
   });
 
   it("does not treat a wildcard block as a host name", () => {
-    const path = configTree("Host *\n  User root\nHost 10.0.0.*\n  User ops\n");
+    const path = configTree("Host *\n  User root\nHost 192.0.2.*\n  User ops\n");
     expect(aliasesFromSshConfig(path)).toEqual([]);
   });
 

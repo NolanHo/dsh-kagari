@@ -933,4 +933,107 @@ describe("AgentPortService activity and turn causes", () => {
     expect(resumed).toBe(1);
     await h.service.disposeAll();
   });
+
+  it("starts a turn for a steer delivery to a child that is between turns", async () => {
+    // A settled child has no open step, so the delivery must not be parked as
+    // input some later step would claim: it has to start the turn itself.
+    const adapter = fakeAdapter([
+      { kind: "text_delta", text: "followed up" },
+      { kind: "turn_end", stopReason: "end_turn" },
+    ]);
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    const agent = h.service.get(childId)!.agent;
+    await agent.whenIdle();
+    const before = h.childSession.snapshotEvents().length;
+
+    const messageId = await h.service.send(
+      h.parent,
+      childId,
+      [{ type: "text", text: "steer me" }],
+      "steer",
+    );
+    await agent.whenIdle();
+
+    const added = h.childSession.snapshotEvents().slice(before);
+    expect(added.map((event) => event.type)).toContain("turn/start");
+    expect(added.map((event) => event.type)).toContain("turn/end");
+    const delivered = added.flatMap((event) => (event.type === "user/message" ? [event.data] : []));
+    expect(delivered).toEqual([expect.objectContaining({ id: messageId })]);
+    expect(delivered[0]!.content).toEqual([{ type: "text", text: "steer me" }]);
+    expect(agent.inbox.hasPending).toBe(false);
+    await h.service.disposeAll();
+  });
+
+  it("cold-resumes a released child for a steer delivery and runs its turn", async () => {
+    // The settled child the scheduler meets after a release keeps only its
+    // durable record and terminal fact; a follow-up must bring it back.
+    let resumed = 0;
+    const adapter: ExternalAdapter = {
+      id: "released-resumable",
+      label: "Released resumable",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-released", cwd: "/tmp" };
+      },
+      async resume() {
+        resumed += 1;
+        return { remoteId: "remote-released-again", cwd: "/tmp" };
+      },
+      async *prompt() {
+        yield { kind: "text_delta", text: "resumed work" };
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    await h.service.get(childId)!.agent.whenIdle();
+    await expect(h.service.release(h.parent, childId)).resolves.toMatchObject({
+      released: true,
+      state: "released",
+    });
+    expect(h.service.get(childId)).toBeUndefined();
+    const before = h.childSession.snapshotEvents().length;
+
+    await h.service.send(h.parent, childId, [{ type: "text", text: "again" }], "steer");
+    await h.service.get(childId)!.agent.whenIdle();
+
+    expect(resumed).toBe(1);
+    expect(
+      h.childSession
+        .snapshotEvents()
+        .slice(before)
+        .map((event) => event.type),
+    ).toEqual(
+      expect.arrayContaining(["agent/inbox/spliced", "turn/start", "user/message", "turn/end"]),
+    );
+    await h.service.disposeAll();
+  });
+
+  it("starts a turn for a queue delivery to a child that is between turns", async () => {
+    // The cold-resume path a follow-up already takes; a delivery change must
+    // not regress it.
+    const adapter = fakeAdapter([
+      { kind: "text_delta", text: "followed up" },
+      { kind: "turn_end", stopReason: "end_turn" },
+    ]);
+    const h = await isolatedService(adapter);
+    const childId = await h.start(adapter);
+    const agent = h.service.get(childId)!.agent;
+    await agent.whenIdle();
+    const turnsBefore = h.childSession
+      .snapshotEvents()
+      .filter((event) => event.type === "turn/start").length;
+
+    await h.service.send(h.parent, childId, [{ type: "text", text: "queued" }], "queue");
+    await agent.whenIdle();
+
+    const turns = h.childSession.snapshotEvents().filter((event) => event.type === "turn/start");
+    expect(turns).toHaveLength(turnsBefore + 1);
+    await h.service.disposeAll();
+  });
 });
