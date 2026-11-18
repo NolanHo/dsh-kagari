@@ -70,7 +70,10 @@ test("does not gate non-pause actions or reviewer subagents", async () => {
   assert.equal(complete.kind, "accept");
   const child = {
     ...agent,
-    session: { ...agent.session, header: { id: "child", parentSession: "session-1" } },
+    session: {
+      ...agent.session,
+      header: { id: "child", parentSession: "session-1", origin: "subagent" },
+    },
   };
   const childDecision = await h.handler({ ...h.exec, agent: child }, h.next);
   assert.equal(childDecision.kind, "accept");
