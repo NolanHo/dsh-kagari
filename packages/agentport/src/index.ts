@@ -117,9 +117,12 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
     adapters,
     runtimeFor,
     undefined,
-    resolved.idleTimeoutMs,
-    capacityHint,
-    adapterLimits,
+    {
+      idleTimeoutMs: resolved.idleTimeoutMs,
+      capacityHint,
+      adapterLimits,
+      turnWatchdogMs: resolved.turnWatchdogMs,
+    },
   );
   await service.init();
   installComposerBridge(ctx, service);

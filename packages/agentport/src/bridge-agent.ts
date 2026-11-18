@@ -27,11 +27,13 @@ import {
   type UserMessage,
 } from "@deepseek-ai/dsh-session";
 import { AssistantStreamBridge } from "./assistant-stream.ts";
+import { DEFAULT_TURN_WATCHDOG_MS } from "./config.ts";
 import { isAgentPortError } from "./error.ts";
 import { AgentPortInbox } from "./inbox.ts";
 import type {
   AgentPortTerminalFact,
   ExternalAdapter,
+  ExternalEvent,
   ExternalSession,
   ProviderRuntimeOptions,
 } from "./types.ts";
@@ -53,6 +55,25 @@ interface Maintenance {
 interface Driver {
   readonly controller: AbortController;
   wakeRequested: boolean;
+}
+
+/**
+ * Sentinel the turn watchdog resolves with. A stalled product stream leaves
+ * `iterator.next()` pending forever, so {@link watchdogIterator} races that call
+ * against this deadline instead of awaiting the adapter alone.
+ */
+const TURN_WATCHDOG_EXPIRED = Symbol("agentport:turn-watchdog");
+
+/** One deadline for the turn that is currently open. */
+interface TurnWatchdog {
+  /** Resolves when the deadline expires; it never rejects. */
+  readonly expired: Promise<typeof TURN_WATCHDOG_EXPIRED>;
+  /** Whether the deadline has already expired for this turn. */
+  readonly fired: boolean;
+  /** Restart the deadline; every event the adapter streams proves progress. */
+  refresh(): void;
+  /** Stop the deadline for good; a turn that closed must never fire. */
+  disarm(): void;
 }
 
 /**
@@ -100,6 +121,10 @@ export class BridgeAgent implements Agent {
   #maintenance: Maintenance | undefined;
   #driver: Driver | undefined;
   #terminal: AgentPortTerminalFact | undefined;
+  /** Turn-level deadline in ms; a non-positive value disables it. */
+  #turnWatchdogMs: number;
+  /** Deadline of the open turn, so `dispose` can disarm a turn it abandons. */
+  #turnWatchdog: TurnWatchdog | undefined;
   #disposed = false;
 
   constructor(
@@ -108,12 +133,14 @@ export class BridgeAgent implements Agent {
     adapter: ExternalAdapter,
     remote: ExternalSession,
     runtime: ProviderRuntimeOptions,
+    turnWatchdogMs: number = DEFAULT_TURN_WATCHDOG_MS,
   ) {
     this.id = session.id;
     this.session = session;
     this.#adapter = adapter;
     this.#remote = remote;
     this.#runtime = runtime;
+    this.#turnWatchdogMs = turnWatchdogMs;
     this.options = { provider: "agentport", model: runtime.model ?? adapter.id };
     this.model = {
       current: () => {
@@ -282,6 +309,11 @@ export class BridgeAgent implements Agent {
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
+    // A disposed agent must not append `step/end` or `turn/end` afterwards, so
+    // its abandoned turn loses its deadline instead of firing into a closed
+    // session.
+    this.#turnWatchdog?.disarm();
+    this.#turnWatchdog = undefined;
     this.#maintenance?.controller.abort({ kind: "disposed" });
     this.#driver?.controller.abort({ kind: "disposed" });
     this.#active?.abort({ kind: "disposed" });
@@ -399,12 +431,21 @@ export class BridgeAgent implements Agent {
     let failure: LlmFailure | undefined;
     let thrown: unknown;
 
+    const watchdog = armTurnWatchdog(this.#turnWatchdogMs);
+    this.#turnWatchdog = watchdog;
+
     try {
-      for await (const event of this.#adapter.prompt(
-        this.#remote,
-        messages.flatMap((message) => [...message.content]),
-        controller.signal,
-        this.#runtime,
+      // `prompt()` is called inside the try on purpose: a third-party adapter
+      // may throw synchronously before it returns a stream, and that failure
+      // must still close the step and the turn like any other.
+      for await (const event of watchdogIterator(
+        this.#adapter.prompt(
+          this.#remote,
+          messages.flatMap((message) => [...message.content]),
+          controller.signal,
+          this.#runtime,
+        ),
+        watchdog,
       )) {
         if (controller.signal.aborted) break;
         switch (event.kind) {
@@ -483,6 +524,9 @@ export class BridgeAgent implements Agent {
             break;
         }
       }
+      // The deadline ends the stream without ending the loop, so the turn's
+      // failure is recorded here rather than inside the wrapper.
+      if (watchdog.fired) failure = turnWatchdogFailure(this.#adapter.id, this.#turnWatchdogMs);
     } catch (error) {
       thrown = error;
       // Keep fields already recorded from a terminal `turn_end` (status,
@@ -493,6 +537,8 @@ export class BridgeAgent implements Agent {
         code: controller.signal.aborted ? "ABORTED" : failureCode(error),
       };
     } finally {
+      watchdog.disarm();
+      if (this.#turnWatchdog === watchdog) this.#turnWatchdog = undefined;
       const wasAborted = controller.signal.aborted;
       if (this.#active === controller) this.#active = undefined;
       if (!wasAborted && (thrown !== undefined || failure !== undefined)) {
@@ -670,6 +716,97 @@ export class BridgeAgent implements Agent {
 /** Stable machine code from an AgentPort failure; unknown errors stay generic. */
 function failureCode(error: unknown): string {
   return isAgentPortError(error) ? error.code : "UNKNOWN";
+}
+
+/**
+ * Arm the one deadline of a turn that just opened. {@link TurnWatchdog.refresh}
+ * restarts it on every adapter event and {@link TurnWatchdog.disarm} stops it on
+ * every close path, so one timer covers the whole turn and can never fire after
+ * the turn closed. `deadlineMs <= 0` disables it: the expiry promise then never
+ * settles and {@link watchdogIterator} waits on the adapter alone.
+ * @param deadlineMs - silence the turn tolerates before it ends itself.
+ */
+function armTurnWatchdog(deadlineMs: number): TurnWatchdog {
+  const expiry = Promise.withResolvers<typeof TURN_WATCHDOG_EXPIRED>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  let fired = false;
+  const restart = (): void => {
+    if (closed || deadlineMs <= 0) return;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(() => {
+      fired = true;
+      expiry.resolve(TURN_WATCHDOG_EXPIRED);
+    }, deadlineMs);
+    // A pending deadline on an otherwise idle agent must not hold the host open.
+    timer.unref?.();
+  };
+  restart();
+  return {
+    expired: expiry.promise,
+    get fired() {
+      return fired;
+    },
+    refresh: restart,
+    disarm() {
+      closed = true;
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
+/**
+ * Wrap one adapter stream in the turn's deadline. Each pull races the adapter's
+ * `next()` against the deadline, so a stream that stops yielding ends the
+ * iteration instead of leaving the turn awaiting it forever.
+ *
+ * Closing a stream the deadline abandoned would await a wedged adapter, so that
+ * path releases the source best-effort. Every other close is responsive by
+ * construction — the caller can only stop the iteration after a yield — and is
+ * awaited, so adapter cleanup lands before the turn's own bookkeeping.
+ * @param source - the product's event stream for this turn.
+ * @param watchdog - deadline of the turn that owns this stream.
+ */
+async function* watchdogIterator(
+  source: AsyncIterable<ExternalEvent>,
+  watchdog: TurnWatchdog,
+): AsyncGenerator<ExternalEvent> {
+  const events = source[Symbol.asyncIterator]();
+  let abandoned = false;
+  try {
+    for (;;) {
+      const next = await Promise.race([events.next(), watchdog.expired]);
+      if (next === TURN_WATCHDOG_EXPIRED) {
+        abandoned = true;
+        return;
+      }
+      if (next.done === true) return;
+      // Any streamed event proves progress, including the events that carry no
+      // durable activity record of their own.
+      watchdog.refresh();
+      yield next.value;
+    }
+  } finally {
+    if (abandoned) void events.return?.()?.catch(() => undefined);
+    else await events.return?.();
+  }
+}
+
+/**
+ * Failure recorded when the turn-level deadline fires. It is model-visible in
+ * `turn/end` and in the child's terminal fact, so it names the watchdog, the
+ * silence it measured and the option that owns the deadline, and it says what
+ * the watchdog deliberately did not do.
+ * @param adapterId - product whose stream went silent.
+ * @param deadlineMs - silence the turn tolerated.
+ */
+function turnWatchdogFailure(adapterId: string, deadlineMs: number): LlmFailure {
+  return {
+    message: `agentport turn watchdog: "${adapterId}" streamed no event for ${deadlineMs} ms, so the turn was ended; the product process was not stopped (turnWatchdogMs).`,
+    code: "TURN_WATCHDOG",
+  };
 }
 
 /**

@@ -39,6 +39,8 @@ export interface ProviderConfig {
 
 export interface Config {
   idleTimeoutMs: number;
+  /** Turn-level deadline in ms; a non-positive value disables it. */
+  turnWatchdogMs: number;
   maxConcurrent: number;
   permission: "allow" | "reject";
   providers: Record<string, ProviderConfig>;
@@ -47,8 +49,17 @@ export interface Config {
   defaultAdapter?: string;
 }
 
+/**
+ * Default silence a child turn tolerates before it ends itself. It matches the
+ * Codex adapter's inactivity default so a healthy Codex turn keeps its existing
+ * deadline; unlike that adapter-side timer, this one sits in `BridgeAgent` and
+ * needs no adapter cooperation to fire.
+ */
+export const DEFAULT_TURN_WATCHDOG_MS = 900_000;
+
 export const Config: z<Config> = z.object({
   idleTimeoutMs: z.number().default(600_000),
+  turnWatchdogMs: z.number().default(DEFAULT_TURN_WATCHDOG_MS),
   maxConcurrent: z.number().default(8),
   permission: z.union(["allow", "reject"] as const).default("reject"),
   providers: z

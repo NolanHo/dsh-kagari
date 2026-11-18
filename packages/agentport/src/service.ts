@@ -18,6 +18,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import { BridgeAgent } from "./bridge-agent.ts";
+import { DEFAULT_TURN_WATCHDOG_MS } from "./config.ts";
 import { AgentPortError } from "./error.ts";
 import { AgentPortRegistry } from "./registry.ts";
 import { lastAssistantText } from "./session-summary.ts";
@@ -81,6 +82,22 @@ interface LiveChild {
 }
 
 /**
+ * Deployment knobs that shape a service's resident lifecycle. They travel as
+ * one object so that adding a knob cannot silently shift a positional call
+ * site; every field falls back to its own default here.
+ */
+export interface AgentPortLifecycleOptions {
+  /** Release an idle resident process after this long; non-positive disables it. */
+  readonly idleTimeoutMs?: number;
+  /** Deployment facts appended to a capacity failure (adapters and harnesses). */
+  readonly capacityHint?: () => string;
+  /** Per-adapter resident ceilings layered on the global limit. */
+  readonly adapterLimits?: ReadonlyMap<string, number>;
+  /** Turn-level deadline handed to every child agent; non-positive disables it. */
+  readonly turnWatchdogMs?: number;
+}
+
+/**
  * Owns the live external-agent children of one host process. Each child is a
  * real DSH Session and Agent; the registry only remembers the product-side
  * session id needed after a restart.
@@ -95,6 +112,8 @@ export class AgentPortService {
   /** Per-adapter ceilings layered on top of the global resident limit. */
   readonly #adapterLimits: ReadonlyMap<string, number>;
   readonly #idleTimeoutMs: number;
+  /** Turn-level deadline handed to every child agent; non-positive disables it. */
+  readonly #turnWatchdogMs: number;
   /** Deployment facts appended to a capacity failure (adapters and harnesses). */
   readonly #capacityHint: () => string;
   /** In-flight releases; a resume must not touch the product session first. */
@@ -118,18 +137,17 @@ export class AgentPortService {
     adapters: ReadonlyMap<string, ExternalAdapter>,
     runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions,
     registry = new AgentPortRegistry(),
-    idleTimeoutMs = 600_000,
-    capacityHint: () => string = () => "",
-    adapterLimits: ReadonlyMap<string, number> = new Map(),
+    lifecycle: AgentPortLifecycleOptions = {},
   ) {
     this.#ctx = ctx;
     this.#maxConcurrent = maxConcurrent;
-    this.#adapterLimits = adapterLimits;
+    this.#adapterLimits = lifecycle.adapterLimits ?? new Map();
     this.#adapters = adapters;
     this.#runtimeFor = runtimeFor;
     this.#registry = registry;
-    this.#idleTimeoutMs = idleTimeoutMs;
-    this.#capacityHint = capacityHint;
+    this.#idleTimeoutMs = lifecycle.idleTimeoutMs ?? 600_000;
+    this.#turnWatchdogMs = lifecycle.turnWatchdogMs ?? DEFAULT_TURN_WATCHDOG_MS;
+    this.#capacityHint = lifecycle.capacityHint ?? (() => "");
   }
 
   async init(): Promise<void> {
@@ -195,7 +213,14 @@ export class AgentPortService {
       });
     let agent: BridgeAgent;
     try {
-      agent = new BridgeAgent(this.#ctx, session, request.adapter, remote, request.runtime);
+      agent = new BridgeAgent(
+        this.#ctx,
+        session,
+        request.adapter,
+        remote,
+        request.runtime,
+        this.#turnWatchdogMs,
+      );
     } catch (error) {
       await request.adapter.dispose(remote).catch(() => undefined);
       await stored.close().catch(() => undefined);
@@ -1018,7 +1043,14 @@ export class AgentPortService {
         await stored.close().catch(() => undefined);
         throw new Error("agentport: service is disposed");
       }
-      const agent = new BridgeAgent(this.#ctx, session, adapter, remote, runtime);
+      const agent = new BridgeAgent(
+        this.#ctx,
+        session,
+        adapter,
+        remote,
+        runtime,
+        this.#turnWatchdogMs,
+      );
       const detachSession = agent.ctx.sessions.enter(session);
       let detachAgent: () => void;
       try {
