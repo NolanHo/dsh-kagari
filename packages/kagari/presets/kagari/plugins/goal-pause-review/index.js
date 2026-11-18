@@ -21,17 +21,6 @@ const REVIEW_LABEL = "goal pause review";
 /** A pause review must not itself become an unbounded wait. */
 const REVIEW_TIMEOUT_MS = 60_000;
 
-/** Keep the reviewer's answer machine-checkable. */
-const REVIEW_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["allow", "reason"],
-  properties: {
-    allow: { type: "boolean" },
-    reason: { type: "string" },
-  },
-};
-
 /**
  * Read the current goal objective without making the gate depend on a
  * particular goal-service implementation.
@@ -102,7 +91,7 @@ function reviewPrompt(objective, assistantText, args) {
     "Pause arguments:",
     JSON.stringify(args ?? {}),
     "",
-    "Return one JSON object and no prose:",
+    "Return one JSON object on the final line and no other prose:",
     '{"allow":true|false,"reason":"short concrete reason"}',
   ].join("\n");
 }
@@ -114,10 +103,26 @@ function reviewPrompt(objective, assistantText, args) {
  * @returns {{allow: boolean, reason: string} | undefined}
  */
 function parseReview(result) {
-  if (result?.structured === null || typeof result?.structured !== "object") return undefined;
-  const allow = result.structured.allow;
-  const reason = result.structured.reason;
-  return typeof allow === "boolean" && typeof reason === "string" ? { allow, reason } : undefined;
+  const text = (result?.output ?? [])
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+  const line = text
+    .split("\n")
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .at(-1);
+  if (line === undefined) return undefined;
+  const candidate = line.startsWith("```") ? line.replaceAll("`", "").trim() : line;
+  try {
+    const value = JSON.parse(candidate);
+    return typeof value?.allow === "boolean" && typeof value?.reason === "string"
+      ? { allow: value.allow, reason: value.reason }
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Register the goal pause gate. */
@@ -160,7 +165,6 @@ export function apply(ctx) {
               prompt: [{ type: "text", text: prompt }],
               parent: agent,
               signal,
-              outputSchema: REVIEW_SCHEMA,
               maxDepth: 1,
             },
             signal,

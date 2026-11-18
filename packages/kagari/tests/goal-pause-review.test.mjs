@@ -24,11 +24,15 @@ function harness({ allow = false, reason = "independent work remains", result } 
       return name === "goals" ? { get: () => ({ objective: "finish D1" }) } : undefined;
     },
     subagents: {
-      getProvider: () => ({ capabilities: { outputSchema: true } }),
+      getProvider: () => ({ capabilities: { outputSchema: true, depthLimit: true } }),
       async startActivation(spec) {
         start = spec;
         return {
-          result: Promise.resolve(result ?? { structured: { allow, reason } }),
+          result: Promise.resolve(
+            result ?? {
+              output: [{ type: "text", text: JSON.stringify({ allow, reason }) }],
+            },
+          ),
           async dispose() {},
         };
       },
@@ -55,7 +59,7 @@ test("rejects an unjustified goal pause with the reviewer reason", async () => {
   assert.match(decision.reason, /independent work remains/);
   assert.equal(h.start().provider, "fork");
   assert.equal(h.start().parent, agent);
-  assert.equal(h.start().outputSchema.required.includes("allow"), true);
+  assert.equal(h.start().maxDepth, 1);
 });
 
 test("allows a pause the fork reviewer approves", async () => {
