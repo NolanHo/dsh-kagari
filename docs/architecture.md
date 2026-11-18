@@ -64,6 +64,7 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 - **任务完成是显式的。** `spawn(task_id)` 只做 ready/owner 校验和绑定；`team_task_update(complete)` 不由 settlement 自动触发。
 - **观察逻辑只有一个 core。** job、subagent、progress 三种 policy 都在 `kagari-watchdog` 下；monitor 是显式 scheduler-backed 的例外。
 - **时间有三种工具。** `wait_for`、`schedule_*`、watchdog timer 解决不同问题，不能当成一个机制写。
+- **Goal pause/complete 有审查。** 两者都 fork 同模型审查；pause 判断用户侧依赖，complete 只读校验 spec/用户历史/文件/测试证据。
 
 ## 继续阅读
 

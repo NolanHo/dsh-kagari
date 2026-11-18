@@ -23,7 +23,7 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 | `progress` | 长时间 child                           | first/interval/quiet 都不超过 10 分钟         |
 | `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                    |
 
-前三种挂在 `kagari-watchdog` preset row 下。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。
+前三种挂在 `kagari-watchdog` preset row 下。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。模型没有独立 watchdog 工具；需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
 
 ## 投递
 
