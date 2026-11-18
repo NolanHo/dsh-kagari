@@ -523,8 +523,16 @@ interface IsolatedService {
   start(adapter: ExternalAdapter): Promise<string>;
 }
 
+interface IsolatedOptions {
+  /** Turn-level watchdog deadline in ms; the service default is 900_000 and `0` disables it. */
+  readonly turnWatchdogMs?: number;
+}
+
 /** Minimal service host for one child transcript and one fake adapter. */
-async function isolatedService(adapter: ExternalAdapter): Promise<IsolatedService> {
+async function isolatedService(
+  adapter: ExternalAdapter,
+  options: IsolatedOptions = {},
+): Promise<IsolatedService> {
   const home = await mkdtemp(join(tmpdir(), "agentport-isolated-"));
   cleanup.push(home);
   vi.stubEnv("DSH_HOME", home);
@@ -554,11 +562,16 @@ async function isolatedService(adapter: ExternalAdapter): Promise<IsolatedServic
     },
   });
   ctx.provide("agents", { register: () => () => undefined });
-  const service = new AgentPortService(ctx, 2, new Map([[adapter.id, adapter]]), () => ({
-    command: adapter.id,
-    args: [],
-    env: {},
-  }));
+  // Lifecycle knobs travel as one object (R14), so this call site cannot shift
+  // a positional slot; an omitted deadline keeps the service default.
+  const service = new AgentPortService(
+    ctx,
+    2,
+    new Map([[adapter.id, adapter]]),
+    () => ({ command: adapter.id, args: [], env: {} }),
+    undefined,
+    { turnWatchdogMs: options.turnWatchdogMs },
+  );
   await service.init();
   return {
     service,
@@ -626,6 +639,54 @@ function turnEndReasons(session: Session): readonly unknown[] {
     .flatMap((event) => (event.type === "turn/end" ? [event.data.reason] : []));
 }
 
+/**
+ * Adapter whose turn streams one delta and then never yields again. The stalled
+ * stream ignores the abort signal on purpose: a wedged product process is
+ * exactly the case no adapter-side deadline can rescue, so the only thing that
+ * can end this turn is a deadline one layer up.
+ */
+function stalledAdapter(): ExternalAdapter {
+  return {
+    id: "stall",
+    label: "Stalled",
+    async available() {
+      return true;
+    },
+    async start() {
+      return { remoteId: "remote-stall", cwd: "/tmp" };
+    },
+    async *prompt() {
+      yield { kind: "text_delta", text: "partial" };
+      await new Promise<void>(() => undefined);
+    },
+    async cancel() {},
+    async dispose() {},
+  };
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Await `promise`, or fail this case with a named message once `budgetMs` has
+ * passed. A turn nothing ends leaves `whenIdle()` open forever, and a bare
+ * `await` would surface as an anonymous runner timeout instead of naming what
+ * went wrong.
+ */
+async function within<T>(promise: Promise<T>, what: string, budgetMs = 2_000): Promise<T> {
+  const expiry = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    expiry.reject(new Error(`waited ${budgetMs}ms for ${what}; it never happened`));
+  }, budgetMs);
+  timer.unref?.();
+  try {
+    return await Promise.race([promise, expiry.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function waitFor(condition: () => boolean, description: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     if (condition()) return;
@@ -635,6 +696,190 @@ async function waitFor(condition: () => boolean, description: string): Promise<v
   }
   throw new Error(`timed out waiting for ${description}`);
 }
+
+describe("AgentPortService turn watchdog", () => {
+  it("ends a stalled turn with a watchdog failure and leaves the child idle", async () => {
+    const adapter = stalledAdapter();
+    const h = await isolatedService(adapter, { turnWatchdogMs: 60 });
+    const childId = await h.start(adapter);
+    const child = h.service.get(childId)!;
+    expect(child).toBeDefined();
+
+    // The adapter streams one delta and then never yields again, so nothing but
+    // the turn-level deadline can close this turn. A wrong implementation hangs
+    // here; `within` turns that into a named assertion failure instead of a
+    // runner timeout.
+    await within(
+      child.agent.whenIdle(),
+      "the turn watchdog to end the stalled turn and return the child to idle",
+    );
+
+    const reasons = turnEndReasons(h.childSession);
+    expect(reasons, "the watchdog-closed turn ends exactly once").toHaveLength(1);
+    expect(reasons[0]).toMatchObject({
+      kind: "error",
+      error: { message: expect.stringMatching(/watchdog/i) },
+    });
+
+    const types = h.childSession.snapshotEvents().map((event) => event.type);
+    expect(types, "the watchdog must close the open step before the turn").toContain("step/end");
+    expect(types.lastIndexOf("step/end")).toBeLessThan(types.lastIndexOf("turn/end"));
+    expect(child.agent.status).toBe("idle");
+
+    const result = await h.service.wait(h.parent, childId, 1_000);
+    expect(result.settled).toBe(true);
+    expect(result.stopReason).toBe("error");
+    expect(result.terminal).toMatchObject({ outcome: "failure", stopReason: "error" });
+    expect(result.terminal?.failure?.message).toMatch(/watchdog/i);
+    await h.service.disposeAll();
+  });
+
+  it("leaves a stalled turn open when the turn watchdog is disabled", async () => {
+    const adapter = stalledAdapter();
+    const h = await isolatedService(adapter, { turnWatchdogMs: 0 });
+    const childId = await h.start(adapter);
+    const child = h.service.get(childId)!;
+    await waitFor(
+      () => h.childSession.snapshotEvents().some((event) => event.type === "turn/start"),
+      "the stalled turn to open",
+    );
+
+    // Same adapter, same stall: only the deadline differs, so silence well past
+    // a firing threshold must leave the turn open.
+    await delay(300);
+    expect(
+      turnEndReasons(h.childSession),
+      "turnWatchdogMs: 0 must disable the turn deadline",
+    ).toHaveLength(0);
+    expect(child.agent.status).toBe("running");
+    await h.service.disposeAll();
+  });
+
+  it("refreshes the turn watchdog deadline on streamed activity", async () => {
+    const adapter: ExternalAdapter = {
+      id: "chatty",
+      label: "Chatty",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-chatty", cwd: "/tmp" };
+      },
+      async *prompt() {
+        // 400ms of streaming against a 250ms deadline: each 20ms gap sits far
+        // inside the deadline, so one delayed timer cannot flake this case,
+        // while a deadline that is armed once and never refreshed still fires.
+        for (let index = 0; index < 20; index += 1) {
+          await delay(20);
+          yield { kind: "text_delta", text: `${index} ` };
+        }
+        yield { kind: "turn_end", stopReason: "end_turn" };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter, { turnWatchdogMs: 250 });
+    const childId = await h.start(adapter);
+    const child = h.service.get(childId)!;
+
+    await within(child.agent.whenIdle(), "the streaming turn to run to completion");
+    expect(
+      turnEndReasons(h.childSession),
+      "streamed activity must keep the deadline alive",
+    ).toEqual([{ kind: "completed" }]);
+    expect(JSON.stringify(h.childSession.snapshotEvents())).not.toMatch(/watchdog/i);
+
+    const result = await h.service.wait(h.parent, childId, 1_000);
+    expect(result.settled).toBe(true);
+    expect(result.terminal).toMatchObject({ outcome: "success", stopReason: "completed" });
+    expect(result.terminal?.failure).toBeUndefined();
+    await h.service.disposeAll();
+  });
+
+  it("keeps an abandoned turn open when the agent is disposed before the deadline", async () => {
+    const adapter = stalledAdapter();
+    const turnWatchdogMs = 60;
+    const h = await isolatedService(adapter, { turnWatchdogMs });
+    const childId = await h.start(adapter);
+    const child = h.service.get(childId)!;
+    // The deadline is armed before the stream's first event, so waiting for the
+    // delta proves a live deadline is in flight when `dispose` lands.
+    await waitFor(
+      () => child.agent.lastActivityAt() !== undefined,
+      "the stalled turn to stream its first delta",
+    );
+
+    await child.agent.dispose();
+    expect(child.agent.status).toBe("idle");
+    expect(
+      turnEndReasons(h.childSession),
+      "dispose must not close the turn it abandoned",
+    ).toHaveLength(0);
+    const afterDispose = h.childSession.snapshotEvents().length;
+
+    // Three deadlines of silence: a deadline dispose failed to disarm would
+    // have fired by now, writing step/end and turn/end into a closed session.
+    await delay(turnWatchdogMs * 3);
+    expect(
+      turnEndReasons(h.childSession),
+      "a watchdog disarmed by dispose must never fire",
+    ).toHaveLength(0);
+    expect(
+      h.childSession.snapshotEvents(),
+      "a disposed agent must not append to the closed session",
+    ).toHaveLength(afterDispose);
+    await h.service.disposeAll();
+  });
+
+  it("closes a stalled turn even when releasing the abandoned stream rejects", async () => {
+    const adapter: ExternalAdapter = {
+      id: "unreleasable",
+      label: "Unreleasable",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-unreleasable", cwd: "/tmp" };
+      },
+      // A wedged stream whose own release fails too: the deadline must still
+      // close the turn, so releasing an abandoned stream stays best-effort.
+      prompt() {
+        return {
+          [Symbol.asyncIterator](): AsyncIterator<ExternalEvent> {
+            return {
+              next() {
+                return new Promise<never>(() => undefined);
+              },
+              return() {
+                return Promise.reject(new Error("releasing the stream failed"));
+              },
+            };
+          },
+        };
+      },
+      async cancel() {},
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter, { turnWatchdogMs: 60 });
+    const childId = await h.start(adapter);
+    const child = h.service.get(childId)!;
+
+    await within(child.agent.whenIdle(), "the watchdog to close a turn whose release fails");
+    const reasons = turnEndReasons(h.childSession);
+    expect(reasons, "a failed release must not keep the turn open").toHaveLength(1);
+    expect(reasons[0]).toMatchObject({
+      kind: "error",
+      error: { message: expect.stringMatching(/watchdog/i) },
+    });
+    expect(child.agent.status).toBe("idle");
+
+    const result = await h.service.wait(h.parent, childId, 1_000);
+    expect(result.settled).toBe(true);
+    expect(result.terminal).toMatchObject({ outcome: "failure", stopReason: "error" });
+    expect(result.terminal?.failure?.message).toMatch(/watchdog/i);
+    await h.service.disposeAll();
+  });
+});
 
 describe("AgentPortService activity and turn causes", () => {
   it("appends at most one activity record per 10 seconds, only while the turn is active", async () => {

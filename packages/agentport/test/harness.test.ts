@@ -67,6 +67,7 @@ describe("harnessRuntime", () => {
 describe("validateHarnesses", () => {
   const empty: Config = {
     idleTimeoutMs: 1,
+    turnWatchdogMs: 1,
     maxConcurrent: 1,
     permission: "reject",
     providers: {},
@@ -83,6 +84,7 @@ describe("validateHarnesses", () => {
 describe("resolveHarness", () => {
   const config: Config = {
     idleTimeoutMs: 1,
+    turnWatchdogMs: 1,
     maxConcurrent: 1,
     permission: "reject",
     providers: {},

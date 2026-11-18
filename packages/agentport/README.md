@@ -159,6 +159,22 @@ as sensitive when present. The error codes and fields are in
 [SPEC.md](SPEC.md#error-contract); the design rules are owned by
 [.specs/agentport-hardening/spec.md](../../.specs/agentport-hardening/spec.md).
 
+## Turn watchdog
+
+An adapter-side deadline is local to that adapter, so a removed event sink or a
+silent stream can still leave a turn open forever. `BridgeAgent` therefore arms
+one provider-agnostic deadline per open turn: `turnWatchdogMs` (default
+`900000`; `0` disables it), refreshed by every event the adapter streams. When
+it expires, the turn ends itself with a `turn/end` failure that names the turn
+watchdog, the open step closes before the turn, the agent returns to `idle`, and
+the normal settlement path runs unchanged: `service.wait`, the terminal fact's
+`stopReason` (`error`) and `failure.message`, and the parent's settlement all
+report an ordinary failure.
+
+The watchdog ends the turn; it does not stop a wedged product process.
+Interrupt and release keep their existing behavior, and the Codex adapter's own
+`turnIdleTimeoutMs` is unchanged.
+
 ## Activity records
 
 While a turn is active and at least one event has arrived, `BridgeAgent`
@@ -198,6 +214,7 @@ For a regular package install later, the bundle patch is declared in
 - id: agentport
   config:
     idleTimeoutMs: 600000 # release an idle resident process; 0 disables
+    turnWatchdogMs: 900000 # end a turn that streams no event; 0 disables
     maxConcurrent: 8 # global resident product processes; idle children are evicted first
     permission: reject # default; set allow to auto-approve product prompts
     providers:
@@ -269,6 +286,9 @@ startup/request deadline. Codex additionally reads `turnStartTimeoutMs` and
 [Codex timeouts and turn failures](#codex-timeouts-and-turn-failures).
 `codexPath` (or `CODEX_BIN`) pins the official Codex wrapper binary; otherwise
 `command` on `PATH` is used.
+
+`turnWatchdogMs` at the config root is the provider-agnostic turn deadline; see
+[Turn watchdog](#turn-watchdog).
 
 `permission` is the fallback for adapters that support auto-answering product
 permission requests. Keep `reject` unless you run the child in a disposable

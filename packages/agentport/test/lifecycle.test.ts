@@ -190,9 +190,7 @@ async function harness(
     new Map([["fake", adapter]]),
     () => runtime,
     registry,
-    idleTimeoutMs,
-    capacityHint,
-    adapterLimits,
+    { idleTimeoutMs, capacityHint, adapterLimits },
   );
   await service.init();
   return { service, adapter, parent, registry, sessions };
