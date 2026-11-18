@@ -107,6 +107,16 @@ async function withClock(body) {
   }
 }
 
+/** Summarize a wait outcome for an assertion message about a probe that never
+ * ran: the outcome is the evidence for why the probe was never consulted. */
+function describeOutcome(out) {
+  return (
+    `outcome: satisfied=${out.satisfied} timedOut=${out.timedOut} ` +
+    `unlessMatched=${out.unlessMatched} unlessUnanswered=${out.unlessUnanswered} ` +
+    `attempts=${out.attempts}`
+  );
+}
+
 test("waits for a file to reach a line count", async () => {
   const dir = mkdtempSync(join(tmpdir(), "kagari-wait-"));
   try {
@@ -689,16 +699,31 @@ test("a command producer is inverted, so exit 0 means still alive", async () => 
       producer: {
         kind: "command",
         command: "pgrep -f tinker-gateway",
-        host: "mint-dev-2900x-worker-1",
+        host: "worker-1.example.test",
       },
-      timeout_ms: 300,
+      // A ceiling for a broken implementation, not a deadline: the guard answers
+      // on its first call. A 300ms budget was small enough for a slow first
+      // condition probe to spend it, which ended the wait before the guard ran.
+      timeout_ms: 5_000,
       interval_ms: 20,
     },
     exec(),
   );
+  // A file condition never touches the shell, so an empty `runs` is legitimate
+  // behavior for the wait and says nothing about the producer wrapper. Assert
+  // the guard ran before reading `.command`, so a broken implementation fails
+  // as a statement about the guard instead of a TypeError on `undefined`.
   const guardRun = h.runs.at(-1);
+  assert.ok(
+    guardRun !== undefined,
+    `the producer guard never ran: ${h.runs.length} shell execution(s) recorded, but a command producer must be consulted on the first poll (${describeOutcome(out)})`,
+  );
   // The wrapper flips the status, so the caller never writes the negation.
-  assert.match(guardRun.command, /then false; else true; fi/);
+  assert.match(
+    guardRun.command,
+    /then false; else true; fi/,
+    "a command producer must invert the probe status; the guard ran the bare command",
+  );
   assert.match(guardRun.command, /pgrep -f tinker-gateway/);
   assert.equal(out.unlessMatched, true, "exit 0 meant alive, which is not a match");
   assert.equal(out.satisfied, false);
@@ -711,19 +736,29 @@ test("producer inherits the condition host so the machine is named once", async 
       { exitCode: 0, stdout: "ALIVE" },
     ],
   });
-  await h.tools.get("wait_for").execute(
+  const out = await h.tools.get("wait_for").execute(
     {
-      condition: { kind: "command", command: "true", host: "mint-dev-2900x-worker-1" },
+      condition: { kind: "command", command: "true", host: "worker-1.example.test" },
       producer: { kind: "process", pattern: "tinker-gateway" },
-      timeout_ms: 300,
+      // Same ceiling as the inversion case: the guard answers on its first call.
+      timeout_ms: 5_000,
       interval_ms: 20,
     },
     exec(),
   );
-  const guardRun = h.runs.at(-1);
+  // The guard is not the last run here: a guard hit makes the wait re-read the
+  // condition, and that re-read is itself a shell execution on the same host. A
+  // `.at(-1)` lookup therefore asserted the inheritance against the re-read and
+  // would pass even if the producer never inherited the host. Select the guard's
+  // own process probe instead.
+  const guardRun = h.runs.find((run) => run.command.includes("KAGARI_PROCESS_PROBE"));
+  assert.ok(
+    guardRun !== undefined,
+    `the producer guard never ran: ${h.runs.length} shell execution(s) recorded, none of them the process probe for tinker-gateway (${describeOutcome(out)})`,
+  );
   assert.match(
     guardRun.command,
-    /mint-dev-2900x-worker-1/,
+    /worker-1\.example\.test/,
     "the producer probe runs on the condition host",
   );
 });
@@ -816,19 +851,25 @@ test("counts a transport failure as a guard that cannot answer", async () => {
 test("never counts an ordinary negative as a guard that cannot answer", async () => {
   // A guard that answers "no, still running" exits 1. Swallowing that would end
   // healthy waits early, which is worse than waiting.
-  const h = harness({ results: [{ exitCode: 1, stdout: "" }] });
-  const out = await h.tools.get("wait_for").execute(
-    {
-      condition: { kind: "command", command: 'grep -c "step: 12" run.log', expectExit: 0 },
-      unless: { kind: "command", command: 'ssh host "pgrep trainer"', contains: "GONE" },
-      timeout_ms: 700,
-      interval_ms: 250,
-    },
-    exec(),
-  );
-  assert.equal(out.unlessUnanswered, false);
-  assert.equal(out.timedOut, true);
-  assert.ok(out.attempts >= 3, "it kept polling with an answering guard");
+  // Advances a fake clock: the poll floor is 250ms, so a real clock makes the
+  // number of polls before a 700ms budget runs out depend on how long the probes
+  // happen to take — under load the wait could end after two polls and fail an
+  // assertion that assumes the guard answered three times.
+  await withClock(async (clock) => {
+    const h = harness({ clock, results: [{ delayMs: 100, exitCode: 1, stdout: "" }] });
+    const out = await h.tools.get("wait_for").execute(
+      {
+        condition: { kind: "command", command: 'grep -c "step: 12" run.log', expectExit: 0 },
+        unless: { kind: "command", command: 'ssh host "pgrep trainer"', contains: "GONE" },
+        timeout_ms: 700,
+        interval_ms: 250,
+      },
+      exec(),
+    );
+    assert.equal(out.unlessUnanswered, false);
+    assert.equal(out.timedOut, true);
+    assert.ok(out.attempts >= 3, "it kept polling with an answering guard");
+  });
 });
 
 test("an answering guard breaks the streak", async () => {
@@ -1153,6 +1194,10 @@ test("stops on a command guard that succeeds inside the budget", async () => {
   );
   assert.equal(out.unlessMatched, true);
   assert.equal(out.attempts, 1);
+  assert.ok(
+    h.runs[1] !== undefined,
+    `the guard probe never ran: ${h.runs.length} shell execution(s) recorded, so the first poll never reached the guard`,
+  );
   assert.equal(h.runs[1].command, "guard");
 });
 

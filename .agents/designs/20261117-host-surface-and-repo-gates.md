@@ -8,8 +8,10 @@ surface inventory, one tested version and range, documentation/import/locale
 checks, and full bundle/preset composition assertions.
 
 The gates run in `pnpm run check:repo`; `just check` and CI call it after the
-frozen install and peer check. The scripts are in `tools/`, and the data files
-they read are review points, not generated output.
+frozen install, peer checks, and build — the docs gate asserts that every
+`package.json` `files` entry exists, and generated `lib/` exists only after a
+build. The scripts are in `tools/`, and the data files they read are review
+points, not generated output.
 
 ## Facts
 
@@ -63,10 +65,12 @@ present, the same policy as the existing settlement-contract tests.
 
 The six gates run concurrently in one Node process (`check-repo.mjs`): they are
 read-only and independent, so the wall time is the slowest gate rather than six
-pnpm startups. Build and typecheck also run with `--parallel` because each
-package writes its own output and typecheck is read-only. Tests stay at pnpm's
-default concurrency: the kagari suite has process-liveness timing assertions and
-failed under full parallel execution.
+pnpm startups. Typecheck runs with `--parallel` because it is read-only. Build
+runs in pnpm's topological order instead: a package's build reads its
+dependencies' generated types, and `dsh-shellout-runner` failed with
+`TS2307 Cannot find module 'dsh-shellout-protocol'` when the two built
+concurrently. Tests stay at pnpm's default concurrency: the kagari suite has
+process-liveness timing assertions and failed under full parallel execution.
 
 `check:deps` is a source scan, not a resolver. It recognizes static imports,
 re-exports, dynamic imports, and `require`, and it ignores generated output,

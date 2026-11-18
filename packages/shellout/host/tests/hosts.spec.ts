@@ -22,12 +22,12 @@ const hosts: Hosts = {
     shell: "/bin/bash",
   },
   "gpu-b": { target: "root@gpu-b.example" },
-  lab: { target: "nolan-lab" },
+  lab: { target: "lab-1.example.test" },
 };
 
 describe("host registry", () => {
   it("resolves a configured alias", () => {
-    expect(resolveHost(hosts, "lab").target).toBe("nolan-lab");
+    expect(resolveHost(hosts, "lab").target).toBe("lab-1.example.test");
   });
 
   it("answers an unknown alias with the closest configured ones", () => {
@@ -40,9 +40,9 @@ describe("host registry", () => {
   it("accepts a name the ssh config defines, but not an unconfigured address", () => {
     const aliases = ["gpu-a", "workstation"];
     expect(resolveHost(hosts, "workstation", { aliases })).toEqual({ target: "workstation" });
-    expect(() => resolveHost({}, "root@10.0.0.5:2222", { aliases })).toThrow(/unknown host/);
-    expect(resolveHost({ db: { target: "root@10.0.0.5:2222" } }, "db")).toEqual({
-      target: "root@10.0.0.5:2222",
+    expect(() => resolveHost({}, "root@192.0.2.5:2222", { aliases })).toThrow(/unknown host/);
+    expect(resolveHost({ db: { target: "root@192.0.2.5:2222" } }, "db")).toEqual({
+      target: "root@192.0.2.5:2222",
     });
     // Without the ssh list the same name is refused, so the fallback is what
     // makes it work rather than a loosened check.
@@ -69,22 +69,22 @@ describe("host registry", () => {
   });
 
   it("carries a port written into the target", () => {
-    expect(splitTarget("root@10.0.0.5:2222")).toEqual({
-      destination: "root@10.0.0.5",
+    expect(splitTarget("root@192.0.2.5:2222")).toEqual({
+      destination: "root@192.0.2.5",
       port: "2222",
     });
-    expect(splitTarget("nolan-mac")).toEqual({ destination: "nolan-mac" });
+    expect(splitTarget("mac-1.example.test")).toEqual({ destination: "mac-1.example.test" });
     // A host that already names its port keeps it, and is not given a second one.
-    const entry = { target: "root@10.0.0.5:2222", ssh: ["ssh", "-p", "2200"] };
+    const entry = { target: "root@192.0.2.5:2222", ssh: ["ssh", "-p", "2200"] };
     expect(sshWordsFor(entry)).toEqual(["ssh", "-p", "2200"]);
-    expect(sshWordsFor({ target: "root@10.0.0.5:2222" })).toEqual([
+    expect(sshWordsFor({ target: "root@192.0.2.5:2222" })).toEqual([
       "ssh",
       "-o",
       "BatchMode=yes",
       "-p",
       "2222",
     ]);
-    expect(attachArgv(entry)).toContain("root@10.0.0.5");
+    expect(attachArgv(entry)).toContain("root@192.0.2.5");
   });
 
   it("builds an attach command from the entry", () => {

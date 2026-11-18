@@ -26,9 +26,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm peers check
-      - run: node tools/check-repo.mjs
       - run: pnpm lint
       - run: pnpm fmt:check
       - run: pnpm test
+      # Build must precede the repo gates; see .agents/designs/20261117-host-surface-and-repo-gates.md
       - run: pnpm build
+      - run: node tools/check-repo.mjs
       - run: pnpm typecheck
