@@ -5,7 +5,8 @@
  * instead of trusting a summary.
  */
 
-import { reviewStatus, transition, validateReport } from "./order.js";
+import { execFileSync } from "node:child_process";
+import { reviewStatus, scopeViolations, transition, validateReport } from "./order.js";
 
 /**
  * Pull the report object out of a closing message.
@@ -151,4 +152,57 @@ export async function tryFinish(store, orderId) {
   if (reviews.missing > 0) return { outcome: "awaiting-reviews", order };
   const done = await store.update(orderId, current => transition(current, "done"));
   return { outcome: "done", order: done };
+}
+
+/**
+ * Files the child changed, relative to the repository root. Committed work is
+ * diffed against the dispatch baseline; uncommitted work is read from the
+ * working tree. A repository that cannot answer yields no list rather than an
+ * error: the scope check is advisory.
+ * @param {{ cwd?: string, base?: string }} order
+ * @returns {string[]}
+ */
+export function changedFiles(order) {
+  const cwd = order.cwd;
+  if (typeof cwd !== "string" || cwd === "") return [];
+  const collect = args => {
+    try {
+      return execFileSync("git", ["-C", cwd, ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+        .split("\n")
+        .map(line => line.trim())
+        .filter(line => line !== "");
+    } catch {
+      return [];
+    }
+  };
+  const committed =
+    typeof order.base === "string" && order.base !== "" ? collect(["diff", "--name-only", `${order.base}..HEAD`]) : [];
+  const working = collect(["status", "--porcelain"]).map(line => {
+    const path = line.slice(3).trim();
+    return path.includes(" -> ") ? path.split(" -> ").at(-1) : path;
+  });
+  return [...new Set([...committed, ...working])];
+}
+
+/**
+ * Record the write-set check on the order thread. It never rejects delivery:
+ * the diff is a fact for the reviewer, not a gate.
+ * @param {object} store
+ * @param {object} order
+ * @param {readonly string[]} [changed] - override for tests.
+ * @returns {Promise<string[]>} the out-of-scope paths.
+ */
+export async function recordScopeCheck(store, order, changed) {
+  const files = changed ?? changedFiles(order);
+  const violations = scopeViolations(files, order.writeSet ?? []);
+  if (violations.length === 0) return violations;
+  await store.comment(order.id, {
+    author: "system",
+    kind: "event",
+    body: `write-set check: ${violations.length} file(s) outside ${order.writeSet.length === 0 ? "read-only work" : order.writeSet.join(", ")}: ${violations.join(", ")}`,
+  });
+  return violations;
 }

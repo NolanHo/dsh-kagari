@@ -126,3 +126,10 @@
 - 产物留在 `.specs/work-order/evidence/`：`index.html`（可复现的垫片，直接加载仓库里的 client.js）、`orders-view.png`（渲染结果）、`README.md`（步骤与边界说明）。
 - 渲染结果：`工单` 标题、`W-1 已阻塞 风险: normal`、目标、`verdict: APPROVED_WITH_NOTES`、一条验收、`[question]` / `[answer]` 两条评论。中文标签来自插件注册的字典，不是测试里写死的字符串。
 - 边界说明写进 evidence 的 README：这证明「打包进浏览器的插件注册视图并渲染订单」，不证明运行中 dsh 实例里的页签位置与观感——后者仍属于所有者重启后的核对。
+
+## 2026-11-18 17:05 第四次驳回：写集核对真的没实现
+
+- 驳回理由成立：spec §3 与验收表要求「交付时把 writeSet 与实际改动的差异记为 event，且不拒绝交付」，代码里没有这段。
+- 已补：派发时记录 `base`（`git rev-parse HEAD`）与 `cwd`；结算时 `changedFiles()` 取 `git diff --name-only base..HEAD` 加 `git status --porcelain`，`scopeViolations()` 按前缀判定越界，越界就写一条 `event`，**不改变订单状态**。
+- 测试：`scopeViolations` 三条边界（前缀本身、空写集=只读、目录前缀），加一条端到端（结算后越界 → 事件里有文件名，订单仍是 `done`）。
+- 测试总数 452，6 道 repo 门全过，格式干净。

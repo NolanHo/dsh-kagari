@@ -10,7 +10,7 @@
  */
 
 import { basename, dirname } from "node:path";
-import { deliver, tryFinish } from "./lib/gate.js";
+import { deliver, recordScopeCheck, tryFinish } from "./lib/gate.js";
 import { createOrderStore, createOrderStoreAt } from "./lib/store.js";
 import { summarize } from "./lib/order.js";
 
@@ -108,6 +108,8 @@ export function apply(ctx, config = {}) {
       const order = orders.find((candidate) => candidate.childId === info.id);
       if (order === undefined || order.state !== "working") return;
       const result = await deliver(store, order.id, textOf(info.lastAssistantMessage));
+      const current = (await store.get(order.id)) ?? order;
+      await recordScopeCheck(store, current);
       if (result.outcome === "done" && result.order !== undefined) {
         await syncTask(result.order, "complete");
         // A review order finishing may be the last thing the reviewed order

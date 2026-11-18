@@ -164,6 +164,8 @@ export function createOrder(input, context) {
     risk: order.risk,
     ...(order.taskId === undefined ? {} : { taskId: order.taskId }),
     ...(order.reviews === undefined ? {} : { reviews: order.reviews }),
+    ...(context.base === undefined ? {} : { base: context.base }),
+    ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
     ...(context.role === undefined ? {} : { role: context.role }),
     ...(context.model === undefined ? {} : { model: context.model }),
     comments: [],
@@ -303,4 +305,19 @@ export function dispatch(order, childId, options = {}) {
     throw new Error(`order ${order.id}: dispatch needs a child id`);
   }
   return { ...order, childId, revision: order.revision + 1, updatedAt: options.now ?? Date.now() };
+}
+
+/**
+ * Changed paths that fall outside the order's write set. A path is in scope when
+ * it equals a prefix or sits under it; an empty write set means read-only work.
+ * @param {readonly string[]} changed - repository-relative paths.
+ * @param {readonly string[]} writeSet - allowed prefixes.
+ * @returns {string[]} the out-of-scope paths, in input order.
+ */
+export function scopeViolations(changed, writeSet) {
+  const prefixes = writeSet.map(prefix => prefix.replace(/^\/+|\/+$/gu, "")).filter(prefix => prefix !== "");
+  return changed.filter(path => {
+    const normalised = path.replace(/^\/+|\/+$/gu, "");
+    return !prefixes.some(prefix => normalised === prefix || normalised.startsWith(`${prefix}/`));
+  });
 }

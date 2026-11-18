@@ -9,6 +9,7 @@ import {
   attachReport,
   createOrder,
   renderCard,
+  scopeViolations,
   summarize,
   transition,
   validateOrderInput,
@@ -179,7 +180,7 @@ test("two sessions keep separate order directories", async () => {
 
 // --- Delivery gate: a settlement is evidence only when it carries a report ---
 
-import { deliver, extractReport } from "../presets/kagari/plugins/orders/lib/gate.js";
+import { deliver, extractReport, recordScopeCheck } from "../presets/kagari/plugins/orders/lib/gate.js";
 
 /** Finish one review order for `orderId`, satisfying the low-risk requirement. */
 async function reviewOnce(store, orderId) {
@@ -723,6 +724,40 @@ test("a team task failure is written to the thread and does not roll the order b
     const reloaded = await createOrderStore({ sessionId: "boss", base }).get(order.id);
     assert.match(reloaded.comments.at(-1).body, /not updated/);
     assert.match(reloaded.comments.at(-1).body, /revision conflict/);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+// --- Write-set check: a fact on the thread, never a refused delivery ---
+
+test("paths outside the write set are reported, paths inside are not", () => {
+  assert.deepEqual(scopeViolations(["a/b.ts", "a/c/d.ts", "lib/x.js"], ["a"]), ["lib/x.js"]);
+  assert.deepEqual(scopeViolations(["a/b.ts"], []), ["a/b.ts"], "an empty write set means read-only");
+  assert.deepEqual(scopeViolations(["a"], ["a"]), [], "the prefix itself is in scope");
+});
+
+test("a settled child with out-of-scope changes leaves an event and still finishes", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-scope-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create(validInput(), { parent: "s-1", cwd: "/tmp", base: "abc123" });
+    await store.transition(order.id, "working", { childId: "kid" });
+    const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "s-1" });
+    await store.transition(review.id, "working");
+    await store.report(review.id, { status: "complete", verification: ["read the diff"], verdict: "APPROVED" });
+    await store.update(review.id, current => transition(current, "done"));
+    const result = await deliver(store, order.id, JSON.stringify(settledReport()));
+    assert.equal(result.outcome, "done");
+    const violations = await recordScopeCheck(store, result.order, [
+      "packages/kagari/presets/kagari/plugins/orders/lib/order.js",
+      "elsewhere/y.js",
+    ]);
+    assert.deepEqual(violations, ["elsewhere/y.js"]);
+    const reloaded = await store.get(order.id);
+    assert.equal(reloaded.state, "done", "the check never refuses delivery");
+    assert.match(reloaded.comments.at(-1).body, /write-set check/);
+    assert.match(reloaded.comments.at(-1).body, /elsewhere\/y\.js/);
   } finally {
     await rm(base, { recursive: true, force: true });
   }

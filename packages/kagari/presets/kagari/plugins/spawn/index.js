@@ -345,6 +345,23 @@ function prepareTeamTask(ctx, parent, taskId) {
   return { teams, task };
 }
 
+/**
+ * The commit a dispatch starts from, so delivery can diff against it.
+ * @param {string | undefined} cwd
+ * @returns {string | undefined}
+ */
+function baselineCommit(cwd) {
+  if (typeof cwd !== "string" || cwd === "") return undefined;
+  try {
+    return execFileSync("git", ["-C", cwd, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
 export function apply(ctx, config = {}) {
   const catalog = loadModelCatalog(config.models);
   if (
@@ -829,7 +846,9 @@ export function apply(ctx, config = {}) {
                       : {}),
                   },
                   {
-                    parent: parent.id,
+                    base: baselineCommit(selectedCwd),
+                cwd: selectedCwd,
+                parent: parent.id,
                     ...(typeof args.role === "string" ? { role: args.role } : {}),
                     ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
                   },
