@@ -167,7 +167,8 @@ P1 = D1 + D2（可独立验收：身份卡出现、裸 prompt 被拒）→ P2 = 
 | 缺 `acceptance` 或 `risk` 的订单不能派发                             | 可跑    | 单测构造订单，断言闸门拒绝                                                       |
 | 子会话 prompt 含身份卡字段                                           | 可跑    | 单测渲染函数输出包含订单号、角色与模型、验收、写集、报告 schema                  |
 | 无报告的结算不算 `done`                                              | 可跑    | 单测：`subagent/end` 无报告 → 状态仍 `working` 且帖子多一条 `event`              |
-| 订单事件落进父会话日志                                               | 可 grep | 集成测试断言日志出现 `plugin:kagari/order` 记录                                  |
+| 订单落成磁盘文件并可重新读取                                         | 可跑    | 测试在临时目录里创建订单、重开 store，断言状态与评论仍在                         |
+| 派发失败不留孤儿                                                     | 可跑    | 让子会话启动失败：断言已建的团队任务被 `delete`、订单为 `aborted`                |
 | 写集差异作为 `event` 记录、不拒绝交付                                | 可跑    | 单测：越界 diff → `event` 存在、状态仍可 `done`                                  |
 | 工单 `done` 时任务被置为 `completed`，`aborted` 时被释放回 `pending` | 可跑    | 单测注入假 `agentTeams` 服务，断言收到了对应的 `updateTask` 调用                 |
 | `taskId` 失效时只记 `event`，工单状态不变                            | 可跑    | 单测：`updateTask` 抛错 → 订单仍 `done`，帖子多一条 `event`                      |

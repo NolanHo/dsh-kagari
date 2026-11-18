@@ -143,6 +143,7 @@ function harness(options = {}) {
         return options.callerIsRoot === false ? { id: "root-1" } : agent;
       },
       async startActivation(spec) {
+        if (options.startFails === true) throw new Error("provider refused");
         // The current host takes a flat activation spec; keep `request` as an
         // assertion alias so the tests name the request fields once.
         activation = { ...spec, request: spec };
@@ -1623,6 +1624,28 @@ test("records a bound task on an order dispatched by id", async () => {
       .execute({ order_id: created.id, task_id: "task-1" }, exec());
     const reloaded = await h.store().get(out.orderId);
     assert.equal(reloaded.taskId, "task-1");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("a failed dispatch leaves neither a created task nor an order behind", async () => {
+  const h = orderHarness({ teamTask: { status: "pending" }, startFails: true });
+  try {
+    await assert.rejects(
+      h.tools.get("spawn").execute(
+        { order: workOrder(), task: { subject: "ship it" }, prompt: "go" },
+        exec(),
+      ),
+      /provider refused/,
+    );
+    const updates = h.getTeamUpdates();
+    assert.equal(updates[0].request.action, "create");
+    const deletion = updates.find(entry => entry.request.action === "delete");
+    assert.ok(deletion, "the created task is deleted on rollback");
+    const orders = await h.store().list();
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].state, "aborted");
   } finally {
     h.dispose();
   }

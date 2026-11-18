@@ -672,6 +672,7 @@ export function apply(ctx, config = {}) {
       if (args.task_id !== undefined && taskId === undefined) {
         throw new Error('spawn: "task_id" must be a non-empty string when provided');
       }
+      let createdTaskRecord;
       let teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
       if (args.task !== undefined) {
         if (taskId !== undefined) throw new Error('spawn: give "task" or "task_id", not both');
@@ -689,8 +690,32 @@ export function apply(ctx, config = {}) {
           ...(Array.isArray(args.task.blockedBy) ? { blockedBy: args.task.blockedBy } : {}),
         });
         teamTask = { teams, task: created };
+        createdTaskRecord = { teams, task: created };
       }
       const boundTaskId = teamTask?.task?.id;
+      // A dispatch that created its own task and order must leave neither behind
+      // when the child cannot start: the spec's atomicity clause.
+      let createdOrderId;
+      const rollbackDispatch = async () => {
+        if (createdTaskRecord !== undefined) {
+          try {
+            await createdTaskRecord.teams.updateTask(parent, {
+              taskId: createdTaskRecord.task.id,
+              expectedRevision: createdTaskRecord.task.revision,
+              action: "delete",
+            });
+          } catch (error) {
+            ctx.logger?.warn?.("kagari-spawn: task rollback failed", error);
+          }
+        }
+        if (createdOrderId !== undefined) {
+          try {
+            await orderStore.transition(createdOrderId, "aborted");
+          } catch (error) {
+            ctx.logger?.warn?.("kagari-spawn: order rollback failed", error);
+          }
+        }
+      };
       const role = args.role === undefined ? undefined : roles.get(args.role);
       if (args.role !== undefined && role === undefined) {
         const available = [...roles.keys()].join(", ");
@@ -788,7 +813,10 @@ export function apply(ctx, config = {}) {
           : dispatch.entry === undefined
             ? undefined
             : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
-      const order =
+      let order;
+      let started;
+      try {
+        order =
         orderInput === undefined
           ? undefined
           : existingOrder !== undefined
@@ -806,6 +834,7 @@ export function apply(ctx, config = {}) {
                   ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
                 },
               );
+      if (existingOrder === undefined && order !== undefined) createdOrderId = order.id;
       if (
         existingOrder !== undefined &&
         boundTaskId !== undefined &&
@@ -846,13 +875,17 @@ export function apply(ctx, config = {}) {
         ...(external || skillFilter === undefined ? {} : { skillFilter }),
         ...(external ? {} : { maxDepth: selectedMaxDepth }),
       };
-      const started = await startActivation(ctx, {
-        provider: providerName,
-        label,
-        request,
-        signal: exec.signal,
-        delivery: "parent",
-      });
+        started = await startActivation(ctx, {
+          provider: providerName,
+          label,
+          request,
+          signal: exec.signal,
+          delivery: "parent",
+        });
+      } catch (error) {
+        await rollbackDispatch();
+        throw error;
+      }
       // The manager owns settlement notification through parent delivery; the
       // activation result must not surface as an unhandled rejection. A host that
       // reports settlement only through the watch ledger returns no result promise.
