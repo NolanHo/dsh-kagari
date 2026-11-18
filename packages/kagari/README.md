@@ -159,6 +159,30 @@ DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注�
 
 Lead 用 `spawn({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGARI 校验后创建 child，并把任务 reassign 给该 child。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与收割，Team 只负责分工和进度；任务完成后仍用 `subagent_read` 取结果。
 
+## 工单
+
+派发是一个信封，不是一段自由文本。`spawn` 接受 `order`（内联）或 `order_id`（已有），两者互斥；没有订单的派发会被拒绝，并回一句最小模板。
+
+最小字段：`goal`、`acceptance`（每条带可执行的 `verify`：`command` / `grep` / `diff` / `repro`）、`writeSet`（空数组表示只读）、`risk`（`low` / `normal` / `high`，决定要几张独立审查）。
+
+子会话收到的第一段 prompt 是身份卡：订单号与 revision、解析后的 role 与 model、目标、逐条验收、可写前缀、上下游、`taskId`、上报口、未读评论数，以及必须回报的 `{"status","commit","verification","open","decisions"}`。
+
+工具面：
+
+| 工具                  | 用途                                                                 |
+| --------------------- | -------------------------------------------------------------------- |
+| `spawn({ order })`    | 一次完成建单、派发、身份卡注入                                       |
+| `spawn({ order_id })` | 派发一张已存在的 `open` 订单                                         |
+| `order_list`          | 本会话订单、状态、最近评论、未读数                                   |
+| `order_comment`       | 追加 `note` / `question` / `answer`；子会话用身份卡里的 `order_file` |
+| `order_state`         | 派发者 `abort` / `block` / `unblock`                                 |
+
+状态只有五个：`open`、`working`、`blocked`、`done`、`aborted`。闸门只有两道：派发前校验订单，结算时校验报告——无报告、或 `complete` 却没有 `verification`，订单留在 `working` 并记一条 `event`。`risk` 决定审查数量：`low` 不需要独立审查，`normal` 两轴，`high` 再加一个读不到两轴结论的证伪席；最后一张审查单落地时被审订单自动完成。
+
+存储是 kagari 自己的：`$DSH_HOME/kagari/orders/<sessionId>/<orderId>.json`，一单一文件、原子写。预设插件无法追加宿主的 `plugin:` 记录（宿主的 session 包不在本仓库的依赖里，且调用方受限），所以订单不写进会话日志。Web 的「工单」视图因此从会话自己的工具流量重建订单，只读，不提供写入口。
+
+写集不做写入拦截：`bash` 与外部 AgentPort 子会话都能绕过文件工具，拦了只是看起来像闸门。越界靠交付时的 `git diff` 记录暴露，由审查者判断。
+
 ## 审查与模型
 
 - 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`spawn` 回报解析后的三元组。
