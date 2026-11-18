@@ -45,7 +45,20 @@ const PATH_EXTENSIONS = new Set([
   ".patch",
 ]);
 
+/**
+ * Worktrees carry their own checkout of every document, so scanning one reports
+ * the branch's links against this checkout's tree. Skip the whole subtree
+ * instead of only the directory named `.worktrees`: `git worktree add` under
+ * `.agents/worktrees` is the repository's own convention.
+ */
+const SKIPPED_SUBTREES = [join(ROOT, ".agents", "worktrees")];
+
+function inSkippedSubtree(dir) {
+  return SKIPPED_SUBTREES.some((subtree) => dir === subtree || dir.startsWith(`${subtree}/`));
+}
+
 function walk(dir, filter, out = []) {
+  if (inSkippedSubtree(dir)) return out;
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
