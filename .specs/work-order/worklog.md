@@ -58,3 +58,12 @@
 - 督战单自己跑完时，插件会回查被审订单；最后一张督战单落地即完成被审订单，不需要第二次派发。
 - 顺手修的一个真问题：store 的 `list()` 原先只在首次加载时读目录，导致跨会话写入（子会话通过 `order_file` 评论）看不到；现在列目录一律重读，`get()` 仍走缓存。
 - 测试：订单相关 32 项（新增 normal 等待两轴、high 要第三席、blocked 不等督战、最后一张督战单完成被审订单），全包 439 项全过；6 道 repo 门全过。
+
+## 2026-11-18 12:40 P5 完成：会话里的「工单」视图（只读）
+
+- 数据路径最后选了「读会话里自己的工具流量」，没有走宿主投影：`sessions.binding(sessionId).eventSource` 已能拿到 `tool/call` / `tool/result`，客户端插件本来就在用这条通道（`client.js` 的 job 计时器）。
+- `client.js` 新增 `buildOrders(entries)`：把 `spawn` 的内联 order + 其结果里的 `orderId`、`order_comment` 的评论、`order_state` 的动作、`order_list` 的快照折叠成订单行；纯函数，node 测试直接验。
+- 新增会话视图 `kagari-orders`（`conversation.view`，order 40，排在「编队」之后），每 1.5 秒轮询一次事件源，空态有一句话说明；视图只读，不提供写入口。
+- 视图注册失败不会影响其它槽位：`slots.inject` 没命中就什么都不发生。
+- 测试：客户端 9 项（新增视图注册 + 折叠函数），全包 440 项全过；6 道 repo 门全过。
+- 尚未在真实 GUI 里肉眼验证——那需要合并后由所有者重启（本 spec 的授权边界）。

@@ -51,7 +51,10 @@ function fakeContext(sessions = {}) {
     },
     slots: {
       inject(name, run) {
-        assert.equal(name, "tool.call.toolview");
+        assert.ok(
+          name === "tool.call.toolview" || name === "conversation.view",
+          `unexpected slot injection: ${name}`,
+        );
         run();
         return () => {};
       },
@@ -191,11 +194,12 @@ test("registers the two standard wait-tool views", async () => {
   plugin.apply(ctx);
 
   assert.deepEqual(Array.from(plugin.inject), ["slots", "locale", "sessions"]);
+  const toolViews = registered.filter((entry) => entry.spec.name === "tool.call.toolview");
   assert.deepEqual(
-    registered.map((entry) => entry.spec.key),
+    toolViews.map((entry) => entry.spec.key),
     ["wait_for", "subagent_read"],
   );
-  assert.ok(registered.every((entry) => entry.spec.locale === "kagari.wait"));
+  assert.ok(toolViews.every((entry) => entry.spec.locale === "kagari.wait"));
   assert.ok(
     locale.some(
       (entry) =>
@@ -334,4 +338,93 @@ test("falls back untouched with a warning when the job row header is unavailable
   plugin.apply(fakeContext(sessions).ctx);
   assert.equal(tool.children.length, 0);
   assert.ok(warnings.some((message) => message.includes("tool row header is unavailable")));
+});
+
+test("registers a read-only orders view and rebuilds orders from tool traffic", async () => {
+  const { spec } = await loadClient();
+  const plugin = spec.factory(() => React);
+  const { ctx, registered, locale } = fakeContext();
+  plugin.apply(ctx);
+
+  const view = registered.find((entry) => entry.spec.name === "conversation.view");
+  assert.ok(view, "the orders view is registered");
+  assert.equal(view.spec.id, "kagari-orders");
+  assert.ok(locale.some((entry) => entry.namespace === "kagari.orders"));
+
+  const entries = [
+    {
+      type: "event",
+      event: {
+        type: "tool/call",
+        time: 1,
+        data: {
+          callId: "call-1",
+          name: "spawn",
+          arguments: JSON.stringify({
+            order: { goal: "ship the store", risk: "normal" },
+            prompt: "go",
+          }),
+        },
+      },
+    },
+    {
+      type: "event",
+      event: {
+        type: "tool/result",
+        data: {
+          message: {
+            callId: "call-1",
+            content: [
+              { type: "text", text: JSON.stringify({ orderId: "W-1", orderState: "working" }) },
+            ],
+          },
+        },
+      },
+    },
+    {
+      type: "event",
+      event: {
+        type: "tool/call",
+        time: 2,
+        data: {
+          callId: "call-2",
+          name: "order_comment",
+          arguments: JSON.stringify({ order_id: "W-1", kind: "question", body: "which branch?" }),
+        },
+      },
+    },
+    {
+      type: "event",
+      event: {
+        type: "tool/result",
+        data: {
+          message: {
+            callId: "call-3",
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  orders: [
+                    {
+                      id: "W-1",
+                      state: "blocked",
+                      risk: "normal",
+                      goal: "ship the store",
+                      unread: 2,
+                    },
+                  ],
+                }),
+              },
+            ],
+          },
+        },
+      },
+    },
+  ];
+  const rows = plugin.__viewModel.buildOrders(entries);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "W-1");
+  assert.equal(rows[0].state, "blocked");
+  assert.equal(rows[0].comments.length, 1);
+  assert.equal(rows[0].comments[0].kind, "question");
 });
