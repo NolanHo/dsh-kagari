@@ -180,7 +180,11 @@ test("two sessions keep separate order directories", async () => {
 
 // --- Delivery gate: a settlement is evidence only when it carries a report ---
 
-import { deliver, extractReport, recordScopeCheck } from "../presets/kagari/plugins/orders/lib/gate.js";
+import {
+  deliver,
+  extractReport,
+  recordScopeCheck,
+} from "../presets/kagari/plugins/orders/lib/gate.js";
 
 /** Finish one review order for `orderId`, satisfying the low-risk requirement. */
 async function reviewOnce(store, orderId) {
@@ -733,7 +737,11 @@ test("a team task failure is written to the thread and does not roll the order b
 
 test("paths outside the write set are reported, paths inside are not", () => {
   assert.deepEqual(scopeViolations(["a/b.ts", "a/c/d.ts", "lib/x.js"], ["a"]), ["lib/x.js"]);
-  assert.deepEqual(scopeViolations(["a/b.ts"], []), ["a/b.ts"], "an empty write set means read-only");
+  assert.deepEqual(
+    scopeViolations(["a/b.ts"], []),
+    ["a/b.ts"],
+    "an empty write set means read-only",
+  );
   assert.deepEqual(scopeViolations(["a"], ["a"]), [], "the prefix itself is in scope");
 });
 
@@ -745,8 +753,12 @@ test("a settled child with out-of-scope changes leaves an event and still finish
     await store.transition(order.id, "working", { childId: "kid" });
     const review = await store.create({ ...validInput(), reviews: order.id }, { parent: "s-1" });
     await store.transition(review.id, "working");
-    await store.report(review.id, { status: "complete", verification: ["read the diff"], verdict: "APPROVED" });
-    await store.update(review.id, current => transition(current, "done"));
+    await store.report(review.id, {
+      status: "complete",
+      verification: ["read the diff"],
+      verdict: "APPROVED",
+    });
+    await store.update(review.id, (current) => transition(current, "done"));
     const result = await deliver(store, order.id, JSON.stringify(settledReport()));
     assert.equal(result.outcome, "done");
     const violations = await recordScopeCheck(store, result.order, [

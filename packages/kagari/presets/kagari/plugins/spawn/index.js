@@ -847,8 +847,8 @@ export function apply(ctx, config = {}) {
                   },
                   {
                     base: baselineCommit(selectedCwd),
-                cwd: selectedCwd,
-                parent: parent.id,
+                    cwd: selectedCwd,
+                    parent: parent.id,
                     ...(typeof args.role === "string" ? { role: args.role } : {}),
                     ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
                   },
