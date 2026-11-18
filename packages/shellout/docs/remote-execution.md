@@ -1,70 +1,54 @@
 # Remote execution
 
-The runner already supervises commands on the machine that hosts DSH. This
-document defines the second plane: running the same protocol against a host
-reached over SSH, with the same supervision, the same settlement facts and the
-same durability — while `rexec` keeps doing what it does well.
+The runner supervises commands on the machine that hosts DSH. This document
+defines the second plane: running the same protocol against a host reached over
+SSH, with the same supervision, settlement facts and durability. There is no
+separate remote tool surface: `shell`, `python` and `node` take a `host`
+parameter, and `shelloutHosts` is the shared transport service.
 
-## Boundary with rexec
+## Boundary
 
-| Concern                                                  | Owner                                                    |
-| -------------------------------------------------------- | -------------------------------------------------------- |
-| Host resolution, `ProxyJump`, keys, port                 | ssh (and rexec's own resolution when it drives the call) |
-| File synchronization                                     | **rexec** — `rsync` semantics are not reimplemented here |
-| Process supervision, output capture, settlement, history | **runner**                                               |
+| Concern                                                  | Owner                              |
+| -------------------------------------------------------- | ---------------------------------- |
+| Host resolution, `ProxyJump`, keys, port                 | ssh                                |
+| Single-script upload                                     | `shelloutHosts` (`ssh`/`cat`)      |
+| Multi-file/workspace synchronization                     | the agent's `bash` (`rsync`/`git`) |
+| Process supervision, output capture, settlement, history | runner                             |
 
-Nothing in this design changes rexec's behaviour. rexec's contract is that a
-remote command survives a dropped connection, that its output can be resumed,
-and that sync is explicit and reversible; the runner supplies the same
-guarantees from the other side, so either can drive the other without changing
-what either promises.
+The execution core never mirrors a directory. One local script is uploaded
+inside the call; a directory, imports, or a workspace must be synchronized by
+the caller before execution.
 
 ## What goes wrong today, and why
 
-`rexec` deploys a worker per host. Its two paths have distinct failure classes,
-both visible in its source:
+The runner is a Linux executable. A host that cannot run it is served over its
+own ssh with the same exit-status and split-stream result, but without
+adoption or history. That is a visible mode, not a silent fallback.
 
-1. **Same-platform deploy uploads the locally running binary** (`ensure_remote_binary_traced`,
-   `src/ssh.rs:1065`). If that binary is a glibc build, it fails on a musl host
-   (Alpine) and on any distro older than the machine that built it — the host
-   reports a loader error, not an arch mismatch.
-2. **Cross-platform deploy downloads a release asset** (`download_worker`,
-   `src/ssh.rs:1294`, URL built at `src/main.rs:5160`). The released Linux
-   assets are musl-static (`release.yml:40-44`), so libc is not the problem
-   there; **egress to `github.com` is**. A host or controller behind a proxy, or
-   in an air-gapped network, cannot take this path at all.
-3. **Platform detection is `uname -sm`** (`uname_asset`, `src/ssh.rs:1199`),
-   which has no answer for Git-Bash/MSYS and refuses anything not Linux, macOS
-   or Windows — by design, and clearly reported.
-4. **`rsync` must exist on the remote** for any `--sync` work; `init` installs
-   it when the host has a package manager.
-
-Only (1) and (2) are defects in the sense of "works here, not there"; (3) and
-(4) are deliberate scope.
-
-## How this design avoids them
+## How this design avoids the old failures
 
 - **One artifact for every host.** `../scripts/build-static.sh` produces a
   `static-pie` musl binary (~3 MB) with `zig` as the C toolchain for vendored
   SQLite, so no system package is needed to build it and no libc is needed to
   run it. The same file serves the local plane and every remote host, and attach
-  refuses to push a controller that carries a `PT_INTERP` segment: a glibc build
-  would reproduce exactly the failure this plane exists to avoid.
+  refuses to push a controller that carries a `PT_INTERP` segment.
 - **The binary travels over the channel it will use.** The first attach pushes
   the bytes through the same ssh connection (`cat > …`), verifies `sha256`, and
   renames into place. No release host, no egress requirement, no version skew
   between "what we downloaded" and "what we run".
 - **Versioned cache per host.** `~/.dsh-shellout/bin/<version>-<arch>/runner`,
   so an upgrade is a new directory and a rollback is the previous one.
-- **No new dependencies.** Execution needs `sh`, `mkdir`, `cat`, `chmod`,
-  `sha256sum` (or `shasum`), all POSIX. Sync stays with rexec.
+- **No rsync dependency.** Uploading one script uses `mkdir`, `cat` and
+  `chmod`; workspace sync is an explicit agent action.
 
 ## The `shell` tool: naming a host
 
 `bash` runs on this machine by definition. A deployment with more than one
-machine adds the `shell` tool, which takes an optional `remote_host` naming an
-entry under the plugin's `hosts` configuration; without it the command runs on
-the local runner through the same code path, so the two results read alike.
+machine adds the `shell` tool, which takes an optional `host` (or legacy
+`remote_host`) naming an entry under the plugin's `hosts` configuration; without
+it the command runs on the local runner through the same code path, so the two
+results read alike. Python and node take the same `host` value through the
+`shelloutHosts` service.
 
 ```yaml
 hosts:
@@ -80,12 +64,9 @@ attempted: a typo must not reach a different machine. A host execution also
 drops this controller's `PATH`, `HOME`, `TMPDIR`, `PWD`, `SHELL`, and `HOSTNAME`,
 which describe a different machine.
 
-`sync: { from, to, delete? }` copies a local path to the host before the command
-runs. Nothing is deleted on the host unless `delete` is true, and the result says
-which of the two happened. rsync carries the copy; a host without rsync gets a
-tar stream instead, which refuses `delete` rather than approximating a mirror.
-Measured on a 22.7 MB tree of 3020 files over a real hop: rsync 1.02 s cold and
-0.43 s repeat, tar stream 1.10 s and 1.17 s.
+`script` uploads one local file to a per-execution directory and removes it
+after the command. `sync` is gone: multi-file workspace sync belongs to the
+agent's `bash` command, not to the execution core.
 
 ### A terminal, when a program needs one
 
@@ -96,8 +77,8 @@ rest of the tool, and the difference is stated rather than hidden:
 - Output is one merged stream carrying control sequences; `stderr` cannot be
   separated from it, so the result is marked merged.
 - A terminal run is bound to this connection. Nothing is indexed, nothing is
-  adopted after a drop, and `sync` is refused: there is no state root to read a
-  later answer from.
+  adopted after a drop, and a runner-managed uploaded script is removed after
+  the call.
 - The deadline kills the process group, not one process.
 
 Everything else — exit status, host selection, alias checking — behaves as it
@@ -208,39 +189,32 @@ outcome in text. A third difference is availability: on
 127.0.0.1:27001: Connection refused`) while the same host answered every case
 here, because the plane uses the account's own `ssh` rather than its own tunnel.
 
-## Retiring rexec from the agent surface
+## Rexec retirement
 
 The evidence above makes the replacement defensible; retiring the old path is a
 deployment step, not a code edit here:
 
-1. Configure `hosts` in the profile and mount the `shell` tool (both are inert
-   until a host is named).
-2. Run one week of real work through `shell` while rexec stays available; every
-   rexec use in that window is a case this plane could not serve, and the goal is
-   zero.
-3. Remove rexec from what the agent can call — its tool and its skill entry. The
-   binary and its history stay on disk as the fallback for a case that turns up
-   later.
-4. Keep the capability boundaries above in the operator's view: a request for
-   managed CPython, a macOS/Windows host, or an interactive login is the point to
-   reach for rexec again rather than rebuild it here.
+The current tree has no model-facing `rexec_*` tools. `shell`, `python`, and
+`node` accept a configured `host`; the host service owns the transport. The
+rexec binary may remain on disk for an operator, but it is not part of the
+agent surface. The capability boundaries above stay in the operator's view.
 
 ## What rexec does, and where each piece stands now
 
 Every capability the old path offered, checked against this plane so the switch
 is one step rather than a migration:
 
-| rexec                              | here                                                          | state                                                                  |
-| ---------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `run` on a host                    | `shell`                                                       | verified on a Linux host and on macOS                                  |
-| `run --sync from:to`               | `sync: { from, to }`                                          | verified: identical `md5sum` listing; rsync, `--delete` off by default |
-| `script ./x.sh -- args`            | `sync` the file, then run it                                  | verified on macOS (`script ok from-args`, mode preserved)              |
-| `-p` / `user@host:port`            | `ssh` words, or the same shorthand in `target`                | verified by unit test                                                  |
-| `init` (install remote deps)       | probe once, then choose runner or ssh                         | verified: a non-Linux host is served without installing anything       |
-| `list` (ssh aliases)               | configured `hosts`, and an unknown alias lists them           | by design: a target must be deliberate                                 |
-| `history list/show/grep`, `attach` | per-host SQLite history, adoption, `--mode status`, dashboard | verified earlier: seven scenarios against a real ssh host              |
-| `--python`                         | none                                                          | dropped: a host runs its own interpreter                               |
-| macOS remote                       | `mode: ssh`                                                   | verified; the runner path cannot serve a Darwin host and says so       |
+| rexec                              | here                                                          | state                                                            |
+| ---------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `run` on a host                    | `shell`                                                       | verified on a Linux host and on macOS                            |
+| `run --sync from:to`               | caller `bash`/`rsync`                                         | by design: execution core does not mirror directories            |
+| `script ./x.sh -- args`            | `script` + `args`                                             | verified on the direct-ssh path; runner path uses one upload     |
+| `-p` / `user@host:port`            | `ssh` words, or the same shorthand in `target`                | verified by unit test                                            |
+| `init` (install remote deps)       | probe once, then choose runner or ssh                         | verified: a non-Linux host is served without installing anything |
+| `list` (ssh aliases)               | configured `hosts`, and an unknown alias lists them           | by design: a target must be deliberate                           |
+| `history list/show/grep`, `attach` | per-host SQLite history, adoption, `--mode status`, dashboard | runner path; direct-ssh hosts do not expose history              |
+| `--python`                         | none                                                          | dropped: a host runs its own interpreter                         |
+| macOS remote                       | `mode: ssh`                                                   | verified; the runner path cannot serve a Darwin host and says so |
 
 ### What the old path got wrong, found while comparing
 
@@ -343,7 +317,6 @@ session simply becomes the owner against the same state directory.
 
 ## Non-goals
 
-- Replacing `rsync` or rexec's sync semantics.
+- Replacing `rsync`; workspace sync stays an agent action.
 - Windows remotes.
 - Multi-host fan-out schedulers; one attach serves one host.
-- Changing any rexec behaviour.

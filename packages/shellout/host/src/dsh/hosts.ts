@@ -9,7 +9,7 @@
 
 /** One configured host. */
 export interface HostEntry {
-  /** ssh destination: an alias from `~/.ssh/config` or `user@host`. */
+  /** ssh destination: an alias from `~/.ssh/config`, or a configured `user@host`. */
   readonly target: string;
   /** ssh argv words before the destination; defaults to `['ssh', '-o', 'BatchMode=yes']`. */
   readonly ssh?: readonly string[];
@@ -34,6 +34,24 @@ export type HostMode = "runner" | "ssh";
 
 /** Alias to host. */
 export type Hosts = Readonly<Record<string, HostEntry>>;
+
+/** Characters a configured ssh destination may carry. */
+const TARGET_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._@:%-]*$/;
+/** Bracketed IPv6 destination, with an optional user and port. */
+const IPV6_TARGET = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?\[[0-9A-Fa-f:.]+\](?::\d+)?$/;
+
+/**
+ * Refuse a destination ssh could read as an option.
+ * @param target - configured destination.
+ * @throws when the destination starts with `-` or carries whitespace/control.
+ */
+export function assertTarget(target: string): void {
+  if (typeof target !== "string" || (!TARGET_PATTERN.test(target) && !IPV6_TARGET.test(target))) {
+    throw new Error(
+      `shell: invalid ssh target ${JSON.stringify(target)}; configure an alias or user@host without whitespace or option prefixes`,
+    );
+  }
+}
 
 /** Distances above this are not worth offering as a suggestion. */
 const MAX_SUGGESTION_DISTANCE = 3;
@@ -91,12 +109,19 @@ export function resolveHost(
   alias: string,
   options: { readonly aliases?: readonly string[] } = {},
 ): HostEntry {
-  const entry = hosts[alias];
-  if (entry !== undefined) return entry;
+  const entry = Object.hasOwn(hosts, alias) ? hosts[alias] : undefined;
+  if (entry !== undefined) {
+    assertTarget(entry.target);
+    return entry;
+  }
   const aliases = options.aliases ?? [];
-  // An address a person typed is a target too: it needs no registry entry.
-  if (alias.includes("@") || alias.includes(":")) return { target: alias };
-  if (aliases.includes(alias)) return { target: alias };
+  // The registry (explicit hosts plus ssh config) is the allowlist. A bare
+  // user@host is not: accepting one would let the model choose the destination
+  // of the controller's ssh credentials.
+  if (aliases.includes(alias)) {
+    assertTarget(alias);
+    return { target: alias };
+  }
   const known = [...new Set([...Object.keys(hosts), ...aliases])].sort();
   const suggestions = suggestAliases(
     Object.fromEntries(known.map((name) => [name, { target: name }])),
@@ -142,6 +167,7 @@ export function splitTarget(target: string): {
  * @returns argv words before the destination.
  */
 export function sshWordsFor(entry: HostEntry): string[] {
+  assertTarget(entry.target);
   const { port } = splitTarget(entry.target);
   const words = [...(entry.ssh ?? ["ssh", "-o", "BatchMode=yes"])];
   if (port !== undefined && !words.includes("-p")) words.push("-p", port);
@@ -154,6 +180,7 @@ export function sshWordsFor(entry: HostEntry): string[] {
  * @returns argv for the transport command.
  */
 export function attachArgv(entry: HostEntry, defaultRunner = "dsh-shellout-runner"): string[] {
+  assertTarget(entry.target);
   const argv = [
     entry.runner ?? defaultRunner,
     "--mode",

@@ -24,7 +24,7 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 | 持久状态    | DSH                | Session log、projection、resume、settlement fact                             |
 | 能力 seam   | DSH                | `ctx.tools`、`ctx.systemPrompt`、`ctx.subagents`、`ctx.jobs`、`ctx.schedule` |
 | Preset 组合 | kagari             | host rows、prompt section、模型别名、调度操作                                |
-| 执行策略    | kagari + 可选包    | admission、python/node runner、shellout、rexec                               |
+| 执行策略    | kagari + 可选包    | admission、python/node runner、shellout、remote host transport               |
 | 委派策略    | kagari + AgentPort | spawn/read/control、settlement ledger、外部 provider                         |
 | 观察策略    | kagari             | job、subagent、progress watchdog；completion 仍归宿主                        |
 | 上下文策略  | kagari + 可选包    | compaction、goal、plan、worklog                                              |
@@ -35,7 +35,7 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 用户消息
   → agent-loop 开启 turn
   → tool call
-      ├─ 执行面（bash / python / node / shellout / rexec）
+      ├─ 执行面（bash / python / node / shellout / remote host）
       │    └─ 长任务进入 ctx.jobs
       ├─ 委派（spawn / send_message / interrupt）
       │    └─ native provider 或 AgentPort → child Agent + Session
@@ -52,7 +52,7 @@ Agent loop 从不读取 kagari 的 watchdog 状态。kagari 观察 agent/session
 - **不 fork 内核。** kagari 不修改 DSH 的 agent loop 或包内部实现。
 - **包名是公开契约。** `dsh-kagari`、`dsh-agentport`、`dsh-hub`、`dsh-web-search` 和 preset id `kagari` 不随目录迁移变化。
 - **Completion 是终态权威。** watchdog 只是提醒，不负责决定终态。
-- **执行不等于 job。** bash、python、node、shellout、rexec 是执行面；`ctx.jobs` 是长任务共享的生命周期。
+- **执行不等于 job。** bash、python、node、shellout 是执行面；`ctx.jobs` 是长任务共享的生命周期。
 - **Subagent 用宿主 seam。** native 和 AgentPort child 都产出同一套 durable Session 事件和 settlement fact。
 - **观察逻辑只有一个 core。** job、subagent、progress 三种 policy 都在 `kagari-watchdog` 下；monitor 是显式 scheduler-backed 的例外。
 - **时间有三种工具。** `wait_for`、`schedule_*`、watchdog timer 解决不同问题，不能当成一个机制写。

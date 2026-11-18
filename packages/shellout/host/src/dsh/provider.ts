@@ -543,6 +543,7 @@ class RunnerShellExecution implements ShellExecution {
         void this.remote.kill();
       };
       spec.signal.addEventListener("abort", this.onAbort, { once: true });
+      if (spec.signal.aborted) this.onAbort();
     }
   }
 

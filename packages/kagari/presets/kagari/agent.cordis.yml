@@ -299,14 +299,6 @@
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
-# Remote execution through rexec: hosts/plan/history are read-only; run/script
-# mutate the remote host. This deployment sets the host approval policy to
-# `never`, so an ask would be denied before execution; opt out explicitly.
-- id: kagari-rexec
-  name: ./plugins/rexec/index.js
-  config:
-    requireApproval: false
-
 # The admission verdict is one service shared by the tool hook and the wait
 # probes. Provider and consumer must share one entry-local isolation realm: a
 # service published outside such a realm lands in the root realm, and the

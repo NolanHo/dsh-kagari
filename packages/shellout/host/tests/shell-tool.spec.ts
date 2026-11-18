@@ -12,13 +12,16 @@ import { describe, expect, it } from "vitest";
 
 import { apply as mountPlugin } from "../src/index.ts";
 
-const repo = resolve(import.meta.dirname, "../../..");
-const runner = resolve(
+const repo = resolve(import.meta.dirname, "../..");
+const staticRunner = resolve(
   repo,
   "runner-rs/target/x86_64-unknown-linux-musl/release/dsh-shellout-runner",
 );
+const releaseRunner = resolve(repo, "runner-rs/target/release/dsh-shellout-runner");
+const runner = existsSync(staticRunner) ? staticRunner : releaseRunner;
 const fakeRemote = resolve(repo, "scripts/fake-remote.sh");
-const ready = existsSync(runner) && existsSync(fakeRemote);
+const localReady = existsSync(runner);
+const remoteReady = existsSync(staticRunner) && existsSync(fakeRemote);
 
 interface CapturedTool {
   name: string;
@@ -73,8 +76,8 @@ async function harness() {
   return { ctx, captured, runnerProcess };
 }
 
-describe.skipIf(!ready)("shell tool", () => {
-  it("runs locally without a host and remotely with one", async () => {
+describe.skipIf(!localReady)("shell tool", () => {
+  it("runs locally without a host", async () => {
     const { ctx, captured, runnerProcess } = await harness();
     try {
       const tool = captured.find((candidate) => candidate.name === "shell");
@@ -85,19 +88,33 @@ describe.skipIf(!ready)("shell tool", () => {
       );
       expect(local).toContain("host: local");
       expect(local).toContain("local-ok");
-
-      const remote = await tool!.execute(
-        { command: "printf remote-ok", remote_host: "test-host" },
-        { signal: new AbortController().signal },
-      );
-      expect(remote).toContain("host: test-host");
-      expect(remote).toContain("remote-ok");
-      expect(remote).toContain("exit: 0");
     } finally {
       ctx.dispose?.();
       runnerProcess.kill("SIGTERM");
     }
   }, 120_000);
+
+  it.skipIf(!remoteReady)(
+    "runs remotely through the runner attach path",
+    async () => {
+      const { ctx, captured, runnerProcess } = await harness();
+      try {
+        const tool = captured.find((candidate) => candidate.name === "shell");
+        expect(tool).toBeDefined();
+        const remote = await tool!.execute(
+          { command: "printf remote-ok", remote_host: "test-host" },
+          { signal: new AbortController().signal },
+        );
+        expect(remote).toContain("host: test-host");
+        expect(remote).toContain("remote-ok");
+        expect(remote).toContain("exit: 0");
+      } finally {
+        ctx.dispose?.();
+        runnerProcess.kill("SIGTERM");
+      }
+    },
+    120_000,
+  );
 
   it("refuses an unknown host with the configured names", async () => {
     const { ctx, captured, runnerProcess } = await harness();

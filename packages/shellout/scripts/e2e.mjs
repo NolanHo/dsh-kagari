@@ -78,10 +78,10 @@ function makeProfile(name, entries) {
     }
   }
   for (const [local, target] of [
-    ["dsh-shellout", join(REPO, "packages/host")],
-    ["dsh-shellout-runner", join(REPO, "packages/runner")],
-    ["dsh-shellout-protocol", join(REPO, "packages/protocol")],
-    ["dsh-shellout-testapp", join(REPO, "packages/testapp")],
+    ["dsh-shellout", join(REPO, "host")],
+    ["dsh-shellout-runner", join(REPO, "runner")],
+    ["dsh-shellout-protocol", join(REPO, "protocol")],
+    ["dsh-shellout-testapp", join(REPO, "testapp")],
   ]) {
     try {
       symlinkSync(target, join(dir, "node_modules", local));
@@ -218,7 +218,7 @@ function alive(pid) {
 async function main() {
   mkdirSync(join(home, "profiles"), { recursive: true });
   log("root", root);
-  assert(existsSync(join(REPO, "packages/host/lib/index.js")), "build", "built artifacts present");
+  assert(existsSync(join(REPO, "host/lib/index.js")), "build", "built artifacts present");
 
   const runner = startRunner();
   const deadline = Date.now() + 90_000;

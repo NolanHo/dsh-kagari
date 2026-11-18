@@ -1,12 +1,12 @@
 /**
- * `kagari-runner` — python/node script execution with a durable scratch file.
+ * `kagari-runner` — python/node script execution on the local machine or a
+ * named remote host.
  *
- * The script is written under `<dsh-home>/scratch/<session>/<call>.<ext>` before
- * execution, so it is reproducible and auditable, and it never lands in the
- * directory being worked on: writing it beside the project left an untracked
- * `.kagari/` in every repository the runner touched. Execution keeps the
- * session working directory unless `cwd` says otherwise, so relative paths in a
- * script resolve where the caller expects.
+ * Local inline code is written under `<dsh-home>/scratch/<session>/<call>.<ext>`,
+ * so it is reproducible and auditable and never lands in the working
+ * directory. A remote inline script is sent as stdin; a remote single script is
+ * uploaded to a per-execution remote directory and removed afterwards. A
+ * directory or workspace is never uploaded implicitly.
  *
  * Foreground calls are bounded (default 60s, max 10min); `background: true`
  * routes the process through the jobs registry, where job_output/job_kill and
@@ -15,13 +15,16 @@
 
 export const name = "kagari-runner";
 
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { collectScratch, fingerprint, recordScratch, settleScratch } from "./scratch-ledger.js";
+
 export const inject = ["tools", "fs", "shell", "shellEnv", "workingDirectory"];
 
-/** Root for durable scratch scripts: never inside a working directory. */
+/** Root for durable local scratch scripts: never inside a working directory. */
 function scratchRoot() {
   const home =
     typeof process.env.DSH_HOME === "string" && process.env.DSH_HOME !== ""
@@ -65,6 +68,8 @@ function render(value) {
     parts.push("", `stdout spill: ${value.stdout.spillPath}`);
   if (value.stderr.spillPath !== undefined)
     parts.push("", `stderr spill: ${value.stderr.spillPath}`);
+  if (value.stdout.truncated) parts.push("", "stdout was truncated");
+  if (value.stderr.truncated) parts.push("", "stderr was truncated");
   return parts.join("\n");
 }
 
@@ -130,7 +135,23 @@ function parameters() {
     properties: {
       code: {
         type: "string",
-        description: "Complete script source. It is written to a scratch file before execution.",
+        description:
+          "Complete script source. Local calls write it to scratch; remote calls send it as stdin.",
+      },
+      script: {
+        type: "string",
+        description:
+          "Local single script file. A remote call uploads only this file; dependencies and workspaces are the caller's sync responsibility.",
+      },
+      file: {
+        type: "string",
+        description:
+          "Existing script path on the target. Local: a local path. Remote: a path already present on the host; it is not uploaded.",
+      },
+      host: {
+        type: "string",
+        description:
+          "Configured remote host alias. Omit to run locally. Remote calls need the shellout host service.",
       },
       description: {
         type: "string",
@@ -138,7 +159,8 @@ function parameters() {
       },
       cwd: {
         type: "string",
-        description: "Working directory; relative paths resolve from the session workspace.",
+        description:
+          "Working directory. Local: relative paths resolve from the session workspace. Remote: an existing path on the host.",
       },
       timeout_ms: {
         type: "integer",
@@ -149,8 +171,20 @@ function parameters() {
         description: "Route the process through the jobs registry and return a job id.",
       },
     },
-    required: ["code"],
   };
+}
+
+function ensureOneSource(args, language) {
+  const sources = ["code", "script", "file"].filter((name) => args[name] !== undefined);
+  if (sources.length !== 1) {
+    throw new Error(`${language}: provide exactly one of code, script, or file`);
+  }
+  if (args.code !== undefined && (typeof args.code !== "string" || args.code.trim() === "")) {
+    throw new Error(`${language}: code must be a non-empty string`);
+  }
+  if (args.code === undefined && typeof args[sources[0]] !== "string") {
+    throw new Error(`${language}: ${sources[0]} must be a string`);
+  }
 }
 
 function toolDefinition(ctx, language) {
@@ -159,8 +193,9 @@ function toolDefinition(ctx, language) {
   return {
     name: language,
     description:
-      `Write a ${language} script to a durable scratch file and execute it. ` +
-      "Use this instead of a long inline shell command: the script is reproducible and auditable. " +
+      `Write or select a ${language} script and execute it locally, or on a named host. ` +
+      "Use this instead of a long inline shell command: local scripts are reproducible and auditable. " +
+      "A remote single script is uploaded automatically; directories and workspaces are not. " +
       "Foreground calls are bounded; background: true starts a managed job.",
     parameters: parameters(),
     output: {
@@ -170,19 +205,27 @@ function toolDefinition(ctx, language) {
     },
     presentCall(args) {
       const background = args?.background === true;
-      const code =
+      const source =
         typeof args?.code === "string" && args.code !== ""
-          ? [
+          ? args.code
+          : typeof args?.script === "string" && args.script !== ""
+            ? args.script
+            : typeof args?.file === "string"
+              ? args.file
+              : undefined;
+      const content =
+        source === undefined
+          ? undefined
+          : [
               {
                 type: "text",
-                text: args.code.length > 600 ? `${args.code.slice(0, 600)}…` : args.code,
+                text: source.length > 600 ? `${source.slice(0, 600)}…` : source,
               },
-            ]
-          : undefined;
+            ];
       return {
         card: "generic",
         title: `Run ${language}${background ? " in background" : ""}`,
-        ...(code === undefined ? {} : { content: code }),
+        ...(content === undefined ? {} : { content }),
       };
     },
     presentResult(_args, result) {
@@ -191,140 +234,237 @@ function toolDefinition(ctx, language) {
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      if (typeof args.code !== "string" || args.code.trim() === "") {
-        throw new Error(`${language}: code must be a non-empty string`);
-      }
+      ensureOneSource(args, language);
       const agent = exec.agent;
       if (agent === undefined) throw new Error(`${language}: requires a calling agent`);
+      if (args.background === true && ctx.get("jobs") === undefined) {
+        throw new Error(`${language}: background jobs are unavailable (jobs service missing)`);
+      }
 
-      let cwd = await ctx.workingDirectory.ensure(agent, exec.signal);
-      if (typeof args.cwd === "string" && args.cwd !== "") {
-        const target = await ctx.fs.resolve(args.cwd, { cwd, signal: exec.signal });
-        cwd = ctx.fs.processPath(target);
+      const remote = args.host !== undefined;
+      const hosts = remote ? ctx.get("shelloutHosts") : undefined;
+      if (remote && hosts === undefined) {
+        throw new Error(
+          `${language}: host ${args.host} needs the shellout host service (mount dsh-shellout)`,
+        );
+      }
+
+      let cwd;
+      if (!remote) {
+        cwd = await ctx.workingDirectory.ensure(agent, exec.signal);
+        if (typeof args.cwd === "string" && args.cwd !== "") {
+          const target = await ctx.fs.resolve(args.cwd, { cwd, signal: exec.signal });
+          cwd = ctx.fs.processPath(target);
+        }
+      } else if (typeof args.cwd === "string" && args.cwd !== "") {
+        cwd = args.cwd;
+      } else {
+        cwd = hosts.entryFor(args.host).cwd;
       }
 
       const label =
         typeof args.description === "string" && args.description.trim() !== ""
           ? args.description.trim()
           : `${language} script`;
-      const dir = join(scratchRoot(), safeSegment(agent.session.header.id));
-      await mkdir(dir, { recursive: true });
-      const target = await ctx.fs.resolve(join(dir, `${safeSegment(exec.callId)}.${ext}`), {
-        cwd,
-        signal: exec.signal,
-      });
-      const sandboxPolicy = ctx.get("sandboxPolicy");
-      const policy =
-        sandboxPolicy === undefined ? undefined : sandboxPolicy.resolve({ session: agent.session });
-      // Written through the filesystem seam so the sandbox policy still governs
-      // it; only the location moved out of the working directory.
-      await ctx.fs.writeText(target, args.code, undefined, exec.signal, policy);
-      const processPath = ctx.fs.processPath(target);
+      let uploaded;
+      let sourcePath;
+      let stdin;
+      let cleanup;
+      if (remote) {
+        if (args.script !== undefined) {
+          const local = await ctx.fs.resolve(args.script, {
+            cwd: await ctx.workingDirectory.ensure(agent, exec.signal),
+            signal: exec.signal,
+          });
+          const bytes = await ctx.fs.readBytes(local, exec.signal, 16 * 1024 * 1024);
+          uploaded = await hosts.upload(args.host, ctx.fs.processPath(local), {
+            bytes,
+            signal: exec.signal,
+          });
+          sourcePath = uploaded.path;
+          cleanup = uploaded.cleanup;
+        } else if (args.file !== undefined) {
+          sourcePath = args.file;
+        } else {
+          stdin = args.code;
+        }
+      } else if (args.code !== undefined) {
+        const dir = join(scratchRoot(), safeSegment(agent.session.header.id));
+        await mkdir(dir, { recursive: true });
+        const target = await ctx.fs.resolve(join(dir, `${safeSegment(exec.callId)}.${ext}`), {
+          cwd,
+          signal: exec.signal,
+        });
+        const sandboxPolicy = ctx.get("sandboxPolicy");
+        const policy =
+          sandboxPolicy === undefined
+            ? undefined
+            : sandboxPolicy.resolve({ session: agent.session });
+        await ctx.fs.writeText(target, args.code, undefined, exec.signal, policy);
+        sourcePath = ctx.fs.processPath(target);
+        if (existsSync(sourcePath)) {
+          const facts = fingerprint(args.code);
+          recordScratch(scratchRoot(), {
+            executionId: `${agent.session.header.id}:${exec.callId}`,
+            ownerSession: agent.session.header.id,
+            language,
+            path: sourcePath,
+            bytes: facts.bytes,
+            digest: facts.digest,
+            now: Date.now(),
+          });
+        }
+      } else {
+        const target = await ctx.fs.resolve(args.script ?? args.file, {
+          cwd,
+          signal: exec.signal,
+        });
+        sourcePath = ctx.fs.processPath(target);
+      }
 
-      const dshEnv = ctx.shellEnv.collect(exec);
       const timeoutMs =
         typeof args.timeout_ms === "number" && args.timeout_ms > 0
           ? Math.min(args.timeout_ms, MAX_TIMEOUT_MS)
           : DEFAULT_TIMEOUT_MS;
+      const command =
+        stdin !== undefined ? `${interpreter} -` : `${interpreter} ${quote(sourcePath)}`;
+      const dshEnv = remote ? undefined : ctx.shellEnv.collect(exec);
+      const sandboxPolicy = remote
+        ? undefined
+        : ctx.get("sandboxPolicy")?.resolve({ session: agent.session });
       const request = {
-        command: `${interpreter} ${quote(processPath)}`,
-        workdir: cwd,
-        dshEnv,
-        ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+        command,
+        ...(cwd === undefined ? {} : { workdir: cwd }),
+        ...(dshEnv === undefined ? {} : { dshEnv }),
+        ...(stdin === undefined ? {} : { stdin }),
+        ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
+      };
+      const resultPath = sourcePath ?? "(stdin)";
+      const start = async (jobController, options = {}) => {
+        const bounded = {
+          ...request,
+          signal: jobController,
+          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+          ...(options.onExpiry === undefined ? {} : { onExpiry: options.onExpiry }),
+        };
+        if (remote) return await hosts.execute(args.host, bounded);
+        const spec = ctx.shell.resolve(bounded);
+        return await ctx.shell.execute(spec);
       };
 
       if (args.background === true) {
         const jobs = ctx.get("jobs");
-        if (jobs === undefined)
-          throw new Error(`${language}: background jobs are unavailable (jobs service missing)`);
         const controller = new AbortController();
         let proc;
-        const spec = ctx.shell.resolve({ ...request, onExpiry: "none", signal: controller.signal });
-        const jobId = jobs.start({
-          kind: "kagari",
-          label: `${label} (${interpreter})`,
-          owner: agent.id,
-          toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
-          output: [
-            {
-              channel: "stdout",
-              read: (from) =>
-                proc === undefined
-                  ? { text: "", nextOffset: from, lossy: false }
-                  : proc.observed.stdout.readFrom(from),
-            },
-            {
-              channel: "stderr",
-              read: (from) =>
-                proc === undefined
-                  ? { text: "", nextOffset: from, lossy: false }
-                  : proc.observed.stderr.readFrom(from),
-            },
-          ],
-          run: () => {
-            const done = (async () => {
-              try {
-                proc = await ctx.shell.execute(spec);
-                await proc.done;
-                return {
-                  status: proc.status === "killed" ? "killed" : "completed",
-                  detail:
-                    proc.exitCode === null
-                      ? `signal ${proc.signal ?? "unknown"}`
-                      : `exit code: ${proc.exitCode}`,
-                };
-              } catch (error) {
-                return {
-                  status: "failed",
-                  detail: error instanceof Error ? error.message : String(error),
-                };
-              }
-            })();
-            return {
-              cancel: () => {
-                controller.abort();
-                proc?.kill();
+        let jobId;
+        try {
+          jobId = jobs.start({
+            kind: "kagari",
+            label: `${label} (${interpreter}${remote ? ` @${args.host}` : ""})`,
+            owner: agent.id,
+            toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+            output: [
+              {
+                channel: "stdout",
+                read: (from) =>
+                  proc === undefined
+                    ? { text: "", nextOffset: from, lossy: false }
+                    : proc.observed.stdout.readFrom(from),
               },
-              done,
-            };
-          },
-        });
-        return { kind: "background", jobId, path: processPath, cwd };
+              {
+                channel: "stderr",
+                read: (from) =>
+                  proc === undefined
+                    ? { text: "", nextOffset: from, lossy: false }
+                    : proc.observed.stderr.readFrom(from),
+              },
+            ],
+            run: () => {
+              const done = (async () => {
+                try {
+                  proc = await start(controller.signal, { onExpiry: "none" });
+                  await proc.done;
+                  return {
+                    status: proc.status === "killed" ? "killed" : "completed",
+                    detail:
+                      proc.exitCode === null
+                        ? `signal ${proc.signal ?? "unknown"}`
+                        : `exit code: ${proc.exitCode}`,
+                  };
+                } catch (error) {
+                  return {
+                    status: "failed",
+                    detail: error instanceof Error ? error.message : String(error),
+                  };
+                } finally {
+                  settleScratch(scratchRoot(), `${agent.session.header.id}:${exec.callId}`);
+                  await cleanup?.();
+                }
+              })();
+              return {
+                cancel: () => {
+                  controller.abort();
+                  proc?.kill();
+                },
+                done,
+              };
+            },
+          });
+        } catch (error) {
+          settleScratch(scratchRoot(), `${agent.session.header.id}:${exec.callId}`);
+          await cleanup?.();
+          throw error;
+        }
+        return { kind: "background", jobId, path: resultPath, cwd: cwd ?? "(remote default)" };
       }
 
-      const spec = ctx.shell.resolve({
-        ...request,
-        timeoutMs,
-        onExpiry: "kill",
-        signal: exec.signal,
-      });
-      const proc = await ctx.shell.execute(spec);
-      const result = await proc.result();
-      return {
-        kind: "foreground",
-        path: processPath,
-        cwd,
-        exitCode: result.exitCode,
-        signal: result.signal,
-        timedOut: result.timedOut,
-        aborted: result.aborted,
-        timeoutMs: result.timeoutMs,
-        stdout: {
-          text: textOf(result.stdout),
-          truncated: result.stdout.truncated === true,
-          ...(result.stdout.spillPath === undefined ? {} : { spillPath: result.stdout.spillPath }),
-        },
-        stderr: {
-          text: textOf(result.stderr),
-          truncated: result.stderr.truncated === true,
-          ...(result.stderr.spillPath === undefined ? {} : { spillPath: result.stderr.spillPath }),
-        },
-      };
+      try {
+        const proc = await start(exec.signal, { timeoutMs, onExpiry: "kill" });
+        const result = await proc.result();
+        return {
+          kind: "foreground",
+          path: resultPath,
+          cwd: cwd ?? "(remote default)",
+          exitCode: result.exitCode,
+          signal: result.signal,
+          timedOut: result.timedOut,
+          aborted: result.aborted,
+          timeoutMs: result.timeoutMs,
+          stdout: {
+            text: textOf(result.stdout),
+            truncated: result.stdout.truncated === true,
+            ...(result.stdout.spillPath === undefined
+              ? {}
+              : { spillPath: result.stdout.spillPath }),
+          },
+          stderr: {
+            text: textOf(result.stderr),
+            truncated: result.stderr.truncated === true,
+            ...(result.stderr.spillPath === undefined
+              ? {}
+              : { spillPath: result.stderr.spillPath }),
+          },
+        };
+      } finally {
+        settleScratch(scratchRoot(), `${agent.session.header.id}:${exec.callId}`);
+        await cleanup?.();
+      }
     },
   };
 }
 
 export function apply(ctx) {
+  collectScratch(scratchRoot());
+  if (typeof ctx.effect === "function") {
+    const timer = setInterval(() => collectScratch(scratchRoot()), 60 * 60 * 1000);
+    timer.unref();
+    ctx.effect(
+      () => () => {
+        clearInterval(timer);
+      },
+      "kagari-runner.scratch-gc",
+    );
+  }
   ctx.tools.register(toolDefinition(ctx, "python"));
   ctx.tools.register(toolDefinition(ctx, "node"));
 }

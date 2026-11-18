@@ -82,7 +82,7 @@ export function ttyArgv(
       ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
     };
   }
-  const words = [...sshWordsFor(host), "-tt", splitTarget(host.target).destination, script];
+  const words = [...sshWordsFor(host), "-tt", "--", splitTarget(host.target).destination, script];
   return { program: words[0]!, args: words.slice(1) };
 }
 
@@ -94,6 +94,7 @@ export function ttyArgv(
  * @throws when the process cannot be started at all.
  */
 export async function runInTty(request: TtyRequest, host?: HostEntry): Promise<TtyResult> {
+  request.signal?.throwIfAborted();
   const { program, args, cwd } = ttyArgv(request, host);
   const child: ChildProcess = spawn(program, [...args], {
     ...(cwd === undefined ? {} : { cwd }),
@@ -129,6 +130,7 @@ export async function runInTty(request: TtyRequest, host?: HostEntry): Promise<T
     killGroup(child);
   };
   request.signal?.addEventListener("abort", onAbort, { once: true });
+  if (request.signal?.aborted === true) onAbort();
 
   try {
     const { code, signal } = await new Promise<{ code: number | null; signal: string | null }>(

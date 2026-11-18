@@ -16,9 +16,11 @@ import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
 import { ShelloutClient } from "./core/client.js";
 import { ShelloutExecutor, resolveConfig, type ShelloutConfig } from "./dsh/provider.js";
+import { ShelloutHosts } from "./dsh/host-service.js";
 import { registerShellTool } from "./dsh/tool.js";
 
 export { ShelloutExecutor, resolveConfig, type ShelloutConfig } from "./dsh/provider.js";
+export { ShelloutHosts, type UploadedScript } from "./dsh/host-service.js";
 export { ShelloutClient, ShelloutRpcError } from "./core/client.js";
 export { RemoteExecution } from "./core/execution.js";
 
@@ -34,6 +36,29 @@ export const name = "shellout";
  */
 export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<void> {
   const resolved = resolveConfig(config);
+  const connect = async (argv: readonly string[]) =>
+    await ShelloutClient.connect({
+      transport: { kind: "command", argv },
+      bootId: randomUUID(),
+      clientBuild: "dsh-shellout",
+      connectTimeoutMs: resolved.connectTimeoutMs,
+      heartbeatMs: resolved.heartbeatMs,
+      reconnectDelayMs: resolved.reconnectDelayMs,
+    });
+  const hosts = new ShelloutHosts({
+    hosts: resolved.hosts,
+    autoAliases: resolved.autoAliases,
+    ...(resolved.runnerPath === undefined ? {} : { runnerPath: resolved.runnerPath }),
+    config: resolved,
+    connect,
+  });
+  ctx.provide("shelloutHosts", hosts);
+  ctx.effect(
+    () => () => {
+      hosts.close();
+    },
+    "shellout.host-service",
+  );
   const client = await connectWithRetry(resolved);
   if (client !== undefined) {
     const connected: ShelloutClient = client;
@@ -57,18 +82,33 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     if (Object.keys(resolved.hosts).length > 0) {
       await registerShellTool(ctx, {
         local: executor!,
-        hosts: resolved.hosts,
-        // A name the account's ssh config defines needs no entry here.
-        autoAliases: resolved.autoAliases,
-        ...(resolved.runnerPath === undefined ? {} : { runnerPath: resolved.runnerPath }),
-        connect: async (argv) =>
-          await ShelloutClient.connect({
-            transport: { kind: "command", argv },
-            bootId: randomUUID(),
-            clientBuild: "dsh-shellout",
-            connectTimeoutMs: resolved.connectTimeoutMs,
-            reconnectDelayMs: 0,
-          }),
+        hosts,
+        readScript: async (path, exec) => {
+          const fs = ctx.get("fs") as
+            | {
+                resolve(
+                  path: string,
+                  options: { cwd: string; signal: AbortSignal },
+                ): Promise<unknown>;
+                processPath(target: unknown): string;
+                readBytes(
+                  target: unknown,
+                  signal: AbortSignal | undefined,
+                  maxBytes: number,
+                ): Promise<Uint8Array>;
+              }
+            | undefined;
+          const workingDirectory = ctx.get("workingDirectory") as
+            | { ensure(agent: unknown, signal: AbortSignal): Promise<string> }
+            | undefined;
+          if (fs === undefined || workingDirectory === undefined || exec.agent === undefined) {
+            throw new Error("shell: script upload needs the fs and workingDirectory services");
+          }
+          const cwd = await workingDirectory.ensure(exec.agent, exec.signal);
+          const target = await fs.resolve(path, { cwd, signal: exec.signal });
+          const bytes = await fs.readBytes(target, exec.signal, 16 * 1024 * 1024);
+          return { path: fs.processPath(target), bytes };
+        },
       });
     }
     return;

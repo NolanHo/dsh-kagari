@@ -4,6 +4,11 @@ Host plugin for the out-of-process shell execution plane. It implements the harn
 seam over a Unix socket, registers the per-call remote `shell` tool when hosts are configured, and
 falls back to the in-process executor when the runner does not answer within `connectRetryMs`.
 
+The plugin also publishes `shelloutHosts`, one shared host-binding service used by the `shell` tool
+and by runtime tools (`python`/`node`) that accept a `host`. The service owns one connection per
+host, the runner-vs-ssh path decision, direct execution, and single-script upload. It does not
+mirror directories and does not depend on rsync.
+
 The package is part of the `dsh-kagari` workspace. The runner process is external; see
 [`../README.md`](../README.md), [`../docs/execution-plane.md`](../docs/execution-plane.md), and
 [`../docs/rust-runner.md`](../docs/rust-runner.md).

@@ -1,6 +1,28 @@
 # Shellout 统一执行面
 
-状态：草案（2026-11-17，讨论中）
+状态：已实现（2026-11-17）
+
+## 实施状态（2026-11-17）
+
+已落地：
+
+- `shelloutHosts`：host 解析、runner/direct-ssh 路径选择、连接缓存、`ShellExecRequest` 执行。
+- `shell({ host, script, args })`：单脚本自动上传；不再有 `sync` 参数或 rsync 依赖。
+- `python({ host, code|script|file })` / `node(...)`：本地 inline code 走 scratch；远端 inline code 走 stdin；远端单脚本自动上传；后台仍进 `ctx.jobs`。
+- 模型面 `rexec_*` 全部移除；host 能力归入 `shell` / `python` / `node`。
+- 本地 scratch 使用 SQLite ledger 记录 owner/path/bytes/digest/active，终态后按年龄和总大小回收；agent 显式写出的文件不纳入 GC。
+- `ctx.jobs`、completion、watchdog、PTY 的现有边界未改。
+
+关键验证（2026-11-17）：
+
+- `pnpm run test`：kagari 366 通过，shellout host 53 通过/5 skip，shellout runner 22 通过。
+- `pnpm run typecheck`：全 workspace 通过。
+- `pnpm run build`、`pnpm run check:repo`、`pnpm run fmt:check`：通过。
+- `packages/shellout/scripts/e2e.mjs`：runner boot、退出码/两条流、lag、后台 descendant、隔离、lease、fallback、runner loss 全部通过。
+- host-service 测试覆盖 direct-ssh 执行、live 输出、截断标记、单脚本上传/清理、远端 stdin python、connection loss 结算、per-host cwd。
+- 双塔 review 已连续跑三轮；最终行为 review 无发现，安全 review 无新增可利用缺陷。SSH option 注入、allowlist 绕过、script 绕过 fs、stdin EPIPE、上传/清理 deadline、连接丢失结算、local TTY、direct 截断标记、job admission 泄漏、per-host cwd、显式 cwd、IPv6 target、truncation render、per-root ledger、abort 竞态均已修复并有回归测试。
+
+与文字草案的偏差：上游 native `bash` 是本地工具；远程 bash 由 `shell` 工具承担（同一 transport/服务），因此没有给上游 `bash` 增加 `host` 参数。多文件同步仍由 agent 的 `bash`/`rsync` 完成。
 
 ## 目标
 
@@ -234,7 +256,7 @@ transport 的 stdin/远端临时 scratch，不做脚本上传。脚本同步不�
 - `python({ host, script })` / `node({ host, script })`：**单个本地脚本**自动上传到
   远端 per-host scratch，chmod 后执行；不需要 agent 再调一次 rsync；
 - `bash({ host, script })` 同理：单脚本自动上传，省掉一次工具调用；
-- 上传按 content digest 缓存；remote scratch 由 transport 在终态/过期后清理；
+- 上传路径按 content digest 命名；每次执行独立目录，终态后由 transport 清理；
 - `file` / `remote_path` 表示远端已有文件，不自动上传；
 - 单脚本上传失败在执行前终止，不创建 job、不启动进程；
 - host 没有单独的“open”工具；第一次 remote execution 激活 transport、建立 per-host

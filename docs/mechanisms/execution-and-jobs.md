@@ -9,14 +9,14 @@ Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的�
 
 ## 执行面
 
-| 执行面            | 角色                                                |
-| ----------------- | --------------------------------------------------- |
-| `bash`            | DSH 原生 shell 工具；前台执行或提升为后台           |
-| `python` / `node` | kagari runner；先把脚本落到 durable scratch，再执行 |
-| `shellout`        | out-of-process 宿主执行包                           |
-| `rexec`           | 远程执行面                                          |
+| 执行面            | 角色                                                           |
+| ----------------- | -------------------------------------------------------------- |
+| `bash`            | DSH 原生 shell 工具；前台执行或提升为后台                      |
+| `python` / `node` | kagari runner；先把脚本落到 durable scratch，再执行            |
+| `shellout`        | out-of-process 宿主执行包                                      |
+| remote host       | `shell` / `python` / `node` 的 `host` 参数；shellout transport |
 
-python/node runner 把脚本写在 DSH home 的 scratch 目录，不写进工作区。前台调用有超时；`background: true` 会把进程交给 jobs registry。
+python/node runner 把本地脚本写在 DSH home 的 scratch 目录，不写进工作区；远端单脚本由 transport 自动上传。前台调用有超时；`background: true` 会把进程交给 jobs registry。
 
 ## Job 生命周期
 

@@ -282,4 +282,4 @@ owns the design. In short:
   and the same `lost` reconciliation after a host reboot.
 
 ssh keeps identity, `ProxyJump` and keepalives. The runner opens no port and
-adds no credential of its own, and `rsync` stays rexec's job.
+adds no credential of its own; workspace sync stays the caller's job.

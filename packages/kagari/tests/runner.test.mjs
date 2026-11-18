@@ -10,7 +10,7 @@ const exec = () => ({
   signal: new AbortController().signal,
 });
 
-function harness(jobs) {
+function harness(jobs, hosts) {
   const tools = new Map();
   const writes = [];
   const ctx = {
@@ -23,12 +23,13 @@ function harness(jobs) {
     fs: {
       resolve: async (path) => ({ targetKey: path, displayPath: path }),
       processPath: (target) => target.displayPath,
+      readBytes: async () => new TextEncoder().encode("script"),
       writeText: async (target, content) => {
         writes.push({ path: target.displayPath, content });
       },
     },
     shellEnv: { collect: () => ({}) },
-    get: (name) => (name === "jobs" ? jobs : undefined),
+    get: (name) => (name === "jobs" ? jobs : name === "shelloutHosts" ? hosts : undefined),
     shell: {
       resolve: (request) => ({ ...request, timeoutMs: request.timeoutMs ?? 120_000 }),
       execute: async (spec) => {
@@ -113,6 +114,122 @@ test("rejects empty code and missing background jobs", async () => {
     tools.get("python").execute({ code: "print(1)", background: true }, exec()),
     /background jobs are unavailable/,
   );
+});
+
+test("remote inline code goes through the host service as stdin, not scratch", async () => {
+  let request;
+  let cleanup = 0;
+  const hosts = {
+    entryFor: () => ({ target: "prod", cwd: "/srv/app" }),
+    upload: async () => ({
+      path: "/tmp/script.py",
+      cleanup: async () => {
+        cleanup += 1;
+      },
+    }),
+    execute: async (_host, candidate) => {
+      request = candidate;
+      return {
+        status: "completed",
+        exitCode: 0,
+        signal: null,
+        done: Promise.resolve(),
+        observed: {
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        },
+        kill: () => true,
+        result: async () => ({
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          timeoutMs: 60_000,
+          stdout: { text: "remote-ok", truncated: false },
+          stderr: { text: "", truncated: false },
+        }),
+      };
+    },
+  };
+  const { tools, writes } = harness(undefined, hosts);
+  const out = await tools.get("python").execute({ code: "print(1)", host: "prod" }, exec());
+  assert.equal(out.stdout.text, "remote-ok");
+  assert.equal(out.path, "(stdin)");
+  assert.equal(writes.length, 0);
+  assert.equal(request.command, "python3 -");
+  assert.equal(request.stdin, "print(1)");
+  assert.equal(request.workdir, "/srv/app");
+  assert.equal(cleanup, 0);
+});
+
+test("remote single script is uploaded once and removed after execution", async () => {
+  let uploaded;
+  let cleanup = 0;
+  const hosts = {
+    entryFor: () => ({ target: "prod", cwd: "/srv/app" }),
+    upload: async (_host, source) => {
+      uploaded = source;
+      return {
+        path: "/tmp/run.py",
+        cleanup: async () => {
+          cleanup += 1;
+        },
+      };
+    },
+    execute: async (_host, request) => ({
+      status: "completed",
+      exitCode: 0,
+      signal: null,
+      done: Promise.resolve(),
+      observed: {
+        stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+      },
+      kill: () => true,
+      result: async () => ({
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        aborted: false,
+        timeoutMs: 60_000,
+        stdout: { text: "", truncated: false },
+        stderr: { text: "", truncated: false },
+        command: request.command,
+      }),
+    }),
+  };
+  const { tools } = harness(undefined, hosts);
+  const out = await tools.get("node").execute({ script: "/work/run.mjs", host: "prod" }, exec());
+  assert.equal(uploaded, "/work/run.mjs");
+  assert.equal(out.path, "/tmp/run.py");
+  assert.equal(cleanup, 1);
+});
+
+test("remote execution needs the shellout host service", async () => {
+  const { tools } = harness();
+  await assert.rejects(
+    tools.get("python").execute({ code: "print(1)", host: "prod" }, exec()),
+    /shellout host service/,
+  );
+});
+
+test("renders truncation markers for foreground output", () => {
+  const { tools } = harness();
+  const value = {
+    kind: "foreground",
+    path: "/tmp/run.py",
+    cwd: "/work",
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    aborted: false,
+    timeoutMs: 60_000,
+    stdout: { text: "out", truncated: true },
+    stderr: { text: "err", truncated: true },
+  };
+  const rendered = tools.get("python").output.render({}, value)[0].text;
+  assert.match(rendered, /stdout was truncated/);
+  assert.match(rendered, /stderr was truncated/);
 });
 
 test("python and node have call and result cards", () => {
