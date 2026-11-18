@@ -39,7 +39,7 @@ host 侧保留 `ctx.jobs` 的 records、ring、cursors；runner 通过 socket �
 - `bash`：DSH 原生 tool；admission 在 pre-execute 阶段判定。
 - `python` / `node`：kagari runner；tool 接收 inline code，先写 scratch 文件，再执行；后台走 jobs。
 - `shellout`：out-of-process shell 执行包。
-- `rexec`：远程 host、plan、run、script、history。
+- `rexec`：远程 host、run、script、history；统一后由 bash/python/node transport 承担。
 - `ctx.jobs`：所有长任务共享的 durable 记录和 completion。
 - watchdog：观察 job/subagent，不替代 completion。
 
@@ -130,14 +130,14 @@ node({ code, host? })
 
 - `host` 缺省 = 本地；
 - 有 `host` = 远程 transport；
-- `rexec_hosts`、`rexec_plan`、`rexec_history` 均不再作为模型工具；
+- `rexec_hosts`、`rexec_history` 不再作为模型工具；
 - `rexec_run`、`rexec_script`、`rexec_python` 不再作为独立执行面；
-- `rexec_plan` 的语义仅保留为 `bash({ host, plan: true })` 的 transport plan。
+- `rexec_plan` 移除；transport 错误/trace 足以定位路由和部署问题。
 
 必须保留：
 
 - host registry、SSH/认证、cwd/env；
-- plan/approval/审计；
+- approval/审计/失败 trace；
 - 远程 stdout/stderr、timeout、cancel、background；
 - 远程文件上传/scratch 策略；
 - 远程错误分类和 history。
@@ -180,18 +180,19 @@ node({ code, host? })
 | `rexec_history` | list/show/grep/stats/fetch 本地运行历史 | 可移除模型入口；改用 shellout SQLite history / job 输出             |
 | `rexec_init`    | 安装远程依赖（rsync、sh）               | 改为 remote transport 首次执行的内部 provisioning，不暴露为模型工具 |
 | `rexec_python`  | 安装/查看远程 CPython runtime           | 改为 runtime adapter 的内部能力                                     |
-| `rexec_plan`    | dry-run 路由/部署/launch command        | 折叠为 `bash({ host, dry_run: true })`                              |
+| `rexec_plan`    | 传输计划：路由/部署/launch command      | 移除；只保留在 transport 的错误/verbose trace                       |
 | `rexec_run`     | 远程执行命令                            | 合并为 `bash({ host })`                                             |
 | `rexec_script`  | 上传脚本并远程执行                      | 合并为 `bash({ host, script })`                                     |
 
 推荐模型面 **0 个 rexec 专用工具**：远程 host 是 `bash` 的参数，控制面进入
-transport：host 解析、认证、approval、plan、history、首次 provisioning 都由
+transport：host 解析、认证、approval、history、首次 provisioning 都由
 transport/核心处理。
 
-`plan` 只能规划 transport：host 解析、路由、worker 部署、launch command。
-它不能证明任意命令无副作用，也不能替代命令级 dry-run；文档和 tool 描述必须
-明确这一点。`python({ host })` 和 `node({ host })` 使用同一个 remote runtime
-adapter；`rexec_python` 的运行时安装不再是模型工具。
+`plan` 对模型没有决策价值：它只解析 transport，不执行命令，也不能证明命令安全
+（`rm`、`git push`、`systemctl restart` 等无法被通用 dry-run 验证）。因此移除
+模型工具；需要诊断时从 transport 错误或 verbose trace 读取路由/部署事实。
+`python({ host })` 和 `node({ host })` 使用同一个 remote runtime adapter；
+`rexec_python` 的运行时安装不再是模型工具。
 
 这不等于砍掉远程能力：远程能力仍是 bash/python/node execution 的一种 transport，
 只是不再有独立的 rexec 执行生命周期。
@@ -218,6 +219,25 @@ Python/Node 的脚本文件是**执行核心的透明实现**，不是 agent 的
 推荐默认：**Python/Node 总是 materialize 到 scratch**，统一审计、复现、远程上传
 和 spill；本机极短代码的 stdin/`-c` 优化后置，只有在测量证明必要时才增加。
 
+## 远程同步（rsync）
+
+远程执行需要把“代码”送到远端，但**不自动同步整个 workspace**：
+
+- `ExecutionSpec.sync?` 是显式的 `local:remote` 列表；
+- inline code / `script_path`：transport 只上传脚本本身到远端 scratch；
+- 工作区文件必须显式 `sync`，默认不同步；
+- sync 失败时在执行前终止，不创建 job、不启动进程；
+- `--delete` 只能显式开启，默认不做破坏性删除；
+- excludes 由调用方声明，不自动猜测 `.git`、`node_modules`、secrets；
+- rsync 通过 argv 调用，不拼 shell；
+- 远端脚本按 content digest 缓存到 per-host scratch，元数据进入 shellout SQLite；
+- remote scratch 由 transport 在终态/过期后清理，不能只清本地；
+- `rexec_init` 的 rsync/sh 依赖 provisioning 留在 transport 内部，不作为模型工具；
+- sync 的计划/错误摘要进入 execution trace，不提供独立的 dry-run 工具。
+
+这样 `bash({ host, sync })`、`python({ host, script_path })` 和本地执行共享同一条
+materialize → transport → execute → cleanup 路径。
+
 ## 迁移顺序
 
 1. 定义 `ExecutionSpec` / `ExecutionResult` / host service；现有 tool 行为不变。
@@ -232,6 +252,6 @@ Python/Node 的脚本文件是**执行核心的透明实现**，不是 agent 的
 - 同一 `ExecutionSpec` 在 local/remote 返回同一 `ExecutionResult` 形状。
 - bash 的 shell 语义、approval、后台 promotion 不回归。
 - python/node 的 inline code、scratch、远程执行和后台 job 使用同一 core。
-- rexec 的 host/plan/approval/history 不丢失。
+- rexec 的 host/approval/history 不丢失；plan 只作为内部诊断。
 - PTY 的输入、resize、信号、detach/reattach 有独立测试。
 - `ctx.jobs` completion 与 watchdog 仍按现有契约工作，不出现第二套生命周期。
