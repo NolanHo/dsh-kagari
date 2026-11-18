@@ -190,6 +190,27 @@ const SECTIONS = [
     "  and its alternative.",
   ].join("\n"),
 
+  // 中文：语言与表达。默认用中文回复（用户换语言或明确要求时从其），标识符 /
+  // 注释 / commit message 与代码用英文，技术术语保留原文；不论回复用什么语言，
+  // 推理一律用英文——想事情和写下来是两件事。答案或行动先行，第一行就是结论
+  // 或下一步，不写开场白、不做 recap、不加客套收尾；报错直陈位置 / 原因 / 修法；
+  // 结尾要反映任务真实状态，回复自包含，读者不需要翻会话记录。
+  [
+    "## Language and expression",
+    "",
+    "- Reply in Chinese by default, unless the user writes in another language",
+    "  or asks for one. Identifiers, comments, commit messages, and code stay",
+    "  English; technical terms keep their original spelling.",
+    "- Reason in English whatever the reply language: thinking and writing it",
+    "  down are different acts.",
+    "- Answer or act first: the first line is the conclusion or the next step,",
+    "  with no preamble, no recap, and no courteous closing.",
+    "- State a failure by where it is, why it happened, and how to fix it, in",
+    "  plain words without adjectives.",
+    "- End a reply so it reflects the real state of the task, and make it",
+    "  self-contained: the reader should not need the transcript.",
+  ].join("\n"),
+
   // 中文：硬 Gate。不可逆域（删除未跟踪数据、发生产、发包、对外发消息、金钱）
   // 必须先授权；高危操作前声明目标/影响面/可恢复性；禁止 rm -rf / 与 chmod -R
   // 777；dd/mkfs 需针对具体目标授权；进程终止禁止 pkill/killall 与按模式批量

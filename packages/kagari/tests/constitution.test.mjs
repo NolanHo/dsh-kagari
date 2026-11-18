@@ -129,6 +129,11 @@ test("every section carries its load-bearing rule", () => {
       /Never close a turn by asking whether to continue/i,
     ],
     Collaboration: [/enters collaboration mode/i, /questions never reach the user verbatim/i],
+    "Language and expression": [
+      /Reply in Chinese by default/i,
+      /Reason in English whatever the reply language/i,
+      /Answer or act first/i,
+    ],
     "Hard gates": [/explicit authorization/i, /`rm -rf \/`/i, /`killall`/i],
     "Project scope": [/repository root, toolchain, package manager/i, /never overrides/i],
     "Shell and processes": [/non-interactive commands/i, /recursive\s+`find`/i],
@@ -217,12 +222,25 @@ test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
   // Ask the platform for every language name instead of enumerating a few: a
   // hand-picked list passes the next language somebody injects (Arabic, Hindi,
   // Finnish, Latin …) and the gate would be decorative.
+  //
+  // The expression section is the one place allowed to name a language: it
+  // declares the reply language. Scan the rest of the text, then require that
+  // the section names exactly that one language and nothing else.
+  const expression = blocks(text).get("Language and expression") ?? "";
+  const elsewhere = text.replace(expression, "");
   for (const language of languageNames()) {
     assert.ok(
-      !new RegExp(`\\b${language}\\b`, "i").test(text),
+      !new RegExp(`\\b${language}\\b`, "i").test(elsewhere),
       `a language preference leaked into the prompt: ${language}`,
     );
   }
+  assert.deepEqual(
+    languageNames()
+      .filter((language) => new RegExp(`\\b${language}\\b`, "i").test(expression))
+      .sort(),
+    ["chinese", "english"],
+    "the expression section names only the reply language and the artifact language",
+  );
 
   // Owner accounts, private services, and machine-specific toolchains stay in
   // the workspace instructions, so the case-insensitive match covers both the
