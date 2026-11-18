@@ -176,3 +176,133 @@ test("two sessions keep separate order directories", async () => {
     await rm(base, { recursive: true, force: true });
   }
 });
+
+// --- Delivery gate: a settlement is evidence only when it carries a report ---
+
+import { deliver, extractReport } from "../presets/kagari/plugins/orders/lib/gate.js";
+
+const settledReport = (overrides = {}) => ({
+  status: "complete",
+  verification: ["node --test → pass"],
+  ...overrides,
+});
+
+test("extracts the report from a fenced block", () => {
+  const text = [
+    "Done. Here is the report:",
+    "```json",
+    JSON.stringify(settledReport()),
+    "```",
+  ].join("\n");
+  assert.deepEqual(extractReport(text), settledReport());
+});
+
+test("extracts a bare trailing object and ignores prose braces", () => {
+  const text = `Changed {two} files.\n${JSON.stringify(settledReport({ commit: "abc" }))}`;
+  assert.equal(extractReport(text).commit, "abc");
+});
+
+test("returns undefined when the closing text carries no report", () => {
+  assert.equal(extractReport("shipped it"), undefined);
+  assert.equal(extractReport(""), undefined);
+  assert.equal(extractReport(undefined), undefined);
+});
+
+test("a complete report with evidence moves the order to done", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-gate-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create(validInput(), { parent: "s-1" });
+    const working = await store.transition(order.id, "working", { childId: "child-9" });
+    const result = await deliver(store, working.id, JSON.stringify(settledReport()));
+    assert.equal(result.outcome, "done");
+    assert.equal(result.order.state, "done");
+    assert.equal(result.order.report.verification.length, 1);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a settlement without a report leaves the order working and records why", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-gate-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create(validInput(), { parent: "s-1" });
+    await store.transition(order.id, "working");
+    const result = await deliver(store, order.id, "all good, trust me");
+    assert.equal(result.outcome, "missing-report");
+    assert.equal(result.order.state, "working");
+    assert.match(result.order.comments.at(-1).body, /without a report/);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a complete report without verification is rejected", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-gate-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create(validInput(), { parent: "s-1" });
+    await store.transition(order.id, "working");
+    const result = await deliver(
+      store,
+      order.id,
+      JSON.stringify(settledReport({ verification: [] })),
+    );
+    assert.equal(result.outcome, "invalid-report");
+    assert.equal(result.order.state, "working");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("a blocked report is recorded but does not finish the order", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-gate-"));
+  try {
+    const store = createOrderStore({ sessionId: "s-1", base });
+    const order = await store.create(validInput(), { parent: "s-1" });
+    await store.transition(order.id, "working");
+    const result = await deliver(
+      store,
+      order.id,
+      JSON.stringify({ status: "blocked", verification: [] }),
+    );
+    assert.equal(result.outcome, "blocked");
+    assert.equal(result.order.state, "working");
+    assert.equal(result.order.report.status, "blocked");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("the plugin watches settlement and finishes the matching order", async () => {
+  const base = await mkdtemp(join(tmpdir(), "kagari-gate-"));
+  try {
+    let handler;
+    const ctx = {
+      effect: (factory) => {
+        factory();
+        return () => {};
+      },
+      on: (event, listener) => {
+        if (event === "subagent/end") handler = listener;
+        return () => {};
+      },
+    };
+    const { apply } = await import("../presets/kagari/plugins/orders/index.js");
+    apply(ctx, { base });
+    const store = createOrderStore({ sessionId: "session-x", base });
+    const order = await store.create(validInput(), { parent: "session-x" });
+    await store.transition(order.id, "working", { childId: "child-7" });
+    handler({
+      parentSessionId: "session-x",
+      id: "child-7",
+      lastAssistantMessage: [{ type: "text", text: JSON.stringify(settledReport()) }],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const settled = await createOrderStore({ sessionId: "session-x", base }).get(order.id);
+    assert.equal(settled.state, "done");
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});

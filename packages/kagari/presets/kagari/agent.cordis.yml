@@ -300,6 +300,9 @@
 - id: kagari-control
   name: ./plugins/control/index.js
 
+- id: kagari-orders
+  name: ./plugins/orders/index.js
+
 - id: kagari-read
   name: ./plugins/read/index.js
 

@@ -819,7 +819,7 @@ export function apply(ctx, config = {}) {
       let dispatchedOrder;
       if (order !== undefined) {
         try {
-          dispatchedOrder = await orderStore.transition(order.id, "working");
+          dispatchedOrder = await orderStore.transition(order.id, "working", { childId: started.childId });
         } catch (error) {
           ctx.logger?.warn?.("kagari-spawn: order transition failed after dispatch", error);
         }

@@ -31,3 +31,12 @@
 - 子会话创建成功后订单才转 `working`——派发失败订单仍是 `open`，调用方可以改完再派。
 - 测试策略：既有 415 项行为测试与业务无关，故在 `packages/kagari/tests/spawn.test.mjs` 与 `packages/kagari/tests/scheduler.e2e.test.mjs` 的 harness 里显式 `orders: { required: false }`；闸门本身新增 6 项测试（裸派发被拒、内联建单 + 身份卡、按 id 派发、未知/已派发订单被拒、非法订单在创建子会话前被拒、order 与 order_id 互斥）。
 - `packages/kagari` 测试 421 项全过；`node tools/check-repo.mjs` 6 道门全过（先在 worktree 跑 `pnpm install` 与 `pnpm build`，否则 docs 门会因缺 `lib/` 报错）。
+
+## 2026-11-18 11:05 P2 完成：交付闸门
+
+- 新增 `packages/kagari/presets/kagari/plugins/orders/lib/gate.js`：从子会话收尾文本里提取报告（先扫 fenced block，再扫文本里最后一个带 `status` 的平衡 JSON 对象），校验后落库并推进状态。
+- 新增 `packages/kagari/presets/kagari/plugins/orders/index.js`：订阅 `subagent/end`，用 `parentSessionId` + `id` 找到对应订单（订单在派发成功时记录了 `childId`），把收尾文本交给闸门。
+- 判定：无报告 → 留在 `working` 并记一条 `event`；报告不合法 → 同样留 `working` 并记录原因；`complete` 且有 verification → `done`；`blocked` → 记录报告但不结束订单，等指挥决定。
+- 这一层的取向是「不拦孩子，只决定订单能不能自称完成」——孩子已经跑完了，改变的是记账。
+- 已在预设里注册 `kagari-orders` 行（在 `kagari-read` 之前），并同步 `tools/assembly-expect.json` 的行顺序。
+- 测试：订单相关 22 项（新增 8 项交付闸门与插件接线），全包 429 项全过；6 道 repo 门全过。

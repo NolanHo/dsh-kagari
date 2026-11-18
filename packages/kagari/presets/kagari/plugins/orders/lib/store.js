@@ -119,9 +119,14 @@ export function createOrderStore(options) {
       return save(mutate(current));
     },
 
-    /** Move an order to another state. */
-    async transition(id, next) {
-      return this.update(id, order => transition(order, next, { now: now() }));
+    /**
+     * Move an order to another state, optionally recording facts with the move.
+     * @param {string} id
+     * @param {string} next
+     * @param {object} [patch] - fields to set alongside the transition.
+     */
+    async transition(id, next, patch = {}) {
+      return this.update(id, order => transition({ ...order, ...patch }, next, { now: now() }));
     },
 
     /** Append one comment to the thread. */
