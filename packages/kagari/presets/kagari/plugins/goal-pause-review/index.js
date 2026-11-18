@@ -1,0 +1,192 @@
+/**
+ * `kagari-goal-pause-review` — require an independent fork review before a
+ * model can pause its persistent goal.
+ *
+ * Goal pause is not a progress checkpoint: it disables automatic continuation
+ * until the owner resumes it. The only valid reason is a user-owned dependency
+ * (secret, credential, permission, account, or decision). A fork child shares
+ * the parent's completed-turn prefix, so the review reuses the parent's prompt
+ * cache instead of paying for a cold context.
+ */
+
+export const name = "kagari-goal-pause-review";
+
+import { startActivation } from "../lib/subagents.js";
+
+export const inject = ["subagents"];
+
+/** Review child label, visible in the subagent catalog while it runs. */
+const REVIEW_LABEL = "goal pause review";
+
+/** Keep the reviewer's answer machine-checkable. */
+const REVIEW_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["allow", "reason"],
+  properties: {
+    allow: { type: "boolean" },
+    reason: { type: "string" },
+  },
+};
+
+/**
+ * Read the current goal objective without making the gate depend on a
+ * particular goal-service implementation.
+ * @param {object} ctx
+ * @param {object} agent
+ * @returns {string}
+ */
+function goalObjective(ctx, agent) {
+  try {
+    const goals = typeof ctx.get === "function" ? ctx.get("goals") : undefined;
+    const goal = goals?.get?.(agent);
+    return typeof goal?.objective === "string" ? goal.objective : "(goal unavailable)";
+  } catch {
+    return "(goal unavailable)";
+  }
+}
+
+/**
+ * Extract the latest assistant text so the reviewer sees the model's stated
+ * reason, including the in-flight turn that is not in the fork seed.
+ * @param {object} agent
+ * @returns {string}
+ */
+function latestAssistantText(agent) {
+  try {
+    const events = agent?.session?.snapshotEvents?.() ?? [];
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index];
+      if (event?.type !== "assistant/message") continue;
+      const content = event?.data?.message?.content;
+      if (!Array.isArray(content)) continue;
+      const text = content
+        .filter((block) => block?.type === "text" && typeof block.text === "string")
+        .map((block) => block.text)
+        .join("\n")
+        .trim();
+      if (text !== "") return text;
+    }
+  } catch {
+    // The reviewer can still judge from the goal objective and the request.
+  }
+  return "(no current assistant text available)";
+}
+
+/** Build the strict review prompt. */
+function reviewPrompt(objective, assistantText, args) {
+  return [
+    "You are the goal-pause reviewer for a DeepSeek Harness session.",
+    'The parent model requested goal(action: "pause"). That stops automatic',
+    "continuation until the human owner resumes it.",
+    "",
+    "ALLOW only when progress requires a concrete dependency that only the user",
+    "can provide: a missing secret, credential, permission, account, or decision.",
+    "",
+    "REJECT when the parent can still do independent work, can inspect/read/verify",
+    "something, is citing context pressure or effort, has an unfinished",
+    "implementation, or wants to continue in a later turn. A pause request has",
+    "no reason field; judge the stated context and the goal objective strictly.",
+    "",
+    "Goal objective:",
+    objective,
+    "",
+    "Latest parent assistant text:",
+    assistantText,
+    "",
+    "Pause arguments:",
+    JSON.stringify(args ?? {}),
+    "",
+    "Return one JSON object and no prose:",
+    '{"allow":true|false,"reason":"short concrete reason"}',
+  ].join("\n");
+}
+
+/**
+ * Parse the reviewer's structured result, with a text-JSON fallback for older
+ * providers.
+ * @param {object} result
+ * @returns {{allow: boolean, reason: string} | undefined}
+ */
+function parseReview(result) {
+  if (result?.structured !== null && typeof result?.structured === "object") {
+    const allow = result.structured.allow;
+    const reason = result.structured.reason;
+    if (typeof allow === "boolean" && typeof reason === "string") return { allow, reason };
+  }
+  const text = (result?.output ?? [])
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("\n")
+    .trim();
+  const match = text.match(/\{[\s\S]*\}/);
+  if (match === null) return undefined;
+  try {
+    const value = JSON.parse(match[0]);
+    if (typeof value?.allow === "boolean" && typeof value?.reason === "string") {
+      return { allow: value.allow, reason: value.reason };
+    }
+  } catch {
+    // Malformed reviewer output is handled as a failed review.
+  }
+  return undefined;
+}
+
+/** Register the goal pause gate. */
+export function apply(ctx) {
+  ctx.effect(
+    () =>
+      ctx.on("tools/pre-execute", async (exec, next) => {
+        if (exec.name !== "goal" || exec.arguments?.action !== "pause") return next();
+        const agent = exec.agent;
+        // A reviewer child is itself a subagent; it must not recursively gate
+        // its own goal tool (and it receives no goal-pause prompt).
+        if (agent === undefined || agent.session?.header?.parentSession !== undefined) {
+          return next();
+        }
+        const objective = goalObjective(ctx, agent);
+        const assistantText = latestAssistantText(agent);
+        const prompt = reviewPrompt(objective, assistantText, exec.arguments);
+        let activation;
+        try {
+          activation = await startActivation(ctx, {
+            provider: "fork",
+            label: REVIEW_LABEL,
+            request: {
+              prompt: [{ type: "text", text: prompt }],
+              parent: agent,
+              signal: exec.signal,
+              outputSchema: REVIEW_SCHEMA,
+            },
+            signal: exec.signal,
+            delivery: "caller",
+          });
+          const result = await activation.result;
+          const review = parseReview(result);
+          if (review === undefined) {
+            return {
+              kind: "deny",
+              reason:
+                "KAGARI_GOAL_PAUSE_REJECTED: the pause review produced no valid decision; continue independent work or state a concrete user-owned dependency.",
+              info: { name: "KagariGoalPauseError", code: "KAGARI_GOAL_PAUSE_REJECTED" },
+            };
+          }
+          if (review.allow === true) return next();
+          return {
+            kind: "deny",
+            reason: `KAGARI_GOAL_PAUSE_REJECTED: ${review.reason}`,
+            info: { name: "KagariGoalPauseError", code: "KAGARI_GOAL_PAUSE_REJECTED" },
+          };
+        } catch (error) {
+          return {
+            kind: "deny",
+            reason: `KAGARI_GOAL_PAUSE_REJECTED: pause review unavailable (${error instanceof Error ? error.message : String(error)}); continue independent work.`,
+            info: { name: "KagariGoalPauseError", code: "KAGARI_GOAL_PAUSE_REJECTED" },
+          };
+        } finally {
+          await activation?.dispose?.().catch(() => {});
+        }
+      }),
+    "kagari-goal-pause-review.pre-execute",
+  );
+}

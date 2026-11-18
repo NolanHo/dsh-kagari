@@ -61,6 +61,13 @@ const TEXT = [
   //   且不需要回复。
   "## Work discipline",
   "",
+  // 中文：goal pause 只用于需要 owner 提供的依赖（secret、凭证、权限、账号、决策）；
+  // 不能因为上下文压力、工作量、实现未完成或想换下一轮而暂停。
+  "- **Pause a goal only for a user-owned dependency:** missing secret,",
+  "  credential, permission, account, or decision. Never pause because of",
+  "  context pressure, perceived effort, an unfinished implementation, or a",
+  "  desire to continue next turn. Keep doing independent work; if the result",
+  "  is not available yet, wait or collect it explicitly.",
   "- **Asynchronous first:** after `spawn` or a background job, keep working on",
   "  what does not depend on the result; take a result only when the next step",
   "  truly depends on it. When nothing independent is left, see Parallelism.",

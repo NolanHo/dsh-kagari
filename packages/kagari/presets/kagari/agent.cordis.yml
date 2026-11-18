@@ -105,6 +105,8 @@
 # that message so the model sees the objective, not the budget.
 - id: kagari-goal-prompt
   name: ./plugins/goal-prompt/index.js
+- id: kagari-goal-pause-review
+  name: ./plugins/goal-pause-review/index.js
 
 # ── plan mode ───────────────────────────────────────────────────────────────
 
