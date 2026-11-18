@@ -1633,15 +1633,14 @@ test("a failed dispatch leaves neither a created task nor an order behind", asyn
   const h = orderHarness({ teamTask: { status: "pending" }, startFails: true });
   try {
     await assert.rejects(
-      h.tools.get("spawn").execute(
-        { order: workOrder(), task: { subject: "ship it" }, prompt: "go" },
-        exec(),
-      ),
+      h.tools
+        .get("spawn")
+        .execute({ order: workOrder(), task: { subject: "ship it" }, prompt: "go" }, exec()),
       /provider refused/,
     );
     const updates = h.getTeamUpdates();
     assert.equal(updates[0].request.action, "create");
-    const deletion = updates.find(entry => entry.request.action === "delete");
+    const deletion = updates.find((entry) => entry.request.action === "delete");
     assert.ok(deletion, "the created task is deleted on rollback");
     const orders = await h.store().list();
     assert.equal(orders.length, 1);

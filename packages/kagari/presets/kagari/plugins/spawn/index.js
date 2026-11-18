@@ -817,64 +817,64 @@ export function apply(ctx, config = {}) {
       let started;
       try {
         order =
-        orderInput === undefined
-          ? undefined
-          : existingOrder !== undefined
-            ? existingOrder
-            : await orderStore.create(
-                {
-                  ...orderInput,
-                  ...(orderInput.taskId === undefined && boundTaskId !== undefined
-                    ? { taskId: boundTaskId }
-                    : {}),
-                },
-                {
-                  parent: parent.id,
-                  ...(typeof args.role === "string" ? { role: args.role } : {}),
-                  ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-                },
-              );
-      if (existingOrder === undefined && order !== undefined) createdOrderId = order.id;
-      if (
-        existingOrder !== undefined &&
-        boundTaskId !== undefined &&
-        existingOrder.taskId === undefined &&
-        order !== undefined
-      ) {
-        await orderStore.update(order.id, (current) => ({ ...current, taskId: boundTaskId }));
-        order.taskId = boundTaskId;
-      }
-      const card =
-        order === undefined
-          ? undefined
-          : renderCard(order, {
-              ...(typeof args.role === "string" ? { role: args.role } : {}),
-              ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-              ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
-              file: `${orderStore.dir}/${order.id}.json`,
-            });
-      const prompt = [
-        ...(card === undefined ? [] : [{ type: "text", text: card }]),
-        { type: "text", text: rendered.prompt },
-      ];
-      if (external && images !== undefined) {
-        prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
-      }
-      const request = {
-        prompt,
-        parent,
-        ...(selectedPreset === undefined ? {} : { agentPreset: selectedPreset }),
-        ...(agentOptions === undefined ? {} : { agentOptions }),
-        ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
-        ...(external || rendered.systemPrompt === undefined
-          ? {}
-          : { systemPrompt: rendered.systemPrompt }),
-        ...(external || rendered.appendSystemPrompt === undefined
-          ? {}
-          : { appendSystemPrompt: rendered.appendSystemPrompt }),
-        ...(external || skillFilter === undefined ? {} : { skillFilter }),
-        ...(external ? {} : { maxDepth: selectedMaxDepth }),
-      };
+          orderInput === undefined
+            ? undefined
+            : existingOrder !== undefined
+              ? existingOrder
+              : await orderStore.create(
+                  {
+                    ...orderInput,
+                    ...(orderInput.taskId === undefined && boundTaskId !== undefined
+                      ? { taskId: boundTaskId }
+                      : {}),
+                  },
+                  {
+                    parent: parent.id,
+                    ...(typeof args.role === "string" ? { role: args.role } : {}),
+                    ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
+                  },
+                );
+        if (existingOrder === undefined && order !== undefined) createdOrderId = order.id;
+        if (
+          existingOrder !== undefined &&
+          boundTaskId !== undefined &&
+          existingOrder.taskId === undefined &&
+          order !== undefined
+        ) {
+          await orderStore.update(order.id, (current) => ({ ...current, taskId: boundTaskId }));
+          order.taskId = boundTaskId;
+        }
+        const card =
+          order === undefined
+            ? undefined
+            : renderCard(order, {
+                ...(typeof args.role === "string" ? { role: args.role } : {}),
+                ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
+                ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
+                file: `${orderStore.dir}/${order.id}.json`,
+              });
+        const prompt = [
+          ...(card === undefined ? [] : [{ type: "text", text: card }]),
+          { type: "text", text: rendered.prompt },
+        ];
+        if (external && images !== undefined) {
+          prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
+        }
+        const request = {
+          prompt,
+          parent,
+          ...(selectedPreset === undefined ? {} : { agentPreset: selectedPreset }),
+          ...(agentOptions === undefined ? {} : { agentOptions }),
+          ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
+          ...(external || rendered.systemPrompt === undefined
+            ? {}
+            : { systemPrompt: rendered.systemPrompt }),
+          ...(external || rendered.appendSystemPrompt === undefined
+            ? {}
+            : { appendSystemPrompt: rendered.appendSystemPrompt }),
+          ...(external || skillFilter === undefined ? {} : { skillFilter }),
+          ...(external ? {} : { maxDepth: selectedMaxDepth }),
+        };
         started = await startActivation(ctx, {
           provider: providerName,
           label,
@@ -919,7 +919,7 @@ export function apply(ctx, config = {}) {
       let dispatchedOrder;
       if (order !== undefined) {
         try {
-          dispatchedOrder = await orderStore.update(order.id, current =>
+          dispatchedOrder = await orderStore.update(order.id, (current) =>
             dispatchOrder(transition(current, "working"), started.childId),
           );
         } catch (error) {
