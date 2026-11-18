@@ -135,7 +135,7 @@ test("builds a facts-only notice with elapsed time and usage", () => {
   );
   assert.equal(notice.role, "user");
   assert.equal(notice.id, "notice-1");
-  assert.equal(notice.source.kind, "plugin:kagari-heartbeat");
+  assert.equal(notice.source.kind, "plugin:kagari-watchdog:progress");
   const text = notice.content[0].text;
   assert.match(text, /running for 60m/);
   assert.match(text, /last tool: bash/);
@@ -231,7 +231,7 @@ test("beats for a watched AgentPort child without an in-process agent", async ()
   const [kind, message] = h.delivered[0];
   assert.equal(kind, "followup", "an idle parent is woken");
   assert.match(message.content[0].text, /kagari heartbeat: session hb-external-1/);
-  assert.equal(message.source.kind, "plugin:kagari-heartbeat");
+  assert.equal(message.source.kind, "plugin:kagari-watchdog:progress");
   const record = watches.get("hb-external-1");
   assert.equal(record.beats, 1);
   assert.equal(record.beatOffset, 2);

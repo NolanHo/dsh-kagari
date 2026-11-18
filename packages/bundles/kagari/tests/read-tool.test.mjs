@@ -559,7 +559,7 @@ test("skips inherited prefix and injected notices when auditing the brief", asyn
             {
               type: "user/message",
               data: {
-                source: { kind: "plugin:kagari-heartbeat", form: "notice" },
+                source: { kind: "plugin:kagari-watchdog:progress", form: "notice" },
                 content: [{ type: "text", text: "heartbeat" }],
               },
             },

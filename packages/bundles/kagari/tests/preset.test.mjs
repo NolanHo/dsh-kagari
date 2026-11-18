@@ -126,18 +126,17 @@ test("resolves the local discipline and read plugins to existing files", () => {
     }
   };
   walk(preset.plugins);
-  assert.equal(local.length, 16);
+  assert.equal(local.length, 15);
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url);
   assert.ok(local.some((url) => url.endsWith("/plugins/discipline/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/job-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/rexec/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/web-search/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/read/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/heartbeat/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wake/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/job-watchdog/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/plugins/watchdog/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-prompt/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/worklog-guard/index.js")));
@@ -218,6 +217,8 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/plugins/runner/index.js",
     "presets/kagari/plugins/admission/index.js",
     "presets/kagari/plugins/job-watchdog/index.js",
+    "presets/kagari/plugins/watchdog/index.js",
+    "presets/kagari/plugins/watchdog/subagent.js",
     "presets/kagari/plugins/wait/index.js",
     "presets/kagari/plugins/spawn/index.js",
     "presets/kagari/plugins/spawn/models.js",

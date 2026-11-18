@@ -157,7 +157,7 @@ export function buildHeartbeat(record, folded, now, randomId) {
     role: "user",
     id: randomId,
     content: [{ type: "text", text }],
-    source: { kind: "plugin:kagari-heartbeat", form: "notice", summary },
+    source: { kind: "plugin:kagari-watchdog:progress", form: "notice", summary },
   };
 }
 
@@ -324,10 +324,12 @@ export function apply(ctx, config = {}) {
     }
   };
 
-  const timer = setInterval(() => {
-    void check();
-  }, settings.checkMs);
-  timer.unref?.();
-  ctx.effect(() => () => clearInterval(timer), "kagari-heartbeat.timer");
+  if (settings.managedTimer !== false) {
+    const timer = setInterval(() => {
+      void check();
+    }, settings.checkMs);
+    timer.unref?.();
+    ctx.effect(() => () => clearInterval(timer), "kagari-heartbeat.timer");
+  }
   return { check };
 }

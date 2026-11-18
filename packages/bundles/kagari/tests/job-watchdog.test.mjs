@@ -131,7 +131,7 @@ function harness(config) {
       handler({ agent, message: { id } });
     },
     watchdog(args) {
-      return tools.get("job_watchdog").execute(args, { agent: { id: "owner" } });
+      return tools.get("watchdog").execute(args, { agent: { id: "owner" } });
     },
   };
 }
@@ -223,7 +223,7 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
     { command: "rm -r /tmp/x", description: "held", expect: { duration: "2m", quiet: "15s" } },
     { kind: "held", jobId: "bash-1" },
   );
-  // job_watchdog likewise must not arm the held policy early.
+  // watchdog likewise must not arm the held policy early.
   await h.watchdog({ job_id: "bash-1" });
   mock.timers.tick(60_000);
   assert.equal(h.notices.length, 0);
@@ -320,7 +320,7 @@ test("the wake budget degrades repeated notices to injection", async (t) => {
   );
 });
 
-test("job_watchdog adds keywords and expects without replacing the policy", async (t) => {
+test("watchdog adds keywords and expects without replacing the policy", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
@@ -331,7 +331,7 @@ test("job_watchdog adds keywords and expects without replacing the policy", asyn
   assert.match(h.notices[0].text, /keyword "ERROR"/);
 });
 
-test("job_watchdog caps the duration gap at 10 minutes", async (t) => {
+test("watchdog caps the duration gap at 10 minutes", async (t) => {
   enableClock(t);
   const h = harness();
   await running(h);
@@ -340,7 +340,7 @@ test("job_watchdog caps the duration gap at 10 minutes", async (t) => {
   assert.equal(out.expect.quietMs, 15_000);
   assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 8h to 10m")));
   assert.ok(out.expect.notes.some((note) => note.includes("quiet clamped from 5s to 15s")));
-  const rendered = h.tools.get("job_watchdog").output.render({}, out)[0].text;
+  const rendered = h.tools.get("watchdog").output.render({}, out)[0].text;
   assert.match(rendered, /expect: duration clamped/);
   const second = await h.watchdog({ job_id: "bash-1", expect: { duration: "3h" } });
   assert.equal(second.expect.durationMs, 10 * 60_000);
@@ -512,7 +512,7 @@ test("a job_output read releases a pending notice", async (t) => {
 test("the old every_ms parameter is gone", async (t) => {
   enableClock(t);
   const h = harness();
-  const parameters = h.tools.get("job_watchdog").parameters.properties;
+  const parameters = h.tools.get("watchdog").parameters.properties;
   assert.equal("every_ms" in parameters, false);
   assert.equal("expect" in parameters, true);
   assert.deepEqual(parameters.expect.properties.duration.oneOf, [
@@ -525,9 +525,9 @@ test("the old every_ms parameter is gone", async (t) => {
   ]);
 });
 
-test("job_watchdog has call and result cards", () => {
+test("watchdog has call and result cards", () => {
   const h = harness();
-  const tool = h.tools.get("job_watchdog");
+  const tool = h.tools.get("watchdog");
   assert.deepEqual(tool.presentCall({ job_id: "bash-1" }), {
     card: "generic",
     title: "Observe bash-1",

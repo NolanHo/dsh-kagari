@@ -296,15 +296,6 @@
 - id: kagari-wake
   name: ./plugins/wake/index.js
 
-- id: kagari-heartbeat
-  name: ./plugins/heartbeat/index.js
-  config:
-    # Subagent watchdog horizon: job/subagent notices are capped at 10m;
-    # longer observation belongs to an explicit monitor/scheduler policy.
-    firstIntervalMs: 600000
-    intervalMs: 600000
-    quietMs: 600000
-
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
@@ -333,17 +324,23 @@
     - id: kagari-wait
       name: ./plugins/wait/index.js
 
-- id: kagari-job-watchdog
-  name: ./plugins/job-watchdog/index.js
+- id: kagari-watchdog
+  name: ./plugins/watchdog/index.js
   config:
-    # Deployment defaults for every job's observation policy. A model-declared
-    # `expect` (on bash) or `job_watchdog` overrides them per job; `enabled` is
-    # the deployment-only switch, never a model-facing one. Keep the default
-    # horizon short: long observation belongs to a scheduled check, not to a
-    # forgotten background job.
-    quietMs: 90000
-    durationMs: 600000
-    attentionFloorMs: 600000
+    # One watchdog core with separate policies. Job and subagent notices are
+    # capped at a 10m gap; longer observation belongs to an explicit
+    # monitor/scheduler policy.
+    job:
+      quietMs: 90000
+      durationMs: 600000
+      attentionFloorMs: 600000
+    subagent:
+      graceMs: 60000
+      tickMs: 15000
+    progress:
+      firstIntervalMs: 600000
+      intervalMs: 600000
+      quietMs: 600000
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 

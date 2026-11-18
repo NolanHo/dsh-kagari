@@ -1,6 +1,6 @@
 # Watchdog 统一架构：job / subagent / monitor policies
 
-Status: 设计（2026-11-17）
+Status: core/job/subagent/progress implemented（2026-11-17）；monitor adapter pending
 
 ## 决策
 
@@ -15,8 +15,7 @@ Status: 设计（2026-11-17）
 `job` 和 `subagent` 的最长通知间隔硬上限是 **10 分钟**；超过 10 分钟的观察必须使用
 `monitor` policy。`monitor` 不受这个上限约束。
 
-`kagari-job-watchdog`、`kagari-subagent-watchdog`、`kagari-heartbeat` 最终都收敛到
-这一个核心，不再各自持有 timer、wake budget、notice 去重和冷启动状态。
+当前实现已收敛到一个 preset row：`kagari-watchdog` 挂载 job、subagent、progress policy；monitor 仍是显式 scheduler adapter 的后续实现。
 
 统一名字：`kagari-watchdog`。
 
@@ -166,6 +165,15 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
     monitor:
       enabled: true
 ```
+
+## 当前实现
+
+- core：`presets/kagari/plugins/watchdog/index.js`
+- job policy：`presets/kagari/plugins/job-watchdog/index.js`，模型入口 `watchdog`
+- subagent policy：`presets/kagari/plugins/watchdog/subagent.js`
+- progress policy：`presets/kagari/plugins/heartbeat/index.js`
+- preset 只保留 `kagari-watchdog` 一行；单独 job-watchdog/heartbeat 行已删除
+- monitor policy 尚未实装；它仍由显式 scheduler 承担
 
 ## 迁移顺序
 

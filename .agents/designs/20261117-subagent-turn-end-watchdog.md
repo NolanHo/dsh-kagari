@@ -1,6 +1,6 @@
 # Subagent 回合结束提醒：turn-end watchdog
 
-Status: 设计（2026-11-17）
+Status: implemented（2026-11-17）
 
 ## 背景
 
@@ -26,7 +26,7 @@ job 侧已经有独立的 watchdog / completion；subagent 侧需要一条平行
 |---|---|---|---|
 | `subagent/end` / host settlement | child 终态 | 终态权威 | followup / inject |
 | `kagari-heartbeat` | child 运行，最长 10m 间隔 | 长任务进展 | followup / steer / inject |
-| `kagari-subagent-watchdog` | parent turn end + 60s | 防止 parent 忘了还在跑的 child | followup / inject，内容要求 `subagent_read` |
+| `kagari-watchdog:subagent` | parent turn end + 60s | 防止 parent 忘了还在跑的 child | followup / inject，内容要求 `subagent_read` |
 | `schedule_create` | 显式定期 | 长外部观察/周期取证 | scheduled turn |
 
 `subagent-watch` 不替代 completion，也不替代 heartbeat。heartbeat 可以继续低频报进展；watch 只负责 parent 回合结束后的“收尾提醒”。
@@ -120,8 +120,8 @@ waiting; the next parent turn end re-arms this watch.
 ## 配置
 
 ```yaml
-- id: kagari-subagent-watchdog
-  name: ./plugins/subagent-watch/index.js
+- id: kagari-watchdog
+  name: ./plugins/watchdog/index.js
   config:
     graceMs: 60000          # parent turn end 后等待 1 分钟
     tickMs: 15000           # 定时扫描；保证约 1m，而不是固定 sleep
@@ -157,7 +157,7 @@ waiting; the next parent turn end re-arms this watch.
 
 ## 实施顺序
 
-1. 新增 `kagari-subagent-watchdog` 插件，复用 `sharedWatches`/`lastReadAt`/`turnPhase`。
+1. 在 `kagari-watchdog` 中新增 `subagent` policy，复用 `lastReadAt`/`turnPhase`。
 2. 在 kagari preset 挂载，默认 `graceMs=60000`。
 3. 增加 notice 模板，明确 `subagent_read` 阻塞语义。
 4. 补 fake clock 测试，覆盖上述验收场景。
