@@ -86,7 +86,8 @@ ExecutionSpec
   source:
     command?      shell 命令
     code?         inline python/node code
-    file?         target-side script path（local=本地，remote=远端，不做隐式上传）
+    file?         target-side script path（local=本地，remote=远端已有文件）
+    script?       local single script to auto-upload（remote 单文件）
   cwd
   env
   timeoutMs
@@ -160,10 +161,11 @@ node({ code, host? })
 - 本机大脚本、需要审计/复现/spill：写本地 scratch；
 - `script_path`：local 目标执行本地文件，remote 目标执行远端已有文件；core 不复制、不上传；
 - remote inline code 走 transport 的 stdin/远端临时 scratch，不经过 rsync；
+- remote 单脚本自动上传到远端 scratch；多文件依赖由 agent 先用 bash/rsync 同步；
 - 由 ExecutionCore 统一 materialize，不要 python/node 各写一套。
 
-倾向：本地 inline code 默认 scratch；remote inline code 不落本地文件，只走 transport；
-文件策略是 core 的实现细节，不是模型步骤。
+倾向：本地 inline code 默认 scratch；remote inline code 不落本地文件；remote 单脚本自动上传，
+但 core 不递归同步目录。
 
 ## 讨论点 4：Bash 的边界
 
@@ -221,21 +223,32 @@ Python/Node 的脚本文件是**执行核心的透明实现**，不是 agent 的
 推荐默认：**本地 Python/Node 总是 materialize 到 scratch**；远程 Python/Node 使用
 transport 的 stdin/远端临时 scratch，不做脚本上传。脚本同步不是核心能力。
 
-## 同步不归 execution core
+## 单脚本自动 materialize；多文件同步不归 core
 
-ExecutionCore 不做 workspace sync，也不提供 `sync` 字段：
+这是两种不同的动作：
 
-- `bash({ host })` 直接在远端执行 command；
-- `python({ host, code })` / `node({ host, code })` 通过 remote transport 把 inline code
-  送入远端解释器（stdin 或远端临时 scratch），不需要本地脚本同步；
-- remote `file` / `script_path` 是**目标端路径**；调用方要先确保该路径存在，core 不上传；
-- 大工作区需要同步时，agent 自己用 `bash` 执行 `rsync` / `git`，和普通本地命令一样受
-  admission、approval、timeout、background 约束；
-- execution core 不依赖 rsync；没有 rsync 的 host 仍可执行命令或 inline runtime code；
-- remote 临时 scratch 由 transport 清理；本地 scratch 由 shellout SQLite/GC 管理；
-- 同步失败不是 execution result 的一种；它在执行开始前由 agent 自己处理。
+### 单脚本：core 自动处理
 
-这样 core 只有一条路径：materialize（仅本地 inline code）→ transport → execute → cleanup。
+- `python({ host, code })` / `node({ host, code })`：inline code 进入 remote transport，
+  由 transport 写入远端临时 scratch 或走 stdin；
+- `python({ host, script })` / `node({ host, script })`：**单个本地脚本**自动上传到
+  远端 per-host scratch，chmod 后执行；不需要 agent 再调一次 rsync；
+- `bash({ host, script })` 同理：单脚本自动上传，省掉一次工具调用；
+- 上传按 content digest 缓存；remote scratch 由 transport 在终态/过期后清理；
+- `file` / `remote_path` 表示远端已有文件，不自动上传；
+- 单脚本上传失败在执行前终止，不创建 job、不启动进程；
+- host 没有单独的“open”工具；第一次 remote execution 激活 transport、建立 per-host
+  scratch，并在同一次 tool call 内完成单脚本上传和执行。
+
+### 多文件 / 工作区：agent 自己做
+
+- 脚本依赖同目录的多个文件、数据、虚拟环境、workspace 时，core 不猜测依赖；
+- agent 自己用 `bash` 执行 `rsync` / `git`，和普通本地命令一样受 admission、approval、
+  timeout、background 约束；
+- core 不依赖 rsync，也不提供 `sync` 字段；
+- 单脚本自动上传不会递归带目录，避免静默上传 secrets、`node_modules`、`.git`。
+
+这样“执行一个脚本”只需要一次 tool call；“准备一个工作区”仍然是 agent 的显式动作。
 
 ## 迁移顺序
 
