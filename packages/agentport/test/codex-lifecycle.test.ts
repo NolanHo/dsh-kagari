@@ -147,6 +147,33 @@ rl.on("line", (line) => {
     }
     case "turn/start": {
       if (mode === "stall-turn") return;
+      if (mode === "two-turn") {
+        // First turn completes normally; the second acknowledges turn/start,
+        // streams one message and then goes quiet without the turn/completed
+        // that would end the adapter's turn.
+        const threadId = frame.params.threadId;
+        const turnId = (++turnCounter) === 1 ? "turn-1" : "turn-2";
+        log("response turn/start " + turnId);
+        send({ jsonrpc: "2.0", id: frame.id, result: { turn: { id: turnId } } });
+        if (turnId === "turn-1") {
+          send({ jsonrpc: "2.0", method: "turn/completed", params: {
+            threadId, turn: { id: turnId, status: "completed" },
+          } });
+          return;
+        }
+        setTimeout(() => {
+          send({ jsonrpc: "2.0", method: "turn/started", params: {
+            threadId, turn: { id: turnId },
+          } });
+          send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: {
+            threadId, turnId, itemId: "item-2", delta: "still working",
+          } });
+          send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: {
+            threadId, turnId, itemId: "item-2", delta: " then silence",
+          } });
+        }, 20);
+        return;
+      }
       if (mode === "started-stall") {
         send({ jsonrpc: "2.0", method: "turn/started", params: {
           threadId: frame.params.threadId, turn: { id: "turn-1" },
@@ -298,6 +325,27 @@ async function collect(
 
 async function readLog(h: Harness): Promise<string> {
   return await readFile(h.logPath, "utf8").catch(() => "");
+}
+
+/**
+ * Reject with `label` when `promise` has not settled within `ms`, so a prompt
+ * that never ends fails the case by name instead of by the test runner's
+ * timeout.
+ */
+function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} did not end within ${ms}ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**
@@ -631,6 +679,41 @@ describe("Codex lifecycle failures", () => {
         code: "AGENTPORT_TURN_ABORTED",
         stage: "turn/idle",
         details: { idleTimeoutMs: 40 },
+      });
+      await waitForLog(h, "request turn/interrupt");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("fails the second turn on turn inactivity when turn/completed never arrives", async () => {
+    // A turn whose sink stops receiving a terminal notification must still end
+    // with a terminal error: otherwise the caller waits on a settlement that
+    // cannot arrive (#39: the child stayed `running` with no second turn/end).
+    // The idle bound is the only thing left to close this turn.
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "two-turn", { turnIdleTimeoutMs: 400 });
+      const session = await adapter.start(options, h.dir);
+      const first = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(first.error).toBeUndefined();
+      expect(first.events).toContainEqual({ kind: "turn_end", stopReason: "completed" });
+
+      const second = await within(
+        collect(adapter.prompt(session, PROMPT, new AbortController().signal, options)),
+        2_000,
+        "the second prompt",
+      );
+      // The second turn really ran and streamed; it just never completed.
+      expect(second.events).toContainEqual({ kind: "text_delta", text: "still working" });
+      expect(second.events.filter((event) => event.kind === "turn_end")).toHaveLength(0);
+      expect(second.error).toMatchObject({
+        code: "AGENTPORT_TURN_ABORTED",
+        stage: "turn/idle",
       });
       await waitForLog(h, "request turn/interrupt");
       await adapter.dispose(session);
