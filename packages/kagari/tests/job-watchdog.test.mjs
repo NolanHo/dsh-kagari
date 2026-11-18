@@ -130,9 +130,6 @@ function harness(config) {
       assert.ok(handler, "job-watchdog registered an inbox-claimed hook");
       handler({ agent, message: { id } });
     },
-    watchdog(args) {
-      return tools.get("watchdog").execute(args, { agent: { id: "owner" } });
-    },
   };
 }
 
@@ -223,8 +220,6 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
     { command: "rm -r /tmp/x", description: "held", expect: { duration: "2m", quiet: "15s" } },
     { kind: "held", jobId: "bash-1" },
   );
-  // watchdog likewise must not arm the held policy early.
-  await h.watchdog({ job_id: "bash-1" });
   mock.timers.tick(60_000);
   assert.equal(h.notices.length, 0);
   await h.post("job_bypass", { job_id: "bash-1" }, { accepted: true, jobId: "bash-1" });
@@ -232,34 +227,6 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
   assert.equal(h.notices.length, 1);
   assert.match(h.notices[0].text, /trigger: stalled/);
   assert.match(h.notices[0].text, /quiet 15s/);
-});
-
-test("overdue is one-shot until the duration is extended", async (t) => {
-  enableClock(t);
-  const h = harness({ durationMs: 60_000, quietMs: 30_000 });
-  await running(h);
-  const tick = (ms) => {
-    for (let left = ms; left > 0; left -= 15_000) mock.timers.tick(Math.min(15_000, left));
-  };
-  tick(30_000);
-  assert.equal(h.notices.filter((notice) => /trigger: stalled/.test(notice.text)).length, 1);
-  h.claim(h.notices[0].id);
-  tick(30_000);
-  const overdue = () => h.notices.filter((notice) => /trigger: overdue/.test(notice.text));
-  assert.equal(overdue().length, 1);
-  tick(60_000);
-  assert.equal(overdue().length, 1);
-  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "2m" } });
-  assert.equal(out.expect.durationMs, 120_000);
-  // The read keeps this assertion about the overdue state machine.
-  await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
-  tick(15_000);
-  assert.equal(overdue().length, 2);
-  h.claim(overdue()[1].id);
-  // Re-declaring the same value is not an extension and must not re-arm.
-  await h.watchdog({ job_id: "bash-1", expect: { duration: "2m" } });
-  tick(15_000);
-  assert.equal(overdue().length, 2);
 });
 
 test("the attention floor fires periodically until a read", async (t) => {
@@ -320,56 +287,6 @@ test("the wake budget degrades repeated notices to injection", async (t) => {
   );
 });
 
-test("watchdog adds keywords and expects without replacing the policy", async (t) => {
-  enableClock(t);
-  const h = harness();
-  await running(h);
-  const out = await h.watchdog({ job_id: "bash-1", keywords: ["ERROR"] });
-  assert.equal(out.accepted, true);
-  h.output("bash-1", "ERROR: failed");
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /keyword "ERROR"/);
-});
-
-test("watchdog caps the duration gap at 10 minutes", async (t) => {
-  enableClock(t);
-  const h = harness();
-  await running(h);
-  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "8h", quiet: "5s" } });
-  assert.equal(out.expect.durationMs, 10 * 60_000);
-  assert.equal(out.expect.quietMs, 15_000);
-  assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 8h to 10m")));
-  assert.ok(out.expect.notes.some((note) => note.includes("quiet clamped from 5s to 15s")));
-  const rendered = h.tools.get("watchdog").output.render({}, out)[0].text;
-  assert.match(rendered, /expect: duration clamped/);
-  const second = await h.watchdog({ job_id: "bash-1", expect: { duration: "3h" } });
-  assert.equal(second.expect.durationMs, 10 * 60_000);
-  const third = await h.watchdog({ job_id: "bash-1", expect: { duration: "10h" } });
-  assert.equal(third.expect.durationMs, 10 * 60_000);
-});
-
-test("a duration-only change still clamps quiet and reports it", async (t) => {
-  enableClock(t);
-  const h = harness();
-  await running(h);
-  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "1m" } });
-  assert.equal(out.expect.durationMs, 60_000);
-  assert.equal(out.expect.quietMs, 60_000);
-  assert.ok(
-    out.expect.notes.some((note) => note.includes("quiet clamped from 90s to 1m (job duration)")),
-  );
-});
-
-test("an initial declaration is capped at 10 minutes even when observation is disabled", async (t) => {
-  enableClock(t);
-  const h = harness({ enabled: false });
-  h.addJob("bash-1");
-  const out = await h.watchdog({ job_id: "bash-1", expect: { duration: "2h" } });
-  assert.equal(out.accepted, true);
-  assert.equal(out.expect.durationMs, 10 * 60_000);
-  assert.ok(out.expect.notes.some((note) => note.includes("duration clamped from 2h to 10m")));
-});
-
 test("default policies leave the settlement notice to the host", async (t) => {
   enableClock(t);
   const h = harness();
@@ -381,34 +298,6 @@ test("default policies leave the settlement notice to the host", async (t) => {
     awaited: false,
   });
   assert.equal(h.notices.length, 0);
-});
-
-test("an explicit policy owns the settlement notice", async (t) => {
-  enableClock(t);
-  const h = harness();
-  const job = await running(h);
-  await h.watchdog({ job_id: "bash-1" });
-  h.fire({
-    type: "settled",
-    job: { ...job, status: "completed", detail: "exit code: 3" },
-    cause: "producer",
-    awaited: false,
-  });
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: settled/);
-  assert.match(h.notices[0].text, /bash-1.*completed/);
-  assert.match(h.notices[0].text, /detail: exit code: 3/);
-  assert.doesNotMatch(h.notices[0].text, /job_kill/);
-});
-
-test("redirection and unknown jobs are handled", async (t) => {
-  enableClock(t);
-  const h = harness();
-  await running(h);
-  const out = await h.watchdog({ job_id: "bash-1", watch_target: "monitor" });
-  assert.equal(out.target, "monitor");
-  const missing = await h.watchdog({ job_id: "bash-404" });
-  assert.deepEqual(missing, { accepted: false, jobId: "bash-404", target: "" });
 });
 
 test("a quiet-only declaration above the policy duration is reported in the result", async (t) => {
@@ -481,23 +370,6 @@ test("a stalled notice waits for the pending notice to be consumed", async (t) =
   assert.match(h.notices[1].text, /trigger: stalled/);
 });
 
-test("a settlement notice bypasses displacement suppression", async (t) => {
-  enableClock(t);
-  const h = harness({ minChars: 300, minLines: 20 });
-  const job = await running(h);
-  await h.watchdog({ job_id: "bash-1" });
-  h.output("bash-1", "a".repeat(300));
-  assert.equal(h.notices.length, 1);
-  h.fire({
-    type: "settled",
-    job: { ...job, status: "completed" },
-    cause: "producer",
-    awaited: false,
-  });
-  assert.equal(h.notices.length, 2);
-  assert.match(h.notices[1].text, /trigger: settled/);
-});
-
 test("a job_output read releases a pending notice", async (t) => {
   enableClock(t);
   const h = harness({ minChars: 300, minLines: 20 });
@@ -507,39 +379,4 @@ test("a job_output read releases a pending notice", async (t) => {
   await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
   h.output("bash-1", "b".repeat(300));
   assert.equal(h.notices.length, 2);
-});
-
-test("the old every_ms parameter is gone", async (t) => {
-  enableClock(t);
-  const h = harness();
-  const parameters = h.tools.get("watchdog").parameters.properties;
-  assert.equal("every_ms" in parameters, false);
-  assert.equal("expect" in parameters, true);
-  assert.deepEqual(parameters.expect.properties.duration.oneOf, [
-    { type: "string" },
-    { type: "number" },
-  ]);
-  assert.deepEqual(parameters.expect.properties.quiet.oneOf, [
-    { type: "string" },
-    { type: "number" },
-  ]);
-});
-
-test("watchdog has call and result cards", () => {
-  const h = harness();
-  const tool = h.tools.get("watchdog");
-  assert.deepEqual(tool.presentCall({ job_id: "bash-1" }), {
-    card: "generic",
-    title: "Observe bash-1",
-  });
-  const result = {
-    content: [{ type: "text", text: "notifications for bash-1 -> owner" }],
-    isError: false,
-    meta: { accepted: true, jobId: "bash-1", target: "owner" },
-  };
-  assert.deepEqual(tool.presentResult({}, result), {
-    card: "generic",
-    title: "Job notifications configured",
-    content: result.content,
-  });
 });
