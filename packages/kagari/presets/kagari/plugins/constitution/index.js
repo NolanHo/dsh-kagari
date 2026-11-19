@@ -105,17 +105,30 @@ const SECTIONS = [
     "  skills first — instead of reconstructing it after a failure.",
   ].join("\n"),
 
-  // 中文：编辑与产物落位。结构性修改的落点由解析器/语言服务器算，不靠记忆里的
-  // 字节位置；锚点取自本会话读过的内容并断言唯一；验证是最后一步，写入前先全
-  // 量校验，写入后核对实际 diff。可重建产物放任务级临时目录，需要保留的产物放
+  // 中文：编辑与产物落位。第一条先把「用什么载体改文件」定死：单点字面替换用
+  // edit，跨文件或多段离散区域用 apply_patch，整文件重写或新建用 write；脚本只在「要
+  // 写入的文本必须由程序算出来」时才是合法载体（生成块、批量重写、带时间戳的追
+  // 加），而读-改-写那一对动作不过是把 edit 的 diff 藏起来。脚本改出来的东西，
+  // 证据是 diff 与测试，不是脚本自己的打印。结构性修改的落点由解析器/语言服务器
+  // 算，不靠记忆里的字节位置；锚点取自本会话读过的内容并断言唯一——由 edit 的唯
+  // 一匹配失败来断言，或由算这段文本的脚本自己 assert；验证是最后一步，写入前先
+  // 全量校验，写入后核对实际 diff。可重建产物放任务级临时目录，需要保留的产物放
   // 有记录的位置，拿不准就留；备份集中放，不在源文件旁建 .bak；大批写入前查余
   // 量，收尾报告持久化路径并清掉本任务创建的临时目录；项目交付物按项目约定。
   [
     "## Editing and artifacts",
     "",
+    "- Change files with the editing tools, not with a script: `edit` for one",
+    "  literal replacement, `apply_patch` for several files or separated",
+    "  regions, `write` for a new file or a whole-file rewrite. A script may",
+    "  carry text that cannot be stated literally — a generated block, a bulk",
+    "  rewrite, an append carrying a timestamp — but a read-modify-write pair",
+    "  over a file is just `edit` with its diff hidden. Judge a script-made",
+    "  edit by the resulting diff and tests, never by the script's own report.",
     "- Structural edits locate their target with a parser, AST query, or language",
     "  server instead of a remembered offset. Anchors come from content read in",
-    "  this session, and their uniqueness is asserted before the write.",
+    "  this session, and their uniqueness is asserted before the write — by the",
+    "  edit tool's unique-match failure, or by an assertion the script raises.",
     "- Verification is the last step: locate, compute the new text, check it,",
     "  then write. Afterwards inspect the actual diff, and prove behavior by",
     "  running it rather than by grepping the source.",
@@ -329,10 +342,12 @@ const SECTIONS = [
     "  project's.",
   ].join("\n"),
 
-  // 中文：Shell 与进程。非交互式运行；逻辑超过几行就落成 node/python 脚本；
-  // 认证/确认提示用工具的非交互参数，不用 yes | 盲接受；禁止不可见的等待（长
-  // sleep 与结果读取串在一条命令里）；不遗留本机后台进程；搜索范围限定已知目录，
-  // 排除 .git/node_modules/构建产物。
+  // 中文：Shell 与进程。非交互式运行；逻辑超过几行就落成 node/python 脚本在磁盘
+  // 上跑，因为长的内联 bash -c 失败后无法复现——但这条只管「命令算什么」，不管
+  // 「文件怎么被改」：改文件的载体是编辑工具，不是脚本；认证/确认提示用工具的非
+  // 交互参数，不用 yes | 盲接受；禁止不可见的等待（长 sleep 与结果读取串在一条命
+  // 令里）；不遗留本机后台进程；搜索范围限定已知目录，排除 .git/node_modules/构
+  // 建产物。
   [
     "## Shell and processes",
     "",
@@ -340,7 +355,9 @@ const SECTIONS = [
     "  pager that needs a human at the terminal.",
     "- Code over shell: anything longer than a few lines becomes a `node` or",
     "  `python` script on disk and runs from there, because a long inline",
-    "  `bash -c` cannot be reproduced when it fails.",
+    "  `bash -c` cannot be reproduced when it fails. This governs what a",
+    "  command computes, never how a file gets edited: editing a file is the",
+    "  editing tools' business, not a script's.",
     "- Answer confirmation and authentication prompts with the tool's",
     "  non-interactive flags; never blind-accept an unknown or destructive",
     "  prompt with `yes |`.",
