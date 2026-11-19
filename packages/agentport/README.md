@@ -147,6 +147,10 @@ first turn ran or succeeded; the turn outcome is reported separately:
   `turn/end` that will not arrive.
 - Aborting before the `turn/start` response still sends `turn/interrupt` once
   the turn id is known; aborting later cancels immediately.
+- A consumer that stops consuming before the turn ends — `for await` + `break`
+  returns the stream — makes the adapter send `turn/interrupt` for the turn it
+  abandoned (once the `turn/start` response has named the turn); otherwise that
+  turn keeps running on the wire with nobody listening.
 - `turn/end` abort preserves the cancellation cause: `user`, `parent`, `hook`,
   or `disposed`.
 
