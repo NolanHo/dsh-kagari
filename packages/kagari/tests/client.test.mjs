@@ -197,7 +197,7 @@ test("registers the two standard wait-tool views", async () => {
   const toolViews = registered.filter((entry) => entry.spec.name === "tool.call.toolview");
   assert.deepEqual(
     toolViews.map((entry) => entry.spec.key),
-    ["wait_for", "subagent_read"],
+    ["wait_for", "wait_agent"],
   );
   assert.ok(toolViews.every((entry) => entry.spec.locale === "kagari.wait"));
   assert.ok(
@@ -237,10 +237,10 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
   const plugin = spec.factory(() => React);
   const { ctx, registered } = fakeContext();
   plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "subagent_read").component;
+  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
   const callTime = Date.now() - 72_000;
   const tree = row({
-    toolName: "subagent_read",
+    toolName: "wait_agent",
     block: {
       kind: "tool-result",
       time: callTime + 72_000,
@@ -258,22 +258,24 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
   assert.equal(tree.children[1].type, "details");
 });
 
-test("peek does not start a subagent-read timer", async () => {
+test("a wait_agent call counts a single id and shows the hourly ceiling", async () => {
   const { spec } = await loadClient();
   const plugin = spec.factory(() => React);
   const { ctx, registered } = fakeContext();
   plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "subagent_read").component;
+  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
   const tree = row({
-    toolName: "subagent_read",
+    toolName: "wait_agent",
     block: {
       phase: "start",
       time: Date.now(),
-      argsRaw: JSON.stringify({ subagent_ids: ["child-1"], peek: true }),
+      argsRaw: JSON.stringify({ agent_id: "child-1" }),
     },
     t: (key) => key,
   });
-  assert.equal(tree.children[0].children[1], null);
+  const timer = tree.children[0].children[1];
+  const rendered = timer.type({ ...timer.props, t: (key) => key });
+  assert.match(rendered.children[0], /\/ 01:00:00$/);
 });
 
 test("decorates job_output with the default one-minute limit", async () => {
@@ -338,93 +340,4 @@ test("falls back untouched with a warning when the job row header is unavailable
   plugin.apply(fakeContext(sessions).ctx);
   assert.equal(tool.children.length, 0);
   assert.ok(warnings.some((message) => message.includes("tool row header is unavailable")));
-});
-
-test("registers a read-only orders view and rebuilds orders from tool traffic", async () => {
-  const { spec } = await loadClient();
-  const plugin = spec.factory(() => React);
-  const { ctx, registered, locale } = fakeContext();
-  plugin.apply(ctx);
-
-  const view = registered.find((entry) => entry.spec.name === "conversation.view");
-  assert.ok(view, "the orders view is registered");
-  assert.equal(view.spec.id, "kagari-orders");
-  assert.ok(locale.some((entry) => entry.namespace === "kagari.orders"));
-
-  const entries = [
-    {
-      type: "event",
-      event: {
-        type: "tool/call",
-        time: 1,
-        data: {
-          callId: "call-1",
-          name: "spawn",
-          arguments: JSON.stringify({
-            order: { goal: "ship the store", risk: "normal" },
-            prompt: "go",
-          }),
-        },
-      },
-    },
-    {
-      type: "event",
-      event: {
-        type: "tool/result",
-        data: {
-          message: {
-            callId: "call-1",
-            content: [
-              { type: "text", text: JSON.stringify({ orderId: "W-1", orderState: "working" }) },
-            ],
-          },
-        },
-      },
-    },
-    {
-      type: "event",
-      event: {
-        type: "tool/call",
-        time: 2,
-        data: {
-          callId: "call-2",
-          name: "order_comment",
-          arguments: JSON.stringify({ order_id: "W-1", kind: "question", body: "which branch?" }),
-        },
-      },
-    },
-    {
-      type: "event",
-      event: {
-        type: "tool/result",
-        data: {
-          message: {
-            callId: "call-3",
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  orders: [
-                    {
-                      id: "W-1",
-                      state: "blocked",
-                      risk: "normal",
-                      goal: "ship the store",
-                      unread: 2,
-                    },
-                  ],
-                }),
-              },
-            ],
-          },
-        },
-      },
-    },
-  ];
-  const rows = plugin.__viewModel.buildOrders(entries);
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].id, "W-1");
-  assert.equal(rows[0].state, "blocked");
-  assert.equal(rows[0].comments.length, 1);
-  assert.equal(rows[0].comments[0].kind, "question");
 });

@@ -4,7 +4,7 @@
  * A name is the child session's title, independent of the display label in the
  * subagent descriptor and of the child session id. It is appended as the
  * standard log-only `session/title` event with `source: user`, which pins the
- * title against automatic rename. `list` and `subagent_read` read the latest
+ * title against automatic rename. `list_agents` and `wait_agent` read the latest
  * title; no plugin record or descriptor generation change is involved.
  */
 

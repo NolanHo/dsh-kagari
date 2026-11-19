@@ -5,6 +5,9 @@
 - 当前基线: `5862708`（首轮修复 `045fbda` 之上，61/61 测试通过）
 - 关联: [NolanHo/dsh-agentport#2](https://github.com/NolanHo/dsh-agentport/issues/2)（external child catalog / terminal fact）
 - 范围: kagari 本地可闭环的残余项；AgentPort 跨包契约另见 issue #2
+- 命名变更: 本文记录 2026-10 的实现，当时模型面工具名为 `spawn` / `list` / `interrupt`；
+  三者已于 2026-11-19 改名为 `subagent` / `list_agents` / `interrupt_agent`
+  （见 `.agents/designs/20261119-tool-vocabulary-alignment.md`）。正文保留当时的名字。
 
 ## 1. 目标
 
@@ -12,10 +15,10 @@
 
 ## 2. 术语
 
-- **internal child**: native spawn provider 创建的子会话；有 DSH session log；`subagent_read`/`interrupt`/`list` 可见。
-- **external child**: `agentport:<adapter>[:<harness>]` provider 创建的子会话；由 AgentPort registry 拥有；通过 catalog bridge 出现在 native child listing（`source: external`），并可用 `subagent_read` / `send_message` / `interrupt` / `list` 访问。
+- **internal child**: native spawn provider 创建的子会话；有 DSH session log；`wait_agent`/`interrupt`/`list` 可见。
+- **external child**: `agentport:<adapter>[:<harness>]` provider 创建的子会话；由 AgentPort registry 拥有；通过 catalog bridge 出现在 native child listing（`source: external`），并可用 `wait_agent` / `send_message` / `interrupt` / `list` 访问。
 - **TerminalFact**: `{ sessionId, outcome, stopReason, output, failure?, turn?, usage?, wallClockMs? }`；`outcome === 'success'` 仅当 completed 且最终输出非空。
-- **directed routing**: external child 由 composer/control bridge 路由回 AgentPort；`send_message` 可继续，`subagent_read` 读取结算，`interrupt` 中止当前回合。AgentPort 不注册模型工具。
+- **directed routing**: external child 由 composer/control bridge 路由回 AgentPort；`send_message` 可继续，`wait_agent` 读取结算状态，`interrupt` 中止当前回合。AgentPort 不注册模型工具。
 
 ## 3. 需求
 
@@ -23,10 +26,10 @@
 
 - `spawn` 的 output 增加 `external: boolean`；external role 的结果为 `true`。
 - external child 由 AgentPort catalog bridge 合并进 native catalog：`source: external`、`label`、`terminal`、`status`。
-- `subagent_read`、`interrupt`、`list` 使用该 catalog；不再返回 directed error。
+- `wait_agent`、`interrupt`、`list` 使用该 catalog；不再返回 directed error。
 - external `name` 映射为 AgentPort label；label 同时用于 catalog 显示与 read name。
 - native child 行为不变。
-- README 与工具描述保持“internal 与 external 都由 subagent_read 收集”的同一表述。
+- README 与工具描述保持“internal 与 external 都由 settlement notice 交付内容、由 wait_agent 交付状态”的同一表述。
 
 **验收**: external spawn → `external:true`；read 返回 catalog terminal；interrupt 取消 external；list 包含 external 行与 label；native child 仍正常。
 
@@ -79,7 +82,7 @@
 新增端到端测试（真实 spawn/read 插件 + fake host）：
 
 1. spawn a child (parent delivery)；
-2. `subagent_read` 等到第一轮 end；
+2. `wait_agent` 等到第一轮 end；
 3. `send_message` 发第二轮；
 4. 第二轮 end 前再次 read，必须继续等待，不能返回第一轮旧事实；
 5. 第二轮 end 后 read 返回第二轮事实。
@@ -90,7 +93,7 @@
 
 issue #2 已关闭。kagari 直接使用 catalog bridge，不再维护临时 external-id state 或 directed error：
 
-- `subagent_read` 优先读取 catalog `terminal`，其次读 native session log；external `label` 作为 result name。
+- `wait_agent` 只读宿主生命周期与子会话 durable 日志判断状态；external `label` 作为 result 的 ref。
 - `interrupt` 对 external catalog 行使用 bridge Agent 的 cancel（keepInbox）。
 - `list` 包含 external 行；label 作为 name；不再隐藏 `mode: external`。
 - external `name` 映射为 `agentOptions.agentport.label`，request label 与 agentOptions label 一致。

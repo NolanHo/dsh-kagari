@@ -29,6 +29,8 @@ interface IndexState {
   listed: number;
   refreshed: number;
   fellBack: number;
+  /** Last time the corpus identity walk found no change. */
+  catalogCheckedAt?: number;
 }
 
 const STATES = new Map<string, IndexState>();

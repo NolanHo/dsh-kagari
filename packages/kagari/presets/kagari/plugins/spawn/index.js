@@ -5,10 +5,9 @@
  * runs as a managed activation, and the manager pushes one settlement notice
  * to the parent when the child reaches a final state. The same policy makes
  * the manager inject the parent session id and the `send_message` return
- * guidance into the child's prompt. `subagent_read` remains the explicit
- * harvest when the caller needs the child's verbatim closing text or must
- * block; external AgentPort children appear in the native catalog with their
- * catalog terminal fact and label.
+ * guidance into the child's prompt. The settlement notice is the only channel
+ * that carries the child's words; `wait_agent` reports status only. External
+ * AgentPort children appear in the native catalog with their label.
  *
  * A caller selects a role or a model alias; it never selects a backend. The
  * alias/role configuration resolves the backend, the product model id, and the
@@ -26,12 +25,9 @@
  * joined into the user message instead of a failed dispatch.
  */
 
-import { readFile } from "node:fs/promises";
-import { basename, extname, isAbsolute } from "node:path";
 import { briefAudit, setBrief } from "../lib/brief.js";
 import { setWaitByDefault } from "../lib/delegation.js";
 import { appendChildName } from "../lib/name.js";
-import { sharedWatches } from "../lib/watch.js";
 import {
   INTERNAL_BACKEND,
   externalModelOptions,
@@ -42,14 +38,6 @@ import {
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
-import {
-  dispatch as dispatchOrder,
-  orderTemplate,
-  renderCard,
-  transition,
-  validateOrderInput,
-} from "../orders/lib/order.js";
-import { createOrderStore } from "../orders/lib/store.js";
 
 export const name = "kagari-spawn";
 
@@ -58,15 +46,6 @@ export const inject = ["tools", "subagents", "agents", "sessionTitle"];
 const DEFAULT_MAX_DEPTH = 3;
 const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
 const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
-const MAX_IMAGES = 8;
-const IMAGE_TYPES = Object.freeze({
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-});
-
 /**
  * Validate the provider-family allowlist. The alias backend pins the family,
  * so this list only gates the native family: `agentport` keeps an
@@ -111,29 +90,6 @@ function loadAllowNative(raw) {
 }
 
 /**
- * Validate a caller allowlist argument. A missing argument stays missing; an
- * explicitly empty one is rejected because it would select zero tools, zero
- * skills, or zero images rather than inherit the configured default.
- * @param {string} field - argument name for diagnostics.
- * @param {unknown} raw - the caller value.
- * @returns {ReadonlyArray<string> | undefined}
- */
-function optionalStringList(field, raw) {
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(`spawn: "${field}" must be a non-empty array when provided`);
-  }
-  const values = [];
-  for (const value of raw) {
-    if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`spawn: "${field}" entries must be non-empty strings`);
-    }
-    values.push(value.trim());
-  }
-  return values;
-}
-
-/**
  * Registered provider names for diagnostics.
  * @param {object} ctx - plugin context.
  * @returns {string}
@@ -163,14 +119,14 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
   if (dispatch.external) {
     if (requestedMode !== undefined) {
       throw new Error(
-        `spawn: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
+        `subagent: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
       );
     }
     const providerName = `agentport:${dispatch.entry.adapter}`;
     const provider = providerFor(providerName);
     if (provider === undefined) {
       throw new Error(
-        `spawn: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered ` +
+        `subagent: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered ` +
           `(registered: ${availableProviders(ctx)})`,
       );
     }
@@ -179,22 +135,22 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
   const mode = requestedMode ?? "spawn";
   if (!policy.providerPreference.includes("native")) {
     throw new Error(
-      "spawn: this deployment excludes the native provider family; configure an external model alias " +
+      "subagent: this deployment excludes the native provider family; configure an external model alias " +
         'or add "native" to providerPreference',
     );
   }
   if (!policy.allowNative) {
     throw new Error(
       mode === "fork"
-        ? 'spawn: mode "fork" requires the native fork provider, but allowNative is false'
-        : "spawn: the native spawn provider is disabled by allowNative: false; use an external model alias",
+        ? 'subagent: mode "fork" requires the native fork provider, but allowNative is false'
+        : "subagent: the native spawn provider is disabled by allowNative: false; use an external model alias",
     );
   }
   const providerName = mode === "fork" ? "fork" : "spawn";
   const provider = providerFor(providerName);
   if (provider === undefined) {
     throw new Error(
-      `spawn: internal backend requires the "${providerName}" provider, but it is not registered ` +
+      `subagent: internal backend requires the "${providerName}" provider, but it is not registered ` +
         `(registered: ${availableProviders(ctx)})`,
     );
   }
@@ -202,54 +158,10 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
 }
 
 /**
- * Build prompt content blocks for external image inputs.
- *
- * Images reach an external child as ordinary prompt content, which is the
- * adapter-neutral path every product adapter already converts; there is no
- * per-call image channel in the AgentPort runtime envelope.
- * @param {object} ctx - plugin context.
- * @param {ReadonlyArray<string>} paths - absolute image paths.
- * @param {AbortSignal | undefined} signal - caller cancellation.
- * @returns {Promise<ReadonlyArray<object>>} image content blocks.
- */
-async function imageBlocks(ctx, paths, signal) {
-  if (paths.length > MAX_IMAGES) {
-    throw new Error(`spawn: at most ${MAX_IMAGES} images are supported`);
-  }
-  const attachments = typeof ctx.get === "function" ? ctx.get("attachments") : ctx.attachments;
-  const canSaveBatch = typeof attachments?.saveImages === "function";
-  if (attachments === undefined || (!canSaveBatch && typeof attachments.saveImage !== "function")) {
-    throw new Error('spawn: "images" requires the host attachment service');
-  }
-  const inputs = [];
-  for (const path of paths) {
-    if (!isAbsolute(path)) throw new Error(`spawn: image path "${path}" is not absolute`);
-    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
-    if (mediaType === undefined) {
-      throw new Error(`spawn: unsupported image type "${path}"`);
-    }
-    signal?.throwIfAborted();
-    const data = await readFile(path).catch((error) => {
-      throw new Error(
-        `spawn: cannot read image "${path}": ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
-    signal?.throwIfAborted();
-    inputs.push({ data, mediaType, name: basename(path) });
-  }
-  // The batch entry enforces the deployment's count and byte limits; the
-  // per-image fallback keeps older hosts working.
-  const refs = canSaveBatch
-    ? await attachments.saveImages(inputs)
-    : await Promise.all(inputs.map((input) => attachments.saveImage(input)));
-  return refs.map((attachment) => ({ type: "image", attachment }));
-}
-
-/**
  * Build AgentPort's per-call options for an external dispatch.
  *
- * AgentPort reads `agentOptions.agentport`; the prompt channels, adapter model,
- * reasoning effort, and per-call skill list ride there. The provider's
+ * AgentPort reads `agentOptions.agentport`; the prompt channels, harness,
+ * label, adapter model, and reasoning effort ride there. The provider's
  * adapter/harness validates every field before the external process starts.
  * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
  * travel inside the AgentPort envelope.
@@ -280,7 +192,7 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
     requestedAlias === undefined ? undefined : resolveModel(catalog, requestedAlias);
   if (role !== undefined && callerEntry !== undefined && callerEntry.backend !== role.backend) {
     throw new Error(
-      `spawn: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", ` +
+      `subagent: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", ` +
         `but role "${role.id}" is "${role.backend}"`,
     );
   }
@@ -290,7 +202,7 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
     !role.allowedModels.includes(callerEntry.alias)
   ) {
     throw new Error(
-      `spawn: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" ` +
+      `subagent: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" ` +
         `(allowed: ${role.allowedModels.join(", ")})`,
     );
   }
@@ -313,53 +225,6 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
     external: backend !== INTERNAL_BACKEND,
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   };
-}
-
-/**
- * Resolve the Team task a spawn should bind before any child exists.
- * @param {object} ctx
- * @param {unknown} parent
- * @param {string} taskId
- * @returns {{ teams: any, task: any }}
- */
-function prepareTeamTask(ctx, parent, taskId) {
-  const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
-  if (teams === undefined) {
-    throw new Error('spawn: "task_id" requires Agent Teams in this profile');
-  }
-  if (typeof teams.isEnabled !== "function" || teams.isEnabled(parent) !== true) {
-    throw new Error('spawn: "task_id" requires Agent Teams enabled for this root session');
-  }
-  const root =
-    typeof ctx.subagents?.rootOf === "function" ? ctx.subagents.rootOf(parent) : undefined;
-  if (root !== parent) {
-    throw new Error('spawn: "task_id" can only be bound by the Team Lead');
-  }
-  const task = teams.getTask(parent, taskId);
-  if (task.ownerId !== undefined) {
-    throw new Error(`spawn: Team task "${taskId}" is already owned`);
-  }
-  if (task.status !== "pending" || task.ready !== true) {
-    throw new Error(`spawn: Team task "${taskId}" is not ready (status ${task.status})`);
-  }
-  return { teams, task };
-}
-
-/**
- * The commit a dispatch starts from, so delivery can diff against it.
- * @param {string | undefined} cwd
- * @returns {string | undefined}
- */
-function baselineCommit(cwd) {
-  if (typeof cwd !== "string" || cwd === "") return undefined;
-  try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "HEAD"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return undefined;
-  }
 }
 
 export function apply(ctx, config = {}) {
@@ -411,70 +276,21 @@ export function apply(ctx, config = {}) {
     throw new Error('kagari-spawn: "delegation" must be an object');
   }
   if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault);
-  const orders = config.orders ?? {};
-  if (orders === null || typeof orders !== "object" || Array.isArray(orders)) {
-    throw new Error('kagari-spawn: "orders" must be an object');
-  }
-  const ordersRequired = orders.required !== false;
-  const ordersBase =
-    typeof orders.base === "string" && orders.base.trim() !== "" ? orders.base.trim() : undefined;
 
   ctx.tools.register({
-    name: "spawn",
+    name: "subagent",
     description:
-      "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child's verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. " +
+      "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text — that notice is the only channel for the child's words. " +
       "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
-      "External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. " +
-      "When Agent Teams is enabled, pass `task_id` to bind a ready, unowned Team task to the new child; only the Team Lead may bind, and the task is reassigned to the child before spawn returns. Task completion is still explicit: use team_task_update after collecting the child's result. " +
-      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
+      "Bind the Team task afterwards: create it first, then reassign it to the name this call returns (only the Team Lead may reassign), and complete it after collecting the child's settlement. " +
+      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — wait for both with `wait_agent`, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
     parameters: {
       type: "object",
       properties: {
-        order: {
-          type: "object",
-          description:
-            "Inline work order for this dispatch: goal, acceptance (each with an executable verify), writeSet, risk. Created, dispatched, and recorded in one call.",
-          properties: {
-            goal: { type: "string", description: "One sentence with the done criterion." },
-            acceptance: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  claim: { type: "string" },
-                  verify: {
-                    type: "object",
-                    properties: {
-                      kind: { type: "string", enum: ["command", "grep", "diff", "repro"] },
-                      spec: { type: "string" },
-                    },
-                  },
-                },
-              },
-            },
-            writeSet: {
-              type: "array",
-              items: { type: "string" },
-              description: "Allowed path prefixes; [] means read-only work.",
-            },
-            risk: { type: "string", enum: ["low", "normal", "high"] },
-            taskId: { type: "string", description: "Optional Team task this order advances." },
-            reviews: {
-              type: "string",
-              description: "When this order reviews another order, that order's id.",
-            },
-          },
-        },
-        order_id: {
-          type: "string",
-          description:
-            "Existing open work order in this session; the child is dispatched against it.",
-        },
         prompt: {
           type: "string",
-          description:
-            "First user message for the child. Optional when an order supplies the goal.",
+          description: "First user message for the child. Role personas are prepended by the tool.",
         },
         role: {
           type: "string",
@@ -498,39 +314,11 @@ export function apply(ctx, config = {}) {
             "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.",
         },
         cwd: { type: "string", description: "Absolute working directory for the child." },
-        task: {
-          type: "object",
-          description:
-            "Create a Team task for this dispatch in the same call: subject, description, optional writeScopes and blockedBy. Requires Agent Teams; mutually exclusive with task_id.",
-          properties: {
-            subject: { type: "string" },
-            description: { type: "string" },
-            writeScopes: { type: "array", items: { type: "string" } },
-            blockedBy: { type: "array", items: { type: "string" } },
-          },
-        },
-        task_id: {
-          type: "string",
-          description:
-            "Optional Team task id. Requires Agent Teams enabled for the root session; the task must be ready and unowned, and only the Team Lead can bind it.",
-        },
         mode: {
           type: "string",
           enum: ["spawn", "fork"],
           description:
             "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.",
-        },
-        skills: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Per-call skill allowlist for a native child (skillFilter.allow); overrides the role skillFilter. An external child rejects it: it runs its own CLI, so name the skill in the prompt to load it.",
-        },
-        images: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.",
         },
       },
       required: [],
@@ -545,12 +333,6 @@ export function apply(ctx, config = {}) {
           external: { type: "boolean" },
           name: { type: "string" },
           messageId: { type: "string" },
-          taskId: { type: "string" },
-          taskRevision: { type: "integer" },
-          taskStatus: { type: "string" },
-          orderId: { type: "string" },
-          orderState: { type: "string" },
-          orderRevision: { type: "integer" },
           backend: { type: "string" },
           model: { type: "string" },
           reasoningEffort: { type: "string" },
@@ -592,7 +374,7 @@ export function apply(ctx, config = {}) {
             text:
               `spawned ${value.childId} (${facts.join(", ")})` +
               (value.taskId === undefined ? "" : `, Team task ${value.taskId}`) +
-              "; a settlement notice will arrive, or collect with subagent_read",
+              "; a settlement notice will arrive with its closing text",
           },
         ];
       },
@@ -639,105 +421,20 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent;
-      if (parent === undefined) throw new Error("spawn requires a calling agent");
+      if (parent === undefined) throw new Error("subagent requires a calling agent");
       if (isReviewChild(parent.id)) {
-        throw new Error("spawn: the goal reviewer is read-only and cannot spawn children");
+        throw new Error("subagent: the goal reviewer is read-only and cannot spawn children");
       }
-      const orderStore = createOrderStore({
-        sessionId: parent.id,
-        ...(ordersBase === undefined ? {} : { base: ordersBase }),
-      });
-      const requestedOrderId =
-        typeof args.order_id === "string" && args.order_id.trim() !== ""
-          ? args.order_id.trim()
-          : undefined;
-      if (args.order_id !== undefined && requestedOrderId === undefined) {
-        throw new Error('spawn: "order_id" must be a non-empty string when provided');
-      }
-      if (args.order !== undefined && requestedOrderId !== undefined) {
-        throw new Error('spawn: give "order" or "order_id", not both');
-      }
-      if (args.order !== undefined) {
-        const check = validateOrderInput(args.order);
-        if (!check.ok) throw new Error(`spawn: invalid order — ${check.errors.join("; ")}`);
-      }
-      let existingOrder;
-      if (requestedOrderId !== undefined) {
-        existingOrder = await orderStore.get(requestedOrderId);
-        if (existingOrder === undefined) {
-          throw new Error(`spawn: order "${requestedOrderId}" not found in this session`);
-        }
-        if (existingOrder.state !== "open") {
-          throw new Error(
-            `spawn: order "${requestedOrderId}" is ${existingOrder.state}; only an open order can be dispatched`,
-          );
-        }
-      }
-      const orderInput = args.order ?? existingOrder;
-      if (orderInput === undefined && ordersRequired) throw new Error(orderTemplate());
       const promptText =
-        typeof args.prompt === "string" && args.prompt.trim() !== ""
-          ? args.prompt
-          : orderInput?.goal;
-      if (typeof promptText !== "string" || promptText.trim() === "") {
-        throw new Error("spawn requires a non-empty prompt or an order with a goal");
+        typeof args.prompt === "string" && args.prompt.trim() !== "" ? args.prompt : undefined;
+      if (promptText === undefined) {
+        throw new Error("subagent requires a non-empty prompt");
       }
-      const taskId =
-        typeof args.task_id === "string" && args.task_id.trim() !== ""
-          ? args.task_id.trim()
-          : undefined;
-      if (args.task_id !== undefined && taskId === undefined) {
-        throw new Error('spawn: "task_id" must be a non-empty string when provided');
-      }
-      let createdTaskRecord;
-      let teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
-      if (args.task !== undefined) {
-        if (taskId !== undefined) throw new Error('spawn: give "task" or "task_id", not both');
-        if (typeof args.task.subject !== "string" || args.task.subject.trim() === "") {
-          throw new Error('spawn: "task.subject" must be a non-empty string');
-        }
-        const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : ctx.agentTeams;
-        if (teams === undefined || teams === null) {
-          throw new Error('spawn: "task" requires Agent Teams in this profile');
-        }
-        const created = await teams.createTask(parent, {
-          subject: args.task.subject,
-          description: typeof args.task.description === "string" ? args.task.description : "",
-          ...(Array.isArray(args.task.writeScopes) ? { writeScopes: args.task.writeScopes } : {}),
-          ...(Array.isArray(args.task.blockedBy) ? { blockedBy: args.task.blockedBy } : {}),
-        });
-        teamTask = { teams, task: created };
-        createdTaskRecord = { teams, task: created };
-      }
-      const boundTaskId = teamTask?.task?.id;
-      // A dispatch that created its own task and order must leave neither behind
-      // when the child cannot start: the spec's atomicity clause.
-      let createdOrderId;
-      const rollbackDispatch = async () => {
-        if (createdTaskRecord !== undefined) {
-          try {
-            await createdTaskRecord.teams.updateTask(parent, {
-              taskId: createdTaskRecord.task.id,
-              expectedRevision: createdTaskRecord.task.revision,
-              action: "delete",
-            });
-          } catch (error) {
-            ctx.logger?.warn?.("kagari-spawn: task rollback failed", error);
-          }
-        }
-        if (createdOrderId !== undefined) {
-          try {
-            await orderStore.transition(createdOrderId, "aborted");
-          } catch (error) {
-            ctx.logger?.warn?.("kagari-spawn: order rollback failed", error);
-          }
-        }
-      };
       const role = args.role === undefined ? undefined : roles.get(args.role);
       if (args.role !== undefined && role === undefined) {
         const available = [...roles.keys()].join(", ");
         throw new Error(
-          `spawn: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
+          `subagent: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
         );
       }
       const childName =
@@ -747,36 +444,23 @@ export function apply(ctx, config = {}) {
       const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel);
       const external = dispatch.external;
       if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
-        throw new Error('spawn: "mode" must be "spawn" or "fork"');
+        throw new Error('subagent: "mode" must be "spawn" or "fork"');
       }
-      const skills = optionalStringList("skills", args.skills);
-      const images = optionalStringList("images", args.images);
       if (external && role !== undefined && role.channel === "system") {
         throw new Error(
-          `spawn: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
+          `subagent: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
             'give the role channel "appendSystem" or "user".',
-        );
-      }
-      if (external && skills !== undefined) {
-        throw new Error(
-          'spawn: "skills" applies to native children only; an external child runs its own CLI, ' +
-            "so name the skill in the prompt instead.",
-        );
-      }
-      if (!external && images !== undefined) {
-        throw new Error(
-          'spawn: "images" is external-only; the native provider does not accept image inputs',
         );
       }
       if (external && args.preset !== undefined) {
         const owner = role === undefined ? "an external model alias" : `role "${role.id}"`;
-        throw new Error(`spawn: ${owner} is external; "preset" is not supported`);
+        throw new Error(`subagent: ${owner} is external; "preset" is not supported`);
       }
       const externalEntry = external ? dispatch.entry : undefined;
       if (external && externalEntry === undefined) {
         // Load-time validation guarantees an external backend always has an alias;
         // falling back to the native provider here would silently misroute the child.
-        throw new Error(`spawn: external backend "${dispatch.backend}" resolved no model alias`);
+        throw new Error(`subagent: external backend "${dispatch.backend}" resolved no model alias`);
       }
       const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy);
       const providerName = resolved.providerName;
@@ -823,62 +507,17 @@ export function apply(ctx, config = {}) {
       // A role may tighten the deployment depth cap, never raise it.
       const selectedMaxDepth =
         role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
-      const skillFilter = skills === undefined ? role?.skillFilter : { allow: [...skills] };
       const agentOptions =
         externalEntry !== undefined
           ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, childName)
           : dispatch.entry === undefined
             ? undefined
             : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
-      let order;
       let started;
-      try {
-        order =
-          orderInput === undefined
-            ? undefined
-            : existingOrder !== undefined
-              ? existingOrder
-              : await orderStore.create(
-                  {
-                    ...orderInput,
-                    ...(orderInput.taskId === undefined && boundTaskId !== undefined
-                      ? { taskId: boundTaskId }
-                      : {}),
-                  },
-                  {
-                    base: baselineCommit(selectedCwd),
-                    cwd: selectedCwd,
-                    parent: parent.id,
-                    ...(typeof args.role === "string" ? { role: args.role } : {}),
-                    ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-                  },
-                );
-        if (existingOrder === undefined && order !== undefined) createdOrderId = order.id;
-        if (
-          existingOrder !== undefined &&
-          boundTaskId !== undefined &&
-          existingOrder.taskId === undefined &&
-          order !== undefined
-        ) {
-          await orderStore.update(order.id, (current) => ({ ...current, taskId: boundTaskId }));
-          order.taskId = boundTaskId;
-        }
-        const card =
-          order === undefined
-            ? undefined
-            : renderCard(order, {
-                ...(typeof args.role === "string" ? { role: args.role } : {}),
-                ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-                ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
-                file: `${orderStore.dir}/${order.id}.json`,
-              });
+      {
         const prompt = [
-          ...(card === undefined ? [] : [{ type: "text", text: card }]),
-          { type: "text", text: rendered.prompt },
+          { type: "text", text: rendered === undefined ? promptText : rendered.prompt },
         ];
-        if (external && images !== undefined) {
-          prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
-        }
         const request = {
           prompt,
           parent,
@@ -891,7 +530,6 @@ export function apply(ctx, config = {}) {
           ...(external || rendered.appendSystemPrompt === undefined
             ? {}
             : { appendSystemPrompt: rendered.appendSystemPrompt }),
-          ...(external || skillFilter === undefined ? {} : { skillFilter }),
           ...(external ? {} : { maxDepth: selectedMaxDepth }),
         };
         started = await startActivation(ctx, {
@@ -901,9 +539,6 @@ export function apply(ctx, config = {}) {
           signal: exec.signal,
           delivery: "parent",
         });
-      } catch (error) {
-        await rollbackDispatch();
-        throw error;
       }
       // The manager owns settlement notification through parent delivery; the
       // activation result must not surface as an unhandled rejection. A host that
@@ -912,20 +547,6 @@ export function apply(ctx, config = {}) {
         () => {},
         () => {},
       );
-      // Heartbeat and the wake tick observe the child through its own session
-      // log. A continuable child's later turns publish no per-turn lifecycle
-      // edge, and an AgentPort child emits none at all, so this registration is
-      // the durable statement that the child is open (dsh-kagari#4).
-      try {
-        sharedWatches().open({
-          parentId: parent.id,
-          childId: started.childId,
-          startedAt: Date.now(),
-          provider: providerName,
-        });
-      } catch (error) {
-        ctx.logger?.warn?.("kagari-spawn: child watch not persisted", error);
-      }
       const audit = briefAudit(promptText);
       setBrief(started.childId, audit);
       const persistedName =
@@ -933,53 +554,10 @@ export function apply(ctx, config = {}) {
           ? undefined
           : appendChildName(ctx, ctx.agents.get(started.childId), childName);
       const reportedName = external ? childName : persistedName;
-      // The order moves to `working` only after the child exists: a failed
-      // dispatch leaves it `open` so the caller can fix the brief and retry.
-      let dispatchedOrder;
-      if (order !== undefined) {
-        try {
-          dispatchedOrder = await orderStore.update(order.id, (current) =>
-            dispatchOrder(transition(current, "working"), started.childId),
-          );
-        } catch (error) {
-          ctx.logger?.warn?.("kagari-spawn: order transition failed after dispatch", error);
-        }
-      }
-      let assignedTask;
-      if (teamTask !== undefined) {
-        try {
-          assignedTask = await teamTask.teams.updateTask(parent, {
-            taskId: teamTask.task.id,
-            expectedRevision: teamTask.task.revision,
-            action: "reassign",
-            owner: started.childId,
-          });
-        } catch (error) {
-          throw new Error(
-            `spawn: child ${started.childId} started but Team task "${taskId}" assignment failed: ` +
-              (error instanceof Error ? error.message : String(error)),
-            { cause: error },
-          );
-        }
-      }
       return {
         childId: started.childId,
         external,
-        ...(assignedTask === undefined
-          ? {}
-          : {
-              taskId: assignedTask.id,
-              taskRevision: assignedTask.revision,
-              taskStatus: assignedTask.status,
-            }),
         ...(reportedName === undefined ? {} : { name: reportedName }),
-        ...(dispatchedOrder === undefined
-          ? {}
-          : {
-              orderId: dispatchedOrder.id,
-              orderState: dispatchedOrder.state,
-              orderRevision: dispatchedOrder.revision,
-            }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
         backend: dispatch.backend,
         ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
@@ -992,7 +570,7 @@ export function apply(ctx, config = {}) {
   });
 
   ctx.tools.register({
-    name: "interrupt",
+    name: "interrupt_agent",
     description:
       "Interrupt a direct child's active turn. Queued messages survive (keepInbox); the session remains usable for a corrective message.",
     parameters: {
@@ -1041,10 +619,12 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent;
-      if (parent === undefined) throw new Error("interrupt requires a calling agent");
+      if (parent === undefined) throw new Error("interrupt_agent requires a calling agent");
       const children = await directChildren(ctx, parent.id, exec.signal);
       if (!children.some((child) => child.id === args.subagent_id)) {
-        throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`);
+        throw new Error(
+          `interrupt_agent: "${args.subagent_id}" is not a direct child of this agent`,
+        );
       }
       const child = ctx.agents.get(args.subagent_id);
       if (child === undefined || child.status !== "running") {

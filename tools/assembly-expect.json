@@ -8,7 +8,7 @@
       "tool-goal",
       "ui-goal"
     ],
-    "insert": ["kagari", "kagari-wake-supervisor", "kagari-compaction", "dsh-better-goal"]
+    "insert": ["kagari", "kagari-compaction", "dsh-better-goal"]
   },
   "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [
@@ -32,9 +32,8 @@
       "kagari-job-wait",
       "kagari-spawn",
       "kagari-control",
-      "kagari-orders",
-      "kagari-read",
-      "kagari-wake",
+      "kagari-agent-wait",
+      "kagari-turn-guard",
       "kagari-runner",
       "admission",
       "kagari-watchdog",

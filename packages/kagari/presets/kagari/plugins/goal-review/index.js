@@ -5,29 +5,26 @@
  * Pause is a fast policy check: only a user-owned dependency is valid. Complete
  * is an evidence check: the reviewer may inspect the spec, user history, files,
  * and tests read-only, and only allows completion when every requirement is
- * proven. A fork child shares the parent's completed-turn prefix, so the review
- * reuses the parent's prompt cache instead of paying for a cold context.
+ * proven. The review runs as an ephemeral, untracked Agent seeded with the
+ * parent's completed-turn prefix: it reuses the prompt cache, but never enters
+ * `subagent/catalog` or the wake ledger.
  */
 
 export const name = "kagari-goal-review";
 
 import { randomUUID } from "node:crypto";
 import { clearReviewChild, isReviewChild, markReviewChild } from "../lib/review-children.js";
-import { sharedWatches } from "../lib/watch.js";
-import { startActivation } from "../lib/subagents.js";
 
-export const inject = ["subagents"];
+export const inject = ["agents"];
 
 /** Per-action review policy. */
 const REVIEWS = {
   pause: {
-    label: "goal pause review",
     timeoutMs: 60_000,
     code: "KAGARI_GOAL_PAUSE_REJECTED",
     rule: "ALLOW only when progress requires a concrete dependency that only the user can provide: a missing secret, credential, permission, account, or decision. REJECT when the parent can still do independent work, can inspect/read/verify something, is citing context pressure or effort, has an unfinished implementation, or wants to continue in a later turn. Do not use tools; answer directly.",
   },
   complete: {
-    label: "goal completion review",
     timeoutMs: 600_000,
     code: "KAGARI_GOAL_COMPLETE_REJECTED",
     rule: "ALLOW only when current evidence proves every requirement in the objective, including the spec and decisions in the parent/user history. You may inspect read-only: read files, grep, git status/diff, inspect tests and artifacts. Do not modify files, run mutating commands, spawn agents, or narrow scope. REJECT if a requirement is missing, unverified, only asserted by the parent, contradicted by the spec, or depends on a user decision.",
@@ -54,12 +51,13 @@ function goalObjective(ctx, agent) {
  * Extract the latest assistant text so the reviewer sees the parent's stated
  * evidence/reason, including the in-flight turn outside the fork seed.
  * @param {object} agent
+ * @param {number} [from] - first event index that belongs to this agent's own output
  * @returns {string}
  */
-function latestAssistantText(agent) {
+function latestAssistantText(agent, from = 0) {
   try {
     const events = agent?.session?.snapshotEvents?.() ?? [];
-    for (let index = events.length - 1; index >= 0; index -= 1) {
+    for (let index = events.length - 1; index >= from; index -= 1) {
       const event = events[index];
       if (event?.type !== "assistant/message") continue;
       const content = event?.data?.message?.content;
@@ -75,6 +73,40 @@ function latestAssistantText(agent) {
     // The reviewer can still judge from the objective and tool facts.
   }
   return "(no current assistant text available)";
+}
+
+/**
+ * The parent's last balanced completed-turn prefix. The direct review agent
+ * must see the same context a fork child would, without being registered as a
+ * subagent/catalog child.
+ * @param {object} agent
+ * @returns {Array<object>}
+ */
+function completedTurnPrefix(agent) {
+  const events = agent?.session?.snapshotEvents?.() ?? [];
+  const lastEnd = events.findLast((event) => event?.type === "turn/end");
+  return lastEnd === undefined ? [] : events.slice(0, lastEnd.seq + 1);
+}
+
+/**
+ * Durable session metadata for the internal review execution. It keeps the
+ * parent lineage for workspace hiding and preset composition, but no
+ * `subagent/catalog` event is appended.
+ * @param {object} agent
+ * @param {boolean} seeded
+ * @param {string | undefined} preset - parent preset to stamp on the child
+ * @returns {object}
+ */
+function reviewChildMeta(agent, seeded, preset) {
+  const header = agent?.session?.header ?? {};
+  return {
+    ...(typeof header.cwd === "string" ? { cwd: header.cwd } : {}),
+    parentSession: agent.id,
+    ...(seeded ? { isSeeded: true } : {}),
+    origin: "subagent",
+    delegationDepth: (header.delegationDepth ?? 0) + 1,
+    ...(typeof preset === "string" ? { agentPreset: preset } : {}),
+  };
 }
 
 /** Build the strict action-specific review prompt. */
@@ -159,7 +191,7 @@ export function apply(ctx) {
         const objective = goalObjective(ctx, agent);
         const assistantText = latestAssistantText(agent);
         const prompt = reviewPrompt(action, objective, assistantText, exec.arguments);
-        let activation;
+        let child;
         const childId = randomUUID();
         markReviewChild(childId);
         const timeout = new AbortController();
@@ -167,34 +199,52 @@ export function apply(ctx) {
         timer.unref();
         const signal = AbortSignal.any([exec.signal, timeout.signal]);
         try {
-          activation = await startActivation(ctx, {
-            provider: "fork",
-            label: policy.label,
-            request: {
-              prompt: [{ type: "text", text: prompt }],
-              parent: agent,
-              childId,
-              signal,
-              maxDepth: 1,
+          const seed = completedTurnPrefix(agent);
+          const preset = agent.ctx.get("agentPresets")?.composedPreset?.(agent.ctx);
+          child = await ctx.agents.create({
+            sessionId: childId,
+            meta: reviewChildMeta(agent, seed.length > 0, preset),
+            seed,
+            inheritedEventCount: seed.length,
+            agentOptions: {
+              ...agent.options,
+              subagentDepth: (agent.session?.header?.delegationDepth ?? 0) + 1,
             },
             signal,
-            delivery: "caller",
+            setup: async (childCtx) => {
+              // Mount the parent preset before publication. `composeFrom` alone
+              // leaves a directly-created child without the preset's
+              // systemPrompt service on this host, and dsh-better-goal's
+              // agent/created hook fails on that missing service.
+              const presets = childCtx.get("agentPresets");
+              if (typeof presets?.mount === "function") {
+                await presets.mount(childCtx, preset);
+                return;
+              }
+              presets?.composeFrom?.(childCtx, agent.ctx);
+            },
           });
-          markReviewChild(activation.childId);
-          try {
-            sharedWatches().close(activation.childId);
-          } catch {
-            // The reviewer is internal and must never wake the parent.
-          }
+          markReviewChild(child.agent.id);
+          child.agent.followup({
+            role: "user",
+            id: randomUUID(),
+            content: [{ type: "text", text: prompt }],
+            source: { kind: "user" },
+          });
           const timeoutFailure = new Promise((_, reject) => {
-            timeout.signal.addEventListener(
-              "abort",
-              () => reject(new Error(`${action} review timed out`)),
-              { once: true },
-            );
+            const fail = () => reject(new Error(`${action} review timed out`));
+            if (timeout.signal.aborted) fail();
+            else timeout.signal.addEventListener("abort", fail, { once: true });
           });
-          const result = await Promise.race([activation.result, timeoutFailure]);
-          const review = parseReview(result);
+          const aborted = new Promise((_, reject) => {
+            const fail = () => reject(signal.reason ?? new Error(`${action} review aborted`));
+            if (signal.aborted) fail();
+            else signal.addEventListener("abort", fail, { once: true });
+          });
+          await Promise.race([child.agent.whenIdle(), timeoutFailure, aborted]);
+          const review = parseReview({
+            output: [{ type: "text", text: latestAssistantText(child.agent, seed.length) }],
+          });
           if (review === undefined) {
             return {
               kind: "deny",
@@ -216,9 +266,14 @@ export function apply(ctx) {
           };
         } finally {
           clearTimeout(timer);
+          try {
+            child?.agent.cancel({ kind: "parent" });
+          } catch {
+            /* already settled */
+          }
           clearReviewChild(childId);
-          if (activation !== undefined) clearReviewChild(activation.childId);
-          await activation?.dispose?.().catch(() => {});
+          if (child !== undefined) clearReviewChild(child.agent.id);
+          await child?.dispose?.().catch(() => {});
         }
       }),
     "kagari-goal-review.pre-execute",

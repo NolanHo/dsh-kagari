@@ -24,7 +24,7 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 | `stalled`  | 同一 open turn 长时间无 session record | 15 分钟静默，cancel 后 60 秒未结束再报一次    |
 | `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                    |
 
-`job`、`subagent`、`progress`、`stalled` 挂在 `kagari-watchdog` preset row 下。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。模型没有独立 watchdog 工具；需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
+`job` 与 `stalled` 挂在 `kagari-watchdog` preset row 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`subagent` 提醒与 `progress` 心跳已于 2026-11-19 删除：回合守卫让父会话带着在途子代理收不了工，结算 notice 又是唯一的内容通道，第二套观察器只会重复宿主已交付的东西。`monitor` 仍是显式 scheduler-backed 路径；模型没有独立 watchdog 工具，需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
 
 ## 投递
 
@@ -51,7 +51,7 @@ Job 和 subagent 的通知间隔不能超过 10 分钟。这是对“忘记后�
 ## 通知与观察
 
 - 持续输出不代表不会遗忘；仍受 attention floor 约束。
-- child 在 parent 空闲时继续运行，只在一个 idle epoch 提醒一次阻塞 read；`subagent_read` 是动作，不是轮询循环。
+- child 在 parent 空闲时继续运行，只在一个 idle epoch 提醒一次阻塞等待；`wait_agent` 是动作，不是轮询循环。
 - Team task 的 owner/依赖变化不是 watch 事件，也不会产生 notice；需要驱动成员时用 `send_message`。
 - 长外部观察使用显式 scheduled monitor，并写清终态后删除或暂停 schedule 的条件。
 

@@ -13,7 +13,6 @@
 const CAPABILITY_KEYS = [
   ['systemPrompt', 'systemPrompt'],
   ['appendSystemPrompt', 'appendSystemPrompt'],
-  ['skillFilter', 'skillFilter'],
   ['maxDepth', 'depthLimit'],
 ]
 

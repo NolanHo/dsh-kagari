@@ -137,6 +137,10 @@ function checkInlinePaths(file, text, allow) {
   // holds to the path rule.
   if (/\/adrs\//.test(`/${rel}`) || /\/debts\//.test(`/${rel}`)) return;
   if (/(?:^|\/)(?:SPEC|CHANGELOG|PROVENANCE)\.md$/i.test(rel)) return;
+  // Work records are append-only history: they routinely name a transient
+  // worktree or a generated artifact, and rewriting a record to satisfy a lint
+  // would falsify it. Links are still checked; inline paths are not.
+  if (/(?:^|\/)worklog\.md$/i.test(rel)) return;
   const body = text.replace(/```[\s\S]*?```/g, "").replace(/!?\[[^\]]*\]\([^)]*\)/g, "");
   const allowed = allow[rel] ?? {};
   for (const match of body.matchAll(/`([^`\n]+)`/g)) {

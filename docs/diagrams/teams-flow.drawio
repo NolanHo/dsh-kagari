@@ -2,7 +2,7 @@
 
 <mxCell id="title" value="kagari + Agent Teams — 协作平面与执行平面" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=20;fontStyle=1;fontColor=#1f2937;whiteSpace=wrap;" vertex="1" parent="1"><mxGeometry x="40" y="18" width="1420" height="36" as="geometry" /></mxCell>
 
-<mxCell id="lead" value="&lt;b&gt;Team Lead&lt;/b&gt;&lt;br&gt;根 Session / kagari scheduler&lt;br&gt;owner · spawn · read · complete" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;align=center;verticalAlign=middle;fontSize=14;fontColor=#1f2937;arcSize=12;" vertex="1" parent="1"><mxGeometry x="40" y="85" width="300" height="82" as="geometry" /></mxCell>
+<mxCell id="lead" value="&lt;b&gt;Team Lead&lt;/b&gt;&lt;br&gt;根 Session / kagari scheduler&lt;br&gt;owner · subagent · read · complete" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;align=center;verticalAlign=middle;fontSize=14;fontColor=#1f2937;arcSize=12;" vertex="1" parent="1"><mxGeometry x="40" y="85" width="300" height="82" as="geometry" /></mxCell>
 
 <mxCell id="team" value="&lt;b&gt;Agent Teams · DSH&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;verticalAlign=top;align=left;spacingLeft=14;spacingTop=10;fontSize=16;fontStyle=1;fontColor=#1f2937;arcSize=10;" vertex="1" parent="1"><mxGeometry x="40" y="220" width="420" height="300" as="geometry" /></mxCell>
 
@@ -12,7 +12,7 @@
 
 <mxCell id="adapter" value="&lt;b&gt;kagari Team adapter&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;verticalAlign=top;align=left;spacingLeft=14;spacingTop=10;fontSize=16;fontStyle=1;fontColor=#1f2937;arcSize=10;" vertex="1" parent="1"><mxGeometry x="500" y="220" width="330" height="300" as="geometry" /></mxCell>
 
-<mxCell id="adapterSpawn" value="&lt;b&gt;spawn({ task_id })&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;Lead-only handoff&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff9e6;strokeColor=#d6b656;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="520" y="255" width="290" height="65" as="geometry" /></mxCell>
+<mxCell id="adapterSpawn" value="&lt;b&gt;subagent({ task_id })&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;Lead-only handoff&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff9e6;strokeColor=#d6b656;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="520" y="255" width="290" height="65" as="geometry" /></mxCell>
 
 <mxCell id="adapterValidate" value="&lt;b&gt;validate before child&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;Team enabled · ready · unowned · Lead&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff9e6;strokeColor=#d6b656;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="520" y="335" width="290" height="65" as="geometry" /></mxCell>
 
@@ -20,11 +20,11 @@
 
 <mxCell id="scheduler" value="&lt;b&gt;kagari scheduler · execution&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;verticalAlign=top;align=left;spacingLeft=14;spacingTop=10;fontSize=16;fontStyle=1;fontColor=#1f2937;arcSize=10;" vertex="1" parent="1"><mxGeometry x="870" y="220" width="590" height="300" as="geometry" /></mxCell>
 
-<mxCell id="schedSpawn" value="&lt;b&gt;spawn / send_message / interrupt&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;child creation and steering&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="895" y="255" width="245" height="65" as="geometry" /></mxCell>
+<mxCell id="schedSpawn" value="&lt;b&gt;subagent / send_message / interrupt_agent&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;child creation and steering&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="895" y="255" width="245" height="65" as="geometry" /></mxCell>
 
 <mxCell id="schedChild" value="&lt;b&gt;child Agent + Session&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;native or AgentPort&lt;br&gt;durable events + settlement&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="1175" y="255" width="255" height="65" as="geometry" /></mxCell>
 
-<mxCell id="schedRead" value="&lt;b&gt;subagent_read / settlement&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;terminal fact + child 原文&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="895" y="340" width="245" height="65" as="geometry" /></mxCell>
+<mxCell id="schedRead" value="&lt;b&gt;wait_agent / settlement&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;状态行 + child 原文（notice）&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="895" y="340" width="245" height="65" as="geometry" /></mxCell>
 
 <mxCell id="schedWatch" value="&lt;b&gt;watchdog / wake ledger&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;reminders, not task state&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="1175" y="340" width="255" height="65" as="geometry" /></mxCell>
 
@@ -34,7 +34,7 @@
 
 <mxCell id="edgeCreate" value="1 create" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontColor=#6b21a8;fontSize=12;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lead" target="teamTask"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="190" y="190" /><mxPoint x="250" y="190" /><mxPoint x="250" y="255" /></Array></mxGeometry></mxCell>
 
-<mxCell id="edgeSpawn" value="2 spawn(task_id)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d6b656;fontColor=#8a6d00;fontSize=12;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lead" target="adapterSpawn"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="340" y="190" /><mxPoint x="665" y="190" /><mxPoint x="665" y="255" /></Array></mxGeometry></mxCell>
+<mxCell id="edgeSpawn" value="2 subagent(task_id)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#d6b656;fontColor=#8a6d00;fontSize=12;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="lead" target="adapterSpawn"><mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="340" y="190" /><mxPoint x="665" y="190" /><mxPoint x="665" y="255" /></Array></mxGeometry></mxCell>
 
 <mxCell id="edgeValidate" value="3 bind" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;strokeColor=#9673a6;fontColor=#6b21a8;fontSize=12;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.7;" edge="1" parent="1" source="adapterValidate" target="teamTask"><mxGeometry relative="1" as="geometry" /></mxCell>
 

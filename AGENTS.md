@@ -49,6 +49,25 @@ each package's `lib/` and are not committed.
 ## Change discipline
 
 - Keep changes inside the package that owns the behavior.
+- **Feature work runs in a worktree, merges through a PR, then cleans up.**
+  A new feature or a cross-cutting change gets its own worktree and branch
+  instead of the main checkout:
+
+  ```sh
+  git worktree add .agents/worktrees/<slug> -b <slug>
+  ```
+
+  Do the work there, open a pull request, and squash-merge it. Keeping the main
+  checkout free of uncommitted edits is not tidiness: a dirty tree blocks
+  `git merge`, forces stashes that then conflict, and makes every change hard to
+  attribute. Small fixes that stay inside one file may be made and committed in
+  place. After the merge, remove the worktree and the branch:
+
+  ```sh
+  git worktree remove .agents/worktrees/<slug>
+  git branch -d <slug>
+  ```
+
 - **Prompt surfaces carry Chinese comments.** When adding or changing a
   model-visible prompt source in this repository — the `kagari-constitution`
   or `kagari-discipline` text, plan-mode `section:` overlays, or tool

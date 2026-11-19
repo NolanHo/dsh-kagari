@@ -1,0 +1,1114 @@
+[
+  {
+    "plugin": "kagari-spawn",
+    "name": "interrupt_agent",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "subagent_id": {
+          "type": "string",
+          "description": "Direct child session id."
+        }
+      },
+      "required": ["subagent_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interrupted", "childId"],
+      "properties": {
+        "interrupted": {
+          "type": "boolean"
+        },
+        "childId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-admission",
+    "name": "job_bypass",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Held job id from the admission response."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "jobId"],
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-control",
+    "name": "list_agents",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["children", "descendants"],
+          "description": "children (default) or descendants."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["running", "inactive", "dormant", "settled"],
+          "description": "Optional status filter; dormant/settled are aliases for inactive."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "id"],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "lastActivityAt": {
+            "type": "number"
+          },
+          "lastActivityKind": {
+            "type": "string"
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "usageBrief": {
+            "type": "string"
+          },
+          "briefComplete": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "goal": {
+                "type": "boolean"
+              },
+              "acceptance": {
+                "type": "boolean"
+              },
+              "constraints": {
+                "type": "boolean"
+              },
+              "scope": {
+                "type": "boolean"
+              },
+              "interaction": {
+                "type": "boolean"
+              }
+            }
+          },
+          "parent": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "number"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "childId": {
+            "type": "string"
+          },
+          "settledAt": {
+            "type": "number"
+          },
+          "attempts": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-runner",
+    "name": "node",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
+        },
+        "script": {
+          "type": "string",
+          "description": "Local single script file. A remote call uploads only this file; dependencies and workspaces are the caller's sync responsibility."
+        },
+        "file": {
+          "type": "string",
+          "description": "Existing script path on the target. Local: a local path. Remote: a path already present on the host; it is not uploaded."
+        },
+        "host": {
+          "type": "string",
+          "description": "Configured remote host alias. Omit to run locally. Remote calls need the shellout host service."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short label for the job and the scratch filename."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory. Local: relative paths resolve from the session workspace. Remote: an existing path on the host."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Foreground deadline in milliseconds (default 60000, capped at 600000)."
+        },
+        "background": {
+          "type": "boolean",
+          "description": "Route the process through the jobs registry and return a job id."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path",
+            "cwd",
+            "exitCode",
+            "signal",
+            "timedOut",
+            "aborted",
+            "timeoutMs",
+            "stdout",
+            "stderr"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "foreground"
+            },
+            "path": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "exitCode": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timedOut": {
+              "type": "boolean"
+            },
+            "aborted": {
+              "type": "boolean"
+            },
+            "timeoutMs": {
+              "type": "integer"
+            },
+            "stdout": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "truncated"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "stderr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "truncated"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "path", "cwd", "jobId"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "background"
+            },
+            "path": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "plugin": "kagari-runner",
+    "name": "python",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
+        },
+        "script": {
+          "type": "string",
+          "description": "Local single script file. A remote call uploads only this file; dependencies and workspaces are the caller's sync responsibility."
+        },
+        "file": {
+          "type": "string",
+          "description": "Existing script path on the target. Local: a local path. Remote: a path already present on the host; it is not uploaded."
+        },
+        "host": {
+          "type": "string",
+          "description": "Configured remote host alias. Omit to run locally. Remote calls need the shellout host service."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short label for the job and the scratch filename."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Working directory. Local: relative paths resolve from the session workspace. Remote: an existing path on the host."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Foreground deadline in milliseconds (default 60000, capped at 600000)."
+        },
+        "background": {
+          "type": "boolean",
+          "description": "Route the process through the jobs registry and return a job id."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "path",
+            "cwd",
+            "exitCode",
+            "signal",
+            "timedOut",
+            "aborted",
+            "timeoutMs",
+            "stdout",
+            "stderr"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "foreground"
+            },
+            "path": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "exitCode": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timedOut": {
+              "type": "boolean"
+            },
+            "aborted": {
+              "type": "boolean"
+            },
+            "timeoutMs": {
+              "type": "integer"
+            },
+            "stdout": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "truncated"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "stderr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "truncated"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "path", "cwd", "jobId"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "background"
+            },
+            "path": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "plugin": "kagari-control",
+    "name": "send_message",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string",
+          "description": "Direct child session id, or the literal \"parent\" to address this session's own parent (a running child may message its parent)."
+        },
+        "message": {
+          "type": "string",
+          "description": "Message to deliver."
+        }
+      },
+      "required": ["agent_id", "message"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messageId"],
+      "properties": {
+        "messageId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-spawn",
+    "name": "subagent",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "First user message for the child. Role personas are prepended by the tool."
+        },
+        "role": {
+          "type": "string",
+          "description": "Configured role id. A role is the normal selection: it supplies the role prompt, channel, and spawn defaults, and pins the backend/model/effort. The tool description lists every role with its backend, model, and effort."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short display label for the child."
+        },
+        "name": {
+          "type": "string",
+          "description": "Durable independent name; internal children store it in the title log, external AgentPort children use it as the label."
+        },
+        "preset": {
+          "type": "string",
+          "description": "Preset id for an internal child composition; omission joins the parent preset. External roles reject it."
+        },
+        "model": {
+          "type": "string",
+          "description": "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute working directory for the child."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["spawn", "fork"],
+          "description": "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["childId"],
+      "properties": {
+        "childId": {
+          "type": "string"
+        },
+        "external": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "type": "string"
+        },
+        "briefComplete": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "goal": {
+              "type": "boolean"
+            },
+            "acceptance": {
+              "type": "boolean"
+            },
+            "constraints": {
+              "type": "boolean"
+            },
+            "scope": {
+              "type": "boolean"
+            },
+            "interaction": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-agent-wait",
+    "name": "wait_agent",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "A direct child's name from `list_agents`, or its durable session id. A string or an array of them."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default."
+        }
+      },
+      "required": ["agent_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timedOut"],
+      "properties": {
+        "timedOut": {
+          "type": "boolean"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "stopReason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-wait",
+    "name": "wait_for",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "description": "The external state to reach. Every stated clause must hold.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "path"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "file"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "File path; a relative path resolves from the session working directory."
+                },
+                "exists": {
+                  "type": "boolean",
+                  "description": "Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains."
+                },
+                "minLines": {
+                  "type": "integer",
+                  "description": "Minimum completed-line count (newline characters, wc -l semantics)."
+                },
+                "contains": {
+                  "type": "string",
+                  "description": "Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding)."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "command"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "command"
+                },
+                "command": {
+                  "type": "string",
+                  "description": "Probe command, run through the host shell once per poll. With \"host\", this is the remote command: it is quoted as one argument, so nested escaping is unnecessary."
+                },
+                "host": {
+                  "type": "string",
+                  "description": "Run the probe over ssh on this host (\"host\" or \"user@host\"), with BatchMode and a 10s connect timeout. Admission judges the remote command, not the wrapper."
+                },
+                "expectExit": {
+                  "type": "integer",
+                  "description": "Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate."
+                },
+                "contains": {
+                  "type": "string",
+                  "description": "Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring's own leading/trailing whitespace stays a boundary: \" 200 \" matches a delimited 200, not the tail of \"HTTP 1200\". Prefer this over a regular expression."
+                },
+                "expectRegex": {
+                  "type": "string",
+                  "description": "Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "pid"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pid"
+                },
+                "pid": {
+                  "type": "integer",
+                  "description": "Process id; satisfied when the process no longer exists."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "pattern"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "process"
+                },
+                "pattern": {
+                  "type": "string",
+                  "description": "Extended regular expression matched against each process command line (pgrep -f). Satisfied when no process matches. The probe excludes its own process chain, so a pattern that also matches the probe text does not satisfy itself."
+                },
+                "host": {
+                  "type": "string",
+                  "description": "Probe this host over ssh instead of the local machine."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "ms"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "sleep"
+                },
+                "ms": {
+                  "type": "integer",
+                  "description": "Scheduler-owned delay in milliseconds, bounded by the timeout."
+                }
+              }
+            }
+          ]
+        },
+        "producer": {
+          "description": "Preferred liveness declaration: the thing whose death makes further waiting pointless. Supply `{kind: \"process\", pattern}` or `{kind: \"pid\", pid}` for a process that must stay alive, or `{kind: \"command\", command}` where exit 0 means STILL ALIVE. `host` is inherited from `condition`, so a remote wait names the machine once. When the producer disappears the wait stops at once instead of burning the budget, reports `unlessMatched: true` (and `unlessLast`), and re-reads the condition once so state written just before the death still counts. A producer that cannot answer three times in a row stops the wait with `unlessUnanswered: true`. Mutually exclusive with `unless`, which declares the same exit condition with the opposite polarity.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["process", "pid", "command"]
+            },
+            "pattern": {
+              "type": "string"
+            },
+            "pid": {
+              "type": "integer"
+            },
+            "command": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            }
+          },
+          "required": ["kind"]
+        },
+        "unless": {
+          "description": "Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A command guard answers when it exits 0 or 1, or when it exits with the status declared in `expectExit`; a signal-death status is not an answer. A command guard whose probe fails to start, runs out of time, or answers none of those is a broken probe, not a negative. A broken probe proves nothing about the producer — it never counts as a match — and after three broken probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "path"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "file"
+                },
+                "path": {
+                  "type": "string",
+                  "description": "File path; a relative path resolves from the session working directory."
+                },
+                "exists": {
+                  "type": "boolean",
+                  "description": "Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains."
+                },
+                "minLines": {
+                  "type": "integer",
+                  "description": "Minimum completed-line count (newline characters, wc -l semantics)."
+                },
+                "contains": {
+                  "type": "string",
+                  "description": "Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding)."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "command"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "command"
+                },
+                "command": {
+                  "type": "string",
+                  "description": "Probe command, run through the host shell once per poll. With \"host\", this is the remote command: it is quoted as one argument, so nested escaping is unnecessary."
+                },
+                "host": {
+                  "type": "string",
+                  "description": "Run the probe over ssh on this host (\"host\" or \"user@host\"), with BatchMode and a 10s connect timeout. Admission judges the remote command, not the wrapper."
+                },
+                "expectExit": {
+                  "type": "integer",
+                  "description": "Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate."
+                },
+                "contains": {
+                  "type": "string",
+                  "description": "Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring's own leading/trailing whitespace stays a boundary: \" 200 \" matches a delimited 200, not the tail of \"HTTP 1200\". Prefer this over a regular expression."
+                },
+                "expectRegex": {
+                  "type": "string",
+                  "description": "Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "pid"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pid"
+                },
+                "pid": {
+                  "type": "integer",
+                  "description": "Process id; satisfied when the process no longer exists."
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "pattern"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "process"
+                },
+                "pattern": {
+                  "type": "string",
+                  "description": "Extended regular expression matched against each process command line (pgrep -f). Satisfied when no process matches. The probe excludes its own process chain, so a pattern that also matches the probe text does not satisfy itself."
+                },
+                "host": {
+                  "type": "string",
+                  "description": "Probe this host over ssh instead of the local machine."
+                }
+              }
+            }
+          ]
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Maximum wait in milliseconds (default 60000, maximum 60000; a larger value is rejected, not truncated)."
+        },
+        "interval_ms": {
+          "type": "integer",
+          "description": "Poll interval in milliseconds (default 5000, minimum 250, capped at 60000)."
+        }
+      },
+      "required": ["condition"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "satisfied",
+        "kind",
+        "waitedMs",
+        "attempts",
+        "timedOut",
+        "aborted",
+        "unlessMatched",
+        "unlessUnanswered",
+        "last"
+      ],
+      "properties": {
+        "satisfied": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "waitedMs": {
+          "type": "integer"
+        },
+        "attempts": {
+          "type": "integer"
+        },
+        "timedOut": {
+          "type": "boolean"
+        },
+        "aborted": {
+          "type": "boolean"
+        },
+        "unlessMatched": {
+          "type": "boolean"
+        },
+        "unlessUnanswered": {
+          "type": "boolean"
+        },
+        "last": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "exists": {
+              "type": "boolean"
+            },
+            "lineCount": {
+              "type": "integer"
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "exitCode": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stdoutTail": {
+              "type": "string"
+            },
+            "stderrTail": {
+              "type": "string"
+            },
+            "pid": {
+              "type": "integer"
+            },
+            "alive": {
+              "type": "boolean"
+            },
+            "ms": {
+              "type": "integer"
+            }
+          }
+        },
+        "unlessLast": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "exists": {
+              "type": "boolean"
+            },
+            "lineCount": {
+              "type": "integer"
+            },
+            "bytes": {
+              "type": "integer"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "exitCode": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stdoutTail": {
+              "type": "string"
+            },
+            "stderrTail": {
+              "type": "string"
+            },
+            "pid": {
+              "type": "integer"
+            },
+            "alive": {
+              "type": "boolean"
+            },
+            "ms": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-web-search",
+    "name": "web_search",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "1–10 search queries; their results are merged."
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default."
+        }
+      },
+      "required": ["queries"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources", "truncated"],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "publishedAt": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+]

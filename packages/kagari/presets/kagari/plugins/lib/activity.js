@@ -1,7 +1,7 @@
 /**
  * Lightweight session-log peek shared by the list projection.
  *
- * `list` shows a one-line activity/usage brief per child. The fold keeps only
+ * `list_agents` shows a one-line activity/usage brief per child. The fold keeps only
  * facts: last event time, context peak from assistant usage, output tokens, and
  * the newest AgentPort turn-activity kind (the only mid-turn liveness record).
  */

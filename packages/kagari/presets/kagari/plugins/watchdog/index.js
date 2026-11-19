@@ -1,34 +1,23 @@
 /**
- * `kagari-watchdog` — one preset row for the job, subagent, progress, and
- * stalled-turn watchdog policies.
+/**
+ * `kagari-watchdog` — one preset row for the job and stalled-turn policies.
  *
- * The policies stay separate modules because their observations differ; the
- * core owns the single composition point and forwards each policy's config.
- * The job and subagent policies are capped at a ten-minute notification gap;
- * longer observation belongs to an explicit monitor/scheduler policy. The
- * stalled policy reports one turn that stopped making progress; it can attempt
- * the cooperative cancel and record it, but it cannot end the turn.
+ * The subagent reminder and the progress heartbeat are gone: the turn guard
+ * holds a parent that still has running children, and the settlement notice
+ * carries the result, so a second observer of the same child only repeats what
+ * the host already delivers. What stays here observes work the host does not
+ * narrate: background jobs, and a turn that stopped appending records.
  */
 
 import { apply as applyJob, inject as jobInject, name as jobName } from "../job-watchdog/index.js";
-import {
-  apply as applyProgress,
-  inject as progressInject,
-  name as progressName,
-} from "../heartbeat/index.js";
 import { apply as applyStalled, inject as stalledInject, name as stalledName } from "./stalled.js";
-import {
-  apply as applySubagent,
-  inject as subagentInject,
-  name as subagentName,
-} from "./subagent.js";
 
 export const name = "kagari-watchdog";
 
 /**
  * Mount the watchdog policies as child plugins.
  * @param ctx - preset context.
- * @param config - per-policy config: `job`, `subagent`, `progress`, `stalled`.
+ * @param config - `job` and `stalled` policy config plus `tickMs`.
  */
 export async function apply(ctx, config = {}) {
   const policies = [];
@@ -43,8 +32,9 @@ export async function apply(ctx, config = {}) {
     });
   };
   await mount(jobName, jobInject, applyJob, config.job ?? {});
-  await mount(subagentName, subagentInject, applySubagent, config.subagent ?? {});
-  await mount(progressName, progressInject, applyProgress, config.progress ?? {});
+  // The stalled policy is main's own addition and stays: it covers a turn that
+  // never ends, which the turn guard cannot (the guard only refuses to leave a
+  // turn while children run).
   await mount(stalledName, stalledInject, applyStalled, config.stalled ?? {});
   const tickMs = config.tickMs ?? 15_000;
   const timer = setInterval(() => {

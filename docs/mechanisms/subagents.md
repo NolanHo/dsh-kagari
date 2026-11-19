@@ -17,45 +17,47 @@ child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、�
 
 ## 调度操作
 
-| 操作            | 角色                                                   |
-| --------------- | ------------------------------------------------------ |
-| `spawn`         | 创建 child Session 并投递首条消息；可绑定 Team task    |
-| `send_message`  | 按 durable id 给已有 child 发消息                      |
-| `subagent_read` | 返回 terminal fact 和结束原文；可以阻塞等待 settlement |
-| `interrupt`     | 取消当前 turn，可选择保留排队输入                      |
-| `list`          | 枚举 child 和未收割的 settlement                       |
+工具清单与一句话职责在 [包的 README](../../packages/kagari/README.md)（模型面的唯一 home）；本节只讲它们背后的机制。
 
-`spawn` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递。
+`subagent` 立即返回。Settlement notice 推给 parent，带着 child 的收尾原文；要阻塞到某个 child 结束，parent 调用 `wait_agent`，它只回状态，不回原文。回合守卫让 parent 在还有直属子代理在跑时收不了工，所以正常流程里「通知到达时父会话不在」这个窗口不会出现。
+
+wake 与心跳在 2026-11-19 被删除：守卫让父会话保持在 turn 里，结算 notice 又是唯一的内容通道，第二套观察器只会重复宿主已经交付的东西。删除前记下的边界是：
+
+- 宿主与 kagari 都**没有**「释放空闲会话」的实现——在宿主仓的 agent / session / web 三个目录与 kagari 全仓都搜不到 evict / idle-ttl / reap；空闲会话的 Agent 一直在；
+- 因此 wake 只在「结算已由**本进程**观测到（账本有记录）但父会话当时未物化」时生效，例如头less composition 或会话尚未被打开；
+- 进程重启救不回来：本地子会话随进程消失，外部子会话的结算也不会被新进程观测；
+- 已归档会话拒绝唤醒投递（宿主 session controller 的 archived-session gate）。
+
+（wake 与心跳已于 2026-11-19 删除，本文的这一节只记录当时的边界。）
 
 ## Team 任务绑定
 
-开启 Agent Teams 后，Lead 可以给 `spawn` 传 `task_id`：
+原生 `subagent` 没有 `task_id` 参数，绑定因此是两步：
 
 ```text
-spawn({ prompt, task_id })
+team_task_create(...) → subagent({ prompt, role }) → team_task_update(reassign, owner: <返回的名字>)
 ```
 
-绑定不是自动生命周期同步，而是一次受控的 handoff：
-
-- 只有 Team Lead 能绑定；
-- 任务必须 `pending`、`ready`、无 owner；
-- kagari 校验成功后才创建 child，并将其 `reassign` 给 child；
+- 先建任务，再派发；派发返回 child 的名字（native 子会话另有 durable id）；
+- 只有 Team Lead 能 reassign；
+- 两步之间有一小段「child 在跑、任务无 owner」的窗口，由纪律文本（紧接着 reassign）与回合守卫（父会话收不了工）共同兜住；
+- 外部 AgentPort 子会话没有 DSH Team 工具，所以只能由 Lead 代绑、代完成；
 - `complete` 仍要显式调用 `team_task_update`，settlement 不会自动完成任务。
 
-Team task 的完成和 `subagent_read` 的 settlement 是两套状态；任务板更新不会唤醒 child，也不会结束读取。详细生命周期见 [Agent Teams](teams.md)。
+Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；任务板更新不会唤醒 child，也不会结束等待。详细生命周期见 [Agent Teams](teams.md)。
 
 ## Role 与 dispatch
 
-Role 提供 prompt 文本、model alias 和 channel。无 role 的 `spawn` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
+Role 提供 prompt 文本、model alias 和 channel。无 role 的 `subagent` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
 
-## 观察
+## 观察与收工
 
-- completion notice：宿主 settlement 路径，terminal fact；
-- `watchdog:subagent`：parent turn 结束时 direct child 仍在 running，60 秒后发一条聚合提醒，要求调用阻塞的 `subagent_read`；
+- completion notice：宿主 settlement 路径，terminal fact，也是子会话原文的唯一通道；
+- **周转守卫**（`kagari-turn-guard`，preset 行）：接宿主 `agent/turn-stopping`——父会话还有直属子代理在跑时，`agent.steer()` 一条通知点名这些 child 并指向 `wait_agent` / `interrupt_agent`，这一轮因此收不了工。**同一 turn 只推一次**，第二次仍然有 running 子代理就放行，避免卡死的子进程把父会话锁住；查询或注入失败一律 fail-open；
+- 判定「还在跑」两层：live Agent 的 `status`，以及目录行的 `activity`（AgentPort 外部子会话在轮次之间没有常驻 Agent，只能靠 activity）；
+- `watchdog:subagent`：同一件事的事后版本（父 turn 结束后 60 秒提醒）。守卫开启时它在 `cordis.patch.yml` 里关掉，两者不同时运行；
 - `watchdog:progress`：长 child 的低频事实通知，最长 10 分钟一次；
-- turn-end 提醒不会创建 scheduler。
-
-Turn-end policy 按 parent idle epoch 工作：一个 idle 周期最多一次提醒；read、settlement 或 parent 开下一轮都会取消它。
+- 提醒不会创建 scheduler。
 
 ## 外部产品
 

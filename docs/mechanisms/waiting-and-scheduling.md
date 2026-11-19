@@ -40,14 +40,14 @@ Schedule 会产生真实的未来 turn，必须写停止条件；否则目标消
 | 有界等待文件/进程/状态     | `wait_for`                               |
 | 知道 job 何时结束          | 宿主 completion notice                   |
 | 发现 stalled/遗忘的 job    | `watchdog:job`                           |
-| 等待 child settlement      | `subagent_read`                          |
+| 等待 child settlement      | `wait_agent`                             |
 | 提醒 parent child 还在运行 | `watchdog:subagent`                      |
 | 等待 Team 任务变成 ready   | 不要；任务板不是等待原语                 |
 | 收到 Team 任务更新通知     | 不会；需要动作时用 `send_message`        |
 | 每 5 分钟检查长外部任务    | `schedule_*` monitor                     |
 | 周期性轮询 job             | 不要；用 completion 或 scheduled monitor |
 
-Team 任务板是状态，不是 timer。`team_task_update` 不会产生 completion notice，也不会唤醒 owner；任务 ready 也不会启动 child。要等执行结果仍用 `subagent_read`，要驱动另一个成员仍用 `send_message`。
+Team 任务板是状态，不是 timer。`team_task_update` 不会产生 completion notice，也不会唤醒 owner；任务 ready 也不会启动 child。要等执行结果仍用 `wait_agent`，要驱动另一个成员仍用 `send_message`。
 
 ## 相关文档
 

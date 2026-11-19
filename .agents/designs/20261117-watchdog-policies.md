@@ -1,5 +1,7 @@
 # Watchdog 统一架构：job / subagent / monitor policies
 
+> 状态：2026-11-19 撤销。subagent watchdog 与 progress heartbeat 已删除（回合守卫接替前者，结算 notice 接替后者）；本文只作历史记录，路径不再有效。
+
 Status: core/job/subagent/progress implemented（2026-11-17）；monitor adapter pending
 
 ## 决策
@@ -170,8 +172,8 @@ policy 不直接调用 `followup`/`inject`，只返回 notice。
 
 - core：`packages/kagari/presets/kagari/plugins/watchdog/index.js`
 - job policy：`packages/kagari/presets/kagari/plugins/job-watchdog/index.js`，模型入口 `watchdog`
-- subagent policy：`packages/kagari/presets/kagari/plugins/watchdog/subagent.js`
-- progress policy：`packages/kagari/presets/kagari/plugins/heartbeat/index.js`
+- subagent policy：watchdog 的 subagent 策略（已删除）
+- progress policy：progress heartbeat 插件（已删除）
 - preset 只保留 `kagari-watchdog` 一行；单独 job-watchdog/heartbeat 行已删除
 - monitor policy 尚未实装；它仍由显式 scheduler 承担
 

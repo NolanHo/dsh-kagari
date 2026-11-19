@@ -1,7 +1,7 @@
 /**
  * KAGARI browser presentation: elapsed timers for the blocking wait tools.
  *
- * `wait_for` and `subagent_read` use their own keyed Tool views. `job_output`
+ * `wait_for` and `wait_agent` use their own keyed Tool views. `job_output`
  * keeps the Host's card and receives a timer from a DOM decorator, because its
  * keyed cell is already occupied and no public row component exists to wrap.
  * The decorator falls back to the untouched Host card with a console warning
@@ -14,40 +14,15 @@ window.__ModuleLoader__.load({
     const React = require("react");
 
     const NS = "kagari.wait";
-    const ORDERS_NS = "kagari.orders";
-    const zhOrders = {
-      "view.orders": "工单",
-      "orders.empty": "本会话还没有工单。派发时带上 order 就会出现在这里。",
-      "orders.title": "工单",
-      "orders.open": "待派发",
-      "orders.working": "进行中",
-      "orders.blocked": "已阻塞",
-      "orders.done": "已完成",
-      "orders.aborted": "已取消",
-      "orders.risk": "风险",
-      "orders.comments": "评论",
-    };
-    const enOrders = {
-      "view.orders": "Orders",
-      "orders.empty": "No work orders in this session yet. Dispatch with an order to see one here.",
-      "orders.title": "Work orders",
-      "orders.open": "open",
-      "orders.working": "working",
-      "orders.blocked": "blocked",
-      "orders.done": "done",
-      "orders.aborted": "aborted",
-      "orders.risk": "risk",
-      "orders.comments": "comments",
-    };
     const WAIT_LIMIT_MS = 60_000;
-    const SUBAGENT_READ_LIMIT_MS = 600_000;
+    const WAIT_AGENT_LIMIT_MS = 3_600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
     const JOB_TOOL = "job_output";
 
     const zh = {
       waitFor: "等待",
-      read: "读取",
+      wait: "等待",
       subagents: "个子会话",
       result: "结果",
       waiting: "等待中",
@@ -55,7 +30,7 @@ window.__ModuleLoader__.load({
     };
     const en = {
       waitFor: "Wait for",
-      read: "Read",
+      wait: "Wait for",
       subagents: "subagent(s)",
       result: "Result",
       waiting: "Waiting",
@@ -111,9 +86,9 @@ window.__ModuleLoader__.load({
 
     function waitLimit(toolName, args, hasArguments) {
       if (!hasArguments) return undefined;
-      if (toolName !== "wait_for" && toolName !== "subagent_read") return undefined;
+      if (toolName !== "wait_for" && toolName !== "wait_agent") return undefined;
       if (args.timeout_ms === 0) return undefined;
-      const limit = toolName === "subagent_read" ? SUBAGENT_READ_LIMIT_MS : WAIT_LIMIT_MS;
+      const limit = toolName === "wait_agent" ? WAIT_AGENT_LIMIT_MS : WAIT_LIMIT_MS;
       return typeof args.timeout_ms === "number" &&
         Number.isFinite(args.timeout_ms) &&
         args.timeout_ms > 0
@@ -167,9 +142,13 @@ window.__ModuleLoader__.load({
         const detail = conditionDetail(condition);
         return `${translated(t, "waitFor")} ${kind}${detail === "" ? "" : `: ${detail}`}`;
       }
-      if (toolName === "subagent_read") {
-        const count = Array.isArray(args.subagent_ids) ? args.subagent_ids.length : 0;
-        return `${translated(t, "read")} ${count} ${translated(t, "subagents")}`;
+      if (toolName === "wait_agent") {
+        const count = Array.isArray(args.agent_id)
+          ? args.agent_id.length
+          : typeof args.agent_id === "string"
+            ? 1
+            : 0;
+        return `${translated(t, "wait")} ${count} ${translated(t, "subagents")}`;
       }
       return toolName;
     }
@@ -196,7 +175,7 @@ window.__ModuleLoader__.load({
       const hasArguments = callArguments(block) !== "";
       const startedAt = startedAtOf(block);
       const endedAt = "kind" in block ? block.time : undefined;
-      const waiting = !(toolName === "subagent_read" && args.peek === true);
+      const waiting = true;
       const limit = waiting ? waitLimit(toolName, args, hasArguments) : undefined;
       const output = resultText(block);
       return React.createElement(
@@ -480,262 +459,17 @@ window.__ModuleLoader__.load({
       };
     }
 
-    /**
-     * Rebuild the orders a session's log carries. The client cannot read the
-     * plugin's files, so the conversation's own tool traffic is the source:
-     * a `spawn` call carrying an inline order, the result that names its id,
-     * comments, and `order_list` snapshots.
-     * @param {readonly any[]} entries - session event entries.
-     * @returns {ReadonlyArray<any>}
-     */
-    function buildOrders(entries) {
-      /** @type {Map<string, any>} */
-      const orders = new Map();
-      /** @type {Map<string, any>} */
-      const pendingByCall = new Map();
-      const parse = (text) => {
-        try {
-          return JSON.parse(text);
-        } catch {
-          return undefined;
-        }
-      };
-      const textOfMessage = (message) => {
-        const content = message?.content;
-        if (!Array.isArray(content)) return "";
-        return content
-          .filter((block) => block?.type === "text" && typeof block.text === "string")
-          .map((block) => block.text)
-          .join("\n");
-      };
-      for (const entry of entries) {
-        if (entry?.type !== "event") continue;
-        const event = entry.event;
-        if (event?.type === "tool/call") {
-          const name = event.data?.name;
-          const args = parse(event.data?.arguments ?? "{}") ?? {};
-          if (name === "spawn" && args.order !== null && typeof args.order === "object") {
-            const placeholder = {
-              id: event.data.callId,
-              goal: String(args.order.goal ?? ""),
-              risk: String(args.order.risk ?? ""),
-              state: "open",
-              comments: [],
-              startedAt: event.time,
-            };
-            pendingByCall.set(event.data.callId, placeholder);
-            orders.set(placeholder.id, placeholder);
-            continue;
-          }
-          if (name === "order_comment" && typeof args.order_id === "string") {
-            const order = orders.get(args.order_id);
-            if (order !== undefined) {
-              order.comments.push({
-                kind: String(args.kind ?? "note"),
-                body: String(args.body ?? ""),
-              });
-            }
-            continue;
-          }
-          if (name === "order_state" && typeof args.order_id === "string") {
-            const order = orders.get(args.order_id);
-            if (order !== undefined && typeof args.action === "string") {
-              order.state =
-                args.action === "abort"
-                  ? "aborted"
-                  : args.action === "block"
-                    ? "blocked"
-                    : "working";
-            }
-            continue;
-          }
-          if (name === "spawn" && typeof args.order_id === "string") {
-            const order = orders.get(args.order_id);
-            if (order !== undefined) order.state = "working";
-            continue;
-          }
-          continue;
-        }
-        if (event?.type !== "tool/result") continue;
-        const message = event.data?.message;
-        const callId = message?.callId;
-        if (typeof callId !== "string") continue;
-        const text = textOfMessage(message);
-        const call = pendingByCall.get(callId);
-        if (call !== undefined) {
-          const result = parse(text);
-          if (result !== null && typeof result === "object" && typeof result.orderId === "string") {
-            orders.delete(call.id);
-            call.id = result.orderId;
-            if (typeof result.orderState === "string") call.state = result.orderState;
-            orders.set(call.id, call);
-          }
-          pendingByCall.delete(callId);
-          continue;
-        }
-        const listed = parse(text);
-        if (listed !== null && typeof listed === "object" && Array.isArray(listed.orders)) {
-          for (const row of listed.orders) {
-            if (row === null || typeof row !== "object" || typeof row.id !== "string") continue;
-            const existing = orders.get(row.id) ?? { id: row.id, comments: [] };
-            orders.set(row.id, {
-              ...existing,
-              goal: String(row.goal ?? existing.goal ?? ""),
-              risk: String(row.risk ?? existing.risk ?? ""),
-              state: String(row.state ?? existing.state ?? "open"),
-              unread: Number(row.unread ?? 0),
-              ...(Array.isArray(row.acceptance) ? { acceptance: row.acceptance.map(String) } : {}),
-              ...(typeof row.verdict === "string" ? { verdict: row.verdict } : {}),
-              comments: Array.isArray(row.comments)
-                ? row.comments.map((comment) => ({
-                    kind: String(comment.kind ?? "note"),
-                    body: String(comment.body ?? ""),
-                  }))
-                : existing.comments,
-            });
-          }
-        }
-      }
-      return [...orders.values()];
-    }
-
-    /**
-     * The read-only orders view. It polls the session's event source because the
-     * plugin's own state lives in files the browser cannot reach.
-     * @param {{ sessionId: string, sessions: any, t: (key: string) => string }} props
-     */
-    function OrdersView(props) {
-      const { sessionId, sessions, t } = props;
-      const React = require("react");
-      const [rows, setRows] = React.useState([]);
-      React.useEffect(() => {
-        const read = () => {
-          try {
-            const binding = sessions?.binding?.(sessionId);
-            const entries = binding?.eventSource?.getSnapshot?.().entries;
-            setRows(Array.isArray(entries) ? buildOrders(entries) : []);
-          } catch {
-            setRows([]);
-          }
-        };
-        read();
-        const timer = setInterval(read, 1500);
-        return () => clearInterval(timer);
-      }, [sessionId, sessions]);
-      if (rows.length === 0) {
-        return React.createElement(
-          "div",
-          { style: { padding: "16px", opacity: 0.7, fontSize: "13px" } },
-          t("orders.empty"),
-        );
-      }
-      return React.createElement(
-        "div",
-        { style: { padding: "12px 16px", display: "grid", gap: "10px" } },
-        React.createElement(
-          "div",
-          { style: { fontSize: "13px", opacity: 0.7 } },
-          t("orders.title"),
-        ),
-        ...rows.map((row) =>
-          React.createElement(
-            "div",
-            {
-              key: row.id,
-              style: {
-                border: "1px solid rgba(127,127,127,0.25)",
-                borderRadius: "8px",
-                padding: "10px 12px",
-                display: "grid",
-                gap: "6px",
-              },
-            },
-            React.createElement(
-              "div",
-              { style: { display: "flex", gap: "8px", alignItems: "baseline" } },
-              React.createElement("code", { style: { fontSize: "12px" } }, row.id),
-              React.createElement(
-                "span",
-                { style: { fontSize: "12px", fontWeight: 600 } },
-                t(`orders.${row.state}`) ?? row.state,
-              ),
-              row.risk === ""
-                ? null
-                : React.createElement(
-                    "span",
-                    { style: { fontSize: "11px", opacity: 0.7 } },
-                    `${t("orders.risk")}: ${row.risk}`,
-                  ),
-            ),
-            React.createElement("div", { style: { fontSize: "13px" } }, row.goal),
-            row.verdict === undefined
-              ? null
-              : React.createElement(
-                  "div",
-                  { style: { fontSize: "12px", opacity: 0.8 } },
-                  `verdict: ${row.verdict}`,
-                ),
-            (row.acceptance ?? []).length === 0
-              ? null
-              : React.createElement(
-                  "div",
-                  { style: { fontSize: "12px", opacity: 0.85, display: "grid", gap: "2px" } },
-                  ...row.acceptance.map((line, index) =>
-                    React.createElement("div", { key: `${row.id}-a${index}` }, `• ${line}`),
-                  ),
-                ),
-            row.comments.length === 0
-              ? null
-              : React.createElement(
-                  "div",
-                  { style: { fontSize: "12px", opacity: 0.8, display: "grid", gap: "2px" } },
-                  ...row.comments
-                    .slice(-5)
-                    .map((comment, index) =>
-                      React.createElement(
-                        "div",
-                        { key: `${row.id}-c${index}` },
-                        `[${comment.kind}] ${comment.body}`,
-                      ),
-                    ),
-                ),
-          ),
-        ),
-      );
-    }
-
     return {
       inject: ["slots", "locale", "sessions"],
-      __viewModel: { buildOrders },
       apply(ctx) {
         installStyles();
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
-        // Work orders: a read-only view beside the conversation, derived from
-        // the session's own tool traffic (the plugin's files are host-side).
-        ctx.effect(
-          () => ctx.locale.register(ORDERS_NS, { zh: zhOrders, en: enOrders }),
-          "kagari: orders locale",
-        );
-        const tOrders = ctx.locale.bind(ORDERS_NS);
-        ctx.slots.inject("conversation.view", () =>
-          ctx.slots.register(
-            {
-              name: "conversation.view",
-              id: "kagari-orders",
-              order: 40,
-              locale: ORDERS_NS,
-              label: () => tOrders("view.orders"),
-              inject: (sessionId) => ({ sessionId, sessions: ctx.sessions, t: tOrders }),
-            },
-            OrdersView,
-          ),
-        );
         ctx.slots.inject("tool.call.toolview", () =>
           ctx.slots.register({ name: "tool.call.toolview", key: "wait_for", locale: NS }, WaitRow),
         );
         ctx.slots.inject("tool.call.toolview", () =>
           ctx.slots.register(
-            { name: "tool.call.toolview", key: "subagent_read", locale: NS },
+            { name: "tool.call.toolview", key: "wait_agent", locale: NS },
             WaitRow,
           ),
         );

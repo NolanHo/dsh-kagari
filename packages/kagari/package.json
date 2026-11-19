@@ -21,7 +21,7 @@
   "main": "src/index.js",
   "exports": {
     ".": "./src/index.js",
-    "./wake-supervisor": "./src/wake-supervisor.js",
+    "./watchdog": "./presets/kagari/plugins/watchdog/index.js",
     "./client": "./client.js",
     "./package.json": "./package.json"
   },

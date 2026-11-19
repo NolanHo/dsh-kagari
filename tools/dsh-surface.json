@@ -124,6 +124,7 @@
     "agent/inbox/inserted",
     "agent/pre-step",
     "agent/status",
+    "agent/turn-stopping",
     "session/event",
     "subagent/end",
     "subagent/start",

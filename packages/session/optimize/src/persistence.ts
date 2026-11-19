@@ -140,6 +140,12 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const signal = options?.signal;
     signal?.throwIfAborted?.();
     if (state.rows === undefined) loadIndex(settings.indexPath, state);
+    // A live host calls list on every sidebar refresh. Walk the corpus at most
+    // once per window; live Sessions are overlaid by the query provider, and
+    // cold artifacts change only when another writer appends.
+    if (state.catalogCheckedAt !== undefined && Date.now() - state.catalogCheckedAt < 5_000) {
+      return catalogRows(settings.indexPath, state, options?.includeSubagents ?? true);
+    }
     const walked = scanCorpus(settings.corpusRoot, signal);
     const cachedIdentities = state.identities ?? new Map();
     if (cachedIdentities.size !== walked.size) return undefined;

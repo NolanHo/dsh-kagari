@@ -2,11 +2,11 @@
 #
 # kagari treats the Session as the durable source of truth. The model-facing
 # surface is the scheduler's five operations, all owned by this repo:
-#   spawn          -> kagari spawn (delivery parent; one settlement notice)
+#   subagent       -> kagari spawn (delivery parent; one settlement notice)
 #   send_message   -> kagari control
-#   read           -> kagari subagent_read
-#   interrupt      -> kagari interrupt (keepInbox)
-#   list           -> kagari list (children / descendants)
+#   wait_agent     -> kagari agent-wait
+#   interrupt_agent-> kagari spawn (keepInbox)
+#   list_agents    -> kagari control (children / descendants)
 #
 # Everything that DSH already ships (session log/replay, inbox, compaction,
 # jobs, skills, subagent providers) is composed from official rows. Behavior
@@ -28,7 +28,7 @@
       needed. Deliver facts and verbatim output, not summaries of other
       agents' conclusions.
       Model dispatch: default reviewer/consult to gpt-6.1-sol.
-      Spawn modes: named role, or role-less spawn({ prompt, model? }). A
+      Spawn modes: named role, or role-less subagent({ prompt, model? }). A
       role's model is a default; override it with any same-backend alias
       unless the role declares allowedModels. The role backend is fixed;
       use role-less spawn or a separate role for another backend.
@@ -177,7 +177,7 @@
     providerPreference: [agentport, native]
     allowNative: true
     # Default wait posture rendered by kagari-discipline. It selects prompt
-    # wording only: spawn still returns immediately, and subagent_read stays an
+    # wording only: spawn still returns immediately, and wait_agent stays an
     # explicit call. No tool schema or behavior reads this value.
     delegation:
       waitByDefault: true
@@ -207,7 +207,7 @@
     # with a model it never reported. `allowedModels` limits which aliases a
     # caller may pass for that role; every entry must resolve to the role
     # backend and the role's default model must be listed.
-    # The generic `spawn({ prompt })` covers the old general/subagent carrier.
+    # The generic `subagent({ prompt })` covers the old general/subagent carrier.
     rolesRoot: ../../../../../nolanho-harness
     roles:
       researcher:
@@ -266,35 +266,6 @@
         source: subagents/lark
         channel: system
         cwd: /root/.dsh/lark-agent
-        skillFilter:
-          allow:
-            - lark-shared
-            - lark-doc
-            - lark-wiki
-            - lark-markdown
-            - lark-drive
-            - lark-sheets
-            - lark-base
-            - lark-slides
-            - lark-whiteboard
-            - lark-vc
-            - lark-vc-agent
-            - lark-minutes
-            - lark-note
-            - lark-calendar
-            - lark-mail
-            - lark-im
-            - lark-task
-            - lark-okr
-            - lark-approval
-            - lark-contact
-            - lark-attendance
-            - lark-event
-            - lark-apps
-            - lark-openapi-explorer
-            - lark-skill-maker
-            - lark-workflow-meeting-summary
-            - lark-workflow-standup-report
         description: 飞书域执行者——所有 Lark/飞书操作经 lark-cli 完成
       roundtable:
         source: skills/collective-intel/SKILL.md
@@ -305,14 +276,17 @@
 - id: kagari-control
   name: ./plugins/control/index.js
 
-- id: kagari-orders
-  name: ./plugins/orders/index.js
+- id: kagari-agent-wait
+  name: ./plugins/agent-wait/index.js
 
-- id: kagari-read
-  name: ./plugins/read/index.js
-
-- id: kagari-wake
-  name: ./plugins/wake/index.js
+# 回合守卫：还有直属子代理在跑时，父会话这一轮收不了工。它取代了宿主行的
+# subagent watchdog（60 秒后提醒）；在 cordis.patch.yml 里那一项已关掉，
+# 想换回去就把这里 enabled 置 false，再打开那边的 subagent.enabled。
+- id: kagari-turn-guard
+  name: ./plugins/turn-guard/index.js
+  config:
+    enabled: true
+    maxChildrenInNotice: 8
 
 - id: kagari-runner
   name: ./plugins/runner/index.js
@@ -337,25 +311,16 @@
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
   config:
-    # One watchdog core with separate policies. Job and subagent notices are
-    # capped at a 10m gap; longer observation belongs to an explicit
-    # monitor/scheduler policy. The stalled policy is outside that cap by
-    # design: its subject is a long silence, so `stallMs: 0` is its off switch.
+    # 中文：观察宿主不叙述的那部分。subagent 提醒与 progress 心跳已删除（回合守卫与
+    # 结算 notice 接替）；stalled 策略保留——它管的是一个永远结束不了的 turn，
+    # 那正是守卫管不到的一类（守卫只管「还有 child 在跑时不许收工」）。
     job:
       quietMs: 90000
       durationMs: 600000
       attentionFloorMs: 600000
-    subagent:
-      graceMs: 60000
-      tickMs: 15000
-    progress:
-      firstIntervalMs: 600000
-      intervalMs: 600000
-      quietMs: 600000
     stalled:
       stallMs: 900000
       escalateMs: 60000
-
 # ── workflows and ralph ─────────────────────────────────────────────────────
 
 # The PTC backend provides the workflow engine and the two tools resolve it.

@@ -61,13 +61,13 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 命令准入         | forbidden 直接拒跑；held 注册成 job 等释放；判定同时供等待探针复用                                                                                    |
 | Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                    |
-| 心跳与结算       | 长时间子会话定期报事实；结算有持久账本兜底，通知丢了也会送达；父会话未物化时由宿主行恢复它并唤醒                                                      |
+| 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                           |
 | 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                         |
 | 脚本执行         | 本地前台走 direct local，不落 shellout state；后台进 runner/jobs；python/node inline code 仍落 scratch                                                |
 | 远程执行         | `shell` / `python` / `node` 的 `host` 参数；单脚本自动上传，目录/工作区由 agent 显式同步；长跑可进 jobs                                               |
 | Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
 | 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文            |
-| Workflow / Ralph | 两者都以 `spawn` 作为 provider                                                                                                                        |
+| Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                     |
 | 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                    |
 | 技能             | 只暴露目录与按需加载；正文在 harness 仓库                                                                                                             |
 
@@ -78,7 +78,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
 | ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-constitution` + `kagari-discipline` + `delegation.waitByDefault`    |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission、wake 账本                                  |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission                                             |
 | 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
 | 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
 
@@ -100,16 +100,16 @@ flowchart TB
 
 ## 模型面
 
-| 操作            | 一句话                                                                                                           |
-| --------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `spawn`         | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                        |
-| `send_message`  | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                   |
-| `subagent_read` | 等到任一目标结算，返回终态与子会话自己的原文；也可以显式阻塞等待                                                 |
-| `interrupt`     | 中止当前回合并保留队列，会话仍可寻址                                                                             |
-| `list`          | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                    |
-| `wait_for`      | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
+| 操作              | 一句话                                                                                                                      |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `subagent`        | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                                   |
+| `send_message`    | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                              |
+| `wait_agent`      | 阻塞到任一目标结束，每个 child 一行状态（`done` / `timed_out` / `not_started` / `ended_earlier` / `unconfirmed`）；不回原文 |
+| `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                                        |
+| `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                               |
+| `wait_for`        | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误            |
 
-结算重复时以收割为准：当 `subagent_read` 真正返回某个 child，它那条重复的宿主通知会被移除。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
+子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
 
 ## 宪法层
 
@@ -130,34 +130,34 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 ## 调度准则
 
-- **异步优先**：派完继续做不依赖它的事；真依赖结果时才 `subagent_read` / `job_output`。
+- **异步优先**：派完继续做不依赖它的事；真依赖结果时才 `wait_agent` / `job_output`。
 - **不轮询**：外部状态交给 `wait_for`；`sleep N` + 探针循环、重复后台命令都是错的等待方式。
 - **按事实交付**：子会话的原文就是事实；不把别的 agent 的结论当成自己的观察。
 - **派活用五段 brief**：`GLOBAL GOAL / ACCEPTANCE / CONSTRAINTS / SCOPE / INTERACTION`；歧义、与全局目标冲突或需要扩大范围时，用 `send_message` 报 `QUESTION:` / `CONFLICT:`，不静默猜。
 - **独立才并行**：先经你手塑形的结果没有价值——测试先行、子代理审查、调研侦察永远单独跑；不同模块的编写可以与自己并行。
 - **会话复用优先**：同一 workspace 的后续任务，优先 `send_message` 复用已结算的会话。
-- **中断是唯一的带外动作**：消息在步边界消费，`interrupt` 立即生效且会话仍可寻址。
+- **中断是唯一的带外动作**：消息在步边界消费，`interrupt_agent` 立即生效且会话仍可寻址。
 
-等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`spawn` 仍立即返回，`subagent_read` 仍是显式调用。
+等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`subagent` 仍立即返回，`wait_agent` 仍是显式调用。
 
-长等待工具在 Web 里显示 elapsed：`wait_for` / `subagent_read` 由 KAGARI client toolview 渲染，`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
+长等待工具在 Web 里显示 elapsed：`wait_for` / `wait_agent` 由 KAGARI client toolview 渲染，`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
 
-`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`subagent_read` 的默认和上限为 600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
+`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
 
-DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则作为 `kagari-discipline` 的条件段落。根会话开启 Team 时，这段规则和普通调度纪律一起组装，并覆盖 base bundle 的通用 Team 提示；Team 关闭时整段不出现。规则使用 KAGARI 的 `spawn` / `send_message` / `subagent_read` / `interrupt` / `list` 工具面。
+DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则作为 `kagari-discipline` 的条件段落。根会话开启 Team 时，这段规则和普通调度纪律一起组装，并覆盖 base bundle 的通用 Team 提示；Team 关闭时整段不出现。规则使用 kagari 的 `subagent` / `send_message` / `wait_agent` / `interrupt_agent` / `list_agents` 工具面——与 DSH 原生词汇一致。
 
 两者职责不重叠：
 
 - KAGARI 负责子会话生命周期、结算送达和结果收割。
 - Team 负责任务的 owner、依赖、状态和共享视图。
-- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `subagent_read` / `wait_for`。
+- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `wait_agent` / `wait_for`。
 - Team 假设成员共享工作目录；KAGARI 允许不同 `cwd` 或 AgentPort 远端会话，`writeScopes` 仍只是提示，不是文件锁。
 - `worklog.md` 仍是 append-only 的长期审计；任务板是实时协调视图，不替代 worklog。
 - compaction 会通过 `kagari-team-compaction` 把 active tasks 注入摘要；压缩后仍应调用 `team_task_list` 读取最新 revision。
 
-Lead 用 `spawn({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGARI 校验后创建 child，并把任务 reassign 给该 child。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与收割，Team 只负责分工和进度；任务完成后仍用 `subagent_read` 取结果。
+Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_task_update(reassign)` 绑定；两步之间的窗口由纪律与回合守卫兜住。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与等待，Team 只负责分工和进度；子会话的原话随 settlement notice 到达。
 
 ## 随包技能
 
@@ -167,38 +167,22 @@ Lead 用 `spawn({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGA
 - 排名 600，与内置技能同级：项目内的技能（rank 更低）仍然优先，用户的 `~/.dsh/skills` 不会覆盖它。
 - 当前随包的是 `dev-sop`：薄路由（问题分类、三档路由、执行纪律、独立性下限、领域选择器）+ 领域包（`implement/` 9 份、`verify/` 2 份）。入口正文控制在 8 KB 以内，细节按需加载。
 
-新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——`list` 会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
+新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——技能目录会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
 
-## 工单
+## 派发与任务板
 
-派发是一个信封，不是一段自由文本。`spawn` 接受 `order`（内联）或 `order_id`（已有），两者互斥；没有订单的派发会被拒绝，并回一句最小模板。
+派发是一次 `subagent` 调用：role 决定 persona 与后端，工具把 persona 拼在 prompt 前面，子会话结束时的结算 notice 带回它的原话。工单信封已撤销（2026-11-19）——它要求「声明即执行」，而 `acceptance.verify` 从未被执行过，留着只会给出一张看起来很严的假闸门。
 
-最小字段：`goal`、`acceptance`（每条带可执行的 `verify`：`command` / `grep` / `diff` / `repro`）、`writeSet`（空数组表示只读）、`risk`（`low` / `normal` / `high`，决定要几张独立审查）。
+组织状态交给宿主 Agent Teams，绑定分两步：先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_task_update(reassign)`；完成由 Lead 在收到结算后 `complete`。两步之间的窗口由纪律文本（派完立刻 reassign）与回合守卫（父会话带着在途子代理收不了工）共同兜住。
 
-子会话收到的第一段 prompt 是身份卡：订单号与 revision、解析后的 role 与 model、目标、逐条验收、可写前缀、上下游、`taskId`、上报口、未读评论数，以及必须回报的 `{"status","commit","verification","open","decisions"}`。
-
-工具面：
-
-| 工具                  | 用途                                                                 |
-| --------------------- | -------------------------------------------------------------------- |
-| `spawn({ order })`    | 一次完成建单、派发、身份卡注入                                       |
-| `spawn({ order_id })` | 派发一张已存在的 `open` 订单                                         |
-| `order_list`          | 本会话订单、状态、最近评论、未读数                                   |
-| `order_comment`       | 追加 `note` / `question` / `answer`；子会话用身份卡里的 `order_file` |
-| `order_state`         | 派发者 `abort` / `block` / `unblock`                                 |
-
-状态只有五个：`open`、`working`、`blocked`、`done`、`aborted`。闸门只有两道：派发前校验订单，结算时校验报告——无报告、或 `complete` 却没有 `verification`，订单留在 `working` 并记一条 `event`。`risk` 决定审查数量：`low` 不需要独立审查，`normal` 两轴，`high` 再加一个读不到两轴结论的证伪席；最后一张审查单落地时被审订单自动完成。
-
-存储是 kagari 自己的：`$DSH_HOME/kagari/orders/<sessionId>/<orderId>.json`，一单一文件、原子写。预设插件无法追加宿主的 `plugin:` 记录（宿主的 session 包不在本仓库的依赖里，且调用方受限），所以订单不写进会话日志。Web 的「工单」视图因此从会话自己的工具流量重建订单，只读，不提供写入口。
-
-写集不做写入拦截：`bash` 与外部 AgentPort 子会话都能绕过文件工具，拦了只是看起来像闸门。越界靠交付时的 `git diff` 记录暴露，由审查者判断。
+等待只有一个工具：`wait_agent`，只回状态不回原文；`interrupt_agent` 是唯一带外动作。
 
 ## 审查与模型
 
-- 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`spawn` 回报解析后的三元组。
+- 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`subagent` 回报解析后的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
-- 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`spawn` 不因此失败。external 角色的渲染不变：它经 AgentPort 运行信封的 `systemPrompt` / `appendSystemPrompt` 传递，`channel: system` 对 external 仍被拒绝，因为外部子会话自己的 system prompt 不能被替换。
-- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`subagent_read` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
+- 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色的渲染不变：它经 AgentPort 运行信封的 `systemPrompt` / `appendSystemPrompt` 传递，`channel: system` 对 external 仍被拒绝，因为外部子会话自己的 system prompt 不能被替换。
+- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`wait_agent` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
 - 复杂或高风险变更不接受单模型批准：两塔并行、互不通气，收集后取并集与最严格结论；分歧本身是一条 finding。
 
 ## 安装
@@ -226,7 +210,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-wake-supervisor` 负责未物化父会话的自动恢复，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
+配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
 
 ## 依赖方向
 
@@ -240,12 +224,11 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 ## 边界与未实现
 
 - **续轮会先等后台任务**：better-goal 的驱动在准入下一轮之前等本会话的后台 job，最多 `jobWaitSeconds`（默认 2400 秒），超时后在续跑提示里点名任务要求收割；原生驱动没有这一步。与「异步优先」一致，代价是长任务期间续轮被推迟。
-- **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent；模型可以 `set`/`resume`，但 `pause` 和 `complete` 还会经过 kagari 的 fork review。`pause` 只允许用户侧依赖，`complete` 需要只读证据校验。`/go` 的授权仍由 kagari 的 notice 记录，是叙事，不是工具侧闸门。
+- **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent；模型可以 `set`/`resume`，但 `pause` 和 `complete` 还会经过 kagari 的 internal review。review 是一个 seeded、ephemeral 的 Agent，不写入 `subagent/catalog`；结果由调用方收取后立即 dispose。`pause` 只允许用户侧依赖，`complete` 需要只读证据校验。`/go` 的授权仍由 kagari 的 notice 记录，是叙事，不是工具侧闸门。
 - **既有 goal 的轮次上限会被压到 256**：`roundLimitMode: fixed` 下每次准入都解析成 256，原生时代显式设过更高 cap 的 goal 会被对齐到 256；已跑过 256 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
-- **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 fork review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
+- **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 internal review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
 - **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
 - **native 子会话没有 `appendSystem` 槽时会降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色保留独立通道，但 `channel: system` 仍被拒绝。
-- **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list(include='pending')` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。宿主对结算通知的去重记账也在这条宿主行上完成：会话即使之后切换到别的 preset，兜底唤醒也不会与已送达的通知重复。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
 - **目录 / retention / 并发 cursor 预算**：上游没有 kagari 需要的一等公民面。
 
