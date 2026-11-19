@@ -266,35 +266,6 @@
         source: subagents/lark
         channel: system
         cwd: /root/.dsh/lark-agent
-        skillFilter:
-          allow:
-            - lark-shared
-            - lark-doc
-            - lark-wiki
-            - lark-markdown
-            - lark-drive
-            - lark-sheets
-            - lark-base
-            - lark-slides
-            - lark-whiteboard
-            - lark-vc
-            - lark-vc-agent
-            - lark-minutes
-            - lark-note
-            - lark-calendar
-            - lark-mail
-            - lark-im
-            - lark-task
-            - lark-okr
-            - lark-approval
-            - lark-contact
-            - lark-attendance
-            - lark-event
-            - lark-apps
-            - lark-openapi-explorer
-            - lark-skill-maker
-            - lark-workflow-meeting-summary
-            - lark-workflow-standup-report
         description: 飞书域执行者——所有 Lark/飞书操作经 lark-cli 完成
       roundtable:
         source: skills/collective-intel/SKILL.md

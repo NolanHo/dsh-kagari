@@ -41,7 +41,7 @@ function harness(options = {}) {
   let childStatus = options.childStatus ?? "running";
   const childId = options.childId ?? "child-1";
   // The native host advertises the depth gate; a test may narrow it explicitly.
-  const capabilities = { depthLimit: true, skillFilter: true, ...options.capabilities };
+  const capabilities = { depthLimit: true, ...options.capabilities };
   const forkCapabilities = { depthLimit: true, ...options.forkCapabilities };
   const registered = options.registeredProviders ?? ["spawn", "fork", "agentport:codex"];
   const savedImages = [];
@@ -354,7 +354,6 @@ test("resolves a role into a user prompt and spawn defaults", async () => {
         cwd: "/review",
         preset: "review",
         description: "Reviewer",
-        skillFilter: { include: ["code-review"] },
       },
     },
   });
@@ -370,7 +369,6 @@ test("resolves a role into a user prompt and spawn defaults", async () => {
     model: "model-a",
     reasoningEffort: "high",
   });
-  assert.deepEqual(activation.request.skillFilter, { include: ["code-review"] });
   assert.deepEqual(activation.request.prompt, [
     { type: "text", text: "You are the reviewer.\n\nreview X" },
   ]);
@@ -501,7 +499,6 @@ test("spawns an external role through AgentPort prompt channels", async () => {
         prompt: "Role rules",
         backend: "agentport:codex",
         model: "remote-codex",
-        skillFilter: { allow: ["git-review"] },
       },
     },
   });
@@ -530,7 +527,6 @@ test("spawns an external role through AgentPort prompt channels", async () => {
   assert.equal("agentPreset" in activation.request, false);
   assert.equal("systemPrompt" in activation.request, false);
   assert.equal("appendSystemPrompt" in activation.request, false);
-  assert.equal("skillFilter" in activation.request, false);
 });
 
 test("external roles accept appendSystem and user channels; system fails loud", async () => {
@@ -728,7 +724,7 @@ test("passes an AgentPort harness suffix and rejects internal-only options", asy
           },
         },
       }),
-    /only support "skillFilter.allow"/,
+    /"skillFilter" was removed/,
   );
 });
 
@@ -1315,52 +1311,13 @@ test("provider detection rejects an unregistered native provider", async () => {
   );
 });
 
-test("native skills become skillFilter.allow and explicit skills override the role filter", async () => {
-  const h = harness({
-    roles: {
-      worker: { prompt: "r", channel: "user", skillFilter: { deny: ["secret"] } },
-    },
-  });
-  await h.tools.get("subagent").execute({ role: "worker", prompt: "task" }, exec());
-  assert.deepEqual(h.getActivation().request.skillFilter, { deny: ["secret"] });
-
-  await h.tools
-    .get("subagent")
-    .execute({ role: "worker", prompt: "task", skills: ["git-review"] }, exec());
-  assert.deepEqual(h.getActivation().request.skillFilter, { allow: ["git-review"] });
-
-  await h.tools.get("subagent").execute({ prompt: "task" }, exec());
-  assert.equal("skillFilter" in h.getActivation().request, false);
-});
-
-test("an external child rejects per-call tools and skills", async () => {
+test("the delegation tool exposes no per-call tool or skill narrowing", () => {
   const h = harness({ childId: "ext-child" });
-  await assert.rejects(
-    h.tools
-      .get("subagent")
-      .execute({ prompt: "task", model: "remote-codex", skills: ["git-review"] }, exec()),
-    /"skills" applies to native children only/,
-  );
-  // "tools" is not a parameter at all any more: an external CLI owns its own
-  // tool face, so there is nothing for the caller to narrow.
+  // An external CLI owns its own tool and skill face, and a native child
+  // inherits the preset's; neither can be narrowed per call.
   const schema = h.tools.get("subagent").parameters.properties;
   assert.equal("tools" in schema, false);
-});
-
-test("a role skillFilter stays out of the external envelope", async () => {
-  const h = harness({
-    childId: "ext-child",
-    roles: {
-      remote: {
-        prompt: "r",
-        model: "remote-codex",
-        channel: "user",
-        skillFilter: { allow: ["role-skill"] },
-      },
-    },
-  });
-  await h.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec());
-  assert.equal("skills" in h.getActivation().request.agentOptions.agentport, false);
+  assert.equal("skills" in schema, false);
 });
 
 test("external images travel as prompt content", async () => {
@@ -1433,10 +1390,6 @@ test("external mode and native images fail loud instead of being dropped", async
   await assert.rejects(
     native.tools.get("subagent").execute({ prompt: "task", images: ["/tmp/a.png"] }, exec()),
     /"images" is external-only/,
-  );
-  await assert.rejects(
-    native.tools.get("subagent").execute({ prompt: "task", skills: [] }, exec()),
-    /"skills" must be a non-empty array/,
   );
   await assert.rejects(
     native.tools.get("subagent").execute({ prompt: "task", images: [] }, exec()),

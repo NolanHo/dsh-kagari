@@ -765,13 +765,6 @@
           "enum": ["spawn", "fork"],
           "description": "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it."
         },
-        "skills": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Per-call skill allowlist for a native child (skillFilter.allow); overrides the role skillFilter. An external child rejects it: it runs its own CLI, so name the skill in the prompt to load it."
-        },
         "images": {
           "type": "array",
           "items": {

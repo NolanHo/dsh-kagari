@@ -2,7 +2,7 @@
  * Role registry for `kagari-spawn`.
  *
  * A role is kagari-owned strategy: prompt text, the prompt channel it renders
- * into, and the spawn defaults (model alias, cwd, preset, skill filter, depth).
+ * into, and the spawn defaults (model alias, cwd, preset, depth).
  * The role prompt is loaded once when the plugin applies; `subagent` renders it
  * into `user`, `system`, or `appendSystem` per role.
  *
@@ -231,13 +231,6 @@ export function loadRoles(raw, options = {}) {
     if (maxDepth !== undefined && (!Number.isSafeInteger(maxDepth) || maxDepth < 0)) {
       throw roleError(id, '"maxDepth" must be a non-negative safe integer');
     }
-    const skillFilter = spec.skillFilter;
-    if (
-      skillFilter !== undefined &&
-      (skillFilter === null || typeof skillFilter !== "object" || Array.isArray(skillFilter))
-    ) {
-      throw roleError(id, '"skillFilter" must be an object');
-    }
     if (externalRole && spec.preset !== undefined) {
       throw roleError(
         id,
@@ -247,8 +240,14 @@ export function loadRoles(raw, options = {}) {
     if (externalRole && maxDepth !== undefined) {
       throw roleError(id, 'external roles do not use "maxDepth"; the AgentPort harness owns depth');
     }
-    if (externalRole && skillFilter !== undefined && skillFilter.deny !== undefined) {
-      throw roleError(id, 'external roles only support "skillFilter.allow"');
+    if (spec.skillFilter !== undefined) {
+      // The host has no per-child skill filter: the start request carries none
+      // and the child inherits the preset's skill surface. Accepting the field
+      // would promise narrowing that never happens.
+      throw roleError(
+        id,
+        '"skillFilter" was removed: a child inherits the preset skill surface, so a role cannot narrow it',
+      );
     }
     const requestedEffort = optionalString(id, "reasoningEffort", spec.reasoningEffort);
     if (requestedEffort !== undefined && selected.entry === undefined) {
@@ -283,7 +282,6 @@ export function loadRoles(raw, options = {}) {
         ...(description === undefined ? {} : { description }),
         ...(name === undefined ? {} : { name }),
         ...(maxDepth === undefined ? {} : { maxDepth }),
-        ...(skillFilter === undefined ? {} : { skillFilter }),
       }),
     );
   }

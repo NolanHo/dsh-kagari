@@ -112,8 +112,8 @@ function loadAllowNative(raw) {
 
 /**
  * Validate a caller allowlist argument. A missing argument stays missing; an
- * explicitly empty one is rejected because it would select zero tools, zero
- * skills, or zero images rather than inherit the configured default.
+ * explicitly empty one is rejected because it would select zero tools or zero
+ * images rather than inherit the configured default.
  * @param {string} field - argument name for diagnostics.
  * @param {unknown} raw - the caller value.
  * @returns {ReadonlyArray<string> | undefined}
@@ -248,8 +248,8 @@ async function imageBlocks(ctx, paths, signal) {
 /**
  * Build AgentPort's per-call options for an external dispatch.
  *
- * AgentPort reads `agentOptions.agentport`; the prompt channels, adapter model,
- * reasoning effort, and per-call skill list ride there. The provider's
+ * AgentPort reads `agentOptions.agentport`; the prompt channels, harness,
+ * label, adapter model, and reasoning effort ride there. The provider's
  * adapter/harness validates every field before the external process starts.
  * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
  * travel inside the AgentPort envelope.
@@ -424,7 +424,7 @@ export function apply(ctx, config = {}) {
     description:
       "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child's verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. " +
       "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
-      "External children accept `tools`, `skills`, and `images`; internal children accept `skills` and `mode`, reject `tools`/`images`, and never silently ignore them. " +
+      "Only `images` is per-call, and only for an external child: a child's tool and skill surface comes from its preset, so neither can be narrowed here. " +
       "When Agent Teams is enabled, pass `task_id` to bind a ready, unowned Team task to the new child; only the Team Lead may bind, and the task is reassigned to the child before spawn returns. Task completion is still explicit: use team_task_update after collecting the child's result. " +
       "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
@@ -519,12 +519,6 @@ export function apply(ctx, config = {}) {
           enum: ["spawn", "fork"],
           description:
             "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.",
-        },
-        skills: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Per-call skill allowlist for a native child (skillFilter.allow); overrides the role skillFilter. An external child rejects it: it runs its own CLI, so name the skill in the prompt to load it.",
         },
         images: {
           type: "array",
@@ -749,18 +743,11 @@ export function apply(ctx, config = {}) {
       if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
         throw new Error('subagent: "mode" must be "spawn" or "fork"');
       }
-      const skills = optionalStringList("skills", args.skills);
       const images = optionalStringList("images", args.images);
       if (external && role !== undefined && role.channel === "system") {
         throw new Error(
           `subagent: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
             'give the role channel "appendSystem" or "user".',
-        );
-      }
-      if (external && skills !== undefined) {
-        throw new Error(
-          'subagent: "skills" applies to native children only; an external child runs its own CLI, ' +
-            "so name the skill in the prompt instead.",
         );
       }
       if (!external && images !== undefined) {
@@ -823,7 +810,6 @@ export function apply(ctx, config = {}) {
       // A role may tighten the deployment depth cap, never raise it.
       const selectedMaxDepth =
         role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
-      const skillFilter = skills === undefined ? role?.skillFilter : { allow: [...skills] };
       const agentOptions =
         externalEntry !== undefined
           ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, childName)
@@ -891,7 +877,6 @@ export function apply(ctx, config = {}) {
           ...(external || rendered.appendSystemPrompt === undefined
             ? {}
             : { appendSystemPrompt: rendered.appendSystemPrompt }),
-          ...(external || skillFilter === undefined ? {} : { skillFilter }),
           ...(external ? {} : { maxDepth: selectedMaxDepth }),
         };
         started = await startActivation(ctx, {
