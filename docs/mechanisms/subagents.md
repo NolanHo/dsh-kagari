@@ -50,12 +50,19 @@ Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；�
 
 Role 提供 prompt 文本、channel，以及它钉住的路由（`provider` + `model` + 可选 `reasoningEffort`）。没有别名表：provider 就是宿主的名字，`agentport:` 前缀表示外部子会话；无 role 时调用方自己给 `provider` / `model`，或落到组成里的默认路由（`defaultProvider` / `defaultModel`）。
 
+persona 正文来自 `rolesRoot` 下的 `subagents/<role>/PERSONA.md`，在与路由同一处（`kagari-spawn.config.roles`）用 `source` 指向；`consult` 是唯一内联 `prompt:` 的 role。加载发生在插件 apply 时一次，改 persona 要重载预设。
+
+### persona 的 frontmatter 归谁
+
+`PERSONA.md` 的 frontmatter 里有 `models:` 与 `dsh_models:` 两行，**它们不属于 kagari**：`models:` 是 `nolanho-harness` 里 pi 侧的模型优先级（pi 逐行读，嵌套会读空），`dsh_models:` 是该仓 `scripts/check-skills.py` 的 `persona-models` 检查项。kagari 读 persona 时把 frontmatter 整段剥掉，不读这两个字段——dsh 侧真正的绑定就是组成里的 `provider` / `model`。
+
+代价是两处会漂移：至少 `reviewer` 的 `dsh_models` 写的是 deepseek 系，而 kagari 实际把它路由到 `agentport:codex` / `gpt-6.1-sol`。彻底收敛要动那个仓（删掉 `dsh_models` 与它的检查项，让 dsh 绑定只剩 kagari 一处），不在本仓的改动范围内。
+
 ## 观察与收工
 
 - completion notice：宿主 settlement 路径，terminal fact，也是子会话原文的唯一通道；
 - **周转守卫**（`kagari-turn-guard`，preset 行）：接宿主 `agent/turn-stopping`——父会话还有直属子代理在跑时，`agent.steer()` 一条通知点名这些 child 并指向 `wait_agent` / `interrupt_agent`，这一轮因此收不了工。**同一 turn 只推一次**，第二次仍然有 running 子代理就放行，避免卡死的子进程把父会话锁住；查询或注入失败一律 fail-open；
 - 判定「还在跑」两层：live Agent 的 `status`，以及目录行的 `activity`（AgentPort 外部子会话在轮次之间没有常驻 Agent，只能靠 activity）；
-- `watchdog:subagent`：同一件事的事后版本（父 turn 结束后 60 秒提醒）。守卫开启时它在 `cordis.patch.yml` 里关掉，两者不同时运行；
 - `watchdog:progress`：长 child 的低频事实通知，最长 10 分钟一次；
 - 提醒不会创建 scheduler。
 

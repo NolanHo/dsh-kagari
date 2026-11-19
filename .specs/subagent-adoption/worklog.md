@@ -139,3 +139,12 @@
 - 保留的能力：role 目录（persona + cwd + 路由）、provider 家族策略（`providerPreference` / `allowNative`）、外部 provider 的 `agentport:<adapter>[:<harness>]` 语法。
 - 失去的能力：同一个 role 的多别名（如 `gpt-6.1-sol` / `gpt-6-astra` 共用 codex 后端）现在要在调用时写产品模型 id；`allowedModels` 的逐 role 白名单取消。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 317 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；spawn 三个文件 1,175 → 890 行。
+
+## 2026-11-19 11:25 纠正：persona 的 frontmatter 不是死字段，不能删
+
+- 我在上一条里建议删掉 `PERSONA.md` 的 `models:` / `dsh_models:`，理由是「kagari 不读」。查 `nolanho-harness` 的 `AGENTS.md` 与 `scripts/check-skills.py` 后发现两条事实：
+  - `models:` 是 pi 侧的模型优先级（pi 逐行读，嵌套或空值会让它静默继承父模型）；
+  - `dsh_models:` 是该仓 `persona-models` 门禁的必填项，取值必须在 `DSH_MODEL_ALIASES` 白名单里。
+- 所以删掉会同时打破 pi 的绑定和那个仓的门禁。而且那个白名单里没有 `gpt-6.1-sol` 一类的 AgentPort 模型，`dsh_models` 在词汇上就表达不了 kagari 现在的路由。
+- 已做：在 `docs/mechanisms/subagents.md` 里写清归属（frontmatter 归 harness，dsh 绑定归 kagari），并点名已知漂移——`reviewer` 的 `dsh_models` 写 deepseek 系，实际路由是 `agentport:codex` / `gpt-6.1-sol`。
+- 未做：删 `dsh_models` 及其检查项需要改另一个仓的契约，留给那边单独决定。
