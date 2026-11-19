@@ -227,7 +227,7 @@ test("renders elapsed and the known wait limit", async () => {
     },
     t: (key) => key,
   });
-  const timer = tree.children[0].children[1];
+  const timer = tree.children[0].children[2];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
   assert.match(rendered.children[0], /^00:42 \/ 01:00$/);
 });
@@ -250,12 +250,14 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
     },
     t: (key) => key,
   });
-  const timer = tree.children[0].children[1];
+  const timer = tree.children[0].children[2];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
   assert.equal(rendered.children[0], "01:12");
   assert.equal(rendered.props["aria-label"], "waited");
   assert.equal(rendered.props["data-settled"], "");
-  assert.equal(tree.children[1].type, "details");
+  assert.equal(tree.type, "details");
+  assert.equal(tree.children[1].type, "pre");
+  assert.equal(tree.children[1].children[0], "satisfied");
 });
 
 test("a wait_agent call counts a single id and shows the hourly ceiling", async () => {
@@ -273,7 +275,8 @@ test("a wait_agent call counts a single id and shows the hourly ceiling", async 
     },
     t: (key) => key,
   });
-  const timer = tree.children[0].children[1];
+  // The head is [icon, title, timer] in the standard tool-row layout.
+  const timer = tree.children[0].children[2];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
   assert.match(rendered.children[0], /\/ 01:00:00$/);
 });

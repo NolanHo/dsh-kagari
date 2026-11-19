@@ -24,7 +24,6 @@ window.__ModuleLoader__.load({
       waitFor: "等待",
       wait: "等待",
       subagents: "个子会话",
-      result: "结果",
       waiting: "等待中",
       waited: "已等待",
     };
@@ -32,7 +31,6 @@ window.__ModuleLoader__.load({
       waitFor: "Wait for",
       wait: "Wait for",
       subagents: "subagent(s)",
-      result: "Result",
       waiting: "Waiting",
       waited: "Waited",
     };
@@ -153,6 +151,42 @@ window.__ModuleLoader__.load({
       return toolName;
     }
 
+    /**
+     * Standard leading glyph for the two wait rows. Keeping the row's icon
+     * inline avoids importing the Tool package's private presentation layer.
+     */
+    function waitIcon(toolName) {
+      const common = {
+        viewBox: "0 0 16 16",
+        width: 14,
+        height: 14,
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 1.25,
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        "aria-hidden": "true",
+      };
+      if (toolName === "wait_for") {
+        return React.createElement(
+          "svg",
+          common,
+          React.createElement("circle", { cx: 8, cy: 8, r: 5.5 }),
+          React.createElement("path", { d: "M8 5v3l2 1.25" }),
+        );
+      }
+      return React.createElement(
+        "svg",
+        common,
+        React.createElement("circle", { cx: 5.5, cy: 5.5, r: 2.2 }),
+        React.createElement("path", { d: "M1.8 13.2c0-2.05 1.65-3.7 3.7-3.7s3.7 1.65 3.7 3.7" }),
+        React.createElement("circle", { cx: 11, cy: 6.5, r: 1.7 }),
+        React.createElement("path", {
+          d: "M8.9 12.9c.2-1.7 1.1-2.8 2.8-2.8 1.5 0 2.5 1.1 2.5 2.8",
+        }),
+      );
+    }
+
     function resultText(block) {
       if (!("kind" in block)) return "";
       const parts = [];
@@ -178,28 +212,33 @@ window.__ModuleLoader__.load({
       const waiting = true;
       const limit = waiting ? waitLimit(toolName, args, hasArguments) : undefined;
       const output = resultText(block);
-      return React.createElement(
-        "div",
-        { className: "kagari-wait-row" },
+      const head = (tag) =>
         React.createElement(
-          "div",
-          { className: "kagari-wait-head" },
+          tag,
+          {
+            className:
+              tag === "span" ? "kagari-wait-head kagari-wait-head-plain" : "kagari-wait-head",
+          },
+          React.createElement(
+            "span",
+            { className: "kagari-wait-icon", "aria-hidden": "true" },
+            waitIcon(toolName),
+          ),
           React.createElement(
             "span",
             { className: "kagari-wait-title" },
             toolTitle(toolName, args, t),
           ),
           waiting ? React.createElement(Timer, { startedAt, endedAt, limit, t }) : null,
-        ),
-        output === ""
-          ? null
-          : React.createElement(
-              "details",
-              { className: "kagari-wait-details" },
-              React.createElement("summary", null, translated(t, "result")),
-              React.createElement("pre", { className: "kagari-wait-output" }, output),
-            ),
-      );
+        );
+      return output === ""
+        ? React.createElement("div", { className: "kagari-wait-row" }, head("span"))
+        : React.createElement(
+            "details",
+            { className: "kagari-wait-row" },
+            head("summary"),
+            React.createElement("pre", { className: "kagari-wait-output" }, output),
+          );
     }
 
     function installStyles() {
@@ -209,11 +248,16 @@ window.__ModuleLoader__.load({
         style.id = STYLE_ID;
         style.textContent = [
           ".kagari-wait-row{display:flex;flex-direction:column;gap:4px;min-width:0}",
-          ".kagari-wait-head{display:flex;align-items:baseline;gap:8px;min-width:0}",
+          ".kagari-wait-head{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer;list-style:none}",
+          ".kagari-wait-head::-webkit-details-marker{display:none}",
+          ".kagari-wait-head-plain{cursor:default}",
+          ".kagari-wait-head-plain::before{display:none}",
+          ".kagari-wait-head::before{content:'›';width:12px;flex:none;font-size:14px;line-height:1;opacity:.55;transition:transform .12s ease}",
+          ".kagari-wait-row[open]>.kagari-wait-head::before{transform:rotate(90deg)}",
+          ".kagari-wait-icon{display:inline-flex;flex:none;opacity:.75}",
           ".kagari-wait-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
           ".kagari-wait-timer{margin-left:auto;color:var(--dsw-text-secondary,inherit);font-size:12px;font-variant-numeric:tabular-nums;opacity:.8;white-space:nowrap}",
           ".kagari-wait-timer[data-settled]{opacity:.55}",
-          ".kagari-wait-details{margin:0}",
           ".kagari-wait-output{margin:0;max-height:320px;overflow:auto;padding:8px;border-radius:6px;background:var(--dsw-surface-sunken,rgba(127,127,127,.08));font-family:var(--dsw-font-mono,monospace);font-size:12px;white-space:pre-wrap}",
         ].join("");
         document.head.append(style);
