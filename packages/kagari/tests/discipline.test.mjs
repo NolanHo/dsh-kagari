@@ -137,10 +137,7 @@ test("keeps the settlement guarantee and points at the tool contract", () => {
   // every request; repeating it here paid twice for one fact. The sentence that
   // survives is the one that changes behaviour rather than restating a schema.
   assert.match(text, /Each session tool carries its own contract in its description/i);
-  assert.match(
-    text,
-    /settlement arrives exactly once, by notice or by an explicit `wait_agent`/i,
-  );
+  assert.match(text, /settlement arrives exactly once, by notice or by an explicit `wait_agent`/i);
 });
 
 test("tells a child when to report QUESTION/CONFLICT without repeating the how", () => {
@@ -177,10 +174,7 @@ test("wait posture is advisory and switches with waitByDefault", () => {
   assert.doesNotMatch(async, /when a spawn leaves no independent work to advance/i);
   // Both remain advice: neither forbids the opposite choice.
   assert.match(waiting, /otherwise keep working and let the settlement notice reach you/i);
-  assert.match(
-    async,
-    /reserve `wait_agent` for the next step that truly depends on that child/i,
-  );
+  assert.match(async, /reserve `wait_agent` for the next step that truly depends on that child/i);
   setWaitByDefault(true);
   assert.equal(section().text(), disciplineText(true));
 });

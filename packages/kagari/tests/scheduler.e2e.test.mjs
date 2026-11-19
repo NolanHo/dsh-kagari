@@ -4,7 +4,6 @@ import { tempPath } from "./tmp-path.mjs";
 import { apply as applyAgentWait } from "../presets/kagari/plugins/agent-wait/index.js";
 import { apply as applySpawn } from "../presets/kagari/plugins/spawn/index.js";
 
-
 const parent = { id: "parent-1" };
 const childId = "child-1";
 const exec = () => ({ agent: parent, signal: new AbortController().signal });

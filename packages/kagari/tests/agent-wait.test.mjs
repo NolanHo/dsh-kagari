@@ -75,7 +75,11 @@ function harness({ children = [], names = {}, logs = {}, running = new Set() } =
   };
 }
 
-const endEvent = (turn = 1) => ({ type: "turn/end", seq: turn * 10, data: { turn, reason: { kind: "completed" } } });
+const endEvent = (turn = 1) => ({
+  type: "turn/end",
+  seq: turn * 10,
+  data: { turn, reason: { kind: "completed" } },
+});
 
 test("window is clamped into the 5-minute floor and the hour ceiling", () => {
   assert.equal(resolveTimeout(undefined), DEFAULT_TIMEOUT_MS);

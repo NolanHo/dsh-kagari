@@ -4,15 +4,15 @@
 
 ## 来源与许可
 
-| 项 | 值 |
-| --- | --- |
-| 仓库 | `omdsh-dev/dsh-better-dsh`（GitHub） |
-| 包路径 | packages/dsh-better-subagent（上游仓内） |
-| 版本 | `@oh-my-dsh/dsh-better-subagent@0.5.3` |
-| 读取时的提交 | `676af7673ef0`（2026-11-12，Better DSH 0.11.4，目标 DSH 0.2.2-rc.2） |
-| 许可 | Apache-2.0（与本仓一致） |
-| 我们搬的模块 | src/wait-subagent.js（378 行）、src/child-exit-guard.js（约 100 行） |
-| 我们不搬的 | src/cli-adapter.js、src/cli/**、src/client.js、src/panel.js、src/config.js、src/settings.js、`dsh-better-ptc` 依赖 |
+| 项           | 值                                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------------------------------ |
+| 仓库         | `omdsh-dev/dsh-better-dsh`（GitHub）                                                                               |
+| 包路径       | packages/dsh-better-subagent（上游仓内）                                                                           |
+| 版本         | `@oh-my-dsh/dsh-better-subagent@0.5.3`                                                                             |
+| 读取时的提交 | `676af7673ef0`（2026-11-12，Better DSH 0.11.4，目标 DSH 0.2.2-rc.2）                                               |
+| 许可         | Apache-2.0（与本仓一致）                                                                                           |
+| 我们搬的模块 | src/wait-subagent.js（378 行）、src/child-exit-guard.js（约 100 行）                                               |
+| 我们不搬的   | src/cli-adapter.js、src/cli/**、src/client.js、src/panel.js、src/config.js、src/settings.js、`dsh-better-ptc` 依赖 |
 
 搬运属 Apache-2.0 的二次分发，义务是保留版权头、在仓库 `NOTICE` 里增一节、在衍生文件头注明来源。仓库已有先例：`packages/agentport` 那节记录的是从 MIT 仓库合并进来的代码。
 
@@ -22,7 +22,7 @@
 
 - 参数 `subagent_id: string[]`（去重保序、并发等全部）+ 可选 `timeout_ms`；超时值低于 15 分钟自动抬到 15 分钟；省略即等到全部结束。
 - 接受 `list_agents` 的名字或 durable id（`resolveName`），只接受**直属**子代理。
-- 返回一行一个状态的纯文本，**绝不返回子会话内容**——注释原话：*"The child's content belongs to the framework settlement notice; this tool never drains or re-narrates the parent inbox."*
+- 返回一行一个状态的纯文本，**绝不返回子会话内容**——注释原话：_"The child's content belongs to the framework settlement notice; this tool never drains or re-narrates the parent inbox."_
 - 它把「等到了」和「被触发」统一成同一件事：内容只有一条投递通道（结算 notice），工具只做同步与状态。
 
 ### 二、`child-exit-guard`：不让父会话带着在途子代理收工

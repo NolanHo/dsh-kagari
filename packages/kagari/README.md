@@ -61,7 +61,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 命令准入         | forbidden 直接拒跑；held 注册成 job 等释放；判定同时供等待探针复用                                                                                    |
 | Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                    |
-| 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                          |
+| 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                           |
 | 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                         |
 | 脚本执行         | 本地前台走 direct local，不落 shellout state；后台进 runner/jobs；python/node inline code 仍落 scratch                                                |
 | 远程执行         | `shell` / `python` / `node` 的 `host` 参数；单脚本自动上传，目录/工作区由 agent 显式同步；长跑可进 jobs                                               |
@@ -78,7 +78,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
 | ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-constitution` + `kagari-discipline` + `delegation.waitByDefault`    |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission                                            |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission                                             |
 | 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
 | 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
 
@@ -100,14 +100,14 @@ flowchart TB
 
 ## 模型面
 
-| 操作              | 一句话                                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `subagent`        | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                        |
-| `send_message`    | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                   |
+| 操作              | 一句话                                                                                                                      |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `subagent`        | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                                   |
+| `send_message`    | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                              |
 | `wait_agent`      | 阻塞到任一目标结束，每个 child 一行状态（`done` / `timed_out` / `not_started` / `ended_earlier` / `unconfirmed`）；不回原文 |
-| `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                             |
-| `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                    |
-| `wait_for`        | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
+| `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                                        |
+| `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                               |
+| `wait_for`        | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误            |
 
 子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
 

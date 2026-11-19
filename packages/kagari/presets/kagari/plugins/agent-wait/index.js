@@ -252,10 +252,7 @@ export function apply(ctx) {
       type: "object",
       properties: {
         agent_id: {
-          anyOf: [
-            { type: "string" },
-            { type: "array", items: { type: "string" }, minItems: 1 },
-          ],
+          anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }],
           description:
             "A direct child's name from `list_agents`, or its durable session id. A string or an array of them.",
         },

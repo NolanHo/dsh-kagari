@@ -32,11 +32,11 @@
 
 取而代之的是三层各管一件事：
 
-| 层 | 谁 | 负责 |
-| --- | --- | --- |
-| 任务板 | 宿主 Agent Teams | 有哪些活、owner、依赖、进度（durable，跨压缩） |
-| 等待与收工 | `wait_agent` + 回合守卫 | 这一轮什么时候算结束 |
-| 派发 | `subagent` | persona + 后端路由 + 起 activation |
+| 层         | 谁                      | 负责                                           |
+| ---------- | ----------------------- | ---------------------------------------------- |
+| 任务板     | 宿主 Agent Teams        | 有哪些活、owner、依赖、进度（durable，跨压缩） |
+| 等待与收工 | `wait_agent` + 回合守卫 | 这一轮什么时候算结束                           |
+| 派发       | `subagent`              | persona + 后端路由 + 起 activation             |
 
 绑定是两步：`team_task_create` → `subagent` → `team_task_update(reassign, owner: <返回的名字>)`，完成由 Lead 收割后 `complete`。
 
@@ -97,13 +97,13 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 
 ## 改哪一层、跑什么门禁
 
-| 想改的东西                      | 改这里                                                                        | 门禁                                                                |
-| ------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| 原则、硬 Gate、载体判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`                | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
-| 调度机制、等待姿态、任务板驱动  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                  | 同上                                                                |
-| 交付形态、brief、波次、会诊     | `nolanho-harness` 的 `skills/delivery/`                                       | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
-| 等待状态、回合守卫             | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/`   | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
-| 开发流程与领域细则              | `nolanho-harness` 的 `skills/dev-sop/`                                        | 同上                                                                |
+| 想改的东西                      | 改这里                                                                      | 门禁                                                                |
+| ------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 原则、硬 Gate、载体判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
+| 调度机制、等待姿态、任务板驱动  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                | 同上                                                                |
+| 交付形态、brief、波次、会诊     | `nolanho-harness` 的 `skills/delivery/`                                     | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
+| 等待状态、回合守卫              | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
+| 开发流程与领域细则              | `nolanho-harness` 的 `skills/dev-sop/`                                      | 同上                                                                |
 
 宪法与技能正文都有测试锚点：改条款要同步改锚点，否则测试会红——这是刻意的，锚点表本身就是「这条规则还在」的台账。
 

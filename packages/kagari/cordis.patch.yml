@@ -24,17 +24,6 @@
 - insert:
     - id: kagari
       name: "dsh-kagari"
-    # Process-wide, not per Agent: one host loop owns the job watchdog for the
-    # whole process. The subagent and progress policies that used to live here
-    # are gone: the preset turn guard holds the parent in the turn, and the
-    # settlement notice carries the result, so nothing needs a second observer.
-    - id: kagari-watchdog
-      name: "dsh-kagari/watchdog"
-      config:
-        job:
-          quietMs: 90000
-          durationMs: 600000
-          attentionFloorMs: 600000
     - id: kagari-compaction
       name: "dsh-better-compact/engine"
 

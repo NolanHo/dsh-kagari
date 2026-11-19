@@ -3,7 +3,6 @@ import test from "node:test";
 import { apply } from "../presets/kagari/plugins/control/index.js";
 import { tempPath } from "./tmp-path.mjs";
 
-
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });
 
@@ -611,4 +610,3 @@ test("list filters by status and carries the brief audit", async () => {
     ["child-1"],
   );
 });
-

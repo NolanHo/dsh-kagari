@@ -89,7 +89,6 @@ function loadAllowNative(raw) {
   return raw;
 }
 
-
 /**
  * Registered provider names for diagnostics.
  * @param {object} ctx - plugin context.
@@ -228,7 +227,6 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
   };
 }
 
-
 export function apply(ctx, config = {}) {
   const catalog = loadModelCatalog(config.models);
   if (
@@ -292,8 +290,7 @@ export function apply(ctx, config = {}) {
       properties: {
         prompt: {
           type: "string",
-          description:
-            "First user message for the child. Role personas are prepended by the tool.",
+          description: "First user message for the child. Role personas are prepended by the tool.",
         },
         role: {
           type: "string",
@@ -518,7 +515,9 @@ export function apply(ctx, config = {}) {
             : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
       let started;
       {
-        const prompt = [{ type: "text", text: rendered === undefined ? promptText : rendered.prompt }];
+        const prompt = [
+          { type: "text", text: rendered === undefined ? promptText : rendered.prompt },
+        ];
         const request = {
           prompt,
           parent,

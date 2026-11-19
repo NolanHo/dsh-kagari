@@ -168,15 +168,11 @@ test("resolves the local constitution, discipline, and scheduler plugins to exis
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
-  // The job watchdog is a process-wide host row, not a per-Agent preset row.
-  // The subagent watchdog, the progress heartbeat and the wake rows are gone:
-  // the turn guard holds the parent and the settlement notice carries the result.
-  assert.equal(
-    local.some((url) => url.endsWith("/plugins/watchdog/index.js")),
-    false,
-  );
+  // The watchdog is a preset row again (job + stalled policies). The subagent
+  // reminder, the progress heartbeat and the wake rows are gone: the turn guard
+  // holds the parent and the settlement notice carries the result.
+  assert.ok(local.some((url) => url.endsWith("/plugins/watchdog/index.js")));
   const host = readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
-  assert.match(host, /id: kagari-watchdog\b/);
   assert.doesNotMatch(host, /id: kagari-wake\b/);
   assert.doesNotMatch(host, /id: kagari-wake-supervisor\b/);
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-prompt/index.js")));

@@ -341,4 +341,3 @@ test("falls back untouched with a warning when the job row header is unavailable
   assert.equal(tool.children.length, 0);
   assert.ok(warnings.some((message) => message.includes("tool row header is unavailable")));
 });
-

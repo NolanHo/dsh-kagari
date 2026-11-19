@@ -308,6 +308,19 @@
     - id: kagari-wait
       name: ./plugins/wait/index.js
 
+- id: kagari-watchdog
+  name: ./plugins/watchdog/index.js
+  config:
+    # 中文：观察宿主不叙述的那部分。subagent 提醒与 progress 心跳已删除（回合守卫与
+    # 结算 notice 接替）；stalled 策略保留——它管的是一个永远结束不了的 turn，
+    # 那正是守卫管不到的一类（守卫只管「还有 child 在跑时不许收工」）。
+    job:
+      quietMs: 90000
+      durationMs: 600000
+      attentionFloorMs: 600000
+    stalled:
+      stallMs: 900000
+      escalateMs: 60000
 # ── workflows and ralph ─────────────────────────────────────────────────────
 
 # The PTC backend provides the workflow engine and the two tools resolve it.

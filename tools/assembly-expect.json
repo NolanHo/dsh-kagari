@@ -8,7 +8,7 @@
       "tool-goal",
       "ui-goal"
     ],
-    "insert": ["kagari", "kagari-watchdog", "kagari-compaction", "dsh-better-goal"]
+    "insert": ["kagari", "kagari-compaction", "dsh-better-goal"]
   },
   "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [
@@ -36,6 +36,7 @@
       "kagari-turn-guard",
       "kagari-runner",
       "admission",
+      "kagari-watchdog",
       "workflows",
       "tool-ask-user",
       "tool-todo",

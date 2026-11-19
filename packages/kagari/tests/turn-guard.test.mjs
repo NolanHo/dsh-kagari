@@ -120,7 +120,10 @@ test("a broken child query fails open", async () => {
     warned: [],
   };
   apply(ctx, {});
-  await ctx.handler({ agent: { id: parent.id, steer: () => assert.fail("must not steer") }, turn: 1 });
+  await ctx.handler({
+    agent: { id: parent.id, steer: () => assert.fail("must not steer") },
+    turn: 1,
+  });
   assert.match(ctx.warned[0], /turn guard skipped: catalog unavailable/);
 });
 

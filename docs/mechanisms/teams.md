@@ -156,7 +156,7 @@ Team 的 `write_scopes` 是 advisory，不是文件锁。kagari 允许 child 使
 | 非 Lead 绑定                 | 失败，不创建 child                                         |
 | child 已创建但 reassign 失败 | 错误带 child id；检查 child 和 task，不重复 spawn          |
 | child 失败                   | 任务没有 failed 状态；用 `release` / `reopen` 或新任务表达 |
-| Team task 更新完成           | 只改任务板；仍要等 `wait_agent` 或 settlement notice        |
+| Team task 更新完成           | 只改任务板；仍要等 `wait_agent` 或 settlement notice       |
 
 ## 相关文档
 

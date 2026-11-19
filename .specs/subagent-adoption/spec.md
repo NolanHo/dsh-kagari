@@ -51,13 +51,13 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 新增 `packages/kagari/presets/kagari/plugins/agent-wait/index.js`，删除 `plugins/read/`。
 
-| 项 | 契约 |
-| --- | --- |
-| 参数 | `agent_id: string \| string[]`（必填，非空，去重保序；接受 `list_agents` 的名字或 durable id）、`timeout_ms?: integer` |
-| 超时 | 默认 300,000；**下限 300,000，上限 3,600,000**；低于下限自动抬到下限。与上游差异：他们把下限设成 15 分钟，这里 5 分钟 |
-| 范围 | 只接受调用者的**直属**子代理；未知引用一次性全部报错 |
-| 并发 | 所有目标并发等待；任一**就绪**即返回，并把当时所有就绪目标一起返回 |
-| 返回 | `{ timedOut: boolean, results: [{ id, ref, state, stopReason? }] }`，**不含任何子会话文本** |
+| 项       | 契约                                                                                                                                                                      |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 参数     | `agent_id: string \| string[]`（必填，非空，去重保序；接受 `list_agents` 的名字或 durable id）、`timeout_ms?: integer`                                                    |
+| 超时     | 默认 300,000；**下限 300,000，上限 3,600,000**；低于下限自动抬到下限。与上游差异：他们把下限设成 15 分钟，这里 5 分钟                                                     |
+| 范围     | 只接受调用者的**直属**子代理；未知引用一次性全部报错                                                                                                                      |
+| 并发     | 所有目标并发等待；任一**就绪**即返回，并把当时所有就绪目标一起返回                                                                                                        |
+| 返回     | `{ timedOut: boolean, results: [{ id, ref, state, stopReason? }] }`，**不含任何子会话文本**                                                                               |
 | 状态词表 | `done`（附 stopReason）/ `timed_out` / `aborted` / `not_started`（30s 启动宽限）/ `ended_earlier`（结算早于本次等待，notice 已交付）/ `unconfirmed`（durable 状态读不到） |
 
 正确性（照上游的教训，不照抄其 hosting）：
@@ -89,11 +89,11 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 守卫与 `wait_agent` 都不为外部子会话写分支——前提是 AgentPort 对外呈现的观测面与 native 一致。代码证据（`packages/agentport/src/`）：
 
-| 观测面 | 现状 | 证据 |
-| --- | --- | --- |
+| 观测面                                           | 现状                                                          | 证据                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------- | --------------------------------------------------------- |
 | 是否出现在 `ctx.agents`、`status` 是否为 turn 级 | 是；`BridgeAgent` 实现 `AgentStatus`，turn 开始时置 `running` | `bridge-agent.ts` 的 `#status` 与 `#setStatus("running")` |
-| 子会话日志是否有 `turn/start` / `turn/end` | 有，且 `turn/end` 带 `reason` | `bridge-agent.ts` 的 `session.append("turn/end", …)` |
-| 是否有 `agent/inbox/spliced`（判断排队输入用） | 有；`AgentPortInbox` 按同一事件模型写入 | `inbox.ts` 的 `session.append("agent/inbox/spliced", …)` |
+| 子会话日志是否有 `turn/start` / `turn/end`       | 有，且 `turn/end` 带 `reason`                                 | `bridge-agent.ts` 的 `session.append("turn/end", …)`      |
+| 是否有 `agent/inbox/spliced`（判断排队输入用）   | 有；`AgentPortInbox` 按同一事件模型写入                       | `inbox.ts` 的 `session.append("agent/inbox/spliced", …)`  |
 
 因此本阶段不写「external 分支」，而是**把这三条当契约守住**，并补两个运行时确认（见「需运行时确认」）：
 
@@ -113,11 +113,11 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 分工重新划线：
 
-| 层 | 谁 | 负责 |
-| --- | --- | --- |
-| 任务板 | 宿主 Agent Teams | 有哪些活、owner、依赖、进度（durable，跨压缩） |
-| 等待与收工 | `wait_agent` + 回合守卫 | 什么时候算这一轮结束 |
-| 工单 | — | **取消**：承诺与验收的机器可读信封 |
+| 层         | 谁                      | 负责                                           |
+| ---------- | ----------------------- | ---------------------------------------------- |
+| 任务板     | 宿主 Agent Teams        | 有哪些活、owner、依赖、进度（durable，跨压缩） |
+| 等待与收工 | `wait_agent` + 回合守卫 | 什么时候算这一轮结束                           |
+| 工单       | —                       | **取消**：承诺与验收的机器可读信封             |
 
 - 删除 `packages/kagari/presets/kagari/plugins/orders/`，以及 `packages/kagari/client.js` 里的工单视图分支与相关 locale key。
 - `subagent` 工具去掉 `order` / `order_id` / `task` / `task_id` 参数（阶段 4 整体删除该插件，这里先删参数，避免提示词继续教它）。
@@ -145,33 +145,33 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 今天一个 role 打包了五样东西：persona 正文、渲染通道（`system` / `appendSystem` / `user`）、model alias → 后端/产品模型/effort 的解析、`cwd`、`preset` / `maxDepth`。逐项找新的承载：
 
-| role 的组成 | 新承载 | 说明 |
-| --- | --- | --- |
-| persona 正文 | 派发工具用 `readFileSync` 读 role 文件后**拼到 prompt 前面** | 文本不进模型上下文，也不进工具调用参数 |
-| 渲染通道 | native → user prompt；external → `agentOptions.agentport.appendSystemPrompt` | 与今天的降级行为一致 |
-| model alias | `discipline` 里的一张路由表 → 派发时传 `provider` / `model` / `reasoning_effort` | alias 从「代码解析」变成「模型照表填写」；填错会被宿主拒绝（不静默） |
-| `cwd` | 原生工具的 `cwd` 参数（每调用可由模型传） | lark 之类固定目录写进路由表 |
-| `preset` / `maxDepth` | 取消 per-role 覆盖 | 深度回到部署级 `maxDepth` |
+| role 的组成           | 新承载                                                                           | 说明                                                                 |
+| --------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| persona 正文          | 派发工具用 `readFileSync` 读 role 文件后**拼到 prompt 前面**                     | 文本不进模型上下文，也不进工具调用参数                               |
+| 渲染通道              | native → user prompt；external → `agentOptions.agentport.appendSystemPrompt`     | 与今天的降级行为一致                                                 |
+| model alias           | `discipline` 里的一张路由表 → 派发时传 `provider` / `model` / `reasoning_effort` | alias 从「代码解析」变成「模型照表填写」；填错会被宿主拒绝（不静默） |
+| `cwd`                 | 原生工具的 `cwd` 参数（每调用可由模型传）                                        | lark 之类固定目录写进路由表                                          |
+| `preset` / `maxDepth` | 取消 per-role 覆盖                                                               | 深度回到部署级 `maxDepth`                                            |
 
 **role 的定义放在一个预置文件里**：`agent.cordis.yml` 的 roles 段（或独立的 `roles.yml`）保留现有形状的精简版——`source`（persona 路径）、`provider` / `model` / `reasoningEffort`、`cwd`。派发时只传 `role: "reviewer"`，其余由工具查表。
 
 这样做的收益，逐条对应之前记账的四个后果：
 
-| 之前的代价 | 现在 |
-| --- | --- |
-| 父会话每派发读一次 persona（token 按次数累积） | **消失**：工具用 `readFileSync` 读，文本不进模型上下文 |
-| persona 被持久化进工具调用参数 | **消失**：参数里只有 `role` 名 |
-| 通道降级 | 维持现状：native 只能进 user（provider 没有 system 槽），external 走 appendSystem |
-| 能力边界仍是提示词层 | 不变：没有 child preset 就没有组成级工具面收敛 |
+| 之前的代价                                     | 现在                                                                              |
+| ---------------------------------------------- | --------------------------------------------------------------------------------- |
+| 父会话每派发读一次 persona（token 按次数累积） | **消失**：工具用 `readFileSync` 读，文本不进模型上下文                            |
+| persona 被持久化进工具调用参数                 | **消失**：参数里只有 `role` 名                                                    |
+| 通道降级                                       | 维持现状：native 只能进 user（provider 没有 system 槽），external 走 appendSystem |
+| 能力边界仍是提示词层                           | 不变：没有 child preset 就没有组成级工具面收敛                                    |
 
 #### Team 绑定在无自定义工具后怎么活
 
 原生 `subagent` 没有 `task_id` 参数，所以「派发时原子绑定」不可能保留。两条原生路径可选，spec 采后者为默认、前者为备选：
 
-| 方案 | 步骤 | 适用 | 代价 |
-| --- | --- | --- | --- |
-| **B. 父会话派发后 reassign（默认）** | `team_task_create` → `subagent`（返回 child 名）→ `team_task_update(reassign, owner: <child 名>)` | native 与 AgentPort 子会话都可用 | 两步之间有「child 在跑、任务无 owner」的窗口；靠纪律文本要求紧接着做，并由守卫保证父不会先收工 |
-| **C. 子会话自己 claim（备选）** | 派发 prompt 写明「你负责 W-1」，child 调 `team_task_update(claim)` | 仅 native 子会话（外部子会话没有 DSH Team 工具） | child 忘 claim 时任务停在 pending，由 Lead 对账 |
+| 方案                                 | 步骤                                                                                              | 适用                                             | 代价                                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| **B. 父会话派发后 reassign（默认）** | `team_task_create` → `subagent`（返回 child 名）→ `team_task_update(reassign, owner: <child 名>)` | native 与 AgentPort 子会话都可用                 | 两步之间有「child 在跑、任务无 owner」的窗口；靠纪律文本要求紧接着做，并由守卫保证父不会先收工 |
+| **C. 子会话自己 claim（备选）**      | 派发 prompt 写明「你负责 W-1」，child 调 `team_task_update(claim)`                                | 仅 native 子会话（外部子会话没有 DSH Team 工具） | child 忘 claim 时任务停在 pending，由 Lead 对账                                                |
 
 纪律文本要写死的规则：**先建任务再派发**；派发返回后**立即** reassign（B）或在 prompt 里指定任务并说明由 child claim（C）；完成一律由 Lead 在收割后 `complete`。
 
