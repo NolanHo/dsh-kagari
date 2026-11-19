@@ -41,7 +41,8 @@ interface CodexSink {
   readonly streamed: Set<string>;
   turnId?: string;
   closed: boolean;
-  aborted: boolean;
+  /** This adapter is ending the turn itself, so a late turn id still interrupts it. */
+  cancelRequested: boolean;
   acknowledged: boolean;
   interruptSent?: string;
   idleTimer?: NodeJS.Timeout;
@@ -175,18 +176,18 @@ export class CodexAdapter implements ExternalAdapter {
       queue: new EventQueue(),
       streamed: new Set(),
       closed: false,
-      aborted: false,
+      cancelRequested: false,
       acknowledged: false,
     };
-    this.#sinks.set(session.remoteId, sink);
     const promptInput = await codexPromptInput(
       await resolvePromptParts(this.#ctx, content, signal),
     );
-    const onAbort = (): void => {
-      sink.aborted = true;
-      this.#interrupt(live, sink);
-      this.#finishSink(sink);
-    };
+    // The active sink is the one whose `prompt()` is inside its `try`: it is
+    // registered only after parsing succeeded, so a prompt that throws before
+    // submitting a turn leaves nothing in `#sinks` for `cancel()` or the next
+    // prompt to trip over.
+    this.#sinks.set(session.remoteId, sink);
+    const onAbort = (): void => this.#cancelTurn(live, sink);
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
       // The caller cancelled before this turn existed: close the sink without
@@ -218,7 +219,7 @@ export class CodexAdapter implements ExternalAdapter {
         // Abort arrived before the response named the turn: retain the id so a
         // late completion cannot be routed to the next turn, then interrupt.
         if (sink.closed) this.#markTurnClosed(live.threadId, sink);
-        if (sink.aborted) this.#interrupt(live, sink);
+        if (sink.cancelRequested) this.#interrupt(live, sink);
         else this.#touchIdle(live, sink);
       })
       .catch(async (error: unknown) => {
@@ -238,7 +239,11 @@ export class CodexAdapter implements ExternalAdapter {
       await running;
     } finally {
       signal.removeEventListener("abort", onAbort);
-      this.#clearIdle(sink);
+      // A consumer may stop early: `for await` + `break` returns this generator
+      // while the product turn is still live on the wire, so cancel it and
+      // close the sink instead of leaving that turn running with nobody
+      // listening (#39).
+      if (!sink.closed) this.#cancelTurn(live, sink);
       if (this.#sinks.get(session.remoteId) === sink) {
         this.#sinks.delete(session.remoteId);
       }
@@ -594,6 +599,20 @@ export class CodexAdapter implements ExternalAdapter {
         { timeoutMs: live.requestTimeoutMs, label: "turn/interrupt" },
       )
       .catch(() => undefined);
+  }
+
+  /**
+   * End this turn ourselves: cancel the product turn, then close the sink once.
+   * The caller deletes the `#sinks` registration only afterwards, because
+   * `#finishSink` resolves the owning thread by scanning that map.
+   */
+  #cancelTurn(live: LiveCodex, sink: CodexSink): void {
+    sink.cancelRequested = true;
+    this.#interrupt(live, sink);
+    // A close that lands before `turn/start` names the turn cannot record its
+    // id; the `.then` recovery records it later, which holds because the
+    // response is parsed before any notification for that turn.
+    this.#finishSink(sink);
   }
 
   async #startupFailure(

@@ -196,6 +196,30 @@ rl.on("line", (line) => {
         }
         return;
       }
+      if (mode === "early-return") {
+        // First turn: acknowledge, start it and stream one delta, then stay on
+        // the wire without the turn/completed that would end it. Second turn
+        // completes normally so the same session can prove it still works.
+        // Nothing here answers the interrupt beyond acknowledging it: what the
+        // adapter owes the abandoned turn has to come from the adapter.
+        const threadId = frame.params.threadId;
+        const turnId = (++turnCounter) === 1 ? "turn-1" : "turn-2";
+        log("response turn/start " + turnId);
+        send({ jsonrpc: "2.0", id: frame.id, result: { turn: { id: turnId } } });
+        if (turnId !== "turn-1") {
+          send({ jsonrpc: "2.0", method: "turn/completed", params: {
+            threadId, turn: { id: turnId, status: "completed" },
+          } });
+          return;
+        }
+        send({ jsonrpc: "2.0", method: "turn/started", params: {
+          threadId, turn: { id: turnId },
+        } });
+        send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: {
+          threadId, turnId, itemId: "item-1", delta: "abandoned stream",
+        } });
+        return;
+      }
       const threadId = frame.params.threadId;
       const delay = mode === "abort-before-id" ? 1_000 : 0;
       setTimeout(() => {
@@ -210,6 +234,11 @@ rl.on("line", (line) => {
           threadId: frame.params.threadId,
           turn: { id: frame.params.turnId, status: "interrupted" },
         } });
+      }
+      if (mode === "early-return") {
+        // Acknowledge the request so an adapter that awaits the interrupt
+        // settles; the abandoned turn itself is never completed here.
+        send({ jsonrpc: "2.0", id: frame.id, result: {} });
       }
       return;
     default:
@@ -352,13 +381,25 @@ function within<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
  * Wait for the fake server to record a frame. This is child-process integration,
  * and a file event can be lost if the append lands between the initial read and
  * the watcher arming; a bounded poll is the deterministic cross-platform fallback.
+ *
+ * The deadline belongs to the caller: a frame that never arrives must fail as an
+ * assertion that names what was awaited and dumps what did arrive, not as a hang
+ * or the runner's timeout.
  */
-async function waitForLog(h: Harness, text: string): Promise<void> {
-  for (let attempt = 0; attempt < 3_000; attempt += 1) {
-    if ((await readLog(h)).includes(text)) return;
+async function waitForLog(h: Harness, text: string, ms = 30_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const log = await readLog(h);
+    if (log.includes(text)) return;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `the fake app-server did not receive "${text}" within ${ms}ms; it recorded:\n${
+          log === "" ? "<nothing>" : log
+        }`,
+      );
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  throw new Error(`timed out waiting for fake app-server log: ${text}`);
 }
 
 describe("Codex lifecycle failures", () => {
@@ -716,6 +757,54 @@ describe("Codex lifecycle failures", () => {
         stage: "turn/idle",
       });
       await waitForLog(h, "request turn/interrupt");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("interrupts the product turn it abandoned when the consumer returns early", async () => {
+    // A consumer may stop early: a `for await` + `break` runs the generator's
+    // return(), so `prompt()`'s finally fires while the product turn is still
+    // live on the wire. Dropping the sink there leaves that turn running with
+    // nobody listening (#39), so the adapter must cancel it and stay usable.
+    // turnIdleTimeoutMs stays 0: only the early return can produce the
+    // interrupt this case waits for.
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "early-return");
+      const session = await adapter.start(options, h.dir);
+      const iterator = adapter
+        .prompt(session, PROMPT, new AbortController().signal, options)
+        [Symbol.asyncIterator]();
+      const consumed: ExternalEvent[] = [];
+      while (!consumed.some((event) => event.kind === "text_delta")) {
+        const next = await within(iterator.next(), 2_000, "the abandoned prompt's next event");
+        if (next.done === true) break;
+        consumed.push(next.value);
+      }
+      // The turn really started and streamed before the consumer walked away.
+      expect(consumed).toContainEqual({ kind: "text_delta", text: "abandoned stream" });
+
+      const abandoned = iterator.return?.(undefined);
+      expect(abandoned).toBeDefined();
+      await within(abandoned ?? Promise.resolve(undefined), 2_000, "the abandoned prompt's return");
+
+      await waitForLog(h, "request turn/interrupt", 1_000);
+      // The turn id must ride the interrupt frame itself, not merely appear
+      // somewhere in the log: only that frame cancels the abandoned turn.
+      expect(await readLog(h)).toMatch(/request turn\/interrupt .*"turnId":"turn-1"/);
+
+      // The abandoned turn must not leave the session stuck: a second prompt on
+      // the same thread still runs and ends on turn/completed.
+      const second = await within(
+        collect(adapter.prompt(session, PROMPT, new AbortController().signal, options)),
+        3_000,
+        "the second prompt after an early return",
+      );
+      expect(second.error).toBeUndefined();
+      expect(second.events).toContainEqual({ kind: "turn_end", stopReason: "completed" });
       await adapter.dispose(session);
     } finally {
       await h.cleanup();
