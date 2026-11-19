@@ -49,8 +49,6 @@ const TEXT = [
   //   复述成自己的观察。
   // - backpressure 正常：发往 dormant session 的消息会排队；delivery receipt 不是回答。
   // - session 机制：消息在 step 边界消费；interrupt 是唯一带外操作，立即生效，session 仍可寻址。
-  // - heartbeat 是事实：长时间运行的 child 会发送周期进度 notice；读取 child 会停止这些通知，
-  //   且不需要回复。
   "## Work discipline",
   "",
   // 中文：goal pause 只用于需要 owner 提供的依赖（secret、凭证、权限、账号、决策）；
@@ -92,8 +90,6 @@ const TEXT = [
   "- **Session mechanics:** messages are consumed at step boundaries; `interrupt_agent`",
   "  is the only out-of-band action, takes effect immediately, and leaves the",
   "  session addressable.",
-  "- **Heartbeats are facts:** a long-running child sends periodic progress",
-  "  notices; reading the child stops them and no reply is required.",
   "",
   // 中文：后台工作。
   // - job 用于有限任务（build、test、batch、training）。

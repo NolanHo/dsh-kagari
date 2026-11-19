@@ -146,7 +146,7 @@ test("loads the kagari preset definition from the YAML sources", () => {
   assert.doesNotMatch(text, /backgroundMode/);
 });
 
-test("resolves the local constitution, discipline, and read plugins to existing files", () => {
+test("resolves the local constitution, discipline, and scheduler plugins to existing files", () => {
   const preset = loadPreset();
   const local = [];
   const walk = (rows) => {
@@ -168,18 +168,17 @@ test("resolves the local constitution, discipline, and read plugins to existing 
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
-  // Wake and watchdog are process-wide host rows, not per-Agent preset rows.
-  assert.equal(
-    local.some((url) => url.endsWith("/plugins/wake/index.js")),
-    false,
-  );
+  // The job watchdog is a process-wide host row, not a per-Agent preset row.
+  // The subagent watchdog, the progress heartbeat and the wake rows are gone:
+  // the turn guard holds the parent and the settlement notice carries the result.
   assert.equal(
     local.some((url) => url.endsWith("/plugins/watchdog/index.js")),
     false,
   );
   const host = readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
-  assert.match(host, /id: kagari-wake\b/);
   assert.match(host, /id: kagari-watchdog\b/);
+  assert.doesNotMatch(host, /id: kagari-wake\b/);
+  assert.doesNotMatch(host, /id: kagari-wake-supervisor\b/);
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-prompt/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/worklog-guard/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/spawn/index.js")));
@@ -255,12 +254,10 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/preset.yml",
     "presets/kagari/plugins/discipline/index.js",
     "presets/kagari/plugins/agent-wait/index.js",
-    "presets/kagari/plugins/heartbeat/index.js",
     "presets/kagari/plugins/runner/index.js",
     "presets/kagari/plugins/admission/index.js",
     "presets/kagari/plugins/job-watchdog/index.js",
     "presets/kagari/plugins/watchdog/index.js",
-    "presets/kagari/plugins/watchdog/subagent.js",
     "presets/kagari/plugins/wait/index.js",
     "presets/kagari/plugins/spawn/index.js",
     "presets/kagari/plugins/spawn/models.js",

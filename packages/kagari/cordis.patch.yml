@@ -24,13 +24,10 @@
 - insert:
     - id: kagari
       name: "dsh-kagari"
-    # Process-wide, not per Agent: every preset instance would otherwise run
-    # the same watch scan and wake tick. One host loop owns both the durable
-    # settlement scan and the watchdog policies for the whole process.
-    - id: kagari-wake
-      name: "dsh-kagari/wake"
-      config:
-        observeIdle: false
+    # Process-wide, not per Agent: one host loop owns the job watchdog for the
+    # whole process. The subagent and progress policies that used to live here
+    # are gone: the preset turn guard holds the parent in the turn, and the
+    # settlement notice carries the result, so nothing needs a second observer.
     - id: kagari-watchdog
       name: "dsh-kagari/watchdog"
       config:
@@ -38,21 +35,6 @@
           quietMs: 90000
           durationMs: 600000
           attentionFloorMs: 600000
-        subagent:
-          # 回合守卫（preset 行 kagari-turn-guard）已经拦在 turn-stopping 上，
-          # 这条事后提醒默认关；要换回去把 enabled 置 true 并关掉守卫。
-          enabled: false
-          graceMs: 60000
-          tickMs: 15000
-        progress:
-          firstIntervalMs: 600000
-          intervalMs: 600000
-          quietMs: 600000
-          observeIdle: false
-    # A dormant parent has no preset instance to run its wake tick, so this
-    # row owns the resume that starts its next turn.
-    - id: kagari-wake-supervisor
-      name: "dsh-kagari/wake-supervisor"
     - id: kagari-compaction
       name: "dsh-better-compact/engine"
 

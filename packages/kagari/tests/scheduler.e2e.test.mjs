@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ChildWatchStore, __setSharedWatches } from "../presets/kagari/plugins/lib/watch.js";
-import { WakeLedger, __setSharedLedger } from "../presets/kagari/plugins/lib/wake-ledger.js";
 import { tempPath } from "./tmp-path.mjs";
 import { apply as applyAgentWait } from "../presets/kagari/plugins/agent-wait/index.js";
 import { apply as applySpawn } from "../presets/kagari/plugins/spawn/index.js";
 
-__setSharedWatches(new ChildWatchStore(tempPath("kagari-watches-e2e.json")));
-__setSharedLedger(new WakeLedger(tempPath("kagari-ledger-e2e.json")));
 
 const parent = { id: "parent-1" };
 const childId = "child-1";

@@ -31,7 +31,6 @@ import { basename, extname, isAbsolute } from "node:path";
 import { briefAudit, setBrief } from "../lib/brief.js";
 import { setWaitByDefault } from "../lib/delegation.js";
 import { appendChildName } from "../lib/name.js";
-import { sharedWatches } from "../lib/watch.js";
 import {
   INTERNAL_BACKEND,
   externalModelOptions,
@@ -307,35 +306,6 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
   };
 }
 
-/**
- * Resolve the Team task a spawn should bind before any child exists.
- * @param {object} ctx
- * @param {unknown} parent
- * @param {string} taskId
- * @returns {{ teams: any, task: any }}
- */
-function prepareTeamTask(ctx, parent, taskId) {
-  const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
-  if (teams === undefined) {
-    throw new Error('subagent: "task_id" requires Agent Teams in this profile');
-  }
-  if (typeof teams.isEnabled !== "function" || teams.isEnabled(parent) !== true) {
-    throw new Error('subagent: "task_id" requires Agent Teams enabled for this root session');
-  }
-  const root =
-    typeof ctx.subagents?.rootOf === "function" ? ctx.subagents.rootOf(parent) : undefined;
-  if (root !== parent) {
-    throw new Error('subagent: "task_id" can only be bound by the Team Lead');
-  }
-  const task = teams.getTask(parent, taskId);
-  if (task.ownerId !== undefined) {
-    throw new Error(`subagent: Team task "${taskId}" is already owned`);
-  }
-  if (task.status !== "pending" || task.ready !== true) {
-    throw new Error(`subagent: Team task "${taskId}" is not ready (status ${task.status})`);
-  }
-  return { teams, task };
-}
 
 export function apply(ctx, config = {}) {
   const catalog = loadModelCatalog(config.models);
@@ -638,7 +608,7 @@ export function apply(ctx, config = {}) {
             ? undefined
             : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
       let started;
-      try {
+      {
         const prompt = [{ type: "text", text: rendered === undefined ? promptText : rendered.prompt }];
         if (external && images !== undefined) {
           prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
@@ -664,8 +634,6 @@ export function apply(ctx, config = {}) {
           signal: exec.signal,
           delivery: "parent",
         });
-      } catch (error) {
-        throw error;
       }
       // The manager owns settlement notification through parent delivery; the
       // activation result must not surface as an unhandled rejection. A host that
@@ -674,20 +642,6 @@ export function apply(ctx, config = {}) {
         () => {},
         () => {},
       );
-      // Heartbeat and the wake tick observe the child through its own session
-      // log. A continuable child's later turns publish no per-turn lifecycle
-      // edge, and an AgentPort child emits none at all, so this registration is
-      // the durable statement that the child is open (dsh-kagari#4).
-      try {
-        sharedWatches().open({
-          parentId: parent.id,
-          childId: started.childId,
-          startedAt: Date.now(),
-          provider: providerName,
-        });
-      } catch (error) {
-        ctx.logger?.warn?.("kagari-spawn: child watch not persisted", error);
-      }
       const audit = briefAudit(promptText);
       setBrief(started.childId, audit);
       const persistedName =

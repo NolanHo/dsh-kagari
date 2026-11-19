@@ -6,12 +6,9 @@ import test from "node:test";
 import { apply } from "../presets/kagari/plugins/spawn/index.js";
 import { resetWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
 import { appendChildName } from "../presets/kagari/plugins/lib/name.js";
-import { ChildWatchStore, __setSharedWatches } from "../presets/kagari/plugins/lib/watch.js";
 import { tempPath } from "./tmp-path.mjs";
 
-// The spawn tool registers every child in the shared watch registry; keep
 // that registry out of the deployment's $DSH_HOME.
-__setSharedWatches(new ChildWatchStore(tempPath("kagari-watches-spawn.json")));
 
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });

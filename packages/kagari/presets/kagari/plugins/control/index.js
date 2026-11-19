@@ -7,11 +7,8 @@
  */
 
 import { peekActivity, rowActivity, usageBrief } from "../lib/activity.js";
-import { lastSettlement } from "../lib/child-log.js";
-import { sharedLedger } from "../lib/wake-ledger.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
 import { readChildName } from "../lib/name.js";
-import { sharedWatches } from "../lib/watch.js";
 import { directChildren } from "../lib/subagents.js";
 
 export const name = "kagari-control";
@@ -73,7 +70,6 @@ async function project(ctx, entry, position, signal) {
     ...(name === undefined ? {} : { name }),
     status,
     settled: status !== "running",
-    pendingSettlements: sharedLedger().pendingCount(entry.id),
     ...(brief === undefined ? {} : { briefComplete: brief }),
     ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
     ...(lastActivityKind === undefined ? {} : { lastActivityKind }),
@@ -88,9 +84,6 @@ function render(entries) {
   return entries
     .map((entry) => {
       const at = entry.parent === undefined ? "" : ` parent=${entry.parent} depth=${entry.depth}`;
-      if (entry.kind === "pending") {
-        return `${entry.childId} [${entry.status}] settled ${new Date(entry.settledAt).toISOString()} attempts=${entry.attempts}`;
-      }
       if (entry.kind !== "child") return `${entry.id} [diagnostic: ${entry.reason}]${at}`;
       const adapter = entry.adapter === undefined ? "" : ` adapter=${entry.adapter}`;
       const brief = entry.usageBrief === undefined ? "" : ` · ${entry.usageBrief}`;
@@ -115,7 +108,6 @@ const itemSchema = {
     name: { type: "string" },
     status: { type: "string" },
     settled: { type: "boolean" },
-    pendingSettlements: { type: "number" },
     lastActivityAt: { type: "number" },
     lastActivityKind: { type: "string" },
     adapter: { type: "string" },
@@ -207,90 +199,12 @@ export function apply(ctx) {
           }
           targetId = parentId;
         }
-        // Read the child's last settlement before delivering: everything at or
-        // before it belongs to an earlier turn, and the new epoch must wait for a
-        // newer one.
-        const baseline = await lastSettlement(ctx, targetId).catch(() => undefined);
         const messageId = await ctx.subagents.sendMessage(
           sender,
           targetId,
           [{ type: "text", text: args.message }],
           { signal: exec.signal },
         );
-        // A follow-up message opens a new turn on the same continuable child, and
-        // that turn publishes no manager lifecycle edge. Watch it from this
-        // delivery. Only a direct child is watched: a resident child may message
-        // its parent, and that direction has no settlement to observe.
-        try {
-          const target = await ctx.sessionPersistence.open(targetId, "read");
-          try {
-            if (target.header?.parentSession === sender.id) {
-              const watches = sharedWatches();
-              const watched = watches.get(targetId);
-              const settledSinceEpoch =
-                watched !== undefined &&
-                baseline !== undefined &&
-                baseline.settledAt > (watched.since ?? 0);
-              if (
-                watched !== undefined &&
-                watched.settledAt === undefined &&
-                watched.phase !== "idle" &&
-                !settledSinceEpoch
-              ) {
-                // The child is mid-turn: the message joins that turn and the
-                // existing watch already covers it.
-              } else if (watched !== undefined) {
-                // A settlement the observers saw but the ledger has not recorded
-                // yet must survive the epoch change; otherwise it is lost with
-                // the replaced record.
-                let preserved = true;
-                const observedAt = watched.settledAt ?? baseline?.settledAt;
-                const observedTurn = watched.settledTurn ?? baseline?.turn;
-                const observedStop = watched.settledStopReason ?? baseline?.stopReason;
-                if (observedAt !== undefined) {
-                  try {
-                    sharedLedger().recordPending({
-                      parentId: watched.parentId,
-                      childId: watched.childId,
-                      settledAt: observedAt,
-                      ...(observedTurn === undefined ? {} : { turn: observedTurn }),
-                      outcome:
-                        observedStop === "completed"
-                          ? "success"
-                          : observedStop === undefined
-                            ? "unknown"
-                            : "failure",
-                      stopReason: observedStop,
-                    });
-                    sharedLedger().flush();
-                  } catch {
-                    preserved = false;
-                  }
-                }
-                if (preserved) {
-                  watches.open({
-                    parentId: sender.id,
-                    childId: targetId,
-                    startedAt: Date.now(),
-                    since: observedAt ?? watched.since ?? 0,
-                    restart: true,
-                  });
-                }
-              } else {
-                watches.open({
-                  parentId: sender.id,
-                  childId: targetId,
-                  startedAt: Date.now(),
-                  since: baseline?.settledAt ?? 0,
-                });
-              }
-            }
-          } finally {
-            await target.close();
-          }
-        } catch (error) {
-          ctx.logger?.warn?.("kagari-control: child watch not persisted", error);
-        }
         return { messageId };
       },
     }),
@@ -316,12 +230,6 @@ export function apply(ctx) {
           enum: ["running", "inactive", "dormant", "settled"],
           description: "Optional status filter; dormant/settled are aliases for inactive.",
         },
-        include: {
-          type: "string",
-          enum: ["pending"],
-          description:
-            "include=pending returns your uncollected settlements instead of session rows.",
-        },
       },
     },
     output: {
@@ -341,18 +249,6 @@ export function apply(ctx) {
     async execute(args, exec) {
       const parent = exec.agent;
       if (parent === undefined) throw new Error("list_agents requires a calling agent");
-      if (args.include === "pending") {
-        return sharedLedger()
-          .entriesFor(parent.id)
-          .map((entry) => ({
-            kind: "pending",
-            id: entry.childId,
-            childId: entry.childId,
-            settledAt: entry.settledAt,
-            status: entry.status,
-            attempts: entry.attempts,
-          }));
-      }
       if (args.scope === "descendants") {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal);
         return (await Promise.all(entries.map((entry) => project(ctx, entry, entry, exec.signal))))

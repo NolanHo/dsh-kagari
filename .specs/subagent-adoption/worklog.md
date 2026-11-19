@@ -104,3 +104,17 @@
 - `grep -rn subagent_read`（排除 worktree 与 node_modules）只剩一条：`agent-wait/index.js` 里说明「上一版 subagent_read」的历史注释。
 - `node --test packages/kagari/tests/*.test.mjs` → **395 pass / 0 fail**；`node tools/check-repo.mjs` → **7 gates passed**（`pnpm build` 已跑）。
 - 与 spec 的偏差已写回 spec：控制面不换原生（撞名）、工单撤销、Team 两步绑定、wake 只做异常兜底。
+
+## 2026-11-19 10:20 决定：整层删除 wake / watch / 心跳
+
+- 所有者口径：「父会话不会离线」——代码里也确实没有释放空闲 Agent 的路径。那么 wake 的账本、supervisor、`send_message` 的重开 epoch、心跳的 watch 扫描都没有要兜的场景，而守卫 + 结算 notice 已经覆盖同一件事。
+- 删除：`plugins/wake/`、`plugins/heartbeat/`、`plugins/lib/wake-ledger.js`、`plugins/lib/watch.js`、`src/wake-supervisor.js`、宿主行 `kagari-wake` / `kagari-wake-supervisor`。
+- `control`：去掉 `recordPending` / `pendingSettlements` / watch 重开，`list_agents` 的 `include: "pending"` 参数一并删；剩下的是 send_message 转发与 list 投影（活动、brief、name、外部 label）。
+- `watchdog`：只保留 job policy；subagent 提醒与 progress 心跳删除，`cordis.patch.yml` 里那一行改成只配 `job`。
+- `spawn`：删掉 watch 登记、未使用的 `prepareTeamTask` 与空 try/catch。
+- 提示源：discipline 的 heartbeat 条目、constitution 的 heartbeat 提法删除。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 330 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；`oxlint` 对该插件 0 warning。
+
+## 2026-11-19 10:21 教训：watch 的存在理由被我自己说岔了
+
+- 我先前把 `send_message` 重开 watch 说成「给账本兜底」，其实它还有一半是给心跳。删掉 wake 之后心跳也没有了，这段逻辑就彻底没有消费者——这也说明「先删 wake 再评估 control」的顺序是对的。

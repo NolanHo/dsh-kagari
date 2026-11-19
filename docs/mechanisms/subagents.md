@@ -21,14 +21,14 @@ child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、�
 
 `subagent` 立即返回。Settlement notice 推给 parent，带着 child 的收尾原文；要阻塞到某个 child 结束，parent 调用 `wait_agent`，它只回状态，不回原文。回合守卫让 parent 在还有直属子代理在跑时收不了工，所以正常流程里「通知到达时父会话不在」这个窗口不会出现。
 
-wake ledger 只兜剩下的异常路径：它的 watch 扫描与 watchdog 都是宿主行、每进程一个循环，steady-state 只读 watch 账本和 pending ledger，不遍历整个 Session corpus。**触发面要说清，别把它当成常态保护**：
+wake 与心跳在 2026-11-19 被删除：守卫让父会话保持在 turn 里，结算 notice 又是唯一的内容通道，第二套观察器只会重复宿主已经交付的东西。删除前记下的边界是：
 
 - 宿主与 kagari 都**没有**「释放空闲会话」的实现——在宿主仓的 agent / session / web 三个目录与 kagari 全仓都搜不到 evict / idle-ttl / reap；空闲会话的 Agent 一直在；
 - 因此 wake 只在「结算已由**本进程**观测到（账本有记录）但父会话当时未物化」时生效，例如头less composition 或会话尚未被打开；
 - 进程重启救不回来：本地子会话随进程消失，外部子会话的结算也不会被新进程观测；
 - 已归档会话拒绝唤醒投递（宿主 session controller 的 archived-session gate）。
 
-可执行验证：`packages/kagari/tests/wake-supervisor.test.mjs` 的「resumes a dormant parent and delivers the wake in the same tick」构造「账本有未收割结算 + 父无 live Agent」，断言 supervisor 恢复会话并在同一 tick 投递一次。
+（wake 与心跳已于 2026-11-19 删除，本文的这一节只记录当时的边界。）
 
 ## Team 任务绑定
 

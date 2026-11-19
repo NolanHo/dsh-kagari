@@ -8,14 +8,7 @@
       "tool-goal",
       "ui-goal"
     ],
-    "insert": [
-      "kagari",
-      "kagari-wake",
-      "kagari-watchdog",
-      "kagari-wake-supervisor",
-      "kagari-compaction",
-      "dsh-better-goal"
-    ]
+    "insert": ["kagari", "kagari-watchdog", "kagari-compaction", "dsh-better-goal"]
   },
   "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [

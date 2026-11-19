@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../presets/kagari/plugins/control/index.js";
-import { WakeLedger, __setSharedLedger } from "../presets/kagari/plugins/lib/wake-ledger.js";
-import {
-  ChildWatchStore,
-  __setSharedWatches,
-  sharedWatches,
-} from "../presets/kagari/plugins/lib/watch.js";
 import { tempPath } from "./tmp-path.mjs";
 
-__setSharedWatches(new ChildWatchStore(tempPath("kagari-watches-control.json")));
-__setSharedLedger(new WakeLedger(tempPath("kagari-ledger-control.json")));
 
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });
@@ -88,7 +80,6 @@ function harness(options = {}) {
 }
 
 test("send_message delegates to the continuation manager", async () => {
-  const before = sharedWatches().all().length;
   const h = harness();
   const out = await h.tools
     .get("send_message")
@@ -96,12 +87,6 @@ test("send_message delegates to the continuation manager", async () => {
   assert.deepEqual(out, { messageId: "message-1" });
   assert.deepEqual(h.getSent().content, [{ type: "text", text: "continue" }]);
   assert.equal(h.getSent().id, "child-1");
-  // A continuable child emits no lifecycle edge for a follow-up turn, so the
-  // delivery itself must open observation.
-  const watches = sharedWatches().all();
-  assert.equal(watches.length, before + 1, "send_message watches the child");
-  assert.equal(watches.at(-1).childId, "child-1");
-  assert.equal(watches.at(-1).parentId, "parent-1");
 });
 
 test("send_message carries the marker dsh needs to inject parent guidance", () => {
@@ -143,70 +128,6 @@ test('the "parent" symbol fails loud when the session has no parent', async () =
   );
 });
 
-test("a follow-up on a settled child starts a fresh observation epoch", async () => {
-  const ledger = new WakeLedger(tempPath("control-epoch.json"));
-  __setSharedLedger(ledger);
-  const watches = sharedWatches();
-  watches.open({ parentId: "parent-1", childId: "child-epoch", startedAt: 1, since: 0 });
-  const settled = watches.get("child-epoch");
-  settled.settledAt = 5;
-  settled.beats = 3;
-  watches.save();
-
-  const h = harness({
-    parents: { "child-epoch": "parent-1" },
-    events: [{ type: "turn/end", time: 100, data: { turn: 1, reason: { kind: "completed" } } }],
-  });
-  await h.tools
-    .get("send_message")
-    .execute({ agent_id: "child-epoch", message: "continue" }, exec());
-
-  const record = sharedWatches().get("child-epoch");
-  assert.equal(record.settledAt, undefined, "the new turn is not already settled");
-  assert.equal(record.beats, 0, "the wake budget restarts with the turn");
-  assert.equal(record.since, 5, "only a settlement newer than the previous turn counts");
-  const preserved = ledger.all().find((entry) => entry.childId === "child-epoch");
-  assert.equal(preserved?.status, "pending", "the observed settlement survives the epoch change");
-});
-
-test("a follow-up on a running child keeps the current watch", async () => {
-  const watches = sharedWatches();
-  watches.open({ parentId: "parent-1", childId: "child-1", startedAt: 1, since: 0 });
-  const record = watches.get("child-1");
-  record.beatOffset = 7;
-  watches.save();
-
-  const h = harness();
-  await h.tools.get("send_message").execute({ agent_id: "child-1", message: "continue" }, exec());
-
-  const after = sharedWatches().get("child-1");
-  assert.equal(after, record, "a mid-turn child keeps its observation epoch");
-  assert.equal(after.beatOffset, 7, "offsets survive the delivery");
-});
-
-test("a follow-up on an idle child starts a fresh watch epoch", async () => {
-  const watches = sharedWatches();
-  watches.open({ parentId: "parent-1", childId: "child-1", startedAt: 1, since: 0 });
-  const record = watches.get("child-1");
-  record.phase = "idle";
-  record.wakeOffset = 12;
-  watches.save();
-
-  const h = harness();
-  await h.tools.get("send_message").execute({ agent_id: "child-1", message: "continue" }, exec());
-
-  const after = sharedWatches().get("child-1");
-  assert.notEqual(after, record, "an idle child needs a new observation epoch");
-  assert.equal(after.wakeOffset, 0, "the new epoch starts at the inherited prefix");
-});
-
-test("a resident child messaging its parent opens no reverse watch", async () => {
-  const before = sharedWatches().all().length;
-  const h = harness({ parents: { "parent-1": "child-1" } });
-  await h.tools.get("send_message").execute({ agent_id: "parent-1", message: "status?" }, exec());
-  assert.equal(sharedWatches().all().length, before, "only a direct child is watched");
-});
-
 test("list hides one-shot children and reports running status", async () => {
   const h = harness();
   const out = await h.tools.get("list_agents").execute({}, exec());
@@ -217,7 +138,6 @@ test("list hides one-shot children and reports running status", async () => {
       label: "worker",
       status: "running",
       settled: false,
-      pendingSettlements: 0,
     },
   ]);
   assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /child-1 \[running\]/);
@@ -234,7 +154,6 @@ test("list carries a durable name beside the label", async () => {
       name: "worker-a",
       status: "running",
       settled: false,
-      pendingSettlements: 0,
     },
   ]);
   assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /worker-a \(worker\)/);
@@ -257,7 +176,6 @@ test("list includes external AgentPort rows with their label", async () => {
       name: "ext-name",
       status: "inactive",
       settled: true,
-      pendingSettlements: 0,
     },
   ]);
   assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /ext-name/);
@@ -290,7 +208,6 @@ test("list projects a host-cataloged external row with its name, adapter, and li
         name: "agentport-reviewer",
         status: "running",
         settled: false,
-        pendingSettlements: 0,
         adapter: "codex",
       },
     ],
@@ -327,7 +244,6 @@ test("list projects a host-cataloged external row whose activity is inactive", a
         name: "agentport-reviewer",
         status: "inactive",
         settled: true,
-        pendingSettlements: 0,
       },
     ],
     "an external row with inactive activity is listed, not dropped",
@@ -353,7 +269,6 @@ test("list keeps a host-cataloged external row whose status is unknown", async (
         name: "agentport-worker",
         status: "inactive",
         settled: true,
-        pendingSettlements: 0,
       },
     ],
     "an external row with no status fact is listed and named from its label",
@@ -592,7 +507,6 @@ test("list descendants carries parent and depth", async () => {
       label: "worker",
       status: "running",
       settled: false,
-      pendingSettlements: 0,
       parent: "parent-1",
       depth: 1,
     },
@@ -602,7 +516,6 @@ test("list descendants carries parent and depth", async () => {
       label: "grand",
       status: "inactive",
       settled: true,
-      pendingSettlements: 0,
       parent: "child-1",
       depth: 2,
     },
@@ -635,7 +548,6 @@ test("list descendants carries an external row at depth 2 with its parent and de
         label: "worker",
         status: "running",
         settled: false,
-        pendingSettlements: 0,
         parent: "parent-1",
         depth: 1,
       },
@@ -646,7 +558,6 @@ test("list descendants carries an external row at depth 2 with its parent and de
         name: "agentport-reviewer",
         status: "running",
         settled: false,
-        pendingSettlements: 0,
         adapter: "codex",
         parent: "child-1",
         depth: 2,
@@ -666,7 +577,6 @@ test("native rows render exactly as before", async () => {
       label: "worker",
       status: "running",
       settled: false,
-      pendingSettlements: 0,
     },
   ]);
   assert.equal(
@@ -702,42 +612,3 @@ test("list filters by status and carries the brief audit", async () => {
   );
 });
 
-test("list include=pending returns uncollected settlements", async () => {
-  const ledger = new WakeLedger(tempPath("control-wake.json"));
-  __setSharedLedger(ledger);
-  ledger.recordPending({
-    parentId: "parent-1",
-    childId: "child-9",
-    settledAt: 123,
-    outcome: "success",
-    stopReason: "completed",
-  });
-  const h = harness();
-  const out = await h.tools.get("list_agents").execute({ include: "pending" }, exec());
-  assert.deepEqual(out, [
-    {
-      kind: "pending",
-      id: "child-9",
-      childId: "child-9",
-      settledAt: 123,
-      status: "pending",
-      attempts: 0,
-    },
-  ]);
-});
-
-test("pending render shows status and attempts", () => {
-  const h = harness();
-  const list = h.tools.get("list_agents");
-  const text = list.output.render({}, [
-    {
-      kind: "pending",
-      childId: "child-9",
-      status: "escalated",
-      settledAt: 0,
-      attempts: 3,
-    },
-  ])[0].text;
-  assert.match(text, /child-9 \[escalated\]/);
-  assert.match(text, /attempts=3/);
-});

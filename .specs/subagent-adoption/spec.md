@@ -24,7 +24,7 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 2. 回合守卫：父会话带着在途直属子代理时不能收工；**默认开启**（派发子代理是一次显式动作，收工前必须处理掉它）。
 3. 取消工单信封（envelope + 两道闸门 + Web 视图），**保留 Team 任务板**；绑定改由「派发后 reassign」承担，不再由自定义工具原子完成。
 4. 控制面换回宿主（`send_message` / `list_agents` / `interrupt_agent`），派发工具瘦身成一个只做 role 自动拼接的 `subagent`。
-5. 保留 wake（所有者要求），但把它的触发面写清并加可执行验证。
+5. 删除 wake / watch / 心跳：父会话不会离线，守卫与结算 notice 已经覆盖同一件事。
 
 ## 非目标
 
@@ -185,23 +185,15 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 回退：这一阶段影响面最大，单独分支、单独 PR；回退即恢复 `kagari-spawn` / `kagari-control` 两行组成。
 
-### 阶段 5：wake 的定位与验证
+### 阶段 5：删除 wake、watch 与心跳
 
-先纠正一处事实：**宿主与 kagari 都没有「释放空闲会话」的代码**。在 `packages/agent`、`packages/session`、`apps/web` 与 kagari 全仓都搜不到 evict / idle-ttl / reap / dispose-idle 的实现；`kagari:constitution` 里「调度器物化与释放会话」是设计立场，不是已实现的行为。
+先纠正一处事实：**宿主与 kagari 都没有「释放空闲会话」的代码**（agent / session / web 三处都搜不到 evict / idle-ttl / reap），空闲会话的 Agent 一直在。既然父会话不会离线，wake 也就没有要兜的场景。
 
-但另有一条相关的宿主限制：**已归档会话拒绝唤醒投递**（宿主 session controller 的 archived-session gate），所以 wake 对归档父会话是无效动作。
+决定（2026-11-19，所有者口径「父会话不会离线」）：**整层删除**，不留兼容分支。
 
-因此 wake 的触发面只有：
+删除范围：`plugins/wake/`、`plugins/heartbeat/`、`plugins/lib/wake-ledger.js`、`plugins/lib/watch.js`、`src/wake-supervisor.js`、宿主行 `kagari-wake` 与 `kagari-wake-supervisor`、`control` 里的 `recordPending` / `pendingSettlements` / watch 重开、`spawn` 的 watch 登记、提示源里的 heartbeat 条目、`list_agents` 的 `include: "pending"` 参数。
 
-1. 结算已被**本进程**观测（`subagent/end` 触发、账本有记录），但父会话当时未物化；
-2. 父有 live Agent 时不触发；进程重启时本地子会话随之消失、外部子会话的结算也不会被新进程观测 → **wake 救不了重启**；
-3. 父会话已归档时，投递被宿主拒绝。
-
-据此本阶段的动作：
-
-- 保留 wake 与 wake-supervisor，但把触发面写进 `docs/mechanisms/subagents.md`，删掉「父会话未物化是常态」的暗示。**已完成**：文档现在写明四条边界（无 reaper、只在本进程观测后生效、救不了重启、归档会话拒收）。
-- 可执行验证已存在：`packages/kagari/tests/wake-supervisor.test.mjs` 的「resumes a dormant parent and delivers the wake in the same tick」构造「账本有未收割结算 + 父无 live Agent」，断言恢复并在同一 tick 投递一次；`node --test packages/kagari/tests/*.test.mjs` 全绿。
-- 结论：wake 不是常态保护，是异常路径的兜底；不删代码，也不假装它覆盖重启。
+留存的观察手段只有两条，都是宿主提供的：settlement notice（内容）与 live Agent `status` / 子会话 durable 日志（状态，`wait_agent` 用）。job watchdog 保留——它观察的是后台 job，宿主不叙述那部分。
 
 ## 被否决的方案
 
@@ -211,6 +203,7 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 - **保留工单**：所有者判断没有使用迹象；且它要求的「声明即执行」本来就未实现（`acceptance.verify` 只校验非空字符串），留着既是负债也是误导。
 - **为了原子绑定而保留自定义 `spawn`**：只剩一个参数（`task_id`）的理由，却要继续维护整条 provider/alias/preset 解析与 1,050 行工具；改用两步 reassign 的窗口由纪律与守卫覆盖，成本低一个量级。
 - **用 wake 补投代替守卫**：补投是事后重发，守卫是事前不让收工；前者对 subagent 是错配。
+- **保留 wake 与心跳作为「保险」**：所有者口径是父会话不会离线（代码里也确实没有释放路径），保险没有保费可赔；而且它与守卫重复同一件事，删掉比留着更容易判断。
 - **把派发工具也删掉、全用原生 `subagent`**：角色 persona 就没有零成本的投放点——native provider 没有 system 槽，只剩「父读一遍再粘贴」（两份 token、并持久化进父日志）或「子会话自己读」（多一次工具调用）两条更差的路。
 
 ## 可写范围

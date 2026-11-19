@@ -71,11 +71,6 @@
           "type": "string",
           "enum": ["running", "inactive", "dormant", "settled"],
           "description": "Optional status filter; dormant/settled are aliases for inactive."
-        },
-        "include": {
-          "type": "string",
-          "enum": ["pending"],
-          "description": "include=pending returns your uncollected settlements instead of session rows."
         }
       },
       "required": []
@@ -104,9 +99,6 @@
           },
           "settled": {
             "type": "boolean"
-          },
-          "pendingSettlements": {
-            "type": "number"
           },
           "lastActivityAt": {
             "type": "number"

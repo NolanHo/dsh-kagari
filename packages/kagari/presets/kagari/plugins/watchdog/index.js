@@ -1,31 +1,21 @@
 /**
- * `kagari-watchdog` — one preset row for the job, subagent, and progress
- * watchdog policies.
+ * `kagari-watchdog` — one preset row for the job watchdog policy.
  *
- * The policies stay separate modules because their observations differ; the
- * core owns the single composition point and forwards each policy's config.
- * The job and subagent policies are capped at a ten-minute notification gap;
- * longer observation belongs to an explicit monitor/scheduler policy.
+ * It used to carry a subagent reminder and a progress heartbeat as well. Both
+ * are gone: the turn guard holds a parent that still has running children, and
+ * the settlement notice carries the result, so a second observer of the same
+ * child only repeats what the host already delivers. What stays here is the
+ * job policy, which observes background jobs the host does not narrate.
  */
 
 import { apply as applyJob, inject as jobInject, name as jobName } from "../job-watchdog/index.js";
-import {
-  apply as applyProgress,
-  inject as progressInject,
-  name as progressName,
-} from "../heartbeat/index.js";
-import {
-  apply as applySubagent,
-  inject as subagentInject,
-  name as subagentName,
-} from "./subagent.js";
 
 export const name = "kagari-watchdog";
 
 /**
  * Mount the watchdog policies as child plugins.
  * @param ctx - preset context.
- * @param config - per-policy config: `job`, `subagent`, `progress`.
+ * @param config - `job` policy config plus `tickMs`.
  */
 export async function apply(ctx, config = {}) {
   const policies = [];
@@ -40,8 +30,6 @@ export async function apply(ctx, config = {}) {
     });
   };
   await mount(jobName, jobInject, applyJob, config.job ?? {});
-  await mount(subagentName, subagentInject, applySubagent, config.subagent ?? {});
-  await mount(progressName, progressInject, applyProgress, config.progress ?? {});
   const tickMs = config.tickMs ?? 15_000;
   const timer = setInterval(() => {
     for (const policy of policies) Promise.resolve(policy.check?.()).catch(() => undefined);
