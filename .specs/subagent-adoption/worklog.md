@@ -124,3 +124,10 @@
 - `subagent` 去掉 `images` 参数、`imageBlocks` 读取器、`MAX_IMAGES` / `IMAGE_TYPES` / `optionalStringList`；导入的 `node:fs/promises` 与 `node:path` 三个符号随之删除。
 - 派发工具从 1,050 行降到 645 行；文件头注释里「wait_agent 取原文」的旧说法改成「notice 是唯一内容通道，wait_agent 只回状态」。
 - 证据：`spawn.test.mjs` 48 pass；整套 328 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；`oxlint` 该文件 0 warning。
+
+## 2026-11-19 10:48 与 main 对账：新增的 stalled watchdog 保留
+
+- 合并 `origin/main`（`efda910`）时发现两条事实：watchdog 行已从宿主 patch 移进 preset 组成；main 新加了一个 `stalled` 策略（watcher 一个「永远结束不了的 turn」，超过 `stallMs` 未写记录就尝试 cooperative cancel 并通知一次）。
+- 它和守卫管的是两件事：守卫管「还有 child 在跑时不许收工」，stalled 管「这一轮根本不返回」。它不依赖 watch/ledger，因此保留。
+- 解析结果：preset 组成里的 `kagari-watchdog` 只配 `job` 与 `stalled`；`subagent` 与 `progress` 两项配置连同插件一起删除；宿主 patch 不再有 watchdog 行。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 337 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed。
