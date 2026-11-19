@@ -1,0 +1,211 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>orders view check</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // Minimal React surface: enough for the read-only orders view.
+      const hooks = {
+        states: [],
+        effects: [],
+        cursor: 0,
+        reset() {
+          this.cursor = 0;
+        },
+      };
+      const React = {
+        createElement(type, props, ...children) {
+          return { type, props: props ?? {}, children: children.flat(Infinity) };
+        },
+        useState(initial) {
+          const index = hooks.cursor++;
+          if (hooks.states.length <= index) {
+            hooks.states.push(typeof initial === "function" ? initial() : initial);
+          }
+          return [
+            hooks.states[index],
+            (value) => {
+              hooks.states[index] = value;
+            },
+          ];
+        },
+        useEffect(fn) {
+          hooks.effects.push(fn);
+        },
+      };
+      const render = (node) => {
+        if (node === null || node === undefined || node === false)
+          return document.createTextNode("");
+        if (typeof node === "string" || typeof node === "number")
+          return document.createTextNode(String(node));
+        if (Array.isArray(node)) {
+          const frag = document.createDocumentFragment();
+          for (const child of node) frag.appendChild(render(child));
+          return frag;
+        }
+        const el = document.createElement(node.type === "code" ? "code" : "div");
+        for (const [key, value] of Object.entries(node.props ?? {})) {
+          if (key === "key") continue;
+          if (key === "style" && value && typeof value === "object") {
+            for (const [prop, v] of Object.entries(value)) el.style[prop] = v;
+          }
+        }
+        for (const child of node.children) el.appendChild(render(child));
+        return el;
+      };
+      let registration;
+      const slots = [];
+      window.__ModuleLoader__ = {
+        load: (value) => {
+          registration = value;
+        },
+      };
+
+      const entries = [
+        {
+          type: "event",
+          event: {
+            type: "tool/call",
+            time: 1,
+            data: {
+              callId: "c1",
+              name: "spawn",
+              arguments: JSON.stringify({
+                order: { goal: "ship the order store", risk: "normal" },
+                prompt: "go",
+              }),
+            },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "tool/result",
+            data: {
+              message: {
+                callId: "c1",
+                content: [
+                  { type: "text", text: JSON.stringify({ orderId: "W-1", orderState: "working" }) },
+                ],
+              },
+            },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "tool/call",
+            time: 2,
+            data: {
+              callId: "c2",
+              name: "order_comment",
+              arguments: JSON.stringify({
+                order_id: "W-1",
+                kind: "question",
+                body: "which branch?",
+              }),
+            },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "tool/result",
+            data: {
+              message: {
+                callId: "c3",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      orders: [
+                        {
+                          id: "W-1",
+                          state: "blocked",
+                          risk: "normal",
+                          goal: "ship the order store",
+                          unread: 1,
+                          verdict: "APPROVED_WITH_NOTES",
+                          acceptance: ["gate tests pass — command: node --test"],
+                          comments: [
+                            { kind: "question", body: "which branch?" },
+                            { kind: "answer", body: "main" },
+                          ],
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          },
+        },
+      ];
+      const sessions = {
+        binding: () => ({ eventSource: { getSnapshot: () => ({ entries }) } }),
+      };
+      const ctx = {
+        effect: (fn) => {
+          fn();
+          return () => {};
+        },
+        locale: {
+          dicts: {},
+          register(namespace, dictionaries) {
+            this.dicts[namespace] = dictionaries;
+            return () => {};
+          },
+          bind(namespace) {
+            const zh = this.dicts[namespace]?.zh ?? {};
+            return (key) => zh[key] ?? key;
+          },
+        },
+        slots: {
+          inject: (name, run) => {
+            run();
+            return () => {};
+          },
+          register: (spec, component) => {
+            slots.push({ spec, component });
+            return () => {};
+          },
+        },
+        sessions,
+      };
+
+      const script = document.createElement("script");
+      script.src = "../../../packages/kagari/client.js";
+      script.onload = () => {
+        const plugin = registration.factory((name) => {
+          if (name === "react") return React;
+          throw new Error(`unexpected require: ${name}`);
+        });
+        plugin.apply(ctx);
+        const view = slots.find((entry) => entry.spec.name === "conversation.view");
+        const injected = view.spec.inject("session-1");
+        const props = { ...injected };
+        hooks.reset();
+        document.getElementById("root").appendChild(render(view.component(props)));
+        for (const effect of hooks.effects) effect();
+        // The fake React has no re-render loop: call the component again so it
+        // reads the state the effect just wrote.
+        hooks.reset();
+        document.getElementById("root").innerHTML = "";
+        document.getElementById("root").appendChild(render(view.component(props)));
+        const text = document.getElementById("root").textContent;
+        window.__result = {
+          registered: slots.map((entry) => entry.spec.name),
+          viewId: view.spec.id,
+          rendered: text,
+          hasAcceptance: text.includes("gate tests pass"),
+          hasVerdict: text.includes("APPROVED_WITH_NOTES"),
+          hasQuestion: text.includes("which branch?"),
+        };
+      };
+      document.body.appendChild(script);
+    </script>
+  </body>
+</html>

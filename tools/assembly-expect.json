@@ -31,6 +31,7 @@
       "kagari-job-wait",
       "kagari-spawn",
       "kagari-control",
+      "kagari-orders",
       "kagari-read",
       "kagari-wake",
       "kagari-runner",

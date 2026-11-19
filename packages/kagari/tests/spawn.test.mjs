@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { apply } from "../presets/kagari/plugins/spawn/index.js";
+import { createOrderStore } from "../presets/kagari/plugins/orders/lib/store.js";
 import { resetWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
 import { appendChildName } from "../presets/kagari/plugins/lib/name.js";
 import { ChildWatchStore, __setSharedWatches } from "../presets/kagari/plugins/lib/watch.js";
@@ -85,6 +86,21 @@ function harness(options = {}) {
           getTask() {
             return teamTask;
           },
+          async createTask(caller, request) {
+            const created = {
+              id: "task-new",
+              revision: 1,
+              status: "pending",
+              subject: request.subject,
+              description: request.description,
+              blockedBy: request.blockedBy ?? [],
+              writeScopes: request.writeScopes ?? [],
+              ready: true,
+              ownerId: undefined,
+            };
+            teamUpdates.push({ caller, request: { action: "create", ...request } });
+            return created;
+          },
           async updateTask(caller, request) {
             teamUpdates.push({ caller, request });
             return {
@@ -127,6 +143,7 @@ function harness(options = {}) {
         return options.callerIsRoot === false ? { id: "root-1" } : agent;
       },
       async startActivation(spec) {
+        if (options.startFails === true) throw new Error("provider refused");
         // The current host takes a flat activation spec; keep `request` as an
         // assertion alias so the tests name the request fields once.
         activation = { ...spec, request: spec };
@@ -164,6 +181,9 @@ function harness(options = {}) {
   };
   apply(ctx, {
     maxDepth: 3,
+    // The work-order gate has its own tests; the rest of this suite exercises
+    // dispatch mechanics, so it opts out of the requirement.
+    orders: { required: false, ...(options.orders ?? {}) },
     ...(options.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
     models: [
       { alias: "fast", provider: "provider-a", model: "model-a", reasoningEffort: "high" },
@@ -1457,4 +1477,175 @@ test("interrupt has call and result cards", () => {
     title: "Child interrupted",
     content: result.content,
   });
+});
+
+// --- Work orders: the dispatch gate, the identity card, and order binding ---
+
+const workOrder = (overrides = {}) => ({
+  goal: "ship the order gate",
+  acceptance: [
+    {
+      claim: "gate tests pass",
+      verify: { kind: "command", spec: "node --test tests/spawn.test.mjs" },
+    },
+  ],
+  writeSet: ["packages/kagari/"],
+  risk: "normal",
+  ...overrides,
+});
+
+function orderHarness(options = {}) {
+  const base = mkdtempSync(join(tmpdir(), "kagari-orders-"));
+  const h = harness({ orders: { required: true, base, ...(options.orders ?? {}) }, ...options });
+  return {
+    ...h,
+    base,
+    dispose: () => rmSync(base, { recursive: true, force: true }),
+    store: () => createOrderStore({ sessionId: parent.id, base }),
+  };
+}
+
+test("refuses a dispatch without a work order", async () => {
+  const h = orderHarness();
+  try {
+    await assert.rejects(h.tools.get("spawn").execute({ prompt: "do work" }, exec()), {
+      message: /every dispatch needs a work order/,
+    });
+    assert.equal(h.getActivation(), undefined);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("creates an inline order and puts the identity card in front of the prompt", async () => {
+  const h = orderHarness();
+  try {
+    const out = await h.tools
+      .get("spawn")
+      .execute({ order: workOrder(), prompt: "do work" }, exec());
+    assert.match(out.orderId, /^W-/);
+    assert.equal(out.orderState, "working");
+    const prompt = h.getActivation().request.prompt;
+    assert.equal(prompt.length, 2);
+    assert.match(prompt[0].text, /ORDER W-/);
+    assert.match(prompt[0].text, /ship the order gate/);
+    assert.match(prompt[0].text, /packages\/kagari\//);
+    assert.deepEqual(prompt[1], { type: "text", text: "do work" });
+    const stored = await h.store().get(out.orderId);
+    assert.equal(stored.state, "working");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("dispatches an existing open order by id", async () => {
+  const h = orderHarness();
+  try {
+    const created = await h.store().create(workOrder(), { parent: parent.id });
+    const out = await h.tools.get("spawn").execute({ order_id: created.id }, exec());
+    assert.equal(out.orderId, created.id);
+    assert.equal(out.orderState, "working");
+    assert.deepEqual(h.getActivation().request.prompt[1], {
+      type: "text",
+      text: "ship the order gate",
+    });
+  } finally {
+    h.dispose();
+  }
+});
+
+test("rejects an unknown or already dispatched order", async () => {
+  const h = orderHarness();
+  try {
+    await assert.rejects(h.tools.get("spawn").execute({ order_id: "W-missing" }, exec()), {
+      message: /not found in this session/,
+    });
+    const created = await h.store().create(workOrder(), { parent: parent.id });
+    await h.store().transition(created.id, "working");
+    await assert.rejects(h.tools.get("spawn").execute({ order_id: created.id }, exec()), {
+      message: /only an open order can be dispatched/,
+    });
+  } finally {
+    h.dispose();
+  }
+});
+
+test("rejects an incomplete inline order before any child starts", async () => {
+  const h = orderHarness();
+  try {
+    await assert.rejects(
+      h.tools.get("spawn").execute({ order: workOrder({ acceptance: [] }) }, exec()),
+      { message: /invalid order/ },
+    );
+    assert.equal(h.getActivation(), undefined);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("refuses both order and order_id in one call", async () => {
+  const h = orderHarness();
+  try {
+    await assert.rejects(
+      h.tools.get("spawn").execute({ order: workOrder(), order_id: "W-1" }, exec()),
+      { message: /not both/ },
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
+test("creates a Team task in the same call and records it on the order", async () => {
+  const h = orderHarness({ teamTask: { status: "pending" } });
+  try {
+    const out = await h.tools.get("spawn").execute(
+      {
+        order: workOrder(),
+        task: { subject: "ship it", description: "one unit" },
+        prompt: "go",
+      },
+      exec(),
+    );
+    const created = h.getTeamUpdates().find((entry) => entry.request.action === "create");
+    assert.equal(created.request.subject, "ship it");
+    const reloaded = await h.store().get(out.orderId);
+    assert.equal(reloaded.taskId, "task-new");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("records a bound task on an order dispatched by id", async () => {
+  const h = orderHarness({ teamTask: { status: "pending" } });
+  try {
+    const created = await h.store().create(workOrder(), { parent: parent.id });
+    const out = await h.tools
+      .get("spawn")
+      .execute({ order_id: created.id, task_id: "task-1" }, exec());
+    const reloaded = await h.store().get(out.orderId);
+    assert.equal(reloaded.taskId, "task-1");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("a failed dispatch leaves neither a created task nor an order behind", async () => {
+  const h = orderHarness({ teamTask: { status: "pending" }, startFails: true });
+  try {
+    await assert.rejects(
+      h.tools
+        .get("spawn")
+        .execute({ order: workOrder(), task: { subject: "ship it" }, prompt: "go" }, exec()),
+      /provider refused/,
+    );
+    const updates = h.getTeamUpdates();
+    assert.equal(updates[0].request.action, "create");
+    const deletion = updates.find((entry) => entry.request.action === "delete");
+    assert.ok(deletion, "the created task is deleted on rollback");
+    const orders = await h.store().list();
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].state, "aborted");
+  } finally {
+    h.dispose();
+  }
 });
