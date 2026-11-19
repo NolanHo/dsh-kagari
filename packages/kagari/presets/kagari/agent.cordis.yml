@@ -282,6 +282,15 @@
 - id: kagari-agent-wait
   name: ./plugins/agent-wait/index.js
 
+# 回合守卫：还有直属子代理在跑时，父会话这一轮收不了工。它取代了宿主行的
+# subagent watchdog（60 秒后提醒）；在 cordis.patch.yml 里那一项已关掉，
+# 想换回去就把这里 enabled 置 false，再打开那边的 subagent.enabled。
+- id: kagari-turn-guard
+  name: ./plugins/turn-guard/index.js
+  config:
+    enabled: true
+    maxChildrenInNotice: 8
+
 - id: kagari-runner
   name: ./plugins/runner/index.js
 

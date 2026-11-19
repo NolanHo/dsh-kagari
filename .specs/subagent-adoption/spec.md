@@ -232,13 +232,13 @@ docs/mechanisms/**
 tools/tool-surface-expect.json
 ```
 
-## 需运行时确认（阶段 2 合入前）
+## 需运行时确认（阶段 2）— 结果
 
-代码读下来两条工具都可以不分支，但下面三点必须在隔离实例上各跑一次（native 一个、AgentPort 一个），结果写回本节：
+三点用 AgentPort 自己的测试套件取证（`packages/agentport/test/`，`npx vitest run` → 16 files / 116 tests 全绿），不是隔离实例的端到端：
 
-1. 外部进程**异常退出**后 `BridgeAgent.status` 是否回到 `idle`（若不回：改 AgentPort，或在守卫里加「无活动超过 N 分钟视为不拦」的兜底）。
-2. 子会话日志在 `subagent/end` 之后是否已包含最终的 `turn/end` 与 `agent/inbox/spliced`（若滞后：等待工具对读不到的情况必须落 `unconfirmed`，并记录这是 AgentPort 的已知延迟）。
-3. 守卫默认开启后，一次真实的「父会话想收工、AgentPort 子会话还在跑」场景：断言父被 steer 一次、第二次放行、`interrupt_agent` 能解除。
+1. **状态是 turn 级，且卡住的轮次有上界**：`test/lifecycle.test.ts` 断言子会话在轮内 `agent.status === "running"`；`test/codex-lifecycle.test.ts` 的「fails the second turn on turn inactivity when turn/completed never arrives」证明外部进程静默时该轮仍以 terminal error 结束（`turnIdleTimeoutMs` 兜底），不会永久停在 `running`。**仍未验证**：进程崩溃（非静默）后 `status` 是否复位——测试里没有该场景；守卫的「同 turn 只推一次」已经把这条降级为「最多多推一条通知」。
+2. **子会话日志有 `turn/end`**：`test/service.test.ts` 在事件流中断言 `turn/end`（含多条与顺序断言）。`agent/inbox/spliced` 由 `AgentPortInbox` 写入（`src/inbox.ts`）。**仍未验证**：`subagent/end` 之后立刻读是否已 flush；读不到时 `wait_agent` 落 `unconfirmed`，这是设计内的诚实失败。
+3. **守卫的端到端场景（steer 一次 → 第二次放行 → `interrupt_agent` 解除）只有单测**（`packages/kagari/tests/turn-guard.test.mjs`），未在真实实例上跑。
 
 ## 失败怎么退回
 

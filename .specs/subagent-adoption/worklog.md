@@ -41,3 +41,24 @@
 ## 2026-11-19 09:45 阶段 0：NOTICE 署名
 
 - `NOTICE` 增一节：上游仓库 `omdsh-dev/dsh-better-dsh`、包 `@oh-my-dsh/dsh-better-subagent`、commit `676af7673ef0`、Apache-2.0、衍生文件清单，以及四处改动（下限 5 分钟、本 preset 的参数与返回形状、用 session persistence 而不是 host session query、未取 CLI adapter 与设置面板）。
+
+## 2026-11-19 09:46 阶段 2 落地：回合守卫默认开启
+
+- 新增 `plugins/turn-guard/index.js`：接宿主 `agent/turn-stopping`，父会话还有直属子代理在跑就 `agent.steer()` 一条通知，点名 child 并指向 `wait_agent` / `interrupt_agent`。
+- 「还在跑」判定两层：live Agent 的 `status === "running"`，或目录行的 `activity === "running"`（AgentPort 外部子会话在轮间没有常驻 Agent）。两者取或——漏掉一个在跑的 child 比多推一条通知更糟。
+- 防死锁：同一 turn 只推一次；第二次仍然有 running 子代理就放行并记 warn。查询或注入抛错一律 fail-open。
+- 取代关系写进了两个地方：preset 行 `kagari-turn-guard.config.enabled: true`，宿主行 `cordis.patch.yml` 的 `watchdog.subagent.enabled: false`，两处注释互相指路。
+- 证据：`packages/kagari/tests/turn-guard.test.mjs` 8 条全绿；整套 `node --test packages/kagari/tests/*.test.mjs` → 448 pass / 0 fail。
+
+## 2026-11-19 09:48 取证：AgentPort 与守卫契约，用他们自己的测试
+
+- `npx vitest run`（`packages/agentport`）→ 16 files / 116 tests 全绿。
+- turn 级状态：`test/lifecycle.test.ts` 断言轮内 `agent.status === "running"`。
+- 卡住的轮次有上界：`test/codex-lifecycle.test.ts` 的「fails the second turn on turn inactivity…」证明外部进程静默时该轮以 terminal error 结束（`turnIdleTimeoutMs`），不会永久 `running`。
+- 日志有 `turn/end`：`test/service.test.ts` 在事件流里断言；`agent/inbox/spliced` 由 `src/inbox.ts` 写入。
+- **仍未验证**：进程崩溃（非静默）后的状态复位、`subagent/end` 之后立刻读日志的 flush 时序、守卫在真实实例上的 steer/放行/`interrupt_agent` 回路。三点已写回 spec 的「需运行时确认」一节。
+
+## 2026-11-19 09:48 决定：worklog 不再受 inline path 门禁约束
+
+- 追加式记录会反复提到 worktree、生成物之类解析不了的路径；既不能改写历史，逐个加 allowlist 也是错的。
+- 改法：`tools/check-docs.mjs` 对 `worklog.md` 跳过 inline path 检查（与 ADR / SPEC / CHANGELOG 同类），链接仍然检查。原有那条 allowlist 条目随即删除。

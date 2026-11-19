@@ -39,6 +39,9 @@
           durationMs: 600000
           attentionFloorMs: 600000
         subagent:
+          # 回合守卫（preset 行 kagari-turn-guard）已经拦在 turn-stopping 上，
+          # 这条事后提醒默认关；要换回去把 enabled 置 true 并关掉守卫。
+          enabled: false
           graceMs: 60000
           tickMs: 15000
         progress:

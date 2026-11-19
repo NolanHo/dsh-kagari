@@ -15,6 +15,7 @@ export const name = "kagari-watchdog:subagent";
 export const inject = ["agents", "subagents"];
 
 const DEFAULTS = {
+  enabled: true,
   graceMs: 60_000,
   tickMs: 15_000,
   maxChildrenInNotice: 8,
@@ -26,6 +27,9 @@ const DEFAULTS = {
  */
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config };
+  // The preset turn guard owns this policy when it is on: it stops the turn
+  // from ending at all, so a post-hoc reminder would only double-nudge.
+  if (settings.enabled !== true) return undefined;
   const idleEpochs = new Map();
 
   const rememberParent = async (parentId) => {

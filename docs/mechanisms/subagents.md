@@ -42,14 +42,14 @@ Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；�
 
 Role 提供 prompt 文本、model alias 和 channel。无 role 的 `subagent` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
 
-## 观察
+## 观察与收工
 
-- completion notice：宿主 settlement 路径，terminal fact；
-- `watchdog:subagent`：parent turn 结束时 direct child 仍在 running，60 秒后发一条聚合提醒，要求调用阻塞的 `wait_agent`；
+- completion notice：宿主 settlement 路径，terminal fact，也是子会话原文的唯一通道；
+- **周转守卫**（`kagari-turn-guard`，preset 行）：接宿主 `agent/turn-stopping`——父会话还有直属子代理在跑时，`agent.steer()` 一条通知点名这些 child 并指向 `wait_agent` / `interrupt_agent`，这一轮因此收不了工。**同一 turn 只推一次**，第二次仍然有 running 子代理就放行，避免卡死的子进程把父会话锁住；查询或注入失败一律 fail-open；
+- 判定「还在跑」两层：live Agent 的 `status`，以及目录行的 `activity`（AgentPort 外部子会话在轮次之间没有常驻 Agent，只能靠 activity）；
+- `watchdog:subagent`：同一件事的事后版本（父 turn 结束后 60 秒提醒）。守卫开启时它在 `cordis.patch.yml` 里关掉，两者不同时运行；
 - `watchdog:progress`：长 child 的低频事实通知，最长 10 分钟一次；
-- turn-end 提醒不会创建 scheduler。
-
-Turn-end policy 按 parent idle epoch 工作：一个 idle 周期最多一次提醒；read、settlement 或 parent 开下一轮都会取消它。
+- 提醒不会创建 scheduler。
 
 ## 外部产品
 

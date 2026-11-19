@@ -39,6 +39,8 @@ This product includes software developed at:
 
     packages/kagari/presets/kagari/plugins/agent-wait/index.js
       from packages/dsh-better-subagent/src/wait-subagent.js
+    packages/kagari/presets/kagari/plugins/turn-guard/index.js
+      from packages/dsh-better-subagent/src/child-exit-guard.js
 
   Changed from the original: the timeout floor is five minutes instead of
   fifteen, the arguments and result shape are this preset's, the durable log is
