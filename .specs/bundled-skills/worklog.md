@@ -22,6 +22,6 @@
 
 ## 2026-11-19 10:30 独立性证据：把部署软链拿掉，技能仍然加载
 
-- 做法：把 `~/.dsh/skills/dev-sop`（指向 `nolanho-harness` 的软链）临时移走，用 `DSH_HOME=/tmp/no-such-home` 跑 `tests/skills.test.mjs`，7 项照过；随后立刻把软链移回。
+- 做法：把 `~/.dsh/skills/dev-sop`（指向 `nolanho-harness` 的软链）临时移走，用 `DSH_HOME=/tmp/no-such-home` 跑 `packages/kagari/tests/skills.test.mjs`，7 项照过；随后立刻把软链移回。
 - 这说明随包 provider 只读 `packages/kagari/presets/kagari/skills/`，与 harness 的部署无关；技能正文、领域包、resourceBase 全部来自包内。
 - 软链已恢复（`ls -l` 确认仍指向 harness），当前 dsh 的 `dev-sop` 没有空窗。
