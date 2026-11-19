@@ -21,9 +21,10 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 | `job`      | job 输出/静默/超时/未关注              | 90 秒静默、10 分钟 overdue、10 分钟 attention |
 | `subagent` | parent turn end + direct child running | 60 秒 grace，每个 idle epoch 一条提醒         |
 | `progress` | 长时间 child                           | first/interval/quiet 都不超过 10 分钟         |
+| `stalled`  | 同一 open turn 长时间无 session record | 15 分钟静默，cancel 后 60 秒未结束再报一次    |
 | `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                    |
 
-前三种挂在 `kagari-watchdog` preset row 下。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。模型没有独立 watchdog 工具；需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
+`job`、`subagent`、`progress`、`stalled` 挂在 `kagari-watchdog` preset row 下。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。模型没有独立 watchdog 工具；需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
 
 ## 投递
 
@@ -39,11 +40,13 @@ policy 只返回 notice；owner 通过 Agent 契约接收：
 
 ## 硬上限
 
-Job 和 subagent 的通知间隔不能超过 10 分钟。这是对“忘记后台任务”的明确边界：
+Job 和 subagent 的通知间隔不能超过 10 分钟。这是对“忘记后台任务”的明确边界，只约束这两个 policy 的短窗口提醒：
 
 - job：90 秒 stalled、10 分钟 overdue、10 分钟 attention；
 - subagent：60 秒 turn-end 提醒、progress 最长 10 分钟；
-- monitor：唯一允许超过 10 分钟的 policy。
+- monitor：显式 scheduler 请求的长观察，最小 60 秒，不受 10 分钟限制。
+
+`stalled` 是这个上限的唯一例外，因为它观察的正是“长时间没有动静”的 turn：默认 15 分钟静默才触发，`stallMs` 可配置，`stallMs: 0` 关闭该 policy。它只做三件事——发现停滞、发出与合作式 cancel 相同的那次尝试、把事实如实讲给 parent 一次；turn 是否真的结束取决于 host 是否响应取消，它也从不代写 `turn/end`。策略本体见 [`packages/kagari/presets/kagari/plugins/watchdog/stalled.js`](../../packages/kagari/presets/kagari/plugins/watchdog/stalled.js)。
 
 ## 通知与观察
 
