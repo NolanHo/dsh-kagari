@@ -331,7 +331,8 @@
   config:
     # One watchdog core with separate policies. Job and subagent notices are
     # capped at a 10m gap; longer observation belongs to an explicit
-    # monitor/scheduler policy.
+    # monitor/scheduler policy. The stalled policy is outside that cap by
+    # design: its subject is a long silence, so `stallMs: 0` is its off switch.
     job:
       quietMs: 90000
       durationMs: 600000
@@ -343,6 +344,9 @@
       firstIntervalMs: 600000
       intervalMs: 600000
       quietMs: 600000
+    stalled:
+      stallMs: 900000
+      escalateMs: 60000
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 
