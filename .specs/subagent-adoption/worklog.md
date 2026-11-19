@@ -131,3 +131,11 @@
 - 它和守卫管的是两件事：守卫管「还有 child 在跑时不许收工」，stalled 管「这一轮根本不返回」。它不依赖 watch/ledger，因此保留。
 - 解析结果：preset 组成里的 `kagari-watchdog` 只配 `job` 与 `stalled`；`subagent` 与 `progress` 两项配置连同插件一起删除；宿主 patch 不再有 watchdog 行。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 337 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed。
+
+## 2026-11-19 11:10 派发路由退回原生词汇：删掉别名表
+
+- 依据：宿主 `subagent` 的 `modelSelection` 本来就用 `provider` / `model` / `reasoning_effort` 三个参数；kagari 的 alias 表是把这套词汇包了一层，还带来 `allowedModels`、`backend` 解析、`defaultModel` 校验等 194 行。
+- 改法：`models.js` 整块删除；role 直接写 `provider` + `model` + 可选 `reasoningEffort`；调用方可以覆盖 `model`，但不能改 `provider`（换 provider 就是换谁回答）；无 role 时落到组成里的 `defaultProvider` / `defaultModel` / `defaultReasoningEffort`。
+- 保留的能力：role 目录（persona + cwd + 路由）、provider 家族策略（`providerPreference` / `allowNative`）、外部 provider 的 `agentport:<adapter>[:<harness>]` 语法。
+- 失去的能力：同一个 role 的多别名（如 `gpt-6.1-sol` / `gpt-6-astra` 共用 codex 后端）现在要在调用时写产品模型 id；`allowedModels` 的逐 role 白名单取消。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 317 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；spawn 三个文件 1,175 → 890 行。

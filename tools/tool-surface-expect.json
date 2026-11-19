@@ -505,7 +505,7 @@
         },
         "role": {
           "type": "string",
-          "description": "Configured role id. A role is the normal selection: it supplies the role prompt, channel, and spawn defaults, and pins the backend/model/effort. The tool description lists every role with its backend, model, and effort."
+          "description": "Configured role id. A role is the normal selection: it supplies the persona, its channel, cwd, and the provider/model/effort it pins. The tool description lists every role with its route."
         },
         "description": {
           "type": "string",
@@ -519,9 +519,17 @@
           "type": "string",
           "description": "Preset id for an internal child composition; omission joins the parent preset. External roles reject it."
         },
+        "provider": {
+          "type": "string",
+          "description": "Host provider name: a native LLM provider (`pai-ds`, `glm-cn`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Required unless the role pins one; a role's provider cannot be overridden."
+        },
         "model": {
           "type": "string",
-          "description": "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend."
+          "description": "Product model id the provider accepts (`deepseek-flash`, `gpt-6.1-sol`, ...). Required unless the role pins one; an override stays inside the role's provider."
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "description": "Reasoning effort for this child, overriding the role's effort. The provider validates the value."
         },
         "cwd": {
           "type": "string",
@@ -553,6 +561,9 @@
           "type": "string"
         },
         "backend": {
+          "type": "string"
+        },
+        "provider": {
           "type": "string"
         },
         "model": {

@@ -48,7 +48,7 @@ Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；�
 
 ## Role 与 dispatch
 
-Role 提供 prompt 文本、model alias 和 channel。无 role 的 `subagent` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
+Role 提供 prompt 文本、channel，以及它钉住的路由（`provider` + `model` + 可选 `reasoningEffort`）。没有别名表：provider 就是宿主的名字，`agentport:` 前缀表示外部子会话；无 role 时调用方自己给 `provider` / `model`，或落到组成里的默认路由（`defaultProvider` / `defaultModel`）。
 
 ## 观察与收工
 

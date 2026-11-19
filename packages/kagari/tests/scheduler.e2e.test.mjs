@@ -75,8 +75,8 @@ function harness() {
     // Dispatch mechanics here predate the work-order gate, which has its own
     // tests in spawn.test.mjs.
     orders: { required: false },
-    defaultModel: "deepseek-flash",
-    models: [{ alias: "deepseek-flash", provider: "p", model: "m" }],
+    defaultProvider: "p",
+    defaultModel: "m",
   });
   applyAgentWait(ctx);
   return {

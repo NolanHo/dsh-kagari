@@ -6,7 +6,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { loadPreset } from "../src/preset.js";
-import { loadModelCatalog } from "../presets/kagari/plugins/spawn/models.js";
 import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
 import { findSibling } from "./paths.mjs";
 
@@ -39,13 +38,8 @@ function rolesRoot() {
 function shippedRoles() {
   const preset = loadPreset();
   const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
-  const models = loadModelCatalog(spawn.config.models);
-  const roles = loadRoles(spawn.config.roles, {
-    root: rolesRoot(),
-    models,
-    defaultModel: spawn.config.defaultModel,
-  });
-  return { preset, spawn, models, roles };
+  const roles = loadRoles(spawn.config.roles, { root: rolesRoot() });
+  return { preset, spawn, roles };
 }
 
 // The skip admits one honest absence: nobody named a root and no sibling
@@ -56,22 +50,21 @@ test(
   "loads the shipped role registry from relative sources",
   { skip: namedRolesRoot() === undefined && !existsSync(findSibling("nolanho-harness")) },
   () => {
-    const { roles, models } = shippedRoles();
+    const { roles } = shippedRoles();
     assert.equal(roles.size, 9);
     for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id);
     const reviewer = roles.get("reviewer");
-    assert.equal(reviewer.backend, "agentport:codex");
+    assert.equal(reviewer.provider, "agentport:codex");
     assert.equal(reviewer.channel, "appendSystem");
     assert.equal(reviewer.model, "gpt-6.1-sol");
     assert.equal(reviewer.reasoningEffort, "high");
     assert.equal(roles.has("reviewer_claude"), false);
 
-    assert.equal(reviewer.allowedModels, undefined);
     assert.match(reviewer.description, /gpt-6\.1-sol/);
     assert.match(reviewer.description, /两塔并行/);
 
     const consult = roles.get("consult");
-    assert.equal(consult.backend, "agentport:codex");
+    assert.equal(consult.provider, "agentport:codex");
     assert.equal(consult.channel, "appendSystem");
     assert.equal(consult.model, "gpt-6.1-sol");
     assert.equal(consult.reasoningEffort, "high");
@@ -81,13 +74,16 @@ test(
     assert.match(consult.prompt, /只读/);
     assert.match(consult.prompt, /证据/);
 
-    assert.equal(models.get("gpt-6.1-sol").backend, "agentport:codex");
-    assert.equal(models.get("gpt-6-astra").backend, "agentport:codex");
-    assert.equal(models.has("claude-opus-5.5"), false);
+    assert.equal(consult.allowedModels, undefined);
+    assert.equal(roles.get("roundtable").provider, "glm-cn");
     assert.equal(roles.get("roundtable").model, "glm-5.3");
 
     assert.throws(
-      () => loadRoles({ bad: { source: "subagents/missing" } }, { root: "/nonexistent-root" }),
+      () =>
+        loadRoles(
+          { bad: { source: "subagents/missing", provider: "p", model: "m" } },
+          { root: "/nonexistent-root" },
+        ),
       /cannot read source/,
     );
   },
@@ -256,7 +252,6 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/plugins/watchdog/index.js",
     "presets/kagari/plugins/wait/index.js",
     "presets/kagari/plugins/spawn/index.js",
-    "presets/kagari/plugins/spawn/models.js",
     "presets/kagari/plugins/spawn/roles.js",
     "presets/kagari/plugins/control/index.js",
     "presets/kagari/plugins/plan/index.js",
@@ -278,7 +273,7 @@ test("KAGARI_ROLES_ROOT relocates the harness content for a worktree or CI check
   const saved = process.env.KAGARI_ROLES_ROOT;
   process.env.KAGARI_ROLES_ROOT = join(dir, "roles");
   try {
-    const roles = loadRoles({ probe: { source: "probe" } });
+    const roles = loadRoles({ probe: { source: "probe", provider: "p", model: "m" } });
     assert.equal(roles.get("probe").prompt, "probe prompt");
   } finally {
     if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT;
@@ -297,7 +292,7 @@ test("an absolute rolesRoot wins over KAGARI_ROLES_ROOT", () => {
   const saved = process.env.KAGARI_ROLES_ROOT;
   process.env.KAGARI_ROLES_ROOT = "/nonexistent-from-env";
   try {
-    const roles = loadRoles({ probe: { source: "probe" } }, { root: join(dir, "roles") });
+    const roles = loadRoles({ probe: { source: "probe", provider: "p", model: "m" } }, { root: join(dir, "roles") });
     assert.equal(roles.get("probe").prompt, "explicit root prompt");
   } finally {
     if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT;
@@ -356,7 +351,7 @@ test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {
   const saved = process.env.KAGARI_ROLES_ROOT;
   process.env.KAGARI_ROLES_ROOT = join(dir, "roles");
   try {
-    const roles = loadRoles({ probe: { source: "probe" } }, { root: "../../../does-not-exist" });
+    const roles = loadRoles({ probe: { source: "probe", provider: "p", model: "m" } }, { root: "../../../does-not-exist" });
     assert.equal(roles.get("probe").prompt, "env root prompt");
   } finally {
     if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT;

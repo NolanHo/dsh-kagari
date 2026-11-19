@@ -9,10 +9,10 @@
  * that carries the child's words; `wait_agent` reports status only. External
  * AgentPort children appear in the native catalog with their label.
  *
- * A caller selects a role or a model alias; it never selects a backend. The
- * alias/role configuration resolves the backend, the product model id, and the
- * reasoning effort, and every spawn result reports that resolved tuple so a
- * misreported model is auditable after the fact.
+ * A caller selects a role, or names a provider and a product model id directly.
+ * There is no alias table: the provider name is the host's own vocabulary, and
+ * every spawn result reports the provider, model and effort that actually ran,
+ * so a misreported model is auditable after the fact.
  *
  * Interrupt cancels the child's active turn with `keepInbox: true`, so queued
  * messages survive for a later turn.
@@ -28,13 +28,6 @@
 import { briefAudit, setBrief } from "../lib/brief.js";
 import { setWaitByDefault } from "../lib/delegation.js";
 import { appendChildName } from "../lib/name.js";
-import {
-  INTERNAL_BACKEND,
-  externalModelOptions,
-  internalModelOptions,
-  loadModelCatalog,
-  resolveModel,
-} from "./models.js";
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
@@ -47,10 +40,11 @@ const DEFAULT_MAX_DEPTH = 3;
 const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
 const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
 /**
- * Validate the provider-family allowlist. The alias backend pins the family,
- * so this list only gates the native family: `agentport` keeps an
- * external-only deployment valid, while an explicit `agentport:<adapter>`
- * alias is never overridden by the list. `allowNative` is the hard mask.
+ * Validate the provider-family allowlist. A provider in the AgentPort namespace
+ * pins the external family, so this list only gates the native family:
+ * `agentport` keeps an external-only deployment valid, while an explicit
+ * `agentport:<adapter>` provider is never overridden by the list. `allowNative`
+ * is the hard mask.
  * @param {unknown} raw - the configured `providerPreference`.
  * @returns {ReadonlyArray<'agentport' | 'native'>}
  */
@@ -102,40 +96,37 @@ function availableProviders(ctx) {
 /**
  * Resolve the registered provider for one dispatch.
  *
- * The alias backend pins the family: an external alias names its AgentPort
- * adapter, and an internal alias runs on the host native provider. Explicit
- * external backends are never overridden by `providerPreference`; the list is
- * the native-family gate, and `allowNative: false` removes that family
- * outright.
+ * The route names its provider directly: a name in the AgentPort namespace is
+ * an external child, anything else is a host provider. `providerPreference` and
+ * `allowNative` gate the native family only; an explicit external provider is
+ * never overridden by that policy.
  * @param {object} ctx - plugin context.
- * @param {object} dispatch - result of `resolveDispatch`.
+ * @param {object} route - result of `resolveRoute`.
  * @param {'spawn' | 'fork' | undefined} requestedMode - caller mode.
  * @param {{providerPreference: ReadonlyArray<string>, allowNative: boolean}} policy - provider policy.
  * @returns {{providerName: string, provider: object | undefined, mode?: 'spawn' | 'fork'}}
  */
-function resolveProvider(ctx, dispatch, requestedMode, policy) {
+function resolveProvider(ctx, route, requestedMode, policy) {
   const providerFor = (name) =>
     typeof ctx.subagents.getProvider === "function" ? ctx.subagents.getProvider(name) : undefined;
-  if (dispatch.external) {
+  if (route.external) {
     if (requestedMode !== undefined) {
       throw new Error(
-        `subagent: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
+        `subagent: "mode" is native-only; provider "${route.provider}" runs an external AgentPort child`,
       );
     }
-    const providerName = `agentport:${dispatch.entry.adapter}`;
-    const provider = providerFor(providerName);
+    const provider = providerFor(route.provider);
     if (provider === undefined) {
       throw new Error(
-        `subagent: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered ` +
-          `(registered: ${availableProviders(ctx)})`,
+        `subagent: provider "${route.provider}" is not registered (registered: ${availableProviders(ctx)})`,
       );
     }
-    return { providerName, provider };
+    return { providerName: route.provider, provider };
   }
   const mode = requestedMode ?? "spawn";
   if (!policy.providerPreference.includes("native")) {
     throw new Error(
-      "subagent: this deployment excludes the native provider family; configure an external model alias " +
+      'subagent: this deployment excludes the native provider family; name an AgentPort provider ' +
         'or add "native" to providerPreference',
     );
   }
@@ -143,14 +134,14 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
     throw new Error(
       mode === "fork"
         ? 'subagent: mode "fork" requires the native fork provider, but allowNative is false'
-        : "subagent: the native spawn provider is disabled by allowNative: false; use an external model alias",
+        : "subagent: the native spawn provider is disabled by allowNative: false",
     );
   }
   const providerName = mode === "fork" ? "fork" : "spawn";
   const provider = providerFor(providerName);
   if (provider === undefined) {
     throw new Error(
-      `subagent: internal backend requires the "${providerName}" provider, but it is not registered ` +
+      `subagent: the native ${providerName} provider is not registered ` +
         `(registered: ${availableProviders(ctx)})`,
     );
   }
@@ -165,70 +156,92 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
  * adapter/harness validates every field before the external process starts.
  * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
  * travel inside the AgentPort envelope.
+ * @param {{model: string, reasoningEffort?: string, harness?: string}} route - the resolved route.
+ * @param {{appendSystemPrompt?: string}} rendered - rendered prompt channels.
+ * @param {string | undefined} label - child label.
+ * @returns {object | undefined} the agentOptions envelope.
  */
-function externalAgentOptions(entry, reasoningEffort, rendered, label) {
+function externalAgentOptions(route, rendered, label) {
   const agentport = {
     ...(rendered.appendSystemPrompt === undefined
       ? {}
       : { appendSystemPrompt: rendered.appendSystemPrompt }),
-    ...(entry.harness === undefined ? {} : { harness: entry.harness }),
+    ...(route.harness === undefined ? {} : { harness: route.harness }),
     ...(label === undefined ? {} : { label }),
-    ...externalModelOptions(entry, reasoningEffort),
+    model: route.model,
+    ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
   };
   return Object.keys(agentport).length === 0 ? undefined : { agentport };
 }
 
 /**
- * Resolve one spawn request into the backend and the alias entry it dispatches
- * through.
- *
- * A role pins its backend at load time. A caller alias must resolve to that
- * same backend; with no role, the alias itself decides the provider, and an
- * internal alias without an explicit model falls back to `defaultModel`.
- * @returns {{entry?: Readonly<object>, backend: string, external: boolean, reasoningEffort?: string}}
+ * Split an AgentPort provider name into its adapter and optional harness.
+ * `agentport:codex` is the adapter default; `agentport:codex:gpt-6` pins a
+ * harness the adapter validates.
+ * @param {string} provider - a provider name in the AgentPort namespace.
+ * @returns {{adapter: string, harness?: string}}
  */
-function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
-  const callerEntry =
-    requestedAlias === undefined ? undefined : resolveModel(catalog, requestedAlias);
-  if (role !== undefined && callerEntry !== undefined && callerEntry.backend !== role.backend) {
-    throw new Error(
-      `subagent: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", ` +
-        `but role "${role.id}" is "${role.backend}"`,
-    );
-  }
-  if (
-    role?.allowedModels !== undefined &&
-    callerEntry !== undefined &&
-    !role.allowedModels.includes(callerEntry.alias)
-  ) {
-    throw new Error(
-      `subagent: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" ` +
-        `(allowed: ${role.allowedModels.join(", ")})`,
-    );
-  }
-  const entry =
-    callerEntry ??
-    role?.modelEntry ??
-    (role === undefined && defaultModel !== undefined
-      ? resolveModel(catalog, defaultModel)
-      : undefined);
-  const backend = role === undefined ? (entry?.backend ?? INTERNAL_BACKEND) : role.backend;
-  const reasoningEffort =
-    callerEntry !== undefined
-      ? callerEntry.reasoningEffort
-      : role !== undefined
-        ? role.reasoningEffort
-        : entry?.reasoningEffort;
+function splitExternalProvider(provider) {
+  const [, adapter = "", ...rest] = provider.split(":");
   return {
-    ...(entry === undefined ? {} : { entry }),
-    backend,
-    external: backend !== INTERNAL_BACKEND,
+    adapter,
+    ...(rest.length === 0 ? {} : { harness: rest.join(":") }),
+  };
+}
+
+/**
+ * Resolve one spawn request into the provider and model it dispatches through.
+ *
+ * A role pins its provider; a caller may override the product model but never
+ * the provider, because moving a role to another provider would change what
+ * answers. With no role, the caller names both. There is no alias table: the
+ * host's provider names and product model ids are the vocabulary.
+ * @param {Readonly<object> | undefined} role - the selected role.
+ * @param {{provider?: string, model?: string, reasoning_effort?: string}} args - caller overrides.
+ * @returns {{provider: string, model: string, external: boolean, harness?: string, reasoningEffort?: string}}
+ */
+function resolveRoute(role, args, defaults = {}) {
+  const callerProvider =
+    typeof args.provider === "string" && args.provider.trim() !== ""
+      ? args.provider.trim()
+      : undefined;
+  const callerModel =
+    typeof args.model === "string" && args.model.trim() !== "" ? args.model.trim() : undefined;
+  const callerEffort =
+    typeof args.reasoning_effort === "string" && args.reasoning_effort.trim() !== ""
+      ? args.reasoning_effort.trim()
+      : undefined;
+  if (role !== undefined && callerProvider !== undefined && callerProvider !== role.provider) {
+    throw new Error(
+      `subagent: provider "${callerProvider}" does not match role "${role.id}" (${role.provider}); ` +
+        "a caller may override the model, not the provider",
+    );
+  }
+  const provider = role === undefined ? (callerProvider ?? defaults.provider) : role.provider;
+  if (provider === undefined) {
+    throw new Error(
+      'subagent: pass "provider" and "model", or select a role that pins them',
+    );
+  }
+  const model = callerModel ?? role?.model ?? (role === undefined ? defaults.model : undefined);
+  if (model === undefined) {
+    throw new Error('subagent: pass "model" (product model id) or select a role that pins one');
+  }
+  const reasoningEffort =
+    callerEffort ??
+    role?.reasoningEffort ??
+    (role === undefined ? defaults.reasoningEffort : undefined);
+  const external = provider.startsWith("agentport:");
+  return {
+    provider,
+    model,
+    external,
+    ...(external ? { harness: splitExternalProvider(provider).harness } : {}),
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   };
 }
 
 export function apply(ctx, config = {}) {
-  const catalog = loadModelCatalog(config.models);
   if (
     config.maxDepth !== undefined &&
     (!Number.isSafeInteger(config.maxDepth) || config.maxDepth < 0)
@@ -239,26 +252,21 @@ export function apply(ctx, config = {}) {
     Number.isSafeInteger(config.maxDepth) && config.maxDepth >= 0
       ? config.maxDepth
       : DEFAULT_MAX_DEPTH;
-  const defaultModel =
-    typeof config.defaultModel === "string" && config.defaultModel.trim() !== ""
-      ? config.defaultModel.trim()
+  const roles = loadRoles(config.roles, { root: config.rolesRoot });
+  // 中文：无 role、无显式路由时的默认落点。只是两个字符串，不是别名表：
+  // 想换默认就改这里，调用方仍可逐次覆盖 model。
+  const defaultFor = (key) =>
+    typeof config[key] === "string" && config[key].trim() !== ""
+      ? config[key].trim()
       : undefined;
-  if (defaultModel !== undefined) {
-    const entry = catalog.get(defaultModel);
-    if (entry === undefined) {
-      throw new Error(`kagari-spawn: defaultModel "${defaultModel}" is not in the models table`);
-    }
-    if (entry.external) {
-      throw new Error(
-        `kagari-spawn: defaultModel "${defaultModel}" is external; defaultModel applies only to internal roles`,
-      );
-    }
+  const defaults = {
+    provider: defaultFor("defaultProvider"),
+    model: defaultFor("defaultModel"),
+    reasoningEffort: defaultFor("defaultReasoningEffort"),
+  };
+  if ((defaults.provider === undefined) !== (defaults.model === undefined)) {
+    throw new Error('kagari-spawn: "defaultProvider" and "defaultModel" must be set together');
   }
-  const roles = loadRoles(config.roles, {
-    root: config.rolesRoot,
-    models: catalog,
-    ...(defaultModel === undefined ? {} : { defaultModel }),
-  });
   const providerPreference = loadProviderPreference(config.providerPreference);
   const allowNative = loadAllowNative(config.allowNative);
   if (
@@ -281,7 +289,7 @@ export function apply(ctx, config = {}) {
     name: "subagent",
     description:
       "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text — that notice is the only channel for the child's words. " +
-      "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
+      "Select a role (the normal selection), or name `provider` and `model` yourself. A role pins the provider, the product model id, and the reasoning effort; a caller may override the model but not the provider, because another provider answers differently. A provider in the AgentPort namespace (`agentport:codex`, ...) runs an external child; any other name is a host provider. The result reports the provider, model and effort that actually ran. " +
       "Bind the Team task afterwards: create it first, then reassign it to the name this call returns (only the Team Lead may reassign), and complete it after collecting the child's settlement. " +
       "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — wait for both with `wait_agent`, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
@@ -295,7 +303,7 @@ export function apply(ctx, config = {}) {
         role: {
           type: "string",
           description:
-            "Configured role id. A role is the normal selection: it supplies the role prompt, channel, and spawn defaults, and pins the backend/model/effort. The tool description lists every role with its backend, model, and effort.",
+            "Configured role id. A role is the normal selection: it supplies the persona, its channel, cwd, and the provider/model/effort it pins. The tool description lists every role with its route.",
         },
         description: { type: "string", description: "Short display label for the child." },
         name: {
@@ -308,10 +316,20 @@ export function apply(ctx, config = {}) {
           description:
             "Preset id for an internal child composition; omission joins the parent preset. External roles reject it.",
         },
+        provider: {
+          type: "string",
+          description:
+            "Host provider name: a native LLM provider (`pai-ds`, `glm-cn`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Required unless the role pins one; a role's provider cannot be overridden.",
+        },
         model: {
           type: "string",
           description:
-            "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.",
+            "Product model id the provider accepts (`deepseek-flash`, `gpt-6.1-sol`, ...). Required unless the role pins one; an override stays inside the role's provider.",
+        },
+        reasoning_effort: {
+          type: "string",
+          description:
+            "Reasoning effort for this child, overriding the role's effort. The provider validates the value.",
         },
         cwd: { type: "string", description: "Absolute working directory for the child." },
         mode: {
@@ -334,6 +352,7 @@ export function apply(ctx, config = {}) {
           name: { type: "string" },
           messageId: { type: "string" },
           backend: { type: "string" },
+          provider: { type: "string" },
           model: { type: "string" },
           reasoningEffort: { type: "string" },
           briefComplete: {
@@ -354,6 +373,7 @@ export function apply(ctx, config = {}) {
           childId: value.childId,
           ...(value.name === undefined ? {} : { name: value.name }),
           ...(value.backend === undefined ? {} : { backend: value.backend }),
+          ...(value.provider === undefined ? {} : { provider: value.provider }),
           ...(typeof args?.role === "string" ? { role: args.role } : {}),
           ...(value.model === undefined ? {} : { model: value.model }),
           ...(value.reasoningEffort === undefined
@@ -439,10 +459,8 @@ export function apply(ctx, config = {}) {
       }
       const childName =
         typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
-      const requestedAlias =
-        typeof args.model === "string" && args.model.trim() !== "" ? args.model.trim() : undefined;
-      const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel);
-      const external = dispatch.external;
+      const route = resolveRoute(role, args, defaults);
+      const external = route.external;
       if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
         throw new Error('subagent: "mode" must be "spawn" or "fork"');
       }
@@ -453,16 +471,10 @@ export function apply(ctx, config = {}) {
         );
       }
       if (external && args.preset !== undefined) {
-        const owner = role === undefined ? "an external model alias" : `role "${role.id}"`;
+        const owner = role === undefined ? "an external provider" : `role "${role.id}"`;
         throw new Error(`subagent: ${owner} is external; "preset" is not supported`);
       }
-      const externalEntry = external ? dispatch.entry : undefined;
-      if (external && externalEntry === undefined) {
-        // Load-time validation guarantees an external backend always has an alias;
-        // falling back to the native provider here would silently misroute the child.
-        throw new Error(`subagent: external backend "${dispatch.backend}" resolved no model alias`);
-      }
-      const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy);
+      const resolved = resolveProvider(ctx, route, args.mode, providerPolicy);
       const providerName = resolved.providerName;
       const provider = resolved.provider;
       // A native provider without the requested start-time channel gets the
@@ -507,12 +519,15 @@ export function apply(ctx, config = {}) {
       // A role may tighten the deployment depth cap, never raise it.
       const selectedMaxDepth =
         role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
-      const agentOptions =
-        externalEntry !== undefined
-          ? externalAgentOptions(externalEntry, dispatch.reasoningEffort, rendered, childName)
-          : dispatch.entry === undefined
-            ? undefined
-            : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
+      const agentOptions = external
+        ? externalAgentOptions(route, rendered, childName)
+        : {
+            provider: route.provider,
+            model: route.model,
+            ...(route.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: route.reasoningEffort }),
+          };
       let started;
       {
         const prompt = [
@@ -559,11 +574,10 @@ export function apply(ctx, config = {}) {
         external,
         ...(reportedName === undefined ? {} : { name: reportedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
-        backend: dispatch.backend,
-        ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-        ...(dispatch.reasoningEffort === undefined
-          ? {}
-          : { reasoningEffort: dispatch.reasoningEffort }),
+        backend: route.external ? route.provider : "internal",
+        provider: route.external ? undefined : route.provider,
+        model: route.model,
+        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
         briefComplete: audit,
       };
     },
