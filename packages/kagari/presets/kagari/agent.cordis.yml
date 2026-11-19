@@ -311,9 +311,6 @@
 - id: kagari-read
   name: ./plugins/read/index.js
 
-- id: kagari-wake
-  name: ./plugins/wake/index.js
-
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
@@ -333,24 +330,6 @@
     # wait_for: scheduler-owned waiting for external state (no job, no notice).
     - id: kagari-wait
       name: ./plugins/wait/index.js
-
-- id: kagari-watchdog
-  name: ./plugins/watchdog/index.js
-  config:
-    # One watchdog core with separate policies. Job and subagent notices are
-    # capped at a 10m gap; longer observation belongs to an explicit
-    # monitor/scheduler policy.
-    job:
-      quietMs: 90000
-      durationMs: 600000
-      attentionFloorMs: 600000
-    subagent:
-      graceMs: 60000
-      tickMs: 15000
-    progress:
-      firstIntervalMs: 600000
-      intervalMs: 600000
-      quietMs: 600000
 
 # ── workflows and ralph ─────────────────────────────────────────────────────
 

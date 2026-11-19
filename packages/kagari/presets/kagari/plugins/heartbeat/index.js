@@ -36,6 +36,8 @@ const DEFAULTS = {
   quietMs: WATCHDOG_MAX_GAP_MS,
   wakeBudget: 5,
   checkMs: 60 * 1000,
+  /** Poll idle watches too; a new turn normally reopens the watch first. */
+  observeIdle: false,
 };
 
 function textOf(blocks) {
@@ -256,6 +258,10 @@ export function apply(ctx, config = {}) {
       for (const record of watches.all()) {
         // A settled child is the wake tick's business, not the heartbeat's.
         if (record.settledAt !== undefined) continue;
+        // An idle child has no running turn to report. A new turn reopens the
+        // watch through spawn/send_message; reading every idle child's whole
+        // log on every tick was the hot path on a large watch registry.
+        if (!settings.observeIdle && record.phase === "idle") continue;
         let observed;
         try {
           observed = await readSuffix(ctx, record.childId, record.beatOffset);

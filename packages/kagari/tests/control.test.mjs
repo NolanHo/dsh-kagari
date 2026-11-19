@@ -184,6 +184,22 @@ test("a follow-up on a running child keeps the current watch", async () => {
   assert.equal(after.beatOffset, 7, "offsets survive the delivery");
 });
 
+test("a follow-up on an idle child starts a fresh watch epoch", async () => {
+  const watches = sharedWatches();
+  watches.open({ parentId: "parent-1", childId: "child-1", startedAt: 1, since: 0 });
+  const record = watches.get("child-1");
+  record.phase = "idle";
+  record.wakeOffset = 12;
+  watches.save();
+
+  const h = harness();
+  await h.tools.get("send_message").execute({ agent_id: "child-1", message: "continue" }, exec());
+
+  const after = sharedWatches().get("child-1");
+  assert.notEqual(after, record, "an idle child needs a new observation epoch");
+  assert.equal(after.wakeOffset, 0, "the new epoch starts at the inherited prefix");
+});
+
 test("a resident child messaging its parent opens no reverse watch", async () => {
   const before = sharedWatches().all().length;
   const h = harness({ parents: { "parent-1": "child-1" } });

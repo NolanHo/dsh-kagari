@@ -231,7 +231,12 @@ export function apply(ctx) {
                 watched !== undefined &&
                 baseline !== undefined &&
                 baseline.settledAt > (watched.since ?? 0);
-              if (watched !== undefined && watched.settledAt === undefined && !settledSinceEpoch) {
+              if (
+                watched !== undefined &&
+                watched.settledAt === undefined &&
+                watched.phase !== "idle" &&
+                !settledSinceEpoch
+              ) {
                 // The child is mid-turn: the message joins that turn and the
                 // existing watch already covers it.
               } else if (watched !== undefined) {
@@ -239,33 +244,35 @@ export function apply(ctx) {
                 // yet must survive the epoch change; otherwise it is lost with
                 // the replaced record.
                 let preserved = true;
-                const observedAt = watched.settledAt ?? baseline.settledAt;
+                const observedAt = watched.settledAt ?? baseline?.settledAt;
                 const observedTurn = watched.settledTurn ?? baseline?.turn;
                 const observedStop = watched.settledStopReason ?? baseline?.stopReason;
-                try {
-                  sharedLedger().recordPending({
-                    parentId: watched.parentId,
-                    childId: watched.childId,
-                    settledAt: observedAt,
-                    ...(observedTurn === undefined ? {} : { turn: observedTurn }),
-                    outcome:
-                      observedStop === "completed"
-                        ? "success"
-                        : observedStop === undefined
-                          ? "unknown"
-                          : "failure",
-                    stopReason: observedStop,
-                  });
-                  sharedLedger().flush();
-                } catch {
-                  preserved = false;
+                if (observedAt !== undefined) {
+                  try {
+                    sharedLedger().recordPending({
+                      parentId: watched.parentId,
+                      childId: watched.childId,
+                      settledAt: observedAt,
+                      ...(observedTurn === undefined ? {} : { turn: observedTurn }),
+                      outcome:
+                        observedStop === "completed"
+                          ? "success"
+                          : observedStop === undefined
+                            ? "unknown"
+                            : "failure",
+                      stopReason: observedStop,
+                    });
+                    sharedLedger().flush();
+                  } catch {
+                    preserved = false;
+                  }
                 }
                 if (preserved) {
                   watches.open({
                     parentId: sender.id,
                     childId: targetId,
                     startedAt: Date.now(),
-                    since: watched.settledAt ?? baseline?.settledAt ?? 0,
+                    since: observedAt ?? watched.since ?? 0,
                     restart: true,
                   });
                 }

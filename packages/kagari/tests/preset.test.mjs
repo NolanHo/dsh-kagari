@@ -165,11 +165,21 @@ test("resolves the local constitution, discipline, and read plugins to existing 
   assert.ok(local.some((url) => url.endsWith("/plugins/job-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/web-search/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/read/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/wake/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/watchdog/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
+  // Wake and watchdog are process-wide host rows, not per-Agent preset rows.
+  assert.equal(
+    local.some((url) => url.endsWith("/plugins/wake/index.js")),
+    false,
+  );
+  assert.equal(
+    local.some((url) => url.endsWith("/plugins/watchdog/index.js")),
+    false,
+  );
+  const host = readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
+  assert.match(host, /id: kagari-wake\b/);
+  assert.match(host, /id: kagari-watchdog\b/);
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-prompt/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/worklog-guard/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/spawn/index.js")));

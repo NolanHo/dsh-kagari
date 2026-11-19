@@ -19,7 +19,7 @@ child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、�
 
 工具清单与一句话职责在 [包的 README](../../packages/kagari/README.md)（模型面的唯一 home）；本节只讲它们背后的机制。
 
-`subagent` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递。
+`subagent` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递；它的 watch 扫描与 watchdog 都是宿主行、每进程一个循环，steady-state 只读 watch 账本和 pending ledger，不遍历整个 Session corpus。
 
 ## Team 任务绑定
 

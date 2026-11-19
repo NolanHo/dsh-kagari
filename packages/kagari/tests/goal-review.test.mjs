@@ -2,10 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { apply } from "../presets/kagari/plugins/goal-review/index.js";
+import { isReviewChild } from "../presets/kagari/plugins/lib/review-children.js";
+
+const parentEvents = [
+  { type: "turn/end", seq: 0 },
+  {
+    type: "assistant/message",
+    data: { message: { content: [{ type: "text", text: "parent evidence" }] } },
+  },
+];
 
 const agent = {
-  id: "agent-1",
-  session: { header: { id: "session-1" }, snapshotEvents: () => [] },
+  id: "session-1",
+  options: { provider: "pai-ds", model: "deepseek-flash" },
+  ctx: {
+    get(name) {
+      return name === "agentPresets" ? { composedPreset: () => "kagari" } : undefined;
+    },
+  },
+  session: {
+    header: { id: "session-1", cwd: "/workspace", delegationDepth: 0 },
+    snapshotEvents: () => parentEvents,
+  },
 };
 
 function harness({
@@ -15,7 +33,9 @@ function harness({
   result,
 } = {}) {
   let handler;
-  let start;
+  let created;
+  let disposed = 0;
+  let mounted;
   const ctx = {
     on(name, callback) {
       if (name === "tools/pre-execute") handler = callback;
@@ -28,25 +48,67 @@ function harness({
     get(name) {
       return name === "goals" ? { get: () => ({ objective: "finish D1" }) } : undefined;
     },
-    subagents: {
-      getProvider: () => ({ capabilities: { outputSchema: true, depthLimit: true } }),
-      async startActivation(spec) {
-        start = spec;
-        return {
-          result: Promise.resolve(
-            result ?? {
-              output: [{ type: "text", text: JSON.stringify({ allow, reason }) }],
+    agents: {
+      async create(options) {
+        created = options;
+        const childEvents = [...(options.seed ?? [])];
+        const child = {
+          id: "review-child",
+          options: options.agentOptions,
+          session: {
+            header: {
+              id: "review-child",
+              origin: "subagent",
+              parentSession: "session-1",
             },
-          ),
-          async dispose() {},
+            snapshotEvents: () => childEvents,
+          },
+          status: "idle",
+          followup() {
+            const text = result?.output?.[0]?.text ?? JSON.stringify({ allow, reason });
+            childEvents.push({
+              type: "assistant/message",
+              data: { message: { content: [{ type: "text", text }] } },
+            });
+          },
+          whenIdle: async () => {},
+          cancel() {},
         };
+        await options.setup?.(
+          {
+            get(name) {
+              return name === "agentPresets"
+                ? {
+                    composeFrom: () => {},
+                    mount: async (_childCtx, preset) => {
+                      mounted = preset;
+                    },
+                  }
+                : undefined;
+            },
+          },
+          child,
+        );
+        return {
+          agent: child,
+          dispose: async () => {
+            disposed += 1;
+          },
+        };
+      },
+    },
+    subagents: {
+      async startActivation() {
+        throw new Error("goal review must not create a cataloged subagent");
       },
     },
   };
   apply(ctx);
   return {
     handler,
-    start: () => start,
+    created: () => created,
+    disposed: () => disposed,
+    mounted: () => mounted,
     exec: {
       name: "goal",
       arguments: { action },
@@ -62,15 +124,23 @@ test("rejects an unjustified goal pause with the reviewer reason", async () => {
   const decision = await h.handler(h.exec, h.next);
   assert.equal(decision.kind, "deny");
   assert.match(decision.reason, /independent work remains/);
-  assert.equal(h.start().provider, "fork");
-  assert.equal(h.start().parent, agent);
-  assert.equal(h.start().maxDepth, 1);
 });
 
-test("allows a pause the fork reviewer approves", async () => {
+test("runs the review as an ephemeral seeded agent, not a cataloged subagent", async () => {
   const h = harness({ allow: true, reason: "missing owner decision" });
   const decision = await h.handler(h.exec, h.next);
   assert.equal(decision.kind, "accept");
+  const created = h.created();
+  assert.equal(created.meta.origin, "subagent");
+  assert.equal(created.meta.parentSession, "session-1");
+  assert.equal(created.meta.isSeeded, true);
+  assert.equal(created.inheritedEventCount, 1);
+  assert.equal(created.seed.length, 1);
+  assert.equal(created.agentOptions.provider, "pai-ds");
+  assert.equal(created.agentOptions.subagentDepth, 1);
+  assert.equal(h.disposed(), 1);
+  assert.equal(h.mounted(), "kagari");
+  assert.equal(isReviewChild("review-child"), false);
 });
 
 test("does not gate unrelated goal actions or reviewer subagents", async () => {
@@ -93,7 +163,6 @@ test("gates goal completion with the evidence review", async () => {
   const decision = await h.handler(h.exec, h.next);
   assert.equal(decision.kind, "deny");
   assert.match(decision.reason, /tests not run/);
-  assert.equal(h.start().label, "goal completion review");
 
   const allowed = harness({ action: "complete", allow: true, reason: "spec and tests verified" });
   assert.equal((await allowed.handler(allowed.exec, allowed.next)).kind, "accept");

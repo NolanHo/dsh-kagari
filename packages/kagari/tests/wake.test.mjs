@@ -533,6 +533,42 @@ test("the scan rotates its start so a failing child cannot starve the rest", asy
   assert.deepEqual(scanned, [1, 1, 1], "each pass covers one child and moves on");
 });
 
+test("the steady-state scan reads watched children without listing the corpus", async () => {
+  const ledger = ledgerFor("scan-watched");
+  const h = harness();
+  await h.api.ready;
+
+  const opens = [];
+  let listCalls = 0;
+  h.ctx.sessionPersistence.list = async () => {
+    listCalls += 1;
+    return [];
+  };
+  h.ctx.sessionPersistence.open = async (id) => {
+    opens.push(id);
+    return {
+      header: { parentSession: "parent-1" },
+      inheritedEventCount: 0,
+      read: async () => ({ events: [] }),
+      close: async () => {},
+    };
+  };
+
+  const watched = sharedWatches().open({
+    parentId: "parent-1",
+    childId: "watched-1",
+    startedAt: Date.now(),
+  });
+  assert.equal(await h.api.scanWatched(24 * 60 * 60 * 1000), 0);
+  assert.equal(listCalls, 0, "the steady-state path never walks the whole corpus");
+  assert.deepEqual(opens, ["watched-1"]);
+
+  opens.length = 0;
+  watched.phase = "idle";
+  assert.equal(await h.api.scanWatched(24 * 60 * 60 * 1000), 0);
+  assert.deepEqual(opens, [], "a settled idle watch is not decoded again");
+});
+
 test("a complete scan persists the floor it covered", async () => {
   const ledger = ledgerFor("floor-persist");
   const h = harness();
@@ -707,7 +743,15 @@ test("a notice that arrives before the log observation still prevents a duplicat
     }),
     close: async () => {},
   });
-  const record = sharedWatches().get("child-1");
+  // A real later turn is opened through spawn/send_message, which starts a
+  // fresh watch epoch. The log changing alone is not that lifecycle edge.
+  const record = sharedWatches().open({
+    parentId: "parent-1",
+    childId: "child-1",
+    startedAt: later,
+    since: later - 1,
+    restart: true,
+  });
   record.wakeOffset = 0;
   await h.api.observeWatches();
   assert.equal(

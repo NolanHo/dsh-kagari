@@ -24,8 +24,30 @@
 - insert:
     - id: kagari
       name: "dsh-kagari"
-    # Process-wide, not per Agent: a dormant parent has no preset instance to
-    # run its wake tick, so this row owns the resume that starts its next turn.
+    # Process-wide, not per Agent: every preset instance would otherwise run
+    # the same watch scan and wake tick. One host loop owns both the durable
+    # settlement scan and the watchdog policies for the whole process.
+    - id: kagari-wake
+      name: "dsh-kagari/wake"
+      config:
+        observeIdle: false
+    - id: kagari-watchdog
+      name: "dsh-kagari/watchdog"
+      config:
+        job:
+          quietMs: 90000
+          durationMs: 600000
+          attentionFloorMs: 600000
+        subagent:
+          graceMs: 60000
+          tickMs: 15000
+        progress:
+          firstIntervalMs: 600000
+          intervalMs: 600000
+          quietMs: 600000
+          observeIdle: false
+    # A dormant parent has no preset instance to run its wake tick, so this
+    # row owns the resume that starts its next turn.
     - id: kagari-wake-supervisor
       name: "dsh-kagari/wake-supervisor"
     - id: kagari-compaction

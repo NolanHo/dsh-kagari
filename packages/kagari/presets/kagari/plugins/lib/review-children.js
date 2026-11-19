@@ -1,10 +1,10 @@
 /**
  * Process-wide identity registry for internal goal-review children.
  *
- * The reviewer is started with caller delivery, so the host intentionally emits
- * no settlement notice for it. kagari-wake's subagent/end fallback would still
- * record a pending wake, and kagari-spawn would let the reviewer delegate. Both
- * plugins consult this registry rather than learning about the other plugin.
+ * Goal review runs as an internal ephemeral Agent, not a cataloged subagent, so
+ * the host emits no child settlement notice. The registry still blocks a review
+ * child from operating goals or delegating further work; it is marked before the
+ * execution is published and cleared when that execution is disposed.
  */
 const reviewing = new Set();
 

@@ -205,6 +205,20 @@ export function apply(ctx, config = {}) {
           },
         },
       },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text:
+            value.orders.length === 0
+              ? "(no orders)"
+              : value.orders
+                  .map(
+                    (order) =>
+                      `${order.id} [${order.state}] ${order.goal}${order.unread === 0 ? "" : ` · unread ${order.unread}`}`,
+                  )
+                  .join("\n"),
+        },
+      ],
     },
     async execute(_args, exec) {
       const caller = exec.agent?.id;
@@ -260,6 +274,12 @@ export function apply(ctx, config = {}) {
           comments: { type: "integer" },
         },
       },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: `order ${value.orderId}: ${value.state} (${value.comments} comments)`,
+        },
+      ],
     },
     async execute(args, exec) {
       const caller = exec.agent?.id;
@@ -307,6 +327,12 @@ export function apply(ctx, config = {}) {
         additionalProperties: false,
         properties: { orderId: { type: "string" }, state: { type: "string" } },
       },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: `order ${value.orderId}: ${value.state}`,
+        },
+      ],
     },
     async execute(args, exec) {
       const caller = exec.agent?.id;

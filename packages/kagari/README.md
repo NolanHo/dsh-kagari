@@ -226,7 +226,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-wake-supervisor` 负责未物化父会话的自动恢复，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 或插件源码都要重启 dsh。
+配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-wake` 和 `kagari-watchdog` 各只挂一个进程级循环（不随每个 Agent 复制；`kagari-wake` 的扫描只读取 watch 账本和 pending ledger 里的 child），`kagari-wake-supervisor` 负责未物化父会话的自动恢复，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
 
 ## 依赖方向
 
@@ -240,9 +240,9 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 ## 边界与未实现
 
 - **续轮会先等后台任务**：better-goal 的驱动在准入下一轮之前等本会话的后台 job，最多 `jobWaitSeconds`（默认 2400 秒），超时后在续跑提示里点名任务要求收割；原生驱动没有这一步。与「异步优先」一致，代价是长任务期间续轮被推迟。
-- **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent；模型可以 `set`/`resume`，但 `pause` 和 `complete` 还会经过 kagari 的 fork review。`pause` 只允许用户侧依赖，`complete` 需要只读证据校验。`/go` 的授权仍由 kagari 的 notice 记录，是叙事，不是工具侧闸门。
+- **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent；模型可以 `set`/`resume`，但 `pause` 和 `complete` 还会经过 kagari 的 internal review。review 是一个 seeded、ephemeral 的 Agent，不写入 `subagent/catalog`，也不会进入 wake ledger；结果由调用方收取后立即 dispose。`pause` 只允许用户侧依赖，`complete` 需要只读证据校验。`/go` 的授权仍由 kagari 的 notice 记录，是叙事，不是工具侧闸门。
 - **既有 goal 的轮次上限会被压到 256**：`roundLimitMode: fixed` 下每次准入都解析成 256，原生时代显式设过更高 cap 的 goal 会被对齐到 256；已跑过 256 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
-- **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 fork review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
+- **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 internal review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
 - **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
 - **native 子会话没有 `appendSystem` 槽时会降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色保留独立通道，但 `channel: system` 仍被拒绝。
 - **父会话未物化时由宿主行恢复**：`kagari-wake-supervisor` 经 Session controller 恢复会话，再投递带 `plugin:kagari-wake` 来源的唤醒；组合里没有 Session controller（无 Web API 的 headless）时，结算留在账本里，下次物化后用 `list_agents({ include: "pending" })` 看到。恢复不授予任何权限——工具调用照常经过准入与审批。宿主对结算通知的去重记账也在这条宿主行上完成：会话即使之后切换到别的 preset，兜底唤醒也不会与已送达的通知重复。

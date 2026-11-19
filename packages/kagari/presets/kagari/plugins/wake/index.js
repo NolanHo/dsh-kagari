@@ -32,6 +32,8 @@ const DEFAULTS = {
   tickMs: 30_000,
   graceMs: 10_000,
   maxAttempts: 3,
+  /** Poll idle watches too; a new turn normally reopens the watch first. */
+  observeIdle: false,
 };
 
 /**
@@ -277,6 +279,10 @@ export function apply(ctx, config = {}) {
       for (const record of watches.all()) {
         let settledAt = record.settledAt;
         let settledTurn = record.settledTurn;
+        // An idle child has no unread turn. `spawn` / `send_message` opens a
+        // fresh watch epoch before a later turn starts, so polling every idle
+        // child here only forces one full zstd decode per idle watch.
+        if (!settings.observeIdle && settledAt === undefined && record.phase === "idle") continue;
         if (settledAt === undefined) {
           let read;
           try {
@@ -474,8 +480,50 @@ export function apply(ctx, config = {}) {
    * reports its event count; older settlements stay out of reach by design.
    */
   const index = sharedScanIndex();
-  const scan = async (windowMs = 24 * 60 * 60 * 1000, budget = settings.scanReadBudget ?? 50) => {
-    if (typeof ctx.sessionPersistence?.list !== "function") return 0;
+  /**
+   * Candidate children for the steady-state scan.
+   *
+   * The full `list()` path is a recovery tool: it walks the entire corpus and
+   * each `open()` scans every project directory for the id. A deployment with
+   * thousands of historical child sessions therefore spends minutes decoding
+   * logs that no live parent can collect. The durable watch registry and the
+   * pending ledger already name every child the wake guarantee can act on.
+   * @returns the watch records and pending ledger children to inspect.
+   */
+  const watchedCandidates = () => {
+    const candidates = new Map();
+    for (const record of watches.all()) {
+      if (record.settledAt !== undefined) continue;
+      if (!settings.observeIdle && record.phase === "idle") continue;
+      candidates.set(record.childId, {
+        id: record.childId,
+        parentId: record.parentId,
+        record,
+        from: record.wakeOffset ?? 0,
+        since: record.since ?? 0,
+      });
+    }
+    for (const entry of ledger.all()) {
+      if (entry.status !== "pending" || candidates.has(entry.childId)) continue;
+      candidates.set(entry.childId, {
+        id: entry.childId,
+        parentId: entry.parentId,
+        from: 0,
+      });
+    }
+    return [...candidates.values()];
+  };
+  /**
+   * Seed settlements from the full corpus (startup recovery) or from an
+   * explicit candidate set (steady-state watchers).
+   */
+  const scan = async (
+    windowMs = 24 * 60 * 60 * 1000,
+    budget = settings.scanReadBudget ?? 50,
+    candidates,
+  ) => {
+    const full = candidates === undefined;
+    if (typeof ctx.sessionPersistence?.list !== "function" && full) return 0;
     if (scanning) return 0;
     scanning = true;
     // The floor covers the window before this pass started, not after the
@@ -485,36 +533,43 @@ export function apply(ctx, config = {}) {
     let seeded = 0;
     let reads = 0;
     let complete = true;
+    let watchedTouched = false;
     try {
-      const snapshots = await ctx.sessionPersistence.list({ scope: "all" });
-      const children = [];
-      for (const snapshot of snapshots) {
-        const id = snapshot?.header?.id ?? snapshot?.id;
-        const parentId = snapshot?.header?.parentSession;
-        if (typeof id !== "string" || typeof parentId !== "string") continue;
-        children.push({ id, parentId, snapshot });
+      let children;
+      if (full) {
+        const snapshots = await ctx.sessionPersistence.list({ scope: "all" });
+        children = [];
+        for (const snapshot of snapshots) {
+          const id = snapshot?.header?.id ?? snapshot?.id;
+          const parentId = snapshot?.header?.parentSession;
+          if (typeof id !== "string" || typeof parentId !== "string") continue;
+          children.push({ id, parentId, snapshot });
+        }
+        index.retain(children.map((child) => child.id));
+      } else {
+        children = candidates;
       }
-      index.retain(children.map((child) => child.id));
-      // A first pass (fresh install, lost index) records change tokens without
-      // reading a single log: history before the floor is not replayed, and the
-      // next pass sees only what changed after it.
-      const baseline = index.entries.size === 0 && !ledger.hasScanFloor();
-      // A lost index (not a fresh install) must rebuild its coverage quickly;
-      // give that pass the startup budget instead of the steady-state one.
+      // A first full pass (fresh install, lost index) records change tokens
+      // without reading a single log: history before the floor is not
+      // replayed, and the next pass sees only what changed after it.
+      const baseline = full && index.entries.size === 0 && !ledger.hasScanFloor();
+      // A lost full index (not a fresh install) must rebuild its coverage
+      // quickly; give that pass the startup budget instead of the steady-state
+      // one. Candidate scans always use their explicit budget.
       const readBudget =
-        !baseline && index.entries.size === 0 ? (settings.scanLimit ?? 200) : budget;
-      const start = index.cursor(children.length);
+        full && !baseline && index.entries.size === 0 ? (settings.scanLimit ?? 200) : budget;
+      const start = full ? index.cursor(children.length) : 0;
       let processed = 0;
       for (let offset = 0; offset < children.length; offset += 1) {
         const child = children[(start + offset) % children.length];
         const revision =
-          child.snapshot.revision === undefined ? undefined : String(child.snapshot.revision);
+          child.snapshot?.revision === undefined ? undefined : String(child.snapshot.revision);
         if (baseline) {
           if (revision !== undefined) index.set(child.id, revision);
           processed += 1;
           continue;
         }
-        if (revision !== undefined && index.get(child.id) === revision) {
+        if (full && revision !== undefined && index.get(child.id) === revision) {
           processed += 1;
           continue;
         }
@@ -535,10 +590,16 @@ export function apply(ctx, config = {}) {
           const inherited =
             typeof handle.inheritedEventCount === "number" ? handle.inheritedEventCount : 0;
           const tail = settings.scanTailEvents ?? 400;
+          // A watch carries the last observed offset, so a steady-state pass
+          // reads only its unread suffix. A full listing uses the snapshot's
+          // cheap event count, and a ledger-only candidate falls back to the
+          // whole log.
           const from =
-            typeof child.snapshot.eventCount === "number"
-              ? Math.max(inherited, child.snapshot.eventCount - tail)
-              : 0;
+            child.from !== undefined
+              ? Math.max(inherited, child.from)
+              : typeof child.snapshot?.eventCount === "number"
+                ? Math.max(inherited, child.snapshot.eventCount - tail)
+                : 0;
           const read = await handle.read(from).then(
             (result) => result.events,
             () => undefined,
@@ -548,17 +609,35 @@ export function apply(ctx, config = {}) {
             complete = false;
             continue;
           }
+          const next = from + read.length;
+          const observe = () => {
+            if (child.record === undefined) return;
+            child.record.wakeOffset = next;
+            child.record.lastSeenAt = Date.now();
+            watchedTouched = true;
+          };
           // A fork inherits its parent's history; only the child's own suffix
           // can carry its settlement.
           const owned = from === 0 && inherited > 0 ? read.slice(inherited) : read;
-          const tailFact = settleTail(owned, floor);
+          const since =
+            child.record === undefined ? floor : Math.max(floor, child.record.since ?? 0);
+          const tailFact = settleTail(owned, since);
           if (tailFact === undefined) {
+            observe();
             if (revision !== undefined) index.set(child.id, revision);
             continue;
           }
+          const advance = () => {
+            if (child.record !== undefined && watches.get(child.id) === child.record) {
+              observe();
+              advanceEpoch(child.record, tailFact.settledAt);
+              watchedTouched = true;
+            }
+          };
           if (ledger.wasHostNotified(child.id, tailFact.settledAt)) {
             // The host notice already delivered this settlement; only record
             // the change token, without creating a fallback wake.
+            advance();
             if (revision !== undefined) index.set(child.id, revision);
             continue;
           }
@@ -571,6 +650,7 @@ export function apply(ctx, config = {}) {
               complete = false;
               continue;
             }
+            advance();
             if (revision !== undefined) index.set(child.id, revision);
             continue;
           }
@@ -590,6 +670,7 @@ export function apply(ctx, config = {}) {
               stopReason: tailFact.stopReason,
             });
             if (ledger.all().length > before) seeded += 1;
+            advance();
             // The token is committed only once the settlement is recorded:
             // an unpersisted settlement must stay visible to the next pass.
             if (revision !== undefined) index.set(child.id, revision);
@@ -603,31 +684,44 @@ export function apply(ctx, config = {}) {
           await handle.close().catch(() => {});
         }
       }
-      index.setCursor(children.length === 0 ? 0 : (start + processed) % children.length);
-      if (complete) {
-        ledger.setScanFloor(startedAt);
+      if (full) {
+        index.setCursor(children.length === 0 ? 0 : (start + processed) % children.length);
+        if (complete) {
+          ledger.setScanFloor(startedAt);
+        }
       }
     } catch {
       complete = false;
     } finally {
-      try {
-        index.save();
-      } catch {
-        // A failed write costs one extra full pass, never a settlement.
+      if (full) {
+        try {
+          index.save();
+        } catch {
+          // A failed write costs one extra full pass, never a settlement.
+        }
+      } else if (watchedTouched) {
+        try {
+          watches.save();
+        } catch {
+          // Offsets only cost a re-read; the next tick retries the write.
+        }
       }
       scanning = false;
     }
     return seeded;
   };
-  const ready = Promise.resolve(scan(settings.scanWindowMs, settings.scanLimit ?? 200)).catch(
-    () => {},
-  );
+  /** Steady-state scan: only children a watch or pending ledger names. */
+  const scanWatched = (windowMs = 24 * 60 * 60 * 1000, budget = settings.scanReadBudget ?? 50) =>
+    scan(windowMs, budget, watchedCandidates());
+  const ready = Promise.resolve(
+    scanWatched(settings.scanWindowMs, settings.scanLimit ?? 200),
+  ).catch(() => {});
   // The startup scan is not enough on its own: a child whose watch was lost
   // (restart, eviction) settles afterwards. Reconcile periodically, bounded by
   // the same window and deduplicated by settlement key.
   const reconcile = setInterval(
     () => {
-      void scan(settings.scanWindowMs).catch(() => {});
+      void scanWatched(settings.scanWindowMs).catch(() => {});
     },
     settings.reconcileMs ?? 10 * 60 * 1000,
   );
@@ -640,7 +734,7 @@ export function apply(ctx, config = {}) {
   timer.unref?.();
   ctx.effect(() => () => clearInterval(timer), "kagari-wake.timer");
   ctx.effect(() => () => ledger.prune(), "kagari-wake.prune");
-  return { scan, tick, observeWatches, ready };
+  return { scan, scanWatched, tick, observeWatches, ready };
 }
 
 export const __test = { tickOnce: undefined };

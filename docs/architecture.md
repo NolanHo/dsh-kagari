@@ -62,7 +62,7 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 - **Subagent 用宿主 seam。** native 和 AgentPort child 都产出同一套 durable Session 事件和 settlement fact。
 - **Team 是协作平面，不是执行平面。** Team 任务板只记录 owner、依赖和进度；创建 child、投递消息、结算和收割仍由 kagari 的调度操作负责。
 - **任务完成是显式的。** `subagent(task_id)` 只做 ready/owner 校验和绑定；`team_task_update(complete)` 不由 settlement 自动触发。
-- **观察逻辑只有一个 core。** job、subagent、progress 三种 policy 都在 `kagari-watchdog` 下；monitor 是显式 scheduler-backed 的例外。
+- **观察逻辑只有一个 core，每个进程只挂一次。** job、subagent、progress 三种 policy 都在宿主行 `kagari-watchdog` 下，wake 的 watch 扫描在宿主行 `kagari-wake` 下；per-Agent preset 不复制计时器。monitor 是显式 scheduler-backed 的例外。
 - **时间有三种工具。** `wait_for`、`schedule_*`、watchdog timer 解决不同问题，不能当成一个机制写。
 - **Goal pause/complete 有审查。** 两者都 fork 同模型审查；pause 判断用户侧依赖，complete 只读校验 spec/用户历史/文件/测试证据。
 

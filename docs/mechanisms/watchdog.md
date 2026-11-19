@@ -23,7 +23,9 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 | `progress` | 长时间 child                           | first/interval/quiet 都不超过 10 分钟         |
 | `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                    |
 
-前三种挂在 `kagari-watchdog` preset row 下。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。模型没有独立 watchdog 工具；需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
+前三种挂在宿主行 `kagari-watchdog` 下，每个进程只有一个 watchdog core；per-Agent preset 不再复制 row 或 timer。policy 不再各自持有独立 timer，由 watchdog core 统一驱动。`monitor` 仍是显式 scheduler-backed 路径。模型没有独立 watchdog 工具；需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
+
+watchdog 的 `progress` policy、wake 的 tick observer 和 steady-state scan 都跳过 `idle` 且未结算的 watch：后续 turn 必须先通过 `subagent` / `send_message` 重开 watch epoch。这样空闲 child 不再每个 tick 触发整段 zstd 解码，reconcile scan 也不再解码整个 corpus。
 
 ## 投递
 
