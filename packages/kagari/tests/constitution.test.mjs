@@ -121,6 +121,8 @@ test("every section carries its load-bearing rule", () => {
     ],
     "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
     "Editing and artifacts": [
+      /editing tools, not with a script/i,
+      /`edit` with its diff hidden/i,
       /parser, AST query, or language server/i,
       /never dropped beside the source file/i,
     ],
@@ -142,7 +144,11 @@ test("every section carries its load-bearing rule", () => {
     "Hard gates": [/explicit authorization/i, /`rm -rf \/`/i, /`killall`/i],
     Expression: [/Understand the reader/i, /Question shape/i, /Before sending/i],
     "Project scope": [/repository root, toolchain, package manager/i, /never overrides/i],
-    "Shell and processes": [/non-interactive commands/i, /recursive\s+`find`/i],
+    "Shell and processes": [
+      /non-interactive commands/i,
+      /never how a file gets edited/i,
+      /recursive\s+`find`/i,
+    ],
     "Remote execution": [/`remote_host` names a configured alias/i, /remote host belong/i],
     Currency: [/official documentation/i, /installed version/i],
     "Deployment verification and test isolation": [
