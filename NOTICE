@@ -29,6 +29,23 @@ This product includes software developed at:
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
+This product includes software developed at:
+
+  omdsh-dev/dsh-better-dsh (https://github.com/omdsh-dev/dsh-better-dsh),
+  package `@oh-my-dsh/dsh-better-subagent` at commit 676af7673ef0, revision
+  read 2026-11-19, under the Apache License 2.0.
+
+  Derived files:
+
+    packages/kagari/presets/kagari/plugins/agent-wait/index.js
+      from packages/dsh-better-subagent/src/wait-subagent.js
+
+  Changed from the original: the timeout floor is five minutes instead of
+  fifteen, the arguments and result shape are this preset's, the durable log is
+  read through the session persistence service instead of the host session
+  query service, and the CLI adapters, settings panel, and HTTP API were not
+  taken.
+
 DeepSeek Harness packages (@deepseek-ai/*) are used under the MIT License.
 The preset's role prompts and skill text belong to the `nolanho-harness`
 repository and keep that repository's copyright and license.

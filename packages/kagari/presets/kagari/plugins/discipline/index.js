@@ -36,7 +36,7 @@ const TEXT = [
   // 中文：工作纪律。
   // - 异步优先：spawn 或后台任务后，继续做不依赖结果的工作；只有下一步真正依赖结果时才取回。
   //   没有独立工作时见 Parallelism。部署姿态：WAIT_POSTURE
-  // - 不要轮询：settlement 只到达一次，通过 notice 或显式 subagent_read / job_output 收集；
+  // - 不要轮询：settlement 只到达一次，通过 notice 或显式 wait_agent / job_output 收集；
   //   调度器负责投递。
   // - 猜测前先升级：任务含糊、与 GLOBAL GOAL 冲突、或会超出 SCOPE 时，用 send_message
   //   向创建你的 session 报告 QUESTION: 或 CONFLICT:，等待回复后再继续。发送不会结束 turn；
@@ -68,7 +68,9 @@ const TEXT = [
   "  truly depends on it. When nothing independent is left, see Parallelism.",
   "  Deployment posture: WAIT_POSTURE",
   "  **Do not poll:** settlement arrives exactly once, by notice or by an",
-  "  explicit `subagent_read` / `job_output` harvest; the scheduler owns delivery.",
+  "  explicit `wait_agent` / `job_output` harvest; the scheduler owns delivery.",
+  "  **One content channel:** the child's text reaches you only through the",
+  "  settlement notice; `wait_agent` reports status, never content.",
   "- **Escalate before guessing:** when your task is ambiguous, conflicts with",
   "  the GLOBAL GOAL you were given, or would take you outside your SCOPE,",
   "  report `QUESTION:` or `CONFLICT:` to the session that spawned you with",
@@ -80,9 +82,9 @@ const TEXT = [
   "  and a terminal signal the producer writes itself for a remote one: `kill -0`",
   '  cannot tell "gone" from EPERM.',
   "- **Wait limits:** `wait_for` and `job_output(wait: true)` cap at 60000ms;",
-  "  `subagent_read` defaults to and accepts up to 600000ms. Do not exceed",
-  "  either cap; if the work can take longer, keep working and collect the job",
-  "  or child later.",
+  "  `wait_agent` defaults to 300000ms, raises anything shorter to that floor, and",
+  "  caps at 3600000ms. Do not exceed either cap; if the work can take longer,",
+  "  keep working and collect the job or child later.",
   "- **Output is evidence:** a read or a notice carries the child's own output —",
   "  quote it; never restate another agent's conclusion as your observation.",
   "- **Backpressure is normal:** messages to a dormant session queue. A delivery",
@@ -253,19 +255,19 @@ const TEXT = [
 ].join("\n");
 
 // 中文：等待姿态。
-// true：spawn 后没有可推进的独立工作时，用 subagent_read 等待；否则继续工作，
+// true：spawn 后没有可推进的独立工作时，用 wait_agent 等待；否则继续工作，
 //       让 settlement notice 到达。
-// false：spawn 后立即继续独立工作；只在下一步真正依赖该 child 时才使用 subagent_read。
+// false：spawn 后立即继续独立工作；只在下一步真正依赖该 child 时才使用 wait_agent。
 // 由 delegation.waitByDefault 选择，始终是建议，不是命令。
 /** Advisory wording selected by `delegation.waitByDefault`; never a command. */
 const WAIT_POSTURE = {
   true:
     "when a spawn leaves no independent work to advance, wait with" +
-    "\n  `subagent_read`; otherwise keep working and let the settlement notice" +
+    "\n  `wait_agent`; otherwise keep working and let the settlement notice" +
     "\n  reach you.",
   false:
     "after a spawn, continue independent work immediately; reserve" +
-    "\n  `subagent_read` for the next step that truly depends on that child.",
+    "\n  `wait_agent` for the next step that truly depends on that child.",
 };
 
 /**
@@ -303,8 +305,8 @@ const TEAM_RULES = [
   "Completion is explicit: read the latest task with `team_task_get`, then",
   "call `team_task_update` with the current revision. Use `complete` after a",
   "successful harvest; use `release` or `reopen` when work returns to the",
-  "board. A Team task is not a settlement: collect the child's verbatim result",
-  "with `subagent_read`, and use `send_message` when a member must act.",
+  "board. A Team task is not a settlement: wait for the child's settlement",
+  "notice with `wait_agent`, and use `send_message` when a member must act.",
   "",
   "After compaction, call `team_task_list` before deciding the next action;",
   "the durable board is not automatically replayed into the summary.",

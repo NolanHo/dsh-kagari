@@ -55,7 +55,7 @@ test("reminds an idle parent after the turn-end grace period", async () => {
   assert.equal(h.delivered[0][0], "followup");
   const text = h.delivered[0][1].content[0].text;
   assert.match(text, /parent turn ended/);
-  assert.match(text, /subagent_read/);
+  assert.match(text, /wait_agent/);
   assert.match(text, /"child"/);
 
   await h.api.check();

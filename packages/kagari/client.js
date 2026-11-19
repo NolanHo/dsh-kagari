@@ -1,7 +1,7 @@
 /**
  * KAGARI browser presentation: elapsed timers for the blocking wait tools.
  *
- * `wait_for` and `subagent_read` use their own keyed Tool views. `job_output`
+ * `wait_for` and `wait_agent` use their own keyed Tool views. `job_output`
  * keeps the Host's card and receives a timer from a DOM decorator, because its
  * keyed cell is already occupied and no public row component exists to wrap.
  * The decorator falls back to the untouched Host card with a console warning
@@ -40,14 +40,14 @@ window.__ModuleLoader__.load({
       "orders.comments": "comments",
     };
     const WAIT_LIMIT_MS = 60_000;
-    const SUBAGENT_READ_LIMIT_MS = 600_000;
+    const WAIT_AGENT_LIMIT_MS = 3_600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
     const JOB_TOOL = "job_output";
 
     const zh = {
       waitFor: "等待",
-      read: "读取",
+      wait: "等待",
       subagents: "个子会话",
       result: "结果",
       waiting: "等待中",
@@ -55,7 +55,7 @@ window.__ModuleLoader__.load({
     };
     const en = {
       waitFor: "Wait for",
-      read: "Read",
+      wait: "Wait for",
       subagents: "subagent(s)",
       result: "Result",
       waiting: "Waiting",
@@ -111,9 +111,9 @@ window.__ModuleLoader__.load({
 
     function waitLimit(toolName, args, hasArguments) {
       if (!hasArguments) return undefined;
-      if (toolName !== "wait_for" && toolName !== "subagent_read") return undefined;
+      if (toolName !== "wait_for" && toolName !== "wait_agent") return undefined;
       if (args.timeout_ms === 0) return undefined;
-      const limit = toolName === "subagent_read" ? SUBAGENT_READ_LIMIT_MS : WAIT_LIMIT_MS;
+      const limit = toolName === "wait_agent" ? WAIT_AGENT_LIMIT_MS : WAIT_LIMIT_MS;
       return typeof args.timeout_ms === "number" &&
         Number.isFinite(args.timeout_ms) &&
         args.timeout_ms > 0
@@ -167,9 +167,13 @@ window.__ModuleLoader__.load({
         const detail = conditionDetail(condition);
         return `${translated(t, "waitFor")} ${kind}${detail === "" ? "" : `: ${detail}`}`;
       }
-      if (toolName === "subagent_read") {
-        const count = Array.isArray(args.subagent_ids) ? args.subagent_ids.length : 0;
-        return `${translated(t, "read")} ${count} ${translated(t, "subagents")}`;
+      if (toolName === "wait_agent") {
+        const count = Array.isArray(args.agent_id)
+          ? args.agent_id.length
+          : typeof args.agent_id === "string"
+            ? 1
+            : 0;
+        return `${translated(t, "wait")} ${count} ${translated(t, "subagents")}`;
       }
       return toolName;
     }
@@ -196,7 +200,7 @@ window.__ModuleLoader__.load({
       const hasArguments = callArguments(block) !== "";
       const startedAt = startedAtOf(block);
       const endedAt = "kind" in block ? block.time : undefined;
-      const waiting = !(toolName === "subagent_read" && args.peek === true);
+      const waiting = true;
       const limit = waiting ? waitLimit(toolName, args, hasArguments) : undefined;
       const output = resultText(block);
       return React.createElement(
@@ -740,7 +744,7 @@ window.__ModuleLoader__.load({
         );
         ctx.slots.inject("tool.call.toolview", () =>
           ctx.slots.register(
-            { name: "tool.call.toolview", key: "subagent_read", locale: NS },
+            { name: "tool.call.toolview", key: "wait_agent", locale: NS },
             WaitRow,
           ),
         );

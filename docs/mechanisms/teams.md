@@ -1,6 +1,6 @@
 # Agent Teams
 
-Agent Teams 是 DSH 的协作平面：一棵 subagent 树围绕同一块 durable 任务板协调 owner、依赖和进度。kagari 不重写 Team service，也不把任务板当成第二个 scheduler；它只负责把 Team 的任务语义接到自己的 `subagent` / `subagent_read` / `send_message` / `interrupt_agent` / `list_agents` 工具面。
+Agent Teams 是 DSH 的协作平面：一棵 subagent 树围绕同一块 durable 任务板协调 owner、依赖和进度。kagari 不重写 Team service，也不把任务板当成第二个 scheduler；它只负责把 Team 的任务语义接到自己的 `subagent` / `wait_agent` / `send_message` / `interrupt_agent` / `list_agents` 工具面。
 
 ![kagari + Agent Teams 架构](../diagrams/teams-flow.png)
 
@@ -14,7 +14,7 @@ DSH 的 Team policy 假设调用方使用标准 subagent 工具：
 subagent / subagent_fork / list_agents / wait_agent / interrupt_agent
 ```
 
-kagari 的调度面与这一组共用同一批名词（`subagent` / `list_agents` / `interrupt_agent` / `send_message` / `subagent_read`），差别在能力而非命名：kagari 没有 `subagent_fork` 与 `wait_agent`，而它多出一个 `subagent_read` 用于取子会话原文。
+kagari 的调度面与这一组共用同一批名词（`subagent` / `list_agents` / `interrupt_agent` / `send_message` / `wait_agent`）。差别在能力：kagari 仍没有 `subagent_fork`，而它的 `wait_agent` 接受数组、给每个 child 一行状态，内容一律走 settlement notice。
 
 因此宿主 `TEAM_POLICY` 里那两句提到 `subagent_fork` / `wait_agent` 的话在 kagari 会话里指向不存在的工具。kagari 不注册独立的 Team policy；Team 规则是 `kagari:discipline` 的条件段落，根 Session 开启 Team 时随调度纪律一起组装，关闭时不出现。这样 Team 规则只有一份，使用 kagari 的真实工具面，并说明任务板和结算的关系。
 
@@ -25,7 +25,7 @@ Team service、任务表 schema 和 Web 任务板仍然由 DSH 提供；kagari �
 | 层                  | 负责                                                                      | 不负责                         |
 | ------------------- | ------------------------------------------------------------------------- | ------------------------------ |
 | Team service        | durable task board、owner、依赖、revision、UI projection                  | 创建 child、投递消息、读取结算 |
-| kagari scheduler    | `subagent`、工具调用、child Session、settlement、`subagent_read`          | 任务板的 owner 和依赖规则      |
+| kagari scheduler    | `subagent`、工具调用、child Session、settlement、`wait_agent`             | 任务板的 owner 和依赖规则      |
 | kagari Team adapter | `subagent({ task_id })` 校验与绑定、discipline 内规则、compaction context | 重写 Team schema 或自动完成    |
 
 Team mode 按根 Session 保存，整棵 kagari 子树继承。关闭 Team 会隐藏任务工具和规则，但保留任务、child 和 Session。
@@ -64,7 +64,7 @@ child 执行
       ↓
 Lead 或 child: team_task_update(complete)
       ↓
-Lead: subagent_read 收割 child 的原文
+Lead: 收到 settlement notice（原文就在其中）
 ```
 
 ### 创建和绑定
@@ -113,13 +113,13 @@ team_task_update({
 Team task 的 `complete` 不是 kagari settlement：
 
 - 它不会唤醒 owner；
-- 不会结束 `subagent_read` / `wait_for`；
+- 不会结束 `wait_agent` / `wait_for`；
 - 不会产生 inbox 消息。
 
 所以完成顺序是：
 
 ```text
-subagent_read(child)
+wait_agent(child)
   → 得到 terminal fact 和 child 原文
   → team_task_update(complete)
 ```
@@ -156,7 +156,7 @@ Team 的 `write_scopes` 是 advisory，不是文件锁。kagari 允许 child 使
 | 非 Lead 绑定                 | 失败，不创建 child                                         |
 | child 已创建但 reassign 失败 | 错误带 child id；检查 child 和 task，不重复 spawn          |
 | child 失败                   | 任务没有 failed 状态；用 `release` / `reopen` 或新任务表达 |
-| Team task 更新完成           | 只改任务板；仍要 `subagent_read` 收割结果                  |
+| Team task 更新完成           | 只改任务板；仍要等 `wait_agent` 或 settlement notice        |
 
 ## 相关文档
 

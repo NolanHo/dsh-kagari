@@ -16,5 +16,8 @@
     "packages/bundles": "removed family directory",
     "packages/subagent": "removed family directory",
     "packages/web-search": "removed family directory"
+  },
+  ".specs/subagent-adoption/worklog.md": {
+    ".agents/worktrees/subagent-adoption": "append-only record names the checkout it was written in"
   }
 }

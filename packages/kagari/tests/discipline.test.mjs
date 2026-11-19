@@ -106,7 +106,7 @@ test("states what the scheduler layer owns", () => {
 test("leaves child collection mechanics to the tool descriptions", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
-  assert.doesNotMatch(text, /collect with `subagent_read`/i);
+  assert.doesNotMatch(text, /collect with `wait_agent`/i);
   assert.match(text, /dispatch them together while you keep working/i);
 });
 
@@ -132,14 +132,14 @@ test("keeps the settlement guarantee and points at the tool contract", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
   assert.doesNotMatch(text, /No settlement notice is pushed/);
-  // The per-tool wording (one notice, subagent_read as the explicit harvest)
-  // lives in the spawn and subagent_read descriptions, which reach the model on
+  // The per-tool wording (one notice, wait_agent as the explicit harvest)
+  // lives in the spawn and wait_agent descriptions, which reach the model on
   // every request; repeating it here paid twice for one fact. The sentence that
   // survives is the one that changes behaviour rather than restating a schema.
   assert.match(text, /Each session tool carries its own contract in its description/i);
   assert.match(
     text,
-    /settlement arrives exactly once, by notice or by an explicit `subagent_read`/i,
+    /settlement arrives exactly once, by notice or by an explicit `wait_agent`/i,
   );
 });
 
@@ -160,7 +160,8 @@ test("states the wait caps before the model asks", () => {
   const text = body().replace(/\s+/g, " ");
   assert.match(text, /Wait limits:/i);
   assert.match(text, /`wait_for` and `job_output\(wait: true\)` cap at 60000ms/i);
-  assert.match(text, /`subagent_read` defaults to and accepts up to 600000ms/i);
+  assert.match(text, /`wait_agent` defaults to 300000ms/i);
+  assert.match(text, /caps at 3600000ms/i);
   assert.doesNotMatch(text, /10-minute timeout/i);
 });
 
@@ -169,7 +170,7 @@ test("wait posture is advisory and switches with waitByDefault", () => {
   const async = disciplineText(false).replace(/\s+/g, " ");
   assert.match(
     waiting,
-    /when a spawn leaves no independent work to advance, wait with `subagent_read`/i,
+    /when a spawn leaves no independent work to advance, wait with `wait_agent`/i,
   );
   assert.match(async, /after a spawn, continue independent work immediately/i);
   assert.doesNotMatch(waiting, /after a spawn, continue independent work immediately/i);
@@ -178,7 +179,7 @@ test("wait posture is advisory and switches with waitByDefault", () => {
   assert.match(waiting, /otherwise keep working and let the settlement notice reach you/i);
   assert.match(
     async,
-    /reserve `subagent_read` for the next step that truly depends on that child/i,
+    /reserve `wait_agent` for the next step that truly depends on that child/i,
   );
   setWaitByDefault(true);
   assert.equal(section().text(), disciplineText(true));

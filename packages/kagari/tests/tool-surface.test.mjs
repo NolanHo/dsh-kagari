@@ -16,7 +16,7 @@ const DELEGATION_TOOLS = [
   "list_agents",
   "send_message",
   "subagent",
-  "subagent_read",
+  "wait_agent",
 ];
 
 test("registers the delegation surface under the host vocabulary", async () => {
@@ -35,7 +35,7 @@ test("one plugin owns each tool", async () => {
   assert.equal(owners.get("interrupt_agent"), "kagari-spawn");
   assert.equal(owners.get("send_message"), "kagari-control");
   assert.equal(owners.get("list_agents"), "kagari-control");
-  assert.equal(owners.get("subagent_read"), "kagari-read");
+  assert.equal(owners.get("wait_agent"), "kagari-agent-wait");
   assert.equal(owners.get("wait_for"), "kagari-wait");
 });
 

@@ -25,7 +25,7 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 | 能力 seam   | DSH                | `ctx.tools`、`ctx.systemPrompt`、`ctx.subagents`、`ctx.jobs`、`ctx.schedule`、`ctx.agentTeams` |
 | Preset 组合 | kagari             | host rows、prompt section、模型别名、调度操作、Team rules                                      |
 | 执行策略    | kagari + 可选包    | admission、python/node runner、shellout、remote host transport                                 |
-| 委派策略    | kagari + AgentPort | subagent/subagent_read/control、settlement ledger、外部 provider                               |
+| 委派策略    | kagari + AgentPort | subagent/wait_agent/control、settlement ledger、外部 provider                                  |
 | 协作策略    | DSH + kagari       | Agent Teams 任务板；kagari 的 subagent 绑定、discipline 内规则、显式完成                       |
 | 观察策略    | kagari             | job、subagent、progress watchdog；completion 仍归宿主                                          |
 | 上下文策略  | kagari + 可选包    | compaction、Team task context、goal、plan、worklog                                             |
@@ -45,7 +45,7 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
       │    └─ native provider 或 AgentPort → child Agent + Session
       └─ scheduler 等待（wait_for / schedule）
   → Session events
-  → child settlement / subagent_read
+  → child settlement / wait_agent
   → Lead 显式 team_task_update(complete)
   → completion notice，或 kagari watchdog 提醒
   → 下一轮 / 唤醒 parent

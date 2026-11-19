@@ -164,7 +164,7 @@ test("resolves the local constitution, discipline, and read plugins to existing 
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-review/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/job-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/web-search/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/read/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/plugins/agent-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
@@ -210,10 +210,10 @@ test("local plugins import and declare their names", async () => {
   const discipline = await import("../presets/kagari/plugins/discipline/index.js");
   assert.equal(discipline.name, "kagari-discipline");
   assert.deepEqual(discipline.inject, ["systemPrompt"]);
-  const read = await import("../presets/kagari/plugins/read/index.js");
-  assert.equal(read.name, "kagari-read");
-  assert.ok(read.inject.includes("subagents"));
-  assert.equal(typeof read.apply, "function");
+  const agentWait = await import("../presets/kagari/plugins/agent-wait/index.js");
+  assert.equal(agentWait.name, "kagari-agent-wait");
+  assert.ok(agentWait.inject.includes("subagents"));
+  assert.equal(typeof agentWait.apply, "function");
   const plan = await import("../presets/kagari/plugins/plan/index.js");
   assert.equal(plan.name, "kagari-plan");
   assert.ok(plan.inject.includes("tools"));
@@ -254,7 +254,7 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/agent.cordis.yml",
     "presets/kagari/preset.yml",
     "presets/kagari/plugins/discipline/index.js",
-    "presets/kagari/plugins/read/index.js",
+    "presets/kagari/plugins/agent-wait/index.js",
     "presets/kagari/plugins/heartbeat/index.js",
     "presets/kagari/plugins/runner/index.js",
     "presets/kagari/plugins/admission/index.js",

@@ -279,8 +279,8 @@
 - id: kagari-orders
   name: ./plugins/orders/index.js
 
-- id: kagari-read
-  name: ./plugins/read/index.js
+- id: kagari-agent-wait
+  name: ./plugins/agent-wait/index.js
 
 - id: kagari-runner
   name: ./plugins/runner/index.js

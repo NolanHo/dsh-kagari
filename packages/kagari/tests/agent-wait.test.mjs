@@ -1,0 +1,210 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DEFAULT_TIMEOUT_MS,
+  MAX_TIMEOUT_MS,
+  MIN_TIMEOUT_MS,
+  normalizeRefs,
+  resolveTimeout,
+  apply,
+} from "../presets/kagari/plugins/agent-wait/index.js";
+
+const parent = { id: "parent-1" };
+const exec = () => ({ agent: parent, signal: new AbortController().signal });
+
+const childEntry = (id, parentId = parent.id, depth = 1) => ({ id, parentId, depth });
+
+/**
+ * Context stub: one durable log per child id, a name table, and an optional
+ * live-Agent status per child.
+ */
+function harness({ children = [], names = {}, logs = {}, running = new Set() } = {}) {
+  const tools = new Map();
+  const listeners = new Map();
+  const ctx = {
+    tools: {
+      register(definition) {
+        tools.set(definition.name, definition);
+      },
+    },
+    on(name, handler) {
+      const set = listeners.get(name) ?? new Set();
+      set.add(handler);
+      listeners.set(name, set);
+      return () => set.delete(handler);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    subagents: {
+      async listDescendants() {
+        return children;
+      },
+      async resolveName(_caller, ref) {
+        return names[ref];
+      },
+    },
+    agents: {
+      get(id) {
+        return running.has(id) ? { status: "running" } : undefined;
+      },
+    },
+    sessionPersistence: {
+      async open(id) {
+        const events = logs[id];
+        if (events === undefined) throw new Error(`no session ${id}`);
+        return {
+          inheritedEventCount: 0,
+          read: async () => ({ events }),
+          dispose() {},
+        };
+      },
+    },
+  };
+  apply(ctx);
+  return {
+    tool: tools.get("wait_agent"),
+    fire(name, info) {
+      // Lifecycle events move the child's live status the way the host does:
+      // a start makes it running, a settlement leaves it idle.
+      if (name === "subagent/start" && info?.id !== undefined) running.add(info.id);
+      if (name === "subagent/end" && info?.id !== undefined) running.delete(info.id);
+      for (const handler of listeners.get(name) ?? []) handler(info);
+    },
+  };
+}
+
+const endEvent = (turn = 1) => ({ type: "turn/end", seq: turn * 10, data: { turn, reason: { kind: "completed" } } });
+
+test("window is clamped into the 5-minute floor and the hour ceiling", () => {
+  assert.equal(resolveTimeout(undefined), DEFAULT_TIMEOUT_MS);
+  assert.equal(resolveTimeout(1_000), MIN_TIMEOUT_MS);
+  assert.equal(resolveTimeout(MAX_TIMEOUT_MS * 2), MAX_TIMEOUT_MS);
+  assert.equal(resolveTimeout(600_000), 600_000);
+});
+
+test("references are deduped in input order and tolerate one string", () => {
+  assert.deepEqual(normalizeRefs("a"), ["a"]);
+  assert.deepEqual(normalizeRefs(["b", "a", "b", " "]), ["b", "a"]);
+  assert.deepEqual(normalizeRefs(undefined), []);
+});
+
+test("a settlement reports status only, never the child's text", async () => {
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [endEvent()] },
+    running: new Set(["child-1"]),
+  });
+  const pending = h.tool.execute({ agent_id: "child-1" }, exec());
+  await new Promise((resolve) => setImmediate(resolve));
+  h.fire("subagent/end", { id: "child-1", runId: "r1", stopReason: "completed", local: true });
+  const out = await pending;
+  assert.equal(out.timedOut, false);
+  assert.equal(out.results.length, 1);
+  assert.equal(out.results[0].state, "done");
+  assert.equal(out.results[0].stopReason, "completed");
+  assert.equal("output" in out.results[0], false);
+});
+
+test("the call returns as soon as one of several targets is ready", async () => {
+  const h = harness({
+    children: [childEntry("child-1"), childEntry("child-2")],
+    logs: { "child-1": [endEvent()], "child-2": [endEvent()] },
+    running: new Set(["child-1", "child-2"]),
+  });
+  const pending = h.tool.execute({ agent_id: ["child-1", "child-2"] }, exec());
+  await new Promise((resolve) => setImmediate(resolve));
+  h.fire("subagent/end", { id: "child-2", runId: "r1", stopReason: "max-tokens", local: true });
+  const out = await pending;
+  assert.equal(out.results.length, 1);
+  assert.equal(out.results[0].id, "child-2");
+  assert.equal(out.results[0].state, "done");
+  assert.equal(out.results[0].stopReason, "max-tokens");
+});
+
+test("a child that already finished reports ended_earlier", async () => {
+  const h = harness({ children: [childEntry("child-1")], logs: { "child-1": [endEvent()] } });
+  const out = await h.tool.execute({ agent_id: ["child-1"] }, exec());
+  assert.equal(out.timedOut, false);
+  assert.equal(out.results[0].state, "ended_earlier");
+});
+
+test("queued input after the last turn end keeps the wait open", async () => {
+  const splice = {
+    type: "agent/inbox/spliced",
+    seq: 20,
+    data: { target: "next-turn", inserted: [{}], removedCount: 0 },
+  };
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [endEvent(), splice] },
+    running: new Set(["child-1"]),
+  });
+  const controller = new AbortController();
+  const pending = h.tool.execute(
+    { agent_id: ["child-1"] },
+    { agent: parent, signal: controller.signal },
+  );
+  pending.catch(() => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  h.fire("subagent/end", { id: "child-1", runId: "r1", stopReason: "completed", local: true });
+  // A settlement whose log still shows queued input owes another turn, so the
+  // wait stays open instead of returning a done line.
+  const early = await Promise.race([
+    pending.then(() => "settled"),
+    new Promise((resolve) => setTimeout(() => resolve("still-waiting"), 120)),
+  ]);
+  assert.equal(early, "still-waiting");
+  controller.abort(new Error("test finished"));
+  await assert.rejects(pending);
+});
+
+test("an unreadable child reports unconfirmed instead of success", async () => {
+  const h = harness({ children: [childEntry("child-1")] });
+  const out = await h.tool.execute({ agent_id: ["child-1"] }, exec());
+  assert.equal(out.results[0].state, "unconfirmed");
+});
+
+test("an unknown reference fails before waiting", async () => {
+  const h = harness({ children: [childEntry("child-1")] });
+  await assert.rejects(
+    () => h.tool.execute({ agent_id: ["child-9"] }, exec()),
+    /not a direct child of this agent/,
+  );
+});
+
+test("a name resolves to the durable id and the result echoes the reference", async () => {
+  const h = harness({
+    children: [childEntry("child-1")],
+    names: { reviewer: "child-1" },
+    logs: { "child-1": [endEvent()] },
+  });
+  const out = await h.tool.execute({ agent_id: "reviewer" }, exec());
+  assert.equal(out.results[0].id, "child-1");
+  assert.equal(out.results[0].ref, "reviewer");
+  assert.equal(out.results[0].state, "ended_earlier");
+});
+
+test("an end from an older activation does not satisfy a newer start", async () => {
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [endEvent()] },
+    running: new Set(["child-1"]),
+  });
+  h.fire("subagent/end", { id: "child-1", runId: "r1", stopReason: "completed", local: true });
+  h.fire("subagent/start", { id: "child-1", runId: "r2" });
+  const pending = h.tool.execute({ agent_id: ["child-1"] }, exec());
+  await new Promise((resolve) => setImmediate(resolve));
+  h.fire("subagent/end", { id: "child-1", runId: "r2", stopReason: "completed", local: true });
+  const out = await pending;
+  assert.equal(out.results[0].state, "done");
+});
+
+test("a parent with no calling agent is rejected", async () => {
+  const h = harness({ children: [childEntry("child-1")] });
+  await assert.rejects(
+    () => h.tool.execute({ agent_id: ["child-1"] }, { agent: undefined, signal: undefined }),
+    /requires a calling agent/,
+  );
+});

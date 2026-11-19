@@ -104,12 +104,12 @@ flowchart TB
 | ----------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `subagent`        | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                        |
 | `send_message`    | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                   |
-| `subagent_read`   | 等到任一目标结算，返回终态与子会话自己的原文；也可以显式阻塞等待                                                 |
+| `wait_agent`      | 阻塞到任一目标结束，每个 child 一行状态（`done` / `timed_out` / `not_started` / `ended_earlier` / `unconfirmed`）；不回原文 |
 | `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                             |
 | `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                    |
 | `wait_for`        | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误 |
 
-结算重复时以收割为准：当 `subagent_read` 真正返回某个 child，它那条重复的宿主通知会被移除。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
+子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
 
 ## 宪法层
 
@@ -130,7 +130,7 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 ## 调度准则
 
-- **异步优先**：派完继续做不依赖它的事；真依赖结果时才 `subagent_read` / `job_output`。
+- **异步优先**：派完继续做不依赖它的事；真依赖结果时才 `wait_agent` / `job_output`。
 - **不轮询**：外部状态交给 `wait_for`；`sleep N` + 探针循环、重复后台命令都是错的等待方式。
 - **按事实交付**：子会话的原文就是事实；不把别的 agent 的结论当成自己的观察。
 - **派活用五段 brief**：`GLOBAL GOAL / ACCEPTANCE / CONSTRAINTS / SCOPE / INTERACTION`；歧义、与全局目标冲突或需要扩大范围时，用 `send_message` 报 `QUESTION:` / `CONFLICT:`，不静默猜。

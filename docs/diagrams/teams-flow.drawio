@@ -24,7 +24,7 @@
 
 <mxCell id="schedChild" value="&lt;b&gt;child Agent + Session&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;native or AgentPort&lt;br&gt;durable events + settlement&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="1175" y="255" width="255" height="65" as="geometry" /></mxCell>
 
-<mxCell id="schedRead" value="&lt;b&gt;subagent_read / settlement&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;terminal fact + child 原文&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="895" y="340" width="245" height="65" as="geometry" /></mxCell>
+<mxCell id="schedRead" value="&lt;b&gt;wait_agent / settlement&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;状态行 + child 原文（notice）&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="895" y="340" width="245" height="65" as="geometry" /></mxCell>
 
 <mxCell id="schedWatch" value="&lt;b&gt;watchdog / wake ledger&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4b5563&quot;&gt;reminders, not task state&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#eef3fb;strokeColor=#6c8ebf;align=left;verticalAlign=middle;spacingLeft=12;fontSize=13;fontColor=#1f2937;arcSize=8;" vertex="1" parent="1"><mxGeometry x="1175" y="340" width="255" height="65" as="geometry" /></mxCell>
 

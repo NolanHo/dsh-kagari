@@ -197,7 +197,7 @@ test("registers the two standard wait-tool views", async () => {
   const toolViews = registered.filter((entry) => entry.spec.name === "tool.call.toolview");
   assert.deepEqual(
     toolViews.map((entry) => entry.spec.key),
-    ["wait_for", "subagent_read"],
+    ["wait_for", "wait_agent"],
   );
   assert.ok(toolViews.every((entry) => entry.spec.locale === "kagari.wait"));
   assert.ok(
@@ -237,10 +237,10 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
   const plugin = spec.factory(() => React);
   const { ctx, registered } = fakeContext();
   plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "subagent_read").component;
+  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
   const callTime = Date.now() - 72_000;
   const tree = row({
-    toolName: "subagent_read",
+    toolName: "wait_agent",
     block: {
       kind: "tool-result",
       time: callTime + 72_000,
@@ -258,22 +258,24 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
   assert.equal(tree.children[1].type, "details");
 });
 
-test("peek does not start a subagent-read timer", async () => {
+test("a wait_agent call counts a single id and shows the hourly ceiling", async () => {
   const { spec } = await loadClient();
   const plugin = spec.factory(() => React);
   const { ctx, registered } = fakeContext();
   plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "subagent_read").component;
+  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
   const tree = row({
-    toolName: "subagent_read",
+    toolName: "wait_agent",
     block: {
       phase: "start",
       time: Date.now(),
-      argsRaw: JSON.stringify({ subagent_ids: ["child-1"], peek: true }),
+      argsRaw: JSON.stringify({ agent_id: "child-1" }),
     },
     t: (key) => key,
   });
-  assert.equal(tree.children[0].children[1], null);
+  const timer = tree.children[0].children[1];
+  const rendered = timer.type({ ...timer.props, t: (key) => key });
+  assert.match(rendered.children[0], /\/ 01:00:00$/);
 });
 
 test("decorates job_output with the default one-minute limit", async () => {

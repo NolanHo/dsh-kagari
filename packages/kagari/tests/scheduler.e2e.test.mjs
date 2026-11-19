@@ -3,7 +3,7 @@ import test from "node:test";
 import { ChildWatchStore, __setSharedWatches } from "../presets/kagari/plugins/lib/watch.js";
 import { WakeLedger, __setSharedLedger } from "../presets/kagari/plugins/lib/wake-ledger.js";
 import { tempPath } from "./tmp-path.mjs";
-import { apply as applyRead } from "../presets/kagari/plugins/read/index.js";
+import { apply as applyAgentWait } from "../presets/kagari/plugins/agent-wait/index.js";
 import { apply as applySpawn } from "../presets/kagari/plugins/spawn/index.js";
 
 __setSharedWatches(new ChildWatchStore(tempPath("kagari-watches-e2e.json")));
@@ -83,11 +83,15 @@ function harness() {
     defaultModel: "deepseek-flash",
     models: [{ alias: "deepseek-flash", provider: "p", model: "m" }],
   });
-  applyRead(ctx);
+  applyAgentWait(ctx);
   return {
     spawn: (args) => tools.get("subagent").execute(args, exec()),
-    read: (args) => tools.get("subagent_read").execute(args, exec()),
-    fire: (info) => listener?.(info),
+    read: (args) => tools.get("wait_agent").execute(args, exec()),
+    fire: (info) => {
+      // A published settlement means the child is no longer running.
+      status = "idle";
+      listener?.(info);
+    },
     send: () => {
       status = "running";
     },
@@ -108,24 +112,29 @@ const info = (value) => ({
   lastAssistantMessage: [{ type: "text", text: value }],
 });
 
-test("spawn-read-send-read never returns a stale settlement", async () => {
+test("spawn-then-wait reports a settlement per turn and never the text", async () => {
   const h = harness();
   const spawned = await h.spawn({ prompt: "one" });
   assert.equal(spawned.external, false);
 
   h.setEvents([text("one"), end]);
-  const first = h.read({ subagent_ids: [childId], timeout_ms: 1000 });
+  const first = h.read({ agent_id: [childId] });
   await new Promise((resolve) => setImmediate(resolve));
   h.fire(info("one"));
   const firstOut = await first;
-  assert.equal(firstOut.results[0].output, "one");
+  assert.equal(firstOut.results[0].state, "done");
+  assert.equal(firstOut.results[0].stopReason, "completed");
+  // The child's text belongs to the settlement notice, not the tool result.
+  assert.equal("output" in firstOut.results[0], false);
 
+  // A later turn settles as a later turn: the wait is per activation, never a
+  // replay of the previous one.
   h.send();
   h.setEvents([text("one"), end, text("two"), end]);
-  h.fire(info("one"));
-  const second = h.read({ subagent_ids: [childId], timeout_ms: 1000 });
+  const second = h.read({ agent_id: childId });
   await new Promise((resolve) => setImmediate(resolve));
   h.fire(info("two"));
   const secondOut = await second;
-  assert.equal(secondOut.results[0].output, "two");
+  assert.equal(secondOut.results[0].state, "done");
+  assert.equal("output" in secondOut.results[0], false);
 });

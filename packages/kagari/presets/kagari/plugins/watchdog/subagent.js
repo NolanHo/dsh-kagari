@@ -3,7 +3,7 @@
  *
  * After a parent Agent becomes idle, any direct child still running gets one
  * reminder after `graceMs`. The notice tells the parent to use the blocking
- * `subagent_read` call. This is a parallel in-process policy, not a scheduler
+ * `wait_agent` call. This is a parallel in-process policy, not a scheduler
  * task; completion notices remain authoritative.
  */
 
@@ -96,7 +96,7 @@ export function apply(ctx, config = {}) {
               "",
               ...shown.map((child) => `- ${child.id} ${child.label ?? ""}`.trimEnd()),
               "",
-              `Call subagent_read({ subagent_ids: ${JSON.stringify(ids)} }) to block until any child settles (maximum 600000ms). This is a blocking read, not a poll; the next parent turn end re-arms this watch.`,
+              `Call wait_agent({ agent_id: ${JSON.stringify(ids)} }) to block until any child settles (the window floors at 300000ms). This is a blocking wait, not a poll; the next parent turn end re-arms this watch.`,
             ].join("\n"),
           },
         ],

@@ -844,219 +844,61 @@
     }
   },
   {
-    "plugin": "kagari-read",
-    "name": "subagent_read",
+    "plugin": "kagari-agent-wait",
+    "name": "wait_agent",
     "parameters": {
       "type": "object",
       "properties": {
-        "subagent_ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Direct child session ids to read (at least one); watched concurrently, first settlement returns."
+        "agent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "A direct child's name from `list_agents`, or its durable session id. A string or an array of them."
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Optional maximum wait in milliseconds, default and maximum 600000; omit for the ceiling."
-        },
-        "stall_after_ms": {
-          "type": "integer",
-          "description": "Optional idle threshold in milliseconds (default 300000): when every still-running target has been idle at least this long, return early with stalled=true and per-target idle facts."
-        },
-        "peek": {
-          "type": "boolean",
-          "description": "Return immediately with what each running child is doing — its recent tool calls and assistant text, or for an AgentPort child mid-turn its newest activity kind (text, thinking, or tool) — instead of waiting for it to settle."
+          "description": "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default."
         }
       },
-      "required": ["subagent_ids"]
+      "required": ["agent_id"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["results", "running", "pending", "stalled", "timedOut"],
+      "required": ["timedOut"],
       "properties": {
+        "timedOut": {
+          "type": "boolean"
+        },
         "results": {
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["sessionId", "outcome", "stopReason", "output"],
             "properties": {
-              "sessionId": {
+              "id": {
                 "type": "string"
               },
-              "name": {
+              "ref": {
                 "type": "string"
               },
-              "turn": {
-                "type": "integer"
-              },
-              "outcome": {
+              "state": {
                 "type": "string"
               },
               "stopReason": {
                 "type": "string"
-              },
-              "output": {
-                "type": "string"
-              },
-              "failure": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "message": {
-                    "type": "string"
-                  },
-                  "code": {
-                    "type": "string"
-                  },
-                  "status": {
-                    "type": "number"
-                  },
-                  "requestId": {
-                    "type": "string"
-                  }
-                }
-              },
-              "usage": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "inputTokens": {
-                    "type": "number"
-                  },
-                  "outputTokens": {
-                    "type": "number"
-                  },
-                  "totalTokens": {
-                    "type": "number"
-                  },
-                  "cacheReadTokens": {
-                    "type": "number"
-                  },
-                  "cacheWriteTokens": {
-                    "type": "number"
-                  },
-                  "reasoningTokens": {
-                    "type": "number"
-                  },
-                  "contextPeak": {
-                    "type": "number"
-                  },
-                  "contextMean": {
-                    "type": "number"
-                  },
-                  "toolCalls": {
-                    "type": "number"
-                  },
-                  "wallMs": {
-                    "type": "number"
-                  }
-                }
-              },
-              "wallClockMs": {
-                "type": "integer"
-              },
-              "lastActivityAt": {
-                "type": "number"
-              },
-              "idleMs": {
-                "type": "integer"
-              },
-              "toolCallsSinceLastRead": {
-                "type": "integer"
-              },
-              "settled": {
-                "type": "boolean"
-              },
-              "briefComplete": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "goal": {
-                    "type": "boolean"
-                  },
-                  "acceptance": {
-                    "type": "boolean"
-                  },
-                  "constraints": {
-                    "type": "boolean"
-                  },
-                  "scope": {
-                    "type": "boolean"
-                  },
-                  "interaction": {
-                    "type": "boolean"
-                  }
-                }
               }
             }
           }
-        },
-        "pending": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["sessionId", "toolCallsSinceLastRead", "settled"],
-            "properties": {
-              "sessionId": {
-                "type": "string"
-              },
-              "lastActivityAt": {
-                "type": "number"
-              },
-              "idleMs": {
-                "type": "integer"
-              },
-              "lastActivityKind": {
-                "type": "string"
-              },
-              "toolCallsSinceLastRead": {
-                "type": "integer"
-              },
-              "settled": {
-                "type": "boolean"
-              },
-              "recentActivity": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "at": {
-                      "type": "number"
-                    },
-                    "kind": {
-                      "type": "string"
-                    },
-                    "name": {
-                      "type": "string"
-                    },
-                    "text": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "stalled": {
-          "type": "boolean"
-        },
-        "waitMs": {
-          "type": "integer"
-        },
-        "running": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "timedOut": {
-          "type": "boolean"
         }
       }
     }

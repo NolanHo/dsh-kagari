@@ -19,7 +19,7 @@ child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、�
 
 工具清单与一句话职责在 [包的 README](../../packages/kagari/README.md)（模型面的唯一 home）；本节只讲它们背后的机制。
 
-`subagent` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递；它的 watch 扫描与 watchdog 都是宿主行、每进程一个循环，steady-state 只读 watch 账本和 pending ledger，不遍历整个 Session corpus。
+`subagent` 立即返回。Settlement notice 推给 parent，带着 child 的收尾原文；要阻塞到某个 child 结束，parent 调用 `wait_agent`，它只回状态，不回原文。wake ledger 负责在 parent 尚未物化时恢复投递；它的 watch 扫描与 watchdog 都是宿主行、每进程一个循环，steady-state 只读 watch 账本和 pending ledger，不遍历整个 Session corpus。
 
 ## Team 任务绑定
 
@@ -36,7 +36,7 @@ subagent({ prompt, task_id })
 - kagari 校验成功后才创建 child，并将其 `reassign` 给 child；
 - `complete` 仍要显式调用 `team_task_update`，settlement 不会自动完成任务。
 
-Team task 的完成和 `subagent_read` 的 settlement 是两套状态；任务板更新不会唤醒 child，也不会结束读取。详细生命周期见 [Agent Teams](teams.md)。
+Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；任务板更新不会唤醒 child，也不会结束等待。详细生命周期见 [Agent Teams](teams.md)。
 
 ## Role 与 dispatch
 
@@ -45,7 +45,7 @@ Role 提供 prompt 文本、model alias 和 channel。无 role 的 `subagent` �
 ## 观察
 
 - completion notice：宿主 settlement 路径，terminal fact；
-- `watchdog:subagent`：parent turn 结束时 direct child 仍在 running，60 秒后发一条聚合提醒，要求调用阻塞的 `subagent_read`；
+- `watchdog:subagent`：parent turn 结束时 direct child 仍在 running，60 秒后发一条聚合提醒，要求调用阻塞的 `wait_agent`；
 - `watchdog:progress`：长 child 的低频事实通知，最长 10 分钟一次；
 - turn-end 提醒不会创建 scheduler。
 

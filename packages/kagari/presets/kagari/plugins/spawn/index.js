@@ -5,7 +5,7 @@
  * runs as a managed activation, and the manager pushes one settlement notice
  * to the parent when the child reaches a final state. The same policy makes
  * the manager inject the parent session id and the `send_message` return
- * guidance into the child's prompt. `subagent_read` remains the explicit
+ * guidance into the child's prompt. `wait_agent` remains the explicit
  * harvest when the caller needs the child's verbatim closing text or must
  * block; external AgentPort children appear in the native catalog with their
  * catalog terminal fact and label.
