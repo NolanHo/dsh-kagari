@@ -159,6 +159,16 @@ DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注�
 
 Lead 用 `spawn({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGARI 校验后创建 child，并把任务 reassign 给该 child。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与收割，Team 只负责分工和进度；任务完成后仍用 `subagent_read` 取结果。
 
+## 随包技能
+
+有些规则属于 kagari 自己，而不是某台机器：开发 SOP 是最明显的一例。它们放在 `presets/kagari/skills/<name>/`，由 `kagari-skills` 插件注册成一个技能提供方（`ctx.skills.registerProvider`），下载即得，不依赖第二个仓库。
+
+- 一个技能就是一个目录：`SKILL.md`（frontmatter 带 `name` / `description`，正文是提示词）加上它的子文件；子文件留在磁盘上，模型通过 `resourceBase` 按需读。
+- 排名 600，与内置技能同级：项目内的技能（rank 更低）仍然优先，用户的 `~/.dsh/skills` 不会覆盖它。
+- 当前随包的是 `dev-sop`：薄路由（问题分类、三档路由、执行纪律、独立性下限、领域选择器）+ 领域包（`implement/` 9 份、`verify/` 2 份）。入口正文控制在 8 KB 以内，细节按需加载。
+
+新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——`list` 会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
+
 ## 工单
 
 派发是一个信封，不是一段自由文本。`spawn` 接受 `order`（内联）或 `order_id`（已有），两者互斥；没有订单的派发会被拒绝，并回一句最小模板。

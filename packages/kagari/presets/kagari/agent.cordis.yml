@@ -87,6 +87,11 @@
 - id: skill-filesystem
   name: "@deepseek-ai/dsh-skill-filesystem"
 
+# 随包分发的技能：由 kagari 自己的 provider 从 presets/kagari/skills/ 读出，
+# 不依赖任何外部仓库；rank 600 与 bundled 同级。
+- id: kagari-skills
+  name: ./plugins/skills/index.js
+
 - id: tool-skill
   name: "@deepseek-ai/dsh-tool-skill"
 
