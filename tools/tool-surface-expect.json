@@ -505,7 +505,7 @@
         },
         "role": {
           "type": "string",
-          "description": "Configured role id. A role is the normal selection: it supplies the persona, its channel, cwd, and the provider/model/effort it pins. The tool description lists every role with its route."
+          "description": "Configured role id. It supplies the persona, its channel, cwd and spawn defaults; the provider and model come from the call."
         },
         "description": {
           "type": "string",

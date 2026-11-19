@@ -148,3 +148,10 @@
 - 所以删掉会同时打破 pi 的绑定和那个仓的门禁。而且那个白名单里没有 `gpt-6.1-sol` 一类的 AgentPort 模型，`dsh_models` 在词汇上就表达不了 kagari 现在的路由。
 - 已做：在 `docs/mechanisms/subagents.md` 里写清归属（frontmatter 归 harness，dsh 绑定归 kagari），并点名已知漂移——`reviewer` 的 `dsh_models` 写 deepseek 系，实际路由是 `agentport:codex` / `gpt-6.1-sol`。
 - 未做：删 `dsh_models` 及其检查项需要改另一个仓的契约，留给那边单独决定。
+
+## 2026-11-19 11:40 role 不再钉路由：谁回答只由调用点决定
+
+- 改动：`roles.js` 删掉 `provider` / `model` / `reasoningEffort` 的解析与校验，role 只剩 persona、channel、cwd、preset、maxDepth；组成里 9 个 role 的路由字段一并删除；`subagent` 的 provider/model 只来自调用参数或 `defaultProvider` / `defaultModel` / `defaultReasoningEffort`。
+- 直接后果：`subagent({ role: "reviewer" })` 不再自动跑 codex，而是落到默认路由（pai-ds / deepseek-flash）。为了让这件事不被静默吞掉，discipline 里加了一段事实陈述：两个独立审查席要显式写 `provider: agentport:codex, model: gpt-6.1-sol`。
+- 失去的能力：role 级别的模型固定（同一个 role 在不同调用点可能跑不同模型）；外部 role 的 `preset` / `maxDepth` 禁令也随之消失（路由未知时无从判断）。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 317 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；`spawn/roles.js` 233 → 190 行。

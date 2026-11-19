@@ -179,7 +179,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 ## 审查与模型
 
-- 调用方选 role，或直接给 `provider` + `model`。没有别名表：provider 是宿主自己的名字（`pai-ds`、`agentport:codex`…），model 是该 provider 接受的产品模型 id。role 钉死 provider，调用方只能覆盖 model；`subagent` 回报实际跑的三元组。
+- 调用方给 `provider` + `model`（缺省落到默认路由），role 只提供 persona 与派发默认值。没有别名表：provider 是宿主自己的名字（`pai-ds`、`agentport:codex`…），model 是该 provider 接受的产品模型 id；`subagent` 回报实际跑的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
 - 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色的渲染不变：它经 AgentPort 运行信封的 `systemPrompt` / `appendSystemPrompt` 传递，`channel: system` 对 external 仍被拒绝，因为外部子会话自己的 system prompt 不能被替换。
 - 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`wait_agent` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。

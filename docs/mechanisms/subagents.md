@@ -48,7 +48,7 @@ Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；�
 
 ## Role 与 dispatch
 
-Role 提供 prompt 文本、channel，以及它钉住的路由（`provider` + `model` + 可选 `reasoningEffort`）。没有别名表：provider 就是宿主的名字，`agentport:` 前缀表示外部子会话；无 role 时调用方自己给 `provider` / `model`，或落到组成里的默认路由（`defaultProvider` / `defaultModel`）。
+Role 只提供 persona 文本、channel 与派发默认值（`cwd`、`preset`、`maxDepth`）——**它不钉 provider/model**。「谁回答」由调用点决定：`subagent` 的 `provider` / `model` 参数，缺省时落到组成里的默认路由（`defaultProvider` / `defaultModel` / `defaultReasoningEffort`）。`agentport:` 前缀表示外部子会话。
 
 persona 正文来自 `rolesRoot` 下的 `subagents/<role>/PERSONA.md`，在与路由同一处（`kagari-spawn.config.roles`）用 `source` 指向；`consult` 是唯一内联 `prompt:` 的 role。加载发生在插件 apply 时一次，改 persona 要重载预设。
 

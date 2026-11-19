@@ -1,12 +1,12 @@
 /**
  * Role registry for `kagari-spawn`.
  *
- * A role is kagari-owned strategy: prompt text, the prompt channel it renders
- * into, and the route it pins — `provider`, `model`, and optionally
- * `reasoningEffort`. There is no alias table: a provider name is the host's own
- * (`pai-ds`, `agentport:codex`, ...), and a model is the product model id the
- * provider accepts. The provider a role pins cannot be changed by a caller; the
- * model can, because it stays inside that provider.
+ * A role is kagari-owned strategy and nothing else: the persona text, the
+ * prompt channel it renders into, and the spawn defaults that are not routing
+ * (cwd, preset, depth). **A role does not pin a provider or a model** — the
+ * dispatch names those, or the composition's default route applies. Keeping the
+ * route out of the role is what leaves exactly one place that decides who
+ * answers: the call site.
  *
  * A role prompt may be inline or read from a file. A `source` path is absolute,
  * or relative to the kagari preset root; a directory source reads `PERSONA.md`
@@ -40,16 +40,6 @@ function resolveRolesRoot(configured) {
   const fromEnv = process.env.KAGARI_ROLES_ROOT;
   if (fromEnv !== undefined && fromEnv !== "") return resolve(fromEnv);
   return configured === undefined ? PRESET_ROOT : resolve(PRESET_ROOT, configured);
-}
-
-/** A provider name in the AgentPort namespace marks an external child. */
-export function isExternalProvider(provider) {
-  return typeof provider === "string" && provider.startsWith("agentport:");
-}
-
-/** Native roles become the child persona; external roles append by default. */
-function defaultChannel(provider) {
-  return isExternalProvider(provider) ? "appendSystem" : "system";
 }
 
 function roleError(id, message) {
@@ -121,37 +111,13 @@ export function loadRoles(raw, options = {}) {
     if (spec === null || typeof spec !== "object" || Array.isArray(spec)) {
       throw roleError(id, "definition must be an object");
     }
-    const provider = optionalString(id, "provider", spec.provider);
-    if (provider === undefined) {
-      throw roleError(
-        id,
-        '"provider" is required: name the host provider the role dispatches through',
-      );
-    }
-    const model = optionalString(id, "model", spec.model);
-    if (model === undefined) {
-      throw roleError(
-        id,
-        '"model" is required: an unset model would inherit the provider default and the result would misreport which product model answered',
-      );
-    }
-    const externalRole = isExternalProvider(provider);
-    const channel = spec.channel ?? defaultChannel(provider);
+    const channel = spec.channel ?? "system";
     if (!ROLE_CHANNELS.includes(channel)) {
       throw roleError(id, `"channel" must be one of ${ROLE_CHANNELS.join(", ")}`);
     }
     const maxDepth = spec.maxDepth;
     if (maxDepth !== undefined && (!Number.isSafeInteger(maxDepth) || maxDepth < 0)) {
       throw roleError(id, '"maxDepth" must be a non-negative safe integer');
-    }
-    if (externalRole && spec.preset !== undefined) {
-      throw roleError(
-        id,
-        'external roles do not use "preset"; the AgentPort harness owns the agent assembly',
-      );
-    }
-    if (externalRole && maxDepth !== undefined) {
-      throw roleError(id, 'external roles do not use "maxDepth"; the AgentPort harness owns depth');
     }
     if (spec.skillFilter !== undefined) {
       // The host has no per-child skill filter: the start request carries none
@@ -162,7 +128,6 @@ export function loadRoles(raw, options = {}) {
         '"skillFilter" was removed: a child inherits the preset skill surface, so a role cannot narrow it',
       );
     }
-    const reasoningEffort = optionalString(id, "reasoningEffort", spec.reasoningEffort);
     const description = optionalString(id, "description", spec.description);
     const name = optionalString(id, "name", spec.name);
     const cwd = optionalString(id, "cwd", spec.cwd);
@@ -173,10 +138,6 @@ export function loadRoles(raw, options = {}) {
         id,
         prompt: readRolePrompt(id, spec, root),
         channel,
-        provider,
-        model,
-        external: externalRole,
-        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
         ...(cwd === undefined ? {} : { cwd }),
         ...(preset === undefined ? {} : { preset }),
         ...(description === undefined ? {} : { description }),
@@ -213,21 +174,20 @@ export function renderRolePrompt(role, task, capabilities = {}) {
 /**
  * Describe configured roles for the spawn tool description.
  *
- * Each row states the route the caller gets without an override: provider,
- * product model id, and reasoning effort.
+ * A role supplies the persona; it does not decide who answers, so the row
+ * states the channel and the working directory instead of a route.
  * @param {ReadonlyMap<string, object>} roles - loaded roles.
- * @returns {string} the role list plus the override rule.
+ * @returns {string} the role list.
  */
 export function describeRoles(roles) {
   if (roles.size === 0) return "No roles are configured.";
   const rows = [...roles.values()].map((role) => {
-    const effort = role.reasoningEffort === undefined ? "" : `, effort ${role.reasoningEffort}`;
-    return `${role.id} — ${role.provider} ${role.model}${effort}`;
+    const cwd = role.cwd === undefined ? "" : `, cwd ${role.cwd}`;
+    return `${role.id} — persona via ${role.channel}${cwd}`;
   });
   return (
-    `Configured roles (role — provider model, effort): ${rows.join("; ")}. ` +
-    "A role is the normal selection: it pins the provider, model, and effort. " +
-    "`model` may override the role's product model id; `provider` may not, " +
-    "because moving a role to another provider would change what answers."
+    `Configured roles (role — channel, working directory): ${rows.join("; ")}. ` +
+    "A role supplies the persona and its spawn defaults only; " +
+    "`provider` and `model` always come from the call or the configured default route."
   );
 }

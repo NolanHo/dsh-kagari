@@ -54,20 +54,14 @@ test(
     assert.equal(roles.size, 9);
     for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id);
     const reviewer = roles.get("reviewer");
-    assert.equal(reviewer.provider, "agentport:codex");
     assert.equal(reviewer.channel, "appendSystem");
-    assert.equal(reviewer.model, "gpt-6.1-sol");
-    assert.equal(reviewer.reasoningEffort, "high");
     assert.equal(roles.has("reviewer_claude"), false);
 
     assert.match(reviewer.description, /gpt-6\.1-sol/);
     assert.match(reviewer.description, /两塔并行/);
 
     const consult = roles.get("consult");
-    assert.equal(consult.provider, "agentport:codex");
     assert.equal(consult.channel, "appendSystem");
-    assert.equal(consult.model, "gpt-6.1-sol");
-    assert.equal(consult.reasoningEffort, "high");
     assert.equal(consult.allowedModels, undefined);
     assert.match(consult.description, /gpt-6\.1-sol/);
     assert.match(consult.description, /两塔并行/);
@@ -75,8 +69,6 @@ test(
     assert.match(consult.prompt, /证据/);
 
     assert.equal(consult.allowedModels, undefined);
-    assert.equal(roles.get("roundtable").provider, "glm-cn");
-    assert.equal(roles.get("roundtable").model, "glm-5.3");
 
     assert.throws(
       () =>

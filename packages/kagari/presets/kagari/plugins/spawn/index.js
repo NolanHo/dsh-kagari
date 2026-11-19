@@ -211,26 +211,15 @@ function resolveRoute(role, args, defaults = {}) {
     typeof args.reasoning_effort === "string" && args.reasoning_effort.trim() !== ""
       ? args.reasoning_effort.trim()
       : undefined;
-  if (role !== undefined && callerProvider !== undefined && callerProvider !== role.provider) {
-    throw new Error(
-      `subagent: provider "${callerProvider}" does not match role "${role.id}" (${role.provider}); ` +
-        "a caller may override the model, not the provider",
-    );
-  }
-  const provider = role === undefined ? (callerProvider ?? defaults.provider) : role.provider;
+  const provider = callerProvider ?? defaults.provider;
   if (provider === undefined) {
-    throw new Error(
-      'subagent: pass "provider" and "model", or select a role that pins them',
-    );
+    throw new Error('subagent: pass "provider", or configure defaultProvider');
   }
-  const model = callerModel ?? role?.model ?? (role === undefined ? defaults.model : undefined);
+  const model = callerModel ?? defaults.model;
   if (model === undefined) {
-    throw new Error('subagent: pass "model" (product model id) or select a role that pins one');
+    throw new Error('subagent: pass "model" (product model id), or configure defaultModel');
   }
-  const reasoningEffort =
-    callerEffort ??
-    role?.reasoningEffort ??
-    (role === undefined ? defaults.reasoningEffort : undefined);
+  const reasoningEffort = callerEffort ?? defaults.reasoningEffort;
   const external = provider.startsWith("agentport:");
   return {
     provider,
@@ -289,7 +278,7 @@ export function apply(ctx, config = {}) {
     name: "subagent",
     description:
       "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text — that notice is the only channel for the child's words. " +
-      "Select a role (the normal selection), or name `provider` and `model` yourself. A role pins the provider, the product model id, and the reasoning effort; a caller may override the model but not the provider, because another provider answers differently. A provider in the AgentPort namespace (`agentport:codex`, ...) runs an external child; any other name is a host provider. The result reports the provider, model and effort that actually ran. " +
+      "Name `provider` and `model` (they fall back to the configured default route), and select a role when you want its persona prepended. A role supplies the persona, channel and spawn defaults only — it does not decide who answers, so the same role can run on either backend. A provider in the AgentPort namespace (`agentport:codex`, ...) runs an external child; any other name is a host provider. The result reports the provider, model and effort that actually ran. " +
       "Bind the Team task afterwards: create it first, then reassign it to the name this call returns (only the Team Lead may reassign), and complete it after collecting the child's settlement. " +
       "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — wait for both with `wait_agent`, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
@@ -303,7 +292,7 @@ export function apply(ctx, config = {}) {
         role: {
           type: "string",
           description:
-            "Configured role id. A role is the normal selection: it supplies the persona, its channel, cwd, and the provider/model/effort it pins. The tool description lists every role with its route.",
+            "Configured role id. It supplies the persona, its channel, cwd and spawn defaults; the provider and model come from the call.",
         },
         description: { type: "string", description: "Short display label for the child." },
         name: {
