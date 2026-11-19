@@ -64,6 +64,8 @@ export interface WindowConfig {
   readonly maxWindowBytes?: number;
   /** Derived frame-index database; absent disables indexed reads. */
   readonly indexPath?: string;
+  /** Build missing frame spans in this process after a whole-log read. */
+  readonly buildFramesOnOpen?: boolean;
 }
 
 /** One opening page request. */
@@ -111,6 +113,7 @@ export class HistoryWindow {
   private readonly maxWindowEvents: number;
   private readonly maxWindowBytes: number;
   private readonly frames: FrameIndex | undefined;
+  private readonly buildFramesOnOpen: boolean;
 
   /**
    * @param ctx - context carrying persistence, projection, and logging services.
@@ -123,6 +126,7 @@ export class HistoryWindow {
     this.maxWindowEvents = config.maxWindowEvents ?? DEFAULT_MAX_WINDOW_EVENTS;
     this.maxWindowBytes = config.maxWindowBytes ?? DEFAULT_MAX_WINDOW_BYTES;
     this.frames = config.indexPath === undefined ? undefined : new FrameIndex(config.indexPath);
+    this.buildFramesOnOpen = config.buildFramesOnOpen ?? true;
   }
 
   /**
@@ -294,7 +298,12 @@ export class HistoryWindow {
     );
     if (windowEvents === undefined) return undefined;
     const read = this.finishTail(header, windowEvents, request);
-    if (read !== undefined && this.frames !== undefined && generation !== undefined) {
+    if (
+      read !== undefined &&
+      this.frames !== undefined &&
+      generation !== undefined &&
+      this.buildFramesOnOpen
+    ) {
       void this.frames.build(sessionId, generation, bytes, before.size, before.mtimeMs);
     }
     return read;

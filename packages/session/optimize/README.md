@@ -81,6 +81,12 @@ same background `resolveAgent` the core performs, after the snapshot is yielded.
 `indexPath` should name the same database as `./persistence`; the frame-span build runs once
 per unchanged artifact (1.7 s for the 64 MiB sample) after the first whole-log page.
 
+Attached Sessions are served from their in-memory log tail instead of the whole-log
+observation. Two opening bounds keep the first frame small: `maxAssistantStreamRecords`
+(2,000) omits a long in-progress assistant stream, and `maxOpeningBytes` trims the oldest
+complete turn/message boundary until the serialized records fit (512 KiB in this deployment);
+`openingMaxMessages` caps the initial page. Older pages keep the caller's budget.
+
 Measured on this deployment's corpus (9,797 Sessions, largest 64 MiB / 71,699 events):
 
 | path                 |                 before |                           windowed |
@@ -97,6 +103,26 @@ watermark instead of the log end.
 The windowed page was byte-identical to the whole-log page (same cut, records, cursor,
 `hasMore`) on the sampled 111k/71k-event Sessions; projections are exact whenever every
 registered unit has a usable checkpoint row.
+
+## Background frame preindex
+
+`./history` builds frame spans for a Session after its first whole-log page. To make the
+first cold open fast, run the preindex command out of band; it never runs from the web-boot
+path:
+
+```sh
+tools/preindex.sh --budget-ms=60000 --min-idle-ms=60000 --verbose
+```
+
+Defaults: unarchived Sessions only, `origin !== "subagent"` only, no interval (one pass).
+Set `--interval-ms=600000` for a long-lived process, `--include-subagents` or
+`--include-archived` to widen the scope, and `--dry-run` to list candidates. Recently written
+artifacts are skipped (`--min-idle-ms`) so a live Session is indexed after it settles. The
+index is derived; deleting it only costs a rebuild.
+
+On this deployment the default scope is 230 user Sessions / 663 MiB, roughly 30–40 s of CPU;
+all unarchived Sessions add about 4 GiB and two minutes. The command is resumable: unchanged
+`size`/`mtime` rows are skipped, and failures retry on the next pass.
 
 ## Frames, not just bytes
 
