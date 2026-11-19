@@ -19,21 +19,29 @@ child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、�
 
 工具清单与一句话职责在 [包的 README](../../packages/kagari/README.md)（模型面的唯一 home）；本节只讲它们背后的机制。
 
-`subagent` 立即返回。Settlement notice 推给 parent，带着 child 的收尾原文；要阻塞到某个 child 结束，parent 调用 `wait_agent`，它只回状态，不回原文。wake ledger 负责在 parent 尚未物化时恢复投递；它的 watch 扫描与 watchdog 都是宿主行、每进程一个循环，steady-state 只读 watch 账本和 pending ledger，不遍历整个 Session corpus。
+`subagent` 立即返回。Settlement notice 推给 parent，带着 child 的收尾原文；要阻塞到某个 child 结束，parent 调用 `wait_agent`，它只回状态，不回原文。回合守卫让 parent 在还有直属子代理在跑时收不了工，所以正常流程里「通知到达时父会话不在」这个窗口不会出现。
+
+wake ledger 只兜剩下的异常路径：它的 watch 扫描与 watchdog 都是宿主行、每进程一个循环，steady-state 只读 watch 账本和 pending ledger，不遍历整个 Session corpus。**触发面要说清，别把它当成常态保护**：
+
+- 宿主与 kagari 都**没有**「释放空闲会话」的实现——在宿主仓的 agent / session / web 三个目录与 kagari 全仓都搜不到 evict / idle-ttl / reap；空闲会话的 Agent 一直在；
+- 因此 wake 只在「结算已由**本进程**观测到（账本有记录）但父会话当时未物化」时生效，例如头less composition 或会话尚未被打开；
+- 进程重启救不回来：本地子会话随进程消失，外部子会话的结算也不会被新进程观测；
+- 已归档会话拒绝唤醒投递（宿主 session controller 的 archived-session gate）。
+
+可执行验证：`packages/kagari/tests/wake-supervisor.test.mjs` 的「resumes a dormant parent and delivers the wake in the same tick」构造「账本有未收割结算 + 父无 live Agent」，断言 supervisor 恢复会话并在同一 tick 投递一次。
 
 ## Team 任务绑定
 
-开启 Agent Teams 后，Lead 可以给 `subagent` 传 `task_id`：
+原生 `subagent` 没有 `task_id` 参数，绑定因此是两步：
 
 ```text
-subagent({ prompt, task_id })
+team_task_create(...) → subagent({ prompt, role }) → team_task_update(reassign, owner: <返回的名字>)
 ```
 
-绑定不是自动生命周期同步，而是一次受控的 handoff：
-
-- 只有 Team Lead 能绑定；
-- 任务必须 `pending`、`ready`、无 owner；
-- kagari 校验成功后才创建 child，并将其 `reassign` 给 child；
+- 先建任务，再派发；派发返回 child 的名字（native 子会话另有 durable id）；
+- 只有 Team Lead 能 reassign；
+- 两步之间有一小段「child 在跑、任务无 owner」的窗口，由纪律文本（紧接着 reassign）与回合守卫（父会话收不了工）共同兜住；
+- 外部 AgentPort 子会话没有 DSH Team 工具，所以只能由 Lead 代绑、代完成；
 - `complete` 仍要显式调用 `team_task_update`，settlement 不会自动完成任务。
 
 Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；任务板更新不会唤醒 child，也不会结束等待。详细生命周期见 [Agent Teams](teams.md)。

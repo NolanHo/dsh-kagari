@@ -81,3 +81,13 @@
 - `tools/assembly-expect.json`：行清单要按新组成改（`kagari-orders` 删、`kagari-read` → `kagari-agent-wait` + `kagari-turn-guard`）。
 - `tools/dsh-surface.json`：守卫监听了宿主事件，快照多了 `agent/turn-stopping`。
 - `tools/tool-surface-expect.json`：三个 `order_*` 工具消失后剩 10 个；客户端引用检查改成「toolview key 必须是已注册工具」（原来的 `name === "tool"` 分支随工单视图一起没了）。
+
+## 2026-11-19 09:55 阶段 5 收尾：wake 的触发面写实，验证已有
+
+- `docs/mechanisms/subagents.md` 删掉「父会话未物化是常态」的暗示，改成四条边界：没有 idle reaper、只在本进程观测到结算后生效、救不了重启、归档会话拒收。
+- 验证用已有测试取证：`packages/kagari/tests/wake-supervisor.test.mjs` 的「resumes a dormant parent and delivers the wake in the same tick」正是「账本有未收割结算 + 父无 live Agent」这条断言。
+- 结论写进 spec：wake 是异常路径兜底，不是常态保护。
+
+## 2026-11-19 09:56 Team 绑定按两步写进机制文档
+
+- `docs/mechanisms/subagents.md` 的「Team 任务绑定」原来写的是 `subagent({ task_id })`，参数已随工单一起删；改成 `team_task_create → subagent → team_task_update(reassign, owner)`，并写明窗口由纪律 + 回合守卫兜住、外部子会话只能由 Lead 代绑。

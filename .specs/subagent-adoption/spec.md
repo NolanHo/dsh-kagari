@@ -130,10 +130,10 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 ### 阶段 4：控制面换回原生，保留一个薄的派发工具
 
-- 组成里挂 `@deepseek-ai/dsh-tool-subagent-control`（`send_message` / `list_agents` / `interrupt_agent`），删 `kagari-control`。
-- **保留并重写 `kagari-spawn` 为一个薄派发工具**，名字仍是 `subagent`：它只做三件事——按 `role` 读 persona 文件并把正文拼到 prompt 前面、把 role 的 provider/model/effort/cwd 落成启动参数、调用 `ctx.subagents.startActivation`。
-- 删除 `plugins/spawn/` 里的其余部分：工单、Team 绑定、alias/模型目录、图片参数。
-- 这一阶段会让上一轮的一部分改名工作作废（控制面回到宿主原生）；派发工具保留，因为下面这条硬约束。
+- **控制面不换原生**（2026-11-19 实测推翻原计划）：宿主的 `@deepseek-ai/dsh-tool-subagent-control` 除了 `send_message` / `interrupt_agent` / `list_agents`，还在 `src/wait-agent.ts` 里注册 **`wait_agent`**——与本阶段要保留的 `wait_agent` 撞名。因此保留 `kagari-control`（它另外还带着 settlement 账本与 `list_agents` 的未收割列）。
+- **保留并瘦身 `kagari-spawn`**（本例中即「薄派发工具」）：名字仍是 `subagent`，只做三件事——按 `role` 读 persona 文件并把正文拼到 prompt 前面、把 role 的 provider/model/effort/cwd 落成启动参数、调用 `ctx.subagents.startActivation`。
+- `plugins/spawn/` 里的工单与 Team 绑定（阶段 3 已删）、图片参数（保留：外部子会话仍在用）以外的部分不再扩张。
+- 这一阶段因此缩小为「删工单 + 串起 Team 两步绑定」，控制面保持不变。
 
 #### 为什么派发工具不能删
 
@@ -199,9 +199,9 @@ kagari 自建的子代理工具层是 2,433 行（`spawn` 1,050 + `control` 382 
 
 据此本阶段的动作：
 
-- 保留 wake 与 wake-supervisor，但把上面的触发面写进 `docs/mechanisms/subagents.md`，删掉「父会话未物化是常态」的暗示。
-- 加一条可执行验证：构造「账本里有未收割结算 + 父无 live Agent」的状态，断言 supervisor 恢复会话并投递一次（已有测试若覆盖则引用，不覆盖则补）。
-- 若实测证明它从不触发，则按「已知限制」记录，不删代码也不假装它是常态保护。
+- 保留 wake 与 wake-supervisor，但把触发面写进 `docs/mechanisms/subagents.md`，删掉「父会话未物化是常态」的暗示。**已完成**：文档现在写明四条边界（无 reaper、只在本进程观测后生效、救不了重启、归档会话拒收）。
+- 可执行验证已存在：`packages/kagari/tests/wake-supervisor.test.mjs` 的「resumes a dormant parent and delivers the wake in the same tick」构造「账本有未收割结算 + 父无 live Agent」，断言恢复并在同一 tick 投递一次；`node --test packages/kagari/tests/*.test.mjs` 全绿。
+- 结论：wake 不是常态保护，是异常路径的兜底；不删代码，也不假装它覆盖重启。
 
 ## 被否决的方案
 
