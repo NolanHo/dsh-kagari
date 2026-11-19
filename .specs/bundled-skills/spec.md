@@ -39,7 +39,16 @@
 
 ## 部署顺序（重要）
 
-`nolanho-harness` 里 `dev-sop` 的 dsh 部署**暂时保留**：随包版本要等这次合并 + 重启才生效，提前撤掉会出现「dsh 没有 dev-sop」的空窗。合并重启之后，再把 harness 的 `dev-sop` 改成 `runtimes: ["codex"]` 并 `workbench sync`。
+`nolanho-harness` 里 `dev-sop` 的 dsh 部署**暂时保留**：随包版本要等这次合并 + 重启才生效，提前撤掉会出现「dsh 没有 dev-sop」的空窗。
+
+**排名顺序决定了必须撤掉旧部署**：宿主 `skill-filesystem` 的 rank 是 project-dsh 100 / project-agents 200 / custom 300 / **user-dsh 400** / user-agents 500 / **bundled 600**。`~/.dsh/skills/dev-sop`（user-dsh）排在随包副本（bundled）之前，所以只要 harness 还在部署它，合并重启后拿到的仍是旧版 18 KB 文件。合并后的完整收尾是：
+
+1. 合并本 PR；
+2. 所有者重启 `dsh-web`；
+3. 把 harness 的 `dev-sop` 改成 `runtimes: ["codex"]`，`workbench.py sync --target dsh`；
+4. 新会话里确认 `dev-sop` 来自 `packages/kagari/presets/kagari/skills/dev-sop/`（不是 `~/.dsh/skills` 的软链）。
+
+第 3、4 步归我，但要等第 1、2 步完成后才能做，否则会出现空窗或仍被软链遮蔽。
 
 ## 非目标
 
