@@ -1146,7 +1146,13 @@ describe("AgentPortService activity and turn causes", () => {
 
   it("cold-resumes a dead resident instead of failing the follow-up", async () => {
     let resumed = 0;
-    let healthChecks = 0;
+    // The product process lives through the first turn and dies after it
+    // settles. The test owns that fact instead of counting health checks, so the
+    // follow-up cold-resumes exactly once however the two liveness readers are
+    // interleaved. This case pins the restore check; the settlement tail's own
+    // release branch is pinned by "releases a resident child whose product
+    // process is no longer alive", whose process is dead from the start.
+    let processAlive = true;
     const adapter: ExternalAdapter = {
       id: "dead-then-resumable",
       label: "Dead then resumable",
@@ -1164,8 +1170,7 @@ describe("AgentPortService activity and turn causes", () => {
         yield { kind: "turn_end", stopReason: "completed" };
       },
       isAlive() {
-        healthChecks += 1;
-        return healthChecks === 1;
+        return processAlive;
       },
       async cancel() {},
       async dispose() {},
@@ -1174,6 +1179,9 @@ describe("AgentPortService activity and turn causes", () => {
     const childId = await h.start(adapter);
     await h.service.get(childId)!.agent.whenIdle();
     await waitFor(() => h.service.record(childId)?.terminal !== undefined, "initial terminal fact");
+    // The process dies after the first turn settled, so the resident the
+    // follow-up meets is a dead one it must cold-resume instead of reusing.
+    processAlive = false;
     await h.service.send(h.parent, childId, [{ type: "text" as const, text: "again" }]);
     expect(resumed).toBe(1);
     await h.service.disposeAll();
