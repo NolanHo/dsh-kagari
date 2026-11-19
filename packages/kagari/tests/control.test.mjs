@@ -193,7 +193,7 @@ test("a resident child messaging its parent opens no reverse watch", async () =>
 
 test("list hides one-shot children and reports running status", async () => {
   const h = harness();
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(out, [
     {
       kind: "child",
@@ -204,12 +204,12 @@ test("list hides one-shot children and reports running status", async () => {
       pendingSettlements: 0,
     },
   ]);
-  assert.match(h.tools.get("list").output.render({}, out)[0].text, /child-1 \[running\]/);
+  assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /child-1 \[running\]/);
 });
 
 test("list carries a durable name beside the label", async () => {
   const h = harness({ names: { "child-1": "worker-a" } });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(out, [
     {
       kind: "child",
@@ -221,8 +221,8 @@ test("list carries a durable name beside the label", async () => {
       pendingSettlements: 0,
     },
   ]);
-  assert.match(h.tools.get("list").output.render({}, out)[0].text, /worker-a \(worker\)/);
-  const card = h.tools.get("list").presentResult({}, out);
+  assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /worker-a \(worker\)/);
+  const card = h.tools.get("list_agents").presentResult({}, out);
   assert.equal(card.card, "generic");
   assert.equal(card.title, "Sessions");
   assert.match(card.content[0].text, /worker-a \(worker\)/);
@@ -232,7 +232,7 @@ test("list includes external AgentPort rows with their label", async () => {
   const h = harness({
     children: [{ id: "ext-1", mode: "external", source: "external", label: "ext-name" }],
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(out, [
     {
       kind: "child",
@@ -244,7 +244,7 @@ test("list includes external AgentPort rows with their label", async () => {
       pendingSettlements: 0,
     },
   ]);
-  assert.match(h.tools.get("list").output.render({}, out)[0].text, /ext-name/);
+  assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /ext-name/);
 });
 
 test("list projects a host-cataloged external row with its name, adapter, and live status", async () => {
@@ -263,7 +263,7 @@ test("list projects a host-cataloged external row with its name, adapter, and li
     ],
     agents: { get: (id) => (id === "agentport-reviewer" ? { status: "running" } : undefined) },
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(
     out,
     [
@@ -281,7 +281,7 @@ test("list projects a host-cataloged external row with its name, adapter, and li
     "a host-cataloged external row belongs in list with its name, adapter, and live status",
   );
   assert.match(
-    h.tools.get("list").output.render({}, out)[0].text,
+    h.tools.get("list_agents").output.render({}, out)[0].text,
     /agentport-reviewer \[running\] adapter=codex — agentport-reviewer/,
   );
 });
@@ -300,7 +300,7 @@ test("list projects a host-cataloged external row whose activity is inactive", a
       },
     ],
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(
     out,
     [
@@ -326,7 +326,7 @@ test("list keeps a host-cataloged external row whose status is unknown", async (
     names: { "ext-unknown": "logged-title" },
     children: [{ id: "ext-unknown", mode: "external", label: "agentport-worker" }],
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(
     out,
     [
@@ -376,7 +376,7 @@ test("list accepts an external row whatever `source` the bridge stamped", async 
   ];
   for (const shape of shapes) {
     const h = harness({ children: [shape.entry] });
-    const out = await h.tools.get("list").execute({}, exec());
+    const out = await h.tools.get("list_agents").execute({}, exec());
     assert.deepEqual(
       out.map((row) => row.id),
       [shape.entry.id],
@@ -406,7 +406,7 @@ test("a live agent decides an external row's status over the durable activity", 
       },
     },
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   const byId = new Map(out.map((row) => [row.id, row]));
   assert.equal(
     byId.get("ext-between-turns")?.status,
@@ -427,7 +427,7 @@ test("a native row keeps the baseline status rule when no live Agent backs it", 
     children: [{ id: "native-1", mode: "continuable", label: "worker", activity: "running" }],
     agents: { get: () => undefined },
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.equal(out.length, 1);
   assert.equal(out[0].status, "inactive", "a native row with no live Agent stays inactive");
   assert.equal(out[0].settled, true);
@@ -441,7 +441,7 @@ test("list does not fail when the agent service is absent", async () => {
     ],
   });
   const out = await h.tools
-    .get("list")
+    .get("list_agents")
     .execute({}, exec())
     .catch((error) => error);
   assert.ok(Array.isArray(out), "a missing agent service must not fail or empty the list");
@@ -473,20 +473,20 @@ test("list renders the adapter and the AgentPort activity kind", async () => {
       },
     ],
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.equal(out.length, 1, "a host-cataloged external row must be listed");
   assert.equal(out[0].lastActivityAt, activityAt);
   assert.equal(out[0].lastActivityKind, "thinking", "list must report the AgentPort activity kind");
   // The rendered seconds are a wall-clock difference, so only its shape is
   // stable; the exact instant is asserted on the JSON above.
   assert.match(
-    h.tools.get("list").output.render({}, out)[0].text,
+    h.tools.get("list_agents").output.render({}, out)[0].text,
     /agentport-reviewer \[running\] adapter=codex — agentport-reviewer · active \d+s ago \(thinking\)$/,
   );
 });
 
 test("the list item schema carries the adapter and the activity kind", () => {
-  const schema = harness().tools.get("list").output.schema;
+  const schema = harness().tools.get("list_agents").output.schema;
   assert.equal(
     schema.items.properties.adapter?.type,
     "string",
@@ -528,12 +528,12 @@ test("list prefers the row's live activity over an older log fold", async () => 
       },
     ],
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.equal(out.length, 1);
   assert.equal(out[0].lastActivityAt, rowAt, "the row's live timestamp must win over the log");
   assert.equal(out[0].lastActivityKind, "tool", "the row's live kind must win over the log");
   assert.match(
-    h.tools.get("list").output.render({}, out)[0].text,
+    h.tools.get("list_agents").output.render({}, out)[0].text,
     /agentport-reviewer \[running\] adapter=codex — agentport-reviewer · active \d+s ago \(tool\)$/,
   );
 });
@@ -552,7 +552,7 @@ test("a row without live activity facts keeps the log-derived values", async () 
       },
     ],
   });
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.equal(out.length, 1);
   assert.equal(
     out[0].lastActivityAt,
@@ -568,7 +568,7 @@ test("a row without live activity facts keeps the log-derived values", async () 
 
 test("list descendants carries parent and depth", async () => {
   const h = harness();
-  const out = await h.tools.get("list").execute({ scope: "descendants" }, exec());
+  const out = await h.tools.get("list_agents").execute({ scope: "descendants" }, exec());
   assert.deepEqual(out, [
     {
       kind: "child",
@@ -609,7 +609,7 @@ test("list descendants carries an external row at depth 2 with its parent and de
       },
     ],
   });
-  const out = await h.tools.get("list").execute({ scope: "descendants" }, exec());
+  const out = await h.tools.get("list_agents").execute({ scope: "descendants" }, exec());
   assert.deepEqual(
     out,
     [
@@ -642,7 +642,7 @@ test("list descendants carries an external row at depth 2 with its parent and de
 
 test("native rows render exactly as before", async () => {
   const h = harness();
-  const out = await h.tools.get("list").execute({}, exec());
+  const out = await h.tools.get("list_agents").execute({}, exec());
   assert.deepEqual(out, [
     {
       kind: "child",
@@ -654,7 +654,7 @@ test("native rows render exactly as before", async () => {
     },
   ]);
   assert.equal(
-    h.tools.get("list").output.render({}, out)[0].text,
+    h.tools.get("list_agents").output.render({}, out)[0].text,
     "child-1 [running] — worker",
     "a native row gains neither an adapter nor an activity kind",
   );
@@ -667,7 +667,7 @@ test("list filters by status and carries the brief audit", async () => {
       { id: "child-2", mode: "continuable", label: "idle-worker" },
     ],
   });
-  const list = h.tools.get("list");
+  const list = h.tools.get("list_agents");
   const sleeping = await list.execute({ status: "inactive" }, exec());
   assert.deepEqual(
     sleeping.map((entry) => entry.id),
@@ -697,7 +697,7 @@ test("list include=pending returns uncollected settlements", async () => {
     stopReason: "completed",
   });
   const h = harness();
-  const out = await h.tools.get("list").execute({ include: "pending" }, exec());
+  const out = await h.tools.get("list_agents").execute({ include: "pending" }, exec());
   assert.deepEqual(out, [
     {
       kind: "pending",
@@ -712,7 +712,7 @@ test("list include=pending returns uncollected settlements", async () => {
 
 test("pending render shows status and attempts", () => {
   const h = harness();
-  const list = h.tools.get("list");
+  const list = h.tools.get("list_agents");
   const text = list.output.render({}, [
     {
       kind: "pending",

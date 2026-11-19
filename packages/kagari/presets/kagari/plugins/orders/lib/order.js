@@ -43,7 +43,7 @@ const TRANSITIONS = {
  */
 export function orderTemplate() {
   return [
-    "spawn: every dispatch needs a work order.",
+    "subagent: every dispatch needs a work order.",
     "Give `order` (inline) or `order_id` (existing). Minimum fields:",
     '  goal: one sentence with the done criterion',
     '  acceptance: [{ "claim": "…", "verify": { "kind": "command|grep|diff|repro", "spec": "…" } }]',

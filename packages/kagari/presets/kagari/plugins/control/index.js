@@ -290,7 +290,7 @@ export function apply(ctx) {
   );
 
   ctx.tools.register({
-    name: "list",
+    name: "list_agents",
     // 中文：list 返回自己启动的会话——id、持久名、label 与 running/inactive 状态；
     // 外部 AgentPort 行额外带 adapter 与最新活动类型。children（默认）列直接子会话，
     // descendants 列整棵树并带 parent/depth。
@@ -333,7 +333,7 @@ export function apply(ctx) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent;
-      if (parent === undefined) throw new Error("list requires a calling agent");
+      if (parent === undefined) throw new Error("list_agents requires a calling agent");
       if (args.include === "pending") {
         return sharedLedger()
           .entriesFor(parent.id)

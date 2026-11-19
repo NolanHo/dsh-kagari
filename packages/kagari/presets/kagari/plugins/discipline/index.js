@@ -63,7 +63,7 @@ const TEXT = [
   "- **Complete only with evidence:** a goal completion must be proven by",
   "  the spec, user decisions, files, and tests — not by the model's own",
   "  assertion. The completion reviewer checks those facts before allowing it.",
-  "- **Asynchronous first:** after `spawn` or a background job, keep working on",
+  "- **Asynchronous first:** after `subagent` or a background job, keep working on",
   "  what does not depend on the result; take a result only when the next step",
   "  truly depends on it. When nothing independent is left, see Parallelism.",
   "  Deployment posture: WAIT_POSTURE",
@@ -87,7 +87,7 @@ const TEXT = [
   "  quote it; never restate another agent's conclusion as your observation.",
   "- **Backpressure is normal:** messages to a dormant session queue. A delivery",
   "  receipt is not an answer.",
-  "- **Session mechanics:** messages are consumed at step boundaries; `interrupt`",
+  "- **Session mechanics:** messages are consumed at step boundaries; `interrupt_agent`",
   "  is the only out-of-band action, takes effect immediately, and leaves the",
   "  session addressable.",
   "- **Heartbeats are facts:** a long-running child sends periodic progress",
@@ -170,13 +170,13 @@ const TEXT = [
   // 中文：复杂审查。
   // 复杂或高风险改动需要两个独立 review，而不是一个。两者在同一 turn 发出；
   // 在返回前不要让一个 reviewer 看到另一个的发现；把分歧当作 finding，而不是需要打破的平局。
-  // 调用形状和合并规则在 spawn description 中；双轴 gate 在 dev-sop 中。
+  // 调用形状和合并规则在 subagent description 中；双轴 gate 在 dev-sop 中。
   "## Complex review",
   "",
   "A complex or high-stakes change gets two independent reviews, not one. Send",
   "both in the same turn, never show one reviewer the other's findings before it",
   "returns, and treat a disagreement as a finding rather than a tie to break.",
-  "The call shape and merge rule live in the `spawn` description; the dual-axis",
+  "The call shape and merge rule live in the `subagent` description; the dual-axis",
   "gate is in `dev-sop`.",
   "",
   // 中文：Session 复用。
@@ -294,7 +294,7 @@ const TEAM_RULES = [
   "consultation follow the normal plan-mode rules and do not need tasks.",
   "",
   "After `/go`, materialize the task graph. For each ready task the Lead calls",
-  "`spawn({ task_id })`; KAGARI validates readiness and ownership, creates the",
+  "`subagent({ task_id })`; KAGARI validates readiness and ownership, creates the",
   "child, and reassigns the task. Only the Lead may bind a task. Task",
   "readiness never starts a child, and a task update never wakes one.",
   "",

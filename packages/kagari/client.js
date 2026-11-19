@@ -483,7 +483,7 @@ window.__ModuleLoader__.load({
     /**
      * Rebuild the orders a session's log carries. The client cannot read the
      * plugin's files, so the conversation's own tool traffic is the source:
-     * a `spawn` call carrying an inline order, the result that names its id,
+     * a `subagent` call carrying an inline order, the result that names its id,
      * comments, and `order_list` snapshots.
      * @param {readonly any[]} entries - session event entries.
      * @returns {ReadonlyArray<any>}
@@ -514,7 +514,12 @@ window.__ModuleLoader__.load({
         if (event?.type === "tool/call") {
           const name = event.data?.name;
           const args = parse(event.data?.arguments ?? "{}") ?? {};
-          if (name === "spawn" && args.order !== null && typeof args.order === "object") {
+          // 旧会话里持久化的事件仍带着改名前的工具名；渲染不能因此丢卡片。
+          if (
+            (name === "subagent" || name === "spawn") &&
+            args.order !== null &&
+            typeof args.order === "object"
+          ) {
             const placeholder = {
               id: event.data.callId,
               goal: String(args.order.goal ?? ""),
@@ -549,7 +554,7 @@ window.__ModuleLoader__.load({
             }
             continue;
           }
-          if (name === "spawn" && typeof args.order_id === "string") {
+          if ((name === "subagent" || name === "spawn") && typeof args.order_id === "string") {
             const order = orders.get(args.order_id);
             if (order !== undefined) order.state = "working";
             continue;

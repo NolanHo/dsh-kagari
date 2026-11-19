@@ -2,11 +2,11 @@
 #
 # kagari treats the Session as the durable source of truth. The model-facing
 # surface is the scheduler's five operations, all owned by this repo:
-#   spawn          -> kagari spawn (delivery parent; one settlement notice)
+#   subagent       -> kagari spawn (delivery parent; one settlement notice)
 #   send_message   -> kagari control
-#   read           -> kagari subagent_read
-#   interrupt      -> kagari interrupt (keepInbox)
-#   list           -> kagari list (children / descendants)
+#   subagent_read  -> kagari read
+#   interrupt_agent-> kagari spawn (keepInbox)
+#   list_agents    -> kagari control (children / descendants)
 #
 # Everything that DSH already ships (session log/replay, inbox, compaction,
 # jobs, skills, subagent providers) is composed from official rows. Behavior
@@ -28,7 +28,7 @@
       needed. Deliver facts and verbatim output, not summaries of other
       agents' conclusions.
       Model dispatch: default reviewer/consult to gpt-6.1-sol.
-      Spawn modes: named role, or role-less spawn({ prompt, model? }). A
+      Spawn modes: named role, or role-less subagent({ prompt, model? }). A
       role's model is a default; override it with any same-backend alias
       unless the role declares allowedModels. The role backend is fixed;
       use role-less spawn or a separate role for another backend.
@@ -207,7 +207,7 @@
     # with a model it never reported. `allowedModels` limits which aliases a
     # caller may pass for that role; every entry must resolve to the role
     # backend and the role's default model must be listed.
-    # The generic `spawn({ prompt })` covers the old general/subagent carrier.
+    # The generic `subagent({ prompt })` covers the old general/subagent carrier.
     rolesRoot: ../../../../../nolanho-harness
     roles:
       researcher:

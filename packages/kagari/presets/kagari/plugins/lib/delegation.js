@@ -1,7 +1,7 @@
 /**
  * Deployment-wide delegation posture shared by kagari's preset-local plugins.
  *
- * `spawn` owns the `delegation` config row but does not render prompt text;
+ * `subagent` owns the `delegation` config row but does not render prompt text;
  * `discipline` renders the advice. The two plugins apply in an arbitrary order,
  * so the value lives here and the discipline section reads it at prompt
  * assembly time. It selects wording only: no tool schema or behavior reads it.

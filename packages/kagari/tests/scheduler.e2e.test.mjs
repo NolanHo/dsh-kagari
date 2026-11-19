@@ -85,7 +85,7 @@ function harness() {
   });
   applyRead(ctx);
   return {
-    spawn: (args) => tools.get("spawn").execute(args, exec()),
+    spawn: (args) => tools.get("subagent").execute(args, exec()),
     read: (args) => tools.get("subagent_read").execute(args, exec()),
     fire: (info) => listener?.(info),
     send: () => {

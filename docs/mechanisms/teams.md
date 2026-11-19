@@ -1,6 +1,6 @@
 # Agent Teams
 
-Agent Teams 是 DSH 的协作平面：一棵 subagent 树围绕同一块 durable 任务板协调 owner、依赖和进度。kagari 不重写 Team service，也不把任务板当成第二个 scheduler；它只负责把 Team 的任务语义接到自己的 `spawn` / `subagent_read` / `send_message` / `interrupt` / `list` 工具面。
+Agent Teams 是 DSH 的协作平面：一棵 subagent 树围绕同一块 durable 任务板协调 owner、依赖和进度。kagari 不重写 Team service，也不把任务板当成第二个 scheduler；它只负责把 Team 的任务语义接到自己的 `subagent` / `subagent_read` / `send_message` / `interrupt_agent` / `list_agents` 工具面。
 
 ![kagari + Agent Teams 架构](../diagrams/teams-flow.png)
 
@@ -14,23 +14,19 @@ DSH 的 Team policy 假设调用方使用标准 subagent 工具：
 subagent / subagent_fork / list_agents / wait_agent / interrupt_agent
 ```
 
-kagari 的调度面不是这一组：
+kagari 的调度面与这一组共用同一批名词（`subagent` / `list_agents` / `interrupt_agent` / `send_message` / `subagent_read`），差别在能力而非命名：kagari 没有 `subagent_fork` 与 `wait_agent`，而它多出一个 `subagent_read` 用于取子会话原文。
 
-```text
-spawn / send_message / subagent_read / interrupt / list
-```
-
-如果直接启用 Team，模型会同时收到两套不匹配的指令。kagari 不注册独立的 Team policy；Team 规则是 `kagari:discipline` 的条件段落，根 Session 开启 Team 时随调度纪律一起组装，关闭时不出现。这样 Team 规则只有一份，使用 kagari 的真实工具面，并说明任务板和结算的关系。
+因此宿主 `TEAM_POLICY` 里那两句提到 `subagent_fork` / `wait_agent` 的话在 kagari 会话里指向不存在的工具。kagari 不注册独立的 Team policy；Team 规则是 `kagari:discipline` 的条件段落，根 Session 开启 Team 时随调度纪律一起组装，关闭时不出现。这样 Team 规则只有一份，使用 kagari 的真实工具面，并说明任务板和结算的关系。
 
 Team service、任务表 schema 和 Web 任务板仍然由 DSH 提供；kagari 只增加绑定、纪律和 compaction context。
 
 ## 分层
 
-| 层                  | 负责                                                                   | 不负责                         |
-| ------------------- | ---------------------------------------------------------------------- | ------------------------------ |
-| Team service        | durable task board、owner、依赖、revision、UI projection               | 创建 child、投递消息、读取结算 |
-| kagari scheduler    | `spawn`、工具调用、child Session、settlement、`subagent_read`          | 任务板的 owner 和依赖规则      |
-| kagari Team adapter | `spawn({ task_id })` 校验与绑定、discipline 内规则、compaction context | 重写 Team schema 或自动完成    |
+| 层                  | 负责                                                                      | 不负责                         |
+| ------------------- | ------------------------------------------------------------------------- | ------------------------------ |
+| Team service        | durable task board、owner、依赖、revision、UI projection                  | 创建 child、投递消息、读取结算 |
+| kagari scheduler    | `subagent`、工具调用、child Session、settlement、`subagent_read`          | 任务板的 owner 和依赖规则      |
+| kagari Team adapter | `subagent({ task_id })` 校验与绑定、discipline 内规则、compaction context | 重写 Team schema 或自动完成    |
 
 Team mode 按根 Session 保存，整棵 kagari 子树继承。关闭 Team 会隐藏任务工具和规则，但保留任务、child 和 Session。
 
@@ -43,20 +39,20 @@ Team mode 按根 Session 保存，整棵 kagari 子树继承。关闭 Team 会�
 - 进度需要跨多个 turn / compaction；
 - 需要 owner 和审计可见性。
 
-单 child、只读 scout、Lead 能用 `spawn` + `list` 直接跟踪的工作不建任务，直接 spawn。
+单 child、只读 scout、Lead 能用 `subagent` + `list_agents` 直接跟踪的工作不建任务，直接 spawn。
 
 ### Plan 与 /go
 
 plan 阶段把任务图写进 spec：subject、acceptance、依赖和建议 write scope。`/go` 之前不创建 Team tasks，也不 spawn 执行型 child；只读侦察与 consultation 仍按 plan mode 规则运行，不需要任务板。
 
-`/go` 之后才物化任务图：Lead 对每个 ready 任务调用 `spawn({ task_id })`，KAGARI 校验并 reassign。完成仍要显式 `team_task_update`。
+`/go` 之后才物化任务图：Lead 对每个 ready 任务调用 `subagent({ task_id })`，KAGARI 校验并 reassign。完成仍要显式 `team_task_update`。
 
 ## 任务生命周期
 
 ```text
 team_task_create
       ↓
-Lead: spawn({ task_id })
+Lead: subagent({ task_id })
       ↓
 kagari: 校验 Team enabled / task ready / 无 owner / 调用者是 Lead
       ↓
@@ -82,7 +78,7 @@ Lead 先用 `team_task_create` 建任务，记录：
 然后调用：
 
 ```text
-spawn({ prompt, task_id })
+subagent({ prompt, task_id })
 ```
 
 `task_id` 是可选参数。绑定必须满足：
@@ -93,7 +89,7 @@ spawn({ prompt, task_id })
 
 校验失败时 **不会创建 child**。校验通过后，kagari 创建 child，再把任务 `reassign` 给该 child；任务从 `pending` 进入 `in_progress`，返回 revision 和 status。
 
-如果 child 已经创建但 assignment 失败，`spawn` 会报错并带上 child id。不要静默重跑 `spawn`：先检查 child 和任务，再决定修复绑定还是直接收割。
+如果 child 已经创建但 assignment 失败，`subagent` 会报错并带上 child id。不要静默重跑 `subagent`：先检查 child 和任务，再决定修复绑定还是直接收割。
 
 ### 执行和完成
 
@@ -154,7 +150,7 @@ Team 的 `write_scopes` 是 advisory，不是文件锁。kagari 允许 child 使
 
 | 情况                         | 行为                                                       |
 | ---------------------------- | ---------------------------------------------------------- |
-| Team 未启用                  | `spawn({ task_id })` 失败，不创建 child                    |
+| Team 未启用                  | `subagent({ task_id })` 失败，不创建 child                 |
 | 任务未 ready / 有依赖        | 失败，不创建 child；等依赖完成后重试                       |
 | 任务已有 owner               | 失败，不抢占                                               |
 | 非 Lead 绑定                 | 失败，不创建 child                                         |

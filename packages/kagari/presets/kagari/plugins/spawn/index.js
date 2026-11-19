@@ -121,12 +121,12 @@ function loadAllowNative(raw) {
 function optionalStringList(field, raw) {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(`spawn: "${field}" must be a non-empty array when provided`);
+    throw new Error(`subagent: "${field}" must be a non-empty array when provided`);
   }
   const values = [];
   for (const value of raw) {
     if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`spawn: "${field}" entries must be non-empty strings`);
+      throw new Error(`subagent: "${field}" entries must be non-empty strings`);
     }
     values.push(value.trim());
   }
@@ -163,14 +163,14 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
   if (dispatch.external) {
     if (requestedMode !== undefined) {
       throw new Error(
-        `spawn: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
+        `subagent: "mode" is native-only; backend "${dispatch.backend}" runs an external AgentPort child`,
       );
     }
     const providerName = `agentport:${dispatch.entry.adapter}`;
     const provider = providerFor(providerName);
     if (provider === undefined) {
       throw new Error(
-        `spawn: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered ` +
+        `subagent: backend "${dispatch.backend}" targets "${providerName}", but that provider is not registered ` +
           `(registered: ${availableProviders(ctx)})`,
       );
     }
@@ -179,22 +179,22 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
   const mode = requestedMode ?? "spawn";
   if (!policy.providerPreference.includes("native")) {
     throw new Error(
-      "spawn: this deployment excludes the native provider family; configure an external model alias " +
+      "subagent: this deployment excludes the native provider family; configure an external model alias " +
         'or add "native" to providerPreference',
     );
   }
   if (!policy.allowNative) {
     throw new Error(
       mode === "fork"
-        ? 'spawn: mode "fork" requires the native fork provider, but allowNative is false'
-        : "spawn: the native spawn provider is disabled by allowNative: false; use an external model alias",
+        ? 'subagent: mode "fork" requires the native fork provider, but allowNative is false'
+        : "subagent: the native spawn provider is disabled by allowNative: false; use an external model alias",
     );
   }
   const providerName = mode === "fork" ? "fork" : "spawn";
   const provider = providerFor(providerName);
   if (provider === undefined) {
     throw new Error(
-      `spawn: internal backend requires the "${providerName}" provider, but it is not registered ` +
+      `subagent: internal backend requires the "${providerName}" provider, but it is not registered ` +
         `(registered: ${availableProviders(ctx)})`,
     );
   }
@@ -214,24 +214,24 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
  */
 async function imageBlocks(ctx, paths, signal) {
   if (paths.length > MAX_IMAGES) {
-    throw new Error(`spawn: at most ${MAX_IMAGES} images are supported`);
+    throw new Error(`subagent: at most ${MAX_IMAGES} images are supported`);
   }
   const attachments = typeof ctx.get === "function" ? ctx.get("attachments") : ctx.attachments;
   const canSaveBatch = typeof attachments?.saveImages === "function";
   if (attachments === undefined || (!canSaveBatch && typeof attachments.saveImage !== "function")) {
-    throw new Error('spawn: "images" requires the host attachment service');
+    throw new Error('subagent: "images" requires the host attachment service');
   }
   const inputs = [];
   for (const path of paths) {
-    if (!isAbsolute(path)) throw new Error(`spawn: image path "${path}" is not absolute`);
+    if (!isAbsolute(path)) throw new Error(`subagent: image path "${path}" is not absolute`);
     const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
     if (mediaType === undefined) {
-      throw new Error(`spawn: unsupported image type "${path}"`);
+      throw new Error(`subagent: unsupported image type "${path}"`);
     }
     signal?.throwIfAborted();
     const data = await readFile(path).catch((error) => {
       throw new Error(
-        `spawn: cannot read image "${path}": ${error instanceof Error ? error.message : String(error)}`,
+        `subagent: cannot read image "${path}": ${error instanceof Error ? error.message : String(error)}`,
       );
     });
     signal?.throwIfAborted();
@@ -280,7 +280,7 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
     requestedAlias === undefined ? undefined : resolveModel(catalog, requestedAlias);
   if (role !== undefined && callerEntry !== undefined && callerEntry.backend !== role.backend) {
     throw new Error(
-      `spawn: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", ` +
+      `subagent: model alias "${callerEntry.alias}" resolves to backend "${callerEntry.backend}", ` +
         `but role "${role.id}" is "${role.backend}"`,
     );
   }
@@ -290,7 +290,7 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
     !role.allowedModels.includes(callerEntry.alias)
   ) {
     throw new Error(
-      `spawn: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" ` +
+      `subagent: model alias "${callerEntry.alias}" is not allowed for role "${role.id}" ` +
         `(allowed: ${role.allowedModels.join(", ")})`,
     );
   }
@@ -325,22 +325,22 @@ function resolveDispatch(catalog, role, requestedAlias, defaultModel) {
 function prepareTeamTask(ctx, parent, taskId) {
   const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
   if (teams === undefined) {
-    throw new Error('spawn: "task_id" requires Agent Teams in this profile');
+    throw new Error('subagent: "task_id" requires Agent Teams in this profile');
   }
   if (typeof teams.isEnabled !== "function" || teams.isEnabled(parent) !== true) {
-    throw new Error('spawn: "task_id" requires Agent Teams enabled for this root session');
+    throw new Error('subagent: "task_id" requires Agent Teams enabled for this root session');
   }
   const root =
     typeof ctx.subagents?.rootOf === "function" ? ctx.subagents.rootOf(parent) : undefined;
   if (root !== parent) {
-    throw new Error('spawn: "task_id" can only be bound by the Team Lead');
+    throw new Error('subagent: "task_id" can only be bound by the Team Lead');
   }
   const task = teams.getTask(parent, taskId);
   if (task.ownerId !== undefined) {
-    throw new Error(`spawn: Team task "${taskId}" is already owned`);
+    throw new Error(`subagent: Team task "${taskId}" is already owned`);
   }
   if (task.status !== "pending" || task.ready !== true) {
-    throw new Error(`spawn: Team task "${taskId}" is not ready (status ${task.status})`);
+    throw new Error(`subagent: Team task "${taskId}" is not ready (status ${task.status})`);
   }
   return { teams, task };
 }
@@ -420,7 +420,7 @@ export function apply(ctx, config = {}) {
     typeof orders.base === "string" && orders.base.trim() !== "" ? orders.base.trim() : undefined;
 
   ctx.tools.register({
-    name: "spawn",
+    name: "subagent",
     description:
       "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child's verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. " +
       "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
@@ -639,9 +639,9 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent;
-      if (parent === undefined) throw new Error("spawn requires a calling agent");
+      if (parent === undefined) throw new Error("subagent requires a calling agent");
       if (isReviewChild(parent.id)) {
-        throw new Error("spawn: the goal reviewer is read-only and cannot spawn children");
+        throw new Error("subagent: the goal reviewer is read-only and cannot spawn children");
       }
       const orderStore = createOrderStore({
         sessionId: parent.id,
@@ -652,24 +652,24 @@ export function apply(ctx, config = {}) {
           ? args.order_id.trim()
           : undefined;
       if (args.order_id !== undefined && requestedOrderId === undefined) {
-        throw new Error('spawn: "order_id" must be a non-empty string when provided');
+        throw new Error('subagent: "order_id" must be a non-empty string when provided');
       }
       if (args.order !== undefined && requestedOrderId !== undefined) {
-        throw new Error('spawn: give "order" or "order_id", not both');
+        throw new Error('subagent: give "order" or "order_id", not both');
       }
       if (args.order !== undefined) {
         const check = validateOrderInput(args.order);
-        if (!check.ok) throw new Error(`spawn: invalid order — ${check.errors.join("; ")}`);
+        if (!check.ok) throw new Error(`subagent: invalid order — ${check.errors.join("; ")}`);
       }
       let existingOrder;
       if (requestedOrderId !== undefined) {
         existingOrder = await orderStore.get(requestedOrderId);
         if (existingOrder === undefined) {
-          throw new Error(`spawn: order "${requestedOrderId}" not found in this session`);
+          throw new Error(`subagent: order "${requestedOrderId}" not found in this session`);
         }
         if (existingOrder.state !== "open") {
           throw new Error(
-            `spawn: order "${requestedOrderId}" is ${existingOrder.state}; only an open order can be dispatched`,
+            `subagent: order "${requestedOrderId}" is ${existingOrder.state}; only an open order can be dispatched`,
           );
         }
       }
@@ -680,25 +680,25 @@ export function apply(ctx, config = {}) {
           ? args.prompt
           : orderInput?.goal;
       if (typeof promptText !== "string" || promptText.trim() === "") {
-        throw new Error("spawn requires a non-empty prompt or an order with a goal");
+        throw new Error("subagent requires a non-empty prompt or an order with a goal");
       }
       const taskId =
         typeof args.task_id === "string" && args.task_id.trim() !== ""
           ? args.task_id.trim()
           : undefined;
       if (args.task_id !== undefined && taskId === undefined) {
-        throw new Error('spawn: "task_id" must be a non-empty string when provided');
+        throw new Error('subagent: "task_id" must be a non-empty string when provided');
       }
       let createdTaskRecord;
       let teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
       if (args.task !== undefined) {
-        if (taskId !== undefined) throw new Error('spawn: give "task" or "task_id", not both');
+        if (taskId !== undefined) throw new Error('subagent: give "task" or "task_id", not both');
         if (typeof args.task.subject !== "string" || args.task.subject.trim() === "") {
-          throw new Error('spawn: "task.subject" must be a non-empty string');
+          throw new Error('subagent: "task.subject" must be a non-empty string');
         }
         const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : ctx.agentTeams;
         if (teams === undefined || teams === null) {
-          throw new Error('spawn: "task" requires Agent Teams in this profile');
+          throw new Error('subagent: "task" requires Agent Teams in this profile');
         }
         const created = await teams.createTask(parent, {
           subject: args.task.subject,
@@ -737,7 +737,7 @@ export function apply(ctx, config = {}) {
       if (args.role !== undefined && role === undefined) {
         const available = [...roles.keys()].join(", ");
         throw new Error(
-          `spawn: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
+          `subagent: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
         );
       }
       const childName =
@@ -747,36 +747,36 @@ export function apply(ctx, config = {}) {
       const dispatch = resolveDispatch(catalog, role, requestedAlias, defaultModel);
       const external = dispatch.external;
       if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
-        throw new Error('spawn: "mode" must be "spawn" or "fork"');
+        throw new Error('subagent: "mode" must be "spawn" or "fork"');
       }
       const skills = optionalStringList("skills", args.skills);
       const images = optionalStringList("images", args.images);
       if (external && role !== undefined && role.channel === "system") {
         throw new Error(
-          `spawn: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
+          `subagent: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
             'give the role channel "appendSystem" or "user".',
         );
       }
       if (external && skills !== undefined) {
         throw new Error(
-          'spawn: "skills" applies to native children only; an external child runs its own CLI, ' +
+          'subagent: "skills" applies to native children only; an external child runs its own CLI, ' +
             "so name the skill in the prompt instead.",
         );
       }
       if (!external && images !== undefined) {
         throw new Error(
-          'spawn: "images" is external-only; the native provider does not accept image inputs',
+          'subagent: "images" is external-only; the native provider does not accept image inputs',
         );
       }
       if (external && args.preset !== undefined) {
         const owner = role === undefined ? "an external model alias" : `role "${role.id}"`;
-        throw new Error(`spawn: ${owner} is external; "preset" is not supported`);
+        throw new Error(`subagent: ${owner} is external; "preset" is not supported`);
       }
       const externalEntry = external ? dispatch.entry : undefined;
       if (external && externalEntry === undefined) {
         // Load-time validation guarantees an external backend always has an alias;
         // falling back to the native provider here would silently misroute the child.
-        throw new Error(`spawn: external backend "${dispatch.backend}" resolved no model alias`);
+        throw new Error(`subagent: external backend "${dispatch.backend}" resolved no model alias`);
       }
       const resolved = resolveProvider(ctx, dispatch, args.mode, providerPolicy);
       const providerName = resolved.providerName;
@@ -956,7 +956,7 @@ export function apply(ctx, config = {}) {
           });
         } catch (error) {
           throw new Error(
-            `spawn: child ${started.childId} started but Team task "${taskId}" assignment failed: ` +
+            `subagent: child ${started.childId} started but Team task "${taskId}" assignment failed: ` +
               (error instanceof Error ? error.message : String(error)),
             { cause: error },
           );
@@ -992,7 +992,7 @@ export function apply(ctx, config = {}) {
   });
 
   ctx.tools.register({
-    name: "interrupt",
+    name: "interrupt_agent",
     description:
       "Interrupt a direct child's active turn. Queued messages survive (keepInbox); the session remains usable for a corrective message.",
     parameters: {
@@ -1041,10 +1041,12 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent;
-      if (parent === undefined) throw new Error("interrupt requires a calling agent");
+      if (parent === undefined) throw new Error("interrupt_agent requires a calling agent");
       const children = await directChildren(ctx, parent.id, exec.signal);
       if (!children.some((child) => child.id === args.subagent_id)) {
-        throw new Error(`interrupt: "${args.subagent_id}" is not a direct child of this agent`);
+        throw new Error(
+          `interrupt_agent: "${args.subagent_id}" is not a direct child of this agent`,
+        );
       }
       const child = ctx.agents.get(args.subagent_id);
       if (child === undefined || child.status !== "running") {

@@ -16,7 +16,7 @@
  *
  * Without a Session controller (a headless composition without the Web API) a
  * dormant parent is left in the ledger, so the owner still collects it through
- * `list(include='pending')` on the next materialization.
+ * `list_agents({ include: "pending" })` on the next materialization.
  */
 import { sharedLedger } from "../presets/kagari/plugins/lib/wake-ledger.js";
 import { wakeTick } from "../presets/kagari/plugins/wake/index.js";

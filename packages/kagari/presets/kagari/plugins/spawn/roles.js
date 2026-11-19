@@ -3,7 +3,7 @@
  *
  * A role is kagari-owned strategy: prompt text, the prompt channel it renders
  * into, and the spawn defaults (model alias, cwd, preset, skill filter, depth).
- * The role prompt is loaded once when the plugin applies; `spawn` renders it
+ * The role prompt is loaded once when the plugin applies; `subagent` renders it
  * into `user`, `system`, or `appendSystem` per role.
  *
  * Roles pin dispatch through the model alias catalog: `model` names a

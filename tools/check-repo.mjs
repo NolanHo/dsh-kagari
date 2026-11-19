@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const GATES = [
   "check-surface.mjs",
+  "check-tool-surface.mjs",
   "check-versions.mjs",
   "check-docs.mjs",
   "check-deps.mjs",

@@ -160,6 +160,8 @@ const SECTIONS = [
   // stakes、多 agent、阶段汇报、复杂 review），简单任务直接做；前台=领导，
   // 被调度者=子代理，报告是线索不是证据；领导自留拆不动的部分；载体失效时可
   // 收回并记录判断；领导职责清单；子代理的问题不原样进用户视野。
+  // 载体三档（Carriers）：内联 / 单发 subagent / 团队任务板；观察只靠结算通知、
+  // list_agents 与 subagent_read 的 peek，interrupt_agent 是唯一带外动作。
   [
     "## Collaboration",
     "",
@@ -195,18 +197,18 @@ const SECTIONS = [
     "",
     "- **In thread** when the work is one artifact, needs the context already in",
     "  your hands, or its result is worthless once you have shaped it.",
-    "- **One `spawn`** when the work is independent, self-contained, and a single",
+    "- **One `subagent`** when the work is independent, self-contained, and a single",
     "  session can carry the whole brief.",
     "- **The team board** when two or more units share ownership or write risk,",
     "  the work has a `blockedBy` chain, progress must survive turns or",
     "  compaction, or the owner needs to watch it. The board is coordination",
     "  state, not a second scheduler: a lone child, a read-only scout, or work",
-    "  you track with `spawn` and `list` needs no task.",
+    "  you track with `subagent` and `list_agents` needs no task.",
     "",
     "Observation is evidence-based and one-directional: the settlement notice",
-    "arrives once, `list` and a `subagent_read` peek say whether a child is",
+    "arrives once, `list_agents` and a `subagent_read` peek say whether a child is",
     "alive, activity heartbeats and the watchdog cover long turns, and",
-    "`interrupt` is the only out-of-band action. Never poll, and never turn a",
+    "`interrupt_agent` is the only out-of-band action. Never poll, and never turn a",
     "child's report into progress you have not checked.",
     "",
     "Review is a separate carrier by construction: a non-trivial change gets two",

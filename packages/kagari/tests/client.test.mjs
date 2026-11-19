@@ -359,7 +359,7 @@ test("registers a read-only orders view and rebuilds orders from tool traffic", 
         time: 1,
         data: {
           callId: "call-1",
-          name: "spawn",
+          name: "subagent",
           arguments: JSON.stringify({
             order: { goal: "ship the store", risk: "normal" },
             prompt: "go",
@@ -427,4 +427,35 @@ test("registers a read-only orders view and rebuilds orders from tool traffic", 
   assert.equal(rows[0].state, "blocked");
   assert.equal(rows[0].comments.length, 1);
   assert.equal(rows[0].comments[0].kind, "question");
+});
+
+test("rebuilds an order from a pre-rename tool call", async () => {
+  const { spec } = await loadClient();
+  const plugin = spec.factory(() => React);
+  const { ctx } = fakeContext();
+  plugin.apply(ctx);
+
+  // Sessions recorded before the rename persist `name: "spawn"`; the card must
+  // not disappear because the tool is now called `subagent`.
+  const entries = [
+    {
+      type: "event",
+      event: {
+        type: "tool/call",
+        time: 1,
+        data: {
+          callId: "call-old",
+          name: "spawn",
+          arguments: JSON.stringify({
+            order: { goal: "ship the old one", risk: "low" },
+            prompt: "go",
+          }),
+        },
+      },
+    },
+  ];
+  const rows = plugin.__viewModel.buildOrders(entries);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].goal, "ship the old one");
+  assert.equal(rows[0].state, "open");
 });

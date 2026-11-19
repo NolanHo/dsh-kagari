@@ -227,7 +227,7 @@ function harness(options = {}) {
 test("spawns a parent-delivered native activation", async () => {
   const h = harness();
   const out = await h.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ prompt: "do work", description: "worker" }, exec());
   assert.deepEqual(out, {
     childId: "child-1",
@@ -253,7 +253,9 @@ test("spawns a parent-delivered native activation", async () => {
 
 test("binds a ready Team task to the spawned child", async () => {
   const h = harness({ teamTask: {} });
-  const out = await h.tools.get("spawn").execute({ prompt: "do work", task_id: "task-1" }, exec());
+  const out = await h.tools
+    .get("subagent")
+    .execute({ prompt: "do work", task_id: "task-1" }, exec());
   assert.equal(out.taskId, "task-1");
   assert.equal(out.taskRevision, 2);
   assert.equal(out.taskStatus, "in_progress");
@@ -273,28 +275,28 @@ test("binds a ready Team task to the spawned child", async () => {
 test("rejects a Team binding before spawning when the task is unavailable", async () => {
   const missing = harness();
   await assert.rejects(
-    missing.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    missing.tools.get("subagent").execute({ prompt: "work", task_id: "task-1" }, exec()),
     /requires Agent Teams/,
   );
   assert.equal(missing.getActivation(), undefined);
 
   const disabled = harness({ teamTask: {}, teamEnabled: false });
   await assert.rejects(
-    disabled.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    disabled.tools.get("subagent").execute({ prompt: "work", task_id: "task-1" }, exec()),
     /requires Agent Teams enabled/,
   );
   assert.equal(disabled.getActivation(), undefined);
 
   const blocked = harness({ teamTask: { ready: false } });
   await assert.rejects(
-    blocked.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    blocked.tools.get("subagent").execute({ prompt: "work", task_id: "task-1" }, exec()),
     /is not ready/,
   );
   assert.equal(blocked.getActivation(), undefined);
 
   const owned = harness({ teamTask: { ownerId: "other-child", status: "in_progress" } });
   await assert.rejects(
-    owned.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    owned.tools.get("subagent").execute({ prompt: "work", task_id: "task-1" }, exec()),
     /already owned/,
   );
   assert.equal(owned.getActivation(), undefined);
@@ -303,7 +305,7 @@ test("rejects a Team binding before spawning when the task is unavailable", asyn
 test("rejects Team task binding from a non-Lead caller", async () => {
   const h = harness({ teamTask: {}, callerIsRoot: false });
   await assert.rejects(
-    h.tools.get("spawn").execute({ prompt: "work", task_id: "task-1" }, exec()),
+    h.tools.get("subagent").execute({ prompt: "work", task_id: "task-1" }, exec()),
     /can only be bound by the Team Lead/,
   );
   assert.equal(h.getActivation(), undefined);
@@ -316,9 +318,9 @@ test("delegation.waitByDefault changes no tool schema", () => {
   const async = harness({ delegation: { waitByDefault: false } });
   const face = (h) =>
     JSON.stringify({
-      parameters: h.tools.get("spawn").parameters,
-      output: h.tools.get("spawn").output.schema,
-      description: h.tools.get("spawn").description,
+      parameters: h.tools.get("subagent").parameters,
+      output: h.tools.get("subagent").output.schema,
+      description: h.tools.get("subagent").description,
     });
   assert.equal(face(waiting), face(async));
   assert.throws(
@@ -330,14 +332,14 @@ test("delegation.waitByDefault changes no tool schema", () => {
 
 test("resolves a model alias and rejects unknown aliases", async () => {
   const h = harness();
-  await h.tools.get("spawn").execute({ prompt: "work", model: "fast" }, exec());
+  await h.tools.get("subagent").execute({ prompt: "work", model: "fast" }, exec());
   assert.deepEqual(h.getActivation().request.agentOptions, {
     provider: "provider-a",
     model: "model-a",
     reasoningEffort: "high",
   });
   await assert.rejects(
-    h.tools.get("spawn").execute({ prompt: "work", model: "missing" }, exec()),
+    h.tools.get("subagent").execute({ prompt: "work", model: "missing" }, exec()),
     /unknown model alias/,
   );
 });
@@ -356,8 +358,8 @@ test("resolves a role into a user prompt and spawn defaults", async () => {
       },
     },
   });
-  assert.match(h.tools.get("spawn").description, /reviewer/);
-  await h.tools.get("spawn").execute({ role: "reviewer", prompt: "review X" }, exec());
+  assert.match(h.tools.get("subagent").description, /reviewer/);
+  await h.tools.get("subagent").execute({ role: "reviewer", prompt: "review X" }, exec());
   const activation = h.getActivation();
   assert.equal(activation.label, "Reviewer");
   assert.equal(activation.request.agentPreset, "review");
@@ -388,7 +390,7 @@ test("explicit spawn arguments override role defaults", async () => {
       },
     },
   });
-  await h.tools.get("spawn").execute(
+  await h.tools.get("subagent").execute(
     {
       role: "worker",
       prompt: "task",
@@ -416,7 +418,7 @@ test("defaults internal roles to system and the configured defaultModel", async 
     capabilities: { systemPrompt: true },
     roles: { reviewer: { prompt: "Role rules" } },
   });
-  await h.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  await h.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const activation = h.getActivation();
   assert.equal(activation.request.systemPrompt, "Role rules");
   assert.deepEqual(activation.request.agentOptions, {
@@ -427,7 +429,7 @@ test("defaults internal roles to system and the configured defaultModel", async 
   // Without a system slot the role prompt joins the user message rather than
   // failing the dispatch.
   const without = harness({ roles: { reviewer: { prompt: "Role rules" } } });
-  await without.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  await without.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const fallback = without.getActivation();
   assert.equal("systemPrompt" in fallback.request, false);
   assert.deepEqual(fallback.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
@@ -443,7 +445,7 @@ test("rejects a defaultModel outside the models table", () => {
 test("system channels require provider capability and fall back to the user message", async () => {
   const appendRole = { prompt: "Role rules", channel: "appendSystem" };
   const without = harness({ roles: { reviewer: appendRole } });
-  await without.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  await without.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const fallback = without.getActivation();
   assert.equal("appendSystemPrompt" in fallback.request, false);
   assert.deepEqual(fallback.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
@@ -452,7 +454,7 @@ test("system channels require provider capability and fall back to the user mess
     capabilities: { appendSystemPrompt: true },
     roles: { reviewer: appendRole },
   });
-  await append.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  await append.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const appendActivation = append.getActivation();
   assert.equal(appendActivation.request.appendSystemPrompt, "Role rules");
   assert.deepEqual(appendActivation.request.prompt, [{ type: "text", text: "task" }]);
@@ -461,7 +463,7 @@ test("system channels require provider capability and fall back to the user mess
     capabilities: { systemPrompt: true },
     roles: { reviewer: { prompt: "Role rules", channel: "system" } },
   });
-  await system.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  await system.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const systemActivation = system.getActivation();
   assert.equal(systemActivation.request.systemPrompt, "Role rules");
   assert.deepEqual(systemActivation.request.prompt, [{ type: "text", text: "task" }]);
@@ -470,7 +472,7 @@ test("system channels require provider capability and fall back to the user mess
 test("rejects unknown roles and unregistered external backends", async () => {
   const h = harness({ roles: { local: { prompt: "role", channel: "user" } } });
   await assert.rejects(
-    h.tools.get("spawn").execute({ role: "missing", prompt: "task" }, exec()),
+    h.tools.get("subagent").execute({ role: "missing", prompt: "task" }, exec()),
     /unknown role "missing"/,
   );
 
@@ -486,7 +488,7 @@ test("rejects unknown roles and unregistered external backends", async () => {
     },
   });
   await assert.rejects(
-    external.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec()),
+    external.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec()),
     /but that provider is not registered/,
   );
 });
@@ -503,7 +505,7 @@ test("spawns an external role through AgentPort prompt channels", async () => {
       },
     },
   });
-  const out = await h.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec());
+  const out = await h.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec());
   const activation = h.getActivation();
   assert.equal(out.external, true);
   assert.equal(out.backend, "agentport:codex");
@@ -545,7 +547,7 @@ test("external roles accept appendSystem and user channels; system fails loud", 
     },
   });
   await assert.rejects(
-    system.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec()),
+    system.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec()),
     /external child cannot replace/,
   );
 
@@ -561,7 +563,7 @@ test("external roles accept appendSystem and user channels; system fails loud", 
       },
     },
   });
-  await user.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec());
+  await user.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec());
   const activation = user.getActivation();
   assert.deepEqual(activation.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
   assert.deepEqual(activation.request.agentOptions, {
@@ -575,7 +577,7 @@ test("loads role prompts from file and directory sources", async () => {
     const file = join(dir, "role.md");
     writeFileSync(file, "---\nname: smoke\ndescription: Smoke role\n---\nFrom file\n");
     const fileHarness = harness({ roles: { fileRole: { source: file, channel: "user" } } });
-    await fileHarness.tools.get("spawn").execute({ role: "fileRole", prompt: "task" }, exec());
+    await fileHarness.tools.get("subagent").execute({ role: "fileRole", prompt: "task" }, exec());
     assert.deepEqual(fileHarness.getActivation().request.prompt, [
       { type: "text", text: "From file\n\ntask" },
     ]);
@@ -584,7 +586,7 @@ test("loads role prompts from file and directory sources", async () => {
     mkdirSync(roleDir);
     writeFileSync(join(roleDir, "PERSONA.md"), "From persona");
     const dirHarness = harness({ roles: { reviewer: { source: roleDir, channel: "user" } } });
-    await dirHarness.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+    await dirHarness.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
     assert.deepEqual(dirHarness.getActivation().request.prompt, [
       { type: "text", text: "From persona\n\ntask" },
     ]);
@@ -620,7 +622,7 @@ test("rejects invalid role definitions at load", () => {
 
 test("stores an independent durable child name and reports it in cards", async () => {
   const h = harness();
-  const out = await h.tools.get("spawn").execute({ prompt: "task", name: "worker-a" }, exec());
+  const out = await h.tools.get("subagent").execute({ prompt: "task", name: "worker-a" }, exec());
   assert.equal(out.name, "worker-a");
   assert.deepEqual(h.getAppends(), [
     {
@@ -629,12 +631,12 @@ test("stores an independent durable child name and reports it in cards", async (
     },
   ]);
 
-  const call = h.tools.get("spawn").presentCall({ name: "worker-a", prompt: "task" });
+  const call = h.tools.get("subagent").presentCall({ name: "worker-a", prompt: "task" });
   assert.equal(call.card, "generic");
   assert.equal(call.title, "Spawn worker-a");
 
   const meta = h.tools
-    .get("spawn")
+    .get("subagent")
     .output.presentationMeta(
       { name: "worker-a", prompt: "task", role: "reviewer", model: "fast" },
       out,
@@ -645,7 +647,7 @@ test("stores an independent durable child name and reports it in cards", async (
     backend: "internal",
     role: "reviewer",
   });
-  const result = h.tools.get("spawn").presentResult({}, { content: [], isError: false, meta });
+  const result = h.tools.get("subagent").presentResult({}, { content: [], isError: false, meta });
   assert.equal(result.card, "generic");
   assert.equal(result.title, "Spawned worker-a");
   assert.match(result.content[0].text, /child: child-1/);
@@ -654,7 +656,7 @@ test("stores an independent durable child name and reports it in cards", async (
 
 test("persists the child name through the title service when available", async () => {
   const h = harness({ sessionTitle: true });
-  const out = await h.tools.get("spawn").execute({ prompt: "task", name: "worker-b" }, exec());
+  const out = await h.tools.get("subagent").execute({ prompt: "task", name: "worker-b" }, exec());
   assert.equal(out.name, "worker-b");
   assert.deepEqual(
     h.getRenames().map((r) => r.title),
@@ -675,7 +677,7 @@ test("passes an AgentPort harness suffix and rejects internal-only options", asy
       },
     },
   });
-  await h.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec());
+  await h.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec());
   const activation = h.getActivation();
   assert.equal(activation.provider, "agentport:codex");
   assert.deepEqual(activation.request.agentOptions, {
@@ -732,7 +734,7 @@ test("passes an AgentPort harness suffix and rejects internal-only options", asy
 
 test("interrupt does not cancel an idle child", async () => {
   const h = harness({ childStatus: "idle" });
-  const out = await h.tools.get("interrupt").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
   assert.equal(h.getCancelled(), undefined);
 });
@@ -763,7 +765,7 @@ test("rejects caller preset and empty harness on external roles", async () => {
     },
   });
   await assert.rejects(
-    h.tools.get("spawn").execute({ role: "remote", prompt: "task", preset: "x" }, exec()),
+    h.tools.get("subagent").execute({ role: "remote", prompt: "task", preset: "x" }, exec()),
     /"preset" is not supported/,
   );
 
@@ -778,13 +780,13 @@ test("rejects caller preset and empty harness on external roles", async () => {
 
 test("interrupt reports false when the cancel races a stop", async () => {
   const h = harness({ cancelThrows: true });
-  const out = await h.tools.get("interrupt").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
 
 test("falls back to the user message when the provider has no append slot", async () => {
   const h = harness({ roles: { reviewer: { prompt: "Role", channel: "appendSystem" } } });
-  await h.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  await h.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const activation = h.getActivation();
   assert.equal("appendSystemPrompt" in activation.request, false);
   assert.deepEqual(activation.request.prompt, [{ type: "text", text: "Role\n\ntask" }]);
@@ -803,7 +805,7 @@ test("maps external name to the AgentPort label", async () => {
     },
   });
   const out = await h.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ role: "remote", prompt: "task", name: "n1" }, exec());
   const activation = h.getActivation();
   assert.equal(out.name, "n1");
@@ -813,13 +815,13 @@ test("maps external name to the AgentPort label", async () => {
 
 test("interrupt reports false when the child stops during cancel", async () => {
   const h = harness({ cancelSetsStatus: "idle" });
-  const out = await h.tools.get("interrupt").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
 
 test("interrupts an external child from the catalog", async () => {
   const h = harness({ childId: "ext-child" });
-  const out = await h.tools.get("interrupt").execute({ subagent_id: "ext-child" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "ext-child" }, exec());
   assert.deepEqual(out, { interrupted: true, childId: "ext-child" });
   assert.deepEqual(h.getCancelled(), { cause: { kind: "user" }, options: { keepInbox: true } });
 });
@@ -850,7 +852,7 @@ test("normalizes the fallback title without the title service", () => {
 
 test("interrupt cancels with keepInbox", async () => {
   const h = harness();
-  const out = await h.tools.get("interrupt").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: true, childId: "child-1" });
   assert.deepEqual(h.getCancelled(), { cause: { kind: "user" }, options: { keepInbox: true } });
 });
@@ -858,7 +860,7 @@ test("interrupt cancels with keepInbox", async () => {
 test("interrupt rejects non-children", async () => {
   const h = harness();
   await assert.rejects(
-    h.tools.get("interrupt").execute({ subagent_id: "other" }, exec()),
+    h.tools.get("interrupt_agent").execute({ subagent_id: "other" }, exec()),
     /not a direct child/,
   );
 });
@@ -906,7 +908,7 @@ test("an external alias with no role backend makes the role external", async () 
     childId: "ext-child",
     roles: { remote: { prompt: "Role rules", model: "remote-codex", channel: "user" } },
   });
-  const out = await h.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec());
+  const out = await h.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec());
   const activation = h.getActivation();
   assert.equal(out.external, true);
   assert.equal(out.backend, "agentport:codex");
@@ -923,7 +925,7 @@ test("an external alias with no role backend makes the role external", async () 
 
 test("an external alias with no role routes to its AgentPort provider", async () => {
   const h = harness({ childId: "ext-child" });
-  const out = await h.tools.get("spawn").execute(
+  const out = await h.tools.get("subagent").execute(
     {
       prompt: "task",
       model: "remote-codex",
@@ -943,7 +945,7 @@ test("an external alias with no role routes to its AgentPort provider", async ()
   assert.equal("maxDepth" in activation.request, false);
   assert.equal("agentPreset" in activation.request, false);
   await assert.rejects(
-    h.tools.get("spawn").execute({ prompt: "task", model: "remote-codex", preset: "x" }, exec()),
+    h.tools.get("subagent").execute({ prompt: "task", model: "remote-codex", preset: "x" }, exec()),
     /"preset" is not supported/,
   );
 });
@@ -956,7 +958,7 @@ test("role reasoningEffort overrides the alias effort", async () => {
     },
   });
   const externalOut = await external.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ role: "remote", prompt: "task" }, exec());
   assert.equal(externalOut.reasoningEffort, "low");
   assert.deepEqual(external.getActivation().request.agentOptions, {
@@ -967,7 +969,7 @@ test("role reasoningEffort overrides the alias effort", async () => {
     roles: { worker: { prompt: "r", channel: "user", model: "fast", reasoningEffort: "low" } },
   });
   const internalOut = await internal.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ role: "worker", prompt: "task" }, exec());
   assert.equal(internalOut.reasoningEffort, "low");
   assert.deepEqual(internal.getActivation().request.agentOptions, {
@@ -983,7 +985,7 @@ test("a caller model override must resolve to the role backend", async () => {
   });
   await assert.rejects(
     internalRole.tools
-      .get("spawn")
+      .get("subagent")
       .execute({ role: "worker", prompt: "task", model: "remote-codex" }, exec()),
     /model alias "remote-codex" resolves to backend "agentport:codex", but role "worker" is "internal"/,
   );
@@ -994,11 +996,11 @@ test("a caller model override must resolve to the role backend", async () => {
   });
   await assert.rejects(
     externalRole.tools
-      .get("spawn")
+      .get("subagent")
       .execute({ role: "remote", prompt: "task", model: "fast" }, exec()),
     /model alias "fast" resolves to backend "internal", but role "remote" is "agentport:codex"/,
   );
-  const out = await externalRole.tools.get("spawn").execute(
+  const out = await externalRole.tools.get("subagent").execute(
     {
       role: "remote",
       prompt: "task",
@@ -1018,7 +1020,7 @@ test("reports the resolved internal tuple and rejects an external defaultModel",
     defaultModel: "slow",
     roles: { worker: { prompt: "r", channel: "user", model: "fast" } },
   });
-  const out = await h.tools.get("spawn").execute({ role: "worker", prompt: "task" }, exec());
+  const out = await h.tools.get("subagent").execute({ role: "worker", prompt: "task" }, exec());
   assert.equal(out.backend, "internal");
   assert.equal(out.model, "model-a");
   assert.equal(out.reasoningEffort, "high");
@@ -1028,7 +1030,7 @@ test("reports the resolved internal tuple and rejects an external defaultModel",
     roles: { plain: { prompt: "r", channel: "user" } },
   });
   const fallbackOut = await fallback.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ role: "plain", prompt: "task" }, exec());
   assert.equal(fallbackOut.backend, "internal");
   assert.equal(fallbackOut.model, "model-b");
@@ -1048,7 +1050,7 @@ test("the spawn description lists each role with backend, model, and effort", ()
       remote: { prompt: "r", model: "remote-codex", channel: "user" },
     },
   });
-  const description = h.tools.get("spawn").description;
+  const description = h.tools.get("subagent").description;
   assert.match(description, /worker — internal model-a, effort high/);
   assert.match(description, /remote — agentport:codex codex-product, effort high/);
   assert.match(description, /A role is the normal selection/);
@@ -1057,14 +1059,14 @@ test("the spawn description lists each role with backend, model, and effort", ()
     /`model` overrides the role's alias and must resolve to the same backend/,
   );
   assert.doesNotMatch(
-    h.tools.get("spawn").parameters.properties.model.description,
+    h.tools.get("subagent").parameters.properties.model.description,
     /adapter model id/,
   );
 });
 
 test("renders the resolved dispatch facts in the result and cards", async () => {
   const h = harness({ childId: "ext-child" });
-  const out = await h.tools.get("spawn").execute(
+  const out = await h.tools.get("subagent").execute(
     {
       prompt: "task",
       model: "remote-codex",
@@ -1072,15 +1074,15 @@ test("renders the resolved dispatch facts in the result and cards", async () => 
     },
     exec(),
   );
-  const text = h.tools.get("spawn").output.render({}, out)[0].text;
+  const text = h.tools.get("subagent").output.render({}, out)[0].text;
   assert.match(text, /backend agentport:codex/);
   assert.match(text, /model codex-product/);
   assert.match(text, /effort high/);
-  const meta = h.tools.get("spawn").output.presentationMeta({ model: "remote-codex" }, out);
+  const meta = h.tools.get("subagent").output.presentationMeta({ model: "remote-codex" }, out);
   assert.equal(meta.backend, "agentport:codex");
   assert.equal(meta.model, "codex-product");
   assert.equal(meta.reasoningEffort, "high");
-  const card = h.tools.get("spawn").presentResult({}, { content: [], isError: false, meta });
+  const card = h.tools.get("subagent").presentResult({}, { content: [], isError: false, meta });
   assert.match(card.content[0].text, /backend: agentport:codex/);
   assert.match(card.content[0].text, /model: codex-product/);
   assert.match(card.content[0].text, /effort: high/);
@@ -1098,7 +1100,7 @@ test("accepts an allowed model override on an external role", async () => {
       },
     },
   });
-  const out = await h.tools.get("spawn").execute(
+  const out = await h.tools.get("subagent").execute(
     {
       role: "reviewer",
       prompt: "task",
@@ -1115,7 +1117,9 @@ test("accepts an allowed model override on an external role", async () => {
   });
 
   // The role's own default stays valid without an override.
-  const fallback = await h.tools.get("spawn").execute({ role: "reviewer", prompt: "task" }, exec());
+  const fallback = await h.tools
+    .get("subagent")
+    .execute({ role: "reviewer", prompt: "task" }, exec());
   assert.equal(fallback.model, "codex-product");
 });
 
@@ -1126,7 +1130,7 @@ test("accepts an allowed model override on an internal role", async () => {
     },
   });
   const out = await h.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ role: "worker", prompt: "task", model: "slow" }, exec());
   assert.equal(out.backend, "internal");
   assert.equal(out.model, "model-b");
@@ -1148,7 +1152,7 @@ test("rejects an override outside the role allowedModels list", async () => {
     },
   });
   await assert.rejects(
-    h.tools.get("spawn").execute(
+    h.tools.get("subagent").execute(
       {
         role: "reviewer",
         prompt: "task",
@@ -1232,7 +1236,7 @@ test("the spawn description lists allowed overrides and the review rule", () => 
       },
     },
   });
-  const description = h.tools.get("spawn").description;
+  const description = h.tools.get("subagent").description;
   assert.match(
     description,
     /reviewer — agentport:codex codex-product, effort high; overrides: remote-codex-alt/,
@@ -1246,18 +1250,18 @@ test("the spawn description lists allowed overrides and the review rule", () => 
     /when the role declares `allowedModels`, the override must be one of its listed aliases/,
   );
   assert.match(description, /dispatch two independent reviews in parallel/);
-  assert.match(h.tools.get("spawn").parameters.properties.model.description, /allowedModels/);
+  assert.match(h.tools.get("subagent").parameters.properties.model.description, /allowedModels/);
 });
 
 test("mode fork selects the native fork provider", async () => {
   const h = harness();
-  await h.tools.get("spawn").execute({ prompt: "task", mode: "fork" }, exec());
+  await h.tools.get("subagent").execute({ prompt: "task", mode: "fork" }, exec());
   const activation = h.getActivation();
   assert.equal(activation.provider, "fork");
   assert.equal("maxDepth" in activation.request, true);
 
   await assert.rejects(
-    h.tools.get("spawn").execute({ prompt: "task", mode: "sideways" }, exec()),
+    h.tools.get("subagent").execute({ prompt: "task", mode: "sideways" }, exec()),
     /"mode" must be "spawn" or "fork"/,
   );
 });
@@ -1266,7 +1270,7 @@ test("fork folds a non-user role channel into the user message", async () => {
   const h = harness({
     roles: { worker: { prompt: "Role rules", channel: "system" } },
   });
-  await h.tools.get("spawn").execute({ role: "worker", prompt: "task", mode: "fork" }, exec());
+  await h.tools.get("subagent").execute({ role: "worker", prompt: "task", mode: "fork" }, exec());
   const activation = h.getActivation();
   assert.equal(activation.provider, "fork");
   assert.deepEqual(activation.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
@@ -1277,36 +1281,36 @@ test("fork folds a non-user role channel into the user message", async () => {
 test("providerPreference and allowNative gate the native family", async () => {
   const noNative = harness({ providerPreference: ["agentport"] });
   await assert.rejects(
-    noNative.tools.get("spawn").execute({ prompt: "task" }, exec()),
+    noNative.tools.get("subagent").execute({ prompt: "task" }, exec()),
     /excludes the native provider family/,
   );
 
   const masked = harness({ allowNative: false });
   await assert.rejects(
-    masked.tools.get("spawn").execute({ prompt: "task" }, exec()),
+    masked.tools.get("subagent").execute({ prompt: "task" }, exec()),
     /native spawn provider is disabled by allowNative: false/,
   );
   await assert.rejects(
-    masked.tools.get("spawn").execute({ prompt: "task", mode: "fork" }, exec()),
+    masked.tools.get("subagent").execute({ prompt: "task", mode: "fork" }, exec()),
     /mode "fork" requires the native fork provider, but allowNative is false/,
   );
 
   // An explicit external alias still pins its AgentPort adapter when native is masked.
   const external = harness({ childId: "ext-child", allowNative: false });
-  await external.tools.get("spawn").execute({ prompt: "task", model: "remote-codex" }, exec());
+  await external.tools.get("subagent").execute({ prompt: "task", model: "remote-codex" }, exec());
   assert.equal(external.getActivation().provider, "agentport:codex");
 
   // providerPreference only gates the native family; an explicit external
   // backend is never overridden by the list.
   const explicit = harness({ childId: "ext-child", providerPreference: ["native"] });
-  await explicit.tools.get("spawn").execute({ prompt: "task", model: "remote-codex" }, exec());
+  await explicit.tools.get("subagent").execute({ prompt: "task", model: "remote-codex" }, exec());
   assert.equal(explicit.getActivation().provider, "agentport:codex");
 });
 
 test("provider detection rejects an unregistered native provider", async () => {
   const h = harness({ registeredProviders: ["fork", "agentport:codex"] });
   await assert.rejects(
-    h.tools.get("spawn").execute({ prompt: "task" }, exec()),
+    h.tools.get("subagent").execute({ prompt: "task" }, exec()),
     /internal backend requires the "spawn" provider, but it is not registered/,
   );
 });
@@ -1317,15 +1321,15 @@ test("native skills become skillFilter.allow and explicit skills override the ro
       worker: { prompt: "r", channel: "user", skillFilter: { deny: ["secret"] } },
     },
   });
-  await h.tools.get("spawn").execute({ role: "worker", prompt: "task" }, exec());
+  await h.tools.get("subagent").execute({ role: "worker", prompt: "task" }, exec());
   assert.deepEqual(h.getActivation().request.skillFilter, { deny: ["secret"] });
 
   await h.tools
-    .get("spawn")
+    .get("subagent")
     .execute({ role: "worker", prompt: "task", skills: ["git-review"] }, exec());
   assert.deepEqual(h.getActivation().request.skillFilter, { allow: ["git-review"] });
 
-  await h.tools.get("spawn").execute({ prompt: "task" }, exec());
+  await h.tools.get("subagent").execute({ prompt: "task" }, exec());
   assert.equal("skillFilter" in h.getActivation().request, false);
 });
 
@@ -1333,13 +1337,13 @@ test("an external child rejects per-call tools and skills", async () => {
   const h = harness({ childId: "ext-child" });
   await assert.rejects(
     h.tools
-      .get("spawn")
+      .get("subagent")
       .execute({ prompt: "task", model: "remote-codex", skills: ["git-review"] }, exec()),
     /"skills" applies to native children only/,
   );
   // "tools" is not a parameter at all any more: an external CLI owns its own
   // tool face, so there is nothing for the caller to narrow.
-  const schema = h.tools.get("spawn").parameters.properties;
+  const schema = h.tools.get("subagent").parameters.properties;
   assert.equal("tools" in schema, false);
 });
 
@@ -1355,7 +1359,7 @@ test("a role skillFilter stays out of the external envelope", async () => {
       },
     },
   });
-  await h.tools.get("spawn").execute({ role: "remote", prompt: "task" }, exec());
+  await h.tools.get("subagent").execute({ role: "remote", prompt: "task" }, exec());
   assert.equal("skills" in h.getActivation().request.agentOptions.agentport, false);
 });
 
@@ -1365,7 +1369,7 @@ test("external images travel as prompt content", async () => {
     const file = join(dir, "shot.png");
     writeFileSync(file, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const h = harness({ childId: "ext-child" });
-    await h.tools.get("spawn").execute(
+    await h.tools.get("subagent").execute(
       {
         prompt: "task",
         model: "remote-codex",
@@ -1385,7 +1389,7 @@ test("external images travel as prompt content", async () => {
 
     // Older hosts without the batch entry keep the per-image path.
     const fallback = harness({ childId: "ext-child", attachmentsBatch: false });
-    await fallback.tools.get("spawn").execute(
+    await fallback.tools.get("subagent").execute(
       {
         prompt: "task",
         model: "remote-codex",
@@ -1398,13 +1402,13 @@ test("external images travel as prompt content", async () => {
 
     await assert.rejects(
       h.tools
-        .get("spawn")
+        .get("subagent")
         .execute({ prompt: "task", model: "remote-codex", images: ["relative.png"] }, exec()),
       /is not absolute/,
     );
     await assert.rejects(
       h.tools
-        .get("spawn")
+        .get("subagent")
         .execute(
           { prompt: "task", model: "remote-codex", images: [join(dir, "shot.txt")] },
           exec(),
@@ -1420,22 +1424,22 @@ test("external mode and native images fail loud instead of being dropped", async
   const external = harness({ childId: "ext-child" });
   await assert.rejects(
     external.tools
-      .get("spawn")
+      .get("subagent")
       .execute({ prompt: "task", model: "remote-codex", mode: "fork" }, exec()),
     /"mode" is native-only/,
   );
 
   const native = harness();
   await assert.rejects(
-    native.tools.get("spawn").execute({ prompt: "task", images: ["/tmp/a.png"] }, exec()),
+    native.tools.get("subagent").execute({ prompt: "task", images: ["/tmp/a.png"] }, exec()),
     /"images" is external-only/,
   );
   await assert.rejects(
-    native.tools.get("spawn").execute({ prompt: "task", skills: [] }, exec()),
+    native.tools.get("subagent").execute({ prompt: "task", skills: [] }, exec()),
     /"skills" must be a non-empty array/,
   );
   await assert.rejects(
-    native.tools.get("spawn").execute({ prompt: "task", images: [] }, exec()),
+    native.tools.get("subagent").execute({ prompt: "task", images: [] }, exec()),
     /"images" must be a non-empty array/,
   );
 });
@@ -1462,7 +1466,7 @@ test("validates provider policy at load", () => {
 
 test("interrupt has call and result cards", () => {
   const h = harness();
-  const tool = h.tools.get("interrupt");
+  const tool = h.tools.get("interrupt_agent");
   assert.deepEqual(tool.presentCall({ subagent_id: "child-1" }), {
     card: "generic",
     title: "Interrupt child-1",
@@ -1508,7 +1512,7 @@ function orderHarness(options = {}) {
 test("refuses a dispatch without a work order", async () => {
   const h = orderHarness();
   try {
-    await assert.rejects(h.tools.get("spawn").execute({ prompt: "do work" }, exec()), {
+    await assert.rejects(h.tools.get("subagent").execute({ prompt: "do work" }, exec()), {
       message: /every dispatch needs a work order/,
     });
     assert.equal(h.getActivation(), undefined);
@@ -1521,7 +1525,7 @@ test("creates an inline order and puts the identity card in front of the prompt"
   const h = orderHarness();
   try {
     const out = await h.tools
-      .get("spawn")
+      .get("subagent")
       .execute({ order: workOrder(), prompt: "do work" }, exec());
     assert.match(out.orderId, /^W-/);
     assert.equal(out.orderState, "working");
@@ -1542,7 +1546,7 @@ test("dispatches an existing open order by id", async () => {
   const h = orderHarness();
   try {
     const created = await h.store().create(workOrder(), { parent: parent.id });
-    const out = await h.tools.get("spawn").execute({ order_id: created.id }, exec());
+    const out = await h.tools.get("subagent").execute({ order_id: created.id }, exec());
     assert.equal(out.orderId, created.id);
     assert.equal(out.orderState, "working");
     assert.deepEqual(h.getActivation().request.prompt[1], {
@@ -1557,12 +1561,12 @@ test("dispatches an existing open order by id", async () => {
 test("rejects an unknown or already dispatched order", async () => {
   const h = orderHarness();
   try {
-    await assert.rejects(h.tools.get("spawn").execute({ order_id: "W-missing" }, exec()), {
+    await assert.rejects(h.tools.get("subagent").execute({ order_id: "W-missing" }, exec()), {
       message: /not found in this session/,
     });
     const created = await h.store().create(workOrder(), { parent: parent.id });
     await h.store().transition(created.id, "working");
-    await assert.rejects(h.tools.get("spawn").execute({ order_id: created.id }, exec()), {
+    await assert.rejects(h.tools.get("subagent").execute({ order_id: created.id }, exec()), {
       message: /only an open order can be dispatched/,
     });
   } finally {
@@ -1574,7 +1578,7 @@ test("rejects an incomplete inline order before any child starts", async () => {
   const h = orderHarness();
   try {
     await assert.rejects(
-      h.tools.get("spawn").execute({ order: workOrder({ acceptance: [] }) }, exec()),
+      h.tools.get("subagent").execute({ order: workOrder({ acceptance: [] }) }, exec()),
       { message: /invalid order/ },
     );
     assert.equal(h.getActivation(), undefined);
@@ -1587,7 +1591,7 @@ test("refuses both order and order_id in one call", async () => {
   const h = orderHarness();
   try {
     await assert.rejects(
-      h.tools.get("spawn").execute({ order: workOrder(), order_id: "W-1" }, exec()),
+      h.tools.get("subagent").execute({ order: workOrder(), order_id: "W-1" }, exec()),
       { message: /not both/ },
     );
   } finally {
@@ -1598,7 +1602,7 @@ test("refuses both order and order_id in one call", async () => {
 test("creates a Team task in the same call and records it on the order", async () => {
   const h = orderHarness({ teamTask: { status: "pending" } });
   try {
-    const out = await h.tools.get("spawn").execute(
+    const out = await h.tools.get("subagent").execute(
       {
         order: workOrder(),
         task: { subject: "ship it", description: "one unit" },
@@ -1620,7 +1624,7 @@ test("records a bound task on an order dispatched by id", async () => {
   try {
     const created = await h.store().create(workOrder(), { parent: parent.id });
     const out = await h.tools
-      .get("spawn")
+      .get("subagent")
       .execute({ order_id: created.id, task_id: "task-1" }, exec());
     const reloaded = await h.store().get(out.orderId);
     assert.equal(reloaded.taskId, "task-1");
@@ -1634,7 +1638,7 @@ test("a failed dispatch leaves neither a created task nor an order behind", asyn
   try {
     await assert.rejects(
       h.tools
-        .get("spawn")
+        .get("subagent")
         .execute({ order: workOrder(), task: { subject: "ship it" }, prompt: "go" }, exec()),
       /provider refused/,
     );

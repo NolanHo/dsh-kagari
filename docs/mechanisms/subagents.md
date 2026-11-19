@@ -17,22 +17,16 @@ child Session log、inbox 语义、assistant/tool 事件、turn/step 边界、�
 
 ## 调度操作
 
-| 操作            | 角色                                                   |
-| --------------- | ------------------------------------------------------ |
-| `spawn`         | 创建 child Session 并投递首条消息；可绑定 Team task    |
-| `send_message`  | 按 durable id 给已有 child 发消息                      |
-| `subagent_read` | 返回 terminal fact 和结束原文；可以阻塞等待 settlement |
-| `interrupt`     | 取消当前 turn，可选择保留排队输入                      |
-| `list`          | 枚举 child 和未收割的 settlement                       |
+工具清单与一句话职责在 [包的 README](../../packages/kagari/README.md)（模型面的唯一 home）；本节只讲它们背后的机制。
 
-`spawn` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递。
+`subagent` 立即返回。Settlement notice 推给 parent；需要 child 自己结束原文的 parent 调用 `subagent_read`。wake ledger 负责在 parent 尚未物化时恢复投递。
 
 ## Team 任务绑定
 
-开启 Agent Teams 后，Lead 可以给 `spawn` 传 `task_id`：
+开启 Agent Teams 后，Lead 可以给 `subagent` 传 `task_id`：
 
 ```text
-spawn({ prompt, task_id })
+subagent({ prompt, task_id })
 ```
 
 绑定不是自动生命周期同步，而是一次受控的 handoff：
@@ -46,7 +40,7 @@ Team task 的完成和 `subagent_read` 的 settlement 是两套状态；任务�
 
 ## Role 与 dispatch
 
-Role 提供 prompt 文本、model alias 和 channel。无 role 的 `spawn` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
+Role 提供 prompt 文本、model alias 和 channel。无 role 的 `subagent` 选择已配置的 model alias。backend 由配置决定，不是模型面参数：internal alias 走宿主 native provider，`agentport:<adapter>` alias 走外部 provider。
 
 ## 观察
 

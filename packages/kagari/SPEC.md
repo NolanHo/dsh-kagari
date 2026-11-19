@@ -5,6 +5,9 @@
 - 当前基线: `5862708`（首轮修复 `045fbda` 之上，61/61 测试通过）
 - 关联: [NolanHo/dsh-agentport#2](https://github.com/NolanHo/dsh-agentport/issues/2)（external child catalog / terminal fact）
 - 范围: kagari 本地可闭环的残余项；AgentPort 跨包契约另见 issue #2
+- 命名变更: 本文记录 2026-10 的实现，当时模型面工具名为 `spawn` / `list` / `interrupt`；
+  三者已于 2026-11-19 改名为 `subagent` / `list_agents` / `interrupt_agent`
+  （见 `.agents/designs/20261119-tool-vocabulary-alignment.md`）。正文保留当时的名字。
 
 ## 1. 目标
 
