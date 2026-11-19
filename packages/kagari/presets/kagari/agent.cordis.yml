@@ -4,7 +4,7 @@
 # surface is the scheduler's five operations, all owned by this repo:
 #   subagent       -> kagari spawn (delivery parent; one settlement notice)
 #   send_message   -> kagari control
-#   subagent_read  -> kagari read
+#   wait_agent     -> kagari agent-wait
 #   interrupt_agent-> kagari spawn (keepInbox)
 #   list_agents    -> kagari control (children / descendants)
 #
@@ -177,7 +177,7 @@
     providerPreference: [agentport, native]
     allowNative: true
     # Default wait posture rendered by kagari-discipline. It selects prompt
-    # wording only: spawn still returns immediately, and subagent_read stays an
+    # wording only: spawn still returns immediately, and wait_agent stays an
     # explicit call. No tool schema or behavior reads this value.
     delegation:
       waitByDefault: true

@@ -492,7 +492,7 @@ export function apply(ctx, config = {}) {
             text:
               `spawned ${value.childId} (${facts.join(", ")})` +
               (value.taskId === undefined ? "" : `, Team task ${value.taskId}`) +
-              "; a settlement notice will arrive, or collect with subagent_read",
+              "; a settlement notice will arrive with its closing text",
           },
         ];
       },

@@ -1,3 +1,3 @@
 name: 篝火模式
-description: 会话调度层 Agent：以持久会话为工作单元，提供 subagent / send_message / subagent_read / interrupt_agent / list_agents 五个操作面，异步优先、按事实交付。
+description: 会话调度层 Agent：以持久会话为工作单元，提供 subagent / send_message / wait_agent / interrupt_agent / list_agents 五个操作面，异步优先、按事实交付。
 order: 12

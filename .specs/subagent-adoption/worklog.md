@@ -91,3 +91,16 @@
 ## 2026-11-19 09:56 Team 绑定按两步写进机制文档
 
 - `docs/mechanisms/subagents.md` 的「Team 任务绑定」原来写的是 `subagent({ task_id })`，参数已随工单一起删；改成 `team_task_create → subagent → team_task_update(reassign, owner)`，并写明窗口由纪律 + 回合守卫兜住、外部子会话只能由 Lead 代绑。
+
+## 2026-11-19 10:02 阶段 1 的漏网：wake 还在替 read 去重通知
+
+- `plugins/wake/index.js` 里有一段「read 在途时把同一 child 的 settlement notice 从 inbox 删掉」的逻辑（`tools/pre-execute` / `tools/post-execute` + `agent/inbox/inserted`）。
+- 它按 `exec.name === "subagent_read"` 匹配，改名为 `wait_agent` 之后就再也不会触发——但更关键的是**它不应该存在**：`wait_agent` 只回状态，删掉 notice 等于把唯一的原文通道删掉。
+- 处理：整段删除（三个 effect + `reads` 状态 + 注释），并删掉对应测试「a read that returns the child harvests the notice instead of duplicating it」。
+- 连带：`lib/wake-ledger.js` 的 `wakeText` 原写「Collect it with subagent_read」；改成「closing output was never delivered and stays in the child session log; treat this notice as the settlement fact」——这正是我们接受的那条损失。
+
+## 2026-11-19 10:03 收尾：全仓核对与门禁
+
+- `grep -rn subagent_read`（排除 worktree 与 node_modules）只剩一条：`agent-wait/index.js` 里说明「上一版 subagent_read」的历史注释。
+- `node --test packages/kagari/tests/*.test.mjs` → **395 pass / 0 fail**；`node tools/check-repo.mjs` → **7 gates passed**（`pnpm build` 已跑）。
+- 与 spec 的偏差已写回 spec：控制面不换原生（撞名）、工单撤销、Team 两步绑定、wake 只做异常兜底。

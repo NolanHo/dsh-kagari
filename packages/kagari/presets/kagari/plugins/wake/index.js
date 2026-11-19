@@ -9,8 +9,8 @@
  * parent with a deterministic message id. The host supervisor records every
  * delivered host notice in the same ledger, so the fallback never repeats it
  * even when the parent's preset was switched away from kagari; when the parent
- * is blocked in `subagent_read` for that child, the read result is the harvest
- * and the duplicate notice is removed from the inbox before the next step.
+ * the settlement notice is the only harvest: `wait_agent` reports status, never
+ * content, so nothing here removes or re-narrates a delivered notice.
  *
  * The tally cannot rely on `subagent/end` alone: a continuable child's later
  * turns publish no manager lifecycle edge. Each tick also reads the unread
@@ -149,122 +149,9 @@ export function apply(ctx, config = {}) {
   const watches = sharedWatches();
   /** childId -> parentId learned from live start events. */
   const parents = new Map();
-  /**
-   * In-flight `subagent_read` calls. A settlement notice inserted during the
-   * call is redundant once that call returns the child's fact: the read result
-   * is the harvest. The notice is removed at post-execute only for the ids the
-   * call actually returned, so a timeout still leaves it in the inbox.
-   * callId -> { parentId, childIds, notices: childId -> messageIds }
-   */
-  const reads = new Map();
-
-  ctx.effect(
-    () =>
-      ctx.on("subagent/start", (info) => {
-        const id = info?.id;
-        if (typeof id !== "string" || isReviewChild(id)) return;
-        const parentId = ctx.agents.get(id)?.session?.header?.parentSession;
-        if (typeof parentId !== "string") return;
-        parents.set(id, parentId);
-        try {
-          watches.open({ parentId, childId: id, startedAt: Date.now(), provider: info?.provider });
-        } catch {
-          // The spawn tool registers the authoritative watch; this edge is a hint.
-        }
-      }),
-    "kagari-wake.start",
-  );
 
   /**
-   * A settlement notice inserted while a `subagent_read` is in flight is
-   * redundant once that call returns the child: remember its ids so the
-   * post-execute step can harvest them. Recording the delivery itself belongs
-   * to the host supervisor, which also sees notices for a Session whose preset
-   * was switched away from kagari.
-   */
-  ctx.effect(
-    () =>
-      ctx.on("agent/inbox/inserted", ({ agent, message }) => {
-        const source = message?.source;
-        if (source?.kind !== "subagent-settled") return;
-        const childId = source.senderSessionId;
-        const parentId = agent?.id;
-        if (typeof childId !== "string" || typeof parentId !== "string") return;
-        for (const call of reads.values()) {
-          if (call.parentId !== parentId || !call.childIds.has(childId)) continue;
-          const queued = call.notices.get(childId) ?? [];
-          queued.push(message.id);
-          call.notices.set(childId, queued);
-        }
-      }),
-    "kagari-wake.host-notice",
-  );
-
-  ctx.effect(
-    () =>
-      ctx.on("tools/pre-execute", async (exec, next) => {
-        const decision = await next();
-        if (decision.kind !== "allow") return decision;
-        if (exec.name !== "subagent_read" || exec.agent === undefined) return decision;
-        const ids = Array.isArray(exec.arguments?.subagent_ids) ? exec.arguments.subagent_ids : [];
-        const now = Date.now();
-        for (const [callId, call] of reads) {
-          // A call whose post-execute never arrived must not capture a later
-          // notice; the read ceiling is 600s.
-          if (now - call.startedAt > 11 * 60_000) reads.delete(callId);
-        }
-        reads.set(exec.callId, {
-          parentId: exec.agent.id,
-          childIds: new Set(ids.filter((id) => typeof id === "string")),
-          notices: new Map(),
-          startedAt: now,
-        });
-        return decision;
-      }),
-    "kagari-wake.read-start",
-  );
-
-  ctx.effect(
-    () =>
-      ctx.on("tools/post-execute", async (exec, result, next) => {
-        const decision = await next();
-        if (exec.name !== "subagent_read") return decision;
-        const call = reads.get(exec.callId);
-        reads.delete(exec.callId);
-        if (call === undefined || decision.kind !== "accept") return decision;
-        if (result?.isError === true) return decision;
-        const parent = ctx.agents.get(call.parentId);
-        if (parent === undefined) return decision;
-        const value = decision.value ?? result?.value;
-        const returned = Array.isArray(value?.results)
-          ? new Set(
-              value.results.flatMap((item) =>
-                typeof item?.sessionId === "string" ? [item.sessionId] : [],
-              ),
-            )
-          : new Set();
-        for (const childId of returned) {
-          for (const messageId of call.notices.get(childId) ?? []) {
-            try {
-              // The read returned this child's fact; the notice says the same
-              // thing. Removing it is the awaited mutual exclusion the host lacks.
-              parent.inbox?.remove?.(messageId);
-            } catch {
-              // A claimed notice stays; the read result is still the harvest.
-            }
-          }
-        }
-        return decision;
-      }),
-    "kagari-wake.read-harvest",
-  );
-
-  /**
-   * Record the settlements the watched children carry.
-   *
-   * A continuable child's later turns publish no manager lifecycle edge, so the
-   * only durable statement that such a turn finished is the `turn/end` in the
-   * child's own log. This pass reads each watch's unread suffix and records
+   * Fold each watched child's own log. This pass reads each watch's unread suffix and records
    * what it finds, then advances the record to its next epoch — a continuable
    * child keeps being observed instead of losing its watch at the first
    * settlement.

@@ -400,7 +400,7 @@ export function wakeMessageId(entry) {
 export function wakeText(entry) {
   return [
     `kagari wake: child ${entry.childId} settled (${entry.outcome}/${entry.stopReason}) at ${new Date(entry.settledAt).toISOString()}.`,
-    'This is a durable pending settlement, not a new task. Collect it with subagent_read; the closing output stays in the child session.',
+    'This is a durable pending settlement, not a new task. Its closing output was never delivered and stays in the child session log; treat this notice as the settlement fact.',
   ].join('\n')
 }
 

@@ -788,7 +788,7 @@ test("every final state produces one fallback notice with its terminal wording",
     assert.equal(h.delivered.length, 1, `duplicate notice for ${kind}`);
     const text = h.delivered[0].content.map((block) => block.text).join("\n");
     assert.ok(text.includes(expected), `notification for ${kind} lacked ${expected}: ${text}`);
-    assert.match(text, /collect it with subagent_read/i);
+    assert.match(text, /treat this notice as the settlement fact/i);
   }
 });
 
@@ -800,68 +800,6 @@ test("host notice markers survive a ledger reload", () => {
   assert.equal(reloaded.hostNotifiedAt("child-1"), 1_234);
   assert.equal(reloaded.wasHostNotified("child-1", 1_200), true);
   assert.equal(reloaded.wasHostNotified("child-1", 1_300), false);
-});
-
-test("a read that returns the child harvests the notice instead of duplicating it", async () => {
-  const ledger = ledgerFor("read-harvest");
-  const h = harness();
-  const exec = {
-    name: "subagent_read",
-    callId: "call-1",
-    agent: h.parent,
-    arguments: { subagent_ids: ["child-1"] },
-  };
-  await h.fire("tools/pre-execute", exec, async () => ({ kind: "allow" }));
-  h.fire("agent/inbox/inserted", {
-    agent: h.parent,
-    message: settlementNotice("child-1", "notice-1"),
-  });
-  assert.equal(
-    ledger.pendingCount("parent-1"),
-    0,
-    "the host notice already delivered the settlement",
-  );
-
-  const value = { results: [{ sessionId: "child-1" }], running: [] };
-  await h.fire("tools/post-execute", exec, { isError: false, value }, async () => ({
-    kind: "accept",
-    value,
-  }));
-  assert.deepEqual(
-    h.removed,
-    ["notice-1"],
-    "the read result is the harvest; the duplicate notice is gone",
-  );
-});
-
-test("a read that does not return the child leaves its notice in the inbox", async () => {
-  const ledger = ledgerFor("read-timeout");
-  const h = harness();
-  const exec = {
-    name: "subagent_read",
-    callId: "call-1",
-    agent: h.parent,
-    arguments: { subagent_ids: ["child-1"] },
-  };
-  await h.fire("tools/pre-execute", exec, async () => ({ kind: "allow" }));
-  h.fire("agent/inbox/inserted", {
-    agent: h.parent,
-    message: settlementNotice("child-1", "notice-1"),
-  });
-
-  const value = {
-    results: [],
-    running: ["child-1"],
-    pending: [{ sessionId: "child-1" }],
-    stalled: false,
-    timedOut: true,
-  };
-  await h.fire("tools/post-execute", exec, { isError: false, value }, async () => ({
-    kind: "accept",
-    value,
-  }));
-  assert.deepEqual(h.removed, [], "a timed-out read must not swallow the notice");
-  assert.equal(ledger.pendingCount("parent-1"), 0, "the notice is delivered and needs no fallback");
 });
 
 test("a delivered host notice also suppresses the lifecycle-edge fallback", async () => {

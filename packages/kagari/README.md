@@ -138,26 +138,26 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 - **会话复用优先**：同一 workspace 的后续任务，优先 `send_message` 复用已结算的会话。
 - **中断是唯一的带外动作**：消息在步边界消费，`interrupt_agent` 立即生效且会话仍可寻址。
 
-等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`subagent` 仍立即返回，`subagent_read` 仍是显式调用。
+等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`subagent` 仍立即返回，`wait_agent` 仍是显式调用。
 
-长等待工具在 Web 里显示 elapsed：`wait_for` / `subagent_read` 由 KAGARI client toolview 渲染，`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
+长等待工具在 Web 里显示 elapsed：`wait_for` / `wait_agent` 由 KAGARI client toolview 渲染，`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
 
-`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`subagent_read` 的默认和上限为 600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
+`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
 
-DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则作为 `kagari-discipline` 的条件段落。根会话开启 Team 时，这段规则和普通调度纪律一起组装，并覆盖 base bundle 的通用 Team 提示；Team 关闭时整段不出现。规则使用 kagari 的 `subagent` / `send_message` / `subagent_read` / `interrupt_agent` / `list_agents` 工具面——与 DSH 原生词汇一致。
+DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则作为 `kagari-discipline` 的条件段落。根会话开启 Team 时，这段规则和普通调度纪律一起组装，并覆盖 base bundle 的通用 Team 提示；Team 关闭时整段不出现。规则使用 kagari 的 `subagent` / `send_message` / `wait_agent` / `interrupt_agent` / `list_agents` 工具面——与 DSH 原生词汇一致。
 
 两者职责不重叠：
 
 - KAGARI 负责子会话生命周期、结算送达和结果收割。
 - Team 负责任务的 owner、依赖、状态和共享视图。
-- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `subagent_read` / `wait_for`。
+- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `wait_agent` / `wait_for`。
 - Team 假设成员共享工作目录；KAGARI 允许不同 `cwd` 或 AgentPort 远端会话，`writeScopes` 仍只是提示，不是文件锁。
 - `worklog.md` 仍是 append-only 的长期审计；任务板是实时协调视图，不替代 worklog。
 - compaction 会通过 `kagari-team-compaction` 把 active tasks 注入摘要；压缩后仍应调用 `team_task_list` 读取最新 revision。
 
-Lead 用 `subagent({ task_id })` 绑定一个 ready 且无人拥有的任务；KAGARI 校验后创建 child，并把任务 reassign 给该 child。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与收割，Team 只负责分工和进度；任务完成后仍用 `subagent_read` 取结果。
+Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_task_update(reassign)` 绑定；两步之间的窗口由纪律与回合守卫兜住。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与等待，Team 只负责分工和进度；子会话的原话随 settlement notice 到达。
 
 ## 随包技能
 
@@ -182,7 +182,7 @@ Lead 用 `subagent({ task_id })` 绑定一个 ready 且无人拥有的任务；K
 - 调用方只选 role 或 model alias，从不选 backend：alias 钉死 backend、产品模型与 effort，`subagent` 回报解析后的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
 - 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色的渲染不变：它经 AgentPort 运行信封的 `systemPrompt` / `appendSystemPrompt` 传递，`channel: system` 对 external 仍被拒绝，因为外部子会话自己的 system prompt 不能被替换。
-- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`subagent_read` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
+- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`wait_agent` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
 - 复杂或高风险变更不接受单模型批准：两塔并行、互不通气，收集后取并集与最严格结论；分歧本身是一条 finding。
 
 ## 安装
