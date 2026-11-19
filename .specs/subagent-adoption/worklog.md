@@ -118,3 +118,9 @@
 ## 2026-11-19 10:21 教训：watch 的存在理由被我自己说岔了
 
 - 我先前把 `send_message` 重开 watch 说成「给账本兜底」，其实它还有一半是给心跳。删掉 wake 之后心跳也没有了，这段逻辑就彻底没有消费者——这也说明「先删 wake 再评估 control」的顺序是对的。
+
+## 2026-11-19 10:32 收尾：派发工具去掉 images
+
+- `subagent` 去掉 `images` 参数、`imageBlocks` 读取器、`MAX_IMAGES` / `IMAGE_TYPES` / `optionalStringList`；导入的 `node:fs/promises` 与 `node:path` 三个符号随之删除。
+- 派发工具从 1,050 行降到 645 行；文件头注释里「wait_agent 取原文」的旧说法改成「notice 是唯一内容通道，wait_agent 只回状态」。
+- 证据：`spawn.test.mjs` 48 pass；整套 328 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；`oxlint` 该文件 0 warning。

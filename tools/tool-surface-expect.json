@@ -531,13 +531,6 @@
           "type": "string",
           "enum": ["spawn", "fork"],
           "description": "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it."
-        },
-        "images": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content."
         }
       },
       "required": []

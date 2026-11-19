@@ -5,10 +5,9 @@
  * runs as a managed activation, and the manager pushes one settlement notice
  * to the parent when the child reaches a final state. The same policy makes
  * the manager inject the parent session id and the `send_message` return
- * guidance into the child's prompt. `wait_agent` remains the explicit
- * harvest when the caller needs the child's verbatim closing text or must
- * block; external AgentPort children appear in the native catalog with their
- * catalog terminal fact and label.
+ * guidance into the child's prompt. The settlement notice is the only channel
+ * that carries the child's words; `wait_agent` reports status only. External
+ * AgentPort children appear in the native catalog with their label.
  *
  * A caller selects a role or a model alias; it never selects a backend. The
  * alias/role configuration resolves the backend, the product model id, and the
@@ -26,8 +25,6 @@
  * joined into the user message instead of a failed dispatch.
  */
 
-import { readFile } from "node:fs/promises";
-import { basename, extname, isAbsolute } from "node:path";
 import { briefAudit, setBrief } from "../lib/brief.js";
 import { setWaitByDefault } from "../lib/delegation.js";
 import { appendChildName } from "../lib/name.js";
@@ -49,15 +46,6 @@ export const inject = ["tools", "subagents", "agents", "sessionTitle"];
 const DEFAULT_MAX_DEPTH = 3;
 const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
 const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
-const MAX_IMAGES = 8;
-const IMAGE_TYPES = Object.freeze({
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-});
-
 /**
  * Validate the provider-family allowlist. The alias backend pins the family,
  * so this list only gates the native family: `agentport` keeps an
@@ -101,28 +89,6 @@ function loadAllowNative(raw) {
   return raw;
 }
 
-/**
- * Validate a caller allowlist argument. A missing argument stays missing; an
- * explicitly empty one is rejected because it would select zero tools or zero
- * images rather than inherit the configured default.
- * @param {string} field - argument name for diagnostics.
- * @param {unknown} raw - the caller value.
- * @returns {ReadonlyArray<string> | undefined}
- */
-function optionalStringList(field, raw) {
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(`subagent: "${field}" must be a non-empty array when provided`);
-  }
-  const values = [];
-  for (const value of raw) {
-    if (typeof value !== "string" || value.trim() === "") {
-      throw new Error(`subagent: "${field}" entries must be non-empty strings`);
-    }
-    values.push(value.trim());
-  }
-  return values;
-}
 
 /**
  * Registered provider names for diagnostics.
@@ -190,50 +156,6 @@ function resolveProvider(ctx, dispatch, requestedMode, policy) {
     );
   }
   return { providerName, provider, mode };
-}
-
-/**
- * Build prompt content blocks for external image inputs.
- *
- * Images reach an external child as ordinary prompt content, which is the
- * adapter-neutral path every product adapter already converts; there is no
- * per-call image channel in the AgentPort runtime envelope.
- * @param {object} ctx - plugin context.
- * @param {ReadonlyArray<string>} paths - absolute image paths.
- * @param {AbortSignal | undefined} signal - caller cancellation.
- * @returns {Promise<ReadonlyArray<object>>} image content blocks.
- */
-async function imageBlocks(ctx, paths, signal) {
-  if (paths.length > MAX_IMAGES) {
-    throw new Error(`subagent: at most ${MAX_IMAGES} images are supported`);
-  }
-  const attachments = typeof ctx.get === "function" ? ctx.get("attachments") : ctx.attachments;
-  const canSaveBatch = typeof attachments?.saveImages === "function";
-  if (attachments === undefined || (!canSaveBatch && typeof attachments.saveImage !== "function")) {
-    throw new Error('subagent: "images" requires the host attachment service');
-  }
-  const inputs = [];
-  for (const path of paths) {
-    if (!isAbsolute(path)) throw new Error(`subagent: image path "${path}" is not absolute`);
-    const mediaType = IMAGE_TYPES[extname(path).toLowerCase()];
-    if (mediaType === undefined) {
-      throw new Error(`subagent: unsupported image type "${path}"`);
-    }
-    signal?.throwIfAborted();
-    const data = await readFile(path).catch((error) => {
-      throw new Error(
-        `subagent: cannot read image "${path}": ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
-    signal?.throwIfAborted();
-    inputs.push({ data, mediaType, name: basename(path) });
-  }
-  // The batch entry enforces the deployment's count and byte limits; the
-  // per-image fallback keeps older hosts working.
-  const refs = canSaveBatch
-    ? await attachments.saveImages(inputs)
-    : await Promise.all(inputs.map((input) => attachments.saveImage(input)));
-  return refs.map((attachment) => ({ type: "image", attachment }));
 }
 
 /**
@@ -362,7 +284,6 @@ export function apply(ctx, config = {}) {
     description:
       "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text — that notice is the only channel for the child's words. " +
       "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
-      "Only `images` is per-call, and only for an external child: a child's tool and skill surface comes from its preset, so neither can be narrowed here. " +
       "Bind the Team task afterwards: create it first, then reassign it to the name this call returns (only the Team Lead may reassign), and complete it after collecting the child's settlement. " +
       "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — wait for both with `wait_agent`, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
@@ -401,12 +322,6 @@ export function apply(ctx, config = {}) {
           enum: ["spawn", "fork"],
           description:
             "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.",
-        },
-        images: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Absolute image paths for an external AgentPort child. Native children reject them. Images travel as prompt content.",
         },
       },
       required: [],
@@ -534,16 +449,10 @@ export function apply(ctx, config = {}) {
       if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
         throw new Error('subagent: "mode" must be "spawn" or "fork"');
       }
-      const images = optionalStringList("images", args.images);
       if (external && role !== undefined && role.channel === "system") {
         throw new Error(
           `subagent: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
             'give the role channel "appendSystem" or "user".',
-        );
-      }
-      if (!external && images !== undefined) {
-        throw new Error(
-          'subagent: "images" is external-only; the native provider does not accept image inputs',
         );
       }
       if (external && args.preset !== undefined) {
@@ -610,9 +519,6 @@ export function apply(ctx, config = {}) {
       let started;
       {
         const prompt = [{ type: "text", text: rendered === undefined ? promptText : rendered.prompt }];
-        if (external && images !== undefined) {
-          prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
-        }
         const request = {
           prompt,
           parent,
