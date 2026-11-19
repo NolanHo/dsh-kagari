@@ -174,14 +174,17 @@ function checkRetiredNames(captured) {
  * survive. The list is the client-side rendering contract, not a mirror of the
  * registry.
  */
-const CLIENT_TOOL_REFERENCES = ["subagent", "order_comment", "order_state"];
+const CLIENT_TOOL_REFERENCES = ["wait_for", "wait_agent"];
 
 function checkClientReferences() {
   const text = readFileSync(join(ROOT, CLIENT), "utf8");
   const problems = [];
+  // Tool views are keyed registrations, so the key is the client-side contract:
+  // a key naming a tool that no longer exists is dead UI, and dropping the key
+  // silently loses the row's timer.
   for (const name of CLIENT_TOOL_REFERENCES) {
-    if (!text.includes(`name === "${name}"`)) {
-      problems.push(`${CLIENT}: no longer matches tool "${name}", so its card is dropped`);
+    if (!text.includes(`key: "${name}"`)) {
+      problems.push(`${CLIENT}: no longer registers a tool view for "${name}"`);
     }
   }
   return problems;

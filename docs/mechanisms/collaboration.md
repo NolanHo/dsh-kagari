@@ -1,6 +1,6 @@
 # 协作与开发流程
 
-状态：已接受；2026-11-18 起，协作规则从技能层收进预设提示词，并由一份合并后的 `delivery` 技能承载形态；同日起派发补贴一张工单信封。
+状态：已接受；2026-11-18 起，协作规则从技能层收进预设提示词，并由一份合并后的 `delivery` 技能承载形态。2026-11-19：派发补贴的工单信封已撤销。
 
 ## 只有两层
 
@@ -26,13 +26,19 @@
 
 **为什么形态留在技能里**：brief 六字段、波次脚本、会诊流程这些东西一天用不到几次，但一用就要写满一屏。常驻层只留「什么时候用、用了必须承担什么」，形态按需加载。
 
-## 派发：工单是信封
+## 派发：工单已撤销（2026-11-19）
 
-一次派发带一张工单：`goal`、逐条带验证方式的 `acceptance`、`writeSet`、`risk`，子会话收到的第一段 prompt 是身份卡。闸门只有两道——**开单**（缺目标/验收/风险不派）与**交付**（无报告或 `complete` 却没有 `verification` 不算完成），审查数量由 `risk` 决定（`low` 1 / `normal` 2 / `high` 3，审查单自身豁免）。
+工单信封曾要求每次派发带 `goal` / `acceptance` / `writeSet` / `risk`，并有两道闸门。撤销的理由：`acceptance.verify` 只校验非空字符串、从不执行，所以「声明即执行」是空头承诺；真实使用中也没有出现依赖它的迹象。原设计记录保留在 `.agents/designs/20261118-work-order-contract.md` 与 `.specs/work-order/`。
 
-工单不是组织形态：`role` 仍然只是一段可复用的长 prompt 加执行默认值。组织形态是三条结构事实——派发权单点（只有根会话能 `subagent`、写任务板、发单）、交付契约（子代理输入订单、输出报告与环境效果）、计划面与执行面分离（任务板管「有哪些活」，工单管「这一趟谁去、怎么算完」）。
+取而代之的是三层各管一件事：
 
-存储是 kagari 自己的文件（`$DSH_HOME/kagari/orders/<sessionId>/`），因为预设插件无法追加宿主的 `plugin:` 记录。Web 的「工单」页签从本会话的工具流量重建订单，只读；子会话经订单文件发的评论要等一次 `order_list` 快照才会出现。
+| 层 | 谁 | 负责 |
+| --- | --- | --- |
+| 任务板 | 宿主 Agent Teams | 有哪些活、owner、依赖、进度（durable，跨压缩） |
+| 等待与收工 | `wait_agent` + 回合守卫 | 这一轮什么时候算结束 |
+| 派发 | `subagent` | persona + 后端路由 + 起 activation |
+
+绑定是两步：`team_task_create` → `subagent` → `team_task_update(reassign, owner: <返回的名字>)`，完成由 Lead 收割后 `complete`。
 
 ## 一次任务怎么流过这两层
 
@@ -44,7 +50,7 @@
   ├─ 宪法 · Carriers ───────── 内联 / 单发 spawn / 舰队 / 团队任务板？
   │                              判据：独立性、写集冲突、依赖链、跨轮存活、可视性
   │
-  ├─ 工单 · 派发契约 ───────── goal + 验收 + 写集 + risk；子会话先读身份卡
+  ├─ 派发 · role 路由 ─────── persona 自动拼接 + provider/model/effort
   │                              （跨会话/跨仓库 → 写成文件，prompt 只给路径）
   │
   ├─ discipline · 观测 ─────── 结算只到一次；list / peek / 心跳判活；不轮询；interrupt 回收
@@ -96,7 +102,7 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 | 原则、硬 Gate、载体判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`                | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
 | 调度机制、等待姿态、任务板驱动  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                  | 同上                                                                |
 | 交付形态、brief、波次、会诊     | `nolanho-harness` 的 `skills/delivery/`                                       | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
-| 工单字段、闸门、帖子、视图      | `packages/kagari/presets/kagari/plugins/orders/`、`packages/kagari/client.js` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
+| 等待状态、回合守卫             | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/`   | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
 | 开发流程与领域细则              | `nolanho-harness` 的 `skills/dev-sop/`                                        | 同上                                                                |
 
 宪法与技能正文都有测试锚点：改条款要同步改锚点，否则测试会红——这是刻意的，锚点表本身就是「这条规则还在」的台账。
@@ -105,6 +111,6 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 
 - **常驻层变大一倍**：宪法从 12 KB 涨到 17.6 KB，代价是每个会话（含子代理）多带一份；换来的是载体、审查、观测、语言、表达这些每轮都要用的判断不必再去加载技能。
 - **技能数量减少**：`combined-fleet` + `collective-intel` + `orchestration` 合并为 `delivery`；`expression` 折进宪法。少一层路由跳转，代价是 `delivery` 一份文件比原来单份大。
-- **工单只做信封**：它管承诺与状态，不管组织形态；角色分类、席位、编制这些说法都在评审中被删掉了，因为它们只是把「一段可复用 prompt」换了名字。
+- **派发不再带信封**：承诺与验收交给审查者读变更，组织状态交给任务板；工单那层被证明是空闸门，已撤销。
 - **写集不拦截**：`bash` 与外部 AgentPort 子会话都能绕过文件工具，所以越界靠交付时的 diff 记录暴露，由审查者判断。
 - **codex 与 dsh 分叉**：`rules/codex` 下的 AGENTS.md 独立维护，不再与 dsh 对拍；`orchestration`、`expression` 仍部署给 codex，dsh 不再部署。

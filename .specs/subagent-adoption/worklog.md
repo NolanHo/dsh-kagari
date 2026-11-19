@@ -62,3 +62,22 @@
 
 - 追加式记录会反复提到 worktree、生成物之类解析不了的路径；既不能改写历史，逐个加 allowlist 也是错的。
 - 改法：`tools/check-docs.mjs` 对 `worklog.md` 跳过 inline path 检查（与 ADR / SPEC / CHANGELOG 同类），链接仍然检查。原有那条 allowlist 条目随即删除。
+
+## 2026-11-19 09:50 阶段 3 落地：撤销工单，保留任务板
+
+- 删除 `plugins/orders/`（index 359 + lib 771 行）、`tests/orders.test.mjs`（776 行）、Web 的工单视图（client 277 行）与语言表。
+- `spawn` 里所有 order/task 装配一并删掉：参数 `order` / `order_id` / `task` / `task_id`、结果字段 `orderId` / `orderState` / `orderRevision` / `taskId` / `taskRevision` / `taskStatus`、回滚逻辑、身份卡注入、`baselineCommit`。
+- 派发描述改写：删掉「哪张单」的说法，改成「先建任务，再用返回的名字 reassign，收割后 complete」。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 397 pass / 0 fail；`node tools/check-repo.mjs` → **7 gates passed**（先 `pnpm build` 才有 `lib/`）。
+
+## 2026-11-19 09:51 事实：原生 control 会注册自己的 `wait_agent`，不能与我们并存
+
+- `packages/subagent/tool-subagent-control` 的 `src/index.ts` 注册 `send_message`、`interrupt_agent`、`list_agents`，`src/wait-agent.ts` 再注册 **`wait_agent`**。
+- 所以「控制面换回宿主原生」这一步会与我们的 `wait_agent` 撞名。结论：**不挂原生 control**，保留 kagari 的 control（它还带着 settlement 账本与 `list_agents` 的未收割列）。
+- 这条推翻了 spec 阶段 4 的一半，已写回 spec 的目标与阶段 4。
+
+## 2026-11-19 09:52 门禁连带：三个基线要一起改
+
+- `tools/assembly-expect.json`：行清单要按新组成改（`kagari-orders` 删、`kagari-read` → `kagari-agent-wait` + `kagari-turn-guard`）。
+- `tools/dsh-surface.json`：守卫监听了宿主事件，快照多了 `agent/turn-stopping`。
+- `tools/tool-surface-expect.json`：三个 `order_*` 工具消失后剩 10 个；客户端引用检查改成「toolview key 必须是已注册工具」（原来的 `name === "tool"` 分支随工单视图一起没了）。

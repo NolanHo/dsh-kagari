@@ -319,147 +319,6 @@
     }
   },
   {
-    "plugin": "kagari-orders",
-    "name": "order_comment",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "order_id": {
-          "type": "string"
-        },
-        "order_file": {
-          "type": "string",
-          "description": "Order file path from the identity card (children only)."
-        },
-        "kind": {
-          "type": "string",
-          "enum": ["note", "question", "answer"]
-        },
-        "body": {
-          "type": "string"
-        }
-      },
-      "required": ["kind", "body"]
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "orderId": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string"
-        },
-        "comments": {
-          "type": "integer"
-        }
-      }
-    }
-  },
-  {
-    "plugin": "kagari-orders",
-    "name": "order_list",
-    "parameters": {
-      "type": "object",
-      "properties": {},
-      "required": []
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "orders": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string"
-              },
-              "risk": {
-                "type": "string"
-              },
-              "goal": {
-                "type": "string"
-              },
-              "summary": {
-                "type": "string"
-              },
-              "unread": {
-                "type": "integer"
-              },
-              "acceptance": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "verdict": {
-                "type": "string"
-              },
-              "comments": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "kind": {
-                      "type": "string"
-                    },
-                    "body": {
-                      "type": "string"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  },
-  {
-    "plugin": "kagari-orders",
-    "name": "order_state",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "order_id": {
-          "type": "string"
-        },
-        "order_file": {
-          "type": "string",
-          "description": "Order file path from the identity card (children only)."
-        },
-        "action": {
-          "type": "string",
-          "enum": ["abort", "block", "unblock"]
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": ["order_id", "action"]
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "orderId": {
-          "type": "string"
-        },
-        "state": {
-          "type": "string"
-        }
-      }
-    }
-  },
-  {
     "plugin": "kagari-runner",
     "name": "python",
     "parameters": {
@@ -648,65 +507,9 @@
     "parameters": {
       "type": "object",
       "properties": {
-        "order": {
-          "type": "object",
-          "description": "Inline work order for this dispatch: goal, acceptance (each with an executable verify), writeSet, risk. Created, dispatched, and recorded in one call.",
-          "properties": {
-            "goal": {
-              "type": "string",
-              "description": "One sentence with the done criterion."
-            },
-            "acceptance": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "claim": {
-                    "type": "string"
-                  },
-                  "verify": {
-                    "type": "object",
-                    "properties": {
-                      "kind": {
-                        "type": "string",
-                        "enum": ["command", "grep", "diff", "repro"]
-                      },
-                      "spec": {
-                        "type": "string"
-                      }
-                    }
-                  }
-                }
-              }
-            },
-            "writeSet": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Allowed path prefixes; [] means read-only work."
-            },
-            "risk": {
-              "type": "string",
-              "enum": ["low", "normal", "high"]
-            },
-            "taskId": {
-              "type": "string",
-              "description": "Optional Team task this order advances."
-            },
-            "reviews": {
-              "type": "string",
-              "description": "When this order reviews another order, that order's id."
-            }
-          }
-        },
-        "order_id": {
-          "type": "string",
-          "description": "Existing open work order in this session; the child is dispatched against it."
-        },
         "prompt": {
           "type": "string",
-          "description": "First user message for the child. Optional when an order supplies the goal."
+          "description": "First user message for the child. Role personas are prepended by the tool."
         },
         "role": {
           "type": "string",
@@ -731,34 +534,6 @@
         "cwd": {
           "type": "string",
           "description": "Absolute working directory for the child."
-        },
-        "task": {
-          "type": "object",
-          "description": "Create a Team task for this dispatch in the same call: subject, description, optional writeScopes and blockedBy. Requires Agent Teams; mutually exclusive with task_id.",
-          "properties": {
-            "subject": {
-              "type": "string"
-            },
-            "description": {
-              "type": "string"
-            },
-            "writeScopes": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "blockedBy": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          }
-        },
-        "task_id": {
-          "type": "string",
-          "description": "Optional Team task id. Requires Agent Teams enabled for the root session; the task must be ready and unowned, and only the Team Lead can bind it."
         },
         "mode": {
           "type": "string",
@@ -791,24 +566,6 @@
         },
         "messageId": {
           "type": "string"
-        },
-        "taskId": {
-          "type": "string"
-        },
-        "taskRevision": {
-          "type": "integer"
-        },
-        "taskStatus": {
-          "type": "string"
-        },
-        "orderId": {
-          "type": "string"
-        },
-        "orderState": {
-          "type": "string"
-        },
-        "orderRevision": {
-          "type": "integer"
         },
         "backend": {
           "type": "string"

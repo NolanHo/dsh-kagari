@@ -42,14 +42,6 @@ import {
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
-import {
-  dispatch as dispatchOrder,
-  orderTemplate,
-  renderCard,
-  transition,
-  validateOrderInput,
-} from "../orders/lib/order.js";
-import { createOrderStore } from "../orders/lib/store.js";
 
 export const name = "kagari-spawn";
 
@@ -345,23 +337,6 @@ function prepareTeamTask(ctx, parent, taskId) {
   return { teams, task };
 }
 
-/**
- * The commit a dispatch starts from, so delivery can diff against it.
- * @param {string | undefined} cwd
- * @returns {string | undefined}
- */
-function baselineCommit(cwd) {
-  if (typeof cwd !== "string" || cwd === "") return undefined;
-  try {
-    return execFileSync("git", ["-C", cwd, "rev-parse", "HEAD"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return undefined;
-  }
-}
-
 export function apply(ctx, config = {}) {
   const catalog = loadModelCatalog(config.models);
   if (
@@ -411,70 +386,23 @@ export function apply(ctx, config = {}) {
     throw new Error('kagari-spawn: "delegation" must be an object');
   }
   if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault);
-  const orders = config.orders ?? {};
-  if (orders === null || typeof orders !== "object" || Array.isArray(orders)) {
-    throw new Error('kagari-spawn: "orders" must be an object');
-  }
-  const ordersRequired = orders.required !== false;
-  const ordersBase =
-    typeof orders.base === "string" && orders.base.trim() !== "" ? orders.base.trim() : undefined;
 
   ctx.tools.register({
     name: "subagent",
     description:
-      "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text. Use subagent_read when you need the child's verbatim terminal fact or must block; external AgentPort children appear in the native catalog with their label and terminal fact. " +
+      "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text — that notice is the only channel for the child's words. " +
       "Select a role (the normal selection) or a model alias override; both resolve the backend, product model, and reasoning effort from configuration, and the result reports that backend and model tuple. The backend decides the provider: an internal alias uses the host native provider (spawn, or fork when mode is fork), and an external alias uses its registered AgentPort adapter. " +
       "Only `images` is per-call, and only for an external child: a child's tool and skill surface comes from its preset, so neither can be narrowed here. " +
-      "When Agent Teams is enabled, pass `task_id` to bind a ready, unowned Team task to the new child; only the Team Lead may bind, and the task is reassigned to the child before spawn returns. Task completion is still explicit: use team_task_update after collecting the child's result. " +
-      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — collect both with subagent_read, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
+      "Bind the Team task afterwards: create it first, then reassign it to the name this call returns (only the Team Lead may reassign), and complete it after collecting the child's settlement. " +
+      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — wait for both with `wait_agent`, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
     parameters: {
       type: "object",
       properties: {
-        order: {
-          type: "object",
-          description:
-            "Inline work order for this dispatch: goal, acceptance (each with an executable verify), writeSet, risk. Created, dispatched, and recorded in one call.",
-          properties: {
-            goal: { type: "string", description: "One sentence with the done criterion." },
-            acceptance: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  claim: { type: "string" },
-                  verify: {
-                    type: "object",
-                    properties: {
-                      kind: { type: "string", enum: ["command", "grep", "diff", "repro"] },
-                      spec: { type: "string" },
-                    },
-                  },
-                },
-              },
-            },
-            writeSet: {
-              type: "array",
-              items: { type: "string" },
-              description: "Allowed path prefixes; [] means read-only work.",
-            },
-            risk: { type: "string", enum: ["low", "normal", "high"] },
-            taskId: { type: "string", description: "Optional Team task this order advances." },
-            reviews: {
-              type: "string",
-              description: "When this order reviews another order, that order's id.",
-            },
-          },
-        },
-        order_id: {
-          type: "string",
-          description:
-            "Existing open work order in this session; the child is dispatched against it.",
-        },
         prompt: {
           type: "string",
           description:
-            "First user message for the child. Optional when an order supplies the goal.",
+            "First user message for the child. Role personas are prepended by the tool.",
         },
         role: {
           type: "string",
@@ -498,22 +426,6 @@ export function apply(ctx, config = {}) {
             "Configured model alias override. It must resolve to the same backend as the role and, when the role declares allowedModels, be one of its listed aliases; with no role, an external alias routes to its AgentPort provider. There is no backend parameter: configuration owns the backend.",
         },
         cwd: { type: "string", description: "Absolute working directory for the child." },
-        task: {
-          type: "object",
-          description:
-            "Create a Team task for this dispatch in the same call: subject, description, optional writeScopes and blockedBy. Requires Agent Teams; mutually exclusive with task_id.",
-          properties: {
-            subject: { type: "string" },
-            description: { type: "string" },
-            writeScopes: { type: "array", items: { type: "string" } },
-            blockedBy: { type: "array", items: { type: "string" } },
-          },
-        },
-        task_id: {
-          type: "string",
-          description:
-            "Optional Team task id. Requires Agent Teams enabled for the root session; the task must be ready and unowned, and only the Team Lead can bind it.",
-        },
         mode: {
           type: "string",
           enum: ["spawn", "fork"],
@@ -539,12 +451,6 @@ export function apply(ctx, config = {}) {
           external: { type: "boolean" },
           name: { type: "string" },
           messageId: { type: "string" },
-          taskId: { type: "string" },
-          taskRevision: { type: "integer" },
-          taskStatus: { type: "string" },
-          orderId: { type: "string" },
-          orderState: { type: "string" },
-          orderRevision: { type: "integer" },
           backend: { type: "string" },
           model: { type: "string" },
           reasoningEffort: { type: "string" },
@@ -637,96 +543,11 @@ export function apply(ctx, config = {}) {
       if (isReviewChild(parent.id)) {
         throw new Error("subagent: the goal reviewer is read-only and cannot spawn children");
       }
-      const orderStore = createOrderStore({
-        sessionId: parent.id,
-        ...(ordersBase === undefined ? {} : { base: ordersBase }),
-      });
-      const requestedOrderId =
-        typeof args.order_id === "string" && args.order_id.trim() !== ""
-          ? args.order_id.trim()
-          : undefined;
-      if (args.order_id !== undefined && requestedOrderId === undefined) {
-        throw new Error('subagent: "order_id" must be a non-empty string when provided');
-      }
-      if (args.order !== undefined && requestedOrderId !== undefined) {
-        throw new Error('subagent: give "order" or "order_id", not both');
-      }
-      if (args.order !== undefined) {
-        const check = validateOrderInput(args.order);
-        if (!check.ok) throw new Error(`subagent: invalid order — ${check.errors.join("; ")}`);
-      }
-      let existingOrder;
-      if (requestedOrderId !== undefined) {
-        existingOrder = await orderStore.get(requestedOrderId);
-        if (existingOrder === undefined) {
-          throw new Error(`subagent: order "${requestedOrderId}" not found in this session`);
-        }
-        if (existingOrder.state !== "open") {
-          throw new Error(
-            `subagent: order "${requestedOrderId}" is ${existingOrder.state}; only an open order can be dispatched`,
-          );
-        }
-      }
-      const orderInput = args.order ?? existingOrder;
-      if (orderInput === undefined && ordersRequired) throw new Error(orderTemplate());
       const promptText =
-        typeof args.prompt === "string" && args.prompt.trim() !== ""
-          ? args.prompt
-          : orderInput?.goal;
-      if (typeof promptText !== "string" || promptText.trim() === "") {
-        throw new Error("subagent requires a non-empty prompt or an order with a goal");
+        typeof args.prompt === "string" && args.prompt.trim() !== "" ? args.prompt : undefined;
+      if (promptText === undefined) {
+        throw new Error("subagent requires a non-empty prompt");
       }
-      const taskId =
-        typeof args.task_id === "string" && args.task_id.trim() !== ""
-          ? args.task_id.trim()
-          : undefined;
-      if (args.task_id !== undefined && taskId === undefined) {
-        throw new Error('subagent: "task_id" must be a non-empty string when provided');
-      }
-      let createdTaskRecord;
-      let teamTask = taskId === undefined ? undefined : prepareTeamTask(ctx, parent, taskId);
-      if (args.task !== undefined) {
-        if (taskId !== undefined) throw new Error('subagent: give "task" or "task_id", not both');
-        if (typeof args.task.subject !== "string" || args.task.subject.trim() === "") {
-          throw new Error('subagent: "task.subject" must be a non-empty string');
-        }
-        const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : ctx.agentTeams;
-        if (teams === undefined || teams === null) {
-          throw new Error('subagent: "task" requires Agent Teams in this profile');
-        }
-        const created = await teams.createTask(parent, {
-          subject: args.task.subject,
-          description: typeof args.task.description === "string" ? args.task.description : "",
-          ...(Array.isArray(args.task.writeScopes) ? { writeScopes: args.task.writeScopes } : {}),
-          ...(Array.isArray(args.task.blockedBy) ? { blockedBy: args.task.blockedBy } : {}),
-        });
-        teamTask = { teams, task: created };
-        createdTaskRecord = { teams, task: created };
-      }
-      const boundTaskId = teamTask?.task?.id;
-      // A dispatch that created its own task and order must leave neither behind
-      // when the child cannot start: the spec's atomicity clause.
-      let createdOrderId;
-      const rollbackDispatch = async () => {
-        if (createdTaskRecord !== undefined) {
-          try {
-            await createdTaskRecord.teams.updateTask(parent, {
-              taskId: createdTaskRecord.task.id,
-              expectedRevision: createdTaskRecord.task.revision,
-              action: "delete",
-            });
-          } catch (error) {
-            ctx.logger?.warn?.("kagari-spawn: task rollback failed", error);
-          }
-        }
-        if (createdOrderId !== undefined) {
-          try {
-            await orderStore.transition(createdOrderId, "aborted");
-          } catch (error) {
-            ctx.logger?.warn?.("kagari-spawn: order rollback failed", error);
-          }
-        }
-      };
       const role = args.role === undefined ? undefined : roles.get(args.role);
       if (args.role !== undefined && role === undefined) {
         const available = [...roles.keys()].join(", ");
@@ -816,52 +637,9 @@ export function apply(ctx, config = {}) {
           : dispatch.entry === undefined
             ? undefined
             : internalModelOptions(dispatch.entry, dispatch.reasoningEffort);
-      let order;
       let started;
       try {
-        order =
-          orderInput === undefined
-            ? undefined
-            : existingOrder !== undefined
-              ? existingOrder
-              : await orderStore.create(
-                  {
-                    ...orderInput,
-                    ...(orderInput.taskId === undefined && boundTaskId !== undefined
-                      ? { taskId: boundTaskId }
-                      : {}),
-                  },
-                  {
-                    base: baselineCommit(selectedCwd),
-                    cwd: selectedCwd,
-                    parent: parent.id,
-                    ...(typeof args.role === "string" ? { role: args.role } : {}),
-                    ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-                  },
-                );
-        if (existingOrder === undefined && order !== undefined) createdOrderId = order.id;
-        if (
-          existingOrder !== undefined &&
-          boundTaskId !== undefined &&
-          existingOrder.taskId === undefined &&
-          order !== undefined
-        ) {
-          await orderStore.update(order.id, (current) => ({ ...current, taskId: boundTaskId }));
-          order.taskId = boundTaskId;
-        }
-        const card =
-          order === undefined
-            ? undefined
-            : renderCard(order, {
-                ...(typeof args.role === "string" ? { role: args.role } : {}),
-                ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),
-                ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
-                file: `${orderStore.dir}/${order.id}.json`,
-              });
-        const prompt = [
-          ...(card === undefined ? [] : [{ type: "text", text: card }]),
-          { type: "text", text: rendered.prompt },
-        ];
+        const prompt = [{ type: "text", text: rendered === undefined ? promptText : rendered.prompt }];
         if (external && images !== undefined) {
           prompt.push(...(await imageBlocks(ctx, images, exec.signal)));
         }
@@ -887,7 +665,6 @@ export function apply(ctx, config = {}) {
           delivery: "parent",
         });
       } catch (error) {
-        await rollbackDispatch();
         throw error;
       }
       // The manager owns settlement notification through parent delivery; the
@@ -918,53 +695,10 @@ export function apply(ctx, config = {}) {
           ? undefined
           : appendChildName(ctx, ctx.agents.get(started.childId), childName);
       const reportedName = external ? childName : persistedName;
-      // The order moves to `working` only after the child exists: a failed
-      // dispatch leaves it `open` so the caller can fix the brief and retry.
-      let dispatchedOrder;
-      if (order !== undefined) {
-        try {
-          dispatchedOrder = await orderStore.update(order.id, (current) =>
-            dispatchOrder(transition(current, "working"), started.childId),
-          );
-        } catch (error) {
-          ctx.logger?.warn?.("kagari-spawn: order transition failed after dispatch", error);
-        }
-      }
-      let assignedTask;
-      if (teamTask !== undefined) {
-        try {
-          assignedTask = await teamTask.teams.updateTask(parent, {
-            taskId: teamTask.task.id,
-            expectedRevision: teamTask.task.revision,
-            action: "reassign",
-            owner: started.childId,
-          });
-        } catch (error) {
-          throw new Error(
-            `subagent: child ${started.childId} started but Team task "${taskId}" assignment failed: ` +
-              (error instanceof Error ? error.message : String(error)),
-            { cause: error },
-          );
-        }
-      }
       return {
         childId: started.childId,
         external,
-        ...(assignedTask === undefined
-          ? {}
-          : {
-              taskId: assignedTask.id,
-              taskRevision: assignedTask.revision,
-              taskStatus: assignedTask.status,
-            }),
         ...(reportedName === undefined ? {} : { name: reportedName }),
-        ...(dispatchedOrder === undefined
-          ? {}
-          : {
-              orderId: dispatchedOrder.id,
-              orderState: dispatchedOrder.state,
-              orderRevision: dispatchedOrder.revision,
-            }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
         backend: dispatch.backend,
         ...(dispatch.entry === undefined ? {} : { model: dispatch.entry.model }),

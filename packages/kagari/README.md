@@ -169,29 +169,13 @@ Lead 用 `subagent({ task_id })` 绑定一个 ready 且无人拥有的任务；K
 
 新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——技能目录会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
 
-## 工单
+## 派发与任务板
 
-派发是一个信封，不是一段自由文本。`subagent` 接受 `order`（内联）或 `order_id`（已有），两者互斥；没有订单的派发会被拒绝，并回一句最小模板。
+派发是一次 `subagent` 调用：role 决定 persona 与后端，工具把 persona 拼在 prompt 前面，子会话结束时的结算 notice 带回它的原话。工单信封已撤销（2026-11-19）——它要求「声明即执行」，而 `acceptance.verify` 从未被执行过，留着只会给出一张看起来很严的假闸门。
 
-最小字段：`goal`、`acceptance`（每条带可执行的 `verify`：`command` / `grep` / `diff` / `repro`）、`writeSet`（空数组表示只读）、`risk`（`low` / `normal` / `high`，决定要几张独立审查）。
+组织状态交给宿主 Agent Teams，绑定分两步：先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_task_update(reassign)`；完成由 Lead 在收到结算后 `complete`。两步之间的窗口由纪律文本（派完立刻 reassign）与回合守卫（父会话带着在途子代理收不了工）共同兜住。
 
-子会话收到的第一段 prompt 是身份卡：订单号与 revision、解析后的 role 与 model、目标、逐条验收、可写前缀、上下游、`taskId`、上报口、未读评论数，以及必须回报的 `{"status","commit","verification","open","decisions"}`。
-
-工具面：
-
-| 工具                     | 用途                                                                 |
-| ------------------------ | -------------------------------------------------------------------- |
-| `subagent({ order })`    | 一次完成建单、派发、身份卡注入                                       |
-| `subagent({ order_id })` | 派发一张已存在的 `open` 订单                                         |
-| `order_list`             | 本会话订单、状态、最近评论、未读数                                   |
-| `order_comment`          | 追加 `note` / `question` / `answer`；子会话用身份卡里的 `order_file` |
-| `order_state`            | 派发者 `abort` / `block` / `unblock`                                 |
-
-状态只有五个：`open`、`working`、`blocked`、`done`、`aborted`。闸门只有两道：派发前校验订单，结算时校验报告——无报告、或 `complete` 却没有 `verification`，订单留在 `working` 并记一条 `event`。`risk` 决定审查数量：`low` 不需要独立审查，`normal` 两轴，`high` 再加一个读不到两轴结论的证伪席；最后一张审查单落地时被审订单自动完成。
-
-存储是 kagari 自己的：`$DSH_HOME/kagari/orders/<sessionId>/<orderId>.json`，一单一文件、原子写。预设插件无法追加宿主的 `plugin:` 记录（宿主的 session 包不在本仓库的依赖里，且调用方受限），所以订单不写进会话日志。Web 的「工单」视图因此从会话自己的工具流量重建订单，只读，不提供写入口。
-
-写集不做写入拦截：`bash` 与外部 AgentPort 子会话都能绕过文件工具，拦了只是看起来像闸门。越界靠交付时的 `git diff` 记录暴露，由审查者判断。
+等待只有一个工具：`wait_agent`，只回状态不回原文；`interrupt_agent` 是唯一带外动作。
 
 ## 审查与模型
 
