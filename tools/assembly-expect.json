@@ -23,6 +23,7 @@
       "tool-jobs",
       "tool-schedule",
       "skill-filesystem",
+      "kagari-skills",
       "tool-skill",
       "kagari-goal-prompt",
       "kagari-goal-review",
