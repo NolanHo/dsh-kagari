@@ -18,6 +18,7 @@ window.__ModuleLoader__.load({
     const WAIT_AGENT_LIMIT_MS = 3_600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
+    const COMPOSER_STYLE_ID = "kagari-composer-styles";
     const JOB_TOOL = "job_output";
 
     const zh = {
@@ -266,6 +267,156 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Compact the better-goal strip on phones: the collapsed strip keeps the
+     * phase, round chip and actions, while the objective text moves behind the
+     * existing chevron. The selector outranks the plugin's own container rules,
+     * which otherwise stack the objective and actions into two rows.
+     */
+    function installComposerStyles() {
+      if (typeof document === "undefined" || document.getElementById(COMPOSER_STYLE_ID) !== null) {
+        return () => {};
+      }
+      try {
+        const style = document.createElement("style");
+        style.id = COMPOSER_STYLE_ID;
+        style.textContent = [
+          "@media (max-width: 640px), (pointer: coarse) {",
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-bar{flex-wrap:nowrap;gap:6px;min-height:34px;padding:3px 4px 3px 8px}',
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-goalMain{flex:1 1 auto;flex-basis:auto;flex-direction:row;align-items:center;gap:6px;min-width:0}',
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-goalStatus{flex:0 1 auto;flex-wrap:nowrap;gap:6px;min-width:0}',
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-objective{flex:none;width:24px;min-height:24px;padding:0;justify-content:center}',
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-bar[data-expanded="false"] .dbg-objectiveText{display:none}',
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-actions{margin-left:0;gap:0}',
+          '.dbg-dock[data-goal-bar="dsh-better-goal"] .dbg-iconBtn{width:30px;height:30px;min-height:30px}',
+          "}",
+        ].join("");
+        document.head.append(style);
+        return () => style.remove();
+      } catch (error) {
+        console.warn(`kagari composer: style injection failed: ${String(error)}`);
+        return () => {};
+      }
+    }
+
+    /** Insert a line break without letting the composer submit its draft. */
+    function insertComposerLineBreak(input) {
+      try {
+        if (document.execCommand("insertLineBreak")) return;
+      } catch {
+        // Fall through to a range insertion when execCommand is unavailable.
+      }
+      const selection = document.getSelection?.();
+      if (selection === null || selection === undefined || selection.rangeCount === 0) return;
+      const range = selection.getRangeAt(0);
+      if (!input.contains(range.commonAncestorContainer)) return;
+      range.deleteContents();
+      const lineBreak = document.createElement("br");
+      range.insertNode(lineBreak);
+      range.setStartAfter(lineBreak);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try {
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch {
+        // A synthetic input event is only a reconciliation hint.
+      }
+    }
+
+    /** Click the composer's primary action unless it is the Stop button. */
+    function clickComposerSend(input) {
+      const card = input.closest("[data-composer-card]");
+      if (card === null) return;
+      const buttons = card.querySelectorAll("button");
+      const button = buttons[buttons.length - 1];
+      if (button === undefined || button.disabled) return;
+      if (button.hasAttribute("aria-haspopup")) return;
+      // The Stop control is the only primary action drawn with a square glyph.
+      if (button.querySelector("svg rect") !== null) return;
+      button.click();
+    }
+
+    /** Whether a visible command/mention/menu surface currently owns Enter. */
+    function hasOpenComposerMenu() {
+      if (typeof document.querySelectorAll !== "function") return false;
+      for (const menu of document.querySelectorAll('[role="listbox"],[role="menu"]')) {
+        const rect = menu.getBoundingClientRect?.();
+        if (rect !== undefined && rect.width > 0 && rect.height > 0) return true;
+      }
+      return false;
+    }
+
+    /**
+     * Composer keyboard policy: Enter inserts a line break, while Cmd/Ctrl+Enter
+     * sends. The capture listener runs before Lexical's composer keymap, so the
+     * Host's Enter submit and accelerated-steer gesture never fire. Mobile
+     * keyboards use the same path; the Send button stays the tap target.
+     */
+    function installComposerKeys() {
+      if (typeof document === "undefined" || typeof document.addEventListener !== "function") {
+        return () => {};
+      }
+      let composingUntil = 0;
+      const compositionTarget = (event) => event.target?.closest?.("[data-composer-input]");
+      const onCompositionStart = (event) => {
+        if (compositionTarget(event) !== null && compositionTarget(event) !== undefined) {
+          composingUntil = Number.POSITIVE_INFINITY;
+        }
+      };
+      const onCompositionEnd = (event) => {
+        if (compositionTarget(event) !== null && compositionTarget(event) !== undefined) {
+          composingUntil = Date.now() + 10;
+        }
+      };
+      const onKeyDown = (event) => {
+        if (event.key !== "Enter" || event.defaultPrevented) return;
+        const target = event.target;
+        if (target === null || target === undefined || typeof target.closest !== "function") return;
+        const input = target.closest("[data-composer-input]");
+        if (input === null || input.isConnected === false) return;
+        if (input.getAttribute("contenteditable") !== "true") return;
+        if (
+          event.isComposing ||
+          event.keyCode === 229 ||
+          input.hasAttribute("data-composer-composing") ||
+          Date.now() < composingUntil
+        )
+          return;
+        if (event.altKey || event.getModifierState?.("AltGraph")) return;
+        // Shift+Enter remains the Host's native line break.
+        if (event.shiftKey) return;
+        // An open command/mention/menu surface owns Enter's selection step.
+        if (hasOpenComposerMenu()) return;
+        if (event.metaKey || event.ctrlKey) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (!event.repeat) clickComposerSend(input);
+          return;
+        }
+        // Let the Host's keymap see Shift+Enter: its Enter handler then leaves
+        // the native line break alone instead of submitting the draft.
+        try {
+          Object.defineProperty(event, "shiftKey", { configurable: true, value: true });
+          // Lexical's keymap inserts the break for Shift+Enter; suppressing the
+          // browser default keeps that one break from being duplicated.
+          event.preventDefault();
+        } catch {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (!event.repeat) insertComposerLineBreak(input);
+        }
+      };
+      document.addEventListener("compositionstart", onCompositionStart, true);
+      document.addEventListener("compositionend", onCompositionEnd, true);
+      document.addEventListener("keydown", onKeyDown, true);
+      return () => {
+        document.removeEventListener("compositionstart", onCompositionStart, true);
+        document.removeEventListener("compositionend", onCompositionEnd, true);
+        document.removeEventListener("keydown", onKeyDown, true);
+      };
+    }
+
     /** Read the paired tool/call event from the Session's loaded window. */
     function findJobCall(sessions, sessionId, callId) {
       try {
@@ -507,6 +658,14 @@ window.__ModuleLoader__.load({
       inject: ["slots", "locale", "sessions"],
       apply(ctx) {
         installStyles();
+        ctx.effect(() => {
+          const disposeStyles = installComposerStyles();
+          const disposeKeys = installComposerKeys();
+          return () => {
+            disposeKeys();
+            disposeStyles();
+          };
+        }, "kagari: composer keyboard and mobile layout");
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
         ctx.slots.inject("tool.call.toolview", () =>
           ctx.slots.register({ name: "tool.call.toolview", key: "wait_for", locale: NS }, WaitRow),

@@ -118,6 +118,106 @@ function fakeElement(tag) {
   return element;
 }
 
+/** Minimal composer/document surface for the keyboard policy tests. */
+function fakeComposerDocument({ disabled = false, stop = false } = {}) {
+  const listeners = new Map();
+  const styles = [];
+  const commands = [];
+  let clicks = 0;
+  const button = {
+    disabled,
+    hasAttribute() {
+      return false;
+    },
+    querySelector(selector) {
+      return stop && selector === "svg rect" ? {} : null;
+    },
+    click() {
+      clicks += 1;
+    },
+  };
+  const card = {
+    querySelectorAll(selector) {
+      return selector === "button" ? [button] : [];
+    },
+  };
+  const input = {
+    isConnected: true,
+    getAttribute(name) {
+      return name === "contenteditable" ? "true" : null;
+    },
+    hasAttribute() {
+      return false;
+    },
+    closest(selector) {
+      if (selector === "[data-composer-input]") return input;
+      if (selector === "[data-composer-card]") return card;
+      return null;
+    },
+  };
+  const document = {
+    body: null,
+    head: {
+      append(style) {
+        styles.push(style);
+      },
+    },
+    getElementById() {
+      return null;
+    },
+    createElement(tag) {
+      return { tag, id: "", textContent: "", remove() {} };
+    },
+    addEventListener(type, listener) {
+      const entries = listeners.get(type) ?? [];
+      entries.push(listener);
+      listeners.set(type, entries);
+    },
+    removeEventListener(type, listener) {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((entry) => entry !== listener),
+      );
+    },
+    execCommand(command) {
+      commands.push(command);
+      return true;
+    },
+    getSelection() {
+      return { rangeCount: 0 };
+    },
+  };
+  return { document, input, button, listeners, styles, commands, clicks: () => clicks };
+}
+
+/** One keydown carrying the fields the composer policy reads. */
+function composerKey(overrides = {}) {
+  return {
+    key: "Enter",
+    keyCode: 13,
+    isComposing: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    defaultPrevented: false,
+    repeat: false,
+    prevented: false,
+    stopped: false,
+    getModifierState() {
+      return false;
+    },
+    preventDefault() {
+      this.defaultPrevented = true;
+      this.prevented = true;
+    },
+    stopImmediatePropagation() {
+      this.stopped = true;
+    },
+    ...overrides,
+  };
+}
+
 /** One live job_output row preserving the Host's disclosure header. */
 function fakeJobRow({ header = true, wait = true, timeout } = {}) {
   const session = fakeElement("section");
@@ -279,6 +379,93 @@ test("a wait_agent call counts a single id and shows the hourly ceiling", async 
   const timer = tree.children[0].children[2];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
   assert.match(rendered.children[0], /\/ 01:00:00$/);
+});
+
+/** Load the plugin against a fake composer document and return its keydown route. */
+async function loadComposer(options = {}) {
+  const fixture = fakeComposerDocument(options);
+  const { spec } = await loadClient({
+    document: fixture.document,
+    console: { warn() {} },
+  });
+  const plugin = spec.factory(() => React);
+  plugin.apply(fakeContext().ctx);
+  const keydown = fixture.listeners.get("keydown")?.[0];
+  assert.ok(keydown, "composer keydown listener registered");
+  return { ...fixture, keydown };
+}
+
+test("Enter leaves the draft and inserts a native line break", async () => {
+  const { input, keydown, commands, clicks } = await loadComposer();
+  const event = composerKey({ target: input });
+  keydown(event);
+
+  assert.equal(event.shiftKey, true, "keymap sees a line-break gesture");
+  assert.equal(event.prevented, true, "the browser's duplicate break is suppressed");
+  assert.equal(event.stopped, false, "the Host keymap still receives the event");
+  assert.deepEqual(commands, []);
+  assert.equal(clicks(), 0);
+});
+
+test("Cmd+Enter sends through the primary action instead of inserting a break", async () => {
+  const { input, keydown, commands, clicks, button } = await loadComposer();
+  const event = composerKey({ target: input, metaKey: true });
+  keydown(event);
+
+  assert.equal(event.prevented, true);
+  assert.equal(event.stopped, true);
+  assert.deepEqual(commands, []);
+  assert.equal(clicks(), 1);
+  assert.equal(button.disabled, false);
+});
+
+test("Ctrl+Enter shares the send gesture", async () => {
+  const { input, keydown, clicks } = await loadComposer();
+  const event = composerKey({ target: input, ctrlKey: true });
+  keydown(event);
+
+  assert.equal(event.prevented, true);
+  assert.equal(clicks(), 1);
+});
+
+test("the Stop action is not clicked by Cmd+Enter", async () => {
+  const { input, keydown, clicks } = await loadComposer({ stop: true });
+  const event = composerKey({ target: input, metaKey: true });
+  keydown(event);
+
+  assert.equal(event.prevented, true);
+  assert.equal(clicks(), 0);
+});
+
+test("Enter outside the composer and during IME composition passes through", async () => {
+  const { keydown } = await loadComposer();
+  const outside = composerKey({ target: { closest: () => null } });
+  keydown(outside);
+  assert.equal(outside.prevented, false);
+
+  const composing = await loadComposer();
+  const event = composerKey({ target: composing.input, isComposing: true });
+  composing.keydown(event);
+  assert.equal(event.prevented, false);
+});
+
+test("falls back to an inserted line break when the event cannot be retagged", async () => {
+  const { input, keydown, commands } = await loadComposer();
+  const event = composerKey({ target: input });
+  Object.defineProperty(event, "shiftKey", { configurable: false, value: false });
+  keydown(event);
+
+  assert.equal(event.prevented, true);
+  assert.equal(event.stopped, true);
+  assert.deepEqual(commands, ["insertLineBreak"]);
+});
+
+test("injects the compact mobile goal strip", async () => {
+  const { styles } = await loadComposer();
+  const style = styles.find((entry) => entry.id === "kagari-composer-styles");
+  assert.ok(style, "composer style injected");
+  assert.match(style.textContent, /data-goal-bar="dsh-better-goal"/);
+  assert.match(style.textContent, /data-expanded="false"\] \.dbg-objectiveText\{display:none\}/);
 });
 
 test("decorates job_output with the default one-minute limit", async () => {

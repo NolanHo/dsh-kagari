@@ -142,6 +142,8 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 长等待工具在 Web 里显示 elapsed：`wait_for` / `wait_agent` 由 KAGARI client toolview 渲染为标准工具行（前置图标，结果在行内展开），`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
 
+Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter 发送；两者不再分别对应 steer 和 follow，发送按钮与 Cmd/Ctrl+Enter 走同一条默认 follow（排队）路径。需要 steer 时在排队消息行上手动点插话发送。移动端的 GoalBar 收起时只保留阶段、轮次和动作，目标正文通过现有 chevron 展开，不再把操作挤到第二行。
+
 `job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
