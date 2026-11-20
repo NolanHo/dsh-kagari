@@ -607,6 +607,14 @@ fn interrupted_start_can_be_retried() {
 
 #[test]
 fn escaped_setsid_processes_are_terminated_after_settle() {
+    if std::process::Command::new("setsid")
+        .arg("true")
+        .status()
+        .map_or(true, |status| !status.success())
+    {
+        eprintln!("skipping: setsid is not available");
+        return;
+    }
     let s = Scratch::new("escape");
     // The background process gets its own session and would outlive the
     // supervisor's process group; the DSH_JOB_ID environment scan must catch it.
