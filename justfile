@@ -37,7 +37,7 @@ check:
     pnpm typecheck
 
 rust-test:
-    cd packages/shellout/runner-rs && cargo test
+    cd packages/shellout/runner-rs && cargo test -- --test-threads=1
 
 rust-build:
     cd packages/shellout/runner-rs && cargo build --release --bins

@@ -42,5 +42,5 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --manifest-path packages/shellout/runner-rs/Cargo.toml -- --check
-      - run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml
+      - run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
       - run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
