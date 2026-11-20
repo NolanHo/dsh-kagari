@@ -49,6 +49,18 @@
 
 两者都不需要改宿主代码。方案 1 的副作用是：确实需要长跑且必须等结果的调用（例如单次 `cargo test` 后马上看输出）会变成 job + 通知，调用方要么等通知、要么 `job_output(wait: true)`（kagari 侧上限 60s/次）。
 
+## 命令级 `timeout`：防御式包装，不是失败来源
+
+同一个 corpus 里还有一层：模型自己用 coreutils `timeout N cmd` 包命令，共 **217 次（2.4%）**。
+
+- 包装时长：20s×20、30s×26、180s×41、240s×13、280s×15、300s×15、600s×24、900s×18，最长 1800s；
+- 被包的对象：`pnpm` 69、`python` 42、`gh` 23、`curl` 19、`cargo` 17、`uv` 8、`node` 7、`git` 7；
+- 其中 **190 次（88%）管道到 `tail`/`head`**，而 shell 会把退出码换成管尾命令的——`timeout` 杀进程产生的 `[exit code: 124]` 因此被吞掉；只有 **42 次**用 `PIPESTATUS` / `pipefail` 把退出码取回来；
+- 实际发生：`[exit code: 124]` 记录到 **0 次**，结束时间落在包装 deadline ±2s 内的只有 1 次。也就是说这些包装基本是防御性冗余，而不是「必定超时」的来源；
+- 唯一像重试螺旋的是 4 组「同一条命令、包装时长变大」：120→180（×2）、300→360、600→1800。
+
+结论：命令级 `timeout` 是模型的自我保护手段，不是问题本身；真正把回合拖长的是上面那 461 次 `timeoutMs` 抬高。一个副作用值得知道——**管道会静默吞掉 deadline 信号**，除非显式 `PIPESTATUS`。
+
 ## 证据复现
 
 `/tmp/dsh-history/{scan,classify,others,jobs}.py`：解压 `~/.dsh/sessions/**/session.v4.jsonl.zstd`，按 `callId` 配对 `tool/call` 与 `tool/result`，统计 duration、`timeoutMs`、转后台与后续收割。
