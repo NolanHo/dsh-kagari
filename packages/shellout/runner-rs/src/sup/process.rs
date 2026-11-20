@@ -1,0 +1,704 @@
+//! Process mechanics: start identity, liveness, pipes, fork/exec and the
+//! supervisor's wait/deadline loop.
+//!
+//! The supervisor is a single thread.  It forks once from `sup start`, calls
+//! `setsid()` and ignores `SIGHUP`, redirects 0/1/2 to files, then forks the
+//! actual command.  The command gets its own process group (`setpgid(0, 0)`)
+//! so `kill <name>` can signal the whole tree with `kill(-pid, ...)`.
+//!
+//! Two pipes make startup deterministic:
+//! * `exec_status` carries the errno text of a failed `execve`; a clean EOF
+//!   means the command is executing.  The write end is `O_CLOEXEC`, so a
+//!   successful exec closes it automatically.
+//! * `ready` is written only after 0/1/2 point at the job files and the exec
+//!   outcome is known, so `sup start` never returns before the supervisor is
+//!   detached and never reports `started` for an instantly failing command.
+
+use std::ffi::{CStr, CString, OsStr, OsString};
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::{IntoRawFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::sup::fsutil;
+
+/// TERM -> KILL grace period.  Not specified by the design; 5 s keeps a
+/// well-behaved command from being SIGKILLed while still bounding `kill`.
+pub const KILL_GRACE_MS: u64 = 5_000;
+const WAIT_POLL: Duration = Duration::from_millis(25);
+
+/// Pre-built argv/environment inputs for the command.  Built before `fork` so
+/// the post-fork child only has to call `execv`.
+pub struct ExecSpec {
+    pub cwd: CString,
+    pub cmd: CString,
+    pub argv: Vec<CString>,
+    pub fallback_argv: Vec<CString>,
+}
+
+impl ExecSpec {
+    pub fn new(cwd: &OsStr, cmd_path: &Path, tail: &[OsString]) -> io::Result<Self> {
+        let cwd = CString::new(cwd.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cwd contains NUL"))?;
+        let cmd_text = cmd_path.as_os_str().as_bytes();
+        let cmd = CString::new(cmd_text)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+        let mut argv = Vec::with_capacity(tail.len() + 1);
+        argv.push(cmd.clone());
+        for arg in tail {
+            argv.push(CString::new(arg.as_bytes()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "argument contains NUL")
+            })?);
+        }
+        let mut fallback_argv = Vec::with_capacity(tail.len() + 2);
+        fallback_argv.push(CString::new("/bin/sh").expect("static string"));
+        fallback_argv.extend(argv.iter().cloned());
+        Ok(Self {
+            cwd,
+            cmd,
+            argv,
+            fallback_argv,
+        })
+    }
+}
+
+/// The part of a process identity used for pid-reuse detection.
+#[derive(Clone, Copy)]
+struct StartIdentity {
+    state: u8,
+    ticks: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn start_identity(pid: libc::pid_t) -> Option<StartIdentity> {
+    let data = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    // The command name is parenthesised and may itself contain spaces or
+    // parentheses, so field 3 starts after the *last* ')'.
+    let close = data.iter().rposition(|&byte| byte == b')')?;
+    let mut fields = data[close + 1..]
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    let state = *fields.next()?.first()?;
+    // Field 3 (state) was just consumed; field 22 (starttime) is the 19th
+    // remaining token.
+    let ticks = std::str::from_utf8(fields.nth(18)?).ok()?.parse().ok()?;
+    Some(StartIdentity { state, ticks })
+}
+
+#[cfg(target_os = "macos")]
+fn start_identity(pid: libc::pid_t) -> Option<StartIdentity> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    if read <= 0 {
+        return None;
+    }
+    // SZOMB == 5; libc does not expose the constant on all versions.
+    let state = if info.pbi_status == 5 { b'Z' } else { b'R' };
+    let ticks = info
+        .pbi_start_tvsec
+        .wrapping_mul(1_000_000)
+        .wrapping_add(info.pbi_start_tvusec);
+    Some(StartIdentity { state, ticks })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn start_identity(_pid: libc::pid_t) -> Option<StartIdentity> {
+    None
+}
+
+/// Start identity as stored in `jobs/<name>/start_ticks`.
+pub fn process_start_id(pid: libc::pid_t) -> Option<u64> {
+    start_identity(pid).map(|id| id.ticks)
+}
+
+/// A process is alive only when its pid still carries the recorded start
+/// identity.  Without an identity we return false: guessing from `kill(pid, 0)`
+/// would happily signal a recycled pid, which is exactly what A7 forbids.
+pub fn alive(pid: libc::pid_t, expected: Option<u64>) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let Some(expected) = expected else {
+        return false;
+    };
+    match start_identity(pid) {
+        Some(identity) => identity.state != b'Z' && identity.ticks == expected,
+        None => false,
+    }
+}
+
+/// Format a waitpid status as `<code>` or `signal:<NAME>`.
+fn status_text(status: libc::c_int) -> String {
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status).to_string()
+    } else if libc::WIFSIGNALED(status) {
+        format!("signal:{}", signal_name(libc::WTERMSIG(status)))
+    } else {
+        "signal:UNKNOWN".to_string()
+    }
+}
+
+pub fn signal_name(signal: libc::c_int) -> &'static str {
+    match signal {
+        libc::SIGHUP => "HUP",
+        libc::SIGINT => "INT",
+        libc::SIGQUIT => "QUIT",
+        libc::SIGILL => "ILL",
+        libc::SIGTRAP => "TRAP",
+        libc::SIGABRT => "ABRT",
+        libc::SIGBUS => "BUS",
+        libc::SIGFPE => "FPE",
+        libc::SIGKILL => "KILL",
+        libc::SIGUSR1 => "USR1",
+        libc::SIGSEGV => "SEGV",
+        libc::SIGUSR2 => "USR2",
+        libc::SIGPIPE => "PIPE",
+        libc::SIGALRM => "ALRM",
+        libc::SIGTERM => "TERM",
+        libc::SIGCHLD => "CHLD",
+        libc::SIGCONT => "CONT",
+        libc::SIGSTOP => "STOP",
+        libc::SIGTSTP => "TSTP",
+        libc::SIGTTIN => "TTIN",
+        libc::SIGTTOU => "TTOU",
+        libc::SIGURG => "URG",
+        libc::SIGXCPU => "XCPU",
+        libc::SIGXFSZ => "XFSZ",
+        libc::SIGVTALRM => "VTALRM",
+        libc::SIGPROF => "PROF",
+        libc::SIGWINCH => "WINCH",
+        #[cfg(target_os = "linux")]
+        libc::SIGSTKFLT => "STKFLT",
+        libc::SIGIO => "IO",
+        #[cfg(target_os = "linux")]
+        libc::SIGPWR => "PWR",
+        libc::SIGSYS => "SYS",
+        _ => "UNKNOWN",
+    }
+}
+
+/// Fork a pipe with both ends close-on-exec.
+pub fn pipe_cloexec() -> io::Result<(RawFd, RawFd)> {
+    let mut fds = [0 as libc::c_int; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for fd in fds {
+        set_cloexec(fd);
+    }
+    Ok((fds[0], fds[1]))
+}
+
+fn set_cloexec(fd: RawFd) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags >= 0 {
+            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+        }
+    }
+}
+
+pub fn close_fd(fd: RawFd) {
+    if fd >= 0 {
+        unsafe {
+            libc::close(fd);
+        }
+    }
+}
+
+unsafe fn write_fd(fd: RawFd, bytes: &[u8]) {
+    let mut off = 0;
+    while off < bytes.len() {
+        let written = unsafe {
+            libc::write(
+                fd,
+                bytes[off..].as_ptr() as *const libc::c_void,
+                bytes.len() - off,
+            )
+        };
+        if written <= 0 {
+            return;
+        }
+        off += written as usize;
+    }
+}
+
+unsafe fn read_fd_to_end(fd: RawFd) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        let read = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        if read == 0 {
+            break;
+        }
+        if read < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        out.extend_from_slice(&buf[..read as usize]);
+    }
+    out
+}
+
+fn report_failure(jobdir: &Path, ready: RawFd, message: &str) -> ! {
+    let _ = fsutil::write_atomic(jobdir, "state", b"failed\n");
+    let line = format!("err\t{message}\n");
+    unsafe {
+        write_fd(ready, line.as_bytes());
+        close_fd(ready);
+        libc::_exit(1);
+    }
+}
+
+fn open_append(path: &Path) -> io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)
+}
+
+fn open_stdin(jobdir: &Path) -> io::Result<fs::File> {
+    let input = jobdir.join("stdin");
+    if input.exists() {
+        fs::File::open(input)
+    } else {
+        fs::File::open("/dev/null")
+    }
+}
+
+fn dup2_checked(from: RawFd, to: RawFd) -> io::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    if unsafe { libc::dup2(from, to) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// First shebang token of `cmd`, used to name a missing interpreter.
+fn shebang_interpreter(cmd: &Path) -> Option<String> {
+    let mut data = Vec::new();
+    fs::File::open(cmd)
+        .ok()?
+        .take(512)
+        .read_to_end(&mut data)
+        .ok()?;
+    if !data.starts_with(b"#!") {
+        return None;
+    }
+    let line = data[2..].split(|&byte| byte == b'\n').next()?;
+    let token = line
+        .split(|byte| byte.is_ascii_whitespace())
+        .find(|token| !token.is_empty())?;
+    Some(String::from_utf8_lossy(token).into_owned())
+}
+
+fn describe_exec_error(record: &[u8], cmd: &Path) -> String {
+    let text = String::from_utf8_lossy(record);
+    let mut parts = text.trim().splitn(2, '\t');
+    let kind = parts.next().unwrap_or("exec");
+    let detail = parts.next().unwrap_or("");
+    match kind {
+        "enoent" => {
+            let missing = if detail.is_empty() {
+                shebang_interpreter(cmd).unwrap_or_else(|| cmd.display().to_string())
+            } else {
+                detail.to_string()
+            };
+            format!("phase: start, missing: {missing}")
+        }
+        "eacces" => {
+            // The caller maps the `phase: start` + `missing:` pair, so keep
+            // that shape and add the concrete permission fact afterwards.
+            let target = if detail.is_empty() {
+                cmd.display().to_string()
+            } else {
+                detail.to_string()
+            };
+            format!("phase: start, missing: {target} (permission denied)")
+        }
+        _ => format!("phase: start, error: exec failed ({detail})"),
+    }
+}
+
+/// Command side of the second fork.  Never returns.
+unsafe fn exec_command(spec: &ExecSpec, exec_status: RawFd) -> ! {
+    let mut argv: Vec<*const libc::c_char> = spec.argv.iter().map(|arg| arg.as_ptr()).collect();
+    argv.push(std::ptr::null());
+    unsafe {
+        libc::execv(spec.cmd.as_ptr(), argv.as_ptr());
+    }
+    let err = io::Error::last_os_error();
+    let errno = err.raw_os_error().unwrap_or(0);
+    if errno == libc::ENOEXEC {
+        // No shebang and not an ELF binary: behave like `sh script`.
+        let mut fallback: Vec<*const libc::c_char> =
+            spec.fallback_argv.iter().map(|arg| arg.as_ptr()).collect();
+        fallback.push(std::ptr::null());
+        unsafe {
+            libc::execv(fallback[0], fallback.as_ptr());
+        }
+    }
+    let errno = io::Error::last_os_error().raw_os_error().unwrap_or(errno);
+    let cmd = spec.cmd.to_string_lossy();
+    let (kind, detail) = if errno == libc::ENOENT {
+        let interpreter = shebang_interpreter(Path::new(&*cmd)).unwrap_or_else(|| cmd.to_string());
+        ("enoent", interpreter)
+    } else if errno == libc::EACCES {
+        let interpreter = shebang_interpreter(Path::new(&*cmd)).unwrap_or_else(|| cmd.to_string());
+        ("eacces", interpreter)
+    } else {
+        ("exec", format!("errno {errno}"))
+    };
+    let record = format!("{kind}\t{detail}\0");
+    unsafe {
+        write_fd(exec_status, record.as_bytes());
+        close_fd(exec_status);
+        libc::_exit(127);
+    }
+}
+
+fn baseline_environment(name: &str) {
+    // Must be read before clearenv: the child deliberately inherits nothing
+    // from the ssh session.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(home_from_passwd);
+    unsafe {
+        libc::clearenv();
+    }
+    let vars: [(&str, String); 9] = [
+        (
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
+        ),
+        ("HOME", home.to_string_lossy().into_owned()),
+        ("LANG", "C.UTF-8".to_string()),
+        ("LC_ALL", "C.UTF-8".to_string()),
+        ("TERM", "dumb".to_string()),
+        ("NO_COLOR", "1".to_string()),
+        ("PAGER", "cat".to_string()),
+        ("GIT_PAGER", "cat".to_string()),
+        ("DSH_JOB_ID", name.to_string()),
+    ];
+    for (key, value) in vars {
+        unsafe {
+            libc::setenv(
+                CString::new(key).unwrap().as_ptr(),
+                CString::new(value).unwrap().as_ptr(),
+                1,
+            );
+        }
+    }
+}
+
+fn home_from_passwd() -> PathBuf {
+    unsafe {
+        let entry = libc::getpwuid(libc::geteuid());
+        if entry.is_null() || (*entry).pw_dir.is_null() {
+            return PathBuf::from("/");
+        }
+        PathBuf::from(
+            CStr::from_ptr((*entry).pw_dir)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+/// Supervisor half of `start`.  Runs in the first child and never returns.
+///
+/// `ready` is written with `ok` only after the command is executing and all
+/// state files are on disk; the parent prints `started` from that.
+pub unsafe fn run_supervisor(
+    jobdir: &Path,
+    name: &str,
+    spec: &ExecSpec,
+    deadline_ms: u64,
+    ready: RawFd,
+    exec_read: RawFd,
+    exec_write: RawFd,
+) -> ! {
+    unsafe {
+        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        if libc::setsid() < 0 {
+            let err = io::Error::last_os_error();
+            report_failure(
+                jobdir,
+                ready,
+                &format!("phase: start, error: setsid failed: {err}"),
+            );
+        }
+        if libc::chdir(spec.cwd.as_ptr()) != 0 {
+            let err = io::Error::last_os_error();
+            report_failure(
+                jobdir,
+                ready,
+                &format!(
+                    "phase: start, error: cannot chdir to {}: {err}",
+                    spec.cwd.to_string_lossy()
+                ),
+            );
+        }
+    }
+
+    let stdin = open_stdin(jobdir);
+    let stdout = open_append(&jobdir.join("stdout"));
+    let stderr = open_append(&jobdir.join("stderr"));
+    let (stdin, stdout, stderr) = match (stdin, stdout, stderr) {
+        (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+        (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => {
+            report_failure(
+                jobdir,
+                ready,
+                &format!("phase: start, error: cannot open job files: {err}"),
+            );
+        }
+    };
+    let stdin_fd = stdin.into_raw_fd();
+    let stdout_fd = stdout.into_raw_fd();
+    let stderr_fd = stderr.into_raw_fd();
+    // Redirection must be complete before the parent is told `started`;
+    // otherwise the supervisor would hold the ssh channel's stdout open.
+    let redirect = (|| -> io::Result<()> {
+        dup2_checked(stdin_fd, 0)?;
+        dup2_checked(stdout_fd, 1)?;
+        dup2_checked(stderr_fd, 2)?;
+        Ok(())
+    })();
+    for fd in [stdin_fd, stdout_fd, stderr_fd] {
+        if fd > 2 {
+            close_fd(fd);
+        }
+    }
+    if let Err(err) = redirect {
+        report_failure(
+            jobdir,
+            ready,
+            &format!("phase: start, error: cannot redirect job streams: {err}"),
+        );
+    }
+
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        let err = io::Error::last_os_error();
+        report_failure(
+            jobdir,
+            ready,
+            &format!("phase: start, error: fork failed: {err}"),
+        );
+    }
+    if pid == 0 {
+        // Command.
+        unsafe {
+            libc::setpgid(0, 0);
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            close_fd(exec_read);
+            close_fd(ready);
+            baseline_environment(name);
+            exec_command(spec, exec_write);
+        }
+    }
+
+    // Supervisor.
+    close_fd(exec_write);
+    let failure = unsafe { read_fd_to_end(exec_read) };
+    close_fd(exec_read);
+    if !failure.is_empty() {
+        let message = describe_exec_error(&failure, Path::new(spec.cmd.to_string_lossy().as_ref()));
+        report_failure(jobdir, ready, &message);
+    }
+
+    let _ = fsutil::write_atomic(jobdir, "pid", format!("{pid}\n").as_bytes());
+    if let Some(ticks) = process_start_id(pid) {
+        let _ = fsutil::write_atomic(jobdir, "start_ticks", format!("{ticks}\n").as_bytes());
+    }
+    if fsutil::write_atomic(jobdir, "state", b"running\n").is_err() {
+        report_failure(
+            jobdir,
+            ready,
+            "phase: start, error: cannot write state file",
+        );
+    }
+    unsafe {
+        write_fd(ready, b"ok\n");
+        close_fd(ready);
+    }
+
+    supervise(jobdir, name, pid, deadline_ms)
+}
+
+/// Wait for the command, enforce the deadline and write `rc`/`state`.
+fn supervise(jobdir: &Path, name: &str, pid: libc::pid_t, deadline_ms: u64) -> ! {
+    let deadline = (deadline_ms > 0).then(|| Instant::now() + Duration::from_millis(deadline_ms));
+    let mut status: libc::c_int = 0;
+    let mut timed_out = false;
+    'wait: loop {
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if reaped == pid {
+            break;
+        }
+        if reaped < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ECHILD) {
+                // The child is gone but its status is unavailable (it should
+                // not happen when the supervisor is the parent).  Report the
+                // only fact we have rather than inventing success.
+                let _ = fsutil::write_atomic(jobdir, "rc", b"signal:UNKNOWN\n");
+                let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
+                unsafe { libc::_exit(0) };
+            }
+        }
+        if let Some(at) = deadline {
+            if !timed_out && Instant::now() >= at {
+                timed_out = true;
+                let _ = fsutil::write_atomic(jobdir, "timed_out", b"1\n");
+                signal_job(pid, libc::SIGTERM);
+                let grace = Instant::now();
+                loop {
+                    let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+                    if reaped == pid || reaped < 0 {
+                        break 'wait;
+                    }
+                    if grace.elapsed() >= Duration::from_millis(KILL_GRACE_MS) {
+                        signal_job(pid, libc::SIGKILL);
+                        unsafe {
+                            libc::waitpid(pid, &mut status, 0);
+                        }
+                        break 'wait;
+                    }
+                    std::thread::sleep(WAIT_POLL);
+                }
+            }
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+
+    // A deadline kill is reported as 124 regardless of which signal actually
+    // ended the command; a command that exits 124 itself gets no timed_out.
+    let rc = if timed_out {
+        "124".to_string()
+    } else {
+        status_text(status)
+    };
+    let _ = fsutil::write_atomic(jobdir, "rc", format!("{rc}\n").as_bytes());
+    let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
+    terminate_survivors(name);
+    unsafe { libc::_exit(0) }
+}
+
+/// Pids that still carry `DSH_JOB_ID=<name>` in their environment, excluding
+/// ourselves and init.  This is the backstop for a command that escaped its
+/// process group with `setsid` (A15).  Linux only; elsewhere the scan is a
+/// no-op.
+pub fn job_survivors(name: &str) -> Vec<libc::pid_t> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        return Vec::new();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let marker = format!("DSH_JOB_ID={name}");
+        let mut pids = Vec::new();
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return pids;
+        };
+        let self_pid = std::process::id() as libc::pid_t;
+        for entry in entries.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|text| text.parse::<libc::pid_t>().ok())
+            else {
+                continue;
+            };
+            if pid <= 1 || pid == self_pid {
+                continue;
+            }
+            let Ok(environ) = fs::read(format!("/proc/{pid}/environ")) else {
+                continue;
+            };
+            if environ
+                .split(|&byte| byte == 0)
+                .any(|item| item == marker.as_bytes())
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+}
+
+pub fn terminate_survivors(name: &str) {
+    for pid in job_survivors(name) {
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+}
+
+/// Signal the job's process group, falling back to the leader pid when
+/// `setpgid` did not take effect.  The fallback matters: a missed group lead
+/// would otherwise make the deadline timer unable to kill anything.
+fn signal_job(pid: libc::pid_t, signal: libc::c_int) {
+    let group = unsafe { libc::kill(-pid, signal) };
+    if group != 0 {
+        unsafe {
+            libc::kill(pid, signal);
+        }
+    }
+}
+
+fn job_running(pid: libc::pid_t) -> bool {
+    unsafe { libc::kill(-pid, 0) == 0 || libc::kill(pid, 0) == 0 }
+}
+
+/// `kill -TERM` a job's process group, escalating to SIGKILL after the grace
+/// period.  Returns true when a signal was sent (the caller distinguishes
+/// "already dead" from "missing job").
+pub fn kill_group(pid: libc::pid_t) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    signal_job(pid, libc::SIGTERM);
+    let grace = Instant::now();
+    loop {
+        if !job_running(pid) {
+            return true;
+        }
+        if grace.elapsed() >= Duration::from_millis(KILL_GRACE_MS) {
+            signal_job(pid, libc::SIGKILL);
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Parse the `pid` file.
+pub fn read_pid(jobdir: &Path) -> Option<libc::pid_t> {
+    fsutil::read_trimmed(&jobdir.join("pid"))?.parse().ok()
+}
+
+pub fn read_start_ticks(jobdir: &Path) -> Option<u64> {
+    fsutil::read_trimmed(&jobdir.join("start_ticks"))?
+        .parse()
+        .ok()
+}

@@ -10,6 +10,10 @@ repository = "https://github.com/NolanHo/DSH-shellout"
 name = "dsh-shellout-runner"
 path = "src/main.rs"
 
+[[bin]]
+name = "dsh-runner-sup"
+path = "src/sup_main.rs"
+
 [dependencies]
 tokio = { version = "1", features = [
   "rt-multi-thread",

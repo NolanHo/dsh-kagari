@@ -155,19 +155,29 @@ impl Hub {
                     }
                 }
                 document["executor"] = availability["executor"].take();
+                document["supRows"] = self
+                    .store
+                    .as_ref()
+                    .map_or(Value::Null, |store| json!(store.sup_count().unwrap_or(0)));
                 ("200 OK", "application/json", document.to_string())
             }
             "/api/executions" => {
                 let history = self.store.as_ref().map(|store| store.recent(RECENT_LIMIT));
+                let sup = self
+                    .store
+                    .as_ref()
+                    .map(|store| store.sup_recent(RECENT_LIMIT));
                 availability["history"] = json!(if matches!(&history, Some(Ok(_))) {
                     "available"
                 } else {
                     "unavailable"
                 });
-                availability["executions"] = json!(merge(
-                    live.as_ref(),
-                    history.and_then(Result::ok).unwrap_or_default()
-                ));
+                // Stored history and the supervisor-plane index are distinct
+                // id spaces; concatenating before the merge keeps live rows
+                // authoritative and lets the shared sort/trim apply to both.
+                let mut stored = history.and_then(Result::ok).unwrap_or_default();
+                stored.extend(sup.and_then(Result::ok).unwrap_or_default());
+                availability["executions"] = json!(merge(live.as_ref(), stored));
                 // Include HTTP metadata in the same bounded document budget.
                 trim_executions(&mut availability, DEFAULT_MAX_FRAME_BYTES);
                 ("200 OK", "application/json", availability.to_string())
@@ -179,12 +189,19 @@ impl Hub {
                     .filter(|value| value.is_object())
                     .cloned();
                 let history = self.store.as_ref().map(|store| store.detail(&id));
+                let sup_detail = self
+                    .store
+                    .as_ref()
+                    .and_then(|store| store.sup_detail(&id).ok().flatten());
                 availability["history"] = json!(if matches!(&history, Some(Ok(_))) {
                     "available"
                 } else {
                     "unavailable"
                 });
-                match live_detail.or_else(|| history.and_then(Result::ok).flatten()) {
+                match live_detail
+                    .or_else(|| history.and_then(Result::ok).flatten())
+                    .or(sup_detail)
+                {
                     Some(mut detail) => {
                         detail["executor"] = availability["executor"].take();
                         detail["history"] = availability["history"].take();
@@ -381,13 +398,13 @@ mod tests {
     struct SocketPath(std::path::PathBuf);
     impl SocketPath {
         fn new() -> Self {
-            let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .unwrap()
-                .join(".task-tmp");
+            // Unix socket paths are limited to 107 bytes. A worktree checkout
+            // can push the manifest-derived `.task-tmp` path past that limit,
+            // so these fixtures intentionally live at a short fixed path.
+            let directory = Path::new("/tmp").join("dsh-hub-tests");
             std::fs::create_dir_all(&directory).unwrap();
             Self(directory.join(format!(
-                "observer-{}-{}.sock",
+                "o-{}-{}.sock",
                 std::process::id(),
                 NEXT_SOCKET.fetch_add(1, Ordering::Relaxed)
             )))
@@ -530,6 +547,76 @@ mod tests {
     fn query_decode_handles_unicode_and_malformed_escapes() {
         assert_eq!(percent_decode("a%2Fb%20%E4%B8%AD+%"), "a/b 中 %");
         assert_eq!(percent_decode("%中%GG"), "%中%GG");
+    }
+
+    #[tokio::test]
+    async fn sup_rows_merge_into_history_endpoints() {
+        let path = SocketPath::new();
+        let database = path.0.parent().unwrap().join(format!(
+            "hub-sup-{}-{}.sqlite",
+            std::process::id(),
+            NEXT_SOCKET.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = Arc::new(Store::open(&database).unwrap());
+        store
+            .save_sup_run(crate::store::SupRunRow {
+                id: "sup-1".to_string(),
+                host: "local".to_string(),
+                host_json: "{}".to_string(),
+                carrier: "sup".to_string(),
+                cmd: "[\"bash\",\"-c\",\"echo hi\"]".to_string(),
+                cwd: Some("/tmp".to_string()),
+                root: "/var/lib/dsh-shellout".to_string(),
+                pid: Some(7),
+                start_ticks: Some("9".to_string()),
+                out_offset: 0,
+                err_offset: 0,
+                started_at: 1_000,
+                finished_at: None,
+                state: "running".to_string(),
+                exit_code: None,
+                signal: None,
+                timed_out: false,
+                keep: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+            .unwrap();
+        store
+            .sup_finish(
+                "sup-1",
+                "exited",
+                Some(0),
+                None,
+                false,
+                "hello\n",
+                "",
+                2_000,
+            )
+            .unwrap();
+        let hub = Hub::new(Some(Arc::clone(&store)), "/nonexistent/observer".into());
+
+        let (status, _, body) = hub.response("/api/executions", "").await;
+        assert_eq!(status, "200 OK");
+        let document: Value = serde_json::from_str(&body).unwrap();
+        let rows = document["executions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{document}");
+        assert_eq!(rows[0]["id"], "sup-1");
+        assert_eq!(rows[0]["host"], "local");
+        assert!(rows[0].get("stdout").is_none());
+
+        let (status, _, body) = hub.response("/api/execution", "id=sup-1").await;
+        assert_eq!(status, "200 OK");
+        let detail: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(detail["state"], "exited");
+        assert_eq!(detail["stdout"], "hello\n");
+
+        let (_, _, body) = hub.response("/api/stats", "").await;
+        let stats: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(stats["supRows"], 1);
+        assert_eq!(stats["historyRows"], 0, "old executions stay separate");
+
+        let _ = std::fs::remove_file(&database);
     }
 
     #[test]

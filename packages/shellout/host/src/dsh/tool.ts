@@ -2,17 +2,16 @@
  * The `shell` tool: run one command or one script on a configured host.
  *
  * Local shell execution belongs to the native `bash` tool. This surface exists
- * only for a named host; both call the same `ctx.shell` executor for local work,
- * but keeping the remote entry separate avoids a second local tool and a second
- * admission path. A single local script is uploaded inside this call;
- * directories and workspaces are the caller's sync responsibility.
+ * only for a named host; the controller's service owns installation, the
+ * per-command supervisor, retries, and rendering.
  */
+import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { ShellRunResult } from "@deepseek-ai/dsh-shell";
+import type { SupRunResponse } from "dsh-shellout-protocol";
+import { ShelloutRpcError } from "../core/client.js";
 
 import type { ShelloutHosts } from "./host-service.js";
-import { runInTty } from "./tty.js";
 
 /** What the tool needs from the plugin to reach a host. */
 export interface ShellToolOptions {
@@ -20,8 +19,8 @@ export interface ShellToolOptions {
   readonly hosts: ShelloutHosts;
   /**
    * Resolve and read a local script through the harness fs service before it
-   * is uploaded. Reading the path directly would bypass the fs policy that
-   * governs every other file access.
+   * is sent. Reading the path directly would bypass the fs policy that governs
+   * every other file access.
    */
   readonly readScript: (
     path: string,
@@ -29,29 +28,54 @@ export interface ShellToolOptions {
   ) => Promise<{ readonly path: string; readonly bytes: Uint8Array }>;
 }
 
+/** Render one finished command the way the model reads it. */
+function render(host: string, result: SupRunResponse, tmux: boolean): string {
+  const header = [
+    `host: ${host}${tmux ? "  tmux: true" : ""}`,
+    `exit: ${result.exitCode ?? "null"}${result.signal === null ? "" : ` (signal ${result.signal})`}`,
+    ...(result.timedOut ? ["timedOut: true"] : []),
+  ].join("  ");
+  const parts = [header];
+  if (result.stdout.length > 0) parts.push(`stdout:\n${result.stdout}`);
+  if (result.stderr.length > 0) parts.push(`stderr:\n${result.stderr}`);
+  if (result.truncated) parts.push("output was truncated");
+  return parts.join("\n");
+}
+
 /** Quote one word for a POSIX shell. */
 function quote(word: string): string {
   return `'${word.replaceAll("'", "'\\''")}'`;
 }
 
-/** Command line for one uploaded script. */
-function scriptCommand(path: string, args: readonly string[] | undefined): string {
-  return ["bash", quote(path), ...(args ?? []).map(quote)].join(" ");
+/** Remove carrier vocabulary from a structured service message. */
+function publicMessage(message: string): string {
+  return message
+    .replaceAll(/\b(dsh-runner-)?sup\b/g, "execution helper")
+    .replaceAll(/jobs\/[A-Za-z0-9._-]+\//g, "")
+    .replaceAll(/\bstate=/g, "");
 }
 
-/** Render one finished command the way the model reads it. */
-function render(host: string, result: ShellRunResult, path?: "runner" | "ssh"): string {
-  const header = [
-    `host: ${host}${path === "ssh" ? "  path: ssh (no runner there)" : ""}`,
-    `exit: ${result.exitCode ?? "null"}${result.signal === null ? "" : ` (signal ${result.signal})`}`,
-    ...(result.timedOut ? ["timedOut: true"] : []),
-  ].join("  ");
-  const parts = [header];
-  if (result.stdout.text.length > 0) parts.push(`stdout:\n${result.stdout.text}`);
-  if (result.stderr.text.length > 0) parts.push(`stderr:\n${result.stderr.text}`);
-  if (result.stdout.truncated) parts.push("stdout was truncated");
-  if (result.stderr.truncated) parts.push("stderr was truncated");
-  return parts.join("\n");
+/** Render a structured failure with one runnable alternative. */
+function renderFailure(
+  host: string,
+  error: unknown,
+  alternative: { readonly command?: string; readonly script?: string },
+): string {
+  const phase = error instanceof ShelloutRpcError ? (error.phase ?? "transport") : "transport";
+  const message = error instanceof Error ? error.message : String(error);
+  const lines = [`host: ${host}  phase: ${phase}`, "exit: null", publicMessage(message)];
+  if (alternative.command !== undefined) {
+    lines.push(
+      "alternative (run it yourself with the bash tool):",
+      `  ssh ${host} ${quote(alternative.command)}`,
+    );
+  } else if (alternative.script !== undefined) {
+    lines.push(
+      "alternative (run it yourself with the bash tool):",
+      `  ssh ${host} 'bash -s' < ${quote(alternative.script)}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -65,7 +89,7 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
       defineTool({
         name: "shell",
         description:
-          "Run one shell command or one local script on a configured host and return its exit code with the full captured output. host is required; use the bash tool for local commands. The remote command keeps running there if the runner connection drops, and a later call can read the same result; a direct-ssh host has no adoption. host must be one of the configured aliases. A single local script is uploaded automatically; multi-file workspaces must be synced by the caller with bash/rsync.",
+          "Run one shell command or one local script on a configured host and return its exit code with the full captured output. host is required; use the bash tool for local commands. The command keeps running on the host if the controller connection drops; a later call cannot recover that result. host must be one of the configured aliases. A single local script is sent automatically; multi-file workspaces must be synced by the caller with bash/rsync.",
         parameters: {
           host: {
             type: "string",
@@ -76,7 +100,7 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
           script: {
             type: "string",
             description:
-              "Local single script to run. Uploaded automatically; do not use for a directory or workspace.",
+              "Local single script to run. Sent automatically; do not use for a directory or workspace.",
           },
           args: {
             type: "array",
@@ -89,12 +113,12 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
           },
           timeout_ms: {
             type: "number",
-            description: "Deadline in milliseconds; the executor caps it.",
+            description: "Deadline in milliseconds; the host caps it.",
           },
-          tty: {
+          tmux: {
             type: "boolean",
             description:
-              "Attach a terminal on the host, for programs that need one (interactive prompts, TUIs). Output arrives as one merged stream with control sequences, and a terminal run is bound to this call: it is not indexed, cannot be adopted after the connection drops, and cannot use a runner-managed uploaded script after cleanup. Defaults to false, which keeps stdout and stderr separate.",
+              "Run inside a persistent tmux session on the host for programs that need a terminal. The session can be taken over with `tmux attach -t dsh-<call>`; output is captured from the pane. Defaults to false, which runs headless and keeps stdout and stderr separate.",
           },
         },
         output: {
@@ -113,68 +137,39 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
             throw new Error("shell: args requires script");
           }
           const host = args.host;
-          if (args.tty === true) {
-            const resolved =
-              args.script === undefined ? undefined : await options.readScript(args.script, exec);
-            const script =
-              resolved === undefined
-                ? undefined
-                : await options.hosts.upload(host, resolved.path, {
-                    bytes: resolved.bytes,
-                    timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
-                    signal: exec.signal,
-                  });
-            const command =
-              script === undefined
-                ? args.command!
-                : scriptCommand(script.path, args.args as readonly string[] | undefined);
-            try {
-              const result = await runInTty(
-                {
-                  command,
-                  ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-                  ...(args.timeout_ms === undefined
-                    ? {}
-                    : { timeoutMs: Math.min(args.timeout_ms, options.hosts.maxTimeoutMs) }),
-                  ...(exec.signal === undefined ? {} : { signal: exec.signal }),
-                },
-                options.hosts.entryFor(host),
-              );
-              const header = [
-                `host: ${host}  tty: true  merged: true`,
-                `exit: ${result.exitCode ?? "null"}${result.signal === null ? "" : ` (signal ${result.signal})`}`,
-                ...(result.timedOut ? ["timedOut: true"] : []),
-              ].join("  ");
-              return `${header}\n${result.output}`;
-            } finally {
-              await script?.cleanup();
-            }
+          const tmux = args.tmux === true;
+          let script: string | undefined;
+          if (args.script !== undefined) {
+            const resolved = await options.readScript(args.script, exec);
+            script = new TextDecoder("utf-8", { fatal: true }).decode(resolved.bytes);
           }
-          const resolved =
-            args.script === undefined ? undefined : await options.readScript(args.script, exec);
-          const script =
-            resolved === undefined
-              ? undefined
-              : await options.hosts.upload(host, resolved.path, {
-                  bytes: resolved.bytes,
-                  timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
-                  signal: exec.signal,
-                });
-          const command =
-            script === undefined
-              ? args.command!
-              : scriptCommand(script.path, args.args as readonly string[] | undefined);
+          const runId = randomUUID();
+          const onAbort = (): void => {
+            void options.hosts.killRun(runId);
+          };
+          exec.signal.addEventListener("abort", onAbort, { once: true });
           try {
-            const path = await options.hosts.pathFor(host);
-            const execution = await options.hosts.execute(host, {
-              command,
-              ...(args.cwd === undefined ? {} : { workdir: args.cwd }),
-              ...(args.timeout_ms === undefined ? {} : { timeoutMs: args.timeout_ms }),
-              ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+            const result = await options.hosts.runOn(host, {
+              runId,
+              ...(args.command === undefined ? {} : { command: args.command }),
+              ...(script === undefined ? {} : { script }),
+              ...(args.args === undefined ? {} : { args: args.args }),
+              ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+              timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
+              tmux,
             });
-            return render(host, await execution.result(), path);
+            return render(host, result, tmux);
+          } catch (error: unknown) {
+            if (exec.signal.aborted) throw error;
+            // Only a structured service failure is a tool result; configuration
+            // mistakes such as an unknown host remain caller errors.
+            if (!(error instanceof ShelloutRpcError)) throw error;
+            return renderFailure(host, error, {
+              ...(args.command === undefined ? {} : { command: args.command }),
+              ...(args.script === undefined ? {} : { script: args.script }),
+            });
           } finally {
-            await script?.cleanup();
+            exec.signal.removeEventListener("abort", onAbort);
           }
         },
       }),

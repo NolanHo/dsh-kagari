@@ -30,6 +30,8 @@ export type RequestMethod =
   | "state"
   | "ping"
   | "drain"
+  | "supRun"
+  | "supKill"
   | "shutdown";
 
 /** Events the runner pushes to the host. */
@@ -51,6 +53,10 @@ export interface WireError {
   readonly message: string;
   /** Optional structured facts (never a stack trace from the other process). */
   readonly detail?: Record<string, unknown>;
+  /** Failure stage for host execution. */
+  readonly phase?: string;
+  /** Missing interpreter or program, when the failure names one. */
+  readonly missing?: string;
 }
 
 /** Failure codes a runner reply may carry. */
@@ -60,6 +66,7 @@ export type WireErrorCode =
   | "unknown-execution"
   | "busy"
   | "rejected"
+  | "sup"
   | "internal";
 
 /** Raised locally for a malformed, oversized, or unversioned frame stream. */
@@ -206,6 +213,58 @@ export interface HelloResponse {
   readonly leaseTtlMs: number;
   /** Executions of this boot the runner still holds, for reconnect reconciliation. */
   readonly executions: readonly HeldExecution[];
+}
+
+/** One host entry passed to the service for per-command supervision. */
+export interface SupHost {
+  /** ssh destination. */
+  readonly target: string;
+  /** ssh argv words before the destination. */
+  readonly ssh?: readonly string[];
+  /** Execution root on the target; defaults to `$HOME/.dsh-shellout`. */
+  readonly root?: string;
+  /** Default working directory on the target. */
+  readonly cwd?: string;
+}
+
+/** `supRun` request payload. */
+export interface SupRunRequest {
+  /** Stable id used as the job name and kill handle. */
+  readonly runId: string;
+  /** Remote target; absent runs on the controller. */
+  readonly host?: SupHost;
+  /** Command line; mutually exclusive with `script`. */
+  readonly command?: string;
+  /** Exact script body; mutually exclusive with `command`. */
+  readonly script?: string;
+  /** Arguments appended to the command. */
+  readonly args?: readonly string[];
+  /** Working directory for this invocation. */
+  readonly cwd?: string;
+  /** Deadline in milliseconds. */
+  readonly timeoutMs: number;
+  /** Use the tmux carrier. */
+  readonly tmux?: boolean;
+}
+
+/** `supRun` reply payload. */
+export interface SupRunResponse {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+  readonly truncated: boolean;
+}
+
+/** `supKill` request payload. */
+export interface SupKillRequest {
+  readonly runId: string;
+}
+
+/** `supKill` reply payload. */
+export interface SupKillResponse {
+  readonly killed: boolean;
 }
 
 /** `exec` request payload. `operationId` makes a retried spawn idempotent. */

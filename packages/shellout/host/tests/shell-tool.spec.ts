@@ -70,7 +70,7 @@ async function harness() {
     socketPath: join(root, "control.sock"),
     fallback: "local",
     hosts: {
-      "test-host": { target: "fake", ssh: [fakeRemote], root: join(root, "remote"), runner },
+      "test-host": { target: "fake", ssh: [fakeRemote], root: join(root, "remote") },
     },
   });
   return { ctx, captured, runnerProcess };

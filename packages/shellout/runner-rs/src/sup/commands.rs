@@ -1,0 +1,542 @@
+//! The five verbs.  Everything here is blocking, single-threaded I/O over
+//! plain files; policy (TTL, retention, what to kill) lives in the controller.
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::{AsRawFd, FromRawFd};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::sup::process::{self, ExecSpec};
+use crate::sup::{
+    fail, fsutil, parse_u64, validate_name, Ctx, CONFLICT, IO_ERROR, NO_JOB, OK, READ_MORE, USAGE,
+};
+
+const READ_POLL: Duration = Duration::from_millis(100);
+
+// ---------------------------------------------------------------------------
+// start
+// ---------------------------------------------------------------------------
+
+pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
+    if args.len() < 3 {
+        return fail(
+            USAGE,
+            "phase: usage, start needs <name> <cwd> <deadline_ms>",
+        );
+    }
+    let name = match validate_name(&args[0]) {
+        Ok(name) => name,
+        Err(code) => return code,
+    };
+    let cwd = args[1].clone();
+    let deadline_ms = match parse_u64(&args[2], "deadline_ms") {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let tail = &args[3..];
+
+    if let Err(err) = fs::create_dir_all(&ctx.jobs) {
+        return fail(
+            IO_ERROR,
+            &format!(
+                "phase: start, error: cannot create {}: {err}",
+                ctx.jobs.display()
+            ),
+        );
+    }
+    let jobdir = ctx.job_dir(&name);
+    if jobdir.exists() {
+        if stale_start(&jobdir, &name) {
+            if let Err(err) = fs::remove_dir_all(&jobdir) {
+                return fail(
+                    IO_ERROR,
+                    &format!("phase: start, error: cannot reclaim stale job: {err}"),
+                );
+            }
+        } else {
+            println!("exists");
+            return OK;
+        }
+    }
+
+    let staging = fsutil::staging_dir(&ctx.jobs, &name);
+    if let Err(err) = fs::create_dir(&staging) {
+        return fail(
+            IO_ERROR,
+            &format!("phase: start, error: cannot create staging directory: {err}"),
+        );
+    }
+    let mut guard = StagingGuard(Some(staging.clone()));
+
+    // stdin is the command, byte for byte.  Nothing is parsed and nothing is
+    // quoted; the file itself is the shebang script.
+    let cmd_path = staging.join("cmd");
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock();
+    if let Err(err) = fsutil::copy_to_file(&cmd_path, &mut stdin, 0o755) {
+        return fail(
+            IO_ERROR,
+            &format!("phase: start, error: cannot write command: {err}"),
+        );
+    }
+    if let Err(err) = fsutil::write_atomic(&staging, "state", b"starting\n") {
+        return fail(
+            IO_ERROR,
+            &format!("phase: start, error: cannot write state: {err}"),
+        );
+    }
+
+    // The lock is held by the supervisor for its whole life.  A retry can use
+    // it to distinguish "still starting" from "crashed halfway through".
+    let lock = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        // The command must not inherit the lock fd; the supervisor keeps its
+        // own copy until it exits.
+        .custom_flags(libc::O_CLOEXEC)
+        .open(staging.join("lock"))
+    {
+        Ok(file) => file,
+        Err(err) => {
+            return fail(
+                IO_ERROR,
+                &format!("phase: start, error: cannot create lock: {err}"),
+            )
+        }
+    };
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return fail(IO_ERROR, "phase: start, error: cannot lock job directory");
+    }
+
+    // Directory rename makes the job appear atomically: cmd, state and lock
+    // are all present or none of them are.
+    match fs::rename(&staging, &jobdir) {
+        Ok(()) => guard.0 = None,
+        Err(_err) if jobdir.exists() => {
+            println!("exists");
+            return OK;
+        }
+        Err(err) => {
+            return fail(
+                IO_ERROR,
+                &format!("phase: start, error: cannot commit job: {err}"),
+            );
+        }
+    }
+
+    let spec = match ExecSpec::new(&cwd, &jobdir.join("cmd"), tail) {
+        Ok(spec) => spec,
+        Err(err) => return fail(USAGE, &format!("phase: usage, {err}")),
+    };
+
+    let (ready_read, ready_write) = match process::pipe_cloexec() {
+        Ok(pair) => pair,
+        Err(err) => return fail(IO_ERROR, &format!("phase: start, error: pipe: {err}")),
+    };
+    let (exec_read, exec_write) = match process::pipe_cloexec() {
+        Ok(pair) => pair,
+        Err(err) => {
+            process::close_fd(ready_read);
+            process::close_fd(ready_write);
+            return fail(IO_ERROR, &format!("phase: start, error: pipe: {err}"));
+        }
+    };
+
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        let err = io::Error::last_os_error();
+        process::close_fd(ready_read);
+        process::close_fd(ready_write);
+        process::close_fd(exec_read);
+        process::close_fd(exec_write);
+        return fail(IO_ERROR, &format!("phase: start, error: fork: {err}"));
+    }
+    if pid == 0 {
+        // Supervisor.  It inherits the lock fd and keeps it until exit.
+        process::close_fd(ready_read);
+        unsafe {
+            process::run_supervisor(
+                &jobdir,
+                &name,
+                &spec,
+                deadline_ms,
+                ready_write,
+                exec_read,
+                exec_write,
+            );
+        }
+    }
+
+    process::close_fd(ready_write);
+    process::close_fd(exec_read);
+    process::close_fd(exec_write);
+    drop(lock);
+
+    let mut report = Vec::new();
+    {
+        let mut pipe = unsafe { File::from_raw_fd(ready_read) };
+        let _ = pipe.read_to_end(&mut report);
+    }
+    if report.starts_with(b"ok\n") {
+        println!("started");
+        return OK;
+    }
+    if let Some(message) = report.strip_prefix(b"err\t") {
+        let text = String::from_utf8_lossy(message);
+        eprintln!("{}", text.trim_end());
+        return USAGE;
+    }
+    fail(
+        IO_ERROR,
+        "phase: start, error: supervisor exited before reporting readiness",
+    )
+}
+
+/// A job directory whose supervisor died before committing a pid.  Only a
+/// `starting` job with no pid/rc, no live lock holder and no surviving process
+/// carrying the job marker is safe to reclaim.
+fn stale_start(jobdir: &Path, name: &str) -> bool {
+    let state = fsutil::read_trimmed(&jobdir.join("state")).unwrap_or_default();
+    if state != "starting" || jobdir.join("pid").exists() || jobdir.join("rc").exists() {
+        return false;
+    }
+    if lock_held(jobdir) || !process::job_survivors(name).is_empty() {
+        return false;
+    }
+    true
+}
+
+fn lock_held(jobdir: &Path) -> bool {
+    let path = jobdir.join("lock");
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+    if !held {
+        unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+    held
+}
+
+struct StagingGuard(Option<PathBuf>);
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// list
+// ---------------------------------------------------------------------------
+
+pub fn list(ctx: &Ctx, args: &[OsString]) -> i32 {
+    if args.len() > 1 {
+        return fail(USAGE, "phase: usage, list takes at most one name");
+    }
+    if let Some(raw) = args.first() {
+        let name = match validate_name(raw) {
+            Ok(name) => name,
+            Err(code) => return code,
+        };
+        let jobdir = ctx.job_dir(&name);
+        if !jobdir.is_dir() {
+            return fail(NO_JOB, &format!("phase: list, no such job: {name}"));
+        }
+        emit_list_line(&jobdir, &name);
+        return OK;
+    }
+    let entries = match fs::read_dir(&ctx.jobs) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return OK,
+        Err(err) => return fail(IO_ERROR, &format!("phase: list, error: {err}")),
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (entry.path().is_dir() && !name.starts_with('.')).then_some(name)
+        })
+        .collect();
+    names.sort();
+    for name in names {
+        emit_list_line(&ctx.job_dir(&name), &name);
+    }
+    OK
+}
+
+fn emit_list_line(jobdir: &Path, name: &str) {
+    let state = fsutil::read_trimmed(&jobdir.join("state")).unwrap_or_else(|| "-".to_string());
+    let rc = fsutil::read_trimmed(&jobdir.join("rc")).unwrap_or_else(|| "-".to_string());
+    let timed_out = jobdir.join("timed_out").exists();
+    let pid = process::read_pid(jobdir);
+    let ticks = process::read_start_ticks(jobdir);
+    let pid_alive = pid.map(|pid| process::alive(pid, ticks)).unwrap_or(false);
+    let stdout = fsutil::file_len(&jobdir.join("stdout"));
+    let stderr = fsutil::file_len(&jobdir.join("stderr"));
+    let mtime = fsutil::mtime_secs(jobdir);
+    let pid_text = pid
+        .map(|pid| pid.to_string())
+        .unwrap_or_else(|| "-".to_string());
+    println!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        name,
+        state,
+        rc,
+        if timed_out { 1 } else { 0 },
+        if pid_alive { 1 } else { 0 },
+        pid_text,
+        stdout,
+        stderr,
+        mtime
+    );
+    // A command can write rc itself.  Do not silently accept an rc while the
+    // recorded process is still alive; the controller turns this into a
+    // `phase: settle` error.
+    if rc != "-" && (state == "running" || state == "starting") && pid_alive {
+        eprintln!(
+            "phase: settle, rc present while state={state} and pid {} is alive",
+            pid_text
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// read
+// ---------------------------------------------------------------------------
+
+pub fn read(ctx: &Ctx, args: &[OsString]) -> i32 {
+    if !(4..=5).contains(&args.len()) {
+        return fail(
+            USAGE,
+            "phase: usage, read needs <name> <stdout|stderr> <offset> <limit> [max_ms]",
+        );
+    }
+    let name = match validate_name(&args[0]) {
+        Ok(name) => name,
+        Err(code) => return code,
+    };
+    let stream = match args[1].to_str() {
+        Some("stdout") => "stdout",
+        Some("stderr") => "stderr",
+        _ => return fail(USAGE, "phase: usage, stream must be stdout or stderr"),
+    };
+    let offset = match parse_u64(&args[2], "offset") {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let limit = match parse_u64(&args[3], "limit") {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let max_ms = match args.get(4) {
+        Some(value) => match parse_u64(value, "max_ms") {
+            Ok(value) => value,
+            Err(code) => return code,
+        },
+        None => 0,
+    };
+    let jobdir = ctx.job_dir(&name);
+    if !jobdir.is_dir() {
+        return fail(NO_JOB, &format!("phase: read, no such job: {name}"));
+    }
+
+    let path = jobdir.join(stream);
+    let cap = if limit == 0 { u64::MAX } else { limit };
+    let deadline = (max_ms > 0).then(|| Instant::now() + Duration::from_millis(max_ms));
+    let mut position = offset;
+    let mut sent = 0u64;
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+
+    loop {
+        match pump(&path, &mut output, position, cap, sent) {
+            Ok((next, written)) => {
+                position = next;
+                sent += written;
+            }
+            Err(err) => return fail(IO_ERROR, &format!("phase: read, error: {err}")),
+        }
+
+        let settled = settle_info(&jobdir);
+        let eof = fsutil::file_len(&path) <= position;
+        if let Some((state, rc, timed_out)) = settled {
+            if eof {
+                eprintln!(
+                    "state\t{}\trc\t{}\ttimed_out\t{}",
+                    state,
+                    rc,
+                    if timed_out { 1 } else { 0 }
+                );
+                return OK;
+            }
+        }
+        if sent >= cap {
+            return READ_MORE;
+        }
+        let Some(at) = deadline else {
+            // max_ms = 0: immediate snapshot.
+            return READ_MORE;
+        };
+        let now = Instant::now();
+        if now >= at {
+            return READ_MORE;
+        }
+        std::thread::sleep(READ_POLL.min(at - now));
+    }
+}
+
+/// Copy the bytes that exist beyond `position`, up to the remaining limit.
+/// Returns the new absolute position and bytes written.
+fn pump(
+    path: &Path,
+    output: &mut impl Write,
+    position: u64,
+    cap: u64,
+    sent: u64,
+) -> io::Result<(u64, u64)> {
+    if sent >= cap {
+        return Ok((position, 0));
+    }
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((position, 0)),
+        Err(err) => return Err(err),
+    };
+    if file.metadata()?.len() <= position {
+        return Ok((position, 0));
+    }
+    file.seek(SeekFrom::Start(position))?;
+    let mut remaining = cap - sent;
+    let mut written = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let want = remaining.min(buf.len() as u64) as usize;
+        let read = match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        output.write_all(&buf[..read])?;
+        written += read as u64;
+        remaining -= read as u64;
+    }
+    if written > 0 {
+        output.flush()?;
+    }
+    Ok((position + written, written))
+}
+
+/// Terminal state + rc, but only if the facts are trustworthy.  An `rc` while
+/// the recorded process is still alive is treated as forged (A18) and ignored.
+fn settle_info(jobdir: &Path) -> Option<(String, String, bool)> {
+    let state = fsutil::read_trimmed(&jobdir.join("state")).unwrap_or_else(|| "-".to_string());
+    let rc = fsutil::read_trimmed(&jobdir.join("rc"));
+    let timed_out = jobdir.join("timed_out").exists();
+    let terminal = matches!(state.as_str(), "settled" | "failed");
+    let rc_trusted = rc.is_some() && !job_alive(jobdir);
+    if terminal || rc_trusted {
+        Some((state, rc.unwrap_or_else(|| "-".to_string()), timed_out))
+    } else {
+        None
+    }
+}
+
+fn job_alive(jobdir: &Path) -> bool {
+    match process::read_pid(jobdir) {
+        Some(pid) => process::alive(pid, process::read_start_ticks(jobdir)),
+        None => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// kill
+// ---------------------------------------------------------------------------
+
+pub fn kill(ctx: &Ctx, args: &[OsString]) -> i32 {
+    if args.len() != 1 {
+        return fail(USAGE, "phase: usage, kill takes one name");
+    }
+    let name = match validate_name(&args[0]) {
+        Ok(name) => name,
+        Err(code) => return code,
+    };
+    let jobdir = ctx.job_dir(&name);
+    if !jobdir.is_dir() {
+        return fail(NO_JOB, &format!("phase: kill, no such job: {name}"));
+    }
+    let pid = process::read_pid(&jobdir);
+    let ticks = process::read_start_ticks(&jobdir);
+    if let Some(pid) = pid {
+        if process::alive(pid, ticks) {
+            process::kill_group(pid);
+            process::terminate_survivors(&name);
+            println!("killed");
+            return OK;
+        }
+    }
+    // Idempotent: an already dead job is a successful no-op.
+    process::terminate_survivors(&name);
+    println!("dead");
+    OK
+}
+
+// ---------------------------------------------------------------------------
+// remove
+// ---------------------------------------------------------------------------
+
+pub fn remove(ctx: &Ctx, args: &[OsString]) -> i32 {
+    if args.is_empty() {
+        return fail(USAGE, "phase: usage, remove needs at least one name");
+    }
+    let mut names = Vec::with_capacity(args.len());
+    for raw in args {
+        match validate_name(raw) {
+            Ok(name) => names.push(name),
+            Err(code) => return code,
+        }
+    }
+    let mut missing = false;
+    for name in &names {
+        if !ctx.job_dir(name).is_dir() {
+            eprintln!("phase: remove, no such job: {name}");
+            missing = true;
+        }
+    }
+    if missing {
+        println!("missing");
+        return NO_JOB;
+    }
+    for name in &names {
+        let jobdir = ctx.job_dir(name);
+        if job_alive(&jobdir) {
+            println!("busy");
+            eprintln!("phase: remove, job is still running: {name}");
+            return CONFLICT;
+        }
+    }
+    for name in &names {
+        let jobdir = ctx.job_dir(name);
+        if let Err(err) = fs::remove_dir_all(&jobdir) {
+            return fail(
+                IO_ERROR,
+                &format!(
+                    "phase: remove, error: cannot remove {}: {err}",
+                    jobdir.display()
+                ),
+            );
+        }
+    }
+    println!("removed");
+    OK
+}

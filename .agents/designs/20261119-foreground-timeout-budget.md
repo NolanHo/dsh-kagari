@@ -10,11 +10,11 @@
 
 宿主的超时三档（`@deepseek-ai/dsh-timeout` 里 `clampTimeout(requested, def, max) = min(requested ?? def, max)`）：
 
-| 档位 | 当前值 | 落点 |
-| --- | --- | --- |
-| 默认 `def` | 15s | 生产 profile 的 `shellout.local.timeoutMs: 15000`，注释写明「超过就转后台」 |
-| 上限 `max` | 600s | `maxTimeoutMs` 默认 600_000，profile 未覆盖 |
-| 单次 `requested` | 模型自选 | `bash` 的 `timeoutMs` |
+| 档位             | 当前值   | 落点                                                                        |
+| ---------------- | -------- | --------------------------------------------------------------------------- |
+| 默认 `def`       | 15s      | 生产 profile 的 `shellout.local.timeoutMs: 15000`，注释写明「超过就转后台」 |
+| 上限 `max`       | 600s     | `maxTimeoutMs` 默认 600_000，profile 未覆盖                                 |
+| 单次 `requested` | 模型自选 | `bash` 的 `timeoutMs`                                                       |
 
 `requested ?? def` 是关键：**只要模型给了 `timeoutMs`，15s 默认就失效**，只剩 600s 上限。超过 600s 的请求被静默 clamp（历史里 900s 的请求 63 次、1200s 11 次、1800s 18 次，全部被压到 600s），模型看不到自己被压。
 
@@ -24,17 +24,17 @@
 - 请求的 deadline：300s×108、120s×83、180s×78、900s×63、600s×54、1200s×11、1800s×18。
 - 按命令族分类（461 次）：
 
-| 家族 | 次数 | 占比 |
-| --- | --- | --- |
-| `go test` / `go build` | 117 | 25% |
-| `pytest` / `python -m pytest` | 101 | 22% |
-| `cargo test/build/check` | 66 | 14% |
-| `pnpm` / `npm` / `yarn` | 64 | 14% |
-| 一次性脚本（`node x.js`、`python3 y.py`） | 15 | 3% |
-| `uv sync` / `pip install` | 9 | 2% |
-| 检查类（`npx tsc`、`eslint`、`mocha`、`mypy`、`ruff`、`tsd`、`prettier`、`git fsck`） | 48 | 10% |
-| 轮询循环 / `sleep` | 2 | 0.4% |
-| 其他（heredoc 写文件后立刻读、`git commit`） | 39 | 8% |
+| 家族                                                                                  | 次数 | 占比 |
+| ------------------------------------------------------------------------------------- | ---- | ---- |
+| `go test` / `go build`                                                                | 117  | 25%  |
+| `pytest` / `python -m pytest`                                                         | 101  | 22%  |
+| `cargo test/build/check`                                                              | 66   | 14%  |
+| `pnpm` / `npm` / `yarn`                                                               | 64   | 14%  |
+| 一次性脚本（`node x.js`、`python3 y.py`）                                             | 15   | 3%   |
+| `uv sync` / `pip install`                                                             | 9    | 2%   |
+| 检查类（`npx tsc`、`eslint`、`mocha`、`mypy`、`ruff`、`tsd`、`prettier`、`git fsck`） | 48   | 10%  |
+| 轮询循环 / `sleep`                                                                    | 2    | 0.4% |
+| 其他（heredoc 写文件后立刻读、`git commit`）                                          | 39   | 8%   |
 
 - 真正交互式（需要输出决定下一步）的只有那 2 次 `for i in $(seq …)` 轮询。
 

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Build the runner as a static musl binary.
+# Build both execution-plane binaries as static musl artifacts.
 #
-# The remote execution plane pushes this one artifact to every host it serves,
-# so it must not depend on the host's libc: a glibc build fails on Alpine and on
-# any distro older than the machine that produced it. Zig supplies the musl C
-# toolchain (SQLite is vendored C), so no system package is required.
+# `dsh-shellout-runner` is the controller service; `dsh-runner-sup` is the tiny
+# per-command supervisor pushed to every target.  Both are checked for a missing
+# PT_INTERP, because a dynamic build would fail on Alpine and on older distros.
 #
 # Usage: scripts/build-static.sh [--target x86_64-unknown-linux-musl]
 set -euo pipefail
@@ -28,15 +27,19 @@ fi
 # uppercased. Mixing these up silently falls back to the host compiler.
 cc_var="CC_$(printf '%s' "$target" | tr '-' '_')"
 upper="$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')"
-# The zig wrappers are shared by every target, so the triple travels with the
-# environment rather than being baked into them.
 env \
   ZIG_TARGET="$zig_triple" \
   "${cc_var}=$here/zig-musl-cc.sh" \
   "CARGO_TARGET_${upper}_LINKER=$here/zig-musl-ld.sh" \
   RUSTFLAGS="-C link-self-contained=no" \
-  cargo build --release --target "$target" --manifest-path "$repo/runner-rs/Cargo.toml"
+  cargo build --release --target "$target" --manifest-path "$repo/runner-rs/Cargo.toml" \
+    --bin dsh-shellout-runner --bin dsh-runner-sup
 
-artifact="$repo/runner-rs/target/$target/release/dsh-shellout-runner"
-printf 'built %s\n' "$artifact"
-file "$artifact"
+for bin in dsh-shellout-runner dsh-runner-sup; do
+  artifact="$repo/runner-rs/target/$target/release/$bin"
+  if readelf -l "$artifact" 2>/dev/null | grep -q 'INTERP'; then
+    echo "$artifact has a PT_INTERP; refusing a dynamically linked artifact" >&2
+    exit 1
+  fi
+  printf 'built %s (%s bytes)\n' "$artifact" "$(stat -c %s "$artifact")"
+done

@@ -1,116 +1,86 @@
 # DSH-shellout
 
-**Out-of-process shell execution for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).**
-Agent-issued commands run in a supervised runner process with its own event loop, so a flood, a
-leak, or a defect in the execution path can no longer stall sessions, streaming, or the web UI.
+Out-of-process shell execution for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). A controller service owns the socket, history, and optional dashboard; a tiny per-command supervisor owns each command's process group and exit facts; the host plugin keeps the harness `ctx.shell` seam and adds a named-host `shell` tool.
 
 ```
-host process                          runner process
-  agent / sessions / UI                 shell executor (the only implementation)
-  ctx.jobs: records, ring, cursors      managed process groups + liveness observation
-  shellout client  ─── unix socket ──▶  shellout server
+dsh-web (host plugin)
+  ctx.shell / bash ── exec ───────────────┐
+  shell(host=...)  ── supRun / supKill ───┤
+                                          ▼
+                       dsh-shellout-runner (controller)
+                         unix socket · history.sqlite
+                         optional dashboard :3979
+                              │
+              ┌───────────────┼────────────────┐
+              ▼               ▼                ▼
+        local bin/sup    ssh bin/sup      tmux session
+        jobs/<name>/     jobs/<name>/      tmux/<name>/
 ```
 
 ## Why
 
-A harness owns every process it spawns: it captures output, observes exits, and decides when a
-process **group** is empty — a command that leaves a descendant behind keeps the group alive. That
-work shares one event loop with everything users see. When it goes wrong, the whole product goes
-wrong: a liveness check that rescanned the process table on every heartbeat pinned a core for
-hours and turned sub-second history requests into tens of seconds.
+The harness owns every process it spawns: capture, exit observation, and process-group liveness. Running that in the host's event loop couples agent output to liveness checks, deadlines, and transport errors. The controller service moves that work out of process. The per-command supervisor then makes each command independent of the controller connection: it is the command's parent, so it can `waitpid`, enforce a deadline, and record the real exit status in files.
 
-`DSH-shellout` moves that work into a separate process. The host keeps job records, output rings,
-and cursors — and talks to the runner over a small request/response protocol. Nothing about how the
-engine calls a shell changes.
+The controller is `dsh-shellout-runner`. It serves the unix socket, keeps sqlite history, can serve the dashboard in the same process with `--listen`, and still implements the local `exec` protocol used by `ctx.shell` and `bash`. The supervisor is `dsh-runner-sup`: five positional verbs, standard library and libc only, no JSON, no async runtime, no database.
 
-## What it is not
+## Execution paths
 
-Interactive terminals (PTY), MCP servers, language servers, subagent CLIs, and package-manager runs
-stay in the host: they do not poll process liveness, and moving them is a separate decision. See
-[the spec](docs/spec.md) for the exact boundary.
+| Caller                     | Wire method          | Carrier                                   | Durable state               |
+| -------------------------- | -------------------- | ----------------------------------------- | --------------------------- |
+| `ctx.shell`, `bash`        | `exec`, `readStream` | local shim (`registry/exec/shim/capture`) | `<state>/<executionId>/`    |
+| `shell` tool, named host   | `supRun`, `supKill`  | `sup` on the target                       | `<host-root>/jobs/<runId>/` |
+| `shell` tool, `tmux: true` | `supRun`, `supKill`  | tmux session `dsh-<runId>`                | `<host-root>/tmux/<runId>/` |
 
-## Resilience
-
-The runner is the preferred execution path, not a hard dependency of the agent's shell.
-
-- **Startup**: if the runner does not answer within `connectRetryMs` (default 10 s), the plugin
-  logs one warning naming the socket and mounts the stock in-process executor instead. The agent
-  keeps its shell; the degraded mode is visible in the log, never silent. Set `fallback: none`
-  to refuse to load instead.
-- **Mid-run loss**: a dropped connection gets `disconnectGraceMs` (default 10 s) to recover.
-  A reconnect keeps the executions the runner still holds; if the window passes, they settle as
-  `killed` with a `shellout: runner lost` note, and the next commands run in this process until a
-  reconnect succeeds.
-
-## Rust runner
-
-The execution plane also ships as a standalone Rust binary that speaks the same protocol: see
-[docs/rust-runner.md](docs/rust-runner.md). Linux only — Windows keeps the Node runner.
-
-## Status
-
-Implementation complete for the shell path; the contract lives in [docs/spec.md](docs/spec.md).
-An isolated end-to-end check (`pnpm test:e2e`) boots a runner and a host in a temporary
-`DSH_HOME` and asserts the properties below.
+The `shell` tool never runs a command locally. Local commands belong to `bash`, which uses the retained `exec` path. A command started with `sup` keeps running when the controller or the ssh connection goes away; the `supRun` call that was waiting for it can return `phase: transport`, and a later tool call cannot recover that result. The job files remain on the target for an operator or for startup reconciliation.
 
 ## Enable it
 
-1. **Runner profile** — create a profile that mounts a local shell executor plus the runner
-   service: [examples/runner-profile.cordis.patch.yml](examples/runner-profile.cordis.patch.yml).
-   Start it with `dsh --profile <runner-profile>`; the process stays up on its socket.
-2. **Supervised service** — run that profile under your process manager so a runner restart is
-   automatic: [examples/dsh-runner.supervisor.conf](examples/dsh-runner.supervisor.conf).
-3. **Host profile** — disable the local executor row and mount the client:
-   [examples/host-profile.cordis.patch.yml](examples/host-profile.cordis.patch.yml).
-4. **Restart the host once.** Every command the agent runs now executes in the runner.
+1. Start the controller under a process manager: use [examples/dsh-runner.supervisor.conf](examples/dsh-runner.supervisor.conf). It runs one `dsh-shellout-runner` with `--socket`, `--history`, `--state`, `--cwd`, and `--listen 127.0.0.1:3979`; there is no separate hub program. `stopasgroup=false` and `killasgroup=false` are required because the controller starts detached supervisors.
+2. Point the host profile at the controller and list the hosts the `shell` tool may use: [examples/host-profile.cordis.patch.yml](examples/host-profile.cordis.patch.yml). The profile sets `hosts` and nothing selects a separate transport.
+3. Restart the host once. `ctx.shell` keeps the local `exec` path, and `shell` calls now run through `supRun`.
+
+[examples/runner-profile.cordis.patch.yml](examples/runner-profile.cordis.patch.yml) is retired: a cordis runner profile is no longer an execution-plane service. The controller is a binary started by a process manager.
 
 ## Verify
 
 ```sh
-pnpm test         # protocol, registry, server, client, mirror, seam behaviour
-pnpm typecheck
-pnpm -r build
-pnpm test:e2e     # isolated harness instance: runner + host, seven checks
-pnpm test:e2e:host-rust  # the host plugin against the Rust executor, restarts included
+bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
+bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
+bash packages/shellout/scripts/accept-l3.sh --host mint-dev-2700x-worker-3 --tmux
 ```
 
-For an **agent-level** check, `scripts/isolated-web.mjs --port 3107` starts a runner and a full web
-instance from a temporary `DSH_HOME` (the source profile's `node_modules` is reused read-only, every
-storage path is rewritten into the temporary home, and the instance binds loopback only). Send the
-agent a prompt that shells out, then confirm where the command ran:
+L1 runs 165 checks against the supervisor binary with no service, DSH, network, or ssh. L2 runs the real controller with `stub-ssh.sh` and asserts the ssh call count for short, failing, and long-kill scenarios. L3 uses a real ssh target for short, long, cancel, tmux, and restart scenarios; it refuses to touch a production path. L1 and L2 pass; L3 passed against `mint-dev-2700x-worker-3` on 2026-11-20, with `--tmux`.
 
-```
-$ ps -eo pid,ppid,cmd | grep 'sleep 8'
-2838697 2833544 bash -c sleep 8; echo shellout-agent-ok; hostname   # parent = runner
-$ ps -o pid= --ppid <web-instance pid>
-                                                                     # host has no children
+Build both binaries for a musl target:
+
+```sh
+packages/shellout/scripts/build-static.sh --target x86_64-unknown-linux-musl
+packages/shellout/scripts/build-static.sh --target aarch64-unknown-linux-musl
 ```
 
-The end-to-end script creates its own `DSH_HOME`, socket, and profiles under the system temp
-directory; it never touches a running harness. It asserts:
+The script refuses a dynamically linked artifact. The release `dsh-runner-sup` is about 0.42 MB. CI runs `cargo fmt --check`, `cargo test`, and a release build for `runner-rs`; `just check` itself does not run cargo. The macOS process-identity code exists in the supervisor but was not run in this environment.
 
-| Check        | What it proves                                                                       |
-| ------------ | ------------------------------------------------------------------------------------ |
-| basic        | stdout, stderr and exit code match a local run                                       |
-| lag          | a core-burning command in the runner leaves the host event loop idle (max lag in ms) |
-| background   | a command that leaves a descendant still reports its own exit                        |
-| isolation    | the host process has no child in the execution's group                               |
-| lease        | after the host dies, the runner terminates the group when the boot lease expires     |
-| runner crash | a live execution settles as `killed` with a `shellout: runner lost` note             |
+## Local compatibility
+
+The `exec`, `readStream`, `hello`, and settlement protocol remains for `ctx.shell` and `bash`. The `registry`, `exec`, `shim`, and `capture` modules still back that path and are not deleted. The design's A17 target of removing at least 3000 lines is not met. Removing local execution compatibility is a separate change.
 
 ## Layout
 
-| Package    | Role                                                             |
-| ---------- | ---------------------------------------------------------------- |
-| `protocol` | Wire types, framing, version negotiation (no harness dependency) |
-| `host`     | Host plugin: implements the harness shell seam over the socket   |
-| `runner`   | Runner plugin: serves the protocol, owns process groups          |
+| Package     | Role                                                             |
+| ----------- | ---------------------------------------------------------------- |
+| `protocol`  | Wire types, framing, version negotiation                         |
+| `host`      | Host plugin: `ctx.shell` over `exec`, `shell` tool over `supRun` |
+| `runner-rs` | Rust controller and per-command supervisor                       |
+| `runner`    | Node implementation of the execution protocol, retained          |
+| `testapp`   | Harness fixture                                                  |
+
+`docs/execution-plane.md` owns the controller flags, exact state paths, five supervisor verbs, tmux carrier, failure phases, and restart rules. `host/README.md` owns the `shell` schema and forwarding.
 
 ## Development
 
 ```sh
-pnpm install
-pnpm test          # unit + contract suites
+pnpm --filter dsh-shellout build
+pnpm test
 pnpm typecheck
 ```
 

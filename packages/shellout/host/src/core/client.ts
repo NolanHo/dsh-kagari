@@ -33,6 +33,8 @@ export class ShelloutRpcError extends Error {
   constructor(
     readonly code: WireErrorCode,
     message: string,
+    readonly phase?: string,
+    readonly missing?: string,
   ) {
     super(message);
     this.name = "ShelloutRpcError";
@@ -304,7 +306,7 @@ export class ShelloutClient {
     this.pending.delete(frame.id);
     if (frame.kind === "err") {
       const error = frame.payload as WireError;
-      waiter.reject(new ShelloutRpcError(error.code, error.message));
+      waiter.reject(new ShelloutRpcError(error.code, error.message, error.phase, error.missing));
       return;
     }
     waiter.resolve(frame.payload);

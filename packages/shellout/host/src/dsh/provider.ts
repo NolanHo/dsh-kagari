@@ -11,8 +11,6 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SandboxMode } from "@deepseek-ai/dsh-sandbox";
 import { ShellExecutor } from "@deepseek-ai/dsh-shell";
@@ -32,6 +30,7 @@ import { specDigest, type SpawnSpec } from "dsh-shellout-protocol";
 import { ShelloutClient } from "../core/client.js";
 import type { TransportOptions } from "../core/transport.js";
 import type { Hosts } from "./hosts.js";
+import { dirname, join } from "node:path";
 import { RemoteExecution } from "../core/execution.js";
 import { startLocalDirect } from "./local-direct.js";
 
@@ -51,32 +50,10 @@ export interface LocalExecutorConfig {
   graceMs?: number;
 }
 
-/** A host reached over ssh instead of the local socket. */
-export interface RemoteTarget {
-  /** ssh host alias or `user@host`. */
-  readonly host: string;
-  /** Runner binary used to attach; defaults to `dsh-shellout-runner` on `PATH`. */
-  readonly runner?: string;
-  /** ssh argv, with `{host}` substituted where present; defaults to `ssh -o BatchMode=yes`. */
-  readonly ssh?: readonly string[];
-  /** Remote state root; defaults to `$HOME/.dsh-shellout` on the host. */
-  readonly remoteRoot?: string;
-  /**
-   * Working directory for commands on the host. A local workspace path usually
-   * does not exist there, so a remote deployment names its own.
-   */
-  readonly cwd?: string;
-}
-
 /** Plugin configuration; every field is optional. */
 export interface ShelloutConfig {
   /** Runner socket path; defaults to `$DSH_HOME/shellout/control.sock`. */
   socketPath?: string;
-  /**
-   * Attach to a remote host instead of the local socket. The runner bootstraps
-   * the host and speaks the same protocol over the ssh command's stdio.
-   */
-  remote?: RemoteTarget;
   /** Bound on one startup handshake attempt. */
   connectTimeoutMs?: number;
   /** How long to keep retrying the runner at startup before deciding. */
@@ -124,11 +101,6 @@ export interface ShelloutConfig {
    * true; `false` restricts the tool to configured entries.
    */
   autoAliases?: boolean;
-  /**
-   * Runner binary the attach command starts for a host that names none. A host
-   * entry may override it; a deployment sets it once here.
-   */
-  runnerPath?: string;
   /**
    * Where remote settlements are appended for the local dashboard; defaults to
    * `remote-settlements.jsonl` beside the socket path. Ignored without `remote`.
@@ -185,16 +157,6 @@ function signalName(value: string | number | null | undefined): NodeJS.Signals |
 
 export interface ResolvedShelloutConfig {
   readonly socketPath: string;
-  /**
-   * Append-only settlement log for a remote target. The runner keeps its own
-   * history on the host; this file is how a local dashboard sees those rows
-   * without write access to the host's database.
-   */
-  readonly settlementLog?: string;
-  /** Host label recorded with each remote settlement. */
-  readonly remoteHost?: string;
-  /** Working directory remote commands run in, when the deployment names one. */
-  readonly remoteCwd?: string;
   /** How the client reaches the runner. */
   readonly transport: TransportOptions;
   readonly connectTimeoutMs: number;
@@ -214,8 +176,6 @@ export interface ResolvedShelloutConfig {
   readonly hosts: Hosts;
   /** Whether ssh config aliases are accepted as hosts; defaults to true. */
   readonly autoAliases: boolean;
-  /** Runner for hosts that name none; defaults to `dsh-shellout-runner`. */
-  readonly runnerPath?: string;
 }
 
 /**
@@ -224,15 +184,6 @@ export interface ResolvedShelloutConfig {
  * @param socketPath - the local socket path to use when no remote is named.
  * @returns the transport the client opens.
  */
-function transportFor(config: ShelloutConfig, socketPath: string): TransportOptions {
-  const remote = config.remote;
-  if (remote === undefined) return { kind: "socket", path: socketPath };
-  const argv = [remote.runner ?? "dsh-shellout-runner", "--mode", "attach", "--host", remote.host];
-  for (const word of remote.ssh ?? []) argv.push("--ssh", word);
-  if (remote.remoteRoot !== undefined) argv.push("--remote-root", remote.remoteRoot);
-  return { kind: "command", argv };
-}
-
 /**
  * Start one command on a connected runner.
  *
@@ -250,7 +201,6 @@ export async function startOn(
   client: ShelloutClient,
   config: ResolvedShelloutConfig,
   spec: ShellExecSpec,
-  options: { readonly remote?: boolean } = {},
 ): Promise<{
   readonly execution: ShellExecution;
   readonly remote: RemoteExecution;
@@ -259,24 +209,13 @@ export async function startOn(
   if (spec.signal?.aborted === true) throw new Error("shellout: command aborted before start");
   const executionId = randomUUID();
   const operationId = randomUUID();
-  const wireSpec = toSpawnSpec(spec, config, options.remote ?? false);
+  const wireSpec = toSpawnSpec(spec, config);
   const remote = new RemoteExecution(client, executionId, {
     pollMs: config.mirrorPollMs,
     retainBytes: config.mirrorRetainBytes,
   });
   const detach = client.onSettled((event) => {
     if (event.executionId !== executionId) return;
-    const line =
-      config.settlementLog === undefined
-        ? undefined
-        : settlementLine(config.remoteHost, executionId, event);
-    if (line !== undefined) {
-      try {
-        appendFileSync(config.settlementLog!, `${line}\n`, { mode: 0o600 });
-      } catch {
-        // A dashboard index that cannot be written is not a reason to fail work.
-      }
-    }
     remote.receive(event);
   });
   try {
@@ -331,16 +270,7 @@ export function resolveConfig(
   const socketPath = config.socketPath ?? join(home, "shellout", "control.sock");
   return {
     socketPath,
-    // Only a remote target produces rows the local history cannot know about.
-    ...(config.remote === undefined
-      ? {}
-      : {
-          settlementLog:
-            config.settlementLog ?? join(dirname(socketPath), "remote-settlements.jsonl"),
-          remoteHost: config.remote.host,
-          ...(config.remote.cwd === undefined ? {} : { remoteCwd: config.remote.cwd }),
-        }),
-    transport: transportFor(config, socketPath),
+    transport: { kind: "socket", path: socketPath },
     connectTimeoutMs: config.connectTimeoutMs ?? 5_000,
     connectRetryMs: config.connectRetryMs ?? 10_000,
     reconnectDelayMs: config.reconnectDelayMs ?? 2_000,
@@ -353,7 +283,6 @@ export function resolveConfig(
     foregroundDirect: config.foregroundDirect ?? true,
     hosts: config.hosts ?? {},
     autoAliases: config.autoAliases ?? true,
-    ...(config.runnerPath === undefined ? {} : { runnerPath: config.runnerPath }),
     local: {
       ...(config.local?.cwd === undefined ? {} : { cwd: config.local.cwd }),
       timeoutMs: config.local?.timeoutMs ?? 120_000,
@@ -465,11 +394,7 @@ export class ShelloutExecutor extends ShellExecutor {
    */
 
   async execute(spec: ShellExecSpec): Promise<ShellExecution> {
-    if (
-      this.config.foregroundDirect &&
-      this.config.remoteHost === undefined &&
-      spec.onExpiry === "kill"
-    ) {
+    if (this.config.foregroundDirect && spec.onExpiry === "kill") {
       return startLocalDirect(spec, {
         maxOutputBytes: this.config.local.maxOutputBytes,
         graceMs: this.config.local.graceMs,
@@ -692,11 +617,7 @@ function toSandboxMode(value: string | undefined): SandboxMode | undefined {
  * @param config - resolved plugin configuration (local budgets and grace).
  * @returns the wire spawn spec.
  */
-function toSpawnSpec(
-  spec: ShellExecSpec,
-  config: ResolvedShelloutConfig,
-  remote: boolean,
-): SpawnSpec {
+function toSpawnSpec(spec: ShellExecSpec, config: ResolvedShelloutConfig): SpawnSpec {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries({
     ...scrubbedParentEnv(),
@@ -706,15 +627,9 @@ function toSpawnSpec(
   })) {
     if (value !== undefined) env[key] = value;
   }
-  // A remote host is a different machine: the controller's PATH, HOME and
-  // tmpdir describe this one, so a remote command inherits none of them and
-  // resolves `bash` against the host's own environment.
-  if (remote || config.remoteHost !== undefined) {
-    for (const key of ["PATH", "HOME", "TMPDIR", "PWD", "SHELL", "HOSTNAME"]) delete env[key];
-  }
   return {
     argv: ["bash", "-c", spec.command],
-    cwd: config.remoteCwd ?? spec.workdir,
+    cwd: spec.workdir,
     env,
     ...(spec.stdin === undefined ? {} : { stdin: spec.stdin }),
     timeoutMs: spec.timeoutMs,
@@ -724,7 +639,7 @@ function toSpawnSpec(
       stdoutMaxBytes: spec.stdoutMaxBytes,
       stderrMaxBytes: config.local.maxOutputBytes,
       spillMaxBytes: config.local.maxSpillBytes,
-      spillDir: remote || config.remoteHost !== undefined ? "/tmp" : config.spillDir,
+      spillDir: config.spillDir,
     },
   };
 }

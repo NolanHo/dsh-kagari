@@ -35,3 +35,18 @@ check:
     pnpm build
     node tools/check-repo.mjs
     pnpm typecheck
+
+rust-test:
+    cd packages/shellout/runner-rs && cargo test
+
+rust-build:
+    cd packages/shellout/runner-rs && cargo build --release --bins
+
+accept-l1:
+    packages/shellout/scripts/accept-l1.sh
+
+accept-l2:
+    packages/shellout/scripts/accept-l2.sh
+
+accept-l3:
+    packages/shellout/scripts/accept-l3.sh --host $${L3_HOST:?set L3_HOST}

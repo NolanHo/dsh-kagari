@@ -284,7 +284,10 @@ test("an absolute rolesRoot wins over KAGARI_ROLES_ROOT", () => {
   const saved = process.env.KAGARI_ROLES_ROOT;
   process.env.KAGARI_ROLES_ROOT = "/nonexistent-from-env";
   try {
-    const roles = loadRoles({ probe: { source: "probe", provider: "p", model: "m" } }, { root: join(dir, "roles") });
+    const roles = loadRoles(
+      { probe: { source: "probe", provider: "p", model: "m" } },
+      { root: join(dir, "roles") },
+    );
     assert.equal(roles.get("probe").prompt, "explicit root prompt");
   } finally {
     if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT;
@@ -343,7 +346,10 @@ test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {
   const saved = process.env.KAGARI_ROLES_ROOT;
   process.env.KAGARI_ROLES_ROOT = join(dir, "roles");
   try {
-    const roles = loadRoles({ probe: { source: "probe", provider: "p", model: "m" } }, { root: "../../../does-not-exist" });
+    const roles = loadRoles(
+      { probe: { source: "probe", provider: "p", model: "m" } },
+      { root: "../../../does-not-exist" },
+    );
     assert.equal(roles.get("probe").prompt, "env root prompt");
   } finally {
     if (saved === undefined) delete process.env.KAGARI_ROLES_ROOT;
