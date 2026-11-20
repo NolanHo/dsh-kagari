@@ -151,7 +151,9 @@ pub fn prepare_script(
     // free of echoed input, then turns the literal line from `send-keys`
     // into the real process via `exec` (same pid, so signals keep working).
     let pane = "#!/bin/sh\n\
+                case $0 in */*) dir=${0%/*} ;; *) dir=. ;; esac\n\
                 stty -echo -onlcr 2>/dev/null || true\n\
+                : > \"$dir/ready\"\n\
                 IFS= read -r line || exit 1\n\
                 exec /bin/sh -c \"$line\"\n";
     writeln!(script, "cat > \"$dir/pane\" <<'DSH_TMUX_PANE'").unwrap();
@@ -261,6 +263,15 @@ pub fn prepare_script(
         "tmux pipe-pane -O -t \"$target\" \"cat >> \\\"$dir/stdout.log\\\"\""
     )
     .unwrap();
+    // Wait for the pane to drain its own start-up and disable echo before the
+    // command line is typed. Without this marker a loaded host can capture the
+    // typed line itself in the pipe log.
+    writeln!(script, "i=0").unwrap();
+    writeln!(script, "while [ ! -f \"$dir/ready\" ]; do").unwrap();
+    writeln!(script, "  i=$((i + 1))").unwrap();
+    writeln!(script, "  if [ \"$i\" -gt 200 ]; then exit 3; fi").unwrap();
+    writeln!(script, "  sleep 0.01 2>/dev/null || sleep 1").unwrap();
+    writeln!(script, "done").unwrap();
     writeln!(
         script,
         "tmux send-keys -t \"$target\" -l \"exec \\\"$dir/wrapper\\\" {seconds}\""
