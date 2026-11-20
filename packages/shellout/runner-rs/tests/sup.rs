@@ -213,7 +213,13 @@ fn read_slices_are_exact_and_resumable() {
     let rest = s.read("s", "stdout", 4, 0, 8_000);
     assert_eq!(code(&rest), 0, "{}", stderr(&rest));
     assert_eq!(rest.stdout, b"efghij");
-    assert!(stderr(&rest).starts_with("state\tsettled\trc\t0\ttimed_out\t0"));
+    let rest_stderr = stderr(&rest);
+    assert!(
+        rest_stderr.starts_with("state\tsettled\trc\t0\ttimed_out\t0"),
+        "rest stderr was {rest_stderr:?}; state={:?} rc={:?}",
+        fs::read_to_string(s.job("s").join("state")).ok(),
+        fs::read_to_string(s.job("s").join("rc")).ok()
+    );
 }
 
 #[test]

@@ -458,6 +458,14 @@ fn settle_info(jobdir: &Path) -> Option<(String, String, bool)> {
     let terminal = matches!(state.as_str(), "settled" | "failed");
     let rc_trusted = rc.is_some() && !job_alive(jobdir);
     if terminal || rc_trusted {
+        // `rc` is renamed before `state`; a reader can see a dead process and
+        // the rc while the state file still says running. The rc is the
+        // authoritative terminal fact in that window.
+        let state = if terminal {
+            state
+        } else {
+            "settled".to_string()
+        };
         Some((state, rc.unwrap_or_else(|| "-".to_string()), timed_out))
     } else {
         None
