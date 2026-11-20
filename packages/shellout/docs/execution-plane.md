@@ -1,285 +1,197 @@
 # Execution plane
 
-Three processes with distinct lifetimes. Each one can be restarted without
-taking the others' guarantees down.
+The execution plane has a controller service and a per-command supervisor. `dsh-shellout-runner` is the controller: it serves the unix socket, owns admission and history, and can serve the dashboard in the same process. `dsh-runner-sup` is the supervisor: one small process per command, with no daemon state and no long-lived connection. The host plugin still speaks the controller's `exec` protocol for local `ctx.shell`/`bash`, and it forwards the `shell` tool's named-host work as `supRun`/`supKill`. The old attach/stdio/command transport and the legacy 1.0 protocol are removed.
 
 ```
-hub        service face: HTTP dashboard, read-only history, no child processes
- └ executor  supervision: speaks the host protocol, admits and reports executions
-    └ shim     one per execution: parent of the command, owns its lifetime
+        dsh-web (Node host plugin)
+          │                              │
+          │ exec / readStream            │ supRun / supKill
+          │ ctx.shell, bash              │ shell(host=...)
+          └──────────────┬───────────────┘
+                         │ unix socket
+                         ▼
+        dsh-shellout-runner (controller service)
+          wire server
+          ├─ local exec path: registry/exec/shim/capture
+          ├─ supRun/supKill orchestration
+          │    history.sqlite (sup_runs), rendering, retries
+          └─ dashboard, only with --listen
+                 │
+     ┌───────────┼──────────────────┐
+     │ local     │ remote over ssh  │ tmux carrier
+     ▼           ▼                  ▼
+ <root>/bin/sup  <remote>/bin/sup   tmux session dsh-<name>
+ jobs/<name>/    jobs/<name>/       <root>/tmux/<name>/
 ```
 
-## Why a shim
+## Roles
 
-The host's sockets, the executor's memory and the dashboard are all replaceable.
-A running command is not: detaching it with `setsid` only orphans it, because the
-process group outlives whoever held the pipes and the deadline.
+| Process               | Lifetime                   | Owns                                                                                | Interface                                    |
+| --------------------- | -------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------- |
+| `dsh-shellout-runner` | service lifetime           | socket, admission, `sup_runs` index, optional dashboard, local `exec` compatibility | unix socket, optional HTTP loopback listener |
+| `dsh-runner-sup`      | one command                | one process group, one job directory, one deadline                                  | five positional verbs on stdin/stdout/stderr |
+| `dsh-web` host plugin | host lifetime              | `ctx.shell` client, `shell` tool, host bindings, cancellation connection            | controller socket                            |
+| tmux carrier          | one command or its session | pane output and wrapper exit facts                                                  | ssh or local shell plus tmux                 |
 
-So every execution gets a **shim** — the same binary in `--mode shim`. The shim is
-the command's parent, so it survives the executor, and it keeps everything that
-matters about the execution in files:
+The per-command supervisor is the default carrier for the `shell` tool. `tmux: true` selects the tmux carrier explicitly. There is no tier setting, no `remote` transport selection, and no silent fallback from `sup` to a shell wrapper.
 
-| Concern                                        | Owner                                    |
-| ---------------------------------------------- | ---------------------------------------- |
-| process group, `TERM`→`KILL`, deadline         | shim                                     |
-| stdout/stderr bytes                            | shim → files, append-only                |
-| exit facts                                     | shim → `status.json`, written atomically |
-| admission, reporting to the host, history rows | executor                                 |
-| dashboard, history reader, availability state  | hub                                      |
+## Controller service
 
-## State directory
+`dsh-shellout-runner` keeps its one process per state directory rule: it takes `flock(LOCK_EX|LOCK_NB)` on `<state>/.lock` before binding the socket, and a second controller on the same state root refuses to start. It publishes `<state>/executor.json` on startup and withdraws it on a clean stop.
 
-`$DSH_SHELLOUT_STATE` (default `<DSH_HOME>/shellout/state`), one directory per execution:
+| Flag                   | Environment            | Default                              | Meaning                                                                                      |
+| ---------------------- | ---------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `--socket`             | `DSH_SHELLOUT_SOCKET`  | `<DSH_HOME>/shellout/control.sock`   | controller unix socket                                                                       |
+| `--state`              | `DSH_SHELLOUT_STATE`   | `<DSH_HOME>/shellout/state`          | local execution state and service identity                                                   |
+| `--history`            | `DSH_SHELLOUT_HISTORY` | `<DSH_HOME>/shellout/history.sqlite` | sqlite history and `sup_runs` index                                                          |
+| `--cwd`                | —                      | process working directory            | default working directory for the local `exec` path                                          |
+| `--listen`             | `DSH_SHELLOUT_LISTEN`  | `127.0.0.1:3001`                     | dashboard address; the listener starts only when the flag or environment variable is present |
+| `--max-concurrent`     | —                      | `64`                                 | admission bound for local `exec`                                                             |
+| `--timeout-ms`         | —                      | `120000`                             | default local execution deadline                                                             |
+| `--max-timeout-ms`     | —                      | `600000`                             | cap on a requested deadline                                                                  |
+| `--max-output-bytes`   | —                      | `64000`                              | per-stream capture budget                                                                    |
+| `--lease-ttl-ms`       | —                      | `60000`                              | host boot lease for the local `exec` path                                                    |
+| `--state-retention-ms` | —                      | `15000`                              | local settled-state retention                                                                |
+| `--spill-retention-ms` | —                      | `600000`                             | local spill retention                                                                        |
+| `--spill-max-bytes`    | —                      | `268435456`                          | local spill budget                                                                           |
 
+`--dashboard` and `DSH_SHELLOUT_DASHBOARD` are rejected: the controller has no implicit HTTP listener. Start the dashboard in the controller with `--listen`; a standalone read-only dashboard still exists as `--mode hub --listen <address>`, but the deployment example below runs one program and does not start a hub process. `--executor-socket` and `--remote-settlements` belong to that standalone hub mode only.
+
+Absent `DSH_HOME`, paths resolve under `$HOME/.dsh`. The local `sup` root is the parent of `--state`, so the default local artifact is `<DSH_HOME>/shellout/bin/sup`. The remote root defaults to `$HOME/.dsh-shellout` and can be overridden per host with `hosts.<alias>.root`.
+
+The controller resolves `dsh-runner-sup` beside its own executable. For a local run it copies that file to `<local-root>/bin/sup`; for a remote run it installs `<remote-root>/bin/sup` in one ssh request. Installation failure is reported as `phase: install`. The install script uses the target account's `/bin/sh` plus `mkdir`, `cat`, `chmod`, and `mv`; the installed supervisor itself needs only libc and reads `/proc` for process identity.
+
+The controller caches installation per host for the life of the process. It does not version the artifact and it does not delete job directories. `sup remove` is the cleanup verb.
+
+## Per-command supervisor
+
+`dsh-runner-sup` has five positional-only verbs and no flags:
+
+```text
+sup start  <name> <cwd> <deadline_ms> [arg...]   stdin = command bytes
+sup list   [name]
+sup read   <name> <stdout|stderr> <offset> <limit> [max_ms]
+sup kill   <name>
+sup remove <name> [name...]
 ```
-<state>/.lock      exclusive claim held by the one executor that owns this directory
-<state>/<executionId>/
-  meta.json     argv, cwd, complete env, stdin, deadline and capture policy, boot/operation identity
-  status.json   command pid/pgid/start time, shim identity, timestamps, terminal and stream facts
-  stdout.log    append-only, byte-capped capture
-  stderr.log    append-only, byte-capped capture
-  kill.request  durable termination request, consumed by the shim
-  spawn.claim   the party that arbitrates this spawn's outcome
-  spawn.verdict go / fail — the claim owner's one decision
+
+Exit codes are `0` success, `1` usage, `2` unknown job, `3` conflict (`remove` on a live job), `4` internal I/O, and `10` for a `read` that reached `limit` or `max_ms` while the job is still running. A caller continues reading from the next offset after exit `10`.
+
+The root is `DSH_SHELLOUT_ROOT` when set, otherwise the parent of the directory containing the running executable, which makes `<root>/bin/sup` resolve `<root>`. A local job and a remote job use the same binary, the same paths, and the same verbs.
+
+```text
+<root>/jobs/<name>/
+  cmd            command bytes, mode 0755
+  stdin          optional fd 0; absent means /dev/null
+  state          starting | running | settled | failed
+  pid            direct child pid
+  start_ticks    process start identity used to reject pid reuse
+  stdout         append-only captured stream
+  stderr         append-only captured stream
+  rc             exit status or signal:<NAME>, written when the command ends
+  timed_out      present only when the supervisor's own deadline fired
+  lock           advisory; held for the supervisor's lifetime
 ```
 
-`status.json` is replaced with `write`+`rename`, so a reader never sees a torn
-document. The shim publishes its own identity (pid and start time) as its first
-act, then the command's pid/pgid once spawned, and the terminal facts after the
-child exits; the executor writes the same record to history. It never rewrites
-an unchanged record, and it clears `meta.json`'s environment once the execution
-is terminal.
+`start` writes `cmd`, `state`, and `lock` in a staging directory and renames the directory into `jobs/<name>`, so a job appears atomically. A repeated `start` for an existing job prints `exists` and does not start a duplicate; a stale `starting` directory with no pid, no rc, no live lock holder, and no surviving process carrying the job marker is reclaimed. The controller turns `command` into `#!/bin/bash\n<command>`; an uploaded `script` is written byte for byte, and a script without a shebang falls back to `/bin/sh` when `execve` reports `ENOEXEC`. The supervisor calls `setsid`, ignores `SIGHUP`, redirects 0/1/2 to the job files, and gives the command its own process group. It clears the inherited environment and sets `PATH`, `HOME`, `LANG=C.UTF-8`, `LC_ALL=C.UTF-8`, `TERM=dumb`, `NO_COLOR=1`, `PAGER=cat`, `GIT_PAGER=cat`, and `DSH_JOB_ID=<name>`.
 
-The spawn outcome has exactly one arbiter. Before starting a shim the executor
-creates `spawn.claim` with `O_EXCL`; a shim that finds a claim it did not create
-publishes its identity and waits for `spawn.verdict`, and only `go` lets it start
-the command. Until the executor writes `go`, a wait that expires writes `fail`,
-records a `failed` history row, and keeps the execution addressable: a shim that
-starts even later refuses the command, so an `exec` answered with a failure can
-never run it. Once `go` is written the command may already be starting, so the
-`exec` reply names the execution and the outcome arrives as a settlement: the
-executor never answers that `exec` with a failure, never stops the command, and
-never records a fixed `failed` row for a slow spawn. A published `spawnError` is
-the one exception — it proves the command never started, so a still-waiting
-`exec` fails synchronously.
+`deadline_ms` is relative to the supervisor's start and `0` means no deadline. On expiry the supervisor writes `timed_out`, sends `SIGTERM` to the process group, waits five seconds, sends `SIGKILL`, and records `rc` as `124`. A command that exits `124` by itself gets no `timed_out` file. On any other exit `rc` carries the integer exit status or `signal:<NAME>`. After the direct child exits the supervisor also terminates surviving processes that carry `DSH_JOB_ID=<name>`.
 
-Terminal facts other than the exit status:
+`list` prints one tab-separated line per job with nine columns: name, state, rc, timed_out, alive, pid, stdout bytes, stderr bytes, and directory mtime. `alive` means the recorded pid still has the recorded start identity; the supervisor never invents a `lost` state. `kill` signals the process group, escalates to `SIGKILL` after the same five-second grace, and is idempotent for an already dead job. `remove` refuses a live job with exit `3`; it removes only dead job directories.
 
-| Field         | Meaning                                                                                       |
-| ------------- | --------------------------------------------------------------------------------------------- |
-| `termination` | `deadline`, `request`, `lease` or `drain` — who ended the execution                           |
-| `spawnError`  | why the command could not be started; its presence fails a still-waiting `exec` synchronously |
+`read` emits the requested bytes from `offset`, capped by `limit`, and returns exit `10` when either the byte cap or `max_ms` ends the call while the job is still running. When the job is settled, it writes one stderr line `state\t<state>\trc\t<rc|->\ttimed_out\t<0|1>` and exits `0`. `limit 0` means no byte cap. The controller reads stdout and stderr independently, preserves the newest service capture, and reports `truncated` when either stream exceeded its budget.
 
-An execution whose stream a detached descendant keeps open is published as
-`lossy` rather than blocking: the shim bounds the join, records the loss, and
-publishes terminal facts regardless.
+`start` may report readiness only after the supervisor is detached, the job files hold the redirects, and `execve` either succeeded or its error is known. A missing interpreter or command produces `phase: start` with `cannot execute: interpreter or command not found: <program>`. `start` prints `started` or `exists` on stdout; diagnostics go to stderr.
 
-A settled execution's directory is deleted once its history row is durable and
-a retention window (`--state-retention-ms`, default 15 s) has passed, so
-readers that follow the settlement event can still fetch the tail. Keep that
-window longer than the host's `disconnectGraceMs`: a host that reconnects
-inside its grace still has to read the execution it missed. Before the deletion
-a stream larger than its in-memory cap is copied into the host's
-`capture.spillDir` as `<spillDir>/<executionId>-<stream>.log`, so the
-`spillPath` a reader was given keeps working; a read whose capture is gone
-reports `lossy` instead of an empty stream.
+## tmux carrier
 
-The executor owns the spills it creates and reclaims them: after
-`--spill-retention-ms` (default 10 min), and oldest-first whenever the spills it
-tracks exceed `--spill-max-bytes` (default 256 MiB), so a shared directory such
-as `/tmp` stays bounded. A spill is written atomically — a hard link when the
-spill directory shares the state filesystem, otherwise a temporary file and a
-rename — so the published path never names a partially copied stream. The host
-`spillDir` only stores the files; it is not asked to clean them up.
+`tmux: true` runs the command in a persistent session named `dsh-<runId>` and stores no `jobs/` record. The target directory is `<root>/tmux/<name>`:
 
-## Executor lifetime
+```text
+<root>/tmux/<name>/
+  cmd          command bytes
+  launch       exec line for the real command
+  pane         placeholder that reads the launch line
+  wrapper      deadline, signal traps, and rc writer
+  stdout.log   authoritative pane stream from pipe-pane
+  rc           integer status or signal:<NAME>
+  timed_out    present when the wrapper's deadline fired
+```
 
-- **One executor per state directory.** It takes `flock(LOCK_EX|LOCK_NB)` on
-  `<state>/.lock` before it unlinks or binds the socket, and exits with an
-  error naming the lock when another executor holds it. Two executors would
-  each adopt the other's shims, and the older lease would terminate the newer
-  one's commands.
-- On start, the executor scans the state directory and **adopts** every shim
-  that is still alive: it checks the recorded supervisor start time (pid +
-  `/proc/<pid>/stat` field 22) and re-registers the execution, serving its
-  output from the files.
-- Liveness is a property of the **shim**, not of the command: a shim that has
-  already reaped its direct child is still terminating the group and draining
-  the pipes, and the execution stays `running` until the shim publishes its
-  terminal facts. Loading and polling use the same predicate, so a restart
-  can never disagree with a running executor about the same file.
-- When the supervisor is gone, or its start time differs (pid reuse), the
-  execution is marked `lost` — a fact, not a guess.
-- A directory whose shim has not published `status.json` yet is adopted as
-  `running`, because the shim writes its identity as its first act. If nothing
-  is published within the startup grace, the execution is marked `lost`.
-- History is a projection of the state directory. A `running` row with no
-  directory behind it becomes `lost` at startup, and a row only ever moves
-  from `running` to a terminal state: a terminal row is never rewritten or
-  regressed. An execution id whose row is already terminal is refused, never
-  silently reused.
-- Admission does not block the runtime: the executor waits for the shim's
-  first report on a blocking thread and holds no admission lock while it
-  waits, so an unrelated request is answered while a spawn is in flight.
-- An admission still in flight counts against `--max-concurrent`, and a
-  duplicate in-flight `operationId` is refused across connections: a burst of
-  requests cannot overshoot the limit, or start one operation twice, before any
-  shim has reported a pid.
-- SIGTERM: the executor stops serving and exits without signalling shims or commands.
-  On adoption, a host boot receives a fresh lease window to reconnect; deadlines
-  remain owned by the shim while the executor is absent.
+The session must be created, `pipe-pane -O` attached, and only then the command sent, so no command byte precedes the capture pipe. `capture-pane` is never the authoritative source. The wrapper writes `rc`; a deadline is recorded as `124`, and `HUP`, `TERM`, and `INT` become `signal:<NAME>`. The wrapper keeps the pane with `remain-on-exit` until the controller has read the log. The pane stream is one merged stream, so the result has no separate stderr.
 
-Settlement is replayable. A `settled` event is sent once; if it is emitted while
-no connection is subscribed, the execution would stay `running` on every host
-that missed it. The `hello` reply therefore carries each held execution's
-terminal facts (`state`, `exitCode`, `signal`, `termination`, `detail`), and the
-executor replays the retained settlements of that boot on the connection that
-just handshaked for it — never by broadcast, so an unrelated host's stream stays
-its own. A connection that falls behind the settlement channel is dropped so its
-host re-handshakes and recovers the facts; events are never silently skipped.
+The carrier passes the baseline environment explicitly: `tmux -e` on tmux 3.2 and newer, `setenv` before creating the command window on older servers. This avoids inheriting a stale long-lived tmux server environment.
 
-## Hub lifetime
+A missing tmux is a structured `phase: install` failure, not a fallback: `cannot run commands there: tmux is not installed; install: dnf install -y tmux (interactive commands need a terminal; no fallback carrier)`. A started session can be inspected with `tmux ls` and taken over with `tmux attach -t dsh-<runId>` by a person with ssh access; the controller does not keep an attach channel.
 
-- Opens history **read-only**. Only the executor writes rows.
-- Live state comes from an `observe` RPC: no `hello`, no lease, no event
-  subscription, a total deadline, and a cap on concurrent calls.
-- `/` and `/health` never call the executor; `/api/*` degrade to history-only
-  and report `executor: "unreachable"` instead of inventing zeroes.
-- Dashboard counters are derived from history, so an executor restart cannot
-  reset them and a refused spawn is counted like any other failure. The history
-  keeps them as one maintained row, advanced in the same transaction as the row
-  it counts, so an observation costs the same on a long history as on a new one.
+## Host plugin
 
-## Deployment prerequisites
+The plugin keeps two paths on one socket. `ShelloutExecutor` implements the harness `ctx.shell` seam with the controller's `exec`/`readStream` methods, including the local shim path. The `shell` tool is separate: it requires a configured host, resolves the host entry, and forwards one `supRun` request with `runId`, `host`, `command` or `script`, `args`, `cwd`, `timeoutMs`, and `tmux`. Cancellation sends `supKill` on a second connection so it is never queued behind the blocked `supRun`.
 
-The shim is the command's parent, so anything that signals a process **group**
-terminates supervised commands with it:
+The relevant plugin configuration is:
 
-- The service manager must signal the executor process only: `KillMode=process`
-  under systemd, `killasgroup=false`/`stopasgroup=false` under supervisor, or
-  shims placed in their own scope. A control-group kill reaches every shim the
-  executor started.
-- The executor must not be PID 1 in a container. PID 1 inherits orphaned
-  children, so a signalled init takes the shims — and their commands — with it.
-- `disconnectGraceMs` on the host must exceed the worst-case executor restart,
-  including process start, the state-directory scan and the handshake. A
-  restart that is merely slower than the window is indistinguishable from a
-  lost runner, and its executions settle as `killed`.
-- Deployment replaces the binary file and restarts the executor. A running
-  executor starts each shim through `/proc/self/exe`, the image it is already
-  executing, so unlinking or renaming the old path does not break later
-  executions; the restart is what moves the service to the new build.
+| Field                                                                         | Meaning                                                                                                      |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `socketPath`                                                                  | controller socket; defaults to `<DSH_HOME>/shellout/control.sock`                                            |
+| `hosts`                                                                       | named host map used by the `shell` tool                                                                      |
+| `autoAliases`                                                                 | also accept names from the account's ssh config; default true                                                |
+| `fallback`                                                                    | `local` or `none` for the local `exec` path when the controller does not answer                              |
+| `connectRetryMs`, `connectTimeoutMs`, `reconnectDelayMs`, `disconnectGraceMs` | startup and reconnect bounds for the local `exec` path                                                       |
+| `mirrorPollMs`, `mirrorRetainBytes`, `heartbeatMs`                            | local mirror and boot-lease settings                                                                         |
+| `local`                                                                       | fallback executor settings: `cwd`, `timeoutMs`, `maxTimeoutMs`, `maxOutputBytes`, `maxSpillBytes`, `graceMs` |
+| `foregroundDirect`                                                            | run foreground local commands in the host process                                                            |
+| `spillDir`                                                                    | complete-output spill directory for the local `exec` path                                                    |
+| `settlementLog`                                                               | settlement log used by the standalone dashboard                                                              |
 
-## Wire budget
+Each host entry is `{ target, ssh?, root?, cwd? }`. `target` is an ssh alias or `user@host`; `ssh` defaults to `ssh -o BatchMode=yes`; `root` defaults to `$HOME/.dsh-shellout`; `cwd` is the default working directory. There is no `runnerPath`, `mode`, `tty`, or remote transport field.
 
-A list reply carries summaries only. Output is read per execution and per
-offset, so a single large stream can never make a list reply exceed the frame
-cap.
+A successful `shell` result renders `host`, `exit`, optional `timedOut`, optional `tmux: true`, `stdout`, `stderr`, and an explicit truncation note. It contains no job name, state file, or `jobs/` path. A structured failure renders `host`, `phase`, the factual message, and one copyable `ssh <host> '<command>'` or `ssh <host> 'bash -s' < <script>` alternative. Phases are `install`, `start`, `read`, `kill`, `settle`, and `transport`; a deadline is a normal `timedOut` result, not a failure.
 
-## Guarantees
+## Restart reconciliation
 
-| Event                 | Running commands                            | History                                                     | Dashboard                     |
-| --------------------- | ------------------------------------------- | ----------------------------------------------------------- | ----------------------------- |
-| hub restart           | untouched                                   | untouched                                                   | ~1 s gap                      |
-| executor restart      | **survive**, settle with the real exit code | preserved                                                   | live rows return on reconnect |
-| shim crash            | that execution is lost                      | row marked `lost`                                           | visible                       |
-| history write failure | unaffected                                  | the failure is reported in the API and logged, never silent | visible                       |
+The controller indexes each `supRun` in `sup_runs` with state `starting`, `running`, `exited`, `killed`, or `lost`. A terminal state is one-way: a late or repeated settlement cannot regress it.
 
-## Configuration and capture
+At startup the controller reads non-terminal `sup_runs` rows, groups them by serialized host, and makes one `sup list` request per host. There is no periodic reconciler. A missing job directory becomes `lost`; a `failed` job becomes `lost`; a `settled` job recovers its `rc` and up to 64 KiB of each final stream; a live job stays `running` with its pid; a job whose supervisor and command are gone becomes `lost`. A host that cannot be listed is logged and leaves its rows untouched for the next restart.
 
-Both modes resolve paths through the same resolver. Flags override environment:
+The per-command supervisor is independent of the controller and of ssh. A controller restart, an ssh disconnect, or a host plugin restart does not stop a command that `sup start` already launched. The `supRun` call that was waiting for it can still fail with `phase: transport`; the durable job directory remains on the target and can be read there with `sup read` or by the next startup reconciliation. The `shell` tool documentation states this limitation explicitly.
 
-| Flag                   | Environment                    | Default                              |
-| ---------------------- | ------------------------------ | ------------------------------------ |
-| `--state`              | `DSH_SHELLOUT_STATE`           | `<DSH_HOME>/shellout/state`          |
-| `--history`            | `DSH_SHELLOUT_HISTORY`         | `<DSH_HOME>/shellout/history.sqlite` |
-| `--socket`             | `DSH_SHELLOUT_SOCKET`          | `<DSH_HOME>/shellout/control.sock`   |
-| `--executor-socket`    | `DSH_SHELLOUT_EXECUTOR_SOCKET` | resolved `--socket`                  |
-| `--listen`             | `DSH_SHELLOUT_LISTEN`          | `127.0.0.1:3001` (hub HTTP only)     |
-| `--state-retention-ms` | —                              | `15000`                              |
-| `--spill-retention-ms` | —                              | `600000`                             |
-| `--spill-max-bytes`    | —                              | `268435456`                          |
+## Local compatibility
 
-Absent `DSH_HOME`, use `$HOME/.dsh`. The executor has no HTTP listener;
-`--dashboard` and `DSH_SHELLOUT_DASHBOARD` are rejected. Start the hub with `--mode hub --listen <address>`.
-Shim inputs are only `--mode shim --state <directory> --id <executionId>`;
-the executor writes private metadata before admission and spawn.
+The `exec`, `readStream`, `hello`, and settlement protocol remains for `ctx.shell` and the `bash` tool. That path still uses the `registry`, `exec`, `shim`, and `capture` modules and the `<state>/<executionId>/` directory with `status.json`, `stdout.log`, `stderr.log`, and the other local execution files. Those modules are retained, not deleted.
 
-Capture keeps a **prefix**, not the old in-memory tail. Each stream's file cap
-is `capture.spillMaxBytes` when nonzero, otherwise its `stdoutMaxBytes` or
-`stderrMaxBytes`. When an execution is terminal and its capture is complete, a
-stream that exceeded its `stdoutMaxBytes`/`stderrMaxBytes` budget is linked into
-the host's `capture.spillDir` as `<spillDir>/<executionId>-<stream>.log`, and
-`spillPath` names that host-owned copy, which outlives the state directory. A
-smaller, empty or truncated capture gets no file: the host's mirror already
-holds it, and a truncated capture has no complete copy to offer. Readers
-continue draining pipes after the cap;
-`bytes` counts observed bytes, and `truncated`/`lossy` record loss. `readStream`
-offsets are log byte offsets, with replies capped at 256 KiB and the connection's
-frame budget; a read whose state directory has already been deleted falls back to
-the spill, and reports `lossy` when even that is gone. On direct-child exit the
-shim terminates remaining group members before publishing terminal status, so a
-background descendant cannot keep the capture pipes open.
+The design's A17 target of deleting at least 3000 lines is not met. The local compatibility path accounts for the remaining code; removing it is a separate change that would also remove the harness `ctx.shell` fallback and the `exec` wire methods.
 
-The hub allows eight concurrent observations, with one 500 ms total deadline
-including semaphore queueing, connection, and all frame I/O. A request uses
-`kind: req`, `method: observe`, and optional `payload.executionId` for live detail.
-Observer connections cannot become host connections; only host `hello` registers
-a lease and subscribes to events. List/snapshot replies exclude output. History
-lists have at most 50 summaries and 256 KiB total; oversized metadata or invalid
-stored argv becomes an explicit error summary, never a silently skipped row.
-Individual summaries are limited to 5 KiB; oversized IDs have `idTruncated: true`.
-History detail uses a primary-key lookup, not a recent-row scan.
+## Deployment
 
-Admission is refused if its history row cannot be written. Settlement writes are
-retried on the polling loop and logged with the execution ID. Executor observation
-and hub statistics expose `historyWritable` and `historyError`. When the executor
-is unavailable, counters are absent rather than zero and `executor` is
-`unreachable`; missing/unreadable history yields `history: unavailable` and a
-minimal page instead of a hub panic. The hub never reconciles or writes rows.
+The controller may be restarted without touching running commands, but a process-manager stop must signal the controller process only. With supervisord, set `stopasgroup=false` and `killasgroup=false`; with systemd, use `KillMode=process`. A cgroup or process-group kill reaches every detached supervisor and command the service started. Do not run the controller as PID 1 in a container: PID 1 inherits orphaned children, so a signalled init takes the supervisors with it.
 
-## Operating the plane
+The unix socket path must stay below the platform's `SUN_LEN` limit, about 104 bytes on Linux; an over-long state path is refused with both the length and the limit in the error. The dashboard binds loopback only unless an operator changes `--listen`.
 
-Ask the plane, not the process table:
+The supervisor program below starts one controller with both faces on the same process and no separate hub program. See `examples/dsh-runner.supervisor.conf` for the file.
+
+```ini
+[program:dsh-runner]
+command=/opt/dsh-shellout/dsh-shellout-runner --socket /srv/dsh/shellout/control.sock --history /srv/dsh/shellout/history.sqlite --state /srv/dsh/shellout/state --cwd /srv/dsh/app --listen 127.0.0.1:3979
+directory=/srv/dsh/app
+autostart=true
+autorestart=true
+startsecs=3
+stopsignal=TERM
+stopwaitsecs=30
+stopasgroup=false
+killasgroup=false
+redirect_stderr=true
+stdout_logfile=/var/log/dsh-runner.log
+```
+
+## Build and acceptance
+
+`scripts/build-static.sh --target x86_64-unknown-linux-musl` builds both binaries and refuses an artifact with `PT_INTERP`. The same script builds `aarch64-unknown-linux-musl`; the release `dsh-runner-sup` is about 0.42 MB. macOS start-identity code exists in the supervisor but was not run in this environment. CI runs `cargo fmt --check`, `cargo test`, and a release build for `runner-rs`; `just check` itself does not run cargo.
 
 ```sh
-dsh-shellout-runner --mode status --state /root/.dsh-runner/shellout/state
-dsh-shellout-runner --mode status --state … --json
+bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
+bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
+bash packages/shellout/scripts/accept-l3.sh --host mint-dev-2700x-worker-3 --tmux
 ```
 
-It prints the executor it found (pid, version, socket, whether that pid is
-still the same process) and every execution the state directory holds with its
-command, state, command pid and shim pid. The exit code is `0` when an executor
-answers and `1` when none does, so it also serves as a health check.
-
-The executor publishes `<state>/executor.json` at startup and withdraws it on a
-clean stop; a killed executor leaves the file behind and the view reports it as
-`alive=no` by comparing the pid's start time with the recorded one.
-
-**Never identify this process with `pgrep -f`.** Any pattern specific enough to
-match the executor also appears in the command line of the shell running the
-query, so `pgrep -f 'dsh-shellout-runner --socket' | head -1` silently returns
-that shell. Use `supervisorctl status <program>`, the status mode above, or a
-filter on the exact executable path.
-
-The state directory path must stay below ~104 bytes: a unix socket path cannot
-exceed `SUN_LEN`, and the executor now refuses an over-long path with an error
-that names both the length and the limit.
-
-## Remote hosts
-
-A host reached over ssh speaks this same protocol; `remote-execution.md`
-owns the design. In short:
-
-- `dsh-shellout-runner --mode attach --host <alias>` probes the host, pushes the
-  one static musl binary of this build through the same transport, verifies it
-  runs, and then bridges the caller's stdio to it.
-- The host plugin selects that transport with `remote: { host }` instead of a
-  socket path; `transport` in a resolved config is either
-  `{ kind: 'socket', path }` or `{ kind: 'command', argv }`.
-- Everything below the transport is unchanged: one supervisor per state root,
-  a shim per execution, the same settlement facts, the same history projection,
-  and the same `lost` reconciliation after a host reboot.
-
-ssh keeps identity, `ProxyJump` and keepalives. The runner opens no port and
-adds no credential of its own; workspace sync stays the caller's job.
+L1 passes 165 checks against the supervisor binary alone. L2 passes against the real controller with `stub-ssh.sh`, including assertions on the number of ssh calls. L3 passed short, long, cancel, tmux, and restart scenarios against `mint-dev-2700x-worker-3` on 2026-11-20. L3 needs a real ssh target and refuses to use a production path.

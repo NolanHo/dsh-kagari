@@ -8,14 +8,16 @@ use serde_json::{json, Value};
 use tokio::net::UnixListener;
 use tokio::sync::broadcast;
 
-use crate::legacy::{is_legacy, to_spawn_spec, LegacyExecRequest};
 use crate::protocol::{
     error_reply, reply, write_frame, DrainRequest, Envelope, ExecRequest, ExecutionRef, Frames,
     HelloRequest, PingRequest, ReadStreamRequest,
 };
+use crate::render::{render as render_stream, RenderOptions};
+use crate::store::{Store, SupRunRow};
+use crate::supclient::{RunRequest, SupService};
 
-/// Revisions this runner accepts: the current one and its predecessor.
-const SUPPORTED_PROTOCOLS: [&str; 2] = ["2.0", "1.0"];
+/// Protocol revision this runner accepts.
+const SUPPORTED_PROTOCOLS: [&str; 1] = ["2.0"];
 use crate::registry::Registry;
 
 /// Server configuration.
@@ -37,15 +39,10 @@ pub struct Config {
     pub max_timeout_ms: u64,
     /// stdout capture cap reported to the host.
     pub max_output_bytes: usize,
-    /// Directory legacy requests spill into.
-    pub spill_dir: String,
-}
-
-impl Config {
-    /// Directory legacy (protocol 1.0) requests spill into.
-    fn spill_dir(&self) -> String {
-        self.spill_dir.clone()
-    }
+    /// Per-command supervisor driver, when this service supports host execution.
+    pub sup: Option<Arc<SupService>>,
+    /// Supervisor-plane index; optional so unit services can omit history.
+    pub store: Option<Arc<Store>>,
 }
 
 /// Run the accept loop until the process is told to stop.
@@ -222,6 +219,130 @@ async fn dispatch(
         return error_reply(id, "protocol", "hello must precede this request");
     }
     match envelope.method.as_str() {
+        "supRun" => {
+            let Some(sup) = config.sup.clone() else {
+                return error_reply(id, "sup", "host execution is not configured");
+            };
+            let request: RunRequest = match serde_json::from_value(envelope.payload) {
+                Ok(request) => request,
+                Err(error) => return error_reply(id, "sup", &format!("bad supRun: {error}")),
+            };
+            let store = config.store.clone();
+            let run_id = request.run_id.clone();
+            let host = request
+                .host
+                .as_ref()
+                .map(|host| host.target.clone())
+                .unwrap_or_else(|| "local".to_string());
+            let carrier = if request.tmux { "tmux" } else { "sup" };
+            let command = request
+                .command
+                .clone()
+                .or_else(|| request.script.clone())
+                .unwrap_or_default();
+            let host_json = request
+                .host
+                .as_ref()
+                .and_then(|host| serde_json::to_string(host).ok())
+                .unwrap_or_default();
+            let root = request
+                .host
+                .as_ref()
+                .and_then(|host| host.root.clone())
+                .unwrap_or_default();
+            let cwd = request.cwd.clone();
+            let started_at = epoch_millis();
+            if let Some(store) = store.as_ref() {
+                let _ = store.save_sup_run(SupRunRow {
+                    id: run_id.clone(),
+                    host,
+                    host_json,
+                    carrier: carrier.to_string(),
+                    cmd: command,
+                    cwd,
+                    root,
+                    pid: None,
+                    start_ticks: None,
+                    out_offset: 0,
+                    err_offset: 0,
+                    started_at,
+                    finished_at: None,
+                    state: "starting".to_string(),
+                    exit_code: None,
+                    signal: None,
+                    timed_out: false,
+                    keep: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
+            }
+            match sup.run(request).await {
+                Ok(mut result) => {
+                    let options = RenderOptions::new();
+                    result.stdout = render_stream(result.stdout.as_bytes(), options).text;
+                    result.stderr = render_stream(result.stderr.as_bytes(), options).text;
+                    if let Some(store) = store.as_ref() {
+                        let state = if result.timed_out || result.signal.is_some() {
+                            "killed"
+                        } else {
+                            "exited"
+                        };
+                        let _ = store.sup_finish(
+                            &run_id,
+                            state,
+                            result.exit_code.map(i64::from),
+                            result.signal.as_deref(),
+                            result.timed_out,
+                            &result.stdout,
+                            &result.stderr,
+                            epoch_millis(),
+                        );
+                        let _ = store.update_sup_offsets(
+                            &run_id,
+                            result.stdout.len() as i64,
+                            result.stderr.len() as i64,
+                        );
+                    }
+                    reply(
+                        id,
+                        "supRun",
+                        serde_json::to_value(result).unwrap_or_default(),
+                    )
+                }
+                Err(failure) => {
+                    if let Some(store) = store.as_ref() {
+                        let _ = store.sup_finish(
+                            &run_id,
+                            "lost",
+                            None,
+                            None,
+                            false,
+                            "",
+                            &failure.message,
+                            epoch_millis(),
+                        );
+                    }
+                    sup_error_reply(id, failure)
+                }
+            }
+        }
+        "supKill" => {
+            let Some(sup) = config.sup.clone() else {
+                return error_reply(id, "sup", "host execution is not configured");
+            };
+            let run_id = envelope
+                .payload
+                .get("runId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if run_id.is_empty() {
+                return error_reply(id, "sup", "bad supKill: runId is required");
+            }
+            match sup.kill(run_id).await {
+                Ok(killed) => reply(id, "supKill", json!({ "killed": killed })),
+                Err(failure) => sup_error_reply(id, failure),
+            }
+        }
         "hello" => {
             let request: HelloRequest = match serde_json::from_value(envelope.payload) {
                 Ok(request) => request,
@@ -278,24 +399,9 @@ async fn dispatch(
                 Some(boot) => boot.clone(),
                 None => return error_reply(id, "protocol", "hello must precede this request"),
             };
-            let request = match if is_legacy(&envelope.payload) {
-                serde_json::from_value::<LegacyExecRequest>(envelope.payload.clone())
-                    .map(|legacy| ExecRequest {
-                        operation_id: legacy.operation_id,
-                        execution_id: legacy.execution_id,
-                        spec_digest: legacy.spec_digest,
-                        spec: to_spawn_spec(
-                            legacy.spec,
-                            3_000,
-                            64 * 1024 * 1024,
-                            &config.spill_dir(),
-                        ),
-                    })
-                    .map_err(|error| format!("bad exec: {error}"))
-            } else {
-                serde_json::from_value::<ExecRequest>(envelope.payload.clone())
-                    .map_err(|error| format!("bad exec: {error}"))
-            } {
+            let request = match serde_json::from_value::<ExecRequest>(envelope.payload.clone())
+                .map_err(|error| format!("bad exec: {error}"))
+            {
                 Ok(request) => request,
                 Err(message) => return error_reply(id, "protocol", &message),
             };
@@ -389,6 +495,25 @@ async fn dispatch(
 }
 
 /// Reserve the envelope bytes as well as payload bytes when limiting summaries.
+fn epoch_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn sup_error_reply(id: u64, failure: crate::supclient::Failure) -> Value {
+    let mut payload = json!({
+        "code": "sup",
+        "message": failure.message,
+        "phase": failure.phase,
+    });
+    if let Some(missing) = failure.missing {
+        payload["missing"] = Value::String(missing);
+    }
+    json!({ "id": id, "kind": "err", "method": "error", "payload": payload })
+}
+
 fn bounded_snapshot(id: u64, method: &str, snapshot: Value, cap: usize) -> Value {
     let mut frame = reply(id, method, snapshot);
     if let Some(rows) = frame["payload"]["executions"].as_array_mut() {
@@ -427,7 +552,8 @@ mod tests {
             timeout_ms: 1000,
             max_timeout_ms: 10000,
             max_output_bytes: 4096,
-            spill_dir: String::new(),
+            sup: None,
+            store: None,
         }
     }
 

@@ -26,11 +26,11 @@
 
 ### 3.1 预算：前景 60 秒，不可抬高
 
-| 参数 | 位置 | 值 | 效果 |
-| --- | --- | --- | --- |
-| `timeoutMs`（默认） | profile 的 `shellout.local` / `bash-local` 行 | 60000 | 未指定时等 60s |
-| `maxTimeoutMs`（上限） | 同上 | 60000 | `clampTimeout` 退化为恒等：任何请求都是 60s |
-| `promoteOnTimeout` | `tool-bash` 行 | true（默认） | 到点不杀，转 job |
+| 参数                   | 位置                                          | 值           | 效果                                        |
+| ---------------------- | --------------------------------------------- | ------------ | ------------------------------------------- |
+| `timeoutMs`（默认）    | profile 的 `shellout.local` / `bash-local` 行 | 60000        | 未指定时等 60s                              |
+| `maxTimeoutMs`（上限） | 同上                                          | 60000        | `clampTimeout` 退化为恒等：任何请求都是 60s |
+| `promoteOnTimeout`     | `tool-bash` 行                                | true（默认） | 到点不杀，转 job                            |
 
 默认等于上限，于是「按次抬高」在数学上不可能。这不是限制模型，是让模型**不需要记住**这个旋钮。
 
@@ -44,14 +44,14 @@
 
 每个 job 的事件，按生命周期排序，每条最多一次：
 
-| 事件 | 生产者 | 触发 | 载荷 |
-| --- | --- | --- | --- |
-| 启动 | 宿主（工具结果） | 调用返回 | job id + 起始 offset |
-| `progress` | kagari watchdog | 输出增长且距上次 ≥10 分钟 | 增量字节数、最后一行、运行时长 |
-| `silent` | kagari watchdog | 连续 `quietMs`（默认 3 分钟）无输出增长且仍在运行 | 静默时长、最后一行、建议动作 |
-| `settled` | 宿主 `tool-jobs` | 作业结束 | 输出、退出码（既有行为） |
-| `deadline` | kagari watchdog | 超过调用方声明的 `deadlineMs` 仍在运行 | 已运行时长、累计输出量、建议 `job_kill` |
-| `uncollected` | kagari watchdog | `settled` 后 `graceMs` 内无人读 | job id、settledAt、提示读一次或丢弃 |
+| 事件          | 生产者           | 触发                                              | 载荷                                    |
+| ------------- | ---------------- | ------------------------------------------------- | --------------------------------------- |
+| 启动          | 宿主（工具结果） | 调用返回                                          | job id + 起始 offset                    |
+| `progress`    | kagari watchdog  | 输出增长且距上次 ≥10 分钟                         | 增量字节数、最后一行、运行时长          |
+| `silent`      | kagari watchdog  | 连续 `quietMs`（默认 3 分钟）无输出增长且仍在运行 | 静默时长、最后一行、建议动作            |
+| `settled`     | 宿主 `tool-jobs` | 作业结束                                          | 输出、退出码（既有行为）                |
+| `deadline`    | kagari watchdog  | 超过调用方声明的 `deadlineMs` 仍在运行            | 已运行时长、累计输出量、建议 `job_kill` |
+| `uncollected` | kagari watchdog  | `settled` 后 `graceMs` 内无人读                   | job id、settledAt、提示读一次或丢弃     |
 
 去重靠每个 job 的状态机：`running → quiet|active → settled → read`，只在状态跃迁时发通知；`progress` 是唯一的周期事件，且有间隔下限。
 
@@ -67,24 +67,24 @@
 
 ## 4. 与现状的差异
 
-| 项 | 现在 | 设计后 |
-| --- | --- | --- |
-| 前景预算 | 默认 15s、上限 600s、可被 `timeoutMs` 绕过 | 恒为 60s |
-| 转后台 | 静默兜底，兑现率 3/12 | 仍是兜底，但有 `uncollected` 事件兜住 |
-| 静默 | 靠 `job-watchdog` 的 quiet 分支，语义模糊 | `silent` 事件，一次、带建议 |
-| 命令级 `timeout` | 模型自发的 217 次 | 纪律禁止，改用期望 |
-| `wait_for` | 存在、零使用 | 删除 |
-| 事件数量 | 宿主 1 条 `settled` + watchdog 无上限提醒 | 每条至多一次，有状态机 |
+| 项               | 现在                                       | 设计后                                |
+| ---------------- | ------------------------------------------ | ------------------------------------- |
+| 前景预算         | 默认 15s、上限 600s、可被 `timeoutMs` 绕过 | 恒为 60s                              |
+| 转后台           | 静默兜底，兑现率 3/12                      | 仍是兜底，但有 `uncollected` 事件兜住 |
+| 静默             | 靠 `job-watchdog` 的 quiet 分支，语义模糊  | `silent` 事件，一次、带建议           |
+| 命令级 `timeout` | 模型自发的 217 次                          | 纪律禁止，改用期望                    |
+| `wait_for`       | 存在、零使用                               | 删除                                  |
+| 事件数量         | 宿主 1 条 `settled` + watchdog 无上限提醒  | 每条至多一次，有状态机                |
 
 ## 5. 分阶段落地
 
-| 阶段 | 内容 | 依赖 | 回退 |
-| --- | --- | --- | --- |
-| P0 | profile 里把 `timeoutMs` / `maxTimeoutMs` 都设为 60000 | 无（改配置） | 改回两行 |
-| P1 | admission 拒绝 `timeoutMs > 60000`，回「改用 `run_in_background`」；discipline 加三条规则（长跑后台、禁用命令级 `timeout`、被转后台立刻收割） | 无（preset 行 + 提示词） | 关掉 admission 规则 |
-| P2 | `job-watchdog` 重写为事件状态机（`progress` / `silent` / `deadline` / `uncollected`） | 无 | 单行开关 |
-| P3 | 删除 `wait_for` 与其测试 | 无 | revert |
-| P4 | 若宿主愿意：给 producer 加 `reportProgress`，把 `progress`/`silent` 从观察者轮询改成生产者推送 | 宿主 | 保留 P2 作为兜底 |
+| 阶段 | 内容                                                                                                                                          | 依赖                     | 回退                |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ------------------- |
+| P0   | profile 里把 `timeoutMs` / `maxTimeoutMs` 都设为 60000                                                                                        | 无（改配置）             | 改回两行            |
+| P1   | admission 拒绝 `timeoutMs > 60000`，回「改用 `run_in_background`」；discipline 加三条规则（长跑后台、禁用命令级 `timeout`、被转后台立刻收割） | 无（preset 行 + 提示词） | 关掉 admission 规则 |
+| P2   | `job-watchdog` 重写为事件状态机（`progress` / `silent` / `deadline` / `uncollected`）                                                         | 无                       | 单行开关            |
+| P3   | 删除 `wait_for` 与其测试                                                                                                                      | 无                       | revert              |
+| P4   | 若宿主愿意：给 producer 加 `reportProgress`，把 `progress`/`silent` 从观察者轮询改成生产者推送                                                | 宿主                     | 保留 P2 作为兜底    |
 
 P0+P1 是这一轮的主要收益，两处都不需要改代码逻辑。
 

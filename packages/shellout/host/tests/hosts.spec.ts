@@ -6,7 +6,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  attachArgv,
   resolveHost,
   splitTarget,
   sshWordsFor,
@@ -19,7 +18,6 @@ const hosts: Hosts = {
     target: "root@gpu-a.example",
     root: "/root/.dsh-shellout",
     cwd: "/workspace",
-    shell: "/bin/bash",
   },
   "gpu-b": { target: "root@gpu-b.example" },
   lab: { target: "lab-1.example.test" },
@@ -82,38 +80,6 @@ describe("host registry", () => {
       "-o",
       "BatchMode=yes",
       "-p",
-      "2222",
-    ]);
-    expect(attachArgv(entry)).toContain("root@192.0.2.5");
-  });
-
-  it("builds an attach command from the entry", () => {
-    expect(attachArgv(hosts["gpu-a"]!)).toEqual([
-      "dsh-shellout-runner",
-      "--mode",
-      "attach",
-      "--host",
-      "root@gpu-a.example",
-      "--ssh",
-      "ssh",
-      "--ssh",
-      "-o",
-      "--ssh",
-      "BatchMode=yes",
-      "--remote-root",
-      "/root/.dsh-shellout",
-    ]);
-    expect(attachArgv({ target: "h", ssh: ["ssh", "-p", "2222"] })).toEqual([
-      "dsh-shellout-runner",
-      "--mode",
-      "attach",
-      "--host",
-      "h",
-      "--ssh",
-      "ssh",
-      "--ssh",
-      "-p",
-      "--ssh",
       "2222",
     ]);
   });

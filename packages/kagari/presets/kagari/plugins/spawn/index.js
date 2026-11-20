@@ -126,7 +126,7 @@ function resolveProvider(ctx, route, requestedMode, policy) {
   const mode = requestedMode ?? "spawn";
   if (!policy.providerPreference.includes("native")) {
     throw new Error(
-      'subagent: this deployment excludes the native provider family; name an AgentPort provider ' +
+      "subagent: this deployment excludes the native provider family; name an AgentPort provider " +
         'or add "native" to providerPreference',
     );
   }
@@ -245,9 +245,7 @@ export function apply(ctx, config = {}) {
   // 中文：无 role、无显式路由时的默认落点。只是两个字符串，不是别名表：
   // 想换默认就改这里，调用方仍可逐次覆盖 model。
   const defaultFor = (key) =>
-    typeof config[key] === "string" && config[key].trim() !== ""
-      ? config[key].trim()
-      : undefined;
+    typeof config[key] === "string" && config[key].trim() !== "" ? config[key].trim() : undefined;
   const defaults = {
     provider: defaultFor("defaultProvider"),
     model: defaultFor("defaultModel"),
@@ -625,9 +623,7 @@ export function apply(ctx, config = {}) {
       if (parent === undefined) throw new Error("interrupt_agent requires a calling agent");
       const children = await directChildren(ctx, parent.id, exec.signal);
       if (!children.some((child) => child.id === args.agent)) {
-        throw new Error(
-          `interrupt_agent: "${args.agent}" is not a direct child of this agent`,
-        );
+        throw new Error(`interrupt_agent: "${args.agent}" is not a direct child of this agent`);
       }
       const child = ctx.agents.get(args.agent);
       if (child === undefined || child.status !== "running") {

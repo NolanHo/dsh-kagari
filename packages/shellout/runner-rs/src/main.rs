@@ -1,18 +1,18 @@
 //! DSH execution plane: hub, executor and one detached shim per execution.
-mod attach;
 mod capture;
 mod dashboard;
 mod exec;
 mod hub;
 mod inspect;
-mod legacy;
 mod lock;
 mod protocol;
+mod reconcile;
 mod registry;
+mod render;
 mod server;
 mod shim;
-mod stdio;
 mod store;
+mod supclient;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,7 +45,6 @@ fn arg_number(name: &str, default: u64) -> u64 {
 
 struct Paths {
     state: PathBuf,
-    spill: PathBuf,
     history: PathBuf,
     socket: String,
     executor_socket: String,
@@ -63,7 +62,6 @@ impl Paths {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("DSH_SHELLOUT_STATE").map(PathBuf::from))
             .unwrap_or_else(|| base.join("state"));
-        let spill = base.join("spill");
         let history = arg_value("--history")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("DSH_SHELLOUT_HISTORY").map(PathBuf::from))
@@ -79,7 +77,6 @@ impl Paths {
             .unwrap_or_else(|| "127.0.0.1:3001".into());
         Self {
             state,
-            spill,
             history,
             socket,
             executor_socket,
@@ -102,51 +99,6 @@ fn main() -> std::io::Result<()> {
         // Operator view: which executor owns this state directory and what it
         // is running, read from files rather than from process scanning.
         std::process::exit(inspect::status(&paths.state, arg_present("--json")));
-    }
-    if mode == "attach" {
-        let host =
-            arg_value("--host").ok_or_else(|| std::io::Error::other("attach requires --host"))?;
-        // One `--ssh` per word: a single string split on whitespace cannot
-        // express `-J user@host` or `-o 'ProxyCommand=…'`.
-        let mut ssh: Vec<String> = Vec::new();
-        let mut words = std::env::args().skip(1);
-        while let Some(word) = words.next() {
-            if word == "--ssh" {
-                if let Some(value) = words.next() {
-                    ssh.push(value);
-                }
-            } else if let Some(value) = word.strip_prefix("--ssh=") {
-                ssh.push(value.to_string());
-            }
-        }
-        if ssh.is_empty() {
-            ssh = vec![
-                "ssh".to_string(),
-                "-o".to_string(),
-                "BatchMode=yes".to_string(),
-            ];
-        }
-        let mut executor_args: Vec<String> = Vec::new();
-        let mut rest = std::env::args().skip(1);
-        while let Some(word) = rest.next() {
-            if word == "--remote-executor-arg" {
-                if let Some(value) = rest.next() {
-                    executor_args.push(value);
-                }
-            } else if let Some(value) = word.strip_prefix("--remote-executor-arg=") {
-                executor_args.push(value.to_string());
-            }
-        }
-        let target = attach::Target {
-            ssh,
-            host,
-            root: arg_value("--remote-root"),
-            executor_args,
-        };
-        return tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()?
-            .block_on(attach::attach(target, env!("CARGO_PKG_VERSION")));
     }
     if mode == "shim" {
         let id = arg_value("--id").ok_or_else(|| std::io::Error::other("shim requires --id"))?;
@@ -178,39 +130,36 @@ fn main() -> std::io::Result<()> {
                     _ = shutdown_signal() => Ok(()),
                 };
             }
-            let stdio_mode = mode == "stdio";
-            if mode != "executor" && !stdio_mode {
+            if mode != "executor" {
                 return Err(std::io::Error::other(format!("unknown mode {mode}")));
-            }
-            // A session that finds an owner already serving this state root
-            // becomes a bridge instead of a second supervisor.
-            if stdio_mode {
-                // The owner listens where `--socket` points, which is not
-                // necessarily inside the state directory.
-                if stdio::bridge(std::path::Path::new(&paths.socket)).await? {
-                    return Ok(());
-                }
             }
             // One executor owns a state directory. Take the claim before the
             // socket is unlinked, so a refused start leaves the live one intact.
             // A second session may start while the first is still building its
             // registry and has not bound the socket yet; retry the bridge before
             // declaring the state root owned.
-            let mut claim = lock::StateLock::acquire(&paths.state);
-            if claim.is_err() && stdio_mode {
-                for _ in 0..40 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    if stdio::bridge(std::path::Path::new(&paths.socket)).await? {
-                        return Ok(());
-                    }
-                }
-                claim = lock::StateLock::acquire(&paths.state);
-            }
-            let _claim = claim?;
+            let _claim = lock::StateLock::acquire(&paths.state)?;
             let cwd = arg_value("--cwd").unwrap_or(std::env::current_dir()?.display().to_string());
+            let sup_root = paths
+                .state
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| paths.state.clone());
+            let artifact = std::env::current_exe()?
+                .parent()
+                .map(|parent| parent.join("dsh-runner-sup"))
+                .unwrap_or_else(|| PathBuf::from("dsh-runner-sup"));
+            let sup = Arc::new(supclient::SupService::new(
+                sup_root,
+                artifact,
+                arg_number("--max-timeout-ms", 600_000),
+                arg_number("--max-output-bytes", 64_000) as usize,
+            ));
             let config = server::Config {
                 socket_path: paths.socket.clone(),
                 cwd,
+                sup: Some(sup),
+                store: None,
                 lease_ttl_ms: arg_number("--lease-ttl-ms", 60_000),
                 max_concurrent: arg_number("--max-concurrent", 64) as usize,
                 max_frame_bytes: arg_number(
@@ -220,7 +169,6 @@ fn main() -> std::io::Result<()> {
                 timeout_ms: arg_number("--timeout-ms", 120_000),
                 max_timeout_ms: arg_number("--max-timeout-ms", 600_000),
                 max_output_bytes: arg_number("--max-output-bytes", 64_000) as usize,
-                spill_dir: paths.spill.display().to_string(),
             };
             let store = match store::Store::open(&paths.history) {
                 Ok(store) => Some(Arc::new(store)),
@@ -229,6 +177,14 @@ fn main() -> std::io::Result<()> {
                     None
                 }
             };
+            let dashboard_store = store.clone();
+            if let (Some(store), Some(sup)) = (store.as_ref(), config.sup.as_ref()) {
+                reconcile::reconcile(store, sup)
+                    .await
+                    .map_err(std::io::Error::other)?;
+            }
+            let mut config = config;
+            config.store = store.clone();
             let registry = registry::Registry::with_spill_policy(
                 config.max_concurrent,
                 Duration::from_millis(config.lease_ttl_ms),
@@ -253,23 +209,26 @@ fn main() -> std::io::Result<()> {
             // by what it wrote rather than by a pgrep pattern that also matches
             // the shell running the query.
             inspect::publish(&paths.state, &paths.socket)?;
-            let outcome = if stdio_mode {
-                // Serve both faces: this ssh connection and the local unix
-                // socket, so a second session bridges rather than competing for
-                // the state root. When ssh closes, this process leaves the
-                // shims and commands behind and exits.
-                let unix = server::serve(config.clone(), Arc::clone(&registry));
-                tokio::select! {
-                    result = stdio::serve(config, Arc::clone(&registry)) => result,
-                    result = unix => result,
-                    _ = shutdown_signal() => Ok(()),
+            // The service now owns both faces. The dashboard is opt-in for
+            // this process so unit-test services do not contend for a port;
+            // a deployment starts it with --listen.
+            let dashboard = (arg_present("--listen")
+                || std::env::var_os("DSH_SHELLOUT_LISTEN").is_some())
+            .then(|| {
+                let hub = Arc::new(hub::Hub::new(dashboard_store, paths.socket.clone()));
+                (paths.listen.clone(), hub)
+            });
+            let dashboard_future = async move {
+                match dashboard {
+                    Some((listen, hub)) => hub::serve(listen, hub).await,
+                    None => std::future::pending().await,
                 }
-            } else {
-                tokio::select! {
-                    result = server::serve(config, registry) => result,
-                    // Dropping the listener/runtime leaves detached shims and commands untouched.
-                    _ = shutdown_signal() => Ok(()),
-                }
+            };
+            let outcome = tokio::select! {
+                result = server::serve(config, registry) => result,
+                result = dashboard_future => result,
+                // Dropping the listener/runtime leaves detached shims and commands untouched.
+                _ = shutdown_signal() => Ok(()),
             };
             inspect::withdraw(&paths.state);
             outcome

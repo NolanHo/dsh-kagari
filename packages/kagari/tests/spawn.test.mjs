@@ -333,7 +333,12 @@ test("explicit spawn arguments override role defaults", async () => {
 });
 
 test("system channels require provider capability and fall back to the user message", async () => {
-  const appendRole = { prompt: "Role rules", channel: "appendSystem", provider: "provider-a", model: "model-a" };
+  const appendRole = {
+    prompt: "Role rules",
+    channel: "appendSystem",
+    provider: "provider-a",
+    model: "model-a",
+  };
   const without = harness({ roles: { reviewer: appendRole } });
   await without.tools.get("subagent").execute({ role: "reviewer", prompt: "task" }, exec());
   const fallback = without.getActivation();
@@ -372,14 +377,18 @@ test("rejects unknown roles and unregistered external backends", async () => {
       remote: {
         prompt: "role",
         channel: "user",
-        provider: "agentport:missing", model: "missing-product",
+        provider: "agentport:missing",
+        model: "missing-product",
       },
     },
   });
   await assert.rejects(
     external.tools
       .get("subagent")
-      .execute({ role: "remote", prompt: "task", provider: "agentport:missing", model: "x" }, exec()),
+      .execute(
+        { role: "remote", prompt: "task", provider: "agentport:missing", model: "x" },
+        exec(),
+      ),
     /is not registered/,
   );
 });
@@ -394,7 +403,12 @@ test("spawns an external role through AgentPort prompt channels", async () => {
       },
     },
   });
-  const out = await h.tools.get("subagent").execute({ role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec());
+  const out = await h.tools
+    .get("subagent")
+    .execute(
+      { role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" },
+      exec(),
+    );
   const activation = h.getActivation();
   assert.equal(out.external, true);
   assert.equal(out.backend, "agentport:codex");
@@ -433,7 +447,12 @@ test("external roles accept appendSystem and user channels; system fails loud", 
     },
   });
   await assert.rejects(
-    system.tools.get("subagent").execute({ role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec()),
+    system.tools
+      .get("subagent")
+      .execute(
+        { role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" },
+        exec(),
+      ),
     /external child cannot replace/,
   );
 
@@ -447,7 +466,12 @@ test("external roles accept appendSystem and user channels; system fails loud", 
       },
     },
   });
-  await user.tools.get("subagent").execute({ role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec());
+  await user.tools
+    .get("subagent")
+    .execute(
+      { role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" },
+      exec(),
+    );
   const activation = user.getActivation();
   assert.deepEqual(activation.request.prompt, [{ type: "text", text: "Role rules\n\ntask" }]);
   assert.deepEqual(activation.request.agentOptions, {
@@ -482,10 +506,7 @@ test("loads role prompts from file and directory sources", async () => {
 test("rejects invalid role definitions at load", () => {
   const load = (roles) => loadRoles(roles);
   assert.throws(() => load({ bad: { prompt: "x", channel: "nope" } }), /"channel" must be one of/);
-  assert.throws(
-    () => load({ bad: { source: "x", prompt: "y" } }),
-    /define exactly one of/,
-  );
+  assert.throws(() => load({ bad: { source: "x", prompt: "y" } }), /define exactly one of/);
 });
 test("stores an independent durable child name and reports it in cards", async () => {
   const h = harness();
@@ -502,12 +523,16 @@ test("stores an independent durable child name and reports it in cards", async (
   assert.equal(call.card, "generic");
   assert.equal(call.title, "Spawn worker-a");
 
-  const meta = h.tools
-    .get("subagent")
-    .output.presentationMeta(
-      { name: "worker-a", prompt: "task", role: "reviewer", provider: "provider-a", model: "model-a" },
-      out,
-    );
+  const meta = h.tools.get("subagent").output.presentationMeta(
+    {
+      name: "worker-a",
+      prompt: "task",
+      role: "reviewer",
+      provider: "provider-a",
+      model: "model-a",
+    },
+    out,
+  );
   assert.deepEqual(meta, {
     childId: "child-1",
     name: "worker-a",
@@ -545,7 +570,15 @@ test("passes an AgentPort harness suffix and rejects internal-only options", asy
       },
     },
   });
-  await h.tools.get("subagent").execute({ role: "remote", prompt: "task", provider: "agentport:codex:reviewer", model: "codex-product" }, exec());
+  await h.tools.get("subagent").execute(
+    {
+      role: "remote",
+      prompt: "task",
+      provider: "agentport:codex:reviewer",
+      model: "codex-product",
+    },
+    exec(),
+  );
   const activation = h.getActivation();
   assert.equal(activation.provider, "agentport:codex:reviewer");
   assert.deepEqual(activation.request.agentOptions, {
@@ -558,9 +591,16 @@ test("passes an AgentPort harness suffix and rejects internal-only options", asy
   });
 
   await assert.rejects(
-    h.tools
-      .get("subagent")
-      .execute({ role: "remote", prompt: "x", mode: "fork", provider: "agentport:codex:reviewer", model: "codex-product" }, exec()),
+    h.tools.get("subagent").execute(
+      {
+        role: "remote",
+        prompt: "x",
+        mode: "fork",
+        provider: "agentport:codex:reviewer",
+        model: "codex-product",
+      },
+      exec(),
+    ),
     /"mode" is native-only/,
   );
   assert.throws(
@@ -594,7 +634,16 @@ test("rejects caller preset and empty harness on external roles", async () => {
     },
   });
   await assert.rejects(
-    h.tools.get("subagent").execute({ role: "remote", prompt: "task", preset: "x", provider: "agentport:codex", model: "codex-product" }, exec()),
+    h.tools.get("subagent").execute(
+      {
+        role: "remote",
+        prompt: "task",
+        preset: "x",
+        provider: "agentport:codex",
+        model: "codex-product",
+      },
+      exec(),
+    ),
     /"preset" is not supported/,
   );
 
@@ -628,9 +677,16 @@ test("maps external name to the AgentPort label", async () => {
       },
     },
   });
-  const out = await h.tools
-    .get("subagent")
-    .execute({ role: "remote", prompt: "task", name: "n1", provider: "agentport:codex", model: "codex-product" }, exec());
+  const out = await h.tools.get("subagent").execute(
+    {
+      role: "remote",
+      prompt: "task",
+      name: "n1",
+      provider: "agentport:codex",
+      model: "codex-product",
+    },
+    exec(),
+  );
   const activation = h.getActivation();
   assert.equal(out.name, "n1");
   assert.equal(activation.label, "n1");
@@ -704,7 +760,9 @@ test("renders the resolved dispatch facts in the result and cards", async () => 
   assert.match(text, /backend agentport:codex/);
   assert.match(text, /model codex-product/);
   assert.match(text, /effort high/);
-  const meta = h.tools.get("subagent").output.presentationMeta({ provider: "agentport:codex", model: "codex-product" }, out);
+  const meta = h.tools
+    .get("subagent")
+    .output.presentationMeta({ provider: "agentport:codex", model: "codex-product" }, out);
   assert.equal(meta.backend, "agentport:codex");
   assert.equal(meta.model, "codex-product");
   assert.equal(meta.reasoningEffort, "high");
@@ -724,7 +782,8 @@ test("the spawn description lists allowed overrides and the review rule", () => 
       },
       pinned: {
         prompt: "r",
-        provider: "agentport:codex", model: "codex-product-alt",
+        provider: "agentport:codex",
+        model: "codex-product-alt",
         channel: "user",
         allowedModels: ["remote-codex-alt"],
       },
@@ -782,13 +841,17 @@ test("providerPreference and allowNative gate the native family", async () => {
 
   // An explicit external alias still pins its AgentPort adapter when native is masked.
   const external = harness({ childId: "ext-child", allowNative: false });
-  await external.tools.get("subagent").execute({ prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec());
+  await external.tools
+    .get("subagent")
+    .execute({ prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec());
   assert.equal(external.getActivation().provider, "agentport:codex");
 
   // providerPreference only gates the native family; an explicit external
   // backend is never overridden by the list.
   const explicit = harness({ childId: "ext-child", providerPreference: ["native"] });
-  await explicit.tools.get("subagent").execute({ prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec());
+  await explicit.tools
+    .get("subagent")
+    .execute({ prompt: "task", provider: "agentport:codex", model: "codex-product" }, exec());
   assert.equal(explicit.getActivation().provider, "agentport:codex");
 });
 

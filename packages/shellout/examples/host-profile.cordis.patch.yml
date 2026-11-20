@@ -1,5 +1,7 @@
-# Host profile layer: run shell commands in the runner instead of this process.
+# Host profile layer: keep local ctx.shell execution on the controller and
+# expose the named-host `shell` tool.
 # Put this file in the profile's cordis.patch.yml (or in a bundle it mounts).
+
 - id: bash-sandbox
   disabled: true
 
@@ -7,5 +9,13 @@
     - id: shellout
       name: "dsh-shellout"
       config:
-        # Defaults to $DSH_HOME/shellout/control.sock when omitted.
-        mirrorPollMs: 150
+        # Must match the controller's --socket.
+        socketPath: /srv/dsh/shellout/control.sock
+        # Only these aliases (plus the account's ssh config, by default) can
+        # be used with the shell tool.
+        hosts:
+          mint-dev-2700x-worker-3:
+            target: mint-dev-2700x-worker-3
+            # Optional per-host overrides:
+            # root: /root/.dsh-shellout
+            # cwd: /root

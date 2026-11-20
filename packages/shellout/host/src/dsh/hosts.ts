@@ -15,22 +15,9 @@ export interface HostEntry {
   readonly ssh?: readonly string[];
   /** Remote state root; defaults to the host's `~/.dsh-shellout`. */
   readonly root?: string;
-  /** Runner binary on this controller used to attach; defaults to `dsh-shellout-runner`. */
-  readonly runner?: string;
   /** Working directory for commands here; defaults to the remote home. */
   readonly cwd?: string;
-  /** Shell that runs the command; defaults to `/bin/bash` locally, `bash` on a host. */
-  readonly shell?: string;
-  /**
-   * How commands run here. `runner` gives adoption and history and needs a Linux
-   * host this plane can bootstrap; `ssh` runs through the host's own ssh without
-   * installing anything. Omitted means choose by probing the host once.
-   */
-  readonly mode?: HostMode;
 }
-
-/** How a host executes commands. */
-export type HostMode = "runner" | "ssh";
 
 /** Alias to host. */
 export type Hosts = Readonly<Record<string, HostEntry>>;
@@ -172,23 +159,4 @@ export function sshWordsFor(entry: HostEntry): string[] {
   const words = [...(entry.ssh ?? ["ssh", "-o", "BatchMode=yes"])];
   if (port !== undefined && !words.includes("-p")) words.push("-p", port);
   return words;
-}
-
-/**
- * The attach argv that reaches one host.
- * @param entry - configured host.
- * @returns argv for the transport command.
- */
-export function attachArgv(entry: HostEntry, defaultRunner = "dsh-shellout-runner"): string[] {
-  assertTarget(entry.target);
-  const argv = [
-    entry.runner ?? defaultRunner,
-    "--mode",
-    "attach",
-    "--host",
-    splitTarget(entry.target).destination,
-  ];
-  for (const word of sshWordsFor(entry)) argv.push("--ssh", word);
-  if (entry.root !== undefined) argv.push("--remote-root", entry.root);
-  return argv;
 }

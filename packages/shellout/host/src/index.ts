@@ -21,7 +21,7 @@ import { ShelloutHosts } from "./dsh/host-service.js";
 import { registerShellTool } from "./dsh/tool.js";
 
 export { ShelloutExecutor, resolveConfig, type ShelloutConfig } from "./dsh/provider.js";
-export { ShelloutHosts, type UploadedScript } from "./dsh/host-service.js";
+export { ShelloutHosts } from "./dsh/host-service.js";
 export { ShelloutClient, ShelloutRpcError } from "./core/client.js";
 export { RemoteExecution } from "./core/execution.js";
 
@@ -38,21 +38,10 @@ export const name = "shellout";
 export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<void> {
   const resolved = resolveConfig(config);
   mkdirSync(resolved.spillDir, { recursive: true, mode: 0o700 });
-  const connect = async (argv: readonly string[]) =>
-    await ShelloutClient.connect({
-      transport: { kind: "command", argv },
-      bootId: randomUUID(),
-      clientBuild: "dsh-shellout",
-      connectTimeoutMs: resolved.connectTimeoutMs,
-      heartbeatMs: resolved.heartbeatMs,
-      reconnectDelayMs: resolved.reconnectDelayMs,
-    });
   const hosts = new ShelloutHosts({
     hosts: resolved.hosts,
     autoAliases: resolved.autoAliases,
-    ...(resolved.runnerPath === undefined ? {} : { runnerPath: resolved.runnerPath }),
     config: resolved,
-    connect,
   });
   ctx.provide("shelloutHosts", hosts);
   ctx.effect(
@@ -64,6 +53,25 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
   const client = await connectWithRetry(resolved);
   if (client !== undefined) {
     const connected: ShelloutClient = client;
+    // A kill request must not share the connection whose supRun is blocked
+    // waiting for the command. Keep a second local service connection for
+    // cancellation only.
+    const killClient = await ShelloutClient.connect({
+      transport: resolved.transport,
+      socketPath: resolved.socketPath,
+      bootId: randomUUID(),
+      clientBuild: "dsh-shellout-kill",
+      connectTimeoutMs: resolved.connectTimeoutMs,
+    }).catch(() => undefined);
+    hosts.setServiceClient(connected, killClient);
+    if (killClient !== undefined) {
+      ctx.effect(
+        () => () => {
+          killClient.close();
+        },
+        "shellout.kill-connection",
+      );
+    }
     ctx.effect(
       () => () => {
         connected.close();

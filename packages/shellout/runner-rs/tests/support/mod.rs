@@ -29,13 +29,11 @@ impl Scratch {
             .filter(|c| c.is_ascii_alphanumeric())
             .take(6)
             .collect();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".task-tmp")
-            .join(format!(
-                "{slug}-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
+        let root = std::env::temp_dir().join(format!(
+            "dsh-test-{slug}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch directory");
         Self { root }
