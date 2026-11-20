@@ -82,7 +82,7 @@ test("send_message delegates to the continuation manager", async () => {
   const h = harness();
   const out = await h.tools
     .get("send_message")
-    .execute({ agent_id: "child-1", message: "continue" }, exec());
+    .execute({ agent: "child-1", message: "continue" }, exec());
   assert.deepEqual(out, { messageId: "message-1" });
   assert.deepEqual(h.getSent().content, [{ type: "text", text: "continue" }]);
   assert.equal(h.getSent().id, "child-1");
@@ -104,7 +104,7 @@ test('a child addresses its parent with the "parent" symbol', async () => {
   const out = await h.tools
     .get("send_message")
     .execute(
-      { agent_id: "parent", message: "need input" },
+      { agent: "parent", message: "need input" },
       { agent: child, signal: new AbortController().signal },
     );
   assert.deepEqual(out, { messageId: "message-1" });
@@ -120,7 +120,7 @@ test('the "parent" symbol fails loud when the session has no parent', async () =
       h.tools
         .get("send_message")
         .execute(
-          { agent_id: "parent", message: "x" },
+          { agent: "parent", message: "x" },
           { agent: orphan, signal: new AbortController().signal },
         ),
     /has no parent to address/,

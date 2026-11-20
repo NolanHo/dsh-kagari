@@ -16,7 +16,7 @@
  *
  * Derived from omdsh-dev/dsh-better-dsh `packages/dsh-better-subagent`
  * (`wait_subagent`): status lines, runId pairing, durable-log fold, the
- * `unconfirmed` state. Changed here: `agent_id` instead of `subagent_id`, a
+ * `unconfirmed` state. Changed here: the argument is `agent` (name or id), a
  * 5-minute floor instead of 15, a structured result, and the log read through
  * `ctx.sessionPersistence` so the tool can live in a preset. Apache-2.0; see
  * NOTICE.
@@ -57,7 +57,7 @@ export function resolveTimeout(requested) {
 }
 
 /**
- * Normalize the `agent_id` argument into an ordered, de-duplicated reference
+ * Normalize the `agent` argument into an ordered, de-duplicated reference
  * list.
  * @param {unknown} raw - a string, or an array of strings.
  * @returns {string[]}
@@ -247,11 +247,11 @@ export function apply(ctx) {
   ctx.tools.register({
     name: "wait_agent",
     description:
-      "Block until one of your direct children finishes its current turn, then report one status line per child. Pass every id or name in `agent_id` (a string or an array); all are awaited together and the call returns as soon as anything you asked about is ready. This tool never returns the child's text: the closing message arrives as the settlement notice right after. Use it when your next step needs the result; a child that already finished earlier reports `ended_earlier`, and its notice was delivered before. Not for background jobs (use `job_output`).",
+      "Block until one of your direct children finishes its current turn, then report one status line per child. Pass every id or name in `agent` (a string or an array); all are awaited together and the call returns as soon as anything you asked about is ready. This tool never returns the child's text: the closing message arrives as the settlement notice right after. Use it when your next step needs the result; a child that already finished earlier reports `ended_earlier`, and its notice was delivered before. Not for background jobs (use `job_output`).",
     parameters: {
       type: "object",
       properties: {
-        agent_id: {
+        agent: {
           anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }],
           description:
             "A direct child's name from `list_agents`, or its durable session id. A string or an array of them.",
@@ -262,7 +262,7 @@ export function apply(ctx) {
             "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default.",
         },
       },
-      required: ["agent_id"],
+      required: ["agent"],
     },
     output: {
       schema: {
@@ -302,9 +302,9 @@ export function apply(ctx) {
     async execute(args, exec) {
       const caller = exec.agent;
       if (caller === undefined) throw new Error("wait_agent requires a calling agent");
-      const refs = normalizeRefs(args.agent_id);
+      const refs = normalizeRefs(args.agent);
       if (refs.length === 0) {
-        throw new Error('wait_agent: "agent_id" must be a non-empty string or an array of strings');
+        throw new Error('wait_agent: "agent" must be a non-empty string or an array of strings');
       }
       const entries = await directChildren(ctx, caller.id, exec.signal);
       const known = new Set(entries.map((entry) => entry.id));

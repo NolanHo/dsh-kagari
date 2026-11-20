@@ -100,7 +100,7 @@ test("a settlement reports status only, never the child's text", async () => {
     logs: { "child-1": [endEvent()] },
     running: new Set(["child-1"]),
   });
-  const pending = h.tool.execute({ agent_id: "child-1" }, exec());
+  const pending = h.tool.execute({ agent: "child-1" }, exec());
   await new Promise((resolve) => setImmediate(resolve));
   h.fire("subagent/end", { id: "child-1", runId: "r1", stopReason: "completed", local: true });
   const out = await pending;
@@ -117,7 +117,7 @@ test("the call returns as soon as one of several targets is ready", async () => 
     logs: { "child-1": [endEvent()], "child-2": [endEvent()] },
     running: new Set(["child-1", "child-2"]),
   });
-  const pending = h.tool.execute({ agent_id: ["child-1", "child-2"] }, exec());
+  const pending = h.tool.execute({ agent: ["child-1", "child-2"] }, exec());
   await new Promise((resolve) => setImmediate(resolve));
   h.fire("subagent/end", { id: "child-2", runId: "r1", stopReason: "max-tokens", local: true });
   const out = await pending;
@@ -129,7 +129,7 @@ test("the call returns as soon as one of several targets is ready", async () => 
 
 test("a child that already finished reports ended_earlier", async () => {
   const h = harness({ children: [childEntry("child-1")], logs: { "child-1": [endEvent()] } });
-  const out = await h.tool.execute({ agent_id: ["child-1"] }, exec());
+  const out = await h.tool.execute({ agent: ["child-1"] }, exec());
   assert.equal(out.timedOut, false);
   assert.equal(out.results[0].state, "ended_earlier");
 });
@@ -147,7 +147,7 @@ test("queued input after the last turn end keeps the wait open", async () => {
   });
   const controller = new AbortController();
   const pending = h.tool.execute(
-    { agent_id: ["child-1"] },
+    { agent: ["child-1"] },
     { agent: parent, signal: controller.signal },
   );
   pending.catch(() => {});
@@ -166,14 +166,14 @@ test("queued input after the last turn end keeps the wait open", async () => {
 
 test("an unreadable child reports unconfirmed instead of success", async () => {
   const h = harness({ children: [childEntry("child-1")] });
-  const out = await h.tool.execute({ agent_id: ["child-1"] }, exec());
+  const out = await h.tool.execute({ agent: ["child-1"] }, exec());
   assert.equal(out.results[0].state, "unconfirmed");
 });
 
 test("an unknown reference fails before waiting", async () => {
   const h = harness({ children: [childEntry("child-1")] });
   await assert.rejects(
-    () => h.tool.execute({ agent_id: ["child-9"] }, exec()),
+    () => h.tool.execute({ agent: ["child-9"] }, exec()),
     /not a direct child of this agent/,
   );
 });
@@ -184,7 +184,7 @@ test("a name resolves to the durable id and the result echoes the reference", as
     names: { reviewer: "child-1" },
     logs: { "child-1": [endEvent()] },
   });
-  const out = await h.tool.execute({ agent_id: "reviewer" }, exec());
+  const out = await h.tool.execute({ agent: "reviewer" }, exec());
   assert.equal(out.results[0].id, "child-1");
   assert.equal(out.results[0].ref, "reviewer");
   assert.equal(out.results[0].state, "ended_earlier");
@@ -198,7 +198,7 @@ test("an end from an older activation does not satisfy a newer start", async () 
   });
   h.fire("subagent/end", { id: "child-1", runId: "r1", stopReason: "completed", local: true });
   h.fire("subagent/start", { id: "child-1", runId: "r2" });
-  const pending = h.tool.execute({ agent_id: ["child-1"] }, exec());
+  const pending = h.tool.execute({ agent: ["child-1"] }, exec());
   await new Promise((resolve) => setImmediate(resolve));
   h.fire("subagent/end", { id: "child-1", runId: "r2", stopReason: "completed", local: true });
   const out = await pending;
@@ -208,7 +208,7 @@ test("an end from an older activation does not satisfy a newer start", async () 
 test("a parent with no calling agent is rejected", async () => {
   const h = harness({ children: [childEntry("child-1")] });
   await assert.rejects(
-    () => h.tool.execute({ agent_id: ["child-1"] }, { agent: undefined, signal: undefined }),
+    () => h.tool.execute({ agent: ["child-1"] }, { agent: undefined, signal: undefined }),
     /requires a calling agent/,
   );
 });

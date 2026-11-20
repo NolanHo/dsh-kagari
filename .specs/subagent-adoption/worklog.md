@@ -155,3 +155,11 @@
 - 直接后果：`subagent({ role: "reviewer" })` 不再自动跑 codex，而是落到默认路由（pai-ds / deepseek-flash）。为了让这件事不被静默吞掉，discipline 里加了一段事实陈述：两个独立审查席要显式写 `provider: agentport:codex, model: gpt-6.1-sol`。
 - 失去的能力：role 级别的模型固定（同一个 role 在不同调用点可能跑不同模型）；外部 role 的 `preset` / `maxDepth` 禁令也随之消失（路由未知时无从判断）。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 317 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed；`spawn/roles.js` 233 → 190 行。
+
+## 2026-11-19 12:05 工具面对齐：控制三个工具改用宿主的 `agent` 参数
+
+- 宿主 control 的三个工具都用 `agent`（名字或 id，自己 resolve）：`send_message({ agent, message })`、`interrupt_agent({ agent })`，`wait_agent` 只吃 `timeout_ms`。
+- 我们这边两个用 `agent_id`（send_message、wait_agent）、一个用 `subagent_id`（interrupt_agent）——正是上一轮改名想消灭的「两套名词」，只是搬到了控制面。
+- 改法：三处统一为 `agent`；`wait_agent` 保留数组语义（`string | string[]`）与 5 分钟下限。组成、提示词、测试、基线同步。
+- 工具面现状：**4 个 kagari 独有**（`wait_for`、`node`、`python`、`job_bypass`）+ **6 个替换宿主**（`subagent`、`send_message`、`list_agents`、`interrupt_agent`、`wait_agent`、`web_search`）。`web_search` 是替代而非新增：宿主 `tool-web` 也有同名工具（`search.ts`），我们的多一个 `channels` 参数。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 317 pass / 0 fail；`node tools/check-repo.mjs` → 7 gates passed。

@@ -35,5 +35,5 @@ test("the interaction clause names the channel and the trigger, not the payload 
   assert.match(INTERACTION_GUIDANCE, /QUESTION:/);
   assert.match(INTERACTION_GUIDANCE, /CONFLICT:/);
   assert.match(INTERACTION_GUIDANCE, /wait for its reply/i);
-  assert.doesNotMatch(INTERACTION_GUIDANCE, /agent_id/);
+  assert.doesNotMatch(INTERACTION_GUIDANCE, /agent/);
 });

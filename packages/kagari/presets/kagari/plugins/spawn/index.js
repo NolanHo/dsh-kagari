@@ -579,9 +579,9 @@ export function apply(ctx, config = {}) {
     parameters: {
       type: "object",
       properties: {
-        subagent_id: { type: "string", description: "Direct child session id." },
+        agent: { type: "string", description: "A direct child's name or durable session id." },
       },
-      required: ["subagent_id"],
+      required: ["agent"],
     },
     output: {
       schema: {
@@ -607,7 +607,7 @@ export function apply(ctx, config = {}) {
       }),
     },
     presentCall(args) {
-      const childId = typeof args?.subagent_id === "string" ? args.subagent_id : "child";
+      const childId = typeof args?.agent === "string" ? args.agent : "child";
       return { card: "generic", title: `Interrupt ${childId}` };
     },
     presentResult(_args, result) {
@@ -624,23 +624,23 @@ export function apply(ctx, config = {}) {
       const parent = exec.agent;
       if (parent === undefined) throw new Error("interrupt_agent requires a calling agent");
       const children = await directChildren(ctx, parent.id, exec.signal);
-      if (!children.some((child) => child.id === args.subagent_id)) {
+      if (!children.some((child) => child.id === args.agent)) {
         throw new Error(
-          `interrupt_agent: "${args.subagent_id}" is not a direct child of this agent`,
+          `interrupt_agent: "${args.agent}" is not a direct child of this agent`,
         );
       }
-      const child = ctx.agents.get(args.subagent_id);
+      const child = ctx.agents.get(args.agent);
       if (child === undefined || child.status !== "running") {
-        return { interrupted: false, childId: args.subagent_id };
+        return { interrupted: false, childId: args.agent };
       }
       try {
         child.cancel({ kind: "user" }, { keepInbox: true });
       } catch {
         // The child may stop between the status check and the cancel; that is
         // not an interrupted turn.
-        return { interrupted: false, childId: args.subagent_id };
+        return { interrupted: false, childId: args.agent };
       }
-      return { interrupted: child.status !== "idle", childId: args.subagent_id };
+      return { interrupted: child.status !== "idle", childId: args.agent };
     },
   });
 }

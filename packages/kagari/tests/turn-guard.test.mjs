@@ -63,7 +63,7 @@ test("a running direct child turns the notice on and names the tool", async () =
   const text = h.steered[0].content[0].text;
   assert.match(text, /turn guard: this turn cannot end/);
   assert.match(text, /- child-1 reviewer/);
-  assert.match(text, /wait_agent\(\{ agent_id: \["child-1"\] \}\)/);
+  assert.match(text, /wait_agent\(\{ agent: \["child-1"\] \}\)/);
   assert.match(text, /interrupt_agent/);
   assert.equal(h.steered[0].source.form, "notice");
 });

@@ -159,14 +159,14 @@ export function apply(ctx) {
       parameters: {
         type: "object",
         properties: {
-          agent_id: {
+          agent: {
             type: "string",
             description:
               'Direct child session id, or the literal "parent" to address this session\'s own parent (a running child may message its parent).',
           },
           message: { type: "string", description: "Message to deliver." },
         },
-        required: ["agent_id", "message"],
+        required: ["agent", "message"],
       },
       output: {
         schema: {
@@ -176,14 +176,14 @@ export function apply(ctx) {
           properties: { messageId: { type: "string" } },
         },
         render: (args, value) => [
-          { type: "text", text: `message ${value.messageId} delivered to ${args.agent_id}` },
+          { type: "text", text: `message ${value.messageId} delivered to ${args.agent}` },
         ],
       },
       presentCall(args) {
-        return { card: "generic", title: `Send to ${args.agent_id}` };
+        return { card: "generic", title: `Send to ${args.agent}` };
       },
       presentResult(args, value) {
-        return resultCard("Message delivered", `${value.messageId} → ${args.agent_id}`);
+        return resultCard("Message delivered", `${value.messageId} → ${args.agent}`);
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
@@ -191,7 +191,7 @@ export function apply(ctx) {
         if (sender === undefined) throw new Error("send_message requires a calling agent");
         // A running child addresses its parent by symbol: the exact id format a
         // child can see in its own prompt is not the id this tool accepts.
-        let targetId = args.agent_id;
+        let targetId = args.agent;
         if (targetId === "parent") {
           const parentId = sender.session?.header?.parentSession;
           if (typeof parentId !== "string" || parentId === "") {

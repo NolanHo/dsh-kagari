@@ -113,7 +113,7 @@ test("spawn-then-wait reports a settlement per turn and never the text", async (
   assert.equal(spawned.external, false);
 
   h.setEvents([text("one"), end]);
-  const first = h.read({ agent_id: [childId] });
+  const first = h.read({ agent: [childId] });
   await new Promise((resolve) => setImmediate(resolve));
   h.fire(info("one"));
   const firstOut = await first;
@@ -126,7 +126,7 @@ test("spawn-then-wait reports a settlement per turn and never the text", async (
   // replay of the previous one.
   h.send();
   h.setEvents([text("one"), end, text("two"), end]);
-  const second = h.read({ agent_id: childId });
+  const second = h.read({ agent: childId });
   await new Promise((resolve) => setImmediate(resolve));
   h.fire(info("two"));
   const secondOut = await second;

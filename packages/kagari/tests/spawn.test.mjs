@@ -579,7 +579,7 @@ test("passes an AgentPort harness suffix and rejects internal-only options", asy
 
 test("interrupt does not cancel an idle child", async () => {
   const h = harness({ childStatus: "idle" });
-  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
   assert.equal(h.getCancelled(), undefined);
 });
@@ -606,7 +606,7 @@ test("rejects caller preset and empty harness on external roles", async () => {
 
 test("interrupt reports false when the cancel races a stop", async () => {
   const h = harness({ cancelThrows: true });
-  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
 
@@ -639,13 +639,13 @@ test("maps external name to the AgentPort label", async () => {
 
 test("interrupt reports false when the child stops during cancel", async () => {
   const h = harness({ cancelSetsStatus: "idle" });
-  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
 
 test("interrupts an external child from the catalog", async () => {
   const h = harness({ childId: "ext-child" });
-  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "ext-child" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "ext-child" }, exec());
   assert.deepEqual(out, { interrupted: true, childId: "ext-child" });
   assert.deepEqual(h.getCancelled(), { cause: { kind: "user" }, options: { keepInbox: true } });
 });
@@ -676,7 +676,7 @@ test("normalizes the fallback title without the title service", () => {
 
 test("interrupt cancels with keepInbox", async () => {
   const h = harness();
-  const out = await h.tools.get("interrupt_agent").execute({ subagent_id: "child-1" }, exec());
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: true, childId: "child-1" });
   assert.deepEqual(h.getCancelled(), { cause: { kind: "user" }, options: { keepInbox: true } });
 });
@@ -684,7 +684,7 @@ test("interrupt cancels with keepInbox", async () => {
 test("interrupt rejects non-children", async () => {
   const h = harness();
   await assert.rejects(
-    h.tools.get("interrupt_agent").execute({ subagent_id: "other" }, exec()),
+    h.tools.get("interrupt_agent").execute({ agent: "other" }, exec()),
     /not a direct child/,
   );
 });
@@ -832,7 +832,7 @@ test("validates provider policy at load", () => {
 test("interrupt has call and result cards", () => {
   const h = harness();
   const tool = h.tools.get("interrupt_agent");
-  assert.deepEqual(tool.presentCall({ subagent_id: "child-1" }), {
+  assert.deepEqual(tool.presentCall({ agent: "child-1" }), {
     card: "generic",
     title: "Interrupt child-1",
   });

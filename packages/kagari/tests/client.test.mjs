@@ -245,7 +245,7 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
       kind: "tool-result",
       time: callTime + 72_000,
       callTime,
-      call: { argsRaw: JSON.stringify({ subagent_ids: ["child-1"] }) },
+      call: { argsRaw: JSON.stringify({ agent: ["child-1"] }) },
       content: [{ type: "text", text: "satisfied" }],
     },
     t: (key) => key,
@@ -271,7 +271,7 @@ test("a wait_agent call counts a single id and shows the hourly ceiling", async 
     block: {
       phase: "start",
       time: Date.now(),
-      argsRaw: JSON.stringify({ agent_id: "child-1" }),
+      argsRaw: JSON.stringify({ agent: "child-1" }),
     },
     t: (key) => key,
   });
