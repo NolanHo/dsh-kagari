@@ -355,6 +355,7 @@ pub fn read(ctx: &Ctx, args: &[OsString]) -> i32 {
     let deadline = (max_ms > 0).then(|| Instant::now() + Duration::from_millis(max_ms));
     let mut position = offset;
     let mut sent = 0u64;
+    let mut settle_wait: Option<Instant> = None;
     let stdout = io::stdout();
     let mut output = stdout.lock();
 
@@ -371,6 +372,17 @@ pub fn read(ctx: &Ctx, args: &[OsString]) -> i32 {
         let eof = fsutil::file_len(&path) <= position;
         if let Some((state, rc, timed_out)) = settled {
             if eof {
+                // `rc` is renamed before `state`, but a reader on a loaded
+                // filesystem can still observe the new state first. Give the
+                // pair a short grace before declaring a terminal fact without
+                // its rc; a genuinely missing rc still surfaces after it.
+                if state == "settled" && rc == "-" {
+                    let waited = settle_wait.get_or_insert_with(Instant::now);
+                    if waited.elapsed() < Duration::from_secs(1) {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                }
                 eprintln!(
                     "state\t{}\trc\t{}\ttimed_out\t{}",
                     state,
