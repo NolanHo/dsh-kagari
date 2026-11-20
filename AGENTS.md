@@ -48,6 +48,11 @@ each package's `lib/` and are not committed.
 
 ## Change discipline
 
+- **MUST leave no local-only changes.** Finish every task by committing the
+  change and pushing its branch. A handoff with modified files, staged files,
+  or commits ahead of `origin` is incomplete. If pushing is impossible (no
+  remote, credentials, or owner authorization), stop and report the exact
+  blocker instead of leaving the work local.
 - Keep changes inside the package that owns the behavior.
 - **Feature work runs in a worktree, merges through a PR, then cleans up.**
   A new feature or a cross-cutting change gets its own worktree and branch
