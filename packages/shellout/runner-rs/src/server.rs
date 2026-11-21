@@ -328,6 +328,84 @@ async fn dispatch(
                 }
             }
         }
+        "supStart" => {
+            let Some(sup) = config.sup.clone() else {
+                return error_reply(id, "sup", "host execution is not configured");
+            };
+            let request: RunRequest = match serde_json::from_value(envelope.payload.clone()) {
+                Ok(request) => request,
+                Err(error) => return error_reply(id, "sup", &format!("bad supStart: {error}")),
+            };
+            let owner = envelope
+                .payload
+                .get("owner")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let job_ref = envelope
+                .payload
+                .get("jobRef")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let run_id = request.run_id.clone();
+            let host_label = request
+                .host
+                .as_ref()
+                .map(|host| host.target.clone())
+                .unwrap_or_else(|| "local".to_string());
+            let host_json = request
+                .host
+                .as_ref()
+                .and_then(|host| serde_json::to_string(host).ok())
+                .unwrap_or_default();
+            let command = request
+                .command
+                .clone()
+                .or_else(|| request.script.clone())
+                .unwrap_or_default();
+            let started = match sup.start(request).await {
+                Ok(started) => started,
+                Err(failure) => return sup_error_reply(id, failure),
+            };
+            if let Some(store) = config.store.clone() {
+                let _ = store.save_sup_run(SupRunRow {
+                    id: run_id.clone(),
+                    host: host_label,
+                    host_json,
+                    carrier: started.carrier.to_string(),
+                    cmd: command,
+                    cwd: None,
+                    root: String::new(),
+                    pid: None,
+                    start_ticks: None,
+                    out_offset: 0,
+                    err_offset: 0,
+                    started_at: epoch_millis(),
+                    finished_at: None,
+                    state: "running".to_string(),
+                    exit_code: None,
+                    signal: None,
+                    timed_out: false,
+                    keep: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    owner,
+                    job_ref,
+                });
+            }
+            reply(
+                id,
+                "supStart",
+                json!({
+                    "runId": run_id,
+                    "state": "running",
+                    "carrier": started.carrier,
+                    "tmux": started.tmux,
+                    "timeoutMs": started.timeout_ms,
+                }),
+            )
+        }
         "supRead" => {
             let Some(store) = config.store.clone() else {
                 return error_reply(id, "store", "no history store is configured");

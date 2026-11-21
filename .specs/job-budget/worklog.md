@@ -74,3 +74,10 @@
 - 字节游标与 UTF-8 的边界：缓存是 `String`，调用方游标是字节偏移，`slice_from` 按字节切再用 `from_utf8_lossy` 修复被切开的码点，不 panic。
 - 测试坑：`dispatch` 要求 `hello` 先行，否则一切方法都回 `protocol: hello must precede this request`——新加的两个用例先发 hello。
 - 证据：`cargo test -- --test-threads=1` 全绿（bin 用例 79），`cargo fmt --check` 干净。
+
+## 2026-11-20 12:35 D6 第三段：`supStart`（不等结果就返回）
+
+- 起因：`supRun` 在控制器里是「启动 + 读到终态」一体的 RPC，行也是**结束之后**才写库——所以没有「运行中」的行可轮询。要轮询就必须先把启动拆出来。
+- 改法：`SupService` 里把 `run` 的启动段抽成私有 `begin`（校验、ensure、启动、helper 缺失时重试一次），`run` 变成 `begin` + 读；新增公开 `start` 只跑到 `begin` 就返回 `Started{name, host, carrier, timeoutMs, tmux}`。私有启动器改名 `launch`，避免与公开 `start` 撞名。
+- 服务端新增 `supStart`：解析 `RunRequest`，启动后立刻写一行 `state: running`（带 `owner`/`job_ref`），回 `{runId, state, carrier, tmux, timeoutMs}`。`supRun` 的阻塞语义一点没动，仍走老路径。
+- 证据：`cargo test -- --test-threads=1` 全绿（bin 79），`cargo fmt --check` 干净——既有 sup/tmux/reconcile 用例覆盖了重构后的 `run`。
