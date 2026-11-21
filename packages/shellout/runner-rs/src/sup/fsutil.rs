@@ -7,8 +7,8 @@
 //! `jobs/<name>`, which makes the whole job directory appear atomically.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,32 +54,6 @@ pub fn write_atomic_mode(dir: &Path, name: &str, data: &[u8], mode: u32) -> io::
         let _ = fs::remove_file(&tmp);
     }
     result
-}
-
-/// Copy everything from `reader` into `path` with `mode`, returning the bytes
-/// written.  Used for `start` stdin, which must be stored verbatim.
-pub fn copy_to_file<R: Read>(path: &Path, reader: &mut R, mode: u32) -> io::Result<u64> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(mode)
-        .open(path)?;
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let read = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(err),
-        };
-        file.write_all(&buf[..read])?;
-        total += read as u64;
-    }
-    file.sync_all()?;
-    file.set_permissions(fs::Permissions::from_mode(mode))?;
-    Ok(total)
 }
 
 /// Length of a file, or 0 when it does not exist.

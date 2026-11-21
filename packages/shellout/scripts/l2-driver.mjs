@@ -19,7 +19,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 
@@ -56,7 +57,14 @@ function parseArgs(argv) {
   }
   const scenario = options.scenario;
   expect(
-    scenario === "short" || scenario === "fail" || scenario === "long-kill",
+    [
+      "short",
+      "fail",
+      "long-kill",
+      "env",
+      "stream",
+      "old-fmt",
+    ].includes(scenario),
     `unknown scenario: ${scenario}`,
   );
   return options;
@@ -379,11 +387,168 @@ async function longKillScenario({ socket, hostRoot, stubSsh, log }) {
   }
 }
 
+/** Decode one base64 stream response. */
+function decodeRead(payload) {
+  return Buffer.from(payload.dataBase64 ?? "", "base64").toString("utf8");
+}
+
+/** Drain one stream until the target reports it settled. */
+async function readAll(client, runId, stream) {
+  let offset = 0;
+  let text = "";
+  let last;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    last = await client.request(
+      "supRead",
+      { runId, stream, offset, maxMs: 5_000 },
+      20_000,
+    );
+    text += decodeRead(last);
+    offset = last.nextOffset;
+    if (last.settled) return { text, offset, last };
+  }
+  throw new CheckError(`stream ${stream} did not settle`);
+}
+
+/** Environment carried by the v2 stdin must override the baseline. */
+async function envScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "env");
+    const runId = makeRunId("env");
+    const runner = await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: "printf 'env=%s|id=%s' \"$L2_ENV\" \"$DSH_JOB_ID\"",
+        timeoutMs: 10_000,
+        env: { L2_ENV: "carried", DSH_JOB_ID: "forged" },
+      },
+      20_000,
+    );
+    expect(runner.runId === runId, "supStart returned a different run id");
+    const read = await readAll(client, runId, "stdout");
+    expect(read.text === `env=carried|id=${runId}`, `stdout was ${JSON.stringify(read.text)}`);
+    expect(read.last.exitCode === 0, `exitCode was ${JSON.stringify(read.last.exitCode)}`);
+    expect(read.last.timedOut === false, "the run reported a timeout");
+    console.log(
+      JSON.stringify({
+        scenario: "env",
+        calls: callCount(log),
+        runId,
+        stdout: read.text,
+        exitCode: read.last.exitCode,
+        settled: read.last.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** supStart + supRead must expose the same bytes as the blocking supRun path. */
+async function streamScenario({ socket, hostRoot, stubSsh, log }) {
+  const command =
+    "printf 'first\\n'; sleep 0.2; printf 'second\\n'; printf 'err\\n' >&2";
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "stream");
+    const runId = makeRunId("stream");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command,
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    const read = await readAll(client, runId, "stdout");
+    const repeated = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 0, maxMs: 0 },
+      20_000,
+    );
+    expect(decodeRead(repeated) === read.text, "a repeated offset returned different bytes");
+    const blocking = await client.request(
+      "supRun",
+      {
+        runId: makeRunId("stream-blocking"),
+        host: hostSpec(hostRoot, stubSsh),
+        command,
+        timeoutMs: 10_000,
+      },
+      30_000,
+    );
+    expect(read.text.trimEnd() === blocking.stdout, "supRun and supRead disagree on stdout");
+    expect(blocking.stderr === "err", `supRun stderr was ${JSON.stringify(blocking.stderr)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "stream",
+        calls: callCount(log),
+        runId,
+        stdout: read.text,
+        blockingStdout: blocking.stdout,
+        settled: read.last.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** A target carrying an old fmt=1 helper must be overwritten, not used blindly. */
+async function oldFormatScenario({ socket, hostRoot, stubSsh, log }) {
+  const bin = join(hostRoot, "bin");
+  mkdirSync(bin, { recursive: true });
+  const fake = join(bin, "sup");
+  writeFileSync(
+    fake,
+    "#!/bin/sh\nif [ \"$1\" = list ]; then printf '#fmt\\t1\\n'; fi\nexit 0\n",
+  );
+  chmodSync(fake, 0o755);
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "old-fmt");
+    const result = await client.request(
+      "supRun",
+      {
+        runId: makeRunId("old-fmt"),
+        host: hostSpec(hostRoot, stubSsh),
+        command: "printf 'old-fmt-ok\\n'",
+        timeoutMs: 10_000,
+      },
+      30_000,
+    );
+    expect(result.stdout === "old-fmt-ok", `stdout was ${JSON.stringify(result.stdout)}`);
+    const listed = execFileSync(fake, ["list"], {
+      env: { ...process.env, DSH_SHELLOUT_ROOT: hostRoot },
+      encoding: "utf8",
+    });
+    expect(listed.startsWith("#fmt\t2\n"), `installed list began with ${JSON.stringify(listed)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "old-fmt",
+        calls: callCount(log),
+        stdout: result.stdout,
+        header: listed.split("\n")[0],
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.scenario === "short") await shortScenario(options);
   else if (options.scenario === "fail") await failScenario(options);
-  else await longKillScenario(options);
+  else if (options.scenario === "long-kill") await longKillScenario(options);
+  else if (options.scenario === "env") await envScenario(options);
+  else if (options.scenario === "stream") await streamScenario(options);
+  else await oldFormatScenario(options);
   console.log(`L2 DRIVER PASS: ${options.scenario}`);
 }
 

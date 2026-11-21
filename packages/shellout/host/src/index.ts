@@ -78,15 +78,8 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
       },
       "shellout.connection",
     );
-    let executor: ShelloutExecutor | undefined;
-    await ctx.plugin(
-      class extends ShelloutExecutor {
-        constructor(inner: Context) {
-          super(inner, resolved, connected);
-          executor = this;
-        }
-      },
-    );
+    // `ctx.shell` belongs to the host's native executor. This plugin owns only
+    // the named-host `shell` tool and the controller connection it needs.
     // A deployment that names hosts gets the `shell` tool; one that does not
     // keeps exactly the surface it had.
     if (Object.keys(resolved.hosts).length > 0) {
@@ -128,17 +121,8 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     );
   }
   ctx.logger?.warn?.(
-    `shellout: ${described(resolved)} did not answer within ${String(resolved.connectRetryMs)} ms; falling back to in-process execution`,
+    `shellout: ${described(resolved)} did not answer within ${String(resolved.connectRetryMs)} ms; the named-host shell tool is unavailable`,
   );
-  const { default: LocalBashExecutor } = await import("@deepseek-ai/dsh-bash-local");
-  await ctx.plugin(LocalBashExecutor, {
-    ...(resolved.local.cwd === undefined ? {} : { cwd: resolved.local.cwd }),
-    timeoutMs: resolved.local.timeoutMs,
-    maxTimeoutMs: resolved.local.maxTimeoutMs,
-    maxOutputBytes: resolved.local.maxOutputBytes,
-    maxSpillBytes: resolved.local.maxSpillBytes,
-    graceMs: resolved.local.graceMs,
-  });
 }
 
 /** Name the target a failure refers to. */

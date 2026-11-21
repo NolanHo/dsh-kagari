@@ -8,7 +8,11 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { SupRunRequest, SupRunResponse } from "dsh-shellout-protocol";
+import type {
+  SupReadResponse,
+  SupRunRequest,
+  SupRunResponse,
+} from "dsh-shellout-protocol";
 import { ShelloutRpcError } from "../core/client.js";
 
 import type { ShelloutHosts } from "./host-service.js";
@@ -109,9 +113,6 @@ interface Buffer {
   channel: "stdout" | "stderr";
 }
 
-/// States `supRead` reports once a run is over (the index's vocabulary).
-const TERMINAL_STATES = new Set(["exited", "killed", "lost"]);
-
 /** Human byte size for the progress line. */
 function bytes(value: number): string {
   if (value < 1024) return `${value} B`;
@@ -192,18 +193,24 @@ async function startBackground(
         }
         let sinceOut = 0;
         let sinceErr = 0;
+        let settledOut = false;
+        let settledErr = false;
         let failures = 0;
+        let final: SupReadResponse | undefined;
+        const read = async (stream: "stdout" | "stderr"): Promise<SupReadResponse> =>
+          options.hosts.readRun({
+            runId,
+            stream,
+            offset: stream === "stdout" ? sinceOut : sinceErr,
+            maxMs: 15_000,
+          });
         for (;;) {
           if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
-          let step: Awaited<ReturnType<ShelloutHosts["readRun"]>>;
+          let out: SupReadResponse;
+          let err: SupReadResponse;
           try {
-            step = await options.hosts.readRun({
-              runId,
-              sinceOut,
-              sinceErr,
-              limitBytes: 64 * 1024,
-              waitMs: 15_000,
-            });
+            out = await read("stdout");
+            err = await read("stderr");
             failures = 0;
           } catch {
             failures += 1;
@@ -211,21 +218,31 @@ async function startBackground(
             await new Promise((resolve) => setTimeout(resolve, wait));
             continue;
           }
-          streams.stdout += step.stdout;
-          streams.stderr += step.stderr;
-          sinceOut = step.nextOut;
-          sinceErr = step.nextErr;
-          const pid = step.pid === null ? "" : ` · pid ${step.pid}`;
+          const outText = Buffer.from(out.dataBase64, "base64").toString("utf8");
+          const errText = Buffer.from(err.dataBase64, "base64").toString("utf8");
+          streams.stdout += outText;
+          streams.stderr += errText;
+          sinceOut = out.nextOffset;
+          sinceErr = err.nextOffset;
+          settledOut ||= out.settled;
+          settledErr ||= err.settled;
+          final = out.settled ? out : err.settled ? err : undefined;
           const total = streams.stdout.length + streams.stderr.length;
-          job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}${pid}`);
-          if (TERMINAL_STATES.has(step.state)) {
-            return {
-              status: step.state === "killed" ? "killed" : "completed",
-              detail:
-                step.exitCode === null
-                  ? `signal ${step.signal ?? "unknown"}`
-                  : `exit code: ${step.exitCode}`,
-            };
+          job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
+          if (settledOut && settledErr) {
+            if (final === undefined) {
+              return { status: "completed", detail: "exit facts unavailable" };
+            }
+            if (final.timedOut) {
+              return { status: "completed", detail: "timed out on the host" };
+            }
+            if (final.signal !== null) {
+              return { status: "killed", detail: `signal ${final.signal}` };
+            }
+            if (final.exitCode === null) {
+              return { status: "failed", detail: "run settled without exit facts" };
+            }
+            return { status: "completed", detail: `exit code: ${final.exitCode}` };
           }
         }
       })();
@@ -253,11 +270,12 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
       defineTool({
         name: "shell",
         description:
-          // 中文：这里的 host 是必填的——本地命令归 bash 工具（在宿主进程里跑，进程结束命令就结束），
-          // 本工具把命令交给目标机上的「每命令 supervisor」：脱离连接、输出落文件、宿主机重启也不受影响，
-          // 但事后无法凭一次新调用把这个结果取回来（没有句柄）。脚本会自动上传，目录需调用方自己同步。
+          // 中文：这里的 host 是必填的——短前台命令归 bash 工具（在宿主进程里跑，进程结束命令就结束），
+          // 本工具把命令交给目标机上的「每命令 supervisor」：脱离本次调用、输出落文件、有 rc，
+          // 适合长命令与需要跨连接存活的命令；宿主机重启也不受影响，但事后无法凭一次新调用
+          // 把这个结果取回来（没有句柄）。脚本会自动上传，目录需调用方自己同步。
           // tmux 为 true 时改在目标机的 tmux 会话里跑，用于需要终端的程序。
-          "Run one shell command or one local script on a configured host and return its exit code with the captured output. host is required. Local commands belong to the bash tool: they run inside this process and end with it. This tool runs the command detached on the host under a per-command supervisor, so it survives a dropped connection and keeps its output in files there, but a later call cannot recover that result for you because no handle is kept. host must be one of the configured aliases. A single local script is sent automatically; multi-file workspaces must be synced by the caller with bash/rsync. Set tmux to run inside a terminal session on the host instead of headless.",
+          "Run one shell command or one local script on a configured host and return its exit code with the captured output. host is required. Short local foreground commands belong to the bash tool: they run inside this process and end with it. Use this tool when the command must run detached on the host, outlive the call, or keep its output and rc in files under a per-command supervisor; it survives a dropped connection, but a later call cannot recover that result for you because no handle is kept. host must be one of the configured aliases. A single local script is sent automatically; multi-file workspaces must be synced by the caller with bash/rsync. Set tmux to run inside a terminal session on the host instead of headless.",
         parameters: {
           host: {
             type: "string",

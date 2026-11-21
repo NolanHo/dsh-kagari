@@ -144,6 +144,23 @@ start_job() {
   RC=$?
 }
 
+start_payload() {
+  local name=$1 cwd=$2 deadline=$3 payload=$4
+  shift 4
+  "$SUP" start "$name" "$cwd" "$deadline" "$@" <"$payload" >"$OUT" 2>"$ERR"
+  RC=$?
+}
+
+# Build a v2 stdin: header, env block, script.
+make_v2_payload() {
+  local env_file=$1 script_file=$2 payload=$3
+  {
+    printf 'dsh-sup\t2\t%s\t%s\n' "$(bytes "$env_file")" "$(bytes "$script_file")"
+    cat "$env_file"
+    cat "$script_file"
+  } >"$payload"
+}
+
 expect_rc() {
   local label=$1 want=$2
   if [ "$RC" -eq "$want" ]; then
@@ -346,6 +363,21 @@ cat >"$WORK/true.sh" <<'EOF'
 true
 EOF
 
+cat >"$WORK/env.sh" <<'EOF'
+#!/bin/sh
+printf '%s|%s|%s|%s|%s' "$FOO" "$TERM" "$PAGER" "$DSH_JOB_ID" "$PATH"
+EOF
+
+cat >"$WORK/env-path.sh" <<'EOF'
+#!/bin/sh
+command -v env-tool
+EOF
+
+cat >"$WORK/env-secret.sh" <<'EOF'
+#!/bin/sh
+printf ok
+EOF
+
 # ---------------------------------------------------------------------------
 # 1. Start/read/list/remove basics, exact stdout/stderr/exit
 # ---------------------------------------------------------------------------
@@ -443,6 +475,140 @@ run_sup read basic stdout 0 0 0
 expect_rc "read missing job exit" 2
 run_sup kill basic
 expect_rc "kill missing job exit" 2
+
+# ---------------------------------------------------------------------------
+# 1b. Versioned environment source
+# ---------------------------------------------------------------------------
+
+: >"$WORK/env-empty"
+make_v2_payload "$WORK/env-empty" "$WORK/env.sh" "$WORK/env-empty.payload"
+start_payload env-empty "$ROOT" 5000 "$WORK/env-empty.payload"
+expect_rc "A1 v2 empty env starts" 0
+expect_out_exact "A1 v2 empty env stdout" $'started\n'
+wait_rc env-empty 5000 && eq "A1 v2 empty env rc" "0" "$RC_VALUE" ||
+  bad "A1 v2 empty env rc" "timed out"
+if [ "$(bytes "$ROOT/jobs/env-empty/env")" = "0" ] &&
+   [ "$(perl -e 'printf "%04o", (stat($ARGV[0]))[2] & 07777' "$ROOT/jobs/env-empty/env")" = "0600" ]; then
+  ok "A1 empty env file is 0 bytes and 0600"
+else
+  bad "A1 empty env file is 0 bytes and 0600" "unexpected env file"
+fi
+run_sup read env-empty stdout 0 0 0
+expect_out_exact "A1 empty env leaves the baseline" "|dumb|cat|env-empty|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+run_sup remove env-empty
+
+start_job env-v1 "$ROOT" 5000 "$WORK/env.sh"
+expect_rc "A2 v1 stdin starts" 0
+wait_rc env-v1 5000 && eq "A2 v1 stdin rc" "0" "$RC_VALUE" ||
+  bad "A2 v1 stdin rc" "timed out"
+run_sup read env-v1 stdout 0 0 0
+expect_out_exact "A2 v1 stdin is still a complete script" "|dumb|cat|env-v1|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+run_sup remove env-v1
+
+mkdir -p "$WORK/envbin"
+cat >"$WORK/envbin/env-tool" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$WORK/envbin/env-tool"
+printf 'PATH\0%s\0' "$WORK/envbin" >"$WORK/env-path.env"
+make_v2_payload "$WORK/env-path.env" "$WORK/env-path.sh" "$WORK/env-path.payload"
+start_payload env-path "$ROOT" 5000 "$WORK/env-path.payload"
+expect_rc "A3 env PATH starts" 0
+wait_rc env-path 5000 && eq "A3 env PATH rc" "0" "$RC_VALUE" ||
+  bad "A3 env PATH rc" "timed out"
+run_sup read env-path stdout 0 0 0
+expect_out_exact "A3 env PATH overrides baseline" "$WORK/envbin/env-tool"$'\n'
+run_sup remove env-path
+
+printf 'FOO\0%s\0' '1' >"$WORK/env-foo.env"
+make_v2_payload "$WORK/env-foo.env" "$WORK/env.sh" "$WORK/env-foo.payload"
+start_payload env-foo "$ROOT" 5000 "$WORK/env-foo.payload"
+expect_rc "A4 baseline env starts" 0
+wait_rc env-foo 5000 && eq "A4 baseline env rc" "0" "$RC_VALUE" ||
+  bad "A4 baseline env rc" "timed out"
+run_sup read env-foo stdout 0 0 0
+expect_out_exact "A4 baseline survives the env block" "1|dumb|cat|env-foo|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+run_sup remove env-foo
+
+printf 'DSH_JOB_ID\0forged\0' >"$WORK/env-id.env"
+make_v2_payload "$WORK/env-id.env" "$WORK/env.sh" "$WORK/env-id.payload"
+start_payload env-id "$ROOT" 5000 "$WORK/env-id.payload"
+expect_rc "A5 DSH_JOB_ID starts" 0
+wait_rc env-id 5000 && eq "A5 DSH_JOB_ID rc" "0" "$RC_VALUE" ||
+  bad "A5 DSH_JOB_ID rc" "timed out"
+run_sup read env-id stdout 0 0 0
+expect_out_exact "A5 DSH_JOB_ID cannot be overridden" "|dumb|cat|env-id|/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+run_sup remove env-id
+
+: >"$WORK/env-nul.invalid"
+printf 'FOO=bar' >"$WORK/env-nul.invalid"
+make_v2_payload "$WORK/env-nul.invalid" "$WORK/env-secret.sh" "$WORK/env-nul.payload"
+start_payload env-nul "$ROOT" 5000 "$WORK/env-nul.payload"
+expect_rc "A6 missing trailing NUL is rejected" 1
+expect_err_contains "A6 missing trailing NUL reports phase env" "phase: env"
+expect_no_file "A6 missing trailing NUL starts no job" "$ROOT/jobs/env-nul"
+
+printf '1BAD\0x\0' >"$WORK/env-key.invalid"
+make_v2_payload "$WORK/env-key.invalid" "$WORK/env-secret.sh" "$WORK/env-key.payload"
+start_payload env-key "$ROOT" 5000 "$WORK/env-key.payload"
+expect_rc "A6 invalid key is rejected" 1
+expect_err_contains "A6 invalid key reports phase env" "phase: env"
+expect_no_file "A6 invalid key starts no job" "$ROOT/jobs/env-key"
+
+printf 'DUP\0%s\0DUP\0%s\0' '1' '2' >"$WORK/env-dup.invalid"
+make_v2_payload "$WORK/env-dup.invalid" "$WORK/env-secret.sh" "$WORK/env-dup.payload"
+start_payload env-dup "$ROOT" 5000 "$WORK/env-dup.payload"
+expect_rc "A6 duplicate key is rejected" 1
+expect_err_contains "A6 duplicate key reports phase env" "phase: env"
+expect_no_file "A6 duplicate key starts no job" "$ROOT/jobs/env-dup"
+
+printf 'TOKEN\0super-secret\0' >"$WORK/env-secret.env"
+make_v2_payload "$WORK/env-secret.env" "$WORK/env-secret.sh" "$WORK/env-secret.payload"
+start_payload env-secret "$ROOT" 5000 "$WORK/env-secret.payload"
+expect_rc "A7 env secret starts" 0
+wait_rc env-secret 5000 && eq "A7 env secret rc" "0" "$RC_VALUE" ||
+  bad "A7 env secret rc" "timed out"
+if [ "$(perl -e 'printf "%04o", (stat($ARGV[0]))[2] & 07777' "$ROOT/jobs/env-secret/env")" = "0600" ]; then
+  ok "A7 env file is 0600"
+else
+  bad "A7 env file is 0600" "mode=$(perl -e 'printf "%04o", (stat($ARGV[0]))[2] & 07777' "$ROOT/jobs/env-secret/env")"
+fi
+if grep -Fq "super-secret" "$ROOT/jobs/env-secret/cmd"; then
+  bad "A7 cmd does not contain env values" "cmd leaked the token"
+else
+  ok "A7 cmd does not contain env values"
+fi
+run_sup list
+if ! grep -Fq "super-secret" "$OUT"; then
+  ok "A7 list does not print env values"
+else
+  bad "A7 list does not print env values" "list leaked the token"
+fi
+run_sup read env-secret stdout 0 0 0
+if ! grep -Fq "super-secret" "$OUT" && grep -Fq "ok" "$OUT"; then
+  ok "A7 read does not print env values"
+else
+  bad "A7 read does not print env values" "stdout=$(brief "$OUT")"
+fi
+run_sup remove env-secret
+
+start_job true "$ROOT" 5000 "$WORK/true.sh"
+expect_rc "A8 fixture starts" 0
+wait_rc true 5000 && eq "A8 fixture rc" "0" "$RC_VALUE" || bad "A8 fixture rc" "timed out"
+run_sup list
+if head -n 1 "$OUT" | grep -Fqx $'#fmt\t2'; then
+  ok "A8 list without a name starts with #fmt 2"
+else
+  bad "A8 list without a name starts with #fmt 2" "first line=$(head -n 1 "$OUT")"
+fi
+list_fields true
+if [ "${FIELDS[0]}" = "true" ] && [ "$(wc -l <"$OUT")" -eq 1 ]; then
+  ok "A8 named list has no format header"
+else
+  bad "A8 named list has no format header" "stdout=$(brief "$OUT")"
+fi
+run_sup remove true
 
 # ---------------------------------------------------------------------------
 # 2. Byte fidelity: quotes, Chinese, non-UTF8, exact cmd and slices

@@ -407,6 +407,16 @@ fn baseline_environment(name: &str) {
     }
 }
 
+/// Apply the caller's environment after the baseline, with block values
+/// overriding baseline defaults. `DSH_JOB_ID` is already filtered out.
+fn apply_environment(environment: &[(CString, CString)]) {
+    for (key, value) in environment {
+        unsafe {
+            libc::setenv(key.as_ptr(), value.as_ptr(), 1);
+        }
+    }
+}
+
 /// Drop every inherited variable before the baseline is installed.
 ///
 /// `clearenv` is a glibc extension; darwin has no such call, so unset the names
@@ -455,6 +465,7 @@ pub unsafe fn run_supervisor(
     jobdir: &Path,
     name: &str,
     spec: &ExecSpec,
+    environment: &[(CString, CString)],
     deadline_ms: u64,
     ready: RawFd,
     exec_read: RawFd,
@@ -537,6 +548,7 @@ pub unsafe fn run_supervisor(
             close_fd(exec_read);
             close_fd(ready);
             baseline_environment(name);
+            apply_environment(environment);
             exec_command(spec, exec_write);
         }
     }

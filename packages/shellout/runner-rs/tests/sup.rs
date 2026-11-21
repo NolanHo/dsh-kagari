@@ -384,8 +384,10 @@ fn list_has_nine_tsv_fields_with_real_facts() {
     let all = s.run(&["list"]);
     assert_eq!(code(&all), 0);
     let text = stdout(&all);
-    assert_eq!(text.lines().count(), 1, "{text:?}");
-    assert!(text.starts_with("l\t"));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text:?}");
+    assert_eq!(lines[0], "#fmt\t2");
+    assert!(lines[1].starts_with("l\t"));
 }
 
 #[test]

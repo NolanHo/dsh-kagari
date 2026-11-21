@@ -225,6 +225,8 @@ export interface SupHost {
   readonly root?: string;
   /** Default working directory on the target. */
   readonly cwd?: string;
+  /** Additional environment entries for this host. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** `supRun` request payload. */
@@ -245,6 +247,8 @@ export interface SupRunRequest {
   readonly timeoutMs: number;
   /** Use the tmux carrier. */
   readonly tmux?: boolean;
+  /** Extra environment entries, applied after the supervisor baseline. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** `supRun` reply payload. */
@@ -274,28 +278,23 @@ export interface SupStartResponse {
   readonly timeoutMs: number;
 }
 
-/** `supRead` request payload: bytes since one caller-held cursor. */
+/** `supRead` request payload: one stream from one absolute byte offset. */
 export interface SupReadRequest {
   readonly runId: string;
-  readonly sinceOut?: number;
-  readonly sinceErr?: number;
-  readonly limitBytes?: number;
-  readonly waitMs?: number;
+  readonly stream: StreamName;
+  readonly offset: number;
+  /** `0` is a snapshot; positive values wait up to 180000 ms for bytes. */
+  readonly maxMs?: number;
 }
 
-/** `supRead` reply payload. */
+/** `supRead` reply payload; output bytes are base64 so invalid UTF-8 survives. */
 export interface SupReadResponse {
-  readonly state: string;
+  readonly nextOffset: number;
+  readonly dataBase64: string;
+  readonly settled: boolean;
   readonly exitCode: number | null;
   readonly signal: string | null;
   readonly timedOut: boolean;
-  readonly alive: boolean;
-  readonly pid: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly nextOut: number;
-  readonly nextErr: number;
-  readonly truncated: boolean;
 }
 
 /** `supList` request payload. */

@@ -139,9 +139,14 @@ run_scenario() {
   fi
 }
 
+# old-fmt must run before the service caches a verified installation for the
+# host root; it proves ensure replaces a fmt=1 helper.
+run_scenario old-fmt
 run_scenario short
 run_scenario fail
 run_scenario long-kill
+run_scenario env
+run_scenario stream
 
 echo "ssh invocation log ($(wc -l <"$STUB_LOG" | tr -d ' ') calls):"
 cat "$STUB_LOG"

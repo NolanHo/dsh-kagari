@@ -1,7 +1,8 @@
 //! The five verbs.  Everything here is blocking, single-threaded I/O over
 //! plain files; policy (TTL, retention, what to kill) lives in the controller.
 
-use std::ffi::OsString;
+use std::collections::HashSet;
+use std::ffi::{CString, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -15,6 +16,121 @@ use crate::sup::{
 };
 
 const READ_POLL: Duration = Duration::from_millis(100);
+const VERSIONED_HEADER: &[u8] = b"dsh-sup\t";
+const FORMAT_VERSION: &str = "2";
+
+/// Parsed `start` stdin: the script plus the optional versioned environment.
+struct StartPayload {
+    /// Raw environment block from a v2 stdin; `None` keeps the v1 wire shape.
+    env_block: Option<Vec<u8>>,
+    /// Exact command bytes written to `cmd`.
+    script: Vec<u8>,
+    /// Environment applied after the fixed baseline.
+    environment: Vec<(CString, CString)>,
+}
+
+/// Read and validate `start` stdin without starting anything.
+///
+/// A v1 caller sends the script alone. A v2 caller prefixes one header line and
+/// sends exactly `env_len + script_len` bytes after it; anything else is an
+/// invalid environment block, not a script.
+fn read_start_payload() -> Result<StartPayload, String> {
+    let mut data = Vec::new();
+    io::stdin()
+        .lock()
+        .read_to_end(&mut data)
+        .map_err(|err| format!("phase: env, cannot read stdin: {err}"))?;
+    if !data.starts_with(VERSIONED_HEADER) {
+        return Ok(StartPayload {
+            env_block: None,
+            script: data,
+            environment: Vec::new(),
+        });
+    }
+    let newline = data.iter().position(|byte| *byte == b'\n').ok_or_else(|| {
+        "phase: env, versioned stdin is missing the header newline".to_string()
+    })?;
+    let fields: Vec<&[u8]> = data[..newline].split(|byte| *byte == b'\t').collect();
+    if fields.len() != 4 || fields[0] != b"dsh-sup" {
+        return Err("phase: env, versioned stdin header has the wrong field count".to_string());
+    }
+    if fields[1] != FORMAT_VERSION.as_bytes() {
+        return Err("phase: env, unsupported stdin format version".to_string());
+    }
+    let env_len = parse_header_len(fields[2], "env_len")?;
+    let script_len = parse_header_len(fields[3], "script_len")?;
+    let body = &data[newline + 1..];
+    let expected = env_len
+        .checked_add(script_len)
+        .ok_or_else(|| "phase: env, declared lengths overflow".to_string())?;
+    if body.len() != expected {
+        return Err(format!(
+            "phase: env, header declares {expected} payload bytes but stdin carried {}",
+            body.len()
+        ));
+    }
+    let (env_block, script) = body.split_at(env_len);
+    let environment = parse_environment(env_block)?;
+    Ok(StartPayload {
+        env_block: Some(env_block.to_vec()),
+        script: script.to_vec(),
+        environment,
+    })
+}
+
+fn parse_header_len(bytes: &[u8], what: &str) -> Result<usize, String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| format!("phase: env, {what} is not ASCII"))?;
+    text.parse::<usize>()
+        .map_err(|_| format!("phase: env, {what} is not a byte count"))
+}
+
+/// Parse repeated `KEY\0VALUE\0` pairs. Values are bytes, never expanded.
+fn parse_environment(block: &[u8]) -> Result<Vec<(CString, CString)>, String> {
+    if block.is_empty() {
+        return Ok(Vec::new());
+    }
+    if block.last() != Some(&0) {
+        return Err("phase: env, environment block is missing its trailing NUL".to_string());
+    }
+    let mut fields: Vec<&[u8]> = block.split(|byte| *byte == 0).collect();
+    fields.pop();
+    if fields.len() % 2 != 0 {
+        return Err("phase: env, environment block ends after a key".to_string());
+    }
+    let mut seen = HashSet::new();
+    let mut environment = Vec::with_capacity(fields.len() / 2);
+    for pair in fields.chunks_exact(2) {
+        let key = pair[0];
+        let value = pair[1];
+        if !valid_env_key(key) {
+            return Err("phase: env, environment key is not [A-Za-z_][A-Za-z0-9_]*".to_string());
+        }
+        if !seen.insert(key.to_vec()) {
+            return Err("phase: env, duplicate environment key".to_string());
+        }
+        if key == b"DSH_JOB_ID" {
+            // The baseline marker is authoritative: the environment block must
+            // not be able to make an escapee invisible to the supervisor.
+            continue;
+        }
+        environment.push((
+            CString::new(key).expect("validated env key has no NUL"),
+            CString::new(value).map_err(|_| "phase: env, environment value contains NUL")?,
+        ));
+    }
+    Ok(environment)
+}
+
+fn valid_env_key(key: &[u8]) -> bool {
+    let Some(first) = key.first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || *first == b'_')
+        && key
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+}
 
 // ---------------------------------------------------------------------------
 // start
@@ -62,6 +178,11 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
         }
     }
 
+    let payload = match read_start_payload() {
+        Ok(payload) => payload,
+        Err(message) => return fail(USAGE, &message),
+    };
+
     let staging = fsutil::staging_dir(&ctx.jobs, &name);
     if let Err(err) = fs::create_dir(&staging) {
         return fail(
@@ -71,12 +192,17 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
     }
     let mut guard = StagingGuard(Some(staging.clone()));
 
-    // stdin is the command, byte for byte.  Nothing is parsed and nothing is
-    // quoted; the file itself is the shebang script.
-    let cmd_path = staging.join("cmd");
-    let stdin = io::stdin();
-    let mut stdin = stdin.lock();
-    if let Err(err) = fsutil::copy_to_file(&cmd_path, &mut stdin, 0o755) {
+    // The env file is written before the command so a crash can never expose a
+    // command whose environment was not recorded. It holds no command bytes.
+    if let Some(env_block) = payload.env_block.as_deref() {
+        if let Err(err) = fsutil::write_atomic_mode(&staging, "env", env_block, 0o600) {
+            return fail(
+                IO_ERROR,
+                &format!("phase: start, error: cannot write environment: {err}"),
+            );
+        }
+    }
+    if let Err(err) = fsutil::write_atomic_mode(&staging, "cmd", &payload.script, 0o755) {
         return fail(
             IO_ERROR,
             &format!("phase: start, error: cannot write command: {err}"),
@@ -164,6 +290,7 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
                 &jobdir,
                 &name,
                 &spec,
+                &payload.environment,
                 deadline_ms,
                 ready_write,
                 exec_read,
@@ -255,6 +382,9 @@ pub fn list(ctx: &Ctx, args: &[OsString]) -> i32 {
         emit_list_line(&jobdir, &name);
         return OK;
     }
+    // The header lets the controller distinguish this wire format from an
+    // older installed binary before it sends a v2 stdin.
+    println!("#fmt\t{FORMAT_VERSION}");
     let entries = match fs::read_dir(&ctx.jobs) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return OK,

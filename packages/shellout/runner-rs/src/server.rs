@@ -4,6 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::net::UnixListener;
 use tokio::sync::broadcast;
@@ -418,61 +420,66 @@ async fn dispatch(
             if run_id.is_empty() {
                 return error_reply(id, "sup", "bad supRead: runId is required");
             }
-            let since_out = envelope
+            let stream = match envelope.payload.get("stream").and_then(Value::as_str) {
+                Some("stdout") => "stdout",
+                Some("stderr") => "stderr",
+                _ => return error_reply(id, "sup", "bad supRead: stream must be stdout or stderr"),
+            };
+            let offset = envelope
                 .payload
-                .get("sinceOut")
+                .get("offset")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let since_err = envelope
-                .payload
-                .get("sinceErr")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let limit = envelope
-                .payload
-                .get("limitBytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_READ_LIMIT) as usize;
             let wait_ms = envelope
                 .payload
-                .get("waitMs")
+                .get("maxMs")
                 .and_then(Value::as_u64)
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .min(MAX_READ_WAIT_MS);
             let row = match store.sup_get(run_id) {
                 Ok(Some(row)) => row,
                 Ok(None) => return error_reply(id, "sup", "unknown runId"),
                 Err(error) => return error_reply(id, "store", &error),
             };
+            let host = match host_from_row(&row) {
+                Ok(host) => host,
+                Err(error) => return error_reply(id, "sup", &error),
+            };
             let terminal = matches!(row.state.as_str(), "exited" | "killed" | "lost");
-            // A settled row answers from the index alone: no target is touched,
-            // so a completion read costs nothing.
-            let (stdout, stderr, alive, pid, settled) = if terminal {
-                let out = slice_from(&row.stdout, since_out, limit);
-                let err = slice_from(&row.stderr, since_err, limit);
-                (out, err, false, row.pid, None)
+            let mut exit_code = row.exit_code;
+            let mut signal = row.signal.clone();
+            let mut timed_out = row.timed_out;
+            let (bytes, settled) = if terminal {
+                let fallback = match stream {
+                    "stdout" => row.stdout.as_bytes().to_vec(),
+                    _ => row.stderr.as_bytes().to_vec(),
+                };
+                let raw = match config.sup.clone() {
+                    Some(sup) => sup
+                        .read_final(host.as_ref(), run_id, stream, DEFAULT_READ_LIMIT as usize)
+                        .await
+                        .unwrap_or(fallback),
+                    None => fallback,
+                };
+                let bytes = slice_bytes(&raw, offset, DEFAULT_READ_LIMIT as usize);
+                let end = offset.saturating_add(bytes.len() as u64);
+                (bytes, end >= raw.len() as u64)
             } else {
                 let Some(sup) = config.sup.clone() else {
                     return error_reply(id, "sup", "host execution is not configured");
                 };
-                let host = match serde_json::from_str::<crate::supclient::Host>(&row.host_json) {
-                    Ok(host) => Some(host),
-                    Err(_) if row.host_json.is_empty() => None,
-                    Err(error) => {
-                        return error_reply(id, "sup", &format!("invalid host entry: {error}"))
-                    }
-                };
-                let out = match sup
-                    .read_increment(host.as_ref(), run_id, "stdout", since_out, limit, wait_ms)
+                let mut bytes = match sup
+                    .read_increment(
+                        host.as_ref(),
+                        run_id,
+                        stream,
+                        offset,
+                        DEFAULT_READ_LIMIT as usize,
+                        wait_ms,
+                    )
                     .await
                 {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Err(failure) => return sup_error_reply(id, failure),
-                };
-                let err = match sup
-                    .read_increment(host.as_ref(), run_id, "stderr", since_err, limit, 0)
-                    .await
-                {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Ok(bytes) => bytes,
                     Err(failure) => return sup_error_reply(id, failure),
                 };
                 let listed = sup
@@ -480,81 +487,64 @@ async fn dispatch(
                     .await
                     .ok()
                     .and_then(|jobs| jobs.into_iter().find(|job| job.name == run_id));
-                let alive = listed.as_ref().map(|job| job.alive).unwrap_or(true);
-                let pid = listed.as_ref().and_then(|job| job.pid).or(row.pid);
-                // The target -- not this index -- knows a run finished: the
-                // blocking path persists that fact when its read returns, and
-                // a polling host has no such read. Capture the full streams
-                // once and settle the row, so every later read is index-only.
-                let settled = match listed.as_ref() {
-                    Some(job) if is_settled(&job.state) => {
-                        let full_out = sup
-                            .read_final(
-                                host.as_ref(),
-                                run_id,
-                                "stdout",
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await
-                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                            .unwrap_or_default();
-                        let full_err = sup
-                            .read_final(
-                                host.as_ref(),
-                                run_id,
-                                "stderr",
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await
-                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                            .unwrap_or_default();
-                        let (code, signal) = parse_rc(job.rc.as_deref());
-                        let settled_state = settle_state(&job.state, signal.as_deref());
-                        let _ = store.sup_finish(
-                            run_id,
-                            settled_state,
-                            code,
-                            signal.as_deref(),
-                            job.timed_out,
-                            &full_out,
-                            &full_err,
-                            epoch_millis(),
-                        );
-                        Some((settled_state.to_string(), code, signal, job.timed_out))
+                let mut settled = false;
+                if let Some(job) = listed.as_ref().filter(|job| is_settled(&job.state)) {
+                    let (code, job_signal) = parse_rc(job.rc.as_deref());
+                    exit_code = code;
+                    signal = job_signal.clone();
+                    timed_out = job.timed_out;
+                    let full_out = sup
+                        .read_final(host.as_ref(), run_id, "stdout", DEFAULT_READ_LIMIT as usize)
+                        .await;
+                    let full_err = sup
+                        .read_final(host.as_ref(), run_id, "stderr", DEFAULT_READ_LIMIT as usize)
+                        .await;
+                    let full_out_text = full_out
+                        .as_ref()
+                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                        .unwrap_or_default();
+                    let full_err_text = full_err
+                        .as_ref()
+                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                        .unwrap_or_default();
+                    let settled_state = settle_state(&job.state, signal.as_deref());
+                    let _ = store.sup_finish(
+                        run_id,
+                        settled_state,
+                        exit_code,
+                        signal.as_deref(),
+                        job.timed_out,
+                        &full_out_text,
+                        &full_err_text,
+                        epoch_millis(),
+                    );
+                    if let Some(raw) = if stream == "stdout" {
+                        full_out.ok()
+                    } else {
+                        full_err.ok()
+                    } {
+                        bytes = slice_bytes(&raw, offset, DEFAULT_READ_LIMIT as usize);
+                        settled = offset.saturating_add(bytes.len() as u64) >= raw.len() as u64;
                     }
-                    _ => None,
-                };
-                (out, err, alive, pid, settled)
+                }
+                (bytes, settled)
             };
-            let next_out = since_out + stdout.len() as u64;
-            let next_err = since_err + stderr.len() as u64;
-            if !terminal {
-                let _ = store.update_sup_offsets(run_id, next_out as i64, next_err as i64);
-            }
-            let (state, exit_code, signal, timed_out) = match settled {
-                Some((state, code, signal, timed_out)) => (state, code, signal, timed_out),
-                None => (
-                    row.state.clone(),
-                    row.exit_code,
-                    row.signal.clone(),
-                    row.timed_out,
-                ),
+            let next_offset = offset.saturating_add(bytes.len() as u64);
+            let (out, err) = match stream {
+                "stdout" => (next_offset, row.err_offset.max(0) as u64),
+                _ => (row.out_offset.max(0) as u64, next_offset),
             };
+            let _ = store.update_sup_offsets(run_id, out as i64, err as i64);
             reply(
                 id,
                 "supRead",
                 json!({
-                    "state": state,
+                    "nextOffset": next_offset,
+                    "dataBase64": BASE64.encode(&bytes),
+                    "settled": settled,
                     "exitCode": exit_code,
                     "signal": signal,
                     "timedOut": timed_out,
-                    "alive": alive,
-                    "pid": pid,
-                    "stdout": stdout,
-                    "stderr": stderr,
-                    "nextOut": next_out,
-                    "nextErr": next_err,
-                    "truncated": stdout.len() >= limit || stderr.len() >= limit,
                 }),
             )
         }
@@ -841,17 +831,26 @@ fn parse_rc(rc: Option<&str>) -> (Option<i64>, Option<String>) {
 
 /// Default per-call byte budget for one `supRead` stream.
 const DEFAULT_READ_LIMIT: u64 = 256 * 1024;
+/// Longest a single `supRead` may hold the target connection.
+const MAX_READ_WAIT_MS: u64 = 180_000;
 
-/// Take at most `limit` bytes of `text` starting at byte offset `since`.
-///
-/// Cached output is a UTF-8 string while the caller's cursor is a byte offset:
-/// slice the bytes and repair a split code point instead of panicking on a
-/// non-boundary index.
-fn slice_from(text: &str, since: u64, limit: usize) -> String {
-    let bytes = text.as_bytes();
-    let start = (since as usize).min(bytes.len());
+/// Decode the host entry persisted with a run.
+fn host_from_row(
+    row: &SupRunRow,
+) -> Result<Option<crate::supclient::Host>, String> {
+    if row.host_json.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_str::<crate::supclient::Host>(&row.host_json)
+        .map(Some)
+        .map_err(|error| format!("invalid host entry: {error}"))
+}
+
+/// Take raw bytes from an absolute byte offset, bounded by one read budget.
+fn slice_bytes(bytes: &[u8], offset: u64, limit: usize) -> Vec<u8> {
+    let start = (offset as usize).min(bytes.len());
     let end = start.saturating_add(limit).min(bytes.len());
-    String::from_utf8_lossy(&bytes[start..end]).into_owned()
+    bytes[start..end].to_vec()
 }
 
 fn sup_error_reply(id: u64, failure: crate::supclient::Failure) -> Value {
@@ -988,7 +987,11 @@ mod tests {
         )
         .await;
         let response = dispatch(
-            request("req", "supRead", json!({"runId": "run-1", "sinceOut": 6})),
+            request(
+                "req",
+                "supRead",
+                json!({"runId": "run-1", "stream": "stdout", "offset": 6, "maxMs": 0}),
+            ),
             &Registry::new(8, std::time::Duration::from_secs(10)),
             &config,
             &mut boot,
@@ -998,12 +1001,10 @@ mod tests {
         .await;
         assert_eq!(response["kind"], "res");
         let payload = &response["payload"];
-        assert_eq!(payload["state"], "exited");
+        assert_eq!(payload["settled"], true);
         assert_eq!(payload["exitCode"], 0);
-        assert_eq!(payload["stdout"], "world");
-        assert_eq!(payload["stderr"], "warn");
-        assert_eq!(payload["nextOut"], 11);
-        assert_eq!(payload["alive"], false);
+        assert_eq!(payload["nextOffset"], 11);
+        assert_eq!(payload["dataBase64"], BASE64.encode(b"world"));
     }
 
     #[tokio::test]
@@ -1026,7 +1027,11 @@ mod tests {
         )
         .await;
         let response = dispatch(
-            request("req", "supRead", json!({"runId": "run-1"})),
+            request(
+                "req",
+                "supRead",
+                json!({"runId": "run-1", "stream": "stdout", "offset": 0}),
+            ),
             &Registry::new(8, std::time::Duration::from_secs(10)),
             &bare,
             &mut boot,
@@ -1039,7 +1044,11 @@ mod tests {
         let mut with_store = config();
         with_store.store = Some(temp_store("unknown"));
         let response = dispatch(
-            request("req", "supRead", json!({"runId": "run-1"})),
+            request(
+                "req",
+                "supRead",
+                json!({"runId": "run-1", "stream": "stdout", "offset": 0}),
+            ),
             &Registry::new(8, std::time::Duration::from_secs(10)),
             &with_store,
             &mut boot,

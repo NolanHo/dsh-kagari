@@ -762,7 +762,9 @@ impl Store {
     /// Update the resume offsets of one row.
     ///
     /// Offsets are readable after a row settles too (a final drain advances
-    /// them), so this is not restricted to non-terminal rows.
+    /// them), so this is not restricted to non-terminal rows. They are
+    /// high-water marks: a repeated read from an older offset must not move
+    /// the cursor backwards.
     pub fn update_sup_offsets(
         &self,
         id: &str,
@@ -772,7 +774,9 @@ impl Store {
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
         connection
             .execute(
-                "UPDATE sup_runs SET out_offset = ?2, err_offset = ?3 WHERE id = ?1",
+                "UPDATE sup_runs
+                 SET out_offset = MAX(out_offset, ?2), err_offset = MAX(err_offset, ?3)
+                 WHERE id = ?1",
                 params![id, out_offset, err_offset],
             )
             .map(|_| ())

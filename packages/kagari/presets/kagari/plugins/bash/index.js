@@ -124,14 +124,16 @@ export function apply(ctx) {
   ctx.tools.register({
     name: "bash",
     description:
-      // 中文：工具说明。三件事必须让模型一眼看到——60 秒硬预算、长跑一律后台、
-      // 被转后台是自己的失误。`timeoutMs` 只做兼容，不再有抬高语义。
+      // 中文：工具说明。四件事必须让模型一眼看到——60 秒硬预算、长跑一律后台、
+      // 被转后台是自己的失误、需要跨会话/目标机存活时改用 shell 工具。
+      // `timeoutMs` 只做兼容，不再有抬高语义。
       "Run one shell command. The foreground budget is 60 seconds and cannot be raised: " +
       "`timeoutMs` is accepted for compatibility and ignored. Any command you expect to take longer " +
       "must pass `run_in_background: true` from the start, which returns a job id immediately " +
       "(collect it with `job_output`, stop it with `job_kill`); the job reports its own progress. " +
       'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
       "with the output so far — treat that as your own mistake and collect or kill it at once. " +
+      "Use the `shell` tool when the command must run on a configured host or outlive this session. " +
       "Do not wrap commands in `timeout`: it competes with this budget and a pipe hides its exit code.",
     parameters: {
       type: "object",

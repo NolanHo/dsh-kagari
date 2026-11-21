@@ -5,7 +5,7 @@
 //! operation here is one bounded request whose durable state lives under the
 //! target's job directory.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -41,6 +41,9 @@ pub struct Host {
     /// Default working directory; defaults to the target account's home.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Extra environment entries for commands on this host.
+    #[serde(default)]
+    pub env: Option<BTreeMap<String, String>>,
 }
 
 /// One `supRun` request.
@@ -70,6 +73,10 @@ pub struct RunRequest {
     /// Use the tmux carrier instead of `sup`.
     #[serde(default)]
     pub tmux: bool,
+    /// Additional environment entries for the command, applied after the
+    /// supervisor's fixed baseline. Empty for remote hosts unless requested.
+    #[serde(default)]
+    pub env: Option<BTreeMap<String, String>>,
 }
 
 /// A completed command as the tool surface consumes it.
@@ -238,6 +245,13 @@ impl SupService {
             .or_else(|| request.host.as_ref().and_then(|host| host.cwd.clone()));
         let args = request.args.clone().unwrap_or_default();
         let host = request.host.clone();
+        let mut environment = host
+            .as_ref()
+            .and_then(|host| host.env.clone())
+            .unwrap_or_default();
+        if let Some(env) = &request.env {
+            environment.extend(env.iter().map(|(key, value)| (key.clone(), value.clone())));
+        }
         let name = request.run_id.clone();
 
         let carrier = if request.tmux { "tmux" } else { "sup" };
@@ -277,6 +291,7 @@ impl SupService {
                 timeout_ms,
                 &script,
                 &args,
+                &environment,
             )
             .await
         };
@@ -306,6 +321,7 @@ impl SupService {
                         timeout_ms,
                         &script,
                         &args,
+                        &environment,
                     )
                     .await
                 };
@@ -327,15 +343,18 @@ impl SupService {
     }
 
     /// Start, then wait for one run to settle: the blocking path.
+    ///
+    /// This is `supStart` followed by a read loop; the target-visible work is
+    /// shared with {@link start} so the two paths cannot diverge.
     pub async fn run(&self, request: RunRequest) -> Result<RunResult, Failure> {
-        let begun = self.begin(&request).await?;
-        let Begun {
-            host,
+        let started = self.start(request).await?;
+        let Started {
             name,
+            host,
             timeout_ms,
             tmux,
             ..
-        } = begun;
+        } = started;
         if tmux {
             // Tmux assembly is one merged pane stream plus the wrapper's rc;
             // there are no `jobs/` streams to read.
@@ -427,12 +446,16 @@ impl SupService {
     ) -> Result<Vec<u8>, Failure> {
         let limit = limit.max(1).to_string();
         let wait = wait_ms.to_string();
+        // The target may legitimately hold this request for `wait_ms`; give the
+        // transport its own margin instead of cutting the read off at the
+        // control-request timeout.
+        let timeout = CONTROL_TIMEOUT.max(Duration::from_millis(wait_ms.saturating_add(30_000)));
         let output = self
             .invoke(
                 host,
                 &["read", name, stream, &offset.to_string(), &limit, &wait],
                 None,
-                CONTROL_TIMEOUT,
+                timeout,
             )
             .await?;
         if output.status.success() || output.status.code() == Some(10) {
@@ -665,20 +688,50 @@ impl SupService {
     }
 
     async fn ensure(&self, host: Option<&Host>) -> Result<(), Failure> {
+        if self.is_installed(host).await {
+            return Ok(());
+        }
+        self.install_once(host).await?;
+        if self.format_version(host).await? >= 2 {
+            self.mark_installed(host).await;
+            return Ok(());
+        }
+        // The artifact is newer than the binary found on the target. Replace it
+        // once and verify the replacement; a second failure is an install
+        // failure, never a silent downgrade to the v1 stdin.
+        self.invalidate(host).await;
+        self.install_once(host).await?;
+        let version = self.format_version(host).await?;
+        if version < 2 {
+            let destination = match host {
+                Some(host) => format!("{}/bin/sup", remote_root(host)),
+                None => self.local_root.join("bin/sup").display().to_string(),
+            };
+            let size = std::fs::metadata(&self.artifact)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            return Err(Failure::new(
+                "install",
+                format!(
+                    "installed sup at {destination} reports format {version} after overwrite ({size} bytes)"
+                ),
+            ));
+        }
+        self.mark_installed(host).await;
+        Ok(())
+    }
+
+    async fn install_once(&self, host: Option<&Host>) -> Result<(), Failure> {
+        if !self.artifact.is_file() {
+            return Err(Failure::new(
+                "install",
+                format!(
+                    "the service is missing its sup artifact: {}",
+                    self.artifact.display()
+                ),
+            ));
+        }
         if host.is_none() {
-            let mut installed = self.local_installed.lock().await;
-            if *installed {
-                return Ok(());
-            }
-            if !self.artifact.is_file() {
-                return Err(Failure::new(
-                    "install",
-                    format!(
-                        "the service is missing its sup artifact: {}",
-                        self.artifact.display()
-                    ),
-                ));
-            }
             let bin = self.local_root.join("bin");
             std::fs::create_dir_all(&bin)
                 .map_err(|error| Failure::new("install", error.to_string()))?;
@@ -686,17 +739,9 @@ impl SupService {
             std::fs::copy(&self.artifact, &destination)
                 .map_err(|error| Failure::new("install", error.to_string()))?;
             set_executable(&destination)?;
-            *installed = true;
             return Ok(());
         }
         let host = host.expect("checked");
-        let key = install_key(host);
-        {
-            let installed = self.installed.lock().await;
-            if installed.contains(&key) {
-                return Ok(());
-            }
-        }
         let bytes = std::fs::read(&self.artifact)
             .map_err(|error| Failure::new("install", error.to_string()))?;
         let script = install_script(host);
@@ -711,9 +756,49 @@ impl SupService {
                 stderr_text(&output.stderr).unwrap_or_else(|| "sup installation failed".into()),
             ));
         }
-        let mut installed = self.installed.lock().await;
-        installed.insert(key);
         Ok(())
+    }
+
+    async fn format_version(&self, host: Option<&Host>) -> Result<u64, Failure> {
+        let output = self
+            .invoke(host, &["list"], None, CONTROL_TIMEOUT)
+            .await
+            .map_err(|error| Failure::new("install", error.message))?;
+        if !output.status.success() {
+            return Ok(0);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if let Some(version) = line.strip_prefix("#fmt\t") {
+                return version
+                    .parse::<u64>()
+                    .map_err(|_| Failure::new("install", "installed sup reports an invalid format"));
+            }
+            if !line.starts_with('#') {
+                break;
+            }
+        }
+        Ok(0)
+    }
+
+    async fn is_installed(&self, host: Option<&Host>) -> bool {
+        match host {
+            None => *self.local_installed.lock().await,
+            Some(host) => self
+                .installed
+                .lock()
+                .await
+                .contains(&install_key(host)),
+        }
+    }
+
+    async fn mark_installed(&self, host: Option<&Host>) {
+        match host {
+            None => *self.local_installed.lock().await = true,
+            Some(host) => {
+                self.installed.lock().await.insert(install_key(host));
+            }
+        }
     }
 
     async fn launch(
@@ -724,6 +809,7 @@ impl SupService {
         timeout_ms: u64,
         script: &str,
         args: &[String],
+        environment: &BTreeMap<String, String>,
     ) -> Result<(), Failure> {
         let deadline = timeout_ms.to_string();
         let mut words = vec![
@@ -734,11 +820,12 @@ impl SupService {
         ];
         words.extend(args.iter().cloned());
         let word_refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        let payload = versioned_stdin(script, environment);
         let deadline = tokio::time::Instant::now() + START_TIMEOUT;
         let mut delay = Duration::from_millis(500);
         loop {
             let output = self
-                .invoke(host, &word_refs, Some(script.as_bytes()), START_TIMEOUT)
+                .invoke(host, &word_refs, Some(&payload), START_TIMEOUT)
                 .await;
             match output {
                 Ok(output) if output.status.success() => return Ok(()),
@@ -1030,6 +1117,28 @@ fn parse_missing(message: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Build the v2 stdin: one header line, then the environment block, then the
+/// exact script bytes. The supervisor validates every field again.
+fn versioned_stdin(script: &str, environment: &BTreeMap<String, String>) -> Vec<u8> {
+    let mut env_block = Vec::new();
+    for (key, value) in environment {
+        env_block.extend_from_slice(key.as_bytes());
+        env_block.push(0);
+        env_block.extend_from_slice(value.as_bytes());
+        env_block.push(0);
+    }
+    let header = format!(
+        "dsh-sup\t2\t{}\t{}\n",
+        env_block.len(),
+        script.len()
+    );
+    let mut payload = Vec::with_capacity(header.len() + env_block.len() + script.len());
+    payload.extend_from_slice(header.as_bytes());
+    payload.extend_from_slice(&env_block);
+    payload.extend_from_slice(script.as_bytes());
+    payload
 }
 
 fn validate_name(name: &str) -> Result<(), String> {

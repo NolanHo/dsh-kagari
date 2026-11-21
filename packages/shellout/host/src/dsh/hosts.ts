@@ -17,6 +17,10 @@ export interface HostEntry {
   readonly root?: string;
   /** Working directory for commands here; defaults to the remote home. */
   readonly cwd?: string;
+  /** Extra environment entries for commands on this host. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Local file of `KEY=VALUE` lines to apply before {@link env}. */
+  readonly envFile?: string;
 }
 
 /** Alias to host. */
