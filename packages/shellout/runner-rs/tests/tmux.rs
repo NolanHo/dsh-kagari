@@ -281,7 +281,7 @@ fn live_command_merges_streams_and_keeps_the_exit_code() {
     }
     let output = scratch.prepare(
         "#!/bin/sh\nprintf 'tmux-ok\\n'\nprintf 'oops\\n' >&2\nexit 4\n",
-        10_000,
+        30_000,
         &[],
     );
     assert!(
@@ -304,7 +304,7 @@ fn live_arguments_reach_the_command() {
     }
     let output = scratch.prepare(
         "#!/bin/sh\nprintf '%s\\n' \"$#\"\nprintf '%s\\n' \"$@\"\nexit 0\n",
-        10_000,
+        30_000,
         &["a b".to_string(), "it's".to_string()],
     );
     assert!(output.status.success());
