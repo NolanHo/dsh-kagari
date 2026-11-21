@@ -781,6 +781,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // 中文：这条断言依赖 Linux 的 /proc/<pid>/stat 启动时间；darwin 上本地兼容路径
+    // 取不到进程身份，因此只在 Linux 上验证。
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_unpublished_shim_is_adopted_and_settles_from_its_status() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-state/unpublished-adoption");

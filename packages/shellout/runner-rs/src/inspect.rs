@@ -193,6 +193,9 @@ mod tests {
         root
     }
 
+    // 中文：这条断言依赖 Linux 的 /proc/<pid>/stat 启动时间；darwin 上本地兼容路径
+    // 取不到进程身份，因此只在 Linux 上验证。
+    #[cfg(target_os = "linux")]
     #[test]
     fn reports_an_executor_whose_recorded_start_time_matches() {
         let state = scratch("alive");
