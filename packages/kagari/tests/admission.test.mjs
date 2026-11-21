@@ -20,8 +20,17 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   let jobSpec;
   let hooks;
   const releaseCalls = [];
+  const waits = [];
   const jobs = {
     supportsHeldJobs: heldJobsSupported,
+    wait(id, timeoutMs, owner, signal) {
+      const record = { id, timeoutMs, owner, aborted: false };
+      waits.push(record);
+      signal?.addEventListener?.("abort", () => {
+        record.aborted = true;
+      });
+      return new Promise(() => {});
+    },
     start(spec) {
       jobSpec = spec;
       hooks = spec.run({ id: "bash-held" });
@@ -83,6 +92,7 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
     getJobSpec: () => jobSpec,
     getHooks: () => hooks,
     getReleaseCalls: () => releaseCalls,
+    getWaits: () => waits,
     getAdmission: () => services.get("kagariAdmission"),
   };
 }
@@ -291,4 +301,34 @@ test("job_bypass has call and result cards", () => {
     title: "Held job released",
     content: result.content,
   });
+});
+
+test("a held command keeps its settlement silent until the model releases it", async () => {
+  const h = harness();
+  await h.handlers.get("tools/pre-execute")(
+    execution("nohup ./server --port 9"),
+    async () => ({ kind: "allow" }),
+  );
+  // The waiter is what tells the host the completion was already delivered, so
+  // an ignored hold expires without a "finished [killed, held-expired]" notice.
+  const [waiter] = h.getWaits();
+  assert.ok(waiter, "a held job registers a waiter");
+  assert.equal(waiter.id, "bash-held");
+  assert.equal(waiter.owner, "agent-1");
+  assert.equal(waiter.aborted, false);
+
+  // Releasing hands the notice back before the command runs.
+  await h.tools.get("job_bypass").execute({ job_id: "bash-held" }, { agent });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.getWaits()[0].aborted, true);
+});
+
+test("a held command that nobody releases stays awaited", async () => {
+  const h = harness();
+  await h.handlers.get("tools/pre-execute")(
+    execution("nohup ./server --port 9"),
+    async () => ({ kind: "allow" }),
+  );
+  // No bypass: the waiter must still be live, so expiry cannot wake the model.
+  assert.equal(h.getWaits()[0].aborted, false);
 });

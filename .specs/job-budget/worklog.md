@@ -138,3 +138,13 @@
 - 修法：两种名字都读（`args.agent ?? args.agent_id`），旧卡片也能正确显示；补一条回归断言覆盖字符串、数组与旧参数名三种形态。
 - 证据：`client.test.mjs` 16 用例通过；全仓 269 pass / 0 fail；`check-repo` 7 gates。
 - 生效方式：`client.js` 由 `dsh-web` 直接从 `/root/code/dsh-kagari`（指向本仓库）提供，刷新页面即可看到，无需重启。
+
+## 2026-11-20 16:20 被 held 的命令不该在过期时推消息
+
+- 现象（owner 报）：一条被 admission 扣住的递归删除命令，十分钟后过期时推了一条 `finished [status: killed, held-expired]`。命令从未执行，这条消息是纯噪音。
+- 机制（宿主原文 `jobs/tool-jobs/src/index.ts:424`）：`if (killedByModel.delete(job.id) || event.awaited) return` —— **结算若释放了一个仍在等待的 `ctx.jobs.wait`，宿主就把它判为「已送达」，不再推送**。
+- 修法：held 作业登记后立刻挂一个长等待（7 天，远超 10 分钟 TTL）。于是：
+  - 不理会 → 到期静默结算，不推消息；
+  - `job_bypass` 放行 → 先 abort 那个等待，再跑命令，**真正执行后的完成通知照常推送**。
+- 顺手删掉 `job-watchdog` 里从未被调用的 `startWaiter`：注释写着「显式 policy 接管最终通知」，但没有任何调用点，属于旧设计残留，留着会让人以为这条契约还在。
+- 证据：`admission.test.mjs` 18 用例（新增两条：放行后 waiter 被 abort、未放行时保持挂起）；全仓 271 pass / 0 fail；`check-repo` 7 gates。

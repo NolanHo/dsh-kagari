@@ -11,6 +11,12 @@
  * result whose reason carries the job id and bypass instructions. The job is
  * the authoritative handle: job_output/job_kill work on it like any job.
  *
+ * A held command that is never released expires silently. Its settlement is
+ * kept awaited, which is the host's signal that the completion was already
+ * delivered, so no "finished [status: killed, held-expired]" notice arrives
+ * for a command that never ran. A released command aborts that waiter first,
+ * so its own completion still notifies like any other job.
+ *
  * The plugin also rewrites the native bash promotion warning to the kagari
  * wording. The native wait deadline remains the executor default (120s); the
  * preset cannot make it one minute without shadowing bash.
@@ -27,6 +33,8 @@ export const name = "kagari-admission";
 export const inject = ["tools", "jobs", "shell", "shellEnv", "workingDirectory"];
 
 const DEFAULT_HELD_TTL_MS = 10 * 60 * 1000;
+/** Waiter horizon for a held job; the registry settles it long before this. */
+const HELD_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_RULES = [
   {
@@ -182,6 +190,14 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
       },
     ],
     run: (job) => {
+      // Hold the settlement silent while the command is only held: the deny
+      // result already told the model what happened, so a later "expired"
+      // notice is noise. Releasing aborts this waiter, and the released
+      // command's completion notifies normally.
+      const silence = new AbortController();
+      void ctx.jobs
+        .wait(job.id, HELD_WAIT_MS, exec.agent.id, silence.signal)
+        .catch(() => {});
       let execution;
       const execute = () => {
         if (execution !== undefined) return execution;
@@ -217,6 +233,8 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
           held.delete(job.id);
           return { status: "killed", detail: verdict };
         }
+        // The model released it: give the notice back before the command runs.
+        silence.abort();
         return await execute();
       })();
       return {
