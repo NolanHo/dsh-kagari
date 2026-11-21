@@ -216,6 +216,24 @@ supRead  { runId, stream: "stdout"|"stderr", offset, maxMs }
 | A19 | `sup` 仍是五个动词、零 flag：`grep -c "phase: usage"` 与动词表不变                                                         | grep |
 | A20 | 帧格式未变：旧的 envelope 编解码器能解析 `supStart`/`supRead` 的应答                                                       | test |
 
+### 5.5 验收归属与交接物
+
+- **签收方不是实施方**：A1–A20 由所有者指定的审查 session 独立复跑判定；实施方自己的重跑
+  不构成门禁通过（作者不审自己的改动）。
+- 实施方必须在 PR 里逐条附证据，缺一条即视为未交付：
+  | 证据               | 形式                                                                                             |
+  | ------------------ | ------------------------------------------------------------------------------------------------ |
+  | A1–A12             | `accept-l1.sh` 的 `checks=<n> pass=<n> fail=0` 摘要行 + 新增用例的 PASS 行                       |
+  | A13、流式场景      | `accept-l2.sh` 的 `L2 PASS` 与场景 JSON                                                          |
+  | A17                | `accept-l3.sh --host <alias>` 的 summary 与证据目录路径                                          |
+  | A14、A15、A18、A19 | 对应的 `grep` 命令**与输出**（不是"已删除"的陈述）                                               |
+  | A16                | `wc -l packages/shellout/runner-rs/src/*.rs packages/shellout/runner-rs/src/sup/*.rs` 的前后对比 |
+  | A20                | 解析新方法应答的那条测试名与通过输出                                                             |
+- **T7 不在实施方的写集里**：profile 那一行由所有者执行。审查只看只读证据——配置行内容、
+  一次真实的 `bash` 调用（原生路径）、一次真实的 `shell host=…` 调用。审查方不重启任何服务。
+- 审查会独立复跑的是：L1、L2、删除面 grep、行数统计、以及 §4.1 的三条边界用例
+  （`DSH_JOB_ID` 不可覆盖、`env` 文件 0600、`cmd` 不含环境内容）——这四条最容易在实现里走偏。
+
 ## 6. 约束与非目标
 
 - `sup` 保持**零 flag、位置参数、只读自身 root**；环境块是新载荷，不是新参数。
