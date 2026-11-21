@@ -100,6 +100,17 @@ brief() {
   tr '\n' '|' <"$1" 2>/dev/null | cut -c1-220
 }
 
+# BSD `wc` pads its count with leading spaces; compare numbers, not layout.
+bytes() {
+  wc -c <"$1" | tr -d ' '
+}
+
+# Linux-only capability: reading another process's environment, which the
+# supervisor uses to kill an escapee that left its process group.
+has_proc_environ() {
+  [ -r /proc/self/environ ]
+}
+
 eq() {
   local label=$1 want=$2 got=$3
   if [ "$want" = "$got" ]; then
@@ -183,7 +194,7 @@ expect_bytes() {
   if cmp -s "$OUT" "$want"; then
     ok "$label"
   else
-    bad "$label" "bytes differ: got $(wc -c <"$OUT") want $(wc -c <"$want")"
+    bad "$label" "bytes differ: got $(bytes "$OUT") want $(bytes "$want")"
   fi
 }
 
@@ -604,7 +615,7 @@ else
 fi
 
 dd if=/dev/zero bs=1024 count=1200 2>/dev/null | tr '\000' 'K' >"$WORK/big.expected"
-big_size=$(wc -c <"$WORK/big.expected")
+big_size=$(bytes "$WORK/big.expected")
 if [ "$big_size" -gt 1048576 ]; then
   ok "big fixture is over 1MiB ($big_size bytes)"
 else
@@ -618,7 +629,7 @@ big_done=0
 while [ "$chunks" -lt 20 ]; do
   run_sup read big stdout "$offset" 200000 5000
   cat "$OUT" >>"$WORK/big.actual"
-  got=$(wc -c <"$OUT")
+  got=$(bytes "$OUT")
   offset=$((offset + got))
   chunks=$((chunks + 1))
   if [ "$RC" -eq 0 ]; then
@@ -684,10 +695,20 @@ else
   bad "pid-reuse kill did not signal the decoy process" "decoy $decoy_pid died"
 fi
 # `kill` also sweeps the real environment-marked survivor, so the job settles.
-if wait_state pidreuse settled 8000 && wait_rc pidreuse 1000; then
-  eq "pid-reuse genuine command killed via job marker" "signal:TERM" "$RC_VALUE"
+# That sweep reads /proc/<pid>/environ, which darwin cannot do; there the
+# command simply runs to its own end and settles with its exit status.
+if has_proc_environ; then
+  if wait_state pidreuse settled 8000 && wait_rc pidreuse 1000; then
+    eq "pid-reuse genuine command killed via job marker" "signal:TERM" "$RC_VALUE"
+  else
+    bad "pid-reuse genuine command killed via job marker" "job did not settle"
+  fi
 else
-  bad "pid-reuse genuine command killed via job marker" "job did not settle"
+  if wait_state pidreuse settled 20000 && wait_rc pidreuse 1000; then
+    eq "pid-reuse genuine command settles on its own (no /proc environ)" "0" "$RC_VALUE"
+  else
+    bad "pid-reuse genuine command settles on its own" "job did not settle"
+  fi
 fi
 kill -TERM "$decoy_pid" 2>/dev/null || true
 wait "$decoy_pid" 2>/dev/null || true
@@ -859,7 +880,7 @@ echo "evidence: checks=$TOTAL pass=$PASS fail=$FAIL"
 echo "evidence: network=none ssh=none production-paths=none"
 # 中文：这一行报告平台，因为同一份脚本要在 Linux 与 macOS 上都能跑；脚本本身没有平台分支，
 # 所以 skipped-checks 恒为 none，但平台必须留在证据里（darwin 走 proc_pidinfo 取进程身份）。
-echo "evidence: platform=$(uname -s) skipped-checks=none (this script is platform-neutral)"
+echo "evidence: platform=$(uname -s) proc-environ=$(has_proc_environ && echo yes || echo no)"
 if [ "$FAIL" -eq 0 ]; then
   echo "L1 ACCEPTANCE: PASS"
   exit 0
