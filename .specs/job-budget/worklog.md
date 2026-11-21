@@ -81,3 +81,9 @@
 - 改法：`SupService` 里把 `run` 的启动段抽成私有 `begin`（校验、ensure、启动、helper 缺失时重试一次），`run` 变成 `begin` + 读；新增公开 `start` 只跑到 `begin` 就返回 `Started{name, host, carrier, timeoutMs, tmux}`。私有启动器改名 `launch`，避免与公开 `start` 撞名。
 - 服务端新增 `supStart`：解析 `RunRequest`，启动后立刻写一行 `state: running`（带 `owner`/`job_ref`），回 `{runId, state, carrier, tmux, timeoutMs}`。`supRun` 的阻塞语义一点没动，仍走老路径。
 - 证据：`cargo test -- --test-threads=1` 全绿（bin 79），`cargo fmt --check` 干净——既有 sup/tmux/reconcile 用例覆盖了重构后的 `run`。
+
+## 2026-11-20 12:55 D6 第四段：TS 协议与宿主服务方法
+
+- `dsh-shellout-protocol` 补四组类型：`SupStartRequest/Response`、`SupReadRequest/Response`、`SupListRequest/Response`（含 `SupRunRow` 投影）、`SupClaimRequest/Response`。
+- 宿主服务 `ShelloutHosts` 补四个方法：`startOn`（不等结果）、`readRun`、`listRuns`、`claimRun`；`runOn` 与 `startOn` 共用新的 `hostPayload(entry)` helper，避免两个入口的 host 线格式漂移。
+- 证据：`npx tsc -p packages/shellout/host/tsconfig.json --noEmit` 干净；`npx vitest run`（host 包）8 个文件 40 个用例全绿。

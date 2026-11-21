@@ -257,6 +257,90 @@ export interface SupRunResponse {
   readonly truncated: boolean;
 }
 
+/** `supStart` request payload: one run, started without waiting for it. */
+export interface SupStartRequest extends SupRunRequest {
+  /** Owning session id; opaque to the controller. */
+  readonly owner?: string;
+  /** The job that already claims this run; opaque to the controller. */
+  readonly jobRef?: string;
+}
+
+/** `supStart` reply payload. */
+export interface SupStartResponse {
+  readonly runId: string;
+  readonly state: string;
+  readonly carrier: string;
+  readonly tmux: boolean;
+  readonly timeoutMs: number;
+}
+
+/** `supRead` request payload: bytes since one caller-held cursor. */
+export interface SupReadRequest {
+  readonly runId: string;
+  readonly sinceOut?: number;
+  readonly sinceErr?: number;
+  readonly limitBytes?: number;
+  readonly waitMs?: number;
+}
+
+/** `supRead` reply payload. */
+export interface SupReadResponse {
+  readonly state: string;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+  readonly alive: boolean;
+  readonly pid: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly nextOut: number;
+  readonly nextErr: number;
+  readonly truncated: boolean;
+}
+
+/** `supList` request payload. */
+export interface SupListRequest {
+  readonly owner?: string;
+  readonly state?: "running" | "all";
+}
+
+/** One supervisor-plane row as the controller reports it. */
+export interface SupRunRow {
+  readonly id: string;
+  readonly command: string;
+  readonly cwd: string | null;
+  readonly host: string;
+  readonly carrier: string;
+  readonly state: string;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+  readonly pid: number | null;
+  readonly startedAtMs: number;
+  readonly finishedAtMs: number | null;
+  readonly outOffset: number;
+  readonly errOffset: number;
+  readonly owner: string;
+  readonly jobRef: string;
+}
+
+/** `supList` reply payload. */
+export interface SupListResponse {
+  readonly runs: readonly SupRunRow[];
+}
+
+/** `supClaim` request payload: record the owner and job for one run. */
+export interface SupClaimRequest {
+  readonly runId: string;
+  readonly owner?: string;
+  readonly jobRef?: string;
+}
+
+/** `supClaim` reply payload. */
+export interface SupClaimResponse {
+  readonly claimed: boolean;
+}
+
 /** `supKill` request payload. */
 export interface SupKillRequest {
   readonly runId: string;
