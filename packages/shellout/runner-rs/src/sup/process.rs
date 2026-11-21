@@ -381,9 +381,7 @@ fn baseline_environment(name: &str) {
         .map(PathBuf::from)
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(home_from_passwd);
-    unsafe {
-        libc::clearenv();
-    }
+    clear_environment();
     let vars: [(&str, String); 9] = [
         (
             "PATH",
@@ -405,6 +403,32 @@ fn baseline_environment(name: &str) {
                 CString::new(value).unwrap().as_ptr(),
                 1,
             );
+        }
+    }
+}
+
+/// Drop every inherited variable before the baseline is installed.
+///
+/// `clearenv` is a glibc extension; darwin has no such call, so unset the names
+/// read from the live environment instead. The list is collected up front
+/// because unsetting mutates the environment being walked.
+fn clear_environment() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        libc::clearenv();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let names: Vec<Vec<u8>> = std::env::vars_os()
+            .map(|(key, _)| key.as_bytes().to_vec())
+            .collect();
+        for name in names {
+            if let Ok(key) = CString::new(name) {
+                unsafe {
+                    libc::unsetenv(key.as_ptr());
+                }
+            }
         }
     }
 }

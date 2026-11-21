@@ -1,5 +1,7 @@
 # Rust runner
 
+Status: current
+
 The execution plane, written in Rust. It speaks the same wire protocol as the Node runner
 (`protocol 2.0`), so the host plugin does not know or care which one is on the other end of the
 socket.
@@ -21,7 +23,6 @@ operating-system work:
 | Termination      | shim sends `SIGTERM` to the group, then `SIGKILL` after `graceMs`                                                                                                                      |
 | Settlement       | atomic `status.json`, retried history write, and one `settled` event                                                                                                                   |
 | Adoption         | a restarted executor re-adopts a live shim and settles it from `status.json`                                                                                                           |
-| Leases           | a host boot's executions are terminated when its lease expires                                                                                                                         |
 | Ownership        | one executor per state directory, claimed with `flock` on `<state>/.lock`                                                                                                              |
 | Retention        | a settled execution's directory is deleted once its history row is durable (`--state-retention-ms`, default 15 s); host spills follow `--spill-retention-ms`                           |
 | Spawn admission  | the executor claims the spawn (`O_EXCL`); the shim starts only after `go`; a pre-verdict timeout refuses the command, a post-verdict one reports the execution and settles it for real |
@@ -29,16 +30,15 @@ operating-system work:
 
 The executor holds no sessions, model connection, HTTP surface or harness dependency.
 The separate `--mode hub` owns the dashboard and opens history read-only.
-See [execution-plane.md](execution-plane.md) for paths, flags and restart guarantees,
-and [remote-execution.md](remote-execution.md) for running the same protocol
-against a host reached over ssh.
+See [execution-plane.md](execution-plane.md) for roles, paths, flags, the supervisor verbs and
+restart rules.
 
 ## Build and run
 
 ```sh
 cargo build --release --manifest-path runner-rs/Cargo.toml
 DSH_HOME="$PWD/.runtime" ./runner-rs/target/release/dsh-shellout-runner \
-  --cwd "$PWD" --lease-ttl-ms 60000 --max-concurrent 64
+  --cwd "$PWD" --max-concurrent 64
 DSH_HOME="$PWD/.runtime" ./runner-rs/target/release/dsh-shellout-runner \
   --mode hub --listen 127.0.0.1:3001
 ```
@@ -57,7 +57,7 @@ stopasgroup=false
 killasgroup=false
 ```
 
-[execution-plane.md](execution-plane.md#deployment-prerequisites) owns why the
+[execution-plane.md](execution-plane.md#deployment) owns why the
 group must be left alone and what else the deployment has to guarantee.
 
 ## Parity with the Node runner
@@ -90,8 +90,9 @@ harness suite remains `../scripts/e2e.mjs`.
 - **No confinement.** The runner executes the argv it is given; sandbox policy is the host's
   concern and is not implemented here. A composition that needs confinement must keep the local
   executor.
-- **Single machine.** The socket and the process tree are local by design; there is no remote
-  transport and none is planned.
+- **Local `exec` path.** The socket and the process tree described here are local; a host command
+  runs as one `dsh-runner-sup` process over ssh, which [execution-plane.md](execution-plane.md)
+  owns.
 - **Reserved: command inspection.** `SettledEvent.notices` and the `warn` event exist so a future
   runner can report what it observed about a command before executing it. Nothing emits them yet.
 

@@ -24,6 +24,13 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # The host plugin's `sup` tests skip when the supervisor artifact is
+      # missing, so build the bins before the test step: a skipped acceptance
+      # test is not a passing one.
+      - uses: dtolnay/rust-toolchain@stable
+      # `--release`: the host plugin's tests resolve the release artifact, not
+      # the debug one.
+      - run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
       - run: pnpm install --frozen-lockfile
       - run: pnpm peers check
       - run: pnpm lint
@@ -44,3 +51,34 @@ jobs:
       - run: cargo fmt --manifest-path packages/shellout/runner-rs/Cargo.toml -- --check
       - run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
       - run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+
+  # Acceptance runs against the real controller and the real supervisor. L1
+  # drives the supervisor binary alone (no controller, no network); L2 boots the
+  # controller with `stub-ssh.sh` so every "remote" call is local.
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+      - name: L1 supervisor acceptance
+        run: bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
+      - name: L2 service acceptance
+        run: bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
+
+  # The darwin build is the only way the macOS process-identity path
+  # (`proc_pidinfo` start time instead of `/proc/<pid>/stat`) is exercised: L1
+  # covers pid reuse, deadline and kill semantics on a host with no `/proc`.
+  # Only the supervisor targets run here: the controller keeps the local
+  # `ctx.shell` execution path, which reads `/proc` and is deployed on Linux
+  # only, so its suites stay in the `rust` job.
+  acceptance-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+      - name: cargo test (supervisor targets)
+        run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml --test sup --test tmux --test render -- --test-threads=1
+      - name: L1 supervisor acceptance (darwin)
+        run: bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup

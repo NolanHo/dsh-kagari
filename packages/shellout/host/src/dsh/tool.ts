@@ -89,7 +89,11 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
       defineTool({
         name: "shell",
         description:
-          "Run one shell command or one local script on a configured host and return its exit code with the full captured output. host is required; use the bash tool for local commands. The command keeps running on the host if the controller connection drops; a later call cannot recover that result. host must be one of the configured aliases. A single local script is sent automatically; multi-file workspaces must be synced by the caller with bash/rsync.",
+          // 中文：这里的 host 是必填的——本地命令归 bash 工具（在宿主进程里跑，进程结束命令就结束），
+          // 本工具把命令交给目标机上的「每命令 supervisor」：脱离连接、输出落文件、宿主机重启也不受影响，
+          // 但事后无法凭一次新调用把这个结果取回来（没有句柄）。脚本会自动上传，目录需调用方自己同步。
+          // tmux 为 true 时改在目标机的 tmux 会话里跑，用于需要终端的程序。
+          "Run one shell command or one local script on a configured host and return its exit code with the captured output. host is required. Local commands belong to the bash tool: they run inside this process and end with it. This tool runs the command detached on the host under a per-command supervisor, so it survives a dropped connection and keeps its output in files there, but a later call cannot recover that result for you because no handle is kept. host must be one of the configured aliases. A single local script is sent automatically; multi-file workspaces must be synced by the caller with bash/rsync. Set tmux to run inside a terminal session on the host instead of headless.",
         parameters: {
           host: {
             type: "string",
@@ -117,6 +121,8 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
           },
           tmux: {
             type: "boolean",
+            // 中文：开关语义——false（默认）无终端、stdout/stderr 分离；true 走目标机 tmux 会话，
+            // 可用 `tmux attach -t dsh-<call>` 接管，适合需要 TTY 的程序；缺 tmux 会报安装提示。
             description:
               "Run inside a persistent tmux session on the host for programs that need a terminal. The session can be taken over with `tmux attach -t dsh-<call>`; output is captured from the pane. Defaults to false, which runs headless and keeps stdout and stderr separate.",
           },

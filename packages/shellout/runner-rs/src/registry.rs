@@ -781,6 +781,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_unpublished_shim_is_adopted_and_settles_from_its_status() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(".test-state/unpublished-adoption");

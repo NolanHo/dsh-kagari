@@ -193,6 +193,9 @@ mod tests {
         root
     }
 
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn reports_an_executor_whose_recorded_start_time_matches() {
         let state = scratch("alive");

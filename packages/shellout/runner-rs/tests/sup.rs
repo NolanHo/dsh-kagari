@@ -11,6 +11,13 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_dsh-runner-sup");
 
+/// Whether the pid still exists, without assuming `/proc` (macOS has none).
+fn process_alive(pid: i32) -> bool {
+    // A pid we are allowed to signal is alive; EPERM still proves it exists.
+    let ok = unsafe { libc::kill(pid, 0) } == 0;
+    ok || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 struct Scratch {
     root: PathBuf,
 }
@@ -332,7 +339,7 @@ fn start_returns_immediately_for_a_long_command() {
     assert_eq!(stdout(&out), "started\n");
     s.wait_running("long", Duration::from_secs(3));
     let pid = s.pid("long");
-    assert!(Path::new(&format!("/proc/{pid}")).exists());
+    assert!(process_alive(pid));
     assert_eq!(code(&s.run(&["kill", "long"])), 0);
     assert_eq!(s.wait_rc("long", Duration::from_secs(8)), "signal:TERM");
     let _ = s.run(&["remove", "long"]);
@@ -463,13 +470,19 @@ fn pid_reuse_identity_is_never_signalled() {
     assert_eq!(stdout(&kill), "dead\n");
     std::thread::sleep(Duration::from_millis(150));
     assert!(
-        Path::new(&format!("/proc/{decoy_pid}")).exists(),
+        process_alive(decoy_pid),
         "kill signalled a pid whose start identity did not match"
     );
 
-    // The environment marker still identifies the genuine command, so the
-    // supervisor settles it with signal:TERM, not the recycled pid.
+    // Where a process may read another one's environment, the marker still
+    // identifies the genuine command: the supervisor settles it with
+    // signal:TERM instead of signalling the recycled pid. darwin has no such
+    // source, so there the command simply runs to its own end and settles with
+    // its exit status.
+    #[cfg(target_os = "linux")]
     assert_eq!(s.wait_rc("p", Duration::from_secs(8)), "signal:TERM");
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(s.wait_rc("p", Duration::from_secs(15)), "0");
     let _ = decoy.kill();
     let _ = decoy.wait();
     let _ = s.run(&["remove", "p"]);
@@ -632,7 +645,7 @@ fn escaped_setsid_processes_are_terminated_after_settle() {
     }
     let pid: i32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
     let started = Instant::now();
-    while Path::new(&format!("/proc/{pid}")).exists() {
+    while process_alive(pid) {
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "escaped process {pid} survived the environment scan"

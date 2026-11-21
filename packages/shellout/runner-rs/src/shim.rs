@@ -717,6 +717,9 @@ fn wait_for_exit(
 mod tests {
     use super::*;
 
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn adoption_requires_matching_start_time() {
         let pid = std::process::id() as i32;
@@ -737,6 +740,9 @@ mod tests {
         assert_eq!(status.state, "lost");
     }
 
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_live_shim_keeps_an_execution_running_after_its_child_was_reaped() {
         let pid = std::process::id() as i32;
