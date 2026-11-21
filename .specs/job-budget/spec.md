@@ -7,6 +7,7 @@
 **做什么**：把命令执行这一层从「宿主的 `bash` 工具 + 我们的执行器」改成**全部由 kagari 拥有**——同一个工具名、同一套参数与结果形状，但作业由我们自己注册、进度由我们自己写、预算由我们自己定。
 
 **为什么**：
+
 - 预算形同虚设。`clampTimeout(requested, def, max) = min(requested ?? def, max)`，本 profile `def = 15000`、`max = 600000`。历史 9,076 次 bash 调用里 **461 次（5.1%）** 显式抬高 `timeoutMs`，其中约 99% 是测试/构建/类型检查/一次性脚本——本该在后台跑。抬高把「15 秒转后台」的设计意图绕开。
 - 没人写进度，静默不可观察。宿主的作业句柄上本来就有 `updateProgress(line)`，`JobView.progress` 与 `progress` 事件也都在，**但 `tool-bash` 从头到尾不调用它**。12 次自动转后台里只有 3 次能被看到后续，8 次被模型自己杀掉。
 - 模型被迫发明第二套超时。217 次命令级 `timeout N … | tail`，190 次管道吞掉 `[exit code: 124]`（只有 42 次用 `PIPESTATUS` 取回）。
@@ -17,21 +18,22 @@
 
 ## 2. 现状快照（2026-11-20）
 
-| 项 | 状态 | 位置 |
-| --- | --- | --- |
-| 执行器 | 已是我们：`dsh-shellout` 接管，宿主 `bash-sandbox` 已禁用 | `/root/.dsh/profiles/web/cordis.patch.yml`；`packages/shellout/host` |
-| 执行面（2026-11-21 更新） | 控制器 `dsh-shellout-runner` + 每命令监督者 `dsh-runner-sup`；远端 run 落到 `<host-root>/jobs/<runId>/`（`state`/`rc`/`alive`/`pid`/stdout bytes 可读），本地 `ctx.shell` 的 `exec` 路径**保留** | `packages/shellout/docs/execution-plane.md` |
-| 工具与作业生产者 | 仍是宿主 `tool-bash` | 宿主仓 `packages/shell/tool-bash` |
-| 前景默认 / 上限 | 15s / 600s（profile 只设了前者） | profile 的 `shellout.local` |
-| 进度行 | 能力存在（`JobHandle.updateProgress`、`JobView.progress`、`progress` 事件），无调用方 | 宿主仓 `packages/jobs` |
-| watchdog | 静默/超期/关注下限三档提醒，无状态机、无去重契约 | `packages/kagari/presets/kagari/plugins/job-watchdog/index.js`（593 行） |
-| `wait_for` | 18k 次历史调用里 **0 次使用** | `packages/kagari/presets/kagari/plugins/wait` |
+| 项                        | 状态                                                                                                                                                                                             | 位置                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| 执行器                    | 已是我们：`dsh-shellout` 接管，宿主 `bash-sandbox` 已禁用                                                                                                                                        | `/root/.dsh/profiles/web/cordis.patch.yml`；`packages/shellout/host`     |
+| 执行面（2026-11-21 更新） | 控制器 `dsh-shellout-runner` + 每命令监督者 `dsh-runner-sup`；远端 run 落到 `<host-root>/jobs/<runId>/`（`state`/`rc`/`alive`/`pid`/stdout bytes 可读），本地 `ctx.shell` 的 `exec` 路径**保留** | `packages/shellout/docs/execution-plane.md`                              |
+| 工具与作业生产者          | 仍是宿主 `tool-bash`                                                                                                                                                                             | 宿主仓 `packages/shell/tool-bash`                                        |
+| 前景默认 / 上限           | 15s / 600s（profile 只设了前者）                                                                                                                                                                 | profile 的 `shellout.local`                                              |
+| 进度行                    | 能力存在（`JobHandle.updateProgress`、`JobView.progress`、`progress` 事件），无调用方                                                                                                            | 宿主仓 `packages/jobs`                                                   |
+| watchdog                  | 静默/超期/关注下限三档提醒，无状态机、无去重契约                                                                                                                                                 | `packages/kagari/presets/kagari/plugins/job-watchdog/index.js`（593 行） |
+| `wait_for`                | 18k 次历史调用里 **0 次使用**                                                                                                                                                                    | `packages/kagari/presets/kagari/plugins/wait`                            |
 
 宿主 `bash` 的结果形状（客户端卡片依赖它）：`kind: 'foreground' | 'background' | 'promoted'`，foreground 带 `cwd`/`exitCode`/`signal`/`timedOut`/`aborted`/`stdout{text,truncated,spillPath}`/`stderr{…}`；background 带 `jobId`；promoted 带 `jobId`/`timeoutMs`/`output`。客户端 `terminal-card-model` 用**工具名 `bash` + 参数 `{command, description, workdir, timeoutMs, run_in_background}`** 决定卡片形态，用结果的 `exitCode`/`signal` 决定退出胶囊。
 
 ## 3. 目标与非目标
 
 目标：
+
 1. 前景预算固定 60s，写死在工具里，没有按次抬高的参数语义。
 2. 后台作业由我们注册并写进度行：`running 2m14s · 4.2 MB`，每 10s 一次（有输出时也触发）。
 3. 事件契约：`settled` 必发；`progress` 有间隔下限；`silent` / `deadline` / `uncollected` 各至多一次。
@@ -40,6 +42,7 @@
 6. 远端 `sup` run 与本地后台作业在模型眼里同形：可读增量、有进度、有完成通知、可在下一个会话被认领（D6，见 §11）。
 
 非目标：
+
 - **不改宿主机与宿主仓**（owner 约束）：DSH 实现 checkout 与宿主机文件一律不动。
 - 不做沙箱模式（`sandbox_permissions` / `justification`）：执行器是 shellout，没有这个维度；参数从 schema 里去掉，收到时明确报错而不是静默忽略。
 - 不改 `node` / `python` 的 runner 实现，只让它们复用同一条预算与纪律。
@@ -133,6 +136,7 @@ D1 是本地路径的大块，D6 是远端路径的大块，两者互不依赖�
 **可跑（D6）**：`just rust-test` 全绿；`just accept-l1` 全绿；`just accept-l2` 扩展用例通过（stub-ssh 计数断言）；kagari 侧收养插件的单测覆盖「终态补 settle / 在跑重登记 / 别人的 run 不接管」。
 
 **可复现（合并后 7 天窗口）**：
+
 - 会话日志里 `timeoutMs > 60000` 的 bash 调用数 = 0（schema 已忽略该参数）；
 - 被转后台的作业 ≥95% 在 5 分钟内被 `job_output` 或 `job_kill` 触及；
 - 每个作业的 `silent` / `deadline` / `uncollected` 各 ≤1；
@@ -140,14 +144,14 @@ D1 是本地路径的大块，D6 是远端路径的大块，两者互不依赖�
 
 ## 8. 风险与对照清单
 
-| 风险 | 检查点 |
-| --- | --- |
-| 客户端卡片错乱 | 工具名 `bash` + 参数名不变；结果三态字段与 §2 清单逐一对照；在真实 GUI 里跑一次 foreground / background / promoted 各一例 |
-| `job_output` / 完成通知 | 只依赖 `ctx.jobs`，与我们是否自建无关；但 `toolCall` 元数据要带上，否则卡片缺少关联 |
-| admission 拦截 | 现有规则按**工具名**匹配 `bash`/`pwsh`，自建工具同名即可继续生效；需要单测确认 forbidden 与 held 两条路径 |
-| 沙箱参数 | 模型可能仍传 `sandbox_permissions`：schema 明确拒绝并提示「shellout 执行器没有沙箱模式」，不静默忽略 |
-| 流式与截断 | `read()` 的 `lossy` / `spillPath` 要原样进结果，否则模型看不到「输出被截断」 |
-| 回退路径 | 插件行删掉即回到宿主工具；D2 的 profile 改动可逆 |
+| 风险                    | 检查点                                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 客户端卡片错乱          | 工具名 `bash` + 参数名不变；结果三态字段与 §2 清单逐一对照；在真实 GUI 里跑一次 foreground / background / promoted 各一例 |
+| `job_output` / 完成通知 | 只依赖 `ctx.jobs`，与我们是否自建无关；但 `toolCall` 元数据要带上，否则卡片缺少关联                                       |
+| admission 拦截          | 现有规则按**工具名**匹配 `bash`/`pwsh`，自建工具同名即可继续生效；需要单测确认 forbidden 与 held 两条路径                 |
+| 沙箱参数                | 模型可能仍传 `sandbox_permissions`：schema 明确拒绝并提示「shellout 执行器没有沙箱模式」，不静默忽略                      |
+| 流式与截断              | `read()` 的 `lossy` / `spillPath` 要原样进结果，否则模型看不到「输出被截断」                                              |
+| 回退路径                | 插件行删掉即回到宿主工具；D2 的 profile 改动可逆                                                                          |
 
 ### 原先的已知缺口（本轮由 D6 解决）
 
@@ -164,12 +168,14 @@ D1 是本地路径的大块，D6 是远端路径的大块，两者互不依赖�
 ## 10. 约束与已定
 
 约束：
+
 - **不能改宿主机与宿主仓**（owner，2026-11-20）；能达成的只有配置与本仓代码。
 - 模型可见提示词必须配中文注释，注释不进组装后的 prompt。
 - profile 在仓库外，改动需显式授权，并与仓库内文档同一提交说明。
 - 执行面的构建与验收是 Rust + shell：`just rust-build` / `just rust-test` / `just accept-l1..l3`，CI 有独立的 `rust` job（fmt + test + build）。本计划不改 Rust，但改动 `packages/shellout` 时必须过这三道。
 
 已定（owner，2026-11-20）：
+
 1. 前景预算 **60s**（默认即上限，工具内写死）。
 2. `deadline` **默认开**，`deadlineMs = 600000`，每作业至多一次，建议动作为收割或杀。
 3. **不改宿主**，改由 kagari 拥有 `bash` 工具（本计划 D1/D2）。
@@ -183,6 +189,7 @@ D1 是本地路径的大块，D6 是远端路径的大块，两者互不依赖�
 一次远端 run（`shell` 工具的命名主机执行、tmux 会话）在模型眼里必须和本地后台作业一样：有 job id、有增量输出、有进度、有完成通知、可 `job_kill`，并且能在**下一个会话**里被认领。
 
 依据（已核实）：
+
 - 控制器已经有账本：`sup_runs` 表含 `id / host / carrier / cmd / cwd / pid / start_ticks / out_offset / err_offset / started_at / finished_at / state / exit_code / signal / timed_out / stdout / stderr`；`save_sup_run` 是单向状态机（终态不可回退），`sup_finish` 幂等，`sup_running()` 读非终态行。
 - 目标机上的读原语已存在：`sup read <name> <stdout|stderr> <offset> <limit> [max_ms]`、`sup list [name]`、`sup kill`、`sup remove`。
 - `sup start` 按名字幂等：同名 job 目录已存在时打印 `exists` 且不重复启动。
@@ -194,6 +201,7 @@ D1 是本地路径的大块，D6 是远端路径的大块，两者互不依赖�
 响应：`{ state, exitCode, signal, timedOut, alive, pid, stdoutDelta, stderrDelta, nextOut, nextErr, truncated? }`
 
 规则：
+
 - **终态行**（`exited` / `killed` / `lost`）：只用 sqlite 的行缓存回复，**不碰目标机**（stub-ssh 计数为 0）。
 - **非终态行**：一次短 ssh `sup read <runId> stdout|stderr <since> <limit>`（沿用 `supclient` 的读法）；顺带读 `sup list <name>` 拿 `alive` / `pid` / `state`；读到终态就 `sup_finish` 落库。
 - **游标由调用方持有**：`sinceOut` / `sinceErr` 是请求参数，`nextOut` / `nextErr` 是回执；重复同参调用返回同一批字节（幂等）。行里的 `out_offset` / `err_offset` 只供 dashboard 与 reconcile 用，不参与模型面读。

@@ -177,17 +177,12 @@
           "description": "A direct child's name or durable session id."
         }
       },
-      "required": [
-        "agent"
-      ]
+      "required": ["agent"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "interrupted",
-        "childId"
-      ],
+      "required": ["interrupted", "childId"],
       "properties": {
         "interrupted": {
           "type": "boolean"
@@ -209,17 +204,12 @@
           "description": "Held job id from the admission response."
         }
       },
-      "required": [
-        "job_id"
-      ]
+      "required": ["job_id"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "accepted",
-        "jobId"
-      ],
+      "required": ["accepted", "jobId"],
       "properties": {
         "accepted": {
           "type": "boolean"
@@ -241,20 +231,12 @@
       "properties": {
         "scope": {
           "type": "string",
-          "enum": [
-            "children",
-            "descendants"
-          ],
+          "enum": ["children", "descendants"],
           "description": "children (default) or descendants."
         },
         "status": {
           "type": "string",
-          "enum": [
-            "running",
-            "inactive",
-            "dormant",
-            "settled"
-          ],
+          "enum": ["running", "inactive", "dormant", "settled"],
           "description": "Optional status filter; dormant/settled are aliases for inactive."
         }
       },
@@ -265,10 +247,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "kind",
-          "id"
-        ],
+        "required": ["kind", "id"],
         "properties": {
           "kind": {
             "type": "string"
@@ -444,10 +423,7 @@
             "stdout": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -463,10 +439,7 @@
             "stderr": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -484,12 +457,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "kind",
-            "path",
-            "cwd",
-            "jobId"
-          ],
+          "required": ["kind", "path", "cwd", "jobId"],
           "properties": {
             "kind": {
               "type": "string",
@@ -610,10 +578,7 @@
             "stdout": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -629,10 +594,7 @@
             "stderr": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -650,12 +612,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "kind",
-            "path",
-            "cwd",
-            "jobId"
-          ],
+          "required": ["kind", "path", "cwd", "jobId"],
           "properties": {
             "kind": {
               "type": "string",
@@ -690,17 +647,12 @@
           "description": "Message to deliver."
         }
       },
-      "required": [
-        "agent",
-        "message"
-      ]
+      "required": ["agent", "message"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "messageId"
-      ],
+      "required": ["messageId"],
       "properties": {
         "messageId": {
           "type": "string"
@@ -752,10 +704,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": [
-            "spawn",
-            "fork"
-          ],
+          "enum": ["spawn", "fork"],
           "description": "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it."
         }
       },
@@ -764,9 +713,7 @@
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "childId"
-      ],
+      "required": ["childId"],
       "properties": {
         "childId": {
           "type": "string"
@@ -842,16 +789,12 @@
           "description": "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default."
         }
       },
-      "required": [
-        "agent"
-      ]
+      "required": ["agent"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "timedOut"
-      ],
+      "required": ["timedOut"],
       "properties": {
         "timedOut": {
           "type": "boolean"
@@ -901,17 +844,12 @@
           "description": "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default."
         }
       },
-      "required": [
-        "queries"
-      ]
+      "required": ["queries"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "sources",
-        "truncated"
-      ],
+      "required": ["sources", "truncated"],
       "properties": {
         "content": {
           "type": "string"
@@ -921,9 +859,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "url"
-            ],
+            "required": ["url"],
             "properties": {
               "url": {
                 "type": "string"

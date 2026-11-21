@@ -115,7 +115,8 @@ function resolveWorkdir(workdir, sessionCwd) {
 function labelOf(args) {
   const description = typeof args?.description === "string" ? args.description.trim() : "";
   if (description !== "") return description.slice(0, 80);
-  const command = typeof args?.command === "string" ? args.command.replace(/\s+/g, " ").trim() : "command";
+  const command =
+    typeof args?.command === "string" ? args.command.replace(/\s+/g, " ").trim() : "command";
   return command.slice(0, 80);
 }
 
@@ -129,7 +130,7 @@ export function apply(ctx) {
       "`timeoutMs` is accepted for compatibility and ignored. Any command you expect to take longer " +
       "must pass `run_in_background: true` from the start, which returns a job id immediately " +
       "(collect it with `job_output`, stop it with `job_kill`); the job reports its own progress. " +
-      "A command still running at the budget is kept as that same job and returns `kind: \"promoted\"` " +
+      'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
       "with the output so far — treat that as your own mistake and collect or kill it at once. " +
       "Do not wrap commands in `timeout`: it competes with this budget and a pipe hides its exit code.",
     parameters: {
@@ -188,7 +189,9 @@ export function apply(ctx) {
         throw new Error('bash: "command" must be a non-empty string');
       }
       const sessionCwd =
-        exec.agent === undefined ? undefined : await ctx.workingDirectory.ensure(exec.agent, exec.signal);
+        exec.agent === undefined
+          ? undefined
+          : await ctx.workingDirectory.ensure(exec.agent, exec.signal);
       const workdir = resolveWorkdir(args.workdir, sessionCwd);
       const owner = exec.agent?.id;
       const controller = new AbortController();
@@ -233,16 +236,23 @@ export function apply(ctx) {
           const done = (async () => {
             try {
               proc = await ctx.shell.execute(spec);
-              tick = setInterval(() => job.updateProgress(progressLine(startedAt, proc)), PROGRESS_INTERVAL_MS);
+              tick = setInterval(
+                () => job.updateProgress(progressLine(startedAt, proc)),
+                PROGRESS_INTERVAL_MS,
+              );
               await proc.done;
               return proc.status === "killed"
                 ? { status: "killed", detail: `signal ${proc.signal ?? "unknown"}` }
                 : {
                     status: "completed",
-                    detail: proc.exitCode === null ? "signal terminated" : `exit code: ${proc.exitCode}`,
+                    detail:
+                      proc.exitCode === null ? "signal terminated" : `exit code: ${proc.exitCode}`,
                   };
             } catch (error) {
-              return { status: "failed", detail: error instanceof Error ? error.message : String(error) };
+              return {
+                status: "failed",
+                detail: error instanceof Error ? error.message : String(error),
+              };
             } finally {
               if (tick !== undefined) clearInterval(tick);
             }
@@ -336,6 +346,7 @@ function renderForeground(value) {
   if (value.signal !== null) parts.push(`[signal: ${value.signal}]`);
   else if (value.aborted) parts.push("[aborted]");
   else if (value.timedOut) parts.push(`[timed out after ${value.timeoutMs}ms]`);
-  else if (value.exitCode !== null && value.exitCode !== 0) parts.push(`[exit code: ${value.exitCode}]`);
+  else if (value.exitCode !== null && value.exitCode !== 0)
+    parts.push(`[exit code: ${value.exitCode}]`);
   return parts.length === 0 ? "(no output)" : parts.join("\n");
 }

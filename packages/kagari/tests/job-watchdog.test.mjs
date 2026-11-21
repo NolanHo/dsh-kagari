@@ -438,7 +438,11 @@ test("reading a settled job suppresses the uncollected notice", async (t) => {
   const job = await running(h);
   job.status = "completed";
   h.fire({ type: "settled", job, cause: "producer" });
-  await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1", output: { total: 0 } } });
+  await h.post(
+    "job_output",
+    { job_id: "bash-1" },
+    { text: "", job: { id: "bash-1", output: { total: 0 } } },
+  );
   mock.timers.tick(10 * 60_000);
   assert.equal(h.notices.length, 0);
 });

@@ -225,8 +225,18 @@ export function apply(ctx, config = {}) {
     MIN_DURATION_MS,
     MAX_DURATION_MS,
   );
-  settings.uncollectedGraceMs = settingMs(config.uncollectedGraceMs, DEFAULTS.uncollectedGraceMs, MIN_DURATION_MS, MAX_DURATION_MS);
-  settings.progressFloorMs = settingMs(config.progressFloorMs, DEFAULTS.progressFloorMs, MIN_DURATION_MS, MAX_DURATION_MS);
+  settings.uncollectedGraceMs = settingMs(
+    config.uncollectedGraceMs,
+    DEFAULTS.uncollectedGraceMs,
+    MIN_DURATION_MS,
+    MAX_DURATION_MS,
+  );
+  settings.progressFloorMs = settingMs(
+    config.progressFloorMs,
+    DEFAULTS.progressFloorMs,
+    MIN_DURATION_MS,
+    MAX_DURATION_MS,
+  );
   settings.quietMs = Math.min(settings.quietMs, settings.durationMs);
   /** jobId -> policy. */
   const policies = new Map();

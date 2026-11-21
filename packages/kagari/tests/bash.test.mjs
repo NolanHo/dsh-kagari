@@ -22,9 +22,11 @@ function proc({
   settle = true,
 } = {}) {
   let finish = () => {};
-  const done = settle ? Promise.resolve() : new Promise((resolve) => {
-    finish = resolve;
-  });
+  const done = settle
+    ? Promise.resolve()
+    : new Promise((resolve) => {
+        finish = resolve;
+      });
   return {
     status,
     exitCode,
@@ -33,8 +35,12 @@ function proc({
     done,
     finish: () => finish(),
     observed: {
-      stdout: { readFrom: (from) => ({ text: stdout, nextOffset: from + stdout.length, lossy: false }) },
-      stderr: { readFrom: (from) => ({ text: stderr, nextOffset: from + stderr.length, lossy: false }) },
+      stdout: {
+        readFrom: (from) => ({ text: stdout, nextOffset: from + stdout.length, lossy: false }),
+      },
+      stderr: {
+        readFrom: (from) => ({ text: stderr, nextOffset: from + stderr.length, lossy: false }),
+      },
     },
     async result() {
       return {
@@ -57,8 +63,19 @@ function proc({
  * Fake `ctx.jobs`. `start` runs the producer immediately, like the real
  * registry; `wait` is scripted per test.
  */
-function jobs({ wait = async () => ({ status: "completed" }), chunks = [{ text: "partial" }] } = {}) {
-  const seen = { starts: [], waits: [], reads: [], removes: [], progress: [], hooks: undefined, spec: undefined };
+function jobs({
+  wait = async () => ({ status: "completed" }),
+  chunks = [{ text: "partial" }],
+} = {}) {
+  const seen = {
+    starts: [],
+    waits: [],
+    reads: [],
+    removes: [],
+    progress: [],
+    hooks: undefined,
+    spec: undefined,
+  };
   return {
     seen,
     start(spec) {
@@ -106,7 +123,11 @@ function harness({ job, process, ensure } = {}) {
     shell: {
       resolve(request) {
         specs.push(request);
-        return { ...request, workdir: request.workdir ?? "/work", timeoutMs: request.timeoutMs ?? 120_000 };
+        return {
+          ...request,
+          workdir: request.workdir ?? "/work",
+          timeoutMs: request.timeoutMs ?? 120_000,
+        };
       },
       async execute() {
         return process ?? proc();
@@ -205,7 +226,11 @@ test("a deadline during preparation reports a timed-out foreground", async () =>
     shellEnv: { collect: () => ({}) },
     jobs: job,
     shell: {
-      resolve: (request) => ({ ...request, workdir: "/work", timeoutMs: request.timeoutMs ?? 120_000 }),
+      resolve: (request) => ({
+        ...request,
+        workdir: "/work",
+        timeoutMs: request.timeoutMs ?? 120_000,
+      }),
       execute: () => new Promise(() => {}),
     },
   };

@@ -78,7 +78,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
 | ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-constitution` + `kagari-discipline` + `delegation.waitByDefault`    |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                 |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                |
 | 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
 | 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
 
