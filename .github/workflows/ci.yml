@@ -69,13 +69,16 @@ jobs:
   # The darwin build is the only way the macOS process-identity path
   # (`proc_pidinfo` start time instead of `/proc/<pid>/stat`) is exercised: L1
   # covers pid reuse, deadline and kill semantics on a host with no `/proc`.
+  # Only the supervisor targets run here: the controller keeps the local
+  # `ctx.shell` execution path, which reads `/proc` and is deployed on Linux
+  # only, so its suites stay in the `rust` job.
   acceptance-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
-      - name: cargo test
-        run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
+      - name: cargo test (supervisor targets)
+        run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml --test sup --test tmux --test render -- --test-threads=1
       - name: L1 supervisor acceptance (darwin)
         run: bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
