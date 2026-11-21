@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { apply } from "../presets/kagari/plugins/shell-adopt/index.js";
+
+/** A job registry that records what the adoption pass registered. */
+function jobs() {
+  const started = [];
+  return {
+    started,
+    start(spec) {
+      const id = `job-${started.length + 1}`;
+      const handle = {
+        id,
+        append() {},
+        updateProgress(line) {
+          spec.progress = [...(spec.progress ?? []), line];
+        },
+      };
+      spec.hooks = spec.run(handle);
+      started.push(spec);
+      return id;
+    },
+  };
+}
+
+/** A host service stub: rows to list, reads to serve, claims to record. */
+function hosts({ rows = [], reads = {} } = {}) {
+  const claims = [];
+  const readsSeen = [];
+  return {
+    claims,
+    readsSeen,
+    async listRuns() {
+      return rows;
+    },
+    async readRun(request) {
+      readsSeen.push(request);
+      const next = reads[request.runId];
+      if (next === undefined) throw new Error("no read scripted");
+      const step = Array.isArray(next) ? next.shift() : next;
+      return {
+        state: "running",
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        alive: true,
+        pid: 1,
+        stdout: "",
+        stderr: "",
+        nextOut: 0,
+        nextErr: 0,
+        truncated: false,
+        ...step,
+      };
+    },
+    async claimRun(claim) {
+      claims.push(claim);
+      return true;
+    },
+    async killRun() {
+      return true;
+    },
+  };
+}
+
+function harness({ service, registry }) {
+  const handlers = new Map();
+  const ctx = {
+    jobs: registry,
+    get: (name) => (name === "shelloutHosts" ? service : undefined),
+    on(event, handler) {
+      handlers.set(event, handler);
+      return () => handlers.delete(event);
+    },
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+  };
+  const plugin = apply(ctx, {});
+  const step = async (agent) => handlers.get("agent/pre-step")({ agent }, async () => {});
+  return { plugin, step, handlers };
+}
+
+const row = (overrides) => ({
+  id: "run-1",
+  command: "make -j8",
+  cwd: null,
+  host: "mint",
+  carrier: "sup",
+  state: "running",
+  exitCode: null,
+  signal: null,
+  timedOut: false,
+  pid: 7,
+  startedAtMs: 1,
+  finishedAtMs: null,
+  outOffset: 0,
+  errOffset: 0,
+  owner: "agent-1",
+  jobRef: "",
+  ...overrides,
+});
+
+test("a live run of this session becomes a job that replays what it produced", async () => {
+  const registry = jobs();
+  const service = hosts({
+    rows: [row()],
+    reads: {
+      "run-1": [
+        { stdout: "first\n", nextOut: 6 },
+        { state: "exited", exitCode: 0, stdout: "second\n", nextOut: 13, alive: false },
+      ],
+    },
+  });
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+
+  assert.equal(registry.started.length, 1);
+  const spec = registry.started[0];
+  assert.equal(spec.kind, "shell");
+  assert.equal(spec.owner, "agent-1");
+  assert.match(spec.label, /^adopted mint: make -j8$/);
+  assert.deepEqual(service.claims, [{ runId: "run-1", owner: "agent-1", jobRef: "job-1" }]);
+
+  const outcome = await spec.hooks.done;
+  assert.deepEqual(outcome, { status: "completed", detail: "exit code: 0" });
+  assert.equal(spec.output[0].read(0).text, "first\nsecond\n");
+  assert.match(spec.progress[0], /^adopted, running \d+s · \d+ B · pid 1$/);
+});
+
+test("a finished run nobody delivered settles at once from the cached streams", async () => {
+  const registry = jobs();
+  const service = hosts({
+    rows: [row({ state: "exited", exitCode: 3, signal: null })],
+    reads: {
+      "run-1": { state: "exited", exitCode: 3, stdout: "tail\n", nextOut: 5, alive: false },
+    },
+  });
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+
+  const spec = registry.started[0];
+  const outcome = await spec.hooks.done;
+  assert.deepEqual(outcome, { status: "completed", detail: "exit code: 3" });
+  assert.equal(spec.output[0].read(0).text, "tail\n");
+});
+
+test("another session's run and an unclaimed run are left alone", async () => {
+  const registry = jobs();
+  const service = hosts({
+    rows: [row({ id: "run-1", owner: "agent-2" }), row({ id: "run-2", owner: "" })],
+  });
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+  assert.equal(registry.started.length, 0);
+  assert.deepEqual(service.claims, []);
+});
+
+test("the pass is idempotent per agent", async () => {
+  const registry = jobs();
+  const service = hosts({
+    rows: [row({ state: "exited", exitCode: 0 })],
+    reads: { "run-1": { state: "exited", exitCode: 0, stdout: "", nextOut: 0, alive: false } },
+  });
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+  await h.step({ id: "agent-1" });
+  await h.step({ id: "agent-1" });
+  assert.equal(registry.started.length, 1);
+  assert.equal(service.claims.length, 1);
+});
+
+test("a controller that cannot list runs does not break the step", async () => {
+  const registry = jobs();
+  const service = {
+    async listRuns() {
+      throw new Error("down");
+    },
+  };
+  const h = harness({ service, registry });
+  await assert.doesNotReject(() => h.step({ id: "agent-1" }));
+  assert.equal(registry.started.length, 0);
+});

@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { SupRunResponse } from "dsh-shellout-protocol";
+import type { SupRunRequest, SupRunResponse } from "dsh-shellout-protocol";
 import { ShelloutRpcError } from "../core/client.js";
 
 import type { ShelloutHosts } from "./host-service.js";
@@ -78,6 +78,170 @@ function renderFailure(
   return lines.join("\n");
 }
 
+/// Execution facts the background path needs from the tool call.
+interface ShellJobExec {
+  readonly agent?: { readonly id?: string };
+  readonly callId?: string;
+  readonly rootCallId?: string;
+}
+
+/// The slice of `ctx.jobs` this module uses.
+interface JobRegistry {
+  start(spec: {
+    kind: string;
+    label: string;
+    owner?: string;
+    toolCall?: { callId?: string; rootCallId?: string };
+    output: readonly {
+      channel: string;
+      read: (from: number) => { text: string; nextOffset: number; lossy: boolean };
+    }[];
+    run: (job: { readonly id: string; updateProgress: (line: string) => void }) => {
+      cancel: () => void;
+      done: Promise<{ status: string; detail: string }>;
+    };
+  }): string;
+}
+
+/// One buffered stream the job's pull sources read from.
+interface Buffer {
+  text: string;
+  channel: "stdout" | "stderr";
+}
+
+/// States `supRead` reports once a run is over (the index's vocabulary).
+const TERMINAL_STATES = new Set(["exited", "killed", "lost"]);
+
+/** Human byte size for the progress line. */
+function bytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Elapsed time as `2m14s` / `41s`. */
+function elapsed(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  return minutes === 0 ? `${total}s` : `${minutes}m${String(total % 60).padStart(2, "0")}s`;
+}
+
+/**
+ * Start a run and track it as a job.
+ *
+ * The controller answers `supStart` immediately, so the caller gets a job id
+ * instead of a blocking RPC. Everything after that is polling: `supRead` takes
+ * a caller-held cursor and can block for up to `waitMs` on the target, so a
+ * quiet run costs one round trip per window instead of a spin.
+ *
+ * A transport failure never settles the job: the run keeps going on the target
+ * regardless of this side, and settling on a lost connection would report a
+ * completion that did not happen. Failures back off and the loop keeps trying.
+ */
+async function startBackground(
+  ctx: Context,
+  options: ShellToolOptions,
+  args: { readonly host: string },
+  request: Omit<SupRunRequest, "host" | "cwd" | "runId"> & {
+    readonly cwd?: string;
+    readonly timeoutMs: number;
+  },
+  runId: string,
+  exec: ShellJobExec,
+): Promise<string> {
+  const jobs = ctx.get("jobs") as JobRegistry | undefined;
+  if (jobs === undefined) {
+    throw new Error("shell: background requires the job registry");
+  }
+  const owner = exec.agent?.id;
+  /** Both streams, appended as polls return them. Offsets are character offsets. */
+  const streams = { stdout: "", stderr: "" };
+  let cancelled = false;
+  const startedAt = Date.now();
+
+  const readStream = (from: number, channel: "stdout" | "stderr") => ({
+    text: streams[channel].slice(from),
+    nextOffset: streams[channel].length,
+    lossy: false,
+  });
+
+  const jobId = jobs.start({
+    kind: "shell",
+    label: `${args.host}: ${(request.command ?? request.script ?? "").slice(0, 60)}`,
+    ...(owner === undefined ? {} : { owner }),
+    ...(exec.callId === undefined
+      ? {}
+      : { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } }),
+    output: [
+      { channel: "stdout", read: (from: number) => readStream(from, "stdout") },
+      { channel: "stderr", read: (from: number) => readStream(from, "stderr") },
+    ],
+    run: (job) => {
+      const done = (async (): Promise<{ status: string; detail: string }> => {
+        try {
+          await options.hosts.startOn(
+            args.host,
+            { ...request, runId },
+            { ...(owner === undefined ? {} : { owner }), jobRef: job.id },
+          );
+        } catch (error: unknown) {
+          return {
+            status: "failed",
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        }
+        let sinceOut = 0;
+        let sinceErr = 0;
+        let failures = 0;
+        for (;;) {
+          if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+          let step: Awaited<ReturnType<ShelloutHosts["readRun"]>>;
+          try {
+            step = await options.hosts.readRun({
+              runId,
+              sinceOut,
+              sinceErr,
+              limitBytes: 64 * 1024,
+              waitMs: 15_000,
+            });
+            failures = 0;
+          } catch {
+            failures += 1;
+            const wait = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            continue;
+          }
+          streams.stdout += step.stdout;
+          streams.stderr += step.stderr;
+          sinceOut = step.nextOut;
+          sinceErr = step.nextErr;
+          const pid = step.pid === null ? "" : ` · pid ${step.pid}`;
+          const total = streams.stdout.length + streams.stderr.length;
+          job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}${pid}`);
+          if (TERMINAL_STATES.has(step.state)) {
+            return {
+              status: step.state === "killed" ? "killed" : "completed",
+              detail:
+                step.exitCode === null
+                  ? `signal ${step.signal ?? "unknown"}`
+                  : `exit code: ${step.exitCode}`,
+            };
+          }
+        }
+      })();
+      return {
+        cancel: () => {
+          cancelled = true;
+          void options.hosts.killRun(runId);
+        },
+        done,
+      };
+    },
+  });
+
+  return `started shell job ${jobId} on ${args.host} (run ${runId})`;
+}
+
 /**
  * Register the remote tool once the plugin is mounted.
  * @param ctx - owning context.
@@ -119,6 +283,13 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
             type: "number",
             description: "Deadline in milliseconds; the host caps it.",
           },
+          background: {
+            type: "boolean",
+            // 中文：后台模式——启动后立刻返回作业 id，输出与进度由轮询 supRead 喂给作业；
+            // 作业结算走宿主 registry，完成通知会来找你。不设这个参数时保持原来的阻塞语义。
+            description:
+              "Start the command and return a job id immediately instead of waiting. The job streams the run's output, reports progress, and settles with the exit facts; collect it with job_output and stop it with job_kill. Defaults to false, which blocks until the command finishes.",
+          },
           tmux: {
             type: "boolean",
             // 中文：开关语义——false（默认）无终端、stdout/stderr 分离；true 走目标机 tmux 会话，
@@ -150,6 +321,23 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
             script = new TextDecoder("utf-8", { fatal: true }).decode(resolved.bytes);
           }
           const runId = randomUUID();
+          if (args.background === true) {
+            return await startBackground(
+              ctx,
+              options,
+              args,
+              {
+                ...(args.command === undefined ? {} : { command: args.command }),
+                ...(script === undefined ? {} : { script }),
+                ...(args.args === undefined ? {} : { args: args.args }),
+                ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+                timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
+                tmux,
+              },
+              runId,
+              exec as ShellJobExec,
+            );
+          }
           const onAbort = (): void => {
             void options.hosts.killRun(runId);
           };

@@ -2,16 +2,14 @@
 
 三种时间机制解决不同问题。混用会产生轮询循环或重复通知。
 
-## `wait_for`
+## 等外部状态
 
-由 scheduler 负责的外部状态等待：
+没有通用的「等文件 / 等进程 / 等命令」工具。要等一个外部状态，就把它起成后台作业：
+命令、探针或长时间任务用 `run_in_background: true`，作业完成时通知会来找你。轮询循环
+（`sleep N` + 探针）和重复的后台命令都是错的等待方式。
 
-- 条件可以是 file、command、process，或有界 delay；
-- scheduler 负责等待和内部轮询；
-- 不创建 job，也不发 completion notice；
-- 超时是结果，不是重试触发器。
-
-当 agent 确实卡在外部状态上，并且这次等待值得作为一个 tool call 展示时使用。
+理由：作业有 id、有增量输出、有进度行、有完成通知，也有 `job_kill`；一个独立等待工具
+只能给你「超时」这一个事实，还得自己再写一轮判断。
 
 ## `schedule_*`
 
@@ -37,7 +35,7 @@ Schedule 会产生真实的未来 turn，必须写停止条件；否则目标消
 
 | 需求                       | 使用                                     |
 | -------------------------- | ---------------------------------------- |
-| 有界等待文件/进程/状态     | `wait_for`                               |
+| 等待文件/进程/状态         | 起成后台作业，等 completion notice       |
 | 知道 job 何时结束          | 宿主 completion notice                   |
 | 发现 stalled/遗忘的 job    | `watchdog:job`                           |
 | 等待 child settlement      | `wait_agent`                             |

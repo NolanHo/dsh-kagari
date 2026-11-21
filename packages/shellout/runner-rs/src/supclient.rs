@@ -137,6 +137,25 @@ pub struct ListedJob {
     pub pid: Option<i64>,
 }
 
+/// Facts a caller needs after [`SupService::start`] returns.
+#[derive(Clone, Debug)]
+pub struct Started {
+    pub name: String,
+    pub host: Option<Host>,
+    pub carrier: &'static str,
+    pub timeout_ms: u64,
+    pub tmux: bool,
+}
+
+/// What [`SupService::begin`] resolved before the first read.
+struct Begun {
+    host: Option<Host>,
+    name: String,
+    carrier: &'static str,
+    timeout_ms: u64,
+    tmux: bool,
+}
+
 /// Installation cache, live run table, and the local artifact path.
 pub struct SupService {
     local_root: PathBuf,
@@ -175,7 +194,28 @@ impl SupService {
     /// @param request - validated host, command/script, cwd, deadline.
     /// @returns captured bytes and terminal facts.
     /// @throws Failure with a phase when installation, start, or read fails.
-    pub async fn run(&self, request: RunRequest) -> Result<RunResult, Failure> {
+    /// Start one run and return as soon as the target accepted it.
+    ///
+    /// Same validation and install-retry as {@link run}, minus the wait: a host
+    /// that wants to observe the run registers it as a job and polls
+    /// {@link read_increment}, so the RPC must not hold the connection for the
+    /// command's whole lifetime.
+    pub async fn start(&self, request: RunRequest) -> Result<Started, Failure> {
+        let begun = self.begin(&request).await?;
+        Ok(Started {
+            name: begun.name,
+            host: begun.host,
+            carrier: begun.carrier,
+            timeout_ms: begun.timeout_ms,
+            tmux: begun.tmux,
+        })
+    }
+
+    /// Validate, install the helper, and launch the supervisor.
+    ///
+    /// Split out of {@link run} so `supStart` can stop here: everything before
+    /// the first read is the start, and everything after it is waiting.
+    async fn begin(&self, request: &RunRequest) -> Result<Begun, Failure> {
         validate_name(&request.run_id).map_err(|error| Failure::new("start", error))?;
         if request.command.is_some() == request.script.is_some() {
             return Err(Failure::new(
@@ -183,8 +223,8 @@ impl SupService {
                 "exactly one of command or script is required",
             ));
         }
-        let script = match (request.script, request.command) {
-            (Some(script), None) => script,
+        let script = match (&request.script, &request.command) {
+            (Some(script), None) => script.clone(),
             (None, Some(command)) => format!("#!/bin/bash\n{command}"),
             _ => unreachable!("validated above"),
         };
@@ -230,7 +270,7 @@ impl SupService {
             )
             .await
         } else {
-            self.start(
+            self.launch(
                 host.as_ref(),
                 &name,
                 cwd.as_deref(),
@@ -259,7 +299,7 @@ impl SupService {
                     )
                     .await
                 } else {
-                    self.start(
+                    self.launch(
                         host.as_ref(),
                         &name,
                         cwd.as_deref(),
@@ -277,7 +317,26 @@ impl SupService {
             }
             return Err(error);
         }
-        if request.tmux {
+        Ok(Begun {
+            host,
+            name,
+            carrier,
+            timeout_ms,
+            tmux: request.tmux,
+        })
+    }
+
+    /// Start, then wait for one run to settle: the blocking path.
+    pub async fn run(&self, request: RunRequest) -> Result<RunResult, Failure> {
+        let begun = self.begin(&request).await?;
+        let Begun {
+            host,
+            name,
+            timeout_ms,
+            tmux,
+            ..
+        } = begun;
+        if tmux {
             // Tmux assembly is one merged pane stream plus the wrapper's rc;
             // there are no `jobs/` streams to read.
             let result = self.read_tmux(host.as_ref(), &name, timeout_ms).await;
@@ -349,6 +408,41 @@ impl SupService {
             });
         }
         Ok(jobs)
+    }
+
+    /// Read one stream from an offset, optionally waiting for bytes.
+    ///
+    /// Unlike {@link read_final} this keeps the job's own cursor: a caller that
+    /// polls a running job passes the offset it already consumed and receives
+    /// only the new bytes. A non-zero `waitMs` lets the target block until
+    /// something arrives, which is cheaper than polling in a tight loop.
+    pub async fn read_increment(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+        stream: &str,
+        offset: u64,
+        limit: usize,
+        wait_ms: u64,
+    ) -> Result<Vec<u8>, Failure> {
+        let limit = limit.max(1).to_string();
+        let wait = wait_ms.to_string();
+        let output = self
+            .invoke(
+                host,
+                &["read", name, stream, &offset.to_string(), &limit, &wait],
+                None,
+                CONTROL_TIMEOUT,
+            )
+            .await?;
+        if output.status.success() || output.status.code() == Some(10) {
+            Ok(output.stdout)
+        } else {
+            Err(Failure::new(
+                "read",
+                stderr_text(&output.stderr).unwrap_or_else(|| format!("reading {stream} failed")),
+            ))
+        }
     }
 
     /// Read the current bytes of one final stream.
@@ -622,7 +716,7 @@ impl SupService {
         Ok(())
     }
 
-    async fn start(
+    async fn launch(
         &self,
         host: Option<&Host>,
         name: &str,

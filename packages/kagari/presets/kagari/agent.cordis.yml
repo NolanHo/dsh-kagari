@@ -46,14 +46,16 @@
 
 # ── files and execution ─────────────────────────────────────────────────────
 
+# 中文：命令执行的唯一入口改成 kagari 自己的 `bash`。宿主的 tool-bash 关掉——
+# 它不写作业进度，而且按次抬高 `timeoutMs` 能绕开前景预算。新工具同名同参同结果形状，
+# 但预算写死 60 秒，并且每次调用都注册作业、自己写进度行。
 - id: tool-bash
   name: "@deepseek-ai/dsh-tool-bash"
+  disabled: true
+
+- id: kagari-bash
+  name: ./plugins/bash/index.js
   disabled: !!js process.platform === 'win32'
-  config:
-    # Foreground calls use the executor's direct local path; background calls
-    # still go through the durable runner. There is no timeout promotion: use
-    # run_in_background when durable execution is required.
-    promoteOnTimeout: false
 
 - id: tool-pwsh
   name: "@deepseek-ai/dsh-tool-pwsh"
@@ -263,6 +265,11 @@
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
+# 中文：远端 run 的收养。后台 shell 作业属于发起它的会话，而 run 活在目标机上；
+# 新会话开始时把属于自己的 run 重新登记成作业，已结束但没送达的直接结算。
+- id: kagari-shell-adopt
+  name: ./plugins/shell-adopt/index.js
+
 # The admission verdict is one service shared by the tool hook and the wait
 # probes. Provider and consumer must share one entry-local isolation realm: a
 # service published outside such a realm lands in the root realm, and the
@@ -276,10 +283,6 @@
     - id: kagari-admission
       name: ./plugins/admission/index.js
 
-    # wait_for: scheduler-owned waiting for external state (no job, no notice).
-    - id: kagari-wait
-      name: ./plugins/wait/index.js
-
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
   config:
@@ -287,8 +290,8 @@
     # 结算 notice 接替）；stalled 策略保留——它管的是一个永远结束不了的 turn，
     # 那正是守卫管不到的一类（守卫只管「还有 child 在跑时不许收工」）。
     job:
-      quietMs: 90000
-      durationMs: 600000
+      quietMs: 180000
+      deadlineMs: 600000
       attentionFloorMs: 600000
     stalled:
       stallMs: 900000

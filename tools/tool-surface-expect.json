@@ -1,5 +1,172 @@
 [
   {
+    "plugin": "kagari-bash",
+    "name": "bash",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "required": true,
+          "description": "The shell command to run."
+        },
+        "description": {
+          "type": "string",
+          "required": true,
+          "description": "A short (5-10 word) description of what this command does, for display."
+        },
+        "workdir": {
+          "type": "string",
+          "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
+        },
+        "timeoutMs": {
+          "type": "number",
+          "description": "Accepted for compatibility and ignored: the foreground budget is 60 seconds. Use `run_in_background` for longer work."
+        },
+        "run_in_background": {
+          "type": "boolean",
+          "description": "Run in the background and return a job id immediately. No timeout applies."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "required": true,
+              "const": "background"
+            },
+            "jobId": {
+              "type": "string",
+              "required": true
+            },
+            "cwd": {
+              "type": "string",
+              "required": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "required": true,
+              "const": "promoted"
+            },
+            "cwd": {
+              "type": "string",
+              "required": true
+            },
+            "jobId": {
+              "type": "string",
+              "required": true
+            },
+            "timeoutMs": {
+              "type": "number",
+              "required": true
+            },
+            "output": {
+              "type": "string",
+              "required": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "required": true,
+              "const": "foreground"
+            },
+            "cwd": {
+              "type": "string",
+              "required": true
+            },
+            "exitCode": {
+              "required": true,
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "required": true,
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timedOut": {
+              "type": "boolean",
+              "required": true
+            },
+            "aborted": {
+              "type": "boolean",
+              "required": true
+            },
+            "timeoutMs": {
+              "type": "number",
+              "required": true
+            },
+            "stdout": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": true,
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "required": true
+                },
+                "truncated": {
+                  "type": "boolean",
+                  "required": true
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "stderr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": true,
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "required": true
+                },
+                "truncated": {
+                  "type": "boolean",
+                  "required": true
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
     "plugin": "kagari-spawn",
     "name": "interrupt_agent",
     "parameters": {
@@ -650,410 +817,6 @@
               "stopReason": {
                 "type": "string"
               }
-            }
-          }
-        }
-      }
-    }
-  },
-  {
-    "plugin": "kagari-wait",
-    "name": "wait_for",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "condition": {
-          "description": "The external state to reach. Every stated clause must hold.",
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "path"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "file"
-                },
-                "path": {
-                  "type": "string",
-                  "description": "File path; a relative path resolves from the session working directory."
-                },
-                "exists": {
-                  "type": "boolean",
-                  "description": "Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains."
-                },
-                "minLines": {
-                  "type": "integer",
-                  "description": "Minimum completed-line count (newline characters, wc -l semantics)."
-                },
-                "contains": {
-                  "type": "string",
-                  "description": "Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding)."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "command"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "command"
-                },
-                "command": {
-                  "type": "string",
-                  "description": "Probe command, run through the host shell once per poll. With \"host\", this is the remote command: it is quoted as one argument, so nested escaping is unnecessary."
-                },
-                "host": {
-                  "type": "string",
-                  "description": "Run the probe over ssh on this host (\"host\" or \"user@host\"), with BatchMode and a 10s connect timeout. Admission judges the remote command, not the wrapper."
-                },
-                "expectExit": {
-                  "type": "integer",
-                  "description": "Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate."
-                },
-                "contains": {
-                  "type": "string",
-                  "description": "Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring's own leading/trailing whitespace stays a boundary: \" 200 \" matches a delimited 200, not the tail of \"HTTP 1200\". Prefer this over a regular expression."
-                },
-                "expectRegex": {
-                  "type": "string",
-                  "description": "Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "pid"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "pid"
-                },
-                "pid": {
-                  "type": "integer",
-                  "description": "Process id; satisfied when the process no longer exists."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "pattern"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "process"
-                },
-                "pattern": {
-                  "type": "string",
-                  "description": "Extended regular expression matched against each process command line (pgrep -f). Satisfied when no process matches. The probe excludes its own process chain, so a pattern that also matches the probe text does not satisfy itself."
-                },
-                "host": {
-                  "type": "string",
-                  "description": "Probe this host over ssh instead of the local machine."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "ms"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "sleep"
-                },
-                "ms": {
-                  "type": "integer",
-                  "description": "Scheduler-owned delay in milliseconds, bounded by the timeout."
-                }
-              }
-            }
-          ]
-        },
-        "producer": {
-          "description": "Preferred liveness declaration: the thing whose death makes further waiting pointless. Supply `{kind: \"process\", pattern}` or `{kind: \"pid\", pid}` for a process that must stay alive, or `{kind: \"command\", command}` where exit 0 means STILL ALIVE. `host` is inherited from `condition`, so a remote wait names the machine once. When the producer disappears the wait stops at once instead of burning the budget, reports `unlessMatched: true` (and `unlessLast`), and re-reads the condition once so state written just before the death still counts. A producer that cannot answer three times in a row stops the wait with `unlessUnanswered: true`. Mutually exclusive with `unless`, which declares the same exit condition with the opposite polarity.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "type": "string",
-              "enum": ["process", "pid", "command"]
-            },
-            "pattern": {
-              "type": "string"
-            },
-            "pid": {
-              "type": "integer"
-            },
-            "command": {
-              "type": "string"
-            },
-            "host": {
-              "type": "string"
-            }
-          },
-          "required": ["kind"]
-        },
-        "unless": {
-          "description": "Optional guard: a file, command, pid, or process condition checked after every poll in which `condition` is still unsatisfied. The guard stops the wait when it MATCHES, so a command guard must succeed when the producer is gone (a probe that still succeeds while the producer lives ends the wait at once). When the guard matches, the condition is re-read once with the budget left; only an answered, in-budget read that satisfies it makes the wait succeed (the producer may have written the state just before it died), and anything else reports `unlessMatched: true`. A condition satisfied in the same poll also wins. `sleep` is not a guard, and a `sleep` condition takes no guard because it has no polls. A command guard answers when it exits 0 or 1, or when it exits with the status declared in `expectExit`; a signal-death status is not an answer. A command guard whose probe fails to start, runs out of time, or answers none of those is a broken probe, not a negative. A broken probe proves nothing about the producer — it never counts as a match — and after three broken probes in a row the wait stops with `unlessUnanswered: true` instead of burning the remaining budget.",
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "path"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "file"
-                },
-                "path": {
-                  "type": "string",
-                  "description": "File path; a relative path resolves from the session working directory."
-                },
-                "exists": {
-                  "type": "boolean",
-                  "description": "Expected existence (default true). False waits for the path to disappear and cannot be combined with minLines/contains."
-                },
-                "minLines": {
-                  "type": "integer",
-                  "description": "Minimum completed-line count (newline characters, wc -l semantics)."
-                },
-                "contains": {
-                  "type": "string",
-                  "description": "Case-sensitive literal substring of the UTF-8-decoded file text (no whitespace folding)."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "command"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "command"
-                },
-                "command": {
-                  "type": "string",
-                  "description": "Probe command, run through the host shell once per poll. With \"host\", this is the remote command: it is quoted as one argument, so nested escaping is unnecessary."
-                },
-                "host": {
-                  "type": "string",
-                  "description": "Run the probe over ssh on this host (\"host\" or \"user@host\"), with BatchMode and a 10s connect timeout. Admission judges the remote command, not the wrapper."
-                },
-                "expectExit": {
-                  "type": "integer",
-                  "description": "Expected exit code. Every stated clause must hold; with no clause, exit code 0 is the whole predicate."
-                },
-                "contains": {
-                  "type": "string",
-                  "description": "Case-sensitive literal substring of stdout; whitespace runs (including newlines) become one space in both, so a segment spanning a line break matches. The substring's own leading/trailing whitespace stays a boundary: \" 200 \" matches a delimited 200, not the tail of \"HTTP 1200\". Prefer this over a regular expression."
-                },
-                "expectRegex": {
-                  "type": "string",
-                  "description": "Regular expression matched against stdout as printed or with its trailing whitespace trimmed; line breaks inside the text stay, so `.` does not cross one unless the pattern opts in with the `s` flag. Either match satisfies it. Use it for alternatives, not for simple literals."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "pid"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "pid"
-                },
-                "pid": {
-                  "type": "integer",
-                  "description": "Process id; satisfied when the process no longer exists."
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["kind", "pattern"],
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "const": "process"
-                },
-                "pattern": {
-                  "type": "string",
-                  "description": "Extended regular expression matched against each process command line (pgrep -f). Satisfied when no process matches. The probe excludes its own process chain, so a pattern that also matches the probe text does not satisfy itself."
-                },
-                "host": {
-                  "type": "string",
-                  "description": "Probe this host over ssh instead of the local machine."
-                }
-              }
-            }
-          ]
-        },
-        "timeout_ms": {
-          "type": "integer",
-          "description": "Maximum wait in milliseconds (default 60000, maximum 60000; a larger value is rejected, not truncated)."
-        },
-        "interval_ms": {
-          "type": "integer",
-          "description": "Poll interval in milliseconds (default 5000, minimum 250, capped at 60000)."
-        }
-      },
-      "required": ["condition"]
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "satisfied",
-        "kind",
-        "waitedMs",
-        "attempts",
-        "timedOut",
-        "aborted",
-        "unlessMatched",
-        "unlessUnanswered",
-        "last"
-      ],
-      "properties": {
-        "satisfied": {
-          "type": "boolean"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "waitedMs": {
-          "type": "integer"
-        },
-        "attempts": {
-          "type": "integer"
-        },
-        "timedOut": {
-          "type": "boolean"
-        },
-        "aborted": {
-          "type": "boolean"
-        },
-        "unlessMatched": {
-          "type": "boolean"
-        },
-        "unlessUnanswered": {
-          "type": "boolean"
-        },
-        "last": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "path": {
-              "type": "string"
-            },
-            "exists": {
-              "type": "boolean"
-            },
-            "lineCount": {
-              "type": "integer"
-            },
-            "bytes": {
-              "type": "integer"
-            },
-            "truncated": {
-              "type": "boolean"
-            },
-            "exitCode": {
-              "oneOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "signal": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "stdoutTail": {
-              "type": "string"
-            },
-            "stderrTail": {
-              "type": "string"
-            },
-            "pid": {
-              "type": "integer"
-            },
-            "alive": {
-              "type": "boolean"
-            },
-            "ms": {
-              "type": "integer"
-            }
-          }
-        },
-        "unlessLast": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "path": {
-              "type": "string"
-            },
-            "exists": {
-              "type": "boolean"
-            },
-            "lineCount": {
-              "type": "integer"
-            },
-            "bytes": {
-              "type": "integer"
-            },
-            "truncated": {
-              "type": "boolean"
-            },
-            "exitCode": {
-              "oneOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "signal": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "stdoutTail": {
-              "type": "string"
-            },
-            "stderrTail": {
-              "type": "string"
-            },
-            "pid": {
-              "type": "integer"
-            },
-            "alive": {
-              "type": "boolean"
-            },
-            "ms": {
-              "type": "integer"
             }
           }
         }

@@ -156,7 +156,7 @@ test("states the wait caps before the model asks", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
   assert.match(text, /Wait limits:/i);
-  assert.match(text, /`wait_for` and `job_output\(wait: true\)` cap at 60000ms/i);
+  assert.match(text, /`job_output\(wait: true\)` caps at 60000ms/i);
   assert.match(text, /`wait_agent` defaults to 300000ms/i);
   assert.match(text, /caps at 3600000ms/i);
   assert.doesNotMatch(text, /10-minute timeout/i);
@@ -177,4 +177,14 @@ test("wait posture is advisory and switches with waitByDefault", () => {
   assert.match(async, /reserve `wait_agent` for the next step that truly depends on that child/i);
   setWaitByDefault(true);
   assert.equal(section().text(), disciplineText(true));
+});
+
+test("states the fixed foreground budget and its two consequences", () => {
+  const text = disciplineText();
+  assert.match(text, /foreground budget is 60 seconds and cannot be raised/);
+  assert.match(text, /`timeoutMs` is\s+ignored/);
+  assert.match(text, /result says `promoted`: that is your own mistake/);
+  assert.match(text, /Do not wrap commands in `timeout`/);
+  assert.doesNotMatch(text, /promotion warning is a fallback/);
+  assert.doesNotMatch(text, /Raise the limit on purpose/);
 });

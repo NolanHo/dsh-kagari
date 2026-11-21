@@ -78,7 +78,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
 | ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-constitution` + `kagari-discipline` + `delegation.waitByDefault`    |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`wait_for`、admission                                             |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                |
 | 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
 | 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
 
@@ -107,7 +107,6 @@ flowchart TB
 | `wait_agent`      | 阻塞到任一目标结束，每个 child 一行状态（`done` / `timed_out` / `not_started` / `ended_earlier` / `unconfirmed`）；不回原文 |
 | `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                                        |
 | `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                               |
-| `wait_for`        | 调度器负责的外部状态等待：`file` / `command` / `pid` / `sleep`，内部轮询，不建 job、不发通知；超时是结果不是错误            |
 
 子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
 
@@ -131,7 +130,7 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 ## 调度准则
 
 - **异步优先**：派完继续做不依赖它的事；真依赖结果时才 `wait_agent` / `job_output`。
-- **不轮询**：外部状态交给 `wait_for`；`sleep N` + 探针循环、重复后台命令都是错的等待方式。
+- **不轮询**：要等外部状态就把它起成后台作业，等 completion notice；`sleep N` + 探针循环、重复后台命令都是错的等待方式。
 - **按事实交付**：子会话的原文就是事实；不把别的 agent 的结论当成自己的观察。
 - **派活用五段 brief**：`GLOBAL GOAL / ACCEPTANCE / CONSTRAINTS / SCOPE / INTERACTION`；歧义、与全局目标冲突或需要扩大范围时，用 `send_message` 报 `QUESTION:` / `CONFLICT:`，不静默猜。
 - **独立才并行**：先经你手塑形的结果没有价值——测试先行、子代理审查、调研侦察永远单独跑；不同模块的编写可以与自己并行。
@@ -140,11 +139,11 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`subagent` 仍立即返回，`wait_agent` 仍是显式调用。
 
-长等待工具在 Web 里显示 elapsed：`wait_for` / `wait_agent` 由 KAGARI client toolview 渲染为标准工具行（前置图标，结果在行内展开），`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
+长等待工具在 Web 里显示 elapsed：`wait_agent` 由 KAGARI client toolview 渲染为标准工具行（前置图标，结果在行内展开），`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
 
 Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter 发送；两者不再分别对应 steer 和 follow，发送按钮与 Cmd/Ctrl+Enter 走同一条默认 follow（排队）路径。需要 steer 时在排队消息行上手动点插话发送。移动端的 GoalBar 收起时只保留阶段、轮次和动作，目标正文通过现有 chevron 展开，不再把操作挤到第二行。
 
-`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_for` 的默认和上限同为 60000ms；`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms。两者超过上限都会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
+`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
 
@@ -154,7 +153,7 @@ DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注�
 
 - KAGARI 负责子会话生命周期、结算送达和结果收割。
 - Team 负责任务的 owner、依赖、状态和共享视图。
-- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `wait_agent` / `wait_for`。
+- Team 的 `complete` 不是 KAGARI 的 settlement：它不会唤醒 owner，也不会结束 `wait_agent`。
 - Team 假设成员共享工作目录；KAGARI 允许不同 `cwd` 或 AgentPort 远端会话，`writeScopes` 仍只是提示，不是文件锁。
 - `worklog.md` 仍是 append-only 的长期审计；任务板是实时协调视图，不替代 worklog。
 - compaction 会通过 `kagari-team-compaction` 把 active tasks 注入摘要；压缩后仍应调用 `team_task_list` 读取最新 revision。

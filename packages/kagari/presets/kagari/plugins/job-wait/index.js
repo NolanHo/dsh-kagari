@@ -8,9 +8,8 @@
  * names the cap, so the model retries with a value the host will honor.
  *
  * A wait that does run reports the job's own runtime once it is long enough to
- * matter. `wait_for` already reports its own `waitedMs`; this note is about the
- * job, not the wait: a job started long before the read still ran for that
- * long.
+ * matter. This note is about the job, not the wait: a job started long before
+ * the read still ran for that long.
  */
 
 /** Wait cap used when the preset does not configure one. Matches the host default. */

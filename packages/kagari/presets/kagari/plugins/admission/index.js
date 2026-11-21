@@ -15,12 +15,11 @@
  * wording. The native wait deadline remains the executor default (120s); the
  * preset cannot make it one minute without shadowing bash.
  *
- * The compiled rules are also published as the `kagariAdmission` service, so
- * kagari-owned probes that run commands outside the bash tool (`wait_for`
- * command conditions) apply the same judgement the tool hook applies. Provider
- * and consumer share one entry-local isolation realm: a service published
- * outside such a realm lands in the root realm, and the agent-preset registry
- * refuses to mount the whole preset.
+ * The compiled rules are also published as the `kagariAdmission` service, so a
+ * kagari-owned probe that runs a command outside the bash tool applies the same
+ * judgement the tool hook applies. Provider and consumer share one entry-local
+ * isolation realm: a service published outside such a realm lands in the root
+ * realm, and the agent-preset registry refuses to mount the whole preset.
  */
 
 export const name = "kagari-admission";
@@ -93,7 +92,7 @@ const DEFAULT_RULES = [
     policy: "held",
     reason:
       "a long silent sleep is indistinguishable from a hung command; " +
-      "use wait_for for a remote state, or run_in_background + job_output when the wait itself must be watchable",
+      "start it as a background job when the wait itself must be watchable",
   },
   {
     id: "pipe-to-shell",
@@ -261,8 +260,8 @@ export function apply(ctx, config = {}) {
   /** jobId -> held record. */
   const held = new Map();
 
-  // `wait_for` command probes run outside the bash tool, so the tool hook never
-  // sees them; this service gives them the same rules and the same verdict.
+  // A kagari-owned probe runs outside the bash tool, so the tool hook never
+  // sees it; this service gives it the same rules and the same verdict.
   ctx.provide(
     "kagariAdmission",
     Object.freeze({

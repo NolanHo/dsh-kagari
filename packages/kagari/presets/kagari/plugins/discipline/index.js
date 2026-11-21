@@ -41,10 +41,10 @@ const TEXT = [
   // - 猜测前先升级：任务含糊、与 GLOBAL GOAL 冲突、或会超出 SCOPE 时，用 send_message
   //   向创建你的 session 报告 QUESTION: 或 CONFLICT:，等待回复后再继续。发送不会结束 turn；
   //   不要静默猜测，也不要自行扩大范围。
-  // - 长预算前先试等待：先调用 wait_for 约 20s 并读取 last；本地生产者优先 {kind:"pid"}，
-  //   远程生产者用其自己写入的终止信号：kill -0 无法区分“已消失”和 EPERM。
-  // - 等待上限是一分钟：wait_for 与 job_output(wait: true) 的默认和上限都是 60000ms；
-  //   不要请求更大的 timeout；可能更久的工作继续做别的，稍后收集 job 或 child。
+  // - 等待上限是一分钟：job_output(wait: true) 的默认和上限都是 60000ms；不要请求更大的
+  //   timeout；可能更久的工作继续做别的，稍后收集 job 或 child。
+  // - 没有通用的「等外部状态」工具：要等文件、进程或命令，就把它起成后台作业，
+  //   让作业的完成通知来找你。
   // - 输出是证据：read 或 notice 带有 child 自己的输出——引用它；不要把另一个 agent 的结论
   //   复述成自己的观察。
   // - backpressure 正常：发往 dormant session 的消息会排队；delivery receipt 不是回答。
@@ -74,15 +74,13 @@ const TEXT = [
   "  report `QUESTION:` or `CONFLICT:` to the session that spawned you with",
   "  `send_message`, then wait for its reply before continuing. Sending does not",
   "  end your turn; do not silently guess and do not widen the scope yourself.",
-  "- **Dry-run a wait before a long budget:** call `wait_for` once with ~20s",
-  "  and read `last` — a probe that cannot work shows up in seconds instead of at",
-  '  the end of the timeout. Prefer `{kind: "pid"}` for a local producer,',
-  "  and a terminal signal the producer writes itself for a remote one: `kill -0`",
-  '  cannot tell "gone" from EPERM.',
-  "- **Wait limits:** `wait_for` and `job_output(wait: true)` cap at 60000ms;",
+  "- **Wait limits:** `job_output(wait: true)` caps at 60000ms;",
   "  `wait_agent` defaults to 300000ms, raises anything shorter to that floor, and",
   "  caps at 3600000ms. Do not exceed either cap; if the work can take longer,",
   "  keep working and collect the job or child later.",
+  "- **There is no generic wait-for-external-state tool.** To wait on a file, a",
+  "  process, or a command, start that work as a background job and let its",
+  "  completion notice find you; do not poll.",
   "- **Output is evidence:** a read or a notice carries the child's own output —",
   "  quote it; never restate another agent's conclusion as your observation.",
   "- **Backpressure is normal:** messages to a dormant session queue. A delivery",
@@ -94,7 +92,10 @@ const TEXT = [
   // 中文：后台工作。
   // - job 用于有限任务（build、test、batch、training）。
   // - 运行前判断：可能超过约 60s 的就算长时间——build、测试套件、下载、训练；提前判断。
-  //   promotion warning 只是兜底，不是计划。
+  //   前景预算是 60 秒且不可按次抬高；更长的活从一开始就用 run_in_background。
+  // - 不要在命令里自己写 `timeout N … | tail`：它和预算打架，而且管道会把退出码换成
+  //   tail 的，真正的失败变成静默。
+  // - 被转后台（promoted）是调用方的失误：立刻 job_output 收割或 job_kill，不要放着。
   // - 用 expect 声明预期；默认 10m / 90s；即使工作运行数小时，首次查看也不晚于 10m。
   // - 长观察任务不要靠 job 一直等：用 schedule_create 定期唤醒检查，任务完成后
   //   用 schedule_edit 暂停或删除；job 的完成通知仍然负责终态。
@@ -110,16 +111,23 @@ const TEXT = [
   "",
   "- Jobs are for finite tasks (builds, tests, batch jobs, training runs).",
   "- **Judge before you run.** Anything plausibly past ~60s counts as long: a",
-  "  build, a test suite, a download, a training run — decide up front. The",
-  "  promotion warning is a fallback, not a plan.",
+  "  build, a test suite, a download, a training run — decide up front and pass",
+  "  `run_in_background: true` from the start.",
+  "- The foreground budget is 60 seconds and cannot be raised (`timeoutMs` is",
+  "  ignored). A command that is still running at the budget is kept as a job",
+  "  and the result says `promoted`: that is your own mistake, so collect it with",
+  "  `job_output` or stop it with `job_kill` at once instead of leaving it.",
+  "- **Do not wrap commands in `timeout`.** It competes with the budget, and a",
+  "  pipe (`timeout 300 cmd | tail`) replaces the exit status with the pager's,",
+  "  so a deadline reads as success.",
   "- **Declare what you expect** with `expect`; defaults are 10m / 90s, and the first look is",
   "  never later than 10m even when the work runs for hours.",
   "- **Long observation is scheduled, not a stuck job.** Use `schedule_create`",
   "  to wake periodically and inspect; pause or delete the schedule when done.",
   "  The job's own completion notice still owns the final state.",
   "- **A timeout is a fact, not a retry trigger.** The command was cut at the",
-  "  limit. Raise the limit on purpose or move the work into a job; re-running",
-  "  the same command the same way just spends the same timeout again.",
+  "  limit. Move the work into a job; re-running the same command the same way",
+  "  just spends the same time again.",
   "- Long-lived services (dev servers, watchers) run detached via tmux or the",
   "  host service manager; they do not belong in the job registry.",
   "- Admission may hold a command before execution. The result carries the",

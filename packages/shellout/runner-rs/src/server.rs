@@ -254,6 +254,8 @@ async fn dispatch(
             let started_at = epoch_millis();
             if let Some(store) = store.as_ref() {
                 let _ = store.save_sup_run(SupRunRow {
+                    owner: String::new(),
+                    job_ref: String::new(),
                     id: run_id.clone(),
                     host,
                     host_json,
@@ -324,6 +326,283 @@ async fn dispatch(
                     }
                     sup_error_reply(id, failure)
                 }
+            }
+        }
+        "supStart" => {
+            let Some(sup) = config.sup.clone() else {
+                return error_reply(id, "sup", "host execution is not configured");
+            };
+            let request: RunRequest = match serde_json::from_value(envelope.payload.clone()) {
+                Ok(request) => request,
+                Err(error) => return error_reply(id, "sup", &format!("bad supStart: {error}")),
+            };
+            let owner = envelope
+                .payload
+                .get("owner")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let job_ref = envelope
+                .payload
+                .get("jobRef")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let run_id = request.run_id.clone();
+            let host_label = request
+                .host
+                .as_ref()
+                .map(|host| host.target.clone())
+                .unwrap_or_else(|| "local".to_string());
+            let host_json = request
+                .host
+                .as_ref()
+                .and_then(|host| serde_json::to_string(host).ok())
+                .unwrap_or_default();
+            let command = request
+                .command
+                .clone()
+                .or_else(|| request.script.clone())
+                .unwrap_or_default();
+            let started = match sup.start(request).await {
+                Ok(started) => started,
+                Err(failure) => return sup_error_reply(id, failure),
+            };
+            if let Some(store) = config.store.clone() {
+                let _ = store.save_sup_run(SupRunRow {
+                    id: run_id.clone(),
+                    host: host_label,
+                    host_json,
+                    carrier: started.carrier.to_string(),
+                    cmd: command,
+                    cwd: None,
+                    root: String::new(),
+                    pid: None,
+                    start_ticks: None,
+                    out_offset: 0,
+                    err_offset: 0,
+                    started_at: epoch_millis(),
+                    finished_at: None,
+                    state: "running".to_string(),
+                    exit_code: None,
+                    signal: None,
+                    timed_out: false,
+                    keep: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    owner,
+                    job_ref,
+                });
+            }
+            reply(
+                id,
+                "supStart",
+                json!({
+                    "runId": run_id,
+                    "state": "running",
+                    "carrier": started.carrier,
+                    "tmux": started.tmux,
+                    "timeoutMs": started.timeout_ms,
+                }),
+            )
+        }
+        "supRead" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let run_id = envelope
+                .payload
+                .get("runId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if run_id.is_empty() {
+                return error_reply(id, "sup", "bad supRead: runId is required");
+            }
+            let since_out = envelope
+                .payload
+                .get("sinceOut")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let since_err = envelope
+                .payload
+                .get("sinceErr")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let limit = envelope
+                .payload
+                .get("limitBytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_READ_LIMIT) as usize;
+            let wait_ms = envelope
+                .payload
+                .get("waitMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let row = match store.sup_get(run_id) {
+                Ok(Some(row)) => row,
+                Ok(None) => return error_reply(id, "sup", "unknown runId"),
+                Err(error) => return error_reply(id, "store", &error),
+            };
+            let terminal = matches!(row.state.as_str(), "exited" | "killed" | "lost");
+            // A settled row answers from the index alone: no target is touched,
+            // so a completion read costs nothing.
+            let (stdout, stderr, alive, pid, settled) = if terminal {
+                let out = slice_from(&row.stdout, since_out, limit);
+                let err = slice_from(&row.stderr, since_err, limit);
+                (out, err, false, row.pid, None)
+            } else {
+                let Some(sup) = config.sup.clone() else {
+                    return error_reply(id, "sup", "host execution is not configured");
+                };
+                let host = match serde_json::from_str::<crate::supclient::Host>(&row.host_json) {
+                    Ok(host) => Some(host),
+                    Err(_) if row.host_json.is_empty() => None,
+                    Err(error) => {
+                        return error_reply(id, "sup", &format!("invalid host entry: {error}"))
+                    }
+                };
+                let out = match sup
+                    .read_increment(host.as_ref(), run_id, "stdout", since_out, limit, wait_ms)
+                    .await
+                {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(failure) => return sup_error_reply(id, failure),
+                };
+                let err = match sup
+                    .read_increment(host.as_ref(), run_id, "stderr", since_err, limit, 0)
+                    .await
+                {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                    Err(failure) => return sup_error_reply(id, failure),
+                };
+                let listed = sup
+                    .list_all(host.as_ref())
+                    .await
+                    .ok()
+                    .and_then(|jobs| jobs.into_iter().find(|job| job.name == run_id));
+                let alive = listed.as_ref().map(|job| job.alive).unwrap_or(true);
+                let pid = listed.as_ref().and_then(|job| job.pid).or(row.pid);
+                // The target -- not this index -- knows a run finished: the
+                // blocking path persists that fact when its read returns, and
+                // a polling host has no such read. Capture the full streams
+                // once and settle the row, so every later read is index-only.
+                let settled = match listed.as_ref() {
+                    Some(job) if is_settled(&job.state) => {
+                        let full_out = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stdout",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default();
+                        let full_err = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stderr",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default();
+                        let (code, signal) = parse_rc(job.rc.as_deref());
+                        let settled_state = settle_state(&job.state, signal.as_deref());
+                        let _ = store.sup_finish(
+                            run_id,
+                            settled_state,
+                            code,
+                            signal.as_deref(),
+                            job.timed_out,
+                            &full_out,
+                            &full_err,
+                            epoch_millis(),
+                        );
+                        Some((settled_state.to_string(), code, signal, job.timed_out))
+                    }
+                    _ => None,
+                };
+                (out, err, alive, pid, settled)
+            };
+            let next_out = since_out + stdout.len() as u64;
+            let next_err = since_err + stderr.len() as u64;
+            if !terminal {
+                let _ = store.update_sup_offsets(run_id, next_out as i64, next_err as i64);
+            }
+            let (state, exit_code, signal, timed_out) = match settled {
+                Some((state, code, signal, timed_out)) => (state, code, signal, timed_out),
+                None => (
+                    row.state.clone(),
+                    row.exit_code,
+                    row.signal.clone(),
+                    row.timed_out,
+                ),
+            };
+            reply(
+                id,
+                "supRead",
+                json!({
+                    "state": state,
+                    "exitCode": exit_code,
+                    "signal": signal,
+                    "timedOut": timed_out,
+                    "alive": alive,
+                    "pid": pid,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "nextOut": next_out,
+                    "nextErr": next_err,
+                    "truncated": stdout.len() >= limit || stderr.len() >= limit,
+                }),
+            )
+        }
+        "supList" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let owner = envelope.payload.get("owner").and_then(Value::as_str);
+            let live_only = envelope
+                .payload
+                .get("state")
+                .and_then(Value::as_str)
+                .map(|value| value == "running")
+                .unwrap_or(false);
+            match store.sup_list(owner, live_only) {
+                Ok(rows) => reply(
+                    id,
+                    "supList",
+                    json!({ "runs": rows.iter().map(sup_run_json).collect::<Vec<_>>() }),
+                ),
+                Err(error) => error_reply(id, "store", &error),
+            }
+        }
+        "supClaim" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let run_id = envelope
+                .payload
+                .get("runId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if run_id.is_empty() {
+                return error_reply(id, "sup", "bad supClaim: runId is required");
+            }
+            let owner = envelope
+                .payload
+                .get("owner")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let job_ref = envelope
+                .payload
+                .get("jobRef")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match store.sup_claim(run_id, owner, job_ref) {
+                Ok(claimed) => reply(id, "supClaim", json!({ "claimed": claimed })),
+                Err(error) => error_reply(id, "store", &error),
             }
         }
         "supKill" => {
@@ -502,6 +781,79 @@ fn epoch_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// Model-facing projection of one supervisor-plane row.
+///
+/// The field names match the hub's history summaries so a host that already
+/// renders those cards needs no new case; `owner` and `jobRef` are the
+/// caller's own opaque strings, echoed back for the adoption pass.
+fn sup_run_json(row: &crate::store::SupRunRow) -> Value {
+    json!({
+        "id": row.id,
+        "command": row.cmd,
+        "cwd": row.cwd,
+        "host": row.host,
+        "carrier": row.carrier,
+        "state": row.state,
+        "exitCode": row.exit_code,
+        "signal": row.signal,
+        "timedOut": row.timed_out,
+        "pid": row.pid,
+        "startedAtMs": row.started_at,
+        "finishedAtMs": row.finished_at,
+        "outOffset": row.out_offset,
+        "errOffset": row.err_offset,
+        "owner": row.owner,
+        "jobRef": row.job_ref,
+    })
+}
+
+/// Whether the supervisor reports a run as finished.
+///
+/// The target's vocabulary is `starting | running | settled | failed`; the
+/// index's is `starting | running | exited | killed | lost`, so the two must be
+/// translated in one place instead of compared directly.
+fn is_settled(state: &str) -> bool {
+    matches!(state, "settled" | "failed")
+}
+
+/// Map a finished supervisor state onto the index's terminal state.
+fn settle_state(state: &str, signal: Option<&str>) -> &'static str {
+    match state {
+        "settled" if signal.is_some() => "killed",
+        "settled" => "exited",
+        _ => "lost",
+    }
+}
+
+/// Interpret a supervisor `rc` value as an exit code or a signal name.
+///
+/// `sup` records `signal:TERM` for a signalled death and a bare number
+/// otherwise, so one place decides what that means.
+fn parse_rc(rc: Option<&str>) -> (Option<i64>, Option<String>) {
+    match rc {
+        None => (None, None),
+        Some(value) => match value.strip_prefix("signal:") {
+            Some(name) => (None, Some(name.to_string())),
+            None => (value.parse::<i64>().ok(), None),
+        },
+    }
+}
+
+/// Default per-call byte budget for one `supRead` stream.
+const DEFAULT_READ_LIMIT: u64 = 256 * 1024;
+
+/// Take at most `limit` bytes of `text` starting at byte offset `since`.
+///
+/// Cached output is a UTF-8 string while the caller's cursor is a byte offset:
+/// slice the bytes and repair a split code point instead of panicking on a
+/// non-boundary index.
+fn slice_from(text: &str, since: u64, limit: usize) -> String {
+    let bytes = text.as_bytes();
+    let start = (since as usize).min(bytes.len());
+    let end = start.saturating_add(limit).min(bytes.len());
+    String::from_utf8_lossy(&bytes[start..end]).into_owned()
+}
+
 fn sup_error_reply(id: u64, failure: crate::supclient::Failure) -> Value {
     let mut payload = json!({
         "code": "sup",
@@ -560,6 +912,146 @@ mod tests {
     fn request(kind: &str, method: &str, payload: Value) -> Envelope {
         serde_json::from_value(json!({"id": 9, "kind": kind, "method": method, "payload": payload}))
             .unwrap()
+    }
+
+    /// A store at a unique temporary path, so each test owns its history.
+    fn temp_store(tag: &str) -> std::sync::Arc<crate::store::Store> {
+        let path = std::env::temp_dir().join(format!(
+            "dsh-supread-{tag}-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::sync::Arc::new(crate::store::Store::open(&path).unwrap())
+    }
+
+    #[tokio::test]
+    async fn sup_read_answers_a_settled_row_without_touching_a_target() {
+        let store = temp_store("settled");
+        store
+            .save_sup_run(crate::store::SupRunRow {
+                id: "run-1".to_string(),
+                host: "local".to_string(),
+                host_json: String::new(),
+                carrier: "sup".to_string(),
+                cmd: "echo hi".to_string(),
+                cwd: None,
+                root: "/tmp".to_string(),
+                pid: Some(7),
+                start_ticks: None,
+                out_offset: 0,
+                err_offset: 0,
+                started_at: 1_000,
+                finished_at: None,
+                state: "running".to_string(),
+                exit_code: None,
+                signal: None,
+                timed_out: false,
+                keep: false,
+                stdout: String::new(),
+                stderr: String::new(),
+                owner: "session-a".to_string(),
+                job_ref: "bash-1".to_string(),
+            })
+            .unwrap();
+        store
+            .sup_finish(
+                "run-1",
+                "exited",
+                Some(0),
+                None,
+                false,
+                "hello world",
+                "warn",
+                2_000,
+            )
+            .unwrap();
+
+        let mut boot = None;
+        let mut observer = false;
+        let mut cap = 8192;
+        let mut config = config();
+        config.store = Some(store);
+        dispatch(
+            request(
+                "req",
+                "hello",
+                json!({"protocol": "2.0", "clientBuild": "test", "bootId": "test"}),
+            ),
+            &Registry::new(8, std::time::Duration::from_secs(10)),
+            &config,
+            &mut boot,
+            &mut observer,
+            &mut cap,
+        )
+        .await;
+        let response = dispatch(
+            request("req", "supRead", json!({"runId": "run-1", "sinceOut": 6})),
+            &Registry::new(8, std::time::Duration::from_secs(10)),
+            &config,
+            &mut boot,
+            &mut observer,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(response["kind"], "res");
+        let payload = &response["payload"];
+        assert_eq!(payload["state"], "exited");
+        assert_eq!(payload["exitCode"], 0);
+        assert_eq!(payload["stdout"], "world");
+        assert_eq!(payload["stderr"], "warn");
+        assert_eq!(payload["nextOut"], 11);
+        assert_eq!(payload["alive"], false);
+    }
+
+    #[tokio::test]
+    async fn sup_read_rejects_an_unknown_run_and_a_missing_store() {
+        let mut boot = None;
+        let mut observer = false;
+        let mut cap = 8192;
+        let bare = config();
+        dispatch(
+            request(
+                "req",
+                "hello",
+                json!({"protocol": "2.0", "clientBuild": "test", "bootId": "test"}),
+            ),
+            &Registry::new(8, std::time::Duration::from_secs(10)),
+            &bare,
+            &mut boot,
+            &mut observer,
+            &mut cap,
+        )
+        .await;
+        let response = dispatch(
+            request("req", "supRead", json!({"runId": "run-1"})),
+            &Registry::new(8, std::time::Duration::from_secs(10)),
+            &bare,
+            &mut boot,
+            &mut observer,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(response["kind"], "err");
+
+        let mut with_store = config();
+        with_store.store = Some(temp_store("unknown"));
+        let response = dispatch(
+            request("req", "supRead", json!({"runId": "run-1"})),
+            &Registry::new(8, std::time::Duration::from_secs(10)),
+            &with_store,
+            &mut boot,
+            &mut observer,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(response["kind"], "err");
+        assert!(response["payload"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown runId"));
     }
 
     #[tokio::test]

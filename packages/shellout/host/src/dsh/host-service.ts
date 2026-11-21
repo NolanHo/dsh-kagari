@@ -7,9 +7,24 @@
  */
 import { randomUUID } from "node:crypto";
 
-import type { SupKillResponse, SupRunRequest, SupRunResponse } from "dsh-shellout-protocol";
+import type {
+  SupClaimRequest,
+  SupClaimResponse,
+  SupKillResponse,
+  SupListRequest,
+  SupListResponse,
+  SupReadRequest,
+  SupReadResponse,
+  SupRunRequest,
+  SupRunResponse,
+  SupRunRow,
+  SupStartRequest,
+  SupStartResponse,
+} from "dsh-shellout-protocol";
+import type { SupHost } from "dsh-shellout-protocol";
+
 import type { ShelloutClient } from "../core/client.js";
-import { resolveHost, sshWordsFor, splitTarget, type Hosts } from "./hosts.js";
+import { resolveHost, sshWordsFor, splitTarget, type HostEntry, type Hosts } from "./hosts.js";
 import { aliasesFromSshConfig } from "./ssh-aliases.js";
 import type { ResolvedShelloutConfig } from "./provider.js";
 
@@ -26,6 +41,24 @@ export interface ShelloutHostsOptions {
  * A tool call holds one `supRun` request; cancellation is sent on a second
  * connection so it is never queued behind the request it is cancelling.
  */
+/**
+ * Host wire object for one resolved entry.
+ *
+ * Built once here so `runOn` and `startOn` cannot drift apart: both send the
+ * same target, ssh words, root, and cwd, and a field the profile omits stays
+ * omitted on the wire.
+ * @param entry - the resolved host from `entryFor`.
+ * @returns the wire host for a `sup*` payload.
+ */
+function hostPayload(entry: HostEntry): SupHost {
+  return {
+    target: splitTarget(entry.target).destination,
+    ssh: sshWordsFor(entry),
+    ...(entry.root === undefined ? {} : { root: entry.root }),
+    ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+  };
+}
+
 export class ShelloutHosts {
   private sshAliases: readonly string[];
   private closed = false;
@@ -88,12 +121,7 @@ export class ShelloutHosts {
     const runId = request.runId ?? randomUUID();
     const payload: SupRunRequest = {
       runId,
-      host: {
-        target: splitTarget(entry.target).destination,
-        ssh: sshWordsFor(entry),
-        ...(entry.root === undefined ? {} : { root: entry.root }),
-        ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
-      },
+      host: hostPayload(entry),
       ...(request.command === undefined ? {} : { command: request.command }),
       ...(request.script === undefined ? {} : { script: request.script }),
       ...(request.args === undefined ? {} : { args: request.args }),
@@ -102,6 +130,80 @@ export class ShelloutHosts {
       ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
     };
     return await client.request<SupRunResponse>("supRun", payload);
+  }
+
+  /**
+   * Start one command without waiting for it.
+   *
+   * The blocking `runOn` path stays for callers that want the result now; this
+   * one exists so a host can register a job and poll {@link readRun} instead of
+   * holding the connection for the command's whole lifetime.
+   * @param alias - configured host.
+   * @param request - command or script, args, cwd, deadline and carrier.
+   * @param meta - owner session id and the claiming job id.
+   * @returns the run id and the facts needed to render it.
+   */
+  async startOn(
+    alias: string,
+    request: Omit<SupRunRequest, "host" | "cwd"> & { readonly cwd?: string },
+    meta: { readonly owner?: string; readonly jobRef?: string } = {},
+  ): Promise<SupStartResponse> {
+    if (this.closed) throw new Error("shellout: host service is closed");
+    const client = this.supClient;
+    if (client === undefined) {
+      throw new Error("shellout: the host execution service is not connected");
+    }
+    const entry = this.entryFor(alias);
+    const payload: SupStartRequest = {
+      runId: request.runId ?? randomUUID(),
+      host: hostPayload(entry),
+      ...(request.command === undefined ? {} : { command: request.command }),
+      ...(request.script === undefined ? {} : { script: request.script }),
+      ...(request.args === undefined ? {} : { args: request.args }),
+      ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+      timeoutMs: request.timeoutMs,
+      ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
+      ...(meta.owner === undefined ? {} : { owner: meta.owner }),
+      ...(meta.jobRef === undefined ? {} : { jobRef: meta.jobRef }),
+    };
+    return await client.request<SupStartResponse>("supStart", payload);
+  }
+
+  /**
+   * Read one run's new output from a caller-held cursor.
+   * @param request - run id, cursors, byte budget and how long to wait for bytes.
+   * @returns the increment plus the run's current facts.
+   */
+  async readRun(request: SupReadRequest): Promise<SupReadResponse> {
+    const client = this.supClient;
+    if (client === undefined) {
+      throw new Error("shellout: the host execution service is not connected");
+    }
+    return await client.request<SupReadResponse>("supRead", request);
+  }
+
+  /**
+   * List supervisor-plane rows, optionally by owner and liveness.
+   * @param request - owner filter and whether to include settled rows.
+   * @returns the matching rows.
+   */
+  async listRuns(request: SupListRequest = {}): Promise<readonly SupRunRow[]> {
+    const client = this.supClient;
+    if (client === undefined) return [];
+    const reply = await client.request<SupListResponse>("supList", request);
+    return reply.runs;
+  }
+
+  /**
+   * Record which session owns a run and which job claims it.
+   * @param request - run id plus the opaque owner and job id.
+   * @returns whether a row was updated.
+   */
+  async claimRun(request: SupClaimRequest): Promise<boolean> {
+    const client = this.supClient;
+    if (client === undefined) return false;
+    const reply = await client.request<SupClaimResponse>("supClaim", request);
+    return reply.claimed;
   }
 
   /**
@@ -120,7 +222,6 @@ export class ShelloutHosts {
     }
   }
 
-  /** Close the service connections owned by this binding. */
   close(): void {
     this.closed = true;
     this.killClient?.close();

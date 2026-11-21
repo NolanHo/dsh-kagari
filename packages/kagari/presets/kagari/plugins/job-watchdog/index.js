@@ -49,9 +49,11 @@ const DEFAULTS = {
   // floor are what makes a forgotten job visible.
   minChars: Number.POSITIVE_INFINITY,
   minLines: Number.POSITIVE_INFINITY,
-  quietMs: 90_000,
-  durationMs: WATCHDOG_MAX_GAP_MS,
-  attentionFloorMs: WATCHDOG_MAX_GAP_MS,
+  quietMs: 180_000,
+  deadlineMs: 600_000,
+  uncollectedGraceMs: 300_000,
+  progressFloorMs: 600_000,
+  attentionFloorMs: 600_000,
   wakeBudget: 5,
 };
 
@@ -156,14 +158,23 @@ function bound(text, max = 1200) {
 function buildNotice(policy, job, trigger) {
   const now = Date.now();
   const lines = [`kagari job ${job.id} (${job.kind}): ${job.status}`, `trigger: ${trigger}`];
-  if (trigger === "stalled") {
+  if (trigger === "silent") {
     lines.push(
       `silent: ${formatDuration(now - policy.lastActivityAt)} (quiet ${formatDuration(policy.quietMs)})`,
     );
   }
-  if (trigger === "overdue") {
+  if (trigger === "deadline") {
     lines.push(
       `running: ${formatDuration(now - policy.startedAt)} (expected ${formatDuration(policy.durationMs)})`,
+    );
+  }
+  if (trigger === "progress") {
+    lines.push(`progress: ${formatDuration(now - policy.startedAt)} elapsed, still producing`);
+  }
+  if (trigger === "uncollected") {
+    lines.push(
+      `settled: ${formatDuration(now - (policy.settledAt ?? now))} ago and never read`,
+      "read it once with job_output, or ignore it — this is the last notice for this job",
     );
   }
   if (trigger === "attention floor") {
@@ -208,6 +219,24 @@ export function apply(ctx, config = {}) {
     ),
   };
   // The deployment can still violate the pair; keep the invariant.
+  settings.durationMs = settingMs(
+    config.deadlineMs ?? config.durationMs,
+    DEFAULTS.deadlineMs,
+    MIN_DURATION_MS,
+    MAX_DURATION_MS,
+  );
+  settings.uncollectedGraceMs = settingMs(
+    config.uncollectedGraceMs,
+    DEFAULTS.uncollectedGraceMs,
+    MIN_DURATION_MS,
+    MAX_DURATION_MS,
+  );
+  settings.progressFloorMs = settingMs(
+    config.progressFloorMs,
+    DEFAULTS.progressFloorMs,
+    MIN_DURATION_MS,
+    MAX_DURATION_MS,
+  );
   settings.quietMs = Math.min(settings.quietMs, settings.durationMs);
   /** jobId -> policy. */
   const policies = new Map();
@@ -266,6 +295,10 @@ export function apply(ctx, config = {}) {
       startedAt: job.startedAt,
       lastActivityAt: Date.now(),
       lastAttentionAt: Date.now(),
+      lastProgressAt: Date.now(),
+      settledAt: undefined,
+      collected: false,
+      status: "running",
       attentionFloorMs: settings.attentionFloorMs,
       unreadChars: 0,
       unreadLines: 0,
@@ -273,7 +306,7 @@ export function apply(ctx, config = {}) {
       wakes: 0,
       pendingNoticeId: undefined,
       pendingNoticeTarget: undefined,
-      announced: { stalled: false, overdue: false },
+      announced: { silent: false, deadline: false, uncollected: false },
       // A bash job's tool result delivers its output until the call returns;
       // post-execute re-arms it (background) or re-arms and clears (promoted).
       armed: job.kind !== "bash",
@@ -295,7 +328,7 @@ export function apply(ctx, config = {}) {
   const onOutput = (policy) => {
     // Any append is activity, including producer narration on the log channel.
     policy.lastActivityAt = Date.now();
-    policy.announced.stalled = false;
+    policy.announced.silent = false;
     // While the creating call still waits, its result owns the output: skip
     // the ring instead of copying the same bytes into the observer.
     if (!policy.armed) return;
@@ -354,7 +387,7 @@ export function apply(ctx, config = {}) {
     const previousQuiet = policy.quietMs;
     if (typeof expect.durationMs === "number") {
       policy.durationMs = clamp(expect.durationMs, MIN_DURATION_MS, MAX_DURATION_MS);
-      policy.announced.overdue = false;
+      policy.announced.deadline = false;
     }
     let note;
     if (typeof expect.quietMs === "number") {
@@ -414,7 +447,7 @@ export function apply(ctx, config = {}) {
       // The promoted result already carried the output so far.
       skipBacklog(policy);
       policy.lastActivityAt = Date.now();
-      policy.announced.stalled = false;
+      policy.announced.silent = false;
       policy.unreadChars = 0;
       policy.unreadLines = 0;
       policy.tail = "";
@@ -433,7 +466,8 @@ export function apply(ctx, config = {}) {
     if (policy === undefined) return;
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
-    policy.announced.stalled = false;
+    policy.announced.silent = false;
+    policy.collected = true;
     policy.unreadChars = 0;
     policy.unreadLines = 0;
     policy.tail = "";
@@ -453,7 +487,7 @@ export function apply(ctx, config = {}) {
     policy.startedAt = Date.now();
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
-    policy.announced = { stalled: false, overdue: false };
+    policy.announced = { silent: false, deadline: false, uncollected: false };
     policy.pendingNoticeId = undefined;
     policy.pendingNoticeTarget = undefined;
   };
@@ -479,16 +513,19 @@ export function apply(ctx, config = {}) {
           const policy = policies.get(event.job.id);
           if (policy !== undefined) {
             policy.lastActivityAt = Date.now();
-            policy.announced.stalled = false;
+            policy.announced.silent = false;
           }
           return;
         }
         if (event.type === "settled") {
           const policy = policies.get(event.job.id);
           if (policy !== undefined) {
-            // The host's tool-jobs listener owns the settlement notice.
+            // The host's tool-jobs listener owns the settlement notice. The
+            // policy stays alive only long enough to notice an unread result;
+            // `check()` drops it after the grace window.
             policy.abort?.abort();
-            policies.delete(event.job.id);
+            policy.settledAt = Date.now();
+            policy.status = "settled";
           }
           return;
         }
@@ -553,20 +590,44 @@ export function apply(ctx, config = {}) {
         continue;
       }
       if (job.status !== "running" && job.status !== "stopping") {
-        policy.abort?.abort();
-        policies.delete(policy.jobId);
+        // Settled. The host delivers the completion; the one thing it cannot
+        // know is whether anyone ever looked, so report an unread result once.
+        if (policy.collected || policy.announced.uncollected) {
+          policies.delete(policy.jobId);
+          continue;
+        }
+        const settledAt = policy.settledAt ?? now;
+        if (now - settledAt >= settings.uncollectedGraceMs) {
+          if (deliver(policy, job, "uncollected")) policy.announced.uncollected = true;
+          policies.delete(policy.jobId);
+        }
         continue;
+      }
+      if (policy.settledAt !== undefined) {
+        // The registry still reports a live status after the settle event was
+        // dispatched; reset the marker so the deadline clock is not frozen.
+        policy.settledAt = undefined;
       }
       if (!policy.armed) continue;
       // At most one notice per tick: the remaining conditions keep their
       // unannounced state and surface on a later tick, not as a burst.
       // No cooldown: each type fires once, then waits for a state change.
-      if (now - policy.startedAt >= policy.durationMs && !policy.announced.overdue) {
-        if (deliver(policy, job, "overdue")) policy.announced.overdue = true;
+      if (now - policy.startedAt >= policy.durationMs && !policy.announced.deadline) {
+        if (deliver(policy, job, "deadline")) policy.announced.deadline = true;
         continue;
       }
-      if (now - policy.lastActivityAt >= policy.quietMs && !policy.announced.stalled) {
-        if (deliver(policy, job, "stalled")) policy.announced.stalled = true;
+      // Progress before silence: both clocks can expire on the same tick, and
+      // "still producing after 10 minutes" is the more useful fact than "quiet
+      // for the last few minutes" when output did arrive.
+      if (
+        policy.lastActivityAt > policy.lastProgressAt &&
+        now - policy.lastProgressAt >= settings.progressFloorMs
+      ) {
+        if (deliver(policy, job, "progress")) policy.lastProgressAt = now;
+        continue;
+      }
+      if (now - policy.lastActivityAt >= policy.quietMs && !policy.announced.silent) {
+        if (deliver(policy, job, "silent")) policy.announced.silent = true;
         continue;
       }
       // Attention floor (W13): no running job may go unattended this long.

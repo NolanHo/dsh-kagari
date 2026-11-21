@@ -1,0 +1,117 @@
+# worklog — job-budget
+
+只追加：每条一个时间戳 + 一行标题，事实与决定写在下面。改错也用新条目，不重写旧条目。
+
+## 2026-11-20 09:12 计划落盘并进 worktree
+
+- `.specs/job-budget/spec.md` 在 plan 阶段写完（D1–D6），owner 批准后 `git worktree add .agents/worktrees/job-budget -b job-budget` 建分支，spec 从主 checkout 移入。
+- 主 checkout 仍有一个**不是我建的**未跟踪文件 `.agents/designs/20261120-execution-plane-supervisor.md`（另一个会话的 WIP），`check-docs` 因它而红；不触碰。
+
+## 2026-11-20 09:40 D1：kagari 自建 `bash` 工具（未接进组成）
+
+- 新增 `packages/kagari/presets/kagari/plugins/bash/index.js`（约 330 行）：同名 `bash`、同参数集、同结果三态；前景预算写死 60s，`timeoutMs` 接受即忽略；每次调用都先 `ctx.jobs.start`，超预算时转 promotion 而不是杀。
+- 关键实现选择：照抄宿主 `tool-bash` 的「先注册作业再 `jobs.wait`」结构，而不是自己 race 定时器。理由：promotion 分支用 `jobs.read` 做一次消费式读，`job_output` 因此从结果停下的地方继续，不会重放字节。
+- 进度行：`running 2m14s · 4.2 KB · pid 4242`，由 `run()` 里的 10 秒 interval 写 `job.updateProgress`——这是宿主从不做的那一步。
+- 测试：`packages/kagari/tests/bash.test.mjs` 8 个用例（前景/后台/promotion/预算忽略/准备期超时/进度行/abort）。全仓 `node --test packages/kagari/tests/*.test.mjs` → 332 pass / 0 fail。
+- 环境坑：worktree 没有 node_modules，`preset.test.mjs` / `skills.test.mjs` 因缺 `yaml` 直接 ERR_MODULE_NOT_FOUND；把主 checkout 的 `packages/kagari/node_modules` 软链进 worktree 后全绿（node_modules 是忽略项，不进提交）。
+- 还没接进组成：`agent.cordis.yml` 里加行属于 D2，要和 profile 禁用宿主 `tool-bash` 同一次落地，否则重新组装时会注册两个同名 `bash`。
+
+## 2026-11-20 09:58 D2：组成换行，宿主 `tool-bash` 关掉
+
+- `agent.cordis.yml`：`tool-bash` 改为 `name` 保留 + `disabled: true`，新增 `kagari-bash`（同样只在非 Windows 启用，与原来的 bash/pwsh 分工一致）。
+- **没有动生产 profile**：禁用写在 preset 组成里，随 preset 走；profile 那边不需要加 `disabled` 行。这比改 `/root/.dsh/profiles/web/cordis.patch.yml` 更符合「一个事实一个家」。
+- 门禁发现两处必须同步：`tools/assembly-expect.json` 的 row 列表要加 `kagari-bash`；`tools/tool-surface.mjs` 的 `PLUGINS` 表要加 `kagari-bash`，否则新插件的 schema 变化不会被基线捕捉（gate 自己会报 "registers a tool but is not in the surface capture"）。
+- 意外发现：组成里宿主 bash 原本就是 `promoteOnTimeout: false`（超时直接杀，不转后台）。所以「转后台」在当前部署里其实不生效——这解释了历史 12 次 promote 来自更早的配置。我们的工具重新定义了这条语义：超预算转后台、不杀。
+- worktree 缺 `lib/` 会让 `check-docs` 报 `packages/web/chrome-tidy/README.md` 的 `lib/client.js` 解析失败——这是 worktree 缺构建产物，不是文档错；软链主 checkout 的 `lib/` 目录后恢复。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 332 pass；`node tools/check-repo.mjs` → 7 gates passed。
+
+## 2026-11-20 10:12 D3：纪律文本里把预算说成硬事实
+
+- 改了三处：删掉「promotion warning is a fallback」与「Raise the limit on purpose」，换成「预算 60 秒不可抬高、`timeoutMs` 被忽略」「promoted 是调用方失误，立刻收割或杀」「不要在命令里 `timeout N … | tail`，管道会把退出码换成管尾命令的」。
+- 同步中文注释块（仓库规定：模型面文本改动要配中文注释），注释不进组装后的 prompt。
+- 新增断言 `discipline.test.mjs` → 11 pass。
+
+## 2026-11-20 10:40 D4：watchdog 的四个事件与状态机
+
+- 关键发现：这份实现**早就在订阅 `ctx.jobs.events`**（`registered`/`output`/`progress`/`settled`/`removed`），
+  所以 spec 里「改成订阅式」这件事不需要重写 593 行——真正缺的是事件种类与去重契约。按最小改动补齐：
+  - 词汇对齐：`stalled` → `silent`，`overdue` → `deadline`；
+  - `deadline` 默认**开**，600 秒一次（用户选的那个默认），由 `policy.durationMs` 承载（`deadlineMs` 是它的配置别名，
+    避免两个事实两处存）；
+  - 新增 `progress`：每个 10 分钟下限最多一条，条件是有输出且距上次 progress 超过下限；
+  - 新增 `uncollected`：`settled` 后不再立刻删 policy，而是留到宽限期（300 秒）后发一条「settled 但没人读过」，
+    读过（`job_output`）则直接丢弃；
+  - 判定顺序改成 deadline → progress → silent → attention floor：同一 tick 上两个时钟都可能到期，
+    「10 分钟后还在产出」比「最近几分钟没输出」更有信息量。
+- 默认值变化会影响既有断言：quiet 90s → 180s、duration 10m → 由 `deadlineMs` 承载，测试里 90_000 的 tick 全部改成 180_000。
+- 一个坑：`MAX_DURATION_MS` 把 duration / progress floor / deadline 都夹在 10 分钟，所以「progress 早于 deadline」在默认配置下
+  不可能出现；测试只能先让 deadline 发一次，再看 progress。
+- 证据：`node --test packages/kagari/tests/job-watchdog.test.mjs` → 20 pass；全仓 337 pass / 0 fail；`check-repo` 7 gates。
+
+## 2026-11-20 11:05 D5：删除 `wait_for`
+
+- 依据：18k 次历史工具调用里 0 次使用；它的三种条件（file/command/pid）在作业模型里都能用「后台命令 + 完成通知」表达。
+- 删除面比预想宽：插件目录与测试之外，还有组成行、工具面捕获表、客户端 keyed toolview（`WaitRow` 的三个分支、`conditionDetail`、`waitFor` 两种语言词条）、admission 的 held 提示文案与 `kagariAdmission` 注释、`job-wait` 的注释、四份文档、drawio 图里的一个方框标签。
+- 客户端不是简单删一行：`wait_for` 那条 toolview 与 `wait_agent` 共用 `WaitRow`，删掉 wait_for 后 `waitLimit`/`toolTitle`/`waitIcon` 的相关分支一并收敛，`conditionDetail` 整个删除。
+- 工具面从 11 个降到 10 个（`bash` 是新的，`wait_for` 走了）；`node --test` 263 pass / 0 fail（少掉的用例基本来自被删的 `wait.test.mjs`）；`check-repo` 7 gates。
+
+## 2026-11-20 11:45 D6 第一段：控制器侧的账本与两个动词（Rust）
+
+- 新 worktree `sup-runs-as-jobs`（从 main `19fec44` 拉，含 owner 刚合的 #52），`cargo` 用主 checkout 的 `target/` 软链，增量构建。
+- 落地：
+  - `sup_runs` 增两列 `owner` / `job_ref`（不透明字符串，控制器只存不用），迁移用 `PRAGMA table_info` 守卫，老库照常打开；
+  - `save_sup_run` 的 upsert 里这两列用 `CASE WHEN excluded.x <> ''` 保护——重放一次不会清掉已有认领；
+  - 新查询 `sup_list(owner, live_only)` 与 `sup_claim(id, owner, job_ref)`；
+  - 两个 RPC：`supList`（sqlite，零 ssh）与 `supClaim`（写回认领），以及 `sup_run_json` 投影（字段名对齐 hub 的历史摘要）。
+- 坑：第一次把迁移循环放在 `CREATE TABLE sup_runs` 之前，于是 `PRAGMA table_info` 拿到空列表、`ALTER TABLE` 又不该在表不存在时跑；把循环挪到建表之后才对。测试里表现为 "no such table: sup_runs"。
+- 证据：`cargo test -- --test-threads=1` → 77 + 6 + 1 + 8 + 1 + 4 + 4 全绿；新增用例覆盖 owner 过滤、live 过滤、空串不清认领、收养改写。
+- 还没做（下一轮）：`supRead` 的**增量读**（running 行要走 `sup read <name> <stream> <offset> <limit>`）、TS 侧协议与客户端、宿主插件的轮询与作业注册、跨会话收养插件、`accept-l2` 的新用例。
+
+## 2026-11-20 12:10 D6 第二段：`supRead` 的增量读
+
+- 新增 `supclient.read_increment(host, name, stream, offset, limit, waitMs)`：走目标机上已有的 `sup read <name> <stream> <offset> <limit> <max_ms>`，退出码 10（无数据/未终结）按成功处理，与 `read_final` 一致。
+- 新增 `store.sup_get(id)`；`supRead` 分两条路：终态行只切 sqlite 里的缓存（**零 ssh**），运行中的行才碰目标机，并顺带 `list_all` 拿 `alive`/`pid`，把新 offset 写回行。
+- 字节游标与 UTF-8 的边界：缓存是 `String`，调用方游标是字节偏移，`slice_from` 按字节切再用 `from_utf8_lossy` 修复被切开的码点，不 panic。
+- 测试坑：`dispatch` 要求 `hello` 先行，否则一切方法都回 `protocol: hello must precede this request`——新加的两个用例先发 hello。
+- 证据：`cargo test -- --test-threads=1` 全绿（bin 用例 79），`cargo fmt --check` 干净。
+
+## 2026-11-20 12:35 D6 第三段：`supStart`（不等结果就返回）
+
+- 起因：`supRun` 在控制器里是「启动 + 读到终态」一体的 RPC，行也是**结束之后**才写库——所以没有「运行中」的行可轮询。要轮询就必须先把启动拆出来。
+- 改法：`SupService` 里把 `run` 的启动段抽成私有 `begin`（校验、ensure、启动、helper 缺失时重试一次），`run` 变成 `begin` + 读；新增公开 `start` 只跑到 `begin` 就返回 `Started{name, host, carrier, timeoutMs, tmux}`。私有启动器改名 `launch`，避免与公开 `start` 撞名。
+- 服务端新增 `supStart`：解析 `RunRequest`，启动后立刻写一行 `state: running`（带 `owner`/`job_ref`），回 `{runId, state, carrier, tmux, timeoutMs}`。`supRun` 的阻塞语义一点没动，仍走老路径。
+- 证据：`cargo test -- --test-threads=1` 全绿（bin 79），`cargo fmt --check` 干净——既有 sup/tmux/reconcile 用例覆盖了重构后的 `run`。
+
+## 2026-11-20 12:55 D6 第四段：TS 协议与宿主服务方法
+
+- `dsh-shellout-protocol` 补四组类型：`SupStartRequest/Response`、`SupReadRequest/Response`、`SupListRequest/Response`（含 `SupRunRow` 投影）、`SupClaimRequest/Response`。
+- 宿主服务 `ShelloutHosts` 补四个方法：`startOn`（不等结果）、`readRun`、`listRuns`、`claimRun`；`runOn` 与 `startOn` 共用新的 `hostPayload(entry)` helper，避免两个入口的 host 线格式漂移。
+- 证据：`npx tsc -p packages/shellout/host/tsconfig.json --noEmit` 干净；`npx vitest run`（host 包）8 个文件 40 个用例全绿。
+
+## 2026-11-20 13:30 D6 第五段：`shell` 的后台模式（作业注册 + 轮询 + 一次结算）
+
+- `shell` 工具新增 `background: true`：`ctx.jobs.start` 注册作业，`run(job)` 里先 `supStart`（不在外面调用——否则轮询会在 run 存在之前开始），然后按 `supRead` 长轮询（`waitMs: 15_000`，目标机阻塞等字节），把增量写进两条内存流供作业的 pull source 读，`updateProgress` 写 `running 12s · 4.2 KB · pid 123`，终态 `settle` 一次。
+- **transport 失败不结算**：连续失败按 `1s → 2s → … → 30s` 退避重试；远端 run 不受这条连接影响，凭失败结算就是报告一个没发生的完成。
+- 踩到两个真问题：
+  1. `sup list` 报的状态是 `settled | failed`，而索引里是 `exited | killed | lost`——两套词汇，直接比对永远不等，轮询因此空转（20 秒里 1208 圈）。修法：Rust 侧加 `is_settled` / `settle_state` 单点翻译（`settled`+signal → `killed`，`settled` → `exited`，`failed` → `lost`）。
+  2. 轮询路径只 `update_sup_offsets`，从不 `sup_finish`：行永远停在 `running`。修法：`supRead` 一旦从 `sup list` 看到作业已结束，就 `read_final` 抓全量、`sup_finish` 落终态，此后的读全部走索引、零 ssh。
+- 证据：`packages/shellout/host` 的 vitest **8 文件 42 用例全绿**，含两条新用例——「后台跑完结算一次」「结算后的读不再产生 ssh 调用」（用 stub-ssh 日志行数断言）；`cargo test --bin` 79 通过；`tsc --noEmit` 干净。
+
+## 2026-11-20 14:05 D6 第六段：跨会话收养
+
+- 新插件 `packages/kagari/presets/kagari/plugins/shell-adopt/`：`agent/pre-step` 里每个 agent 跑一次，`shelloutHosts.listRuns({owner, state:"all"})` 后按状态分派——
+  - `running|starting`：登记作业，从 `sinceOut: 0` 轮询，新作业的 ring 里带上旧会话已经看到过的输出；
+  - `exited|killed|lost`：立刻用控制器缓存结算，补投一次完成通知；
+  - 别人的 run 与 `owner` 为空的 run 一律不接管（后者是运维/操作者的命令，谁先跑到都不能抢）；
+  - 认领写回 `supClaim`，每 agent 一个 `seen` 集合保证幂等。
+- 两个坑：
+  1. `ctx.get("shelloutHosts")` 在 service 不在时返回 undefined，`pass()` 必须容错——控制器挂了或版本老不能把整个 step 拖垮；
+  2. 轮询里如果一次读既没字节也没终态（控制器没按 `waitMs` 阻塞），循环会空转——加了 1 秒兜底延迟。测试里正是这个把 `node --test` 拖到超时。
+- 证据：`shell-adopt.test.mjs` 5 用例（在线 run 收养并回放、已结束的直接结算、别人的/无主的都不接管、幂等、控制器不可用不打断 step）全绿；全仓 `node --test packages/kagari/tests/*.test.mjs` → **329 pass / 0 fail**；`node tools/check-repo.mjs` → 7 gates。
+
+## 2026-11-20 14:40 合并与 rebase：一条分支、全部门禁
+
+- `sup-runs-as-jobs` 合进 `job-budget`（D6 的 spec/worklog 是 job-budget 那份额外的超集，冲突取后者），再 rebase 到 `origin/main`（`19fec44`，含 owner 合的 #52）。
+- rebase 两处冲突都在 `.specs/job-budget/`：spec 与 worklog 是「两边都新增」，取本分支版本（main 上那份是加 D6 之前的 167 行旧版）。
+- **差点提交了构建缓存**：为了增量编译，我把 `packages/shellout/runner-rs/target` 软链进 worktree，rebase 时 `git add -A` 把它作为 symlink（mode 120000）提交了。修法：`.gitignore` 里写 `runner-rs/target`（**不能带尾斜杠**，尾斜杠只匹配目录，符号链接不算目录），再 `git rm --cached`。
+- 验证（合并后单支）：kagari `node --test` **268 pass / 0 fail**（main 324 → 去掉 `wait.test.mjs` 的 69 个、加 `bash` 8 个与 `shell-adopt` 5 个）；`check-repo` **7 gates**；shellout host vitest **42 pass**；Rust `cargo test --test-threads=1` 全绿、`cargo fmt --check` 干净；`accept-l1`（165 项）与 `accept-l2` 均 PASS；`tsc --noEmit` 干净。
