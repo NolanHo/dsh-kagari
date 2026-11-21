@@ -145,7 +145,6 @@ test("registers one bash tool with the host's argument names", () => {
     "command",
     "description",
     "run_in_background",
-    "timeoutMs",
     "workdir",
   ]);
   assert.match(tool.description, /60 seconds/);
@@ -211,10 +210,12 @@ test("a command still running at the budget is promoted, not killed", async () =
   await job.seen.hooks.done;
 });
 
-test("timeoutMs is accepted and ignored: the budget stays 60s", async () => {
+test("the surface has no parameter that could raise the budget", async () => {
   const { tool, specs } = harness();
-  await tool.execute({ command: "sleep 1", description: "wait", timeoutMs: 900_000 }, exec());
-  assert.equal(specs[0].timeoutMs, 60_000);
+  await tool.execute({ command: "sleep 1", description: "wait" }, exec());
+  assert.equal(specs[0].timeoutMs, 60_000, "the executor always gets the fixed budget");
+  assert.equal(tool.parameters.properties.timeoutMs, undefined);
+  assert.match(tool.description, /cannot be raised/);
 });
 
 test("a deadline during preparation reports a timed-out foreground", async () => {

@@ -8,11 +8,12 @@
  * call registers a job, writes a progress line, and settles with the real exit
  * facts.
  *
- * Foreground budget is fixed at 60s and cannot be raised: `timeoutMs` is
- * accepted only because the client and older habits send it. A command still
- * running at the budget is promoted to the same job it already registered —
- * never killed — and the promoted result carries the output produced so far so
- * `job_output` continues exactly where it stops.
+ * Foreground budget is fixed at 60s and cannot be raised. The parameter that
+ * used to raise it is gone rather than accepted-and-ignored: a call that names
+ * a deadline and silently gets another one teaches the wrong model. A command
+ * still running at the budget is promoted to the same job it already
+ * registered — never killed — and the promoted result carries the output
+ * produced so far so `job_output` continues exactly where it stops.
  */
 
 export const name = "kagari-bash";
@@ -125,9 +126,9 @@ export function apply(ctx) {
     name: "bash",
     description:
       // 中文：工具说明。三件事必须让模型一眼看到——60 秒硬预算、长跑一律后台、
-      // 被转后台是自己的失误。`timeoutMs` 只做兼容，不再有抬高语义。
-      "Run one shell command. The foreground budget is 60 seconds and cannot be raised: " +
-      "`timeoutMs` is accepted for compatibility and ignored. Any command you expect to take longer " +
+      // 被转后台是自己的失误；没有可以抬高预算的参数。
+      "Run one shell command. The foreground budget is 60 seconds and cannot be raised. " +
+      "Any command you expect to take longer " +
       "must pass `run_in_background: true` from the start, which returns a job id immediately " +
       "(collect it with `job_output`, stop it with `job_kill`); the job reports its own progress. " +
       'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
@@ -147,11 +148,6 @@ export function apply(ctx) {
           type: "string",
           description:
             "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it.",
-        },
-        timeoutMs: {
-          type: "number",
-          description:
-            "Accepted for compatibility and ignored: the foreground budget is 60 seconds. Use `run_in_background` for longer work.",
         },
         run_in_background: {
           type: "boolean",

@@ -164,7 +164,10 @@ function parameters() {
       },
       timeout_ms: {
         type: "integer",
-        description: "Foreground deadline in milliseconds (default 60000, capped at 600000).",
+        // 中文：单位是毫秒（与宿主的 job_output 一致），括号里给出人选用的读法：
+        // 60000 是一分钟、600000 是十分钟，省得模型自己换算。
+        description:
+          "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes).",
       },
       background: {
         type: "boolean",

@@ -259,7 +259,7 @@ export function apply(ctx) {
         timeout_ms: {
           type: "integer",
           description:
-            "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default.",
+            "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 3600000 (one hour). Omit for the default.",
         },
       },
       required: ["agent"],

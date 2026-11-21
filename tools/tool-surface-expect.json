@@ -19,10 +19,6 @@
           "type": "string",
           "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
         },
-        "timeoutMs": {
-          "type": "number",
-          "description": "Accepted for compatibility and ignored: the foreground budget is 60 seconds. Use `run_in_background` for longer work."
-        },
         "run_in_background": {
           "type": "boolean",
           "description": "Run in the background and return a job id immediately. No timeout applies."
@@ -354,7 +350,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Foreground deadline in milliseconds (default 60000, capped at 600000)."
+          "description": "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes)."
         },
         "background": {
           "type": "boolean",
@@ -509,7 +505,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Foreground deadline in milliseconds (default 60000, capped at 600000)."
+          "description": "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes)."
         },
         "background": {
           "type": "boolean",
@@ -786,7 +782,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default."
+          "description": "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 3600000 (one hour). Omit for the default."
         }
       },
       "required": ["agent"]
