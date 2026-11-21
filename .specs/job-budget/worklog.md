@@ -87,3 +87,12 @@
 - `dsh-shellout-protocol` 补四组类型：`SupStartRequest/Response`、`SupReadRequest/Response`、`SupListRequest/Response`（含 `SupRunRow` 投影）、`SupClaimRequest/Response`。
 - 宿主服务 `ShelloutHosts` 补四个方法：`startOn`（不等结果）、`readRun`、`listRuns`、`claimRun`；`runOn` 与 `startOn` 共用新的 `hostPayload(entry)` helper，避免两个入口的 host 线格式漂移。
 - 证据：`npx tsc -p packages/shellout/host/tsconfig.json --noEmit` 干净；`npx vitest run`（host 包）8 个文件 40 个用例全绿。
+
+## 2026-11-20 13:30 D6 第五段：`shell` 的后台模式（作业注册 + 轮询 + 一次结算）
+
+- `shell` 工具新增 `background: true`：`ctx.jobs.start` 注册作业，`run(job)` 里先 `supStart`（不在外面调用——否则轮询会在 run 存在之前开始），然后按 `supRead` 长轮询（`waitMs: 15_000`，目标机阻塞等字节），把增量写进两条内存流供作业的 pull source 读，`updateProgress` 写 `running 12s · 4.2 KB · pid 123`，终态 `settle` 一次。
+- **transport 失败不结算**：连续失败按 `1s → 2s → … → 30s` 退避重试；远端 run 不受这条连接影响，凭失败结算就是报告一个没发生的完成。
+- 踩到两个真问题：
+  1. `sup list` 报的状态是 `settled | failed`，而索引里是 `exited | killed | lost`——两套词汇，直接比对永远不等，轮询因此空转（20 秒里 1208 圈）。修法：Rust 侧加 `is_settled` / `settle_state` 单点翻译（`settled`+signal → `killed`，`settled` → `exited`，`failed` → `lost`）。
+  2. 轮询路径只 `update_sup_offsets`，从不 `sup_finish`：行永远停在 `running`。修法：`supRead` 一旦从 `sup list` 看到作业已结束，就 `read_final` 抓全量、`sup_finish` 落终态，此后的读全部走索引、零 ssh。
+- 证据：`packages/shellout/host` 的 vitest **8 文件 42 用例全绿**，含两条新用例——「后台跑完结算一次」「结算后的读不再产生 ssh 调用」（用 stub-ssh 日志行数断言）；`cargo test --bin` 79 通过；`tsc --noEmit` 干净。

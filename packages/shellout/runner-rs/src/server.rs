@@ -446,10 +446,10 @@ async fn dispatch(
             let terminal = matches!(row.state.as_str(), "exited" | "killed" | "lost");
             // A settled row answers from the index alone: no target is touched,
             // so a completion read costs nothing.
-            let (stdout, stderr, alive, pid) = if terminal {
+            let (stdout, stderr, alive, pid, settled) = if terminal {
                 let out = slice_from(&row.stdout, since_out, limit);
                 let err = slice_from(&row.stderr, since_err, limit);
-                (out, err, false, row.pid)
+                (out, err, false, row.pid, None)
             } else {
                 let Some(sup) = config.sup.clone() else {
                     return error_reply(id, "sup", "host execution is not configured");
@@ -482,21 +482,72 @@ async fn dispatch(
                     .and_then(|jobs| jobs.into_iter().find(|job| job.name == run_id));
                 let alive = listed.as_ref().map(|job| job.alive).unwrap_or(true);
                 let pid = listed.as_ref().and_then(|job| job.pid).or(row.pid);
-                (out, err, alive, pid)
+                // The target -- not this index -- knows a run finished: the
+                // blocking path persists that fact when its read returns, and
+                // a polling host has no such read. Capture the full streams
+                // once and settle the row, so every later read is index-only.
+                let settled = match listed.as_ref() {
+                    Some(job) if is_settled(&job.state) => {
+                        let full_out = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stdout",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default();
+                        let full_err = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stderr",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default();
+                        let (code, signal) = parse_rc(job.rc.as_deref());
+                        let settled_state = settle_state(&job.state, signal.as_deref());
+                        let _ = store.sup_finish(
+                            run_id,
+                            settled_state,
+                            code,
+                            signal.as_deref(),
+                            job.timed_out,
+                            &full_out,
+                            &full_err,
+                            epoch_millis(),
+                        );
+                        Some((settled_state.to_string(), code, signal, job.timed_out))
+                    }
+                    _ => None,
+                };
+                (out, err, alive, pid, settled)
             };
             let next_out = since_out + stdout.len() as u64;
             let next_err = since_err + stderr.len() as u64;
             if !terminal {
                 let _ = store.update_sup_offsets(run_id, next_out as i64, next_err as i64);
             }
+            let (state, exit_code, signal, timed_out) = match settled {
+                Some((state, code, signal, timed_out)) => (state, code, signal, timed_out),
+                None => (
+                    row.state.clone(),
+                    row.exit_code,
+                    row.signal.clone(),
+                    row.timed_out,
+                ),
+            };
             reply(
                 id,
                 "supRead",
                 json!({
-                    "state": row.state,
-                    "exitCode": row.exit_code,
-                    "signal": row.signal,
-                    "timedOut": row.timed_out,
+                    "state": state,
+                    "exitCode": exit_code,
+                    "signal": signal,
+                    "timedOut": timed_out,
                     "alive": alive,
                     "pid": pid,
                     "stdout": stdout,
@@ -754,6 +805,38 @@ fn sup_run_json(row: &crate::store::SupRunRow) -> Value {
         "owner": row.owner,
         "jobRef": row.job_ref,
     })
+}
+
+/// Whether the supervisor reports a run as finished.
+///
+/// The target's vocabulary is `starting | running | settled | failed`; the
+/// index's is `starting | running | exited | killed | lost`, so the two must be
+/// translated in one place instead of compared directly.
+fn is_settled(state: &str) -> bool {
+    matches!(state, "settled" | "failed")
+}
+
+/// Map a finished supervisor state onto the index's terminal state.
+fn settle_state(state: &str, signal: Option<&str>) -> &'static str {
+    match state {
+        "settled" if signal.is_some() => "killed",
+        "settled" => "exited",
+        _ => "lost",
+    }
+}
+
+/// Interpret a supervisor `rc` value as an exit code or a signal name.
+///
+/// `sup` records `signal:TERM` for a signalled death and a bare number
+/// otherwise, so one place decides what that means.
+fn parse_rc(rc: Option<&str>) -> (Option<i64>, Option<String>) {
+    match rc {
+        None => (None, None),
+        Some(value) => match value.strip_prefix("signal:") {
+            Some(name) => (None, Some(name.to_string())),
+            None => (value.parse::<i64>().ok(), None),
+        },
+    }
 }
 
 /// Default per-call byte budget for one `supRead` stream.
