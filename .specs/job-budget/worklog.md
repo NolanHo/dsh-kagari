@@ -15,3 +15,12 @@
 - 测试：`packages/kagari/tests/bash.test.mjs` 8 个用例（前景/后台/promotion/预算忽略/准备期超时/进度行/abort）。全仓 `node --test packages/kagari/tests/*.test.mjs` → 332 pass / 0 fail。
 - 环境坑：worktree 没有 node_modules，`preset.test.mjs` / `skills.test.mjs` 因缺 `yaml` 直接 ERR_MODULE_NOT_FOUND；把主 checkout 的 `packages/kagari/node_modules` 软链进 worktree 后全绿（node_modules 是忽略项，不进提交）。
 - 还没接进组成：`agent.cordis.yml` 里加行属于 D2，要和 profile 禁用宿主 `tool-bash` 同一次落地，否则重新组装时会注册两个同名 `bash`。
+
+## 2026-11-20 09:58 D2：组成换行，宿主 `tool-bash` 关掉
+
+- `agent.cordis.yml`：`tool-bash` 改为 `name` 保留 + `disabled: true`，新增 `kagari-bash`（同样只在非 Windows 启用，与原来的 bash/pwsh 分工一致）。
+- **没有动生产 profile**：禁用写在 preset 组成里，随 preset 走；profile 那边不需要加 `disabled` 行。这比改 `/root/.dsh/profiles/web/cordis.patch.yml` 更符合「一个事实一个家」。
+- 门禁发现两处必须同步：`tools/assembly-expect.json` 的 row 列表要加 `kagari-bash`；`tools/tool-surface.mjs` 的 `PLUGINS` 表要加 `kagari-bash`，否则新插件的 schema 变化不会被基线捕捉（gate 自己会报 "registers a tool but is not in the surface capture"）。
+- 意外发现：组成里宿主 bash 原本就是 `promoteOnTimeout: false`（超时直接杀，不转后台）。所以「转后台」在当前部署里其实不生效——这解释了历史 12 次 promote 来自更早的配置。我们的工具重新定义了这条语义：超预算转后台、不杀。
+- worktree 缺 `lib/` 会让 `check-docs` 报 `packages/web/chrome-tidy/README.md` 的 `lib/client.js` 解析失败——这是 worktree 缺构建产物，不是文档错；软链主 checkout 的 `lib/` 目录后恢复。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 332 pass；`node tools/check-repo.mjs` → 7 gates passed。

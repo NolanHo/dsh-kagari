@@ -18,6 +18,7 @@
 import { apply as applySpawn } from "../packages/kagari/presets/kagari/plugins/spawn/index.js";
 import { apply as applyControl } from "../packages/kagari/presets/kagari/plugins/control/index.js";
 import { apply as applyAgentWait } from "../packages/kagari/presets/kagari/plugins/agent-wait/index.js";
+import { apply as applyBash } from "../packages/kagari/presets/kagari/plugins/bash/index.js";
 import { apply as applyWait } from "../packages/kagari/presets/kagari/plugins/wait/index.js";
 import { apply as applyRunner } from "../packages/kagari/presets/kagari/plugins/runner/index.js";
 import { apply as applyAdmission } from "../packages/kagari/presets/kagari/plugins/admission/index.js";
@@ -33,6 +34,7 @@ const PLUGINS = [
   { plugin: "kagari-spawn", apply: applySpawn, config: { roles: {} } },
   { plugin: "kagari-control", apply: applyControl, config: undefined },
   { plugin: "kagari-agent-wait", apply: applyAgentWait, config: undefined },
+  { plugin: "kagari-bash", apply: applyBash, config: undefined },
   { plugin: "kagari-wait", apply: applyWait, config: undefined },
   { plugin: "kagari-runner", apply: applyRunner, config: undefined },
   { plugin: "kagari-admission", apply: applyAdmission, config: undefined },

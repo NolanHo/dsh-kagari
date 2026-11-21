@@ -8,7 +8,11 @@
       "tool-goal",
       "ui-goal"
     ],
-    "insert": ["kagari", "kagari-compaction", "dsh-better-goal"]
+    "insert": [
+      "kagari",
+      "kagari-compaction",
+      "dsh-better-goal"
+    ]
   },
   "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [
@@ -17,6 +21,7 @@
       "kagari-constitution",
       "kagari-discipline",
       "tool-bash",
+      "kagari-bash",
       "tool-pwsh",
       "tool-fs",
       "tool-fs-search",
