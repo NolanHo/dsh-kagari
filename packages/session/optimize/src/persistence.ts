@@ -170,6 +170,14 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     signal?.throwIfAborted?.();
     try {
       if (state.rows === undefined) loadIndex(settings.indexPath, state);
+      // A sidebar refresh can call list() repeatedly across mounted consumers.
+      // Keep the same five-second corpus window as listCatalog: live Sessions are
+      // overlaid by the query provider, and cold artifacts only change when a
+      // writer appends.
+      if (state.listCheckedAt !== undefined && Date.now() - state.listCheckedAt < 5_000) {
+        state.listed += 1;
+        return [...(state.rows ?? new Map()).values()];
+      }
       const walked = scanCorpus(settings.corpusRoot, signal);
       // Every Session file stays in the listing: age cannot select rows here because
       // the corpus reports a stat-derived mtime whose epoch is unrelated to Date.now().
@@ -191,6 +199,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       const removed = [...cachedIdentities.keys()].filter((id) => !walked.has(id));
 
       if (changed.length === 0 && removed.length === 0 && cachedRows.size === walked.size) {
+        state.listCheckedAt = Date.now();
         state.listed += 1;
         return [...cachedRows.values()];
       }
@@ -211,6 +220,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         state.refreshed += changed.length;
         state.listed += 1;
         persistIndex(settings.indexPath, state, complete, new Map(walked));
+        state.listCheckedAt = Date.now();
         debug(`bulk rebuild: ${complete.size} Sessions in ${changed.length} changed ids`);
         return snapshots;
       }
@@ -262,6 +272,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         state.listed += 1;
         state.fellBack += 1;
         persistIndex(settings.indexPath, state, complete, new Map(walked));
+        state.listCheckedAt = Date.now();
         console.error(
           `[session-optimize] incomplete index (${rows.size}/${walked.size}); served the complete upstream list`,
         );
@@ -270,6 +281,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       state.refreshed += changed.length;
       state.listed += 1;
       persistIndex(settings.indexPath, state, rows, identities);
+      state.listCheckedAt = Date.now();
       return [...rows.values()];
     } catch (error) {
       if (signal?.aborted === true) throw error;
