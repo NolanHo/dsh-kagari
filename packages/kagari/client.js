@@ -131,11 +131,10 @@ window.__ModuleLoader__.load({
 
     function toolTitle(toolName, args, t) {
       if (toolName === "wait_agent") {
-        const count = Array.isArray(args.agent_id)
-          ? args.agent_id.length
-          : typeof args.agent_id === "string"
-            ? 1
-            : 0;
+        // 中文：计数跟着工具的参数名走。曾经叫 `agent_id`，改名成 `agent` 后这里没同步，
+        // 于是无论等几个子会话都显示「等待 0 个子会话」；两种名字都认，旧卡片也能正确显示。
+        const refs = args.agent ?? args.agent_id;
+        const count = Array.isArray(refs) ? refs.length : typeof refs === "string" ? 1 : 0;
         return `${translated(t, "wait")} ${count} ${translated(t, "subagents")}`;
       }
       return toolName;

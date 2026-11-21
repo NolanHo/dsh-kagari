@@ -130,3 +130,11 @@
 - 与 spec 的两处**有意偏差**，记清楚免得日后对不上：
   1. spec 的 D1 说要改生产 profile 的 `shellout.local` 两行；实现改为把预算写死在 `kagari-bash` 里（`FOREGROUND_BUDGET_MS = 60_000`），因此**一行 profile 都没动**。理由：预算属于工具行为，放 profile 会让「谁能改预算」这个问题重新出现。
   2. spec 的 D6.6 说扩展 `accept-l2`；实现把等价（更强）的覆盖放进 `packages/shellout/host/tests/shell-tool-sup.spec.ts`——真控制器 + stub-ssh + 对 ssh 日志行数断言「结算后的读不再产生调用」。`accept-l2` 本身保持原样并通过。
+
+## 2026-11-20 15:50 修一个改名漏网：`wait_agent` 的标题永远显示「等待 0 个子会话」
+
+- 现象（owner 报）：等一个子会话时，工具行显示「等待 0 个子会话」。
+- 真因：`client.js` 的 `toolTitle` 仍在读旧参数名 `args.agent_id`，而工具在更早的参数对齐里已经改成 `args.agent`——计数拿不到就恒为 0。工具本身没问题（`wait_agent` 只认**直接子会话**，非子会话会抛 "not a direct child"）。
+- 修法：两种名字都读（`args.agent ?? args.agent_id`），旧卡片也能正确显示；补一条回归断言覆盖字符串、数组与旧参数名三种形态。
+- 证据：`client.test.mjs` 16 用例通过；全仓 269 pass / 0 fail；`check-repo` 7 gates。
+- 生效方式：`client.js` 由 `dsh-web` 直接从 `/root/code/dsh-kagari`（指向本仓库）提供，刷新页面即可看到，无需重启。
