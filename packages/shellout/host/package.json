@@ -37,7 +37,6 @@
     "@deepseek-ai/cordis": "^4.0.0",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.2",
     "@types/node": "^22.10.0",
-    "dsh-shellout-runner": "workspace:*",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },

@@ -80,7 +80,6 @@ for (const [name, target] of [
 mkdirSync(join(home, "node_modules"), { recursive: true });
 for (const [name, target] of [
   ["dsh-shellout", join(REPO, "packages/host")],
-  ["dsh-shellout-runner", join(REPO, "packages/runner")],
   ["dsh-shellout-protocol", join(REPO, "packages/protocol")],
 ]) {
   symlinkSync(target, join(home, "node_modules", name));
@@ -195,22 +194,15 @@ writeFileSync(
   ].join("\n"),
 );
 
-const runner =
+const runnerPath =
   runnerBinary === ""
-    ? spawn(
-        process.execPath,
-        ["--import", "tsx/esm", "apps/cli/src/bin.ts", "--profile", runnerProfile],
-        {
-          cwd: harness,
-          env: { ...process.env, DSH_HOME: home, DSH_TELEMETRY_DISABLED: "1" },
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      )
-    : spawn(
-        resolve(REPO, runnerBinary),
-        ["--socket", join(root, "control.sock"), "--cwd", root, "--lease-ttl-ms", "60000"],
-        { stdio: ["ignore", "pipe", "pipe"] },
-      );
+    ? join(REPO, "runner-rs/target/debug/dsh-shellout-runner")
+    : resolve(REPO, runnerBinary);
+const runner = spawn(
+  runnerPath,
+  ["--socket", join(root, "control.sock"), "--cwd", root],
+  { stdio: ["ignore", "pipe", "pipe"] },
+);
 runner.stderr.on("data", (chunk) => {
   process.stdout.write(`runner: ${String(chunk)}`);
 });
