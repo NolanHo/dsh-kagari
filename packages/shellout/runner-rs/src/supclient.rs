@@ -351,6 +351,41 @@ impl SupService {
         Ok(jobs)
     }
 
+    /// Read one stream from an offset, optionally waiting for bytes.
+    ///
+    /// Unlike {@link read_final} this keeps the job's own cursor: a caller that
+    /// polls a running job passes the offset it already consumed and receives
+    /// only the new bytes. A non-zero `waitMs` lets the target block until
+    /// something arrives, which is cheaper than polling in a tight loop.
+    pub async fn read_increment(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+        stream: &str,
+        offset: u64,
+        limit: usize,
+        wait_ms: u64,
+    ) -> Result<Vec<u8>, Failure> {
+        let limit = limit.max(1).to_string();
+        let wait = wait_ms.to_string();
+        let output = self
+            .invoke(
+                host,
+                &["read", name, stream, &offset.to_string(), &limit, &wait],
+                None,
+                CONTROL_TIMEOUT,
+            )
+            .await?;
+        if output.status.success() || output.status.code() == Some(10) {
+            Ok(output.stdout)
+        } else {
+            Err(Failure::new(
+                "read",
+                stderr_text(&output.stderr).unwrap_or_else(|| format!("reading {stream} failed")),
+            ))
+        }
+    }
+
     /// Read the current bytes of one final stream.
     ///
     /// @param host - remote target; absent means the local root.

@@ -66,3 +66,11 @@
 - 坑：第一次把迁移循环放在 `CREATE TABLE sup_runs` 之前，于是 `PRAGMA table_info` 拿到空列表、`ALTER TABLE` 又不该在表不存在时跑；把循环挪到建表之后才对。测试里表现为 "no such table: sup_runs"。
 - 证据：`cargo test -- --test-threads=1` → 77 + 6 + 1 + 8 + 1 + 4 + 4 全绿；新增用例覆盖 owner 过滤、live 过滤、空串不清认领、收养改写。
 - 还没做（下一轮）：`supRead` 的**增量读**（running 行要走 `sup read <name> <stream> <offset> <limit>`）、TS 侧协议与客户端、宿主插件的轮询与作业注册、跨会话收养插件、`accept-l2` 的新用例。
+
+## 2026-11-20 12:10 D6 第二段：`supRead` 的增量读
+
+- 新增 `supclient.read_increment(host, name, stream, offset, limit, waitMs)`：走目标机上已有的 `sup read <name> <stream> <offset> <limit> <max_ms>`，退出码 10（无数据/未终结）按成功处理，与 `read_final` 一致。
+- 新增 `store.sup_get(id)`；`supRead` 分两条路：终态行只切 sqlite 里的缓存（**零 ssh**），运行中的行才碰目标机，并顺带 `list_all` 拿 `alive`/`pid`，把新 offset 写回行。
+- 字节游标与 UTF-8 的边界：缓存是 `String`，调用方游标是字节偏移，`slice_from` 按字节切再用 `from_utf8_lossy` 修复被切开的码点，不 panic。
+- 测试坑：`dispatch` 要求 `hello` 先行，否则一切方法都回 `protocol: hello must precede this request`——新加的两个用例先发 hello。
+- 证据：`cargo test -- --test-threads=1` 全绿（bin 用例 79），`cargo fmt --check` 干净。

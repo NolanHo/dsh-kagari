@@ -606,6 +606,25 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
+    /// One supervisor-plane row by its run id.
+    pub fn sup_get(&self, id: &str) -> Result<Option<SupRunRow>, String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        if !has_sup_table(&connection)? {
+            return Ok(None);
+        }
+        connection
+            .query_row(
+                "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
+                        out_offset, err_offset, started_at, finished_at, state,
+                        exit_code, signal, timed_out, keep, stdout, stderr, owner, job_ref
+                 FROM sup_runs WHERE id = ?1",
+                params![id],
+                sup_run_row,
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+    }
+
     /// Every supervisor-plane row, optionally narrowed by owner and liveness.
     ///
     /// `owner` is the caller's opaque session id: `Some("")` selects the runs
@@ -633,7 +652,9 @@ impl Store {
             sql.push_str(&filters.join(" AND "));
         }
         sql.push_str(" ORDER BY started_at DESC, id DESC");
-        let mut statement = connection.prepare(&sql).map_err(|error| error.to_string())?;
+        let mut statement = connection
+            .prepare(&sql)
+            .map_err(|error| error.to_string())?;
         let mut rows = match owner {
             Some(value) => statement.query(params![value]),
             None => statement.query([]),
@@ -879,9 +900,7 @@ fn count_rows(connection: &Connection) -> Result<Counts, String> {
 
 /// Column names of `sup_runs`, for guards that add a column to an old history.
 fn sup_columns(connection: &Connection) -> rusqlite::Result<Vec<String>> {
-    if !has_sup_table(connection).map_err(|error| {
-        rusqlite::Error::InvalidParameterName(error)
-    })? {
+    if !has_sup_table(connection).map_err(|error| rusqlite::Error::InvalidParameterName(error))? {
         return Ok(Vec::new());
     }
     let mut statement = connection.prepare("PRAGMA table_info(sup_runs)")?;
@@ -1361,7 +1380,16 @@ mod tests {
         finished.state = "exited".to_string();
         store.save_sup_run(finished).unwrap();
         store
-            .sup_finish("run-finished", "exited", Some(0), None, false, "", "", 2_000)
+            .sup_finish(
+                "run-finished",
+                "exited",
+                Some(0),
+                None,
+                false,
+                "",
+                "",
+                2_000,
+            )
             .unwrap();
 
         // Live rows for one owner: the settled one is not part of that set.
@@ -1387,7 +1415,9 @@ mod tests {
         let adopted = store.sup_list(Some("session-c"), true).unwrap();
         assert_eq!(adopted.len(), 1);
         assert_eq!(adopted[0].job_ref, "bash-9");
-        assert!(!store.sup_claim("run-missing", "session-c", "bash-9").unwrap());
+        assert!(!store
+            .sup_claim("run-missing", "session-c", "bash-9")
+            .unwrap());
     }
 
     #[test]
