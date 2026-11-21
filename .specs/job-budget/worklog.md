@@ -166,3 +166,12 @@
   2. 其余三个 `timeout_ms` 的说明统一成「毫秒 + 人读时长」：`300000` = 五分钟（默认/下限）、`3600000` = 一小时、`60000` = 一分钟、`600000` = 十分钟（上限）。
 - 宿主 `job_output` 的说明改不了；我们的 `job-wait` 仍是唯一把关点：超过 `maxWaitTimeoutMs` 的请求在开跑前被拒，消息里点名 `timeout_ms` 上限。
 - 环境坑记一笔：在 main 里跑 `packages/shellout/host` 的 vitest 时，两条后台用例报 `status: failed`——真因是 `runner-rs/target/debug/dsh-shellout-runner` 是**旧二进制**（早于 `supStart`），不是代码问题；`cargo build --bins` 后 42 pass。这套测试依赖最新的 runner 二进制，改过 Rust 就必须先重建。
+
+## 2026-11-20 17:40 工具面瘦身：node + python 合并为 `script`，两段描述压短
+
+- 起因：owner 关心 token。量出来的账：`node` 与 `python` 的参数 schema **逐字节相同**（各 1,167 字符），每轮请求发两遍；`bash` 描述 605 字符、`subagent` 1,269 字符。
+- 结果：工具面 10 → 9，`node`/`python` → 一个 `script`（`language: "node" | "python"` 必填）；`bash` 描述 605 → 约 390；`subagent` 1,269 → 约 750，并删掉 `describeRoles()` 里与描述重复的一句。
+- 同步：`runner.test.mjs` 全部调用点、`spawn.test.mjs` 的描述断言、`discipline` 提示词里的「read/glob/grep/edit/python/node tools」、`docs/mechanisms/execution-and-jobs.md`、`packages/kagari/README.md`、`docs/architecture.md`、工具面基线。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 271 pass；`check-repo` 7 gates；`check-docs` 85 文件通过。
+- 双塔 review 的运行时限制（记录而非假装）：`agentport:codex` 在本会话**无法返回**——两次 probe 都报 `subagent returned invalid output: value is not lossless JSON`，但子会话确实起来了并回了 "ok"（settlement notice 收到了）。也就是说外部 provider 的 spawn 结果序列化失败，工具报错而工作照做。两席 review 因此退回到宿主 provider（`pai-ds` / `deepseek-flash`），模型多样性缺失，按纪律记录在此。
+- 这个序列化 bug 是**真缺陷**，与本次改动无关但优先级不低：调用方看到失败、实际已派活，会重复派发。已留待单独一轮修（在 `plugins/spawn` 的返回值上定位）。
