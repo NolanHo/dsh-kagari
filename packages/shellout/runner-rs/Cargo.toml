@@ -35,3 +35,6 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 lto = true
 codegen-units = 1
 strip = true
+
+[dev-dependencies]
+libc = "0.2"

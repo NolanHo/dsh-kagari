@@ -110,9 +110,15 @@ eq() {
 }
 
 now_ms() {
+  # GNU date understands %N; BSD date (macOS) rejects it, so fall back to perl,
+  # which ships with both platforms. Milliseconds matter: the wait helpers poll
+  # deadlines with this clock.
   local ns
-  ns=$(date +%s%N)
-  echo $((ns / 1000000))
+  if ns=$(date +%s%N 2>/dev/null) && [ "${#ns}" -gt 10 ]; then
+    echo $((ns / 1000000))
+    return 0
+  fi
+  perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'
 }
 
 run_sup() {
@@ -851,7 +857,9 @@ echo "evidence: binary-sha256=$BIN_SHA"
 echo "evidence: isolated-root=$ROOT (removed on exit)"
 echo "evidence: checks=$TOTAL pass=$PASS fail=$FAIL"
 echo "evidence: network=none ssh=none production-paths=none"
-echo "evidence: skipped-checks=none (no macOS-only checks in this script)"
+# 中文：这一行报告平台，因为同一份脚本要在 Linux 与 macOS 上都能跑；脚本本身没有平台分支，
+# 所以 skipped-checks 恒为 none，但平台必须留在证据里（darwin 走 proc_pidinfo 取进程身份）。
+echo "evidence: platform=$(uname -s) skipped-checks=none (this script is platform-neutral)"
 if [ "$FAIL" -eq 0 ]; then
   echo "L1 ACCEPTANCE: PASS"
   exit 0

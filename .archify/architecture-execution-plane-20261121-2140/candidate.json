@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DSH shellout execution plane — per-command supervisor",
+    "output": "packages/shellout/docs/execution-plane.html",
+    "visual_preset": "signal-flow"
+  },
+  "components": [
+    {
+      "id": "caller",
+      "type": "external",
+      "label": "Tool call",
+      "sublabel": "shell(host, …)",
+      "pos": [40, 300],
+      "size": [120, 60]
+    },
+    {
+      "id": "plugin",
+      "type": "frontend",
+      "label": "Host plugin",
+      "sublabel": "in dsh-web · renders results",
+      "pos": [220, 300],
+      "size": [160, 60]
+    },
+    {
+      "id": "svc",
+      "type": "backend",
+      "label": "dsh-shellout-runner",
+      "sublabel": "controller: install · retry · render",
+      "pos": [420, 300],
+      "size": [200, 70]
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "sup_runs",
+      "sublabel": "sqlite · stream offsets",
+      "pos": [440, 500],
+      "size": [170, 60]
+    },
+    {
+      "id": "sup-local",
+      "type": "backend",
+      "label": "sup (local)",
+      "sublabel": "<root>/bin/sup · copied",
+      "pos": [740, 130],
+      "size": [170, 60]
+    },
+    {
+      "id": "sup-remote",
+      "type": "backend",
+      "label": "sup (remote)",
+      "sublabel": "<root>/bin/sup · installed once",
+      "pos": [740, 300],
+      "size": [170, 60]
+    },
+    {
+      "id": "tmuxbox",
+      "type": "security",
+      "label": "tmux session",
+      "sublabel": "dsh-<name> · the only pty",
+      "pos": [740, 470],
+      "size": [170, 60]
+    },
+    {
+      "id": "jobs",
+      "type": "database",
+      "label": "jobs/<name>/",
+      "sublabel": "cmd · state · pid · stdout · stderr · rc",
+      "pos": [1000, 300],
+      "size": [210, 80]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Controller host",
+      "wraps": ["plugin", "svc", "db", "sup-local"]
+    },
+    {
+      "kind": "region",
+      "label": "Target host (over ssh)",
+      "wraps": ["sup-remote", "tmuxbox", "jobs"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "call",
+      "from": "caller",
+      "to": "plugin",
+      "label": "shell tool",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rpc",
+      "from": "plugin",
+      "to": "svc",
+      "label": "supRun / supKill"
+    },
+    {
+      "id": "index",
+      "from": "svc",
+      "to": "db",
+      "label": "rows",
+      "labelAt": [520, 402]
+    },
+    {
+      "id": "spawn",
+      "from": "svc",
+      "to": "sup-local",
+      "label": "spawn"
+    },
+    {
+      "id": "ssh",
+      "from": "svc",
+      "to": "sup-remote",
+      "label": "ssh"
+    },
+    {
+      "id": "terminal",
+      "from": "svc",
+      "to": "tmuxbox",
+      "variant": "dashed"
+    },
+    {
+      "id": "writes-local",
+      "from": "sup-local",
+      "to": "jobs",
+      "label": "writes"
+    },
+    {
+      "id": "writes-remote",
+      "from": "sup-remote",
+      "to": "jobs",
+      "label": "writes"
+    },
+    {
+      "id": "capture",
+      "from": "tmuxbox",
+      "to": "jobs",
+      "label": "log",
+      "variant": "dashed"
+    }
+  ]
+}

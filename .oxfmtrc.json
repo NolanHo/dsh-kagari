@@ -6,6 +6,7 @@
     "**/dist/**",
     "**/.worktrees/**",
     "**/vendor/**",
-    "pnpm-lock.yaml"
+    "pnpm-lock.yaml",
+    "packages/shellout/docs/*.html"
   ]
 }
