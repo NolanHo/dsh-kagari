@@ -94,7 +94,10 @@ const TEXT = [
   // 中文：后台工作。
   // - job 用于有限任务（build、test、batch、training）。
   // - 运行前判断：可能超过约 60s 的就算长时间——build、测试套件、下载、训练；提前判断。
-  //   promotion warning 只是兜底，不是计划。
+  //   前景预算是 60 秒且不可按次抬高；更长的活从一开始就用 run_in_background。
+  // - 不要在命令里自己写 `timeout N … | tail`：它和预算打架，而且管道会把退出码换成
+  //   tail 的，真正的失败变成静默。
+  // - 被转后台（promoted）是调用方的失误：立刻 job_output 收割或 job_kill，不要放着。
   // - 用 expect 声明预期；默认 10m / 90s；即使工作运行数小时，首次查看也不晚于 10m。
   // - 长观察任务不要靠 job 一直等：用 schedule_create 定期唤醒检查，任务完成后
   //   用 schedule_edit 暂停或删除；job 的完成通知仍然负责终态。
@@ -110,16 +113,23 @@ const TEXT = [
   "",
   "- Jobs are for finite tasks (builds, tests, batch jobs, training runs).",
   "- **Judge before you run.** Anything plausibly past ~60s counts as long: a",
-  "  build, a test suite, a download, a training run — decide up front. The",
-  "  promotion warning is a fallback, not a plan.",
+  "  build, a test suite, a download, a training run — decide up front and pass",
+  "  `run_in_background: true` from the start.",
+  "- The foreground budget is 60 seconds and cannot be raised (`timeoutMs` is",
+  "  ignored). A command that is still running at the budget is kept as a job",
+  "  and the result says `promoted`: that is your own mistake, so collect it with",
+  "  `job_output` or stop it with `job_kill` at once instead of leaving it.",
+  "- **Do not wrap commands in `timeout`.** It competes with the budget, and a",
+  "  pipe (`timeout 300 cmd | tail`) replaces the exit status with the pager's,",
+  "  so a deadline reads as success.",
   "- **Declare what you expect** with `expect`; defaults are 10m / 90s, and the first look is",
   "  never later than 10m even when the work runs for hours.",
   "- **Long observation is scheduled, not a stuck job.** Use `schedule_create`",
   "  to wake periodically and inspect; pause or delete the schedule when done.",
   "  The job's own completion notice still owns the final state.",
   "- **A timeout is a fact, not a retry trigger.** The command was cut at the",
-  "  limit. Raise the limit on purpose or move the work into a job; re-running",
-  "  the same command the same way just spends the same timeout again.",
+  "  limit. Move the work into a job; re-running the same command the same way",
+  "  just spends the same time again.",
   "- Long-lived services (dev servers, watchers) run detached via tmux or the",
   "  host service manager; they do not belong in the job registry.",
   "- Admission may hold a command before execution. The result carries the",

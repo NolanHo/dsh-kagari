@@ -24,3 +24,9 @@
 - 意外发现：组成里宿主 bash 原本就是 `promoteOnTimeout: false`（超时直接杀，不转后台）。所以「转后台」在当前部署里其实不生效——这解释了历史 12 次 promote 来自更早的配置。我们的工具重新定义了这条语义：超预算转后台、不杀。
 - worktree 缺 `lib/` 会让 `check-docs` 报 `packages/web/chrome-tidy/README.md` 的 `lib/client.js` 解析失败——这是 worktree 缺构建产物，不是文档错；软链主 checkout 的 `lib/` 目录后恢复。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 332 pass；`node tools/check-repo.mjs` → 7 gates passed。
+
+## 2026-11-20 10:12 D3：纪律文本里把预算说成硬事实
+
+- 改了三处：删掉「promotion warning is a fallback」与「Raise the limit on purpose」，换成「预算 60 秒不可抬高、`timeoutMs` 被忽略」「promoted 是调用方失误，立刻收割或杀」「不要在命令里 `timeout N … | tail`，管道会把退出码换成管尾命令的」。
+- 同步中文注释块（仓库规定：模型面文本改动要配中文注释），注释不进组装后的 prompt。
+- 新增断言 `discipline.test.mjs` → 11 pass。

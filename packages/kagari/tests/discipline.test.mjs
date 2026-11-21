@@ -178,3 +178,13 @@ test("wait posture is advisory and switches with waitByDefault", () => {
   setWaitByDefault(true);
   assert.equal(section().text(), disciplineText(true));
 });
+
+test("states the fixed foreground budget and its two consequences", () => {
+  const text = disciplineText();
+  assert.match(text, /foreground budget is 60 seconds and cannot be raised/);
+  assert.match(text, /`timeoutMs` is\s+ignored/);
+  assert.match(text, /result says `promoted`: that is your own mistake/);
+  assert.match(text, /Do not wrap commands in `timeout`/);
+  assert.doesNotMatch(text, /promotion warning is a fallback/);
+  assert.doesNotMatch(text, /Raise the limit on purpose/);
+});
