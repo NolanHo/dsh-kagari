@@ -115,3 +115,11 @@
 - rebase 两处冲突都在 `.specs/job-budget/`：spec 与 worklog 是「两边都新增」，取本分支版本（main 上那份是加 D6 之前的 167 行旧版）。
 - **差点提交了构建缓存**：为了增量编译，我把 `packages/shellout/runner-rs/target` 软链进 worktree，rebase 时 `git add -A` 把它作为 symlink（mode 120000）提交了。修法：`.gitignore` 里写 `runner-rs/target`（**不能带尾斜杠**，尾斜杠只匹配目录，符号链接不算目录），再 `git rm --cached`。
 - 验证（合并后单支）：kagari `node --test` **268 pass / 0 fail**（main 324 → 去掉 `wait.test.mjs` 的 69 个、加 `bash` 8 个与 `shell-adopt` 5 个）；`check-repo` **7 gates**；shellout host vitest **42 pass**；Rust `cargo test --test-threads=1` 全绿、`cargo fmt --check` 干净；`accept-l1`（165 项）与 `accept-l2` 均 PASS；`tsc --noEmit` 干净。
+
+## 2026-11-20 15:10 收尾：合并进 main，以及一个 symlink 引发的假失败
+
+- PR #53 squash 合并为 `2beaa9e`；worktree 与分支均已删除，main 工作区干净。
+- 合并后第一次跑 Rust 测试出现 7 个 admission/counters 用例失败，报 `executor starts: Os { code: 2, kind: NotFound }`。**不是代码问题**：`CARGO_BIN_EXE_*` 在编译期烧进测试二进制，而那个测试二进制是在 `target/` 被软链到别处的窗口里编译的，里面的路径指向已删除的 worktree。`touch` 相关测试文件触发重编后 16 个套件全绿。
+- 教训记在这里：为了增量编译把 `packages/shellout/runner-rs/target` 软链进 worktree 会让 cargo 产物带上前一个 worktree 的绝对路径；这类残留只能靠重编解决，且**绝不能**让 `target` 进版本库（`.gitignore` 里写 `runner-rs/target`，带尾斜杠只匹配目录，符号链接不算目录）。
+- 最终验收（main `2beaa9e`）：kagari `node --test` 268 pass；`node tools/check-repo.mjs` 7 gates；shellout host vitest 42 pass；Rust 16 个套件全绿、`cargo fmt --check` 干净；`accept-l1` 165 项 PASS、`accept-l2` PASS；`tsc --noEmit` 干净。
+- 生效条件：`kagari-bash` 与新的 watchdog 阈值在**下一次 dsh-web 重启**后生效，重启由 owner 决定，本轮不碰生产进程。
