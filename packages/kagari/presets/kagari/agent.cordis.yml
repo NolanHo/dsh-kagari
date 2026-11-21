@@ -265,6 +265,11 @@
 - id: kagari-runner
   name: ./plugins/runner/index.js
 
+# 中文：远端 run 的收养。后台 shell 作业属于发起它的会话，而 run 活在目标机上；
+# 新会话开始时把属于自己的 run 重新登记成作业，已结束但没送达的直接结算。
+- id: kagari-shell-adopt
+  name: ./plugins/shell-adopt/index.js
+
 # The admission verdict is one service shared by the tool hook and the wait
 # probes. Provider and consumer must share one entry-local isolation realm: a
 # service published outside such a realm lands in the root realm, and the

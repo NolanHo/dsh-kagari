@@ -96,3 +96,15 @@
   1. `sup list` 报的状态是 `settled | failed`，而索引里是 `exited | killed | lost`——两套词汇，直接比对永远不等，轮询因此空转（20 秒里 1208 圈）。修法：Rust 侧加 `is_settled` / `settle_state` 单点翻译（`settled`+signal → `killed`，`settled` → `exited`，`failed` → `lost`）。
   2. 轮询路径只 `update_sup_offsets`，从不 `sup_finish`：行永远停在 `running`。修法：`supRead` 一旦从 `sup list` 看到作业已结束，就 `read_final` 抓全量、`sup_finish` 落终态，此后的读全部走索引、零 ssh。
 - 证据：`packages/shellout/host` 的 vitest **8 文件 42 用例全绿**，含两条新用例——「后台跑完结算一次」「结算后的读不再产生 ssh 调用」（用 stub-ssh 日志行数断言）；`cargo test --bin` 79 通过；`tsc --noEmit` 干净。
+
+## 2026-11-20 14:05 D6 第六段：跨会话收养
+
+- 新插件 `packages/kagari/presets/kagari/plugins/shell-adopt/`：`agent/pre-step` 里每个 agent 跑一次，`shelloutHosts.listRuns({owner, state:"all"})` 后按状态分派——
+  - `running|starting`：登记作业，从 `sinceOut: 0` 轮询，新作业的 ring 里带上旧会话已经看到过的输出；
+  - `exited|killed|lost`：立刻用控制器缓存结算，补投一次完成通知；
+  - 别人的 run 与 `owner` 为空的 run 一律不接管（后者是运维/操作者的命令，谁先跑到都不能抢）；
+  - 认领写回 `supClaim`，每 agent 一个 `seen` 集合保证幂等。
+- 两个坑：
+  1. `ctx.get("shelloutHosts")` 在 service 不在时返回 undefined，`pass()` 必须容错——控制器挂了或版本老不能把整个 step 拖垮；
+  2. 轮询里如果一次读既没字节也没终态（控制器没按 `waitMs` 阻塞），循环会空转——加了 1 秒兜底延迟。测试里正是这个把 `node --test` 拖到超时。
+- 证据：`shell-adopt.test.mjs` 5 用例（在线 run 收养并回放、已结束的直接结算、别人的/无主的都不接管、幂等、控制器不可用不打断 step）全绿；全仓 `node --test packages/kagari/tests/*.test.mjs` → **329 pass / 0 fail**；`node tools/check-repo.mjs` → 7 gates。
