@@ -717,8 +717,8 @@ fn wait_for_exit(
 mod tests {
     use super::*;
 
-    // 中文：这条断言依赖 Linux 的 /proc/<pid>/stat 启动时间；darwin 上本地兼容路径
-    // 取不到进程身份，因此只在 Linux 上验证。
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
     #[cfg(target_os = "linux")]
     #[test]
     fn adoption_requires_matching_start_time() {
@@ -740,8 +740,8 @@ mod tests {
         assert_eq!(status.state, "lost");
     }
 
-    // 中文：这条断言依赖 Linux 的 /proc/<pid>/stat 启动时间；darwin 上本地兼容路径
-    // 取不到进程身份，因此只在 Linux 上验证。
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_live_shim_keeps_an_execution_running_after_its_child_was_reaped() {

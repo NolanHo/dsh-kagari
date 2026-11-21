@@ -474,9 +474,15 @@ fn pid_reuse_identity_is_never_signalled() {
         "kill signalled a pid whose start identity did not match"
     );
 
-    // The environment marker still identifies the genuine command, so the
-    // supervisor settles it with signal:TERM, not the recycled pid.
+    // Where a process may read another one's environment, the marker still
+    // identifies the genuine command: the supervisor settles it with
+    // signal:TERM instead of signalling the recycled pid. darwin has no such
+    // source, so there the command simply runs to its own end and settles with
+    // its exit status.
+    #[cfg(target_os = "linux")]
     assert_eq!(s.wait_rc("p", Duration::from_secs(8)), "signal:TERM");
+    #[cfg(not(target_os = "linux"))]
+    assert_eq!(s.wait_rc("p", Duration::from_secs(15)), "0");
     let _ = decoy.kill();
     let _ = decoy.wait();
     let _ = s.run(&["remove", "p"]);

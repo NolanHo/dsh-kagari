@@ -781,8 +781,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    // 中文：这条断言依赖 Linux 的 /proc/<pid>/stat 启动时间；darwin 上本地兼容路径
-    // 取不到进程身份，因此只在 Linux 上验证。
+    // Start identity comes from /proc/<pid>/stat; darwin has no such source for the
+    // local compatibility path, so this assertion is Linux-only.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unpublished_shim_is_adopted_and_settles_from_its_status() {
