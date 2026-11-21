@@ -30,3 +30,20 @@
 - 改了三处：删掉「promotion warning is a fallback」与「Raise the limit on purpose」，换成「预算 60 秒不可抬高、`timeoutMs` 被忽略」「promoted 是调用方失误，立刻收割或杀」「不要在命令里 `timeout N … | tail`，管道会把退出码换成管尾命令的」。
 - 同步中文注释块（仓库规定：模型面文本改动要配中文注释），注释不进组装后的 prompt。
 - 新增断言 `discipline.test.mjs` → 11 pass。
+
+## 2026-11-20 10:40 D4：watchdog 的四个事件与状态机
+
+- 关键发现：这份实现**早就在订阅 `ctx.jobs.events`**（`registered`/`output`/`progress`/`settled`/`removed`），
+  所以 spec 里「改成订阅式」这件事不需要重写 593 行——真正缺的是事件种类与去重契约。按最小改动补齐：
+  - 词汇对齐：`stalled` → `silent`，`overdue` → `deadline`；
+  - `deadline` 默认**开**，600 秒一次（用户选的那个默认），由 `policy.durationMs` 承载（`deadlineMs` 是它的配置别名，
+    避免两个事实两处存）；
+  - 新增 `progress`：每个 10 分钟下限最多一条，条件是有输出且距上次 progress 超过下限；
+  - 新增 `uncollected`：`settled` 后不再立刻删 policy，而是留到宽限期（300 秒）后发一条「settled 但没人读过」，
+    读过（`job_output`）则直接丢弃；
+  - 判定顺序改成 deadline → progress → silent → attention floor：同一 tick 上两个时钟都可能到期，
+    「10 分钟后还在产出」比「最近几分钟没输出」更有信息量。
+- 默认值变化会影响既有断言：quiet 90s → 180s、duration 10m → 由 `deadlineMs` 承载，测试里 90_000 的 tick 全部改成 180_000。
+- 一个坑：`MAX_DURATION_MS` 把 duration / progress floor / deadline 都夹在 10 分钟，所以「progress 早于 deadline」在默认配置下
+  不可能出现；测试只能先让 deadline 发一次，再看 progress。
+- 证据：`node --test packages/kagari/tests/job-watchdog.test.mjs` → 20 pass；全仓 337 pass / 0 fail；`check-repo` 7 gates。

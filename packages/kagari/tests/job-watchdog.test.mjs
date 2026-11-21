@@ -149,10 +149,10 @@ test("a background job is observed by default and stalls exactly once", async (t
   enableClock(t);
   const h = harness();
   await running(h);
-  mock.timers.tick(90_000);
+  mock.timers.tick(180_000);
   assert.equal(h.notices.length, 1);
   assert.equal(h.notices[0].kind, "followup");
-  assert.match(h.notices[0].text, /trigger: stalled/);
+  assert.match(h.notices[0].text, /trigger: silent/);
   // The condition still holds; without a cooldown the state machine is the
   // only thing preventing a notice every tick.
   mock.timers.tick(15 * 60_000);
@@ -168,18 +168,18 @@ test("a job_output read resets the stall clock and the unread counters", async (
   enableClock(t);
   const h = harness();
   await running(h);
-  mock.timers.tick(90_000);
+  mock.timers.tick(180_000);
   assert.equal(h.notices.length, 1);
   await h.post(
     "job_output",
     { job_id: "bash-1" },
     { text: "", job: { id: "bash-1", output: { total: 0 } } },
   );
-  mock.timers.tick(89_999);
+  mock.timers.tick(179_999);
   assert.equal(h.notices.length, 1);
   mock.timers.tick(1);
   assert.equal(h.notices.length, 2);
-  assert.match(h.notices[1].text, /trigger: stalled/);
+  assert.match(h.notices[1].text, /trigger: silent/);
 });
 
 test("content thresholds stay silent until a caller asks for them", async (t) => {
@@ -225,7 +225,7 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
   await h.post("job_bypass", { job_id: "bash-1" }, { accepted: true, jobId: "bash-1" });
   mock.timers.tick(15_000);
   assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: stalled/);
+  assert.match(h.notices[0].text, /trigger: silent/);
   assert.match(h.notices[0].text, /quiet 15s/);
 });
 
@@ -259,7 +259,7 @@ test("progress events count as activity for the stall clock", async (t) => {
   assert.equal(h.notices.length, 0);
   mock.timers.tick(15_000);
   assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: stalled/);
+  assert.match(h.notices[0].text, /trigger: silent/);
 });
 
 test("the 15s tick is the quiet floor", async (t) => {
@@ -323,7 +323,7 @@ test("a duration-only change reports the quiet it pulls down", async (t) => {
     { kind: "background", jobId: "bash-1", cwd: "/w", expect: { durationMs: 60_000 } },
   );
   const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 90s to 1m \(job duration\)/);
+  assert.match(text, /\[expect\] quiet clamped from 3m to 1m \(job duration\)/);
 });
 
 test("a held decision reports the quiet clamp and stays unarmed", async (t) => {
@@ -367,7 +367,7 @@ test("a stalled notice waits for the pending notice to be consumed", async (t) =
   h.claim(h.notices[0].id);
   mock.timers.tick(15_000);
   assert.equal(h.notices.length, 2);
-  assert.match(h.notices[1].text, /trigger: stalled/);
+  assert.match(h.notices[1].text, /trigger: silent/);
 });
 
 test("a job_output read releases a pending notice", async (t) => {
@@ -379,4 +379,66 @@ test("a job_output read releases a pending notice", async (t) => {
   await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
   h.output("bash-1", "b".repeat(300));
   assert.equal(h.notices.length, 2);
+});
+
+test("the deadline fires once at 10 minutes by default", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 60 * 60_000 });
+  await running(h);
+  mock.timers.tick(600_000);
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /trigger: deadline/);
+  assert.match(h.notices[0].text, /expected 10m/);
+  mock.timers.tick(60 * 60_000);
+  assert.equal(h.notices.length, 1, "the deadline is one-shot per job");
+});
+
+test("progress fires at most once per ten-minute floor while output continues", async (t) => {
+  enableClock(t);
+  // Duration and the progress floor are both capped at ten minutes: the first
+  // tick belongs to the deadline, and progress reports the work after it.
+  const h = harness({ quietMs: 60 * 60_000, deadlineMs: 600_000 });
+  const progress = () => h.notices.filter((notice) => /trigger: progress/.test(notice.text));
+  await running(h);
+  h.output("bash-1", "working\n");
+  mock.timers.tick(600_000);
+  assert.match(h.notices[0].text, /trigger: deadline/);
+  h.claim(h.notices[0].id);
+  h.output("bash-1", "still going\n");
+  mock.timers.tick(600_000);
+  assert.equal(progress().length, 1);
+  // Nothing new was produced, so the next floor has nothing to report.
+  for (const notice of h.notices) h.claim(notice.id);
+  mock.timers.tick(600_000);
+  assert.equal(progress().length, 1);
+  for (const notice of h.notices) h.claim(notice.id);
+  h.output("bash-1", "more\n");
+  mock.timers.tick(600_000);
+  assert.equal(progress().length, 2);
+});
+
+test("a settled job nobody read reports uncollected once", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 60 * 60_000, deadlineMs: 10 * 60 * 60_000 });
+  const job = await running(h);
+  job.status = "completed";
+  h.fire({ type: "settled", job, cause: "producer" });
+  mock.timers.tick(299_000);
+  assert.equal(h.notices.length, 0);
+  mock.timers.tick(1_000);
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /trigger: uncollected/);
+  mock.timers.tick(60 * 60_000);
+  assert.equal(h.notices.length, 1, "uncollected is the last notice for a job");
+});
+
+test("reading a settled job suppresses the uncollected notice", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 60 * 60_000, deadlineMs: 10 * 60 * 60_000 });
+  const job = await running(h);
+  job.status = "completed";
+  h.fire({ type: "settled", job, cause: "producer" });
+  await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1", output: { total: 0 } } });
+  mock.timers.tick(10 * 60_000);
+  assert.equal(h.notices.length, 0);
 });
