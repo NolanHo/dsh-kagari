@@ -83,6 +83,10 @@ pub struct SupRunRow {
     pub keep: bool,
     pub stdout: String,
     pub stderr: String,
+    /// Owning session, written by the caller. The sup plane never interprets it.
+    pub owner: String,
+    /// The job that already claims this run, written by the caller.
+    pub job_ref: String,
 }
 
 struct WriteHealth {
@@ -210,6 +214,13 @@ impl Store {
             );
             CREATE INDEX IF NOT EXISTS sup_runs_started ON sup_runs(started_at DESC);",
         )?;
+        for column in ["owner", "job_ref"] {
+            if !sup_columns(&transaction)?.iter().any(|name| name == column) {
+                transaction.execute_batch(&format!(
+                    "ALTER TABLE sup_runs ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                ))?;
+            }
+        }
         // Counts are a maintained projection, not a query over the table: the
         // dashboard polls them on every observation and history is never pruned,
         // so counting rows would grow with every command ever run. The row is
@@ -550,9 +561,9 @@ impl Store {
                 "INSERT INTO sup_runs
                  (id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                   out_offset, err_offset, started_at, finished_at, state, exit_code,
-                  signal, timed_out, keep, stdout, stderr)
+                  signal, timed_out, keep, stdout, stderr, owner, job_ref)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
                  ON CONFLICT(id) DO UPDATE SET
                    host=excluded.host, host_json=excluded.host_json,
                    carrier=excluded.carrier, cmd=excluded.cmd, cwd=excluded.cwd,
@@ -562,7 +573,9 @@ impl Store {
                    started_at=excluded.started_at, finished_at=excluded.finished_at,
                    state=excluded.state, exit_code=excluded.exit_code,
                    signal=excluded.signal, timed_out=excluded.timed_out,
-                   keep=excluded.keep, stdout=excluded.stdout, stderr=excluded.stderr
+                   keep=excluded.keep, stdout=excluded.stdout, stderr=excluded.stderr,
+                   owner=CASE WHEN excluded.owner <> '' THEN excluded.owner ELSE sup_runs.owner END,
+                   job_ref=CASE WHEN excluded.job_ref <> '' THEN excluded.job_ref ELSE sup_runs.job_ref END
                  WHERE sup_runs.state IN ('starting', 'running')",
                 params![
                     row.id,
@@ -585,10 +598,72 @@ impl Store {
                     row.keep,
                     row.stdout,
                     row.stderr,
+                    row.owner,
+                    row.job_ref,
                 ],
             )
             .map(|_| ())
             .map_err(|error| error.to_string())
+    }
+
+    /// Every supervisor-plane row, optionally narrowed by owner and liveness.
+    ///
+    /// `owner` is the caller's opaque session id: `Some("")` selects the runs
+    /// nobody claimed, which is how a host lists work it must not adopt.
+    pub fn sup_list(&self, owner: Option<&str>, live_only: bool) -> Result<Vec<SupRunRow>, String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        if !has_sup_table(&connection)? {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
+                    out_offset, err_offset, started_at, finished_at, state,
+                    exit_code, signal, timed_out, keep, stdout, stderr, owner, job_ref
+             FROM sup_runs",
+        );
+        let mut filters = Vec::new();
+        if owner.is_some() {
+            filters.push("owner = ?1".to_string());
+        }
+        if live_only {
+            filters.push("state IN ('starting', 'running')".to_string());
+        }
+        if !filters.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&filters.join(" AND "));
+        }
+        sql.push_str(" ORDER BY started_at DESC, id DESC");
+        let mut statement = connection.prepare(&sql).map_err(|error| error.to_string())?;
+        let mut rows = match owner {
+            Some(value) => statement.query(params![value]),
+            None => statement.query([]),
+        }
+        .map_err(|error| error.to_string())?;
+        let mut runs = Vec::new();
+        while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+            runs.push(sup_run_row(row).map_err(|error| error.to_string())?);
+        }
+        Ok(runs)
+    }
+
+    /// Record which session owns a run and which job already claims it.
+    ///
+    /// Empty strings are ignored so a replayed attach cannot clear a claim.
+    pub fn sup_claim(&self, id: &str, owner: &str, job_ref: &str) -> Result<bool, String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        if !has_sup_table(&connection)? {
+            return Ok(false);
+        }
+        let changed = connection
+            .execute(
+                "UPDATE sup_runs SET
+                   owner = CASE WHEN ?2 <> '' THEN ?2 ELSE owner END,
+                   job_ref = CASE WHEN ?3 <> '' THEN ?3 ELSE job_ref END
+                 WHERE id = ?1",
+                params![id, owner, job_ref],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(changed > 0)
     }
 
     /// Rows a restarted service must reconcile: `starting` and `running`.
@@ -605,7 +680,8 @@ impl Store {
             .prepare(
                 "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                         out_offset, err_offset, started_at, finished_at, state,
-                        exit_code, signal, timed_out, keep, stdout, stderr
+                        exit_code, signal, timed_out, keep, stdout, stderr,
+                        owner, job_ref
                  FROM sup_runs WHERE state IN ('starting', 'running')
                  ORDER BY started_at ASC, id ASC",
             )
@@ -801,6 +877,22 @@ fn count_rows(connection: &Connection) -> Result<Counts, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Column names of `sup_runs`, for guards that add a column to an old history.
+fn sup_columns(connection: &Connection) -> rusqlite::Result<Vec<String>> {
+    if !has_sup_table(connection).map_err(|error| {
+        rusqlite::Error::InvalidParameterName(error)
+    })? {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare("PRAGMA table_info(sup_runs)")?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+    let mut names = Vec::new();
+    for row in rows {
+        names.push(row?);
+    }
+    Ok(names)
+}
+
 fn has_sup_table(connection: &Connection) -> Result<bool, String> {
     connection
         .query_row(
@@ -835,6 +927,8 @@ fn sup_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SupRunRow> {
         keep: row.get(17)?,
         stdout: row.get(18)?,
         stderr: row.get(19)?,
+        owner: row.get(20)?,
+        job_ref: row.get(21)?,
     })
 }
 
@@ -1243,7 +1337,57 @@ mod tests {
             keep: false,
             stdout: String::new(),
             stderr: String::new(),
+            owner: String::new(),
+            job_ref: String::new(),
         }
+    }
+
+    #[test]
+    fn sup_list_filters_by_owner_and_liveness_and_claim_is_idempotent() {
+        let path = DatabasePath::new();
+        let store = Store::open(&path.0).unwrap();
+
+        let mut claimed = sup_row("run-claimed");
+        claimed.owner = "session-a".to_string();
+        claimed.job_ref = "bash-1".to_string();
+        store.save_sup_run(claimed).unwrap();
+
+        let mut other = sup_row("run-other");
+        other.owner = "session-b".to_string();
+        store.save_sup_run(other).unwrap();
+
+        let mut finished = sup_row("run-finished");
+        finished.owner = "session-a".to_string();
+        finished.state = "exited".to_string();
+        store.save_sup_run(finished).unwrap();
+        store
+            .sup_finish("run-finished", "exited", Some(0), None, false, "", "", 2_000)
+            .unwrap();
+
+        // Live rows for one owner: the settled one is not part of that set.
+        let live = store.sup_list(Some("session-a"), true).unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, "run-claimed");
+        assert_eq!(live[0].job_ref, "bash-1");
+
+        // Everything for one owner, live or settled.
+        assert_eq!(store.sup_list(Some("session-a"), false).unwrap().len(), 2);
+        // The unclaimed set is how a host lists what it must not adopt.
+        assert_eq!(store.sup_list(Some(""), false).unwrap().len(), 0);
+        assert_eq!(store.sup_list(None, false).unwrap().len(), 3);
+
+        // A replay cannot clear a claim with empty strings.
+        assert!(store.sup_claim("run-claimed", "", "").unwrap());
+        let kept = store.sup_list(Some("session-a"), true).unwrap();
+        assert_eq!(kept[0].owner, "session-a");
+        assert_eq!(kept[0].job_ref, "bash-1");
+
+        // An adoption records the new session and job.
+        assert!(store.sup_claim("run-other", "session-c", "bash-9").unwrap());
+        let adopted = store.sup_list(Some("session-c"), true).unwrap();
+        assert_eq!(adopted.len(), 1);
+        assert_eq!(adopted[0].job_ref, "bash-9");
+        assert!(!store.sup_claim("run-missing", "session-c", "bash-9").unwrap());
     }
 
     #[test]

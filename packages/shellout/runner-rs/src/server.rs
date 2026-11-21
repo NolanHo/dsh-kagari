@@ -254,6 +254,8 @@ async fn dispatch(
             let started_at = epoch_millis();
             if let Some(store) = store.as_ref() {
                 let _ = store.save_sup_run(SupRunRow {
+                    owner: String::new(),
+                    job_ref: String::new(),
                     id: run_id.clone(),
                     host,
                     host_json,
@@ -324,6 +326,53 @@ async fn dispatch(
                     }
                     sup_error_reply(id, failure)
                 }
+            }
+        }
+        "supList" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let owner = envelope.payload.get("owner").and_then(Value::as_str);
+            let live_only = envelope
+                .payload
+                .get("state")
+                .and_then(Value::as_str)
+                .map(|value| value == "running")
+                .unwrap_or(false);
+            match store.sup_list(owner, live_only) {
+                Ok(rows) => reply(
+                    id,
+                    "supList",
+                    json!({ "runs": rows.iter().map(sup_run_json).collect::<Vec<_>>() }),
+                ),
+                Err(error) => error_reply(id, "store", &error),
+            }
+        }
+        "supClaim" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let run_id = envelope
+                .payload
+                .get("runId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if run_id.is_empty() {
+                return error_reply(id, "sup", "bad supClaim: runId is required");
+            }
+            let owner = envelope
+                .payload
+                .get("owner")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let job_ref = envelope
+                .payload
+                .get("jobRef")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match store.sup_claim(run_id, owner, job_ref) {
+                Ok(claimed) => reply(id, "supClaim", json!({ "claimed": claimed })),
+                Err(error) => error_reply(id, "store", &error),
             }
         }
         "supKill" => {
@@ -500,6 +549,32 @@ fn epoch_millis() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Model-facing projection of one supervisor-plane row.
+///
+/// The field names match the hub's history summaries so a host that already
+/// renders those cards needs no new case; `owner` and `jobRef` are the
+/// caller's own opaque strings, echoed back for the adoption pass.
+fn sup_run_json(row: &crate::store::SupRunRow) -> Value {
+    json!({
+        "id": row.id,
+        "command": row.cmd,
+        "cwd": row.cwd,
+        "host": row.host,
+        "carrier": row.carrier,
+        "state": row.state,
+        "exitCode": row.exit_code,
+        "signal": row.signal,
+        "timedOut": row.timed_out,
+        "pid": row.pid,
+        "startedAtMs": row.started_at,
+        "finishedAtMs": row.finished_at,
+        "outOffset": row.out_offset,
+        "errOffset": row.err_offset,
+        "owner": row.owner,
+        "jobRef": row.job_ref,
+    })
 }
 
 fn sup_error_reply(id: u64, failure: crate::supclient::Failure) -> Value {

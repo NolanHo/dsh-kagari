@@ -54,3 +54,15 @@
 - 删除面比预想宽：插件目录与测试之外，还有组成行、工具面捕获表、客户端 keyed toolview（`WaitRow` 的三个分支、`conditionDetail`、`waitFor` 两种语言词条）、admission 的 held 提示文案与 `kagariAdmission` 注释、`job-wait` 的注释、四份文档、drawio 图里的一个方框标签。
 - 客户端不是简单删一行：`wait_for` 那条 toolview 与 `wait_agent` 共用 `WaitRow`，删掉 wait_for 后 `waitLimit`/`toolTitle`/`waitIcon` 的相关分支一并收敛，`conditionDetail` 整个删除。
 - 工具面从 11 个降到 10 个（`bash` 是新的，`wait_for` 走了）；`node --test` 263 pass / 0 fail（少掉的用例基本来自被删的 `wait.test.mjs`）；`check-repo` 7 gates。
+
+## 2026-11-20 11:45 D6 第一段：控制器侧的账本与两个动词（Rust）
+
+- 新 worktree `sup-runs-as-jobs`（从 main `19fec44` 拉，含 owner 刚合的 #52），`cargo` 用主 checkout 的 `target/` 软链，增量构建。
+- 落地：
+  - `sup_runs` 增两列 `owner` / `job_ref`（不透明字符串，控制器只存不用），迁移用 `PRAGMA table_info` 守卫，老库照常打开；
+  - `save_sup_run` 的 upsert 里这两列用 `CASE WHEN excluded.x <> ''` 保护——重放一次不会清掉已有认领；
+  - 新查询 `sup_list(owner, live_only)` 与 `sup_claim(id, owner, job_ref)`；
+  - 两个 RPC：`supList`（sqlite，零 ssh）与 `supClaim`（写回认领），以及 `sup_run_json` 投影（字段名对齐 hub 的历史摘要）。
+- 坑：第一次把迁移循环放在 `CREATE TABLE sup_runs` 之前，于是 `PRAGMA table_info` 拿到空列表、`ALTER TABLE` 又不该在表不存在时跑；把循环挪到建表之后才对。测试里表现为 "no such table: sup_runs"。
+- 证据：`cargo test -- --test-threads=1` → 77 + 6 + 1 + 8 + 1 + 4 + 4 全绿；新增用例覆盖 owner 过滤、live 过滤、空串不清认领、收养改写。
+- 还没做（下一轮）：`supRead` 的**增量读**（running 行要走 `sup read <name> <stream> <offset> <limit>`）、TS 侧协议与客户端、宿主插件的轮询与作业注册、跨会话收养插件、`accept-l2` 的新用例。

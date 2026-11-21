@@ -580,6 +580,8 @@ mod tests {
                 keep: false,
                 stdout: String::new(),
                 stderr: String::new(),
+                owner: String::new(),
+                job_ref: String::new(),
             })
             .unwrap();
         store
