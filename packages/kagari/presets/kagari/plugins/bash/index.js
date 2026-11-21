@@ -125,15 +125,13 @@ export function apply(ctx) {
   ctx.tools.register({
     name: "bash",
     description:
-      // 中文：工具说明。三件事必须让模型一眼看到——60 秒硬预算、长跑一律后台、
-      // 被转后台是自己的失误；没有可以抬高预算的参数。
-      "Run one shell command. The foreground budget is 60 seconds and cannot be raised. " +
-      "Any command you expect to take longer " +
-      "must pass `run_in_background: true` from the start, which returns a job id immediately " +
-      "(collect it with `job_output`, stop it with `job_kill`); the job reports its own progress. " +
-      'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
-      "with the output so far — treat that as your own mistake and collect or kill it at once. " +
-      "Do not wrap commands in `timeout`: it competes with this budget and a pipe hides its exit code.",
+      // 中文：工具说明压缩到三句——跑什么、60 秒硬预算、长跑怎么办。被转后台（promoted）
+      // 是调用方的失误，必须立刻收割或杀；不需要再解释参数面（已经没有任何超时参数）。
+      "Run one shell command. The foreground budget is 60 seconds and cannot be raised: " +
+      "anything longer must pass `run_in_background: true` up front and comes back as a job id " +
+      "(`job_output` to read, `job_kill` to stop). A command still running at the budget is kept " +
+      'as that job with `kind: "promoted"` — collect or kill it at once. Never wrap commands in ' +
+      "`timeout`: it competes with the budget and a pipe hides its exit code.",
     parameters: {
       type: "object",
       additionalProperties: false,

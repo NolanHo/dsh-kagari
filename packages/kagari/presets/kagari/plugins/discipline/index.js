@@ -140,13 +140,13 @@ const TEXT = [
   "",
   // 中文：工具使用。
   // - 每个操作使用专用工具；其 description 负责参数和限制。上下文放在参数里，不放字符串：
-  //   workdir、timeoutMs，以及 read/glob/grep/edit/python/node 工具。
+  //   workdir、timeoutMs，以及 read/glob/grep/edit/script 工具。
   //   每条语句最多一个 pipe。
   "## Tool use",
   "",
   "- Use the dedicated tool for each operation; its description owns arguments",
   "  and limits. Context goes in parameters, not in the string: `workdir`,",
-  "  `timeoutMs`, and the read/glob/grep/edit/python/node tools. One pipe per",
+  "  `timeoutMs`, and the read/glob/grep/edit/script tools. One pipe per",
   "  statement, maximum.",
   // 中文：远程执行。
   // - 远程 host 是 shell/python/node 的参数；单脚本自动上传，目录/工作区由

@@ -320,10 +320,15 @@
   },
   {
     "plugin": "kagari-runner",
-    "name": "node",
+    "name": "script",
     "parameters": {
       "type": "object",
       "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["node", "python"],
+          "description": "Interpreter to run the script with."
+        },
         "code": {
           "type": "string",
           "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
@@ -357,162 +362,7 @@
           "description": "Route the process through the jobs registry and return a job id."
         }
       },
-      "required": []
-    },
-    "outputSchema": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "path",
-            "cwd",
-            "exitCode",
-            "signal",
-            "timedOut",
-            "aborted",
-            "timeoutMs",
-            "stdout",
-            "stderr"
-          ],
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "foreground"
-            },
-            "path": {
-              "type": "string"
-            },
-            "cwd": {
-              "type": "string"
-            },
-            "exitCode": {
-              "oneOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "signal": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "timedOut": {
-              "type": "boolean"
-            },
-            "aborted": {
-              "type": "boolean"
-            },
-            "timeoutMs": {
-              "type": "integer"
-            },
-            "stdout": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["text", "truncated"],
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "truncated": {
-                  "type": "boolean"
-                },
-                "spillPath": {
-                  "type": "string"
-                }
-              }
-            },
-            "stderr": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["text", "truncated"],
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "truncated": {
-                  "type": "boolean"
-                },
-                "spillPath": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "path", "cwd", "jobId"],
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "background"
-            },
-            "path": {
-              "type": "string"
-            },
-            "cwd": {
-              "type": "string"
-            },
-            "jobId": {
-              "type": "string"
-            }
-          }
-        }
-      ]
-    }
-  },
-  {
-    "plugin": "kagari-runner",
-    "name": "python",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "type": "string",
-          "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
-        },
-        "script": {
-          "type": "string",
-          "description": "Local single script file. A remote call uploads only this file; dependencies and workspaces are the caller's sync responsibility."
-        },
-        "file": {
-          "type": "string",
-          "description": "Existing script path on the target. Local: a local path. Remote: a path already present on the host; it is not uploaded."
-        },
-        "host": {
-          "type": "string",
-          "description": "Configured remote host alias. Omit to run locally. Remote calls need the shellout host service."
-        },
-        "description": {
-          "type": "string",
-          "description": "Short label for the job and the scratch filename."
-        },
-        "cwd": {
-          "type": "string",
-          "description": "Working directory. Local: relative paths resolve from the session workspace. Remote: an existing path on the host."
-        },
-        "timeout_ms": {
-          "type": "integer",
-          "description": "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes)."
-        },
-        "background": {
-          "type": "boolean",
-          "description": "Route the process through the jobs registry and return a job id."
-        }
-      },
-      "required": []
+      "required": ["language"]
     },
     "outputSchema": {
       "oneOf": [

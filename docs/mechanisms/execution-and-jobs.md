@@ -12,11 +12,11 @@ Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的�
 | 执行面            | 角色                                                                 |
 | ----------------- | -------------------------------------------------------------------- |
 | `bash`            | DSH 原生 shell 工具；前台 direct local，后台显式 `run_in_background` |
-| `python` / `node` | 前台 direct local；后台 runner；inline code 先落 scratch             |
+| `script`          | 前台 direct local；后台 runner；inline code 先落 scratch（`language: node / python`） |
 | `shellout`        | out-of-process 宿主执行包                                            |
-| remote host       | `shell` / `python` / `node` 的 `host` 参数；shellout transport       |
+| remote host       | `shell` / `script` 的 `host` 参数；shellout transport                |
 
-前台本地命令走 direct local 执行，不落 shim/state/spill；后台显式 `run_in_background` 才走 runner。timeout promotion 已关闭：前台超时直接 killing，需要 durable 就用 background。python/node 本地 inline code 写在 DSH home 的 scratch 目录，远端单脚本由 transport 自动上传；`background: true` 会把进程交给 jobs registry。
+前台本地命令走 direct local 执行，不落 shim/state/spill；后台显式 `run_in_background` 才走 runner。timeout promotion 已关闭：前台超时直接 killing，需要 durable 就用 background。script 的本地 inline code 写在 DSH home 的 scratch 目录，远端单脚本由 transport 自动上传；`background: true` 会把进程交给 jobs registry。
 
 ## Job 生命周期
 
@@ -34,7 +34,7 @@ tool call
 ## kagari 增加的部分
 
 - **Admission**：执行前判定。forbidden 命令直接失败、不运行；held 命令注册一个 job，等待 `job_bypass` 或超时。
-- **Runner**：后台 python/node、远端 transport 与 scratch 文件处理。
+- **Runner**：后台 `script`、远端 transport 与 scratch 文件处理。
 - **Wait 报告**：`job_output(wait: true)` 有明确上限，并报告 job 自己的运行时长，而不是把等待时长当成 job 时长。
 - **Watchdog**：stalled、overdue、attention 提醒；自动观察，不是模型工具。它不替代宿主 completion。
 

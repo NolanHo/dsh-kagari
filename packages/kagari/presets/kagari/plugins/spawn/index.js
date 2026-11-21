@@ -275,10 +275,12 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: "subagent",
     description:
-      "Create a child session and deliver its first message. The child runs as a managed activation; one settlement notice reaches you when it reaches a final state (completed, errored, aborted, evicted, or held-expired), with its closing text — that notice is the only channel for the child's words. " +
-      "Name `provider` and `model` (they fall back to the configured default route), and select a role when you want its persona prepended. A role supplies the persona, channel and spawn defaults only — it does not decide who answers, so the same role can run on either backend. A provider in the AgentPort namespace (`agentport:codex`, ...) runs an external child; any other name is a host provider. The result reports the provider, model and effort that actually ran. " +
-      "Bind the Team task afterwards: create it first, then reassign it to the name this call returns (only the Team Lead may reassign), and complete it after collecting the child's settlement. " +
-      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with different `model` — wait for both with `wait_agent`, and merge their blocking/should-fix findings as a union under the strictest verdict. " +
+      // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
+      // 删掉的是重复解释（role 不带路由、AgentPort 前缀语义在 parameters 里已写）。
+      "Create a child session and deliver its first message. One settlement notice carries the child's closing text when it reaches a final state; it is the only channel for the child's words. " +
+      "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
+      "With a Team task, create it first, reassign it to the returned name afterwards, and complete it after collecting the settlement. " +
+      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models, wait for both with `wait_agent`, and merge their blocking findings as a union under the strictest verdict. " +
       describeRoles(roles),
     parameters: {
       type: "object",
