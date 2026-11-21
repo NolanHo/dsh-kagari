@@ -222,7 +222,6 @@ export class ShelloutHosts {
     }
   }
 
-
   close(): void {
     this.closed = true;
     this.killClient?.close();

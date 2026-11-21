@@ -97,10 +97,20 @@ function adopt(ctx, hosts, owner, row) {
             const read = await hosts.readRun({ runId: row.id, sinceOut: 0, sinceErr: 0 });
             streams.stdout = read.stdout;
             streams.stderr = read.stderr;
-            job.updateProgress(`settled ${elapsed(Date.now() - startedAt)} · ${bytes(streams.stdout.length)}`);
-            return outcome({ ...row, state: read.state, exitCode: read.exitCode, signal: read.signal });
+            job.updateProgress(
+              `settled ${elapsed(Date.now() - startedAt)} · ${bytes(streams.stdout.length)}`,
+            );
+            return outcome({
+              ...row,
+              state: read.state,
+              exitCode: read.exitCode,
+              signal: read.signal,
+            });
           } catch (error) {
-            return { status: "failed", detail: error instanceof Error ? error.message : String(error) };
+            return {
+              status: "failed",
+              detail: error instanceof Error ? error.message : String(error),
+            };
           }
         })();
         return { cancel: () => {}, done };
@@ -154,7 +164,11 @@ function adopt(ctx, hosts, owner, row) {
             `adopted, running ${elapsed(Date.now() - startedAt)} · ${bytes(streams.stdout.length + streams.stderr.length)}${pid}`,
           );
           if (DONE_STATES.has(step.state)) {
-            return outcome(step.state === "killed" ? { ...row, state: "killed" } : { ...row, state: step.state, ...step });
+            return outcome(
+              step.state === "killed"
+                ? { ...row, state: "killed" }
+                : { ...row, state: step.state, ...step },
+            );
           }
         }
       })();

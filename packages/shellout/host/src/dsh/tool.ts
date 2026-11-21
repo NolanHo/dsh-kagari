@@ -217,9 +217,7 @@ async function startBackground(
           sinceErr = step.nextErr;
           const pid = step.pid === null ? "" : ` · pid ${step.pid}`;
           const total = streams.stdout.length + streams.stderr.length;
-          job.updateProgress(
-            `running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}${pid}`,
-          );
+          job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}${pid}`);
           if (TERMINAL_STATES.has(step.state)) {
             return {
               status: step.state === "killed" ? "killed" : "completed",
@@ -324,14 +322,21 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
           }
           const runId = randomUUID();
           if (args.background === true) {
-            return await startBackground(ctx, options, args, {
-              ...(args.command === undefined ? {} : { command: args.command }),
-              ...(script === undefined ? {} : { script }),
-              ...(args.args === undefined ? {} : { args: args.args }),
-              ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-              timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
-              tmux,
-            }, runId, exec as ShellJobExec);
+            return await startBackground(
+              ctx,
+              options,
+              args,
+              {
+                ...(args.command === undefined ? {} : { command: args.command }),
+                ...(script === undefined ? {} : { script }),
+                ...(args.args === undefined ? {} : { args: args.args }),
+                ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+                timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
+                tmux,
+              },
+              runId,
+              exec as ShellJobExec,
+            );
           }
           const onAbort = (): void => {
             void options.hosts.killRun(runId);

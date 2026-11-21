@@ -38,7 +38,20 @@ function hosts({ rows = [], reads = {} } = {}) {
       const next = reads[request.runId];
       if (next === undefined) throw new Error("no read scripted");
       const step = Array.isArray(next) ? next.shift() : next;
-      return { state: "running", exitCode: null, signal: null, timedOut: false, alive: true, pid: 1, stdout: "", stderr: "", nextOut: 0, nextErr: 0, truncated: false, ...step };
+      return {
+        state: "running",
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        alive: true,
+        pid: 1,
+        stdout: "",
+        stderr: "",
+        nextOut: 0,
+        nextErr: 0,
+        truncated: false,
+        ...step,
+      };
     },
     async claimRun(claim) {
       claims.push(claim);
@@ -120,7 +133,9 @@ test("a finished run nobody delivered settles at once from the cached streams", 
   const registry = jobs();
   const service = hosts({
     rows: [row({ state: "exited", exitCode: 3, signal: null })],
-    reads: { "run-1": { state: "exited", exitCode: 3, stdout: "tail\n", nextOut: 5, alive: false } },
+    reads: {
+      "run-1": { state: "exited", exitCode: 3, stdout: "tail\n", nextOut: 5, alive: false },
+    },
   });
   const h = harness({ service, registry });
   await h.step({ id: "agent-1" });

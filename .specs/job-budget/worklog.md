@@ -108,3 +108,10 @@
   1. `ctx.get("shelloutHosts")` 在 service 不在时返回 undefined，`pass()` 必须容错——控制器挂了或版本老不能把整个 step 拖垮；
   2. 轮询里如果一次读既没字节也没终态（控制器没按 `waitMs` 阻塞），循环会空转——加了 1 秒兜底延迟。测试里正是这个把 `node --test` 拖到超时。
 - 证据：`shell-adopt.test.mjs` 5 用例（在线 run 收养并回放、已结束的直接结算、别人的/无主的都不接管、幂等、控制器不可用不打断 step）全绿；全仓 `node --test packages/kagari/tests/*.test.mjs` → **329 pass / 0 fail**；`node tools/check-repo.mjs` → 7 gates。
+
+## 2026-11-20 14:40 合并与 rebase：一条分支、全部门禁
+
+- `sup-runs-as-jobs` 合进 `job-budget`（D6 的 spec/worklog 是 job-budget 那份额外的超集，冲突取后者），再 rebase 到 `origin/main`（`19fec44`，含 owner 合的 #52）。
+- rebase 两处冲突都在 `.specs/job-budget/`：spec 与 worklog 是「两边都新增」，取本分支版本（main 上那份是加 D6 之前的 167 行旧版）。
+- **差点提交了构建缓存**：为了增量编译，我把 `packages/shellout/runner-rs/target` 软链进 worktree，rebase 时 `git add -A` 把它作为 symlink（mode 120000）提交了。修法：`.gitignore` 里写 `runner-rs/target`（**不能带尾斜杠**，尾斜杠只匹配目录，符号链接不算目录），再 `git rm --cached`。
+- 验证（合并后单支）：kagari `node --test` **268 pass / 0 fail**（main 324 → 去掉 `wait.test.mjs` 的 69 个、加 `bash` 8 个与 `shell-adopt` 5 个）；`check-repo` **7 gates**；shellout host vitest **42 pass**；Rust `cargo test --test-threads=1` 全绿、`cargo fmt --check` 干净；`accept-l1`（165 项）与 `accept-l2` 均 PASS；`tsc --noEmit` 干净。

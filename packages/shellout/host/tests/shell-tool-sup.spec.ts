@@ -85,7 +85,8 @@ function jobsStub(job: FakeJob) {
       });
       job.cancel = hooks.cancel;
       job.done = hooks.done.then((outcome) => {
-        const read = (channel: string) => spec.output.find((source) => source.channel === channel)?.read(0).text ?? "";
+        const read = (channel: string) =>
+          spec.output.find((source) => source.channel === channel)?.read(0).text ?? "";
         job.streams.stdout = read("stdout");
         job.streams.stderr = read("stderr");
         return outcome;
@@ -131,8 +132,7 @@ async function harness(job?: FakeJob) {
       inject: (_services: string[], callback: (scope: unknown) => void) =>
         callback({
           tools: toolsStub(captured),
-          get: (name: string) =>
-            name === "jobs" && job !== undefined ? jobsStub(job) : undefined,
+          get: (name: string) => (name === "jobs" && job !== undefined ? jobsStub(job) : undefined),
         }),
       effect: () => {},
       get: (name: string) => (name === "jobs" && job !== undefined ? jobsStub(job) : undefined),
