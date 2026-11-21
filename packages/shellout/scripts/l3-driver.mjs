@@ -81,6 +81,8 @@ function parseArgs(argv) {
     options.scenario === "short" ||
       options.scenario === "long" ||
       options.scenario === "cancel" ||
+      options.scenario === "env" ||
+      options.scenario === "stream" ||
       options.scenario === "tmux" ||
       options.scenario === "restart",
     `unknown scenario: ${options.scenario}`,
@@ -444,6 +446,93 @@ async function cancelScenario(options) {
   }
 }
 
+/** Decode one supRead payload. */
+function decodeRead(payload) {
+  return Buffer.from(payload.dataBase64 ?? "", "base64").toString("utf8");
+}
+
+/** Drain one stream until the target reports it settled. */
+async function readAll(client, runId, stream) {
+  let offset = 0;
+  let text = "";
+  let last;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    last = await client.request("supRead", { runId, stream, offset, maxMs: 10_000 }, 30_000);
+    text += decodeRead(last);
+    offset = last.nextOffset;
+    if (last.settled) return { text, offset, last };
+  }
+  throw new CheckError(`stream ${stream} did not settle`);
+}
+
+/** Environment supplied in the v2 stdin must reach the target command. */
+async function envScenario(options) {
+  const client = await Rpc.connect(options.socket);
+  try {
+    await handshake(client, "env");
+    const runId = makeRunId("env");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(options),
+        command: 'printf \'env=%s|id=%s\' "$L3_ENV" "$DSH_JOB_ID"',
+        timeoutMs: 15_000,
+        env: { L3_ENV: "carried", DSH_JOB_ID: "forged" },
+      },
+      30_000,
+    );
+    const read = await readAll(client, runId, "stdout");
+    expect(read.text === `env=carried|id=${runId}`, `stdout was ${JSON.stringify(read.text)}`);
+    expect(read.last.exitCode === 0, `exitCode was ${JSON.stringify(read.last.exitCode)}`);
+    report({
+      scenario: "env",
+      stdout: read.text,
+      exitCode: read.last.exitCode,
+      settled: read.last.settled,
+    });
+  } finally {
+    client.close();
+  }
+}
+
+/** The first read must return while the command is still running. */
+async function streamScenario(options) {
+  const client = await Rpc.connect(options.socket);
+  try {
+    await handshake(client, "stream");
+    const runId = makeRunId("stream");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(options),
+        command: "printf 'first\\n'; sleep 2; printf 'second\\n'",
+        timeoutMs: 20_000,
+      },
+      30_000,
+    );
+    const first = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 0, maxMs: 10_000 },
+      30_000,
+    );
+    const firstText = decodeRead(first);
+    expect(firstText.includes("first\n"), `first read was ${JSON.stringify(firstText)}`);
+    expect(first.settled === false, "the first read waited for the whole command");
+    const all = await readAll(client, runId, "stdout");
+    expect(all.text.includes("second\n"), "the settled tail was not readable");
+    report({
+      scenario: "stream",
+      firstRead: firstText,
+      settledTail: all.text,
+      exitCode: all.last.exitCode,
+    });
+  } finally {
+    client.close();
+  }
+}
+
 /** The tmux session name the carrier derives from a run id. */
 function tmuxSession(runId) {
   return `dsh-${runId}`;
@@ -783,6 +872,8 @@ async function main() {
   if (options.scenario === "short") await shortScenario(options);
   else if (options.scenario === "long") await longScenario(options);
   else if (options.scenario === "cancel") await cancelScenario(options);
+  else if (options.scenario === "env") await envScenario(options);
+  else if (options.scenario === "stream") await streamScenario(options);
   else if (options.scenario === "tmux") await tmuxScenario(options);
   else await restartScenario(options);
   console.log(`L3 DRIVER PASS: ${options.scenario} (ssh calls: ${sshCalls})`);

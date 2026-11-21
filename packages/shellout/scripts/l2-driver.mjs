@@ -63,6 +63,8 @@ function parseArgs(argv) {
       "long-kill",
       "env",
       "stream",
+      "raw-bytes",
+      "install-fail",
       "old-fmt",
     ].includes(scenario),
     `unknown scenario: ${scenario}`,
@@ -398,11 +400,7 @@ async function readAll(client, runId, stream) {
   let text = "";
   let last;
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    last = await client.request(
-      "supRead",
-      { runId, stream, offset, maxMs: 5_000 },
-      20_000,
-    );
+    last = await client.request("supRead", { runId, stream, offset, maxMs: 5_000 }, 20_000);
     text += decodeRead(last);
     offset = last.nextOffset;
     if (last.settled) return { text, offset, last };
@@ -421,7 +419,7 @@ async function envScenario({ socket, hostRoot, stubSsh, log }) {
       {
         runId,
         host: hostSpec(hostRoot, stubSsh),
-        command: "printf 'env=%s|id=%s' \"$L2_ENV\" \"$DSH_JOB_ID\"",
+        command: 'printf \'env=%s|id=%s\' "$L2_ENV" "$DSH_JOB_ID"',
         timeoutMs: 10_000,
         env: { L2_ENV: "carried", DSH_JOB_ID: "forged" },
       },
@@ -447,10 +445,55 @@ async function envScenario({ socket, hostRoot, stubSsh, log }) {
   }
 }
 
+/** Non-UTF-8 output must survive the base64 read path byte for byte. */
+async function rawBytesScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "raw-bytes");
+    const runId = makeRunId("raw-bytes");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: "printf '\\377\\376'",
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    let offset = 0;
+    const chunks = [];
+    let settled = false;
+    for (let attempt = 0; attempt < 50 && !settled; attempt += 1) {
+      const part = await client.request(
+        "supRead",
+        { runId, stream: "stdout", offset, maxMs: 5_000 },
+        20_000,
+      );
+      chunks.push(Buffer.from(part.dataBase64 ?? "", "base64"));
+      offset = part.nextOffset;
+      settled = part.settled;
+    }
+    expect(settled, "the raw-byte run did not settle");
+    const bytes = Buffer.concat(chunks);
+    expect(bytes.equals(Buffer.from([0xff, 0xfe])), `bytes were ${bytes.toString("hex")}`);
+    console.log(
+      JSON.stringify({
+        scenario: "raw-bytes",
+        calls: callCount(log),
+        runId,
+        bytes: bytes.toString("hex"),
+        settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
 /** supStart + supRead must expose the same bytes as the blocking supRun path. */
 async function streamScenario({ socket, hostRoot, stubSsh, log }) {
-  const command =
-    "printf 'first\\n'; sleep 0.2; printf 'second\\n'; printf 'err\\n' >&2";
+  const command = "printf 'first\\n'; sleep 0.2; printf 'second\\n'; printf 'err\\n' >&2";
   const client = await Rpc.connect(socket);
   try {
     await handshake(client, "stream");
@@ -504,10 +547,7 @@ async function oldFormatScenario({ socket, hostRoot, stubSsh, log }) {
   const bin = join(hostRoot, "bin");
   mkdirSync(bin, { recursive: true });
   const fake = join(bin, "sup");
-  writeFileSync(
-    fake,
-    "#!/bin/sh\nif [ \"$1\" = list ]; then printf '#fmt\\t1\\n'; fi\nexit 0\n",
-  );
+  writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = list ]; then printf '#fmt\\t1\\n'; fi\nexit 0\n");
   chmodSync(fake, 0o755);
   const client = await Rpc.connect(socket);
   try {
@@ -541,6 +581,43 @@ async function oldFormatScenario({ socket, hostRoot, stubSsh, log }) {
   }
 }
 
+/** An installation that cannot replace the target binary must report phase install. */
+async function installFailureScenario({ socket, hostRoot, stubSsh, log }) {
+  const root = join(hostRoot, "fail-root");
+  const bin = join(root, "bin");
+  mkdirSync(join(bin, "sup"), { recursive: true });
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "install-fail");
+    let error;
+    try {
+      await client.request(
+        "supRun",
+        {
+          runId: makeRunId("install-fail"),
+          host: { target: "l2-target", ssh: [stubSsh], root, cwd: "." },
+          command: "true",
+          timeoutMs: 5_000,
+        },
+        20_000,
+      );
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error !== undefined, "supRun unexpectedly installed over a directory");
+    expect(error.remote?.phase === "install", `phase was ${JSON.stringify(error.remote)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "install-fail",
+        calls: callCount(log),
+        phase: error.remote.phase,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.scenario === "short") await shortScenario(options);
@@ -548,6 +625,8 @@ async function main() {
   else if (options.scenario === "long-kill") await longKillScenario(options);
   else if (options.scenario === "env") await envScenario(options);
   else if (options.scenario === "stream") await streamScenario(options);
+  else if (options.scenario === "raw-bytes") await rawBytesScenario(options);
+  else if (options.scenario === "install-fail") await installFailureScenario(options);
   else await oldFormatScenario(options);
   console.log(`L2 DRIVER PASS: ${options.scenario}`);
 }

@@ -33,3 +33,23 @@ The previous remote path pushed a 3.39 MB frame-protocol executor through ssh, h
 - L2 (`scripts/accept-l2.sh`) passes against the real controller with `stub-ssh.sh`, including ssh call-count assertions for short, failing, and long-kill scenarios.
 - L3 (`scripts/accept-l3.sh --host mint-dev-2700x-worker-3 --tmux`) passed short, long, cancel, tmux, and restart scenarios on 2026-11-20.
 - `scripts/build-static.sh` builds both binaries and rejects an artifact with `PT_INTERP`; the static `dsh-runner-sup` is 467,768 B and the static controller 3,463,304 B.
+
+## Update 2026-11-21: local compatibility retired
+
+[The sup environment/streaming/native-bash design](../designs/20261121-sup-env-stream-native-bash.md)
+retires the exception recorded above. `ctx.shell` now belongs to the host-native
+`dsh-bash-local` executor; this plugin no longer mounts a `ShellExecutor`, accepts a local
+fallback, or serves `exec`/`readStream`. The controller keeps only the `shell` tool's
+supervisor plane:
+
+- `sup start` carries an optional v2 environment block in stdin and applies it after the fixed
+  baseline; `list` advertises `#fmt\t2`, and `jobs/<name>/env` is 0600.
+- `supStart`/`supRead` expose one stream at an absolute byte offset as base64, with explicit
+  `settled` facts and a 180000 ms wait cap. `supRun` is their start-plus-drain implementation.
+- `registry`, `exec`, `shim`, `capture`, `inspect`, the `executions` table, the settlement
+  event stream, and the local dashboard merge are deleted. The dashboard reads only
+  `sup_runs`.
+
+This is a replacement, not a second execution-plane design: the supervisor remains the only
+carrier for named-host commands, and `bash` stays independent of both the controller and the
+supervisor.

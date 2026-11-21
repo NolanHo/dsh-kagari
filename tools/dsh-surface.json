@@ -6,7 +6,6 @@
     "@deepseek-ai/dsh-agent",
     "@deepseek-ai/dsh-api-session-controller",
     "@deepseek-ai/dsh-attachment",
-    "@deepseek-ai/dsh-bash-local",
     "@deepseek-ai/dsh-client-ui-layout",
     "@deepseek-ai/dsh-client-ui-primitives",
     "@deepseek-ai/dsh-client-ui-session",
@@ -35,6 +34,7 @@
   ],
   "rowNames": [
     "@deepseek-ai/dsh-agent-instructions",
+    "@deepseek-ai/dsh-bash-local",
     "@deepseek-ai/dsh-command-compact",
     "@deepseek-ai/dsh-compaction-tool-result-pruner",
     "@deepseek-ai/dsh-persona",
@@ -57,6 +57,7 @@
   ],
   "rowIds": [
     "agent-instructions",
+    "bash-local",
     "bash-sandbox",
     "command-compact",
     "command-goal",

@@ -190,19 +190,6 @@ function render() {
 async function loadList() {
   const { executions } = await (await fetch('/api/executions', { cache: 'no-store' })).json()
   rowsCache = executions
-  // Remote settlements live on the host; this instance only indexes them.
-  const { rows } = await (await fetch('/api/remote-settlements', { cache: 'no-store' })).json()
-  for (const row of rows ?? []) {
-    rowsCache = rowsCache.concat({
-      id: row.executionId,
-      remote: true,
-      argv: [row.host ?? 'remote', '\u00b7', row.status].join(' '),
-      startedAt: row.at,
-      state: row.status,
-      exitCode: row.exitCode,
-      remoteRow: row,
-    })
-  }
   if (selected !== null && !executions.some(e => e.id === selected)) {
     detailCache = null
   }

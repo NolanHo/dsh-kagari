@@ -770,9 +770,9 @@ impl SupService {
         let text = String::from_utf8_lossy(&output.stdout);
         for line in text.lines() {
             if let Some(version) = line.strip_prefix("#fmt\t") {
-                return version
-                    .parse::<u64>()
-                    .map_err(|_| Failure::new("install", "installed sup reports an invalid format"));
+                return version.parse::<u64>().map_err(|_| {
+                    Failure::new("install", "installed sup reports an invalid format")
+                });
             }
             if !line.starts_with('#') {
                 break;
@@ -784,11 +784,7 @@ impl SupService {
     async fn is_installed(&self, host: Option<&Host>) -> bool {
         match host {
             None => *self.local_installed.lock().await,
-            Some(host) => self
-                .installed
-                .lock()
-                .await
-                .contains(&install_key(host)),
+            Some(host) => self.installed.lock().await.contains(&install_key(host)),
         }
     }
 
@@ -1129,11 +1125,7 @@ fn versioned_stdin(script: &str, environment: &BTreeMap<String, String>) -> Vec<
         env_block.extend_from_slice(value.as_bytes());
         env_block.push(0);
     }
-    let header = format!(
-        "dsh-sup\t2\t{}\t{}\n",
-        env_block.len(),
-        script.len()
-    );
+    let header = format!("dsh-sup\t2\t{}\t{}\n", env_block.len(), script.len());
     let mut payload = Vec::with_capacity(header.len() + env_block.len() + script.len());
     payload.extend_from_slice(header.as_bytes());
     payload.extend_from_slice(&env_block);

@@ -147,6 +147,8 @@ run_scenario fail
 run_scenario long-kill
 run_scenario env
 run_scenario stream
+run_scenario raw-bytes
+run_scenario install-fail
 
 echo "ssh invocation log ($(wc -l <"$STUB_LOG" | tr -d ' ') calls):"
 cat "$STUB_LOG"

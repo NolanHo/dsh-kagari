@@ -8,11 +8,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type {
-  SupReadResponse,
-  SupRunRequest,
-  SupRunResponse,
-} from "dsh-shellout-protocol";
+import type { SupReadResponse, SupRunRequest, SupRunResponse } from "dsh-shellout-protocol";
 import { ShelloutRpcError } from "../core/client.js";
 
 import type { ShelloutHosts } from "./host-service.js";
@@ -160,7 +156,7 @@ async function startBackground(
   let cancelled = false;
   const startedAt = Date.now();
 
-  const readStream = (from: number, channel: "stdout" | "stderr") => ({
+  const readJobStream = (from: number, channel: "stdout" | "stderr") => ({
     text: streams[channel].slice(from),
     nextOffset: streams[channel].length,
     lossy: false,
@@ -174,8 +170,8 @@ async function startBackground(
       ? {}
       : { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } }),
     output: [
-      { channel: "stdout", read: (from: number) => readStream(from, "stdout") },
-      { channel: "stderr", read: (from: number) => readStream(from, "stderr") },
+      { channel: "stdout", read: (from: number) => readJobStream(from, "stdout") },
+      { channel: "stderr", read: (from: number) => readJobStream(from, "stderr") },
     ],
     run: (job) => {
       const done = (async (): Promise<{ status: string; detail: string }> => {

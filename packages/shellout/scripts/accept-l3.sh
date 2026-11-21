@@ -305,6 +305,8 @@ run_scenario() {
 run_scenario short
 run_scenario long
 run_scenario cancel
+run_scenario env
+run_scenario stream
 
 if [ "$WANT_TMUX" -eq 1 ]; then
   run_scenario tmux

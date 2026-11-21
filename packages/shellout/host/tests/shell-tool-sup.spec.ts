@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { ShelloutClient } from "../src/core/client.ts";
 import { ShelloutHosts } from "../src/dsh/host-service.ts";
+import { resolveConfig } from "../src/dsh/provider.ts";
 import { registerShellTool } from "../src/dsh/tool.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
@@ -109,15 +110,7 @@ async function harness(job?: FakeJob) {
     bootId: "tool-test-kill",
     connectTimeoutMs: 5_000,
   });
-  const config = {
-    local: {
-      timeoutMs: 10_000,
-      maxTimeoutMs: 10_000,
-      maxOutputBytes: 1_048_576,
-      maxSpillBytes: 1_048_576,
-      graceMs: 100,
-    },
-  } as never;
+  const config = resolveConfig({ maxTimeoutMs: 10_000 }, { HOME: root });
   const hosts = new ShelloutHosts({
     hosts: {
       fake: { target: "fake", ssh: [stub], root: join(root, "remote") },

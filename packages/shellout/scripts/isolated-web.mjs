@@ -116,11 +116,12 @@ if (!reusePatch)
     "  disabled: true",
     "",
     "- insert:",
+    "    - id: bash-local",
+    "      name: '@deepseek-ai/dsh-bash-local'",
     "    - id: shellout",
     "      name: 'dsh-shellout'",
     "      config:",
     `        socketPath: ${socketOverride === "" ? join(root, "control.sock") : socketOverride}`,
-    "        mirrorPollMs: 50",
     "",
   ].join("\n");
 if (!reusePatch) writeFileSync(patchPath, patch);

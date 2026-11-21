@@ -764,6 +764,7 @@ run_sup read slice stdout 0 4 3000
 expect_rc "read slice limited exit 10" 10
 expect_out_exact "read slice first slice exact" "abcd"
 expect_err_not_contains "read slice limited has no settle line" "state	s"
+wait_rc slice 8000 && eq "A18 slice settles" "0" "$RC_VALUE" || bad "A18 slice settles" "timed out"
 run_sup read slice stdout 4 0 8000
 expect_rc "read slice resume exit" 0
 expect_out_exact "read slice resume exact" "efghij"

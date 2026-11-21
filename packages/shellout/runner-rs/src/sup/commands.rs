@@ -47,9 +47,10 @@ fn read_start_payload() -> Result<StartPayload, String> {
             environment: Vec::new(),
         });
     }
-    let newline = data.iter().position(|byte| *byte == b'\n').ok_or_else(|| {
-        "phase: env, versioned stdin is missing the header newline".to_string()
-    })?;
+    let newline = data
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or_else(|| "phase: env, versioned stdin is missing the header newline".to_string())?;
     let fields: Vec<&[u8]> = data[..newline].split(|byte| *byte == b'\t').collect();
     if fields.len() != 4 || fields[0] != b"dsh-sup" {
         return Err("phase: env, versioned stdin header has the wrong field count".to_string());
@@ -79,8 +80,8 @@ fn read_start_payload() -> Result<StartPayload, String> {
 }
 
 fn parse_header_len(bytes: &[u8], what: &str) -> Result<usize, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| format!("phase: env, {what} is not ASCII"))?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| format!("phase: env, {what} is not ASCII"))?;
     text.parse::<usize>()
         .map_err(|_| format!("phase: env, {what} is not a byte count"))
 }
@@ -490,13 +491,14 @@ pub fn read(ctx: &Ctx, args: &[OsString]) -> i32 {
     let mut output = stdout.lock();
 
     loop {
-        match pump(&path, &mut output, position, cap, sent) {
+        let wrote = match pump(&path, &mut output, position, cap, sent) {
             Ok((next, written)) => {
                 position = next;
                 sent += written;
+                written
             }
             Err(err) => return fail(IO_ERROR, &format!("phase: read, error: {err}")),
-        }
+        };
 
         let settled = settle_info(&jobdir);
         let eof = fsutil::file_len(&path) <= position;
@@ -523,6 +525,23 @@ pub fn read(ctx: &Ctx, args: &[OsString]) -> i32 {
             }
         }
         if sent >= cap {
+            return READ_MORE;
+        }
+        if wrote > 0 {
+            // Deliver a progress slice instead of holding the connection until
+            // the command settles. `supRun` simply reads again from `position`.
+            if !job_alive(&jobdir) {
+                // The command just exited. Give `rc`/`state` the same short
+                // window the settled branch uses, so a reader that arrived at
+                // the end does not have to reconnect just to learn the status.
+                let grace = Instant::now() + Duration::from_millis(100);
+                while Instant::now() < grace && settle_info(&jobdir).is_none() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if settle_info(&jobdir).is_some() {
+                    continue;
+                }
+            }
             return READ_MORE;
         }
         let Some(at) = deadline else {

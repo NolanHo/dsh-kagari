@@ -312,7 +312,7 @@ fn shebang_interpreter(cmd: &Path) -> Option<String> {
 fn describe_exec_error(record: &[u8], cmd: &Path) -> String {
     let text = String::from_utf8_lossy(record);
     let mut parts = text.trim().splitn(2, '\t');
-    let kind = parts.next().unwrap_or("exec");
+    let kind = parts.next().unwrap_or("launch");
     let detail = parts.next().unwrap_or("");
     match kind {
         "enoent" => {
@@ -364,7 +364,7 @@ unsafe fn exec_command(spec: &ExecSpec, exec_status: RawFd) -> ! {
         let interpreter = shebang_interpreter(Path::new(&*cmd)).unwrap_or_else(|| cmd.to_string());
         ("eacces", interpreter)
     } else {
-        ("exec", format!("errno {errno}"))
+        ("launch", format!("errno {errno}"))
     };
     let record = format!("{kind}\t{detail}\0");
     unsafe {

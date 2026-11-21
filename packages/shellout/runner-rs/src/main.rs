@@ -1,22 +1,16 @@
-//! DSH execution plane: hub, executor and one detached shim per execution.
-mod capture;
+//! DSH execution plane: the controller, its supervisor index, and a read-only hub.
 mod dashboard;
-mod exec;
 mod hub;
-mod inspect;
 mod lock;
 mod protocol;
 mod reconcile;
-mod registry;
 mod render;
 mod server;
-mod shim;
 mod store;
 mod supclient;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 fn arg_value(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -47,7 +41,6 @@ struct Paths {
     state: PathBuf,
     history: PathBuf,
     socket: String,
-    executor_socket: String,
     listen: String,
 }
 impl Paths {
@@ -69,9 +62,6 @@ impl Paths {
         let socket = arg_value("--socket")
             .or_else(|| std::env::var("DSH_SHELLOUT_SOCKET").ok())
             .unwrap_or_else(|| base.join("control.sock").display().to_string());
-        let executor_socket = arg_value("--executor-socket")
-            .or_else(|| std::env::var("DSH_SHELLOUT_EXECUTOR_SOCKET").ok())
-            .unwrap_or_else(|| socket.clone());
         let listen = arg_value("--listen")
             .or_else(|| std::env::var("DSH_SHELLOUT_LISTEN").ok())
             .unwrap_or_else(|| "127.0.0.1:3001".into());
@@ -79,7 +69,6 @@ impl Paths {
             state,
             history,
             socket,
-            executor_socket,
             listen,
         }
     }
@@ -95,36 +84,13 @@ fn main() -> std::io::Result<()> {
     }
     let paths = Paths::resolve();
     let mode = arg_value("--mode").unwrap_or_else(|| "executor".into());
-    if mode == "status" {
-        // Operator view: which executor owns this state directory and what it
-        // is running, read from files rather than from process scanning.
-        std::process::exit(inspect::status(&paths.state, arg_present("--json")));
-    }
-    if mode == "shim" {
-        let id = arg_value("--id").ok_or_else(|| std::io::Error::other("shim requires --id"))?;
-        return shim::run(&paths.state, &id);
-    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
         .block_on(async move {
             if mode == "hub" {
                 let store = hub::open_store(&paths.history);
-                let mut hub = hub::Hub::new(store, paths.executor_socket);
-                // The host plugin appends remote settlements beside its socket;
-                // a deployment points both at the same file.
-                hub.settlement_log = Some(
-                    arg_value("--remote-settlements")
-                        .map(std::path::PathBuf::from)
-                        .or_else(|| {
-                            paths
-                                .history
-                                .parent()
-                                .map(|parent| parent.join("remote-settlements.jsonl"))
-                        })
-                        .unwrap_or_else(|| std::path::PathBuf::from("remote-settlements.jsonl")),
-                );
-                let hub = Arc::new(hub);
+                let hub = Arc::new(hub::Hub::new(store));
                 return tokio::select! {
                     result = hub::serve(paths.listen,hub) => result,
                     _ = shutdown_signal() => Ok(()),
@@ -155,13 +121,11 @@ fn main() -> std::io::Result<()> {
                 arg_number("--max-timeout-ms", 600_000),
                 arg_number("--max-output-bytes", 64_000) as usize,
             ));
-            let config = server::Config {
+            let mut config = server::Config {
                 socket_path: paths.socket.clone(),
                 cwd,
                 sup: Some(sup),
                 store: None,
-                lease_ttl_ms: arg_number("--lease-ttl-ms", 60_000),
-                max_concurrent: arg_number("--max-concurrent", 64) as usize,
                 max_frame_bytes: arg_number(
                     "--max-frame-bytes",
                     protocol::DEFAULT_MAX_FRAME_BYTES as u64,
@@ -183,39 +147,18 @@ fn main() -> std::io::Result<()> {
                     .await
                     .map_err(std::io::Error::other)?;
             }
-            let mut config = config;
-            config.store = store.clone();
-            let registry = registry::Registry::with_spill_policy(
-                config.max_concurrent,
-                Duration::from_millis(config.lease_ttl_ms),
-                store,
-                paths.state.clone(),
-                Duration::from_millis(arg_number(
-                    "--state-retention-ms",
-                    registry::DEFAULT_STATE_RETENTION.as_millis() as u64,
-                )),
-                Duration::from_millis(arg_number(
-                    "--spill-retention-ms",
-                    registry::DEFAULT_SPILL_RETENTION.as_millis() as u64,
-                )),
-                arg_number("--spill-max-bytes", registry::DEFAULT_SPILL_BUDGET_BYTES),
-            )?;
+            config.store = store;
             eprintln!(
                 "dsh-shellout-runner {} listening on {}",
                 env!("CARGO_PKG_VERSION"),
                 paths.socket
             );
-            // Publish identity so operators and scripts can find this process
-            // by what it wrote rather than by a pgrep pattern that also matches
-            // the shell running the query.
-            inspect::publish(&paths.state, &paths.socket)?;
-            // The service now owns both faces. The dashboard is opt-in for
-            // this process so unit-test services do not contend for a port;
-            // a deployment starts it with --listen.
+            // The dashboard is opt-in for this process so unit-test services
+            // do not contend for a port; a deployment starts it with --listen.
             let dashboard = (arg_present("--listen")
                 || std::env::var_os("DSH_SHELLOUT_LISTEN").is_some())
             .then(|| {
-                let hub = Arc::new(hub::Hub::new(dashboard_store, paths.socket.clone()));
+                let hub = Arc::new(hub::Hub::new(dashboard_store));
                 (paths.listen.clone(), hub)
             });
             let dashboard_future = async move {
@@ -224,14 +167,11 @@ fn main() -> std::io::Result<()> {
                     None => std::future::pending().await,
                 }
             };
-            let outcome = tokio::select! {
-                result = server::serve(config, registry) => result,
+            tokio::select! {
+                result = server::serve(config) => result,
                 result = dashboard_future => result,
-                // Dropping the listener/runtime leaves detached shims and commands untouched.
                 _ = shutdown_signal() => Ok(()),
-            };
-            inspect::withdraw(&paths.state);
-            outcome
+            }
         })
 }
 

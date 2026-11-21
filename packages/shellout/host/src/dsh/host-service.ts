@@ -118,7 +118,7 @@ export class ShelloutHosts {
 
   /** Upper bound applied to a per-call deadline. */
   get maxTimeoutMs(): number {
-    return this.options.config.local.maxTimeoutMs;
+    return this.options.config.maxTimeoutMs;
   }
 
   /**

@@ -2,7 +2,7 @@
 
 Status: historical (superseded by execution-plane.md on 2026-11-20)
 
-This file described the ssh-attach transport: `dsh-shellout-runner --mode attach`, `--mode stdio`, boot adoption, a per-host `<version>-<arch>/runner` cache, and `tty: true` (`ssh -tt`). All of them were removed on 2026-11-20. A host command is now one `supRun` request per call, carried by a short ssh request that starts `dsh-runner-sup`, which the controller installs once per host for its process lifetime; [execution-plane.md](execution-plane.md) is the only architecture source.
+This file described the ssh-attach transport: `dsh-shellout-runner --mode attach`, `--mode stdio`, boot adoption, a per-host `<version>-<arch>/runner` cache, and `tty: true` (`ssh -tt`). All of them were removed on 2026-11-20. A host command is now one `supStart`/`supRead` call (or `supRun`) per invocation, carried by a short ssh request that starts `dsh-runner-sup`, which the controller installs once per host for its process lifetime; [execution-plane.md](execution-plane.md) is the only architecture source.
 
 Two parts are still worth reading: the ownership boundaries, which did not change, and the measurements taken before the refactor. Do not read the prose as a description of the current plane.
 
@@ -11,7 +11,7 @@ Two parts are still worth reading: the ownership boundaries, which did not chang
 | Concern                                  | Owner                               |
 | ---------------------------------------- | ----------------------------------- |
 | Host resolution, `ProxyJump`, keys, port | ssh                                 |
-| Single-script upload                     | the `shell` tool request (`supRun`) |
+| Single-script upload                     | the `shell` tool request (`supStart`/`supRead`) |
 | Multi-file/workspace synchronization     | the agent's `bash` (`rsync`/`git`)  |
 
 Process roles belong to [execution-plane.md](execution-plane.md#roles), not here. The execution core never mirrors a directory: one local script rides inside the call, and a directory, imports, or a workspace is synchronized by the caller before execution. The `shell` tool's parameters belong to [host/README.md](../host/README.md).
