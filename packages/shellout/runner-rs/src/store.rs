@@ -1362,6 +1362,53 @@ mod tests {
     }
 
     #[test]
+    fn sup_columns_are_added_to_an_index_written_before_they_existed() {
+        let path = DatabasePath::new();
+        // A history from before the adoption work: the table exists without
+        // the two caller-written columns.
+        {
+            let connection = Connection::open(&path.0).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE sup_runs (
+                        id TEXT PRIMARY KEY,
+                        host TEXT NOT NULL,
+                        host_json TEXT NOT NULL DEFAULT '',
+                        carrier TEXT NOT NULL,
+                        cmd TEXT NOT NULL,
+                        cwd TEXT,
+                        root TEXT NOT NULL,
+                        pid INTEGER,
+                        start_ticks TEXT,
+                        out_offset INTEGER NOT NULL DEFAULT 0,
+                        err_offset INTEGER NOT NULL DEFAULT 0,
+                        started_at INTEGER NOT NULL,
+                        finished_at INTEGER,
+                        state TEXT NOT NULL,
+                        exit_code INTEGER,
+                        signal TEXT,
+                        timed_out INTEGER NOT NULL DEFAULT 0,
+                        keep INTEGER NOT NULL DEFAULT 0,
+                        stdout TEXT NOT NULL DEFAULT '',
+                        stderr TEXT NOT NULL DEFAULT ''
+                    );
+                    INSERT INTO sup_runs (id, host, carrier, cmd, root, started_at, state)
+                    VALUES ('old-1', 'local', 'sup', 'echo hi', '/tmp', 1000, 'running');",
+                )
+                .unwrap();
+        }
+        let store = Store::open(&path.0).unwrap();
+        let rows = store.sup_list(None, false).unwrap();
+        assert_eq!(rows.len(), 1, "an old row survives the migration");
+        assert_eq!(rows[0].id, "old-1");
+        assert_eq!(rows[0].owner, "", "an unclaimed old row has no owner");
+        assert_eq!(rows[0].job_ref, "");
+        // Reopening applies nothing twice.
+        let reopened = Store::open(&path.0).unwrap();
+        assert_eq!(reopened.sup_list(None, false).unwrap().len(), 1);
+    }
+
+    #[test]
     fn sup_list_filters_by_owner_and_liveness_and_claim_is_idempotent() {
         let path = DatabasePath::new();
         let store = Store::open(&path.0).unwrap();

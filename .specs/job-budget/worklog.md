@@ -123,3 +123,10 @@
 - 教训记在这里：为了增量编译把 `packages/shellout/runner-rs/target` 软链进 worktree 会让 cargo 产物带上前一个 worktree 的绝对路径；这类残留只能靠重编解决，且**绝不能**让 `target` 进版本库（`.gitignore` 里写 `runner-rs/target`，带尾斜杠只匹配目录，符号链接不算目录）。
 - 最终验收（main `2beaa9e`）：kagari `node --test` 268 pass；`node tools/check-repo.mjs` 7 gates；shellout host vitest 42 pass；Rust 16 个套件全绿、`cargo fmt --check` 干净；`accept-l1` 165 项 PASS、`accept-l2` PASS；`tsc --noEmit` 干净。
 - 生效条件：`kagari-bash` 与新的 watchdog 阈值在**下一次 dsh-web 重启**后生效，重启由 owner 决定，本轮不碰生产进程。
+
+## 2026-11-20 15:25 收尾补两条验收（旧库迁移 / 与 spec 的两处偏差）
+
+- 补上 spec §11.7 要的「迁移在旧库上幂等」用例：手工建一张没有 `owner` / `job_ref` 的 `sup_runs`，插入一行老数据，再用新代码 `Store::open` —— 列被补上、老行读出来 `owner` 为空、重复打开不再改。Rust bin 用例 79 → 80。
+- 与 spec 的两处**有意偏差**，记清楚免得日后对不上：
+  1. spec 的 D1 说要改生产 profile 的 `shellout.local` 两行；实现改为把预算写死在 `kagari-bash` 里（`FOREGROUND_BUDGET_MS = 60_000`），因此**一行 profile 都没动**。理由：预算属于工具行为，放 profile 会让「谁能改预算」这个问题重新出现。
+  2. spec 的 D6.6 说扩展 `accept-l2`；实现把等价（更强）的覆盖放进 `packages/shellout/host/tests/shell-tool-sup.spec.ts`——真控制器 + stub-ssh + 对 ssh 日志行数断言「结算后的读不再产生调用」。`accept-l2` 本身保持原样并通过。
