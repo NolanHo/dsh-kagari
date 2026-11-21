@@ -287,7 +287,7 @@ test("declares the KAGARI browser plugin in the package manifest", async () => {
   assert.ok(manifest.files.includes("client.js"));
 });
 
-test("registers the two standard wait-tool views", async () => {
+test("registers the standard wait-tool view", async () => {
   const { spec } = await loadClient();
   const plugin = spec.factory(() => React);
   const { ctx, registered, locale } = fakeContext();
@@ -297,7 +297,7 @@ test("registers the two standard wait-tool views", async () => {
   const toolViews = registered.filter((entry) => entry.spec.name === "tool.call.toolview");
   assert.deepEqual(
     toolViews.map((entry) => entry.spec.key),
-    ["wait_for", "wait_agent"],
+    ["wait_agent"],
   );
   assert.ok(toolViews.every((entry) => entry.spec.locale === "kagari.wait"));
   assert.ok(
@@ -313,23 +313,20 @@ test("renders elapsed and the known wait limit", async () => {
   const plugin = spec.factory(() => React);
   const { ctx, registered } = fakeContext();
   plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "wait_for").component;
+  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
   const startedAt = Date.now() - 42_000;
   const tree = row({
-    toolName: "wait_for",
+    toolName: "wait_agent",
     block: {
       phase: "start",
       time: startedAt,
-      argsRaw: JSON.stringify({
-        condition: { kind: "file", path: "/tmp/build.done" },
-        timeout_ms: 60_000,
-      }),
+      argsRaw: JSON.stringify({ agent: "child-1", timeout_ms: 400_000 }),
     },
     t: (key) => key,
   });
   const timer = tree.children[0].children[2];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
-  assert.match(rendered.children[0], /^00:42 \/ 01:00$/);
+  assert.match(rendered.children[0], /^00:42 \/ 06:40$/);
 });
 
 test("shows a settled wait's elapsed duration without the live limit", async () => {

@@ -113,7 +113,7 @@ team_task_update({
 Team task 的 `complete` 不是 kagari settlement：
 
 - 它不会唤醒 owner；
-- 不会结束 `wait_agent` / `wait_for`；
+- 不会结束 `wait_agent`；
 - 不会产生 inbox 消息。
 
 所以完成顺序是：

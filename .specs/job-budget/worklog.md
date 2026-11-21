@@ -47,3 +47,10 @@
 - 一个坑：`MAX_DURATION_MS` 把 duration / progress floor / deadline 都夹在 10 分钟，所以「progress 早于 deadline」在默认配置下
   不可能出现；测试只能先让 deadline 发一次，再看 progress。
 - 证据：`node --test packages/kagari/tests/job-watchdog.test.mjs` → 20 pass；全仓 337 pass / 0 fail；`check-repo` 7 gates。
+
+## 2026-11-20 11:05 D5：删除 `wait_for`
+
+- 依据：18k 次历史工具调用里 0 次使用；它的三种条件（file/command/pid）在作业模型里都能用「后台命令 + 完成通知」表达。
+- 删除面比预想宽：插件目录与测试之外，还有组成行、工具面捕获表、客户端 keyed toolview（`WaitRow` 的三个分支、`conditionDetail`、`waitFor` 两种语言词条）、admission 的 held 提示文案与 `kagariAdmission` 注释、`job-wait` 的注释、四份文档、drawio 图里的一个方框标签。
+- 客户端不是简单删一行：`wait_for` 那条 toolview 与 `wait_agent` 共用 `WaitRow`，删掉 wait_for 后 `waitLimit`/`toolTitle`/`waitIcon` 的相关分支一并收敛，`conditionDetail` 整个删除。
+- 工具面从 11 个降到 10 个（`bash` 是新的，`wait_for` 走了）；`node --test` 263 pass / 0 fail（少掉的用例基本来自被删的 `wait.test.mjs`）；`check-repo` 7 gates。

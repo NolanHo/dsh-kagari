@@ -278,10 +278,6 @@
     - id: kagari-admission
       name: ./plugins/admission/index.js
 
-    # wait_for: scheduler-owned waiting for external state (no job, no notice).
-    - id: kagari-wait
-      name: ./plugins/wait/index.js
-
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
   config:

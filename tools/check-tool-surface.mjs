@@ -174,7 +174,7 @@ function checkRetiredNames(captured) {
  * survive. The list is the client-side rendering contract, not a mirror of the
  * registry.
  */
-const CLIENT_TOOL_REFERENCES = ["wait_for", "wait_agent"];
+const CLIENT_TOOL_REFERENCES = ["wait_agent"];
 
 function checkClientReferences() {
   const text = readFileSync(join(ROOT, CLIENT), "utf8");

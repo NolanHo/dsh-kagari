@@ -41,10 +41,10 @@ const TEXT = [
   // - 猜测前先升级：任务含糊、与 GLOBAL GOAL 冲突、或会超出 SCOPE 时，用 send_message
   //   向创建你的 session 报告 QUESTION: 或 CONFLICT:，等待回复后再继续。发送不会结束 turn；
   //   不要静默猜测，也不要自行扩大范围。
-  // - 长预算前先试等待：先调用 wait_for 约 20s 并读取 last；本地生产者优先 {kind:"pid"}，
-  //   远程生产者用其自己写入的终止信号：kill -0 无法区分“已消失”和 EPERM。
-  // - 等待上限是一分钟：wait_for 与 job_output(wait: true) 的默认和上限都是 60000ms；
-  //   不要请求更大的 timeout；可能更久的工作继续做别的，稍后收集 job 或 child。
+  // - 等待上限是一分钟：job_output(wait: true) 的默认和上限都是 60000ms；不要请求更大的
+  //   timeout；可能更久的工作继续做别的，稍后收集 job 或 child。
+  // - 没有通用的「等外部状态」工具：要等文件、进程或命令，就把它起成后台作业，
+  //   让作业的完成通知来找你。
   // - 输出是证据：read 或 notice 带有 child 自己的输出——引用它；不要把另一个 agent 的结论
   //   复述成自己的观察。
   // - backpressure 正常：发往 dormant session 的消息会排队；delivery receipt 不是回答。
@@ -74,15 +74,13 @@ const TEXT = [
   "  report `QUESTION:` or `CONFLICT:` to the session that spawned you with",
   "  `send_message`, then wait for its reply before continuing. Sending does not",
   "  end your turn; do not silently guess and do not widen the scope yourself.",
-  "- **Dry-run a wait before a long budget:** call `wait_for` once with ~20s",
-  "  and read `last` — a probe that cannot work shows up in seconds instead of at",
-  '  the end of the timeout. Prefer `{kind: "pid"}` for a local producer,',
-  "  and a terminal signal the producer writes itself for a remote one: `kill -0`",
-  '  cannot tell "gone" from EPERM.',
-  "- **Wait limits:** `wait_for` and `job_output(wait: true)` cap at 60000ms;",
+  "- **Wait limits:** `job_output(wait: true)` caps at 60000ms;",
   "  `wait_agent` defaults to 300000ms, raises anything shorter to that floor, and",
   "  caps at 3600000ms. Do not exceed either cap; if the work can take longer,",
   "  keep working and collect the job or child later.",
+  "- **There is no generic wait-for-external-state tool.** To wait on a file, a",
+  "  process, or a command, start that work as a background job and let its",
+  "  completion notice find you; do not poll.",
   "- **Output is evidence:** a read or a notice carries the child's own output —",
   "  quote it; never restate another agent's conclusion as your observation.",
   "- **Backpressure is normal:** messages to a dormant session queue. A delivery",

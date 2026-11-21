@@ -150,8 +150,8 @@ test("a long silent sleep is held and names what to use instead", async () => {
   assert.equal(decision.kind, "held");
   assert.equal(decision.meta.rule, "silent-wait");
   // The result must say which replacement covers the wait, not just refuse.
-  assert.match(decision.content[0].text, /wait_for/);
-  assert.match(decision.content[0].text, /run_in_background/);
+  assert.match(decision.content[0].text, /background job/);
+  assert.match(decision.content[0].text, /start it as a background job/);
 });
 
 test("a long sleep expressed in minutes is held too", async () => {
@@ -181,7 +181,7 @@ test("detaching a process is held rather than run", async () => {
   );
   assert.equal(decision.kind, "held");
   assert.equal(decision.meta.rule, "detached-process");
-  assert.match(decision.content[0].text, /run_in_background/);
+  assert.match(decision.content[0].text, /use run_in_background/);
 });
 
 test("passes ordinary commands through to next", async () => {

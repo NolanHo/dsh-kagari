@@ -1,7 +1,7 @@
 /**
  * KAGARI browser presentation: elapsed timers for the blocking wait tools.
  *
- * `wait_for` and `wait_agent` use their own keyed Tool views. `job_output`
+ * `wait_agent` uses its own keyed Tool view. `job_output`
  * keeps the Host's card and receives a timer from a DOM decorator, because its
  * keyed cell is already occupied and no public row component exists to wrap.
  * The decorator falls back to the untouched Host card with a console warning
@@ -22,14 +22,12 @@ window.__ModuleLoader__.load({
     const JOB_TOOL = "job_output";
 
     const zh = {
-      waitFor: "等待",
       wait: "等待",
       subagents: "个子会话",
       waiting: "等待中",
       waited: "已等待",
     };
     const en = {
-      waitFor: "Wait for",
       wait: "Wait for",
       subagents: "subagent(s)",
       waiting: "Waiting",
@@ -85,9 +83,9 @@ window.__ModuleLoader__.load({
 
     function waitLimit(toolName, args, hasArguments) {
       if (!hasArguments) return undefined;
-      if (toolName !== "wait_for" && toolName !== "wait_agent") return undefined;
+      if (toolName !== "wait_agent") return undefined;
       if (args.timeout_ms === 0) return undefined;
-      const limit = toolName === "wait_agent" ? WAIT_AGENT_LIMIT_MS : WAIT_LIMIT_MS;
+      const limit = WAIT_AGENT_LIMIT_MS;
       return typeof args.timeout_ms === "number" &&
         Number.isFinite(args.timeout_ms) &&
         args.timeout_ms > 0
@@ -132,15 +130,6 @@ window.__ModuleLoader__.load({
     }
 
     function toolTitle(toolName, args, t) {
-      if (toolName === "wait_for") {
-        const condition = args.condition;
-        const kind =
-          condition !== null && typeof condition === "object" && typeof condition.kind === "string"
-            ? condition.kind
-            : "condition";
-        const detail = conditionDetail(condition);
-        return `${translated(t, "waitFor")} ${kind}${detail === "" ? "" : `: ${detail}`}`;
-      }
       if (toolName === "wait_agent") {
         const count = Array.isArray(args.agent_id)
           ? args.agent_id.length
@@ -168,14 +157,6 @@ window.__ModuleLoader__.load({
         strokeLinejoin: "round",
         "aria-hidden": "true",
       };
-      if (toolName === "wait_for") {
-        return React.createElement(
-          "svg",
-          common,
-          React.createElement("circle", { cx: 8, cy: 8, r: 5.5 }),
-          React.createElement("path", { d: "M8 5v3l2 1.25" }),
-        );
-      }
       return React.createElement(
         "svg",
         common,
@@ -667,9 +648,6 @@ window.__ModuleLoader__.load({
           };
         }, "kagari: composer keyboard and mobile layout");
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
-        ctx.slots.inject("tool.call.toolview", () =>
-          ctx.slots.register({ name: "tool.call.toolview", key: "wait_for", locale: NS }, WaitRow),
-        );
         ctx.slots.inject("tool.call.toolview", () =>
           ctx.slots.register(
             { name: "tool.call.toolview", key: "wait_agent", locale: NS },

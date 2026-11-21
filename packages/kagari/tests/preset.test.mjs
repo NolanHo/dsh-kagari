@@ -155,7 +155,7 @@ test("resolves the local constitution, discipline, and scheduler plugins to exis
   assert.ok(local.some((url) => url.endsWith("/plugins/agent-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/wait/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/plugins/bash/index.js")));
   // The watchdog is a preset row again (job + stalled policies). The subagent
   // reminder, the progress heartbeat and the wake rows are gone: the turn guard
   // holds the parent and the settlement notice carries the result.
@@ -202,12 +202,12 @@ test("local plugins import and declare their names", async () => {
   assert.ok(plan.inject.includes("tools"));
   assert.ok(plan.inject.includes("planMode"));
   assert.equal(typeof plan.apply, "function");
-  const wait = await import("../presets/kagari/plugins/wait/index.js");
-  assert.equal(wait.name, "kagari-wait");
-  assert.ok(wait.inject.includes("tools"));
-  assert.ok(wait.inject.includes("shell"));
-  assert.ok(wait.inject.includes("kagariAdmission"));
-  assert.equal(typeof wait.apply, "function");
+  const bash = await import("../presets/kagari/plugins/bash/index.js");
+  assert.equal(bash.name, "kagari-bash");
+  assert.ok(bash.inject.includes("tools"));
+  assert.ok(bash.inject.includes("jobs"));
+  assert.ok(bash.inject.includes("shell"));
+  assert.equal(typeof bash.apply, "function");
 });
 
 test("mounts the admission provider and its consumer in one isolation realm", () => {
@@ -226,7 +226,6 @@ test("mounts the admission provider and its consumer in one isolation realm", ()
   assert.deepEqual(group.isolate, { kagariAdmission: true });
   const ids = group.config.map((child) => child.id);
   assert.ok(ids.includes("kagari-admission"), "the provider is a member of the group");
-  assert.ok(ids.includes("kagari-wait"), "the consumer is a member of the group");
 });
 
 test("repository text carries no derived-package references", () => {
@@ -242,7 +241,6 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/plugins/admission/index.js",
     "presets/kagari/plugins/job-watchdog/index.js",
     "presets/kagari/plugins/watchdog/index.js",
-    "presets/kagari/plugins/wait/index.js",
     "presets/kagari/plugins/spawn/index.js",
     "presets/kagari/plugins/spawn/roles.js",
     "presets/kagari/plugins/control/index.js",
