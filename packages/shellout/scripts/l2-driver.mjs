@@ -589,6 +589,13 @@ async function largeStreamScenario({ socket, hostRoot, stubSsh, log }) {
     const tailText = decodeRead(tail);
     expect(tailText.length === 37856, `tail length was ${tailText.length}`);
     expect(tail.settled === true, "the terminal tail did not report settled");
+    const beyond = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 400000, maxMs: 0 },
+      20_000,
+    );
+    expect(decodeRead(beyond) === "", "an offset beyond EOF returned bytes");
+    expect(beyond.settled === true, "an offset beyond EOF did not settle");
     console.log(
       JSON.stringify({
         scenario: "stream-large",
