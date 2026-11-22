@@ -57,9 +57,9 @@ export function buildGuardNotice(running, shown, id) {
     "",
     ...named.map((child) => `- ${child.id} ${child.label ?? ""}`.trimEnd()),
     "",
-    `Block on them with wait_agent({ agent: ${JSON.stringify(named.map((child) => child.id))} });` +
-      " its closing message arrives as the settlement notice right after.",
-    "If a child cannot finish, stop it with interrupt_agent instead of ending the turn around it.",
+    `End the turn: each child's closing message arrives as the settlement notice and opens your next turn.`,
+    `If this step truly needs the result now, block briefly with wait_agent({ agent: ${JSON.stringify(named.map((child) => child.id))} }) — ten minutes at most, then end the turn anyway.`,
+    "If a child cannot finish, stop it with interrupt_agent instead of waiting it out.",
     "Ending the turn again with these children still running is allowed — the guard nudges once.",
   ].join("\n");
   return {

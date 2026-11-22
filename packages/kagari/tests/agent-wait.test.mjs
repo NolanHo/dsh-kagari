@@ -81,6 +81,17 @@ const endEvent = (turn = 1) => ({
   data: { turn, reason: { kind: "completed" } },
 });
 
+test("the blocking window is capped at ten minutes", () => {
+  // A turn spent blocking is a turn not spent working, and the settlement
+  // notice opens the next turn anyway: one recorded session burned five
+  // consecutive fifteen-minute waits on a single child.
+  assert.equal(MAX_TIMEOUT_MS, 600_000);
+  assert.equal(resolveTimeout(3_600_000), 600_000);
+  assert.equal(resolveTimeout(900_000), 600_000);
+  assert.equal(resolveTimeout(300_000), 300_000);
+  assert.equal(resolveTimeout(1_000), 300_000);
+});
+
 test("window is clamped into the 5-minute floor and the hour ceiling", () => {
   assert.equal(resolveTimeout(undefined), DEFAULT_TIMEOUT_MS);
   assert.equal(resolveTimeout(1_000), MIN_TIMEOUT_MS);

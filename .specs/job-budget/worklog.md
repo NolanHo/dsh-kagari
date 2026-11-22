@@ -206,3 +206,21 @@
 - 回归测试不是摆设：`spawn.test.mjs` 新增 `assertLosslessJson()`（遍历结果，拒绝 `undefined`、函数、非 plain object/array），并断言 `"provider" in out === false`。把修复回退、只保留测试，用例立刻红；恢复后绿——这一点单独验证过，不是「我改完它绿了」。
 - 证据：main `53893c7` 上 `node --test` 273 pass / 0 fail；`check-repo` 7 gates。
 - 生效条件：preset 在启动时加载，**下次 host 重启后**才修好当前进程里的这条路径；在此之前 agentport spawn 仍会报同一个错。
+
+## 2026-11-22 04:55 「卡在 wait_agent、列表里看不到 agent」的现场分析
+
+- 现场是这个会话：`session-0ed202dc`（cwd `/data/user/nolanho/code/mint`，根会话，turn 58→59）。日志目录在 `<DSH_HOME>/sessions-jsonl/`，不是 `sessions/`——找现场时先确认这一点。
+- 实测到的**真实状态**：
+  1. 确实有一条 pending 的 `wait_agent`（seq 8380），目标两个 depth-1 子会话 `0e51b8cd`（agent-8）、`943aa9fa`（agent-9），窗口 900000ms；
+  2. 两个子会话当时**真的在跑**（各自日志末尾是几十秒内的 `step/start`）；
+  3. 该会话的 `subagent/catalog` 有 **12 条**子会话记录，`list_agents` 早先调用也正常返回过内容；
+  4. 两个子会话随后**以错误结束**：`turn/end { kind: "error", message: "ds-31500: Prefill server error" }`；
+  5. 结算通知**正常送达**（seq 8405/8406/8416/8417：「agent-8 failed before it finished」）。
+  所以「列表里没有 agent」不是 kagari 记录缺失，而是那一刻子会话要么在跑、要么已 errored；工具与通知链路的记录都对得上。
+- 真正该修的是**等待姿态**：这个会话连续 5 次用 `wait_agent(timeout_ms: 900000)` 等同一个子会话，累计约 75 分钟把回合钉死；随后又一次 900000 等两个子会话。`wait_agent` 允许一小时的上限，等于鼓励模型把整轮对话耗在阻塞上，而结算通知本来就会开启下一轮。
+- 改法（PR 见下）：
+  - `wait_agent` 上限 3600000 → **600000**（十分钟），描述里写明「更久的等待没有意义，收工让通知开下一轮」；
+  - turn-guard 的提示改成**先收工**，`wait_agent` 只在「这一步确实需要结果」时短暂阻塞；
+  - discipline 的上限句同步（3600000 → 600000），并补「别把回合烧在长等待上」；
+  - client 行内 `elapsed / limit` 的上限同步为 600000。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 275 pass；`check-repo` 7 gates。
