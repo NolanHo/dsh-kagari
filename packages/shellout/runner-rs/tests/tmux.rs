@@ -7,6 +7,7 @@
 #[path = "../src/tmux.rs"]
 mod tmux;
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -83,6 +84,34 @@ fn capture_is_armed_before_the_command_runs() {
     assert!(script.contains("dir=\"$root/tmux/run-1\""));
     assert!(script.contains("stdout.log"));
     assert!(script.contains("cat > \"$dir/cmd\""));
+}
+
+#[test]
+fn caller_environment_is_exported_before_exec() {
+    let mut environment = BTreeMap::new();
+    environment.insert("TOKEN".to_string(), "v".to_string());
+    let script = tmux::prepare_script(
+        "'/tmp/root'",
+        "run-1",
+        ".",
+        1_000,
+        Some(Version { major: 3, minor: 4 }),
+        &[],
+        &environment,
+    );
+    let export = script.find("TOKEN=").expect("export line");
+    let exec = script
+        .find("printf 'exec \"%s/cmd\"%s\\n'")
+        .expect("exec line");
+    assert!(export < exec, "caller environment must precede exec");
+    assert!(
+        !script.contains("exec TOKEN="),
+        "assignments must not follow exec"
+    );
+    assert!(
+        !script.contains("exec TOKEN="),
+        "assignments must not follow exec"
+    );
 }
 
 #[test]

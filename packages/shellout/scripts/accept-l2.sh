@@ -3,12 +3,12 @@
 #
 # Boots the real executor on a temporary state root and socket, installs the
 # real `dsh-runner-sup` artifact through `stub-ssh.sh` (so every "remote"
-# operation is local and no network is used), and drives three deterministic
+# operation is local and no network is used), and drives deterministic
 # scenarios from `l2-driver.mjs`:
 #
-#   short      fast command: exact stdout/stderr/exit, bounded ssh calls
-#   fail       an ssh program that cannot start: structured `sup` error
-#   long-kill  `sleep 30` settled by `supKill` on a second connection
+#   old-fmt / install-fail  format negotiation, install failure
+#   short / fail / long-kill  exact result, transport error, supKill
+#   env / stream / stream-large / raw-bytes  environment, streaming, offsets, base64
 #
 # Usage: bash accept-l2.sh [--svc <dsh-shellout-runner>]
 #        SVC=<path> bash accept-l2.sh

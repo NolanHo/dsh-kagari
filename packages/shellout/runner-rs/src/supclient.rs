@@ -252,6 +252,16 @@ impl SupService {
         if let Some(env) = &request.env {
             environment.extend(env.iter().map(|(key, value)| (key.clone(), value.clone())));
         }
+        environment.remove("DSH_JOB_ID");
+        if environment
+            .iter()
+            .any(|(key, value)| !valid_environment_key(key) || value.contains('\0'))
+        {
+            return Err(Failure::new(
+                "env",
+                "environment keys must match [A-Za-z_][A-Za-z0-9_]* and values must not contain NUL",
+            ));
+        }
         let name = request.run_id.clone();
 
         let carrier = if request.tmux { "tmux" } else { "sup" };
@@ -1164,6 +1174,15 @@ fn versioned_stdin(script: &str, environment: &BTreeMap<String, String>) -> Vec<
     payload.extend_from_slice(&env_block);
     payload.extend_from_slice(script.as_bytes());
     payload
+}
+
+fn valid_environment_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn validate_name(name: &str) -> Result<(), String> {

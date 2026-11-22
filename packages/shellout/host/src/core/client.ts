@@ -1,6 +1,6 @@
 /**
  * Host-side socket client: one connection to the runner, framed requests,
- * replies, and settlement events.
+ * and replies.
  *
  * The client owns the boot id. A dropped connection is retried; a reconnect
  * re-handshakes with the same boot id.
@@ -363,10 +363,9 @@ interface Handshake {
 /**
  * Perform the handshake on a fresh socket.
  *
- * The runner writes this boot's retained settlement replays right behind the
- * reply. The socket is left paused after the reply so those bytes stay buffered
- * until the caller has attached its handler and dispatched `trailing`: handshake
- * frames are never dropped in the gap between the two.
+ * The socket is left paused after the reply so any bytes that followed stay
+ * buffered until the caller has attached its handler and dispatched `trailing`:
+ * handshake frames are never dropped in the gap between the two.
  * @param socket - connected socket.
  * @param options - boot identity and build label.
  * @returns the runner's hello reply and the frames behind it.

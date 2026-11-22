@@ -7,6 +7,8 @@
 //!   with. Sessions created here pass the baseline variables with `tmux -e`
 //!   (tmux >= 3.2). Older servers get `setenv` on the session and the real
 //!   window is created afterwards, so the pane is exec'd with those values.
+//! * **Caller environment.** Entries supplied by the configured host are
+//!   exported before the command, after the fixed baseline.
 //! * **Authoritative exit status.** A wrapper writes the terminal fact to
 //!   `<root>/tmux/<name>/rc` after the command finishes (`124` for the
 //!   caller's deadline, `signal:<NAME>` for a terminating signal).
@@ -216,18 +218,17 @@ pub fn prepare_script(
         )
         .unwrap();
     } else {
-        writeln!(script, "printf '%s' 'exec ' >> \"$dir/launch\"").unwrap();
         for (key, value) in caller_environment {
             writeln!(
                 script,
-                "printf '%s' {} >> \"$dir/launch\"",
-                quote(&format!("{key}={} ", quote(value)))
+                "printf '%s\\n' {} >> \"$dir/launch\"",
+                quote(&format!("export {key}={}", quote(value)))
             )
             .unwrap();
         }
         writeln!(
             script,
-            "printf '\"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
+            "printf 'exec \"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
             quote(&suffix)
         )
         .unwrap();

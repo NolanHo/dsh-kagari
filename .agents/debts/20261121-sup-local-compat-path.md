@@ -19,7 +19,7 @@ The design replaced that exception instead of maintaining it:
   `supRun`/`supKill`, the `sup_runs` index, and the optional dashboard. The `exec`,
   `readStream`, `readOutput`, `kill`, `state`, `observe`, `snapshot`, and `history` methods
   and their local registry are deleted.
-- `packages/shellout/runner-rs/src` measures 6588 lines, below the 6920-line pre-redesign
+- `packages/shellout/runner-rs/src` measures 6638 lines, below the 6920-line pre-redesign
   baseline. The remaining failure-response work is tracked by the design's acceptance items,
   not by this debt.
 

@@ -66,7 +66,7 @@ supRead { runId, stream: "stdout"|"stderr", offset, maxMs? }
 
 Cancellation is `supKill { runId }`. The plugin sends it on a second controller connection so it is never queued behind a blocked read. The controller kills the target process group or the tmux session.
 
-Host entries are `{ target, ssh?, root?, cwd?, env?, envFile? }`, where `target` is an ssh alias or `user@host`, `ssh` defaults to `ssh -o BatchMode=yes`, `root` defaults to `$HOME/.dsh-shellout`, and `cwd` is the default working directory. `env` entries are sent in the v2 stdin environment block; `envFile` names a local `KEY=VALUE` file read by the plugin before merging explicit `env` overrides. Remote hosts receive no environment by default. `autoAliases` also accepts names from the account's ssh config.
+Host entries are `{ target, ssh?, root?, cwd?, env?, envFile? }`, where `target` is an ssh alias or `user@host`, `ssh` defaults to `ssh -o BatchMode=yes`, `root` defaults to `$HOME/.dsh-shellout`, and `cwd` is the default working directory. `env` entries are sent in the v2 stdin environment block for the `sup` carrier, and exported before `exec` for the tmux carrier; `envFile` names a local `KEY=VALUE` file read by the plugin before merging explicit `env` overrides. Remote hosts receive no environment by default. `autoAliases` also accepts names from the account's ssh config.
 
 ## Local execution
 

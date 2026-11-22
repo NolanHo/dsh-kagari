@@ -69,9 +69,8 @@ jobs:
   # The darwin build is the only way the macOS process-identity path
   # (`proc_pidinfo` start time instead of `/proc/<pid>/stat`) is exercised: L1
   # covers pid reuse, deadline and kill semantics on a host with no `/proc`.
-  # Only the supervisor targets run here: the controller keeps the local
-  # `ctx.shell` execution path, which reads `/proc` and is deployed on Linux
-  # only, so its suites stay in the `rust` job.
+  # Only the supervisor targets run here: the controller suite stays in the
+  # Linux `rust` job.
   acceptance-macos:
     runs-on: macos-latest
     steps:

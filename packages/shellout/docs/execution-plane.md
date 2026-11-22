@@ -80,7 +80,7 @@ sup remove <name> [name...]
 
 `list` without a name prints `#fmt\t2` before the nine-column job lines. `list <name>` prints only that job's line. `read` returns a progress slice when bytes are available instead of holding the connection until settle; it returns `10` when the caller should read again from the returned offset and `0` once the terminal line is emitted. `max_ms=0` is a snapshot. Terminal `read` prints `state\t<state>\trc\t<rc>\ttimed_out\t<0|1>` on stderr.
 
-Exit codes are `0` success, `1` usage/environment, `2` unknown job, `3` conflict (`remove` on a live job), `4` internal I/O, and `10` for a `read` that reached `limit`/`max_ms` while the job is still running.
+Exit codes are `0` success, `1` usage/environment, `2` unknown job, `3` conflict (`remove` on a live job), `4` internal I/O, and `10` for a `read` that returned a progress slice or reached `limit`/`max_ms` while the job is still running; reconnect at the returned offset.
 
 The root is `DSH_SHELLOUT_ROOT` when set, otherwise the parent of the directory containing the running executable, which makes `<root>/bin/sup` resolve `<root>`. A local job and a remote job use the same binary, the same paths, and the same verbs.
 
@@ -126,12 +126,12 @@ The frame format is unchanged: `[u32 big-endian length][UTF-8 JSON envelope]`. T
 
 ```text
 { runId, stream: "stdout"|"stderr", offset, maxMs? }
-→ { nextOffset, dataBase64, settled, exitCode, signal, timedOut }
+→ { nextOffset, dataBase64, text?, settled, exitCode, signal, timedOut }
 ```
 
-`maxMs` is clamped to 180000. `dataBase64` preserves non-UTF-8 bytes; rendering to model text happens in `render.rs` for `supRun`. Offsets are absolute byte positions and repeated reads are idempotent; the controller records high-water offsets in `sup_runs.out_offset`/`err_offset`. A terminal row is served from the durable job files when the target is reachable, so a later reader still gets the exact bytes.
+`maxMs` is clamped to 180000. `dataBase64` preserves non-UTF-8 bytes. When a terminal stream fits one read page, `text` is the complete `render.rs` projection; `supRun` returns the same rendered text. Offsets are absolute byte positions and repeated reads are idempotent; the controller records high-water offsets in `sup_runs.out_offset`/`err_offset`. A terminal row is served from the durable job files when the target is reachable, so a later reader can page the exact bytes.
 
-`supStart` carries `env` either on the request or on the host entry; the controller merges host entries first and request entries last, then sends the v2 stdin. `supRun` uses the same `start` implementation followed by a read loop. The old `exec`, `readStream`, `readOutput`, `kill`, `state`, `observe`, `snapshot`, and `history` methods and their local execution registry are removed.
+`supStart` carries `env` either on the request or on the host entry; the controller merges host entries first and request entries last, then sends the v2 stdin for `sup`, or exports it before the tmux command. `supRun` uses the same `start` implementation followed by a read loop. The old `exec`, `readStream`, `readOutput`, `kill`, `state`, `observe`, `snapshot`, and `history` methods and their local execution registry are removed.
 
 ## Failure surface
 
@@ -188,4 +188,4 @@ bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/ta
 bash packages/shellout/scripts/accept-l3.sh --host mint-dev-2700x-worker-3 --tmux
 ```
 
-L1 passes 202 checks against the supervisor binary alone. L2 passes against the real controller with `stub-ssh.sh`, including format negotiation, environment, streaming, idempotent offsets, base64 bytes, and kill. L3 passed short, long, cancel, environment, streaming, and restart scenarios against `mint-dev-2700x-worker-3` on 2026-11-21. L3 needs a real ssh target and refuses to use a production path.
+L1 passes 202 checks against the supervisor binary alone. L2 passes against the real controller with `stub-ssh.sh`, including format negotiation, environment, streaming, idempotent offsets, base64 bytes, and kill. L3 passed short, long, cancel, environment, streaming, and restart scenarios against `mint-dev-2700x-worker-3` on 2026-11-21. The native `dsh-bash-local` A17 smoke (`printf native-ok`) returned stdout `native-ok` and exit 0; the L3 script itself drives the supervisor plane. L3 needs a real ssh target and refuses to use a production path.

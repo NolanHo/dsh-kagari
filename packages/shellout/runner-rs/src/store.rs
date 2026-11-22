@@ -356,8 +356,8 @@ impl Store {
 
     /// Newest supervisor-plane summaries, without captured output.
     ///
-    /// Field names match the local history summaries so the dashboard can
-    /// merge both sources. `cmd` is converted to `argv` (a JSON array when
+    /// Field names match the dashboard's supervisor summaries. `cmd` is
+    /// converted to `argv` (a JSON array when
     /// present, otherwise the command text as the sole element).
     pub fn sup_recent(&self, limit: usize) -> Result<Vec<Value>, String> {
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
