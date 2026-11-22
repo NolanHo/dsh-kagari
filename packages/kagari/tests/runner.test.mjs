@@ -126,6 +126,18 @@ test("rejects a missing or unknown language", async () => {
   assert.equal(started, false, "a rejected language never starts work");
 });
 
+test("every rejection names the tool, not the interpreter", async () => {
+  const { tools } = harness();
+  const cases = [
+    [{ language: "python" }, /script: provide exactly one of code, script, or file/],
+    [{ language: "node", code: "  " }, /script: code must be a non-empty string/],
+    [{ language: "node", script: 7 }, /script: script must be a string/],
+  ];
+  for (const [args, expected] of cases) {
+    await assert.rejects(tools.get("script").execute(args, exec()), expected);
+  }
+});
+
 test("rejects empty code and missing background jobs", async () => {
   const { tools } = harness();
   await assert.rejects(

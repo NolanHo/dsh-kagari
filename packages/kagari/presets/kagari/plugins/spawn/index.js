@@ -280,7 +280,7 @@ export function apply(ctx, config = {}) {
       "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
       "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
       "With a Team task, create it first, reassign it to the returned name (only the Lead may reassign), and complete it after collecting the settlement. " +
-      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models, wait for both with `wait_agent`, and merge their blocking and should-fix findings as a union under the strictest verdict. " +
+      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge their blocking and should-fix findings as a union under the strictest verdict. " +
       describeRoles(roles),
     parameters: {
       type: "object",
