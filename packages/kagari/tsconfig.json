@@ -12,5 +12,9 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["presets/kagari/plugins/lib/subagents.js"]
+  "include": [
+    "presets/kagari/plugins/lib/subagents.js",
+    "presets/kagari/plugins/lib/delegation.js",
+    "presets/kagari/plugins/lib/state.js"
+  ]
 }
