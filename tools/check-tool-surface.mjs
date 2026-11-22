@@ -55,7 +55,12 @@ const CONTRACT_FIELDS = ["plugin", "parameters", "outputSchema"];
  * between the name and the parenthesis: real call shapes never carry one, while
  * English prose does ("the task list (owned by the Lead)").
  */
-const RETIRED_REFERENCE = /`spawn`|`list`|`interrupt`|(?<![.\w])(?:spawn|list|interrupt)\(/u;
+// A backticked identifier names a tool, so a retired tool name must not appear
+// that way anywhere model-visible. The language names stay allowed as prose
+// ("a Node.js or Python script"), which is why only the backticked forms count:
+// a blanket word match would flag `node_modules` and every Python discussion.
+const RETIRED_REFERENCE =
+  /`spawn`|`list`|`interrupt`|`python`|`node`|(?<![.\w])(?:spawn|list|interrupt)\(/u;
 
 /** One quoted or template string literal in JavaScript source. */
 const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/gu;

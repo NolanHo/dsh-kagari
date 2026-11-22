@@ -137,12 +137,15 @@ function parameters() {
       language: {
         type: "string",
         enum: ["node", "python"],
-        description: "Interpreter to run the script with.",
+        // 中文：解释器同时决定 scratch 文件扩展名（node → .mjs，python → .py），
+        // 所以 script/file 给的脚本必须与 language 匹配。
+        description:
+          "Interpreter to run the script with. It also fixes the scratch extension (.mjs for node, .py for python), so a script or file source must match.",
       },
       code: {
         type: "string",
         description:
-          "Complete script source. Local calls write it to scratch; remote calls send it as stdin.",
+          "Complete script source (exactly one of code, script, or file). Local calls write it to scratch; remote calls send it as stdin.",
       },
       script: {
         type: "string",
@@ -248,7 +251,11 @@ function toolDefinition(ctx) {
     },
     presentResult(_args, result) {
       if (result.isError) return undefined;
-      return { card: "generic", title: `${_args?.language ?? "script"} finished`, content: result.content };
+      return {
+        card: "generic",
+        title: `${_args?.language ?? "script"} finished`,
+        content: result.content,
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {

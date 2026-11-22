@@ -149,9 +149,9 @@ const TEXT = [
   "  `timeoutMs`, and the read/glob/grep/edit/script tools. One pipe per",
   "  statement, maximum.",
   // 中文：远程执行。
-  // - 远程 host 是 shell/python/node 的参数；单脚本自动上传，目录/工作区由
-  //   agent 自己用 bash/rsync 同步；长时间远程任务用 background: true 进 jobs。
-  "- **Remote work uses the `host` parameter:** `shell`, `python`, and `node`",
+  // - 远程 host 是 shell/script 的参数（script 用 language 选解释器）；单脚本自动上传，
+  //   目录/工作区由 agent 自己用 bash/rsync 同步；长时间远程任务用 background: true 进 jobs。
+  "- **Remote work uses the `host` parameter:** `shell` and `script`",
   "  accept a configured host. A single script is uploaded automatically;",
   "  directories and workspaces must be synced explicitly with `bash`/`rsync`.",
   "  Use `background: true` for long runs.",

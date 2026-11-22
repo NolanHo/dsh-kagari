@@ -305,10 +305,9 @@ test("job_bypass has call and result cards", () => {
 
 test("a held command keeps its settlement silent until the model releases it", async () => {
   const h = harness();
-  await h.handlers.get("tools/pre-execute")(
-    execution("nohup ./server --port 9"),
-    async () => ({ kind: "allow" }),
-  );
+  await h.handlers.get("tools/pre-execute")(execution("nohup ./server --port 9"), async () => ({
+    kind: "allow",
+  }));
   // The waiter is what tells the host the completion was already delivered, so
   // an ignored hold expires without a "finished [killed, held-expired]" notice.
   const [waiter] = h.getWaits();
@@ -325,10 +324,9 @@ test("a held command keeps its settlement silent until the model releases it", a
 
 test("a held command that nobody releases stays awaited", async () => {
   const h = harness();
-  await h.handlers.get("tools/pre-execute")(
-    execution("nohup ./server --port 9"),
-    async () => ({ kind: "allow" }),
-  );
+  await h.handlers.get("tools/pre-execute")(execution("nohup ./server --port 9"), async () => ({
+    kind: "allow",
+  }));
   // No bypass: the waiter must still be live, so expiry cannot wake the model.
   assert.equal(h.getWaits()[0].aborted, false);
 });

@@ -88,7 +88,9 @@ test("starts a managed job for background execution", async () => {
     },
   };
   const { tools, writes } = harness(jobs);
-  const out = await tools.get("script").execute({ language: "node", code: "console.log(1)", background: true }, exec());
+  const out = await tools
+    .get("script")
+    .execute({ language: "node", code: "console.log(1)", background: true }, exec());
   assert.equal(out.kind, "background");
   assert.equal(out.jobId, "kagari-abc");
   assert.equal(out.cwd, "/work");
@@ -107,9 +109,29 @@ test("starts a managed job for background execution", async () => {
   );
 });
 
+test("rejects a missing or unknown language", async () => {
+  let started = false;
+  const job = {
+    start() {
+      started = true;
+      return "job-1";
+    },
+  };
+  const { tools } = harness(job);
+  await assert.rejects(tools.get("script").execute({ code: "print(1)" }, exec()), /"language"/);
+  await assert.rejects(
+    tools.get("script").execute({ language: "ruby", code: "puts 1" }, exec()),
+    /"language" must be "node" or "python"/,
+  );
+  assert.equal(started, false, "a rejected language never starts work");
+});
+
 test("rejects empty code and missing background jobs", async () => {
   const { tools } = harness();
-  await assert.rejects(tools.get("script").execute({ language: "python", code: "   " }, exec()), /non-empty/);
+  await assert.rejects(
+    tools.get("script").execute({ language: "python", code: "   " }, exec()),
+    /non-empty/,
+  );
   await assert.rejects(
     tools.get("script").execute({ language: "python", code: "print(1)", background: true }, exec()),
     /background jobs are unavailable/,
@@ -152,7 +174,9 @@ test("remote inline code goes through the host service as stdin, not scratch", a
     },
   };
   const { tools, writes } = harness(undefined, hosts);
-  const out = await tools.get("script").execute({ language: "python", code: "print(1)", host: "prod" }, exec());
+  const out = await tools
+    .get("script")
+    .execute({ language: "python", code: "print(1)", host: "prod" }, exec());
   assert.equal(out.stdout.text, "remote-ok");
   assert.equal(out.path, "(stdin)");
   assert.equal(writes.length, 0);
@@ -199,7 +223,9 @@ test("remote single script is uploaded once and removed after execution", async 
     }),
   };
   const { tools } = harness(undefined, hosts);
-  const out = await tools.get("script").execute({ language: "node", script: "/work/run.mjs", host: "prod" }, exec());
+  const out = await tools
+    .get("script")
+    .execute({ language: "node", script: "/work/run.mjs", host: "prod" }, exec());
   assert.equal(uploaded, "/work/run.mjs");
   assert.equal(out.path, "/tmp/run.py");
   assert.equal(cleanup, 1);

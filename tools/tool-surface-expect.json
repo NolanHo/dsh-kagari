@@ -327,11 +327,11 @@
         "language": {
           "type": "string",
           "enum": ["node", "python"],
-          "description": "Interpreter to run the script with."
+          "description": "Interpreter to run the script with. It also fixes the scratch extension (.mjs for node, .py for python), so a script or file source must match."
         },
         "code": {
           "type": "string",
-          "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
+          "description": "Complete script source (exactly one of code, script, or file). Local calls write it to scratch; remote calls send it as stdin."
         },
         "script": {
           "type": "string",

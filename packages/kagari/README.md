@@ -63,8 +63,8 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                    |
 | 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                           |
 | 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                         |
-| 脚本执行         | 本地前台走 direct local，不落 shellout state；后台进 runner/jobs；`script` 的 inline code 仍落 scratch（`language: node / python`）                  |
-| 远程执行         | `shell` / `script` 的 `host` 参数；单脚本自动上传，目录/工作区由 agent 显式同步；长跑可进 jobs                                                         |
+| 脚本执行         | 本地前台走 direct local，不落 shellout state；后台进 runner/jobs；`script` 的 inline code 仍落 scratch（`language: node / python`）                   |
+| 远程执行         | `shell` / `script` 的 `host` 参数；单脚本自动上传，目录/工作区由 agent 显式同步；长跑可进 jobs                                                        |
 | Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
 | 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文            |
 | Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                     |
