@@ -185,6 +185,8 @@ export interface SupReadRequest {
 export interface SupReadResponse {
   readonly nextOffset: number;
   readonly dataBase64: string;
+  /** Complete rendered text when the controller could fit it in one page. */
+  readonly text?: string | null;
   readonly settled: boolean;
   readonly exitCode: number | null;
   readonly signal: string | null;

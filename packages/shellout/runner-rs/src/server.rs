@@ -450,12 +450,32 @@ async fn dispatch(
                 _ => (row.out_offset.max(0) as u64, next_offset),
             };
             let _ = store.update_sup_offsets(run_id, out as i64, err as i64);
+            // A complete first page can be rendered with the same pure renderer
+            // `supRun` uses; larger pages stay raw so the reader can page them.
+            let text = if settled {
+                let full = if offset == 0 && bytes.len() < DEFAULT_READ_LIMIT as usize {
+                    Some(bytes.clone())
+                } else {
+                    match config.sup.clone() {
+                        Some(sup) => sup
+                            .read_final(host.as_ref(), run_id, stream, DEFAULT_READ_LIMIT as usize)
+                            .await
+                            .ok()
+                            .filter(|raw| raw.len() < DEFAULT_READ_LIMIT as usize),
+                        None => None,
+                    }
+                };
+                full.map(|raw| render_stream(&raw, RenderOptions::new()).text)
+            } else {
+                None
+            };
             reply(
                 id,
                 "supRead",
                 json!({
                     "nextOffset": next_offset,
                     "dataBase64": BASE64.encode(&bytes),
+                    "text": text,
                     "settled": settled,
                     "exitCode": exit_code,
                     "signal": signal,
