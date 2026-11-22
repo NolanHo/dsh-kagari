@@ -151,6 +151,24 @@ test("registers one bash tool with the host's argument names", () => {
   assert.match(tool.description, /run_in_background/);
 });
 
+test("output schema stays inside the enforced JSON Schema subset", () => {
+  const { tool } = harness();
+  const check = (node, path) => {
+    if (node === null || typeof node !== "object" || Array.isArray(node)) return;
+    if (Object.hasOwn(node, "required")) {
+      assert.ok(Array.isArray(node.required), `${path}.required must be an array`);
+      for (const key of node.required) {
+        assert.ok(Object.hasOwn(node.properties ?? {}, key), `${path}.required names ${key}`);
+      }
+    }
+    for (const key of ["oneOf"]) {
+      node[key]?.forEach((child, index) => check(child, `${path}.${key}[${index}]`));
+    }
+    for (const [key, child] of Object.entries(node.properties ?? {})) check(child, `${path}.properties.${key}`);
+  };
+  check(tool.output.schema, "output.schema");
+});
+
 test("foreground run settles inside the budget and leaves the registry", async () => {
   const job = jobs({ wait: async () => ({ status: "completed" }) });
   const { tool, specs } = harness({ job });

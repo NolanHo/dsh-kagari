@@ -25,40 +25,42 @@ const FOREGROUND_BUDGET_MS = 60_000;
 /** Progress line cadence while a job runs. */
 const PROGRESS_INTERVAL_MS = 10_000;
 
-/** 中文：结果三态与宿主 `tool-bash` 逐字对齐——客户端终端卡片按 `kind` 选形态。 */
+/** 中文：结果三态与宿主 `tool-bash` 逐字对齐——客户端终端卡片按 `kind` 选形态。
+ * 输出 schema 走 `dsh-tools` 的 JSON Schema 子集，对象必填项用 `required` 数组，
+ * 不是参数声明里的逐属性 `required: true`。 */
 const BACKGROUND_PROPERTIES = {
-  kind: { type: "string", required: true, const: "background" },
-  jobId: { type: "string", required: true },
-  cwd: { type: "string", required: true },
+  kind: { type: "string", const: "background" },
+  jobId: { type: "string" },
+  cwd: { type: "string" },
 };
 
 const PROMOTED_PROPERTIES = {
-  kind: { type: "string", required: true, const: "promoted" },
-  cwd: { type: "string", required: true },
-  jobId: { type: "string", required: true },
-  timeoutMs: { type: "number", required: true },
-  output: { type: "string", required: true },
+  kind: { type: "string", const: "promoted" },
+  cwd: { type: "string" },
+  jobId: { type: "string" },
+  timeoutMs: { type: "number" },
+  output: { type: "string" },
 };
 
 const COLLECTED = {
   type: "object",
   additionalProperties: false,
-  required: true,
+  required: ["text", "truncated"],
   properties: {
-    text: { type: "string", required: true },
-    truncated: { type: "boolean", required: true },
+    text: { type: "string" },
+    truncated: { type: "boolean" },
     spillPath: { type: "string" },
   },
 };
 
 const FOREGROUND_PROPERTIES = {
-  kind: { type: "string", required: true, const: "foreground" },
-  cwd: { type: "string", required: true },
-  exitCode: { required: true, oneOf: [{ type: "integer" }, { type: "null" }] },
-  signal: { required: true, oneOf: [{ type: "string" }, { type: "null" }] },
-  timedOut: { type: "boolean", required: true },
-  aborted: { type: "boolean", required: true },
-  timeoutMs: { type: "number", required: true },
+  kind: { type: "string", const: "foreground" },
+  cwd: { type: "string" },
+  exitCode: { oneOf: [{ type: "integer" }, { type: "null" }] },
+  signal: { oneOf: [{ type: "string" }, { type: "null" }] },
+  timedOut: { type: "boolean" },
+  aborted: { type: "boolean" },
+  timeoutMs: { type: "number" },
   stdout: COLLECTED,
   stderr: COLLECTED,
 };
@@ -159,9 +161,24 @@ export function apply(ctx) {
     output: {
       schema: {
         oneOf: [
-          { type: "object", additionalProperties: false, properties: BACKGROUND_PROPERTIES },
-          { type: "object", additionalProperties: false, properties: PROMOTED_PROPERTIES },
-          { type: "object", additionalProperties: false, properties: FOREGROUND_PROPERTIES },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind", "jobId", "cwd"],
+            properties: BACKGROUND_PROPERTIES,
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind", "cwd", "jobId", "timeoutMs", "output"],
+            properties: PROMOTED_PROPERTIES,
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind", "cwd", "exitCode", "signal", "timedOut", "aborted", "timeoutMs", "stdout", "stderr"],
+            properties: FOREGROUND_PROPERTIES,
+          },
         ],
       },
       render: (_args, value) => [
