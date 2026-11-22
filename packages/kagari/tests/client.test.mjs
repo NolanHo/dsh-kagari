@@ -377,7 +377,7 @@ test("shows a settled wait's elapsed duration without the live limit", async () 
   assert.equal(tree.children[1].children[0], "satisfied");
 });
 
-test("a wait_agent call counts a single id and shows the hourly ceiling", async () => {
+test("a wait_agent call counts a single id and shows the ten-minute ceiling", async () => {
   const { spec } = await loadClient();
   const plugin = spec.factory(() => React);
   const { ctx, registered } = fakeContext();
@@ -395,7 +395,7 @@ test("a wait_agent call counts a single id and shows the hourly ceiling", async 
   // The head is [icon, title, timer] in the standard tool-row layout.
   const timer = tree.children[0].children[2];
   const rendered = timer.type({ ...timer.props, t: (key) => key });
-  assert.match(rendered.children[0], /\/ 01:00:00$/);
+  assert.match(rendered.children[0], /\/ 10:00$/);
 });
 
 /** Load the plugin against a fake composer document and return its keydown route. */

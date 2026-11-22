@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
 
     const NS = "kagari.wait";
     const WAIT_LIMIT_MS = 60_000;
-    const WAIT_AGENT_LIMIT_MS = 3_600_000;
+    const WAIT_AGENT_LIMIT_MS = 600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
     const COMPOSER_STYLE_ID = "kagari-composer-styles";

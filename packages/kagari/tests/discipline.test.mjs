@@ -158,7 +158,8 @@ test("states the wait caps before the model asks", () => {
   assert.match(text, /Wait limits:/i);
   assert.match(text, /`job_output\(wait: true\)` caps at 60000ms/i);
   assert.match(text, /`wait_agent` defaults to 300000ms/i);
-  assert.match(text, /caps at 3600000ms/i);
+  assert.match(text, /caps at 600000ms/i);
+  assert.match(text, /end the turn and let the settlement notice open your next one/i);
   assert.doesNotMatch(text, /10-minute timeout/i);
 });
 

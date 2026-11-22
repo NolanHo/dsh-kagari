@@ -33,7 +33,15 @@ export const DEFAULT_TIMEOUT_MS = 300_000;
 /** Floor for a caller-supplied window: a shorter wait is raised to this. */
 export const MIN_TIMEOUT_MS = 300_000;
 /** Ceiling for a caller-supplied window. */
-export const MAX_TIMEOUT_MS = 3_600_000;
+/**
+ * Longest blocking window.
+ *
+ * Ten minutes, not an hour: a longer wait is a turn spent doing nothing, while
+ * the settlement notice already starts the parent's next turn on its own. A
+ * recorded session burned five consecutive fifteen-minute waits on one child
+ * (seventy-five minutes of a blocked turn) before the notice finally arrived.
+ */
+export const MAX_TIMEOUT_MS = 600_000;
 /** Grace for a just-dispatched child that has not started running yet. */
 export const START_GRACE_MS = 30_000;
 
@@ -259,7 +267,7 @@ export function apply(ctx) {
         timeout_ms: {
           type: "integer",
           description:
-            "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 3600000 (one hour). Omit for the default.",
+            "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 600000 (ten minutes). A child that needs longer does not need a longer wait — end the turn, and its settlement notice opens your next one. Omit for the default.",
         },
       },
       required: ["agent"],
