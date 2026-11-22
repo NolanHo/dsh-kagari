@@ -11,6 +11,29 @@ import { tempPath } from "./tmp-path.mjs";
 
 // that registry out of the deployment's $DSH_HOME.
 
+/**
+ * Assert a tool result survives a strict JSON round trip with no holes.
+ *
+ * The host rejects a tool value that is not lossless JSON — an explicit
+ * `undefined`, a function, a Map, or a class instance — so a caller sees a tool
+ * error even though the work already started.
+ */
+function assertLosslessJson(value, path = "$") {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return;
+  if (typeof value === "number") {
+    assert.ok(Number.isFinite(value), `${path} must be a finite number`);
+    return;
+  }
+  assert.notEqual(value, undefined, `${path} must not be undefined`);
+  assert.equal(typeof value, "object", `${path} must be JSON data, not ${typeof value}`);
+  assert.equal(
+    Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype,
+    true,
+    `${path} must be a plain object or array`,
+  );
+  for (const [key, entry] of Object.entries(value)) assertLosslessJson(entry, `${path}.${key}`);
+}
+
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });
 
@@ -413,6 +436,11 @@ test("spawns an external role through AgentPort prompt channels", async () => {
   assert.equal(out.external, true);
   assert.equal(out.backend, "agentport:codex");
   assert.equal(out.model, "codex-product");
+  // An external child has no host provider name; the route lives in `backend`.
+  // An explicit `provider: undefined` here made the whole tool result fail the
+  // lossless-JSON guard, so the caller saw an error while the child still ran.
+  assert.equal("provider" in out, false, "an absent field must be omitted, not undefined");
+  assertLosslessJson(out);
   assert.equal(out.reasoningEffort, "high");
   assert.equal(activation.provider, "agentport:codex");
   assert.equal(
@@ -791,9 +819,11 @@ test("the spawn description lists allowed overrides and the review rule", () => 
   });
   const description = h.tools.get("subagent").description;
   assert.match(description, /reviewer — persona via user/);
-  assert.match(description, /does not decide who answers/);
-  assert.match(description, /provider.*come from the call/);
+  assert.match(description, /fall back to the configured default route/);
+  assert.match(description, /role adds persona and spawn defaults only/);
   assert.match(description, /dispatch two independent reviews in parallel/);
+  assert.match(description, /blocking and should-fix findings/);
+  assert.match(description, /only the Lead may reassign/);
   assert.match(h.tools.get("subagent").parameters.properties.provider.description, /provider/i);
 });
 

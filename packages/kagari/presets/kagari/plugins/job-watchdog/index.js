@@ -314,17 +314,6 @@ export function apply(ctx, config = {}) {
     };
   };
 
-  const startWaiter = (policy) => {
-    if (policy.abort !== undefined) return;
-    policy.abort = new AbortController();
-    // A live waiter makes the registry mark settlement `awaited`, which is
-    // the public signal tool-jobs uses to skip its own completion notice.
-    // Explicit policies then own the final notice for this job.
-    ctx.jobs
-      .wait(policy.jobId, 7 * 24 * 60 * 60 * 1000, policy.owner, policy.abort.signal)
-      .catch(() => {});
-  };
-
   const onOutput = (policy) => {
     // Any append is activity, including producer narration on the log channel.
     policy.lastActivityAt = Date.now();

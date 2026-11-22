@@ -130,3 +130,79 @@
 - 与 spec 的两处**有意偏差**，记清楚免得日后对不上：
   1. spec 的 D1 说要改生产 profile 的 `shellout.local` 两行；实现改为把预算写死在 `kagari-bash` 里（`FOREGROUND_BUDGET_MS = 60_000`），因此**一行 profile 都没动**。理由：预算属于工具行为，放 profile 会让「谁能改预算」这个问题重新出现。
   2. spec 的 D6.6 说扩展 `accept-l2`；实现把等价（更强）的覆盖放进 `packages/shellout/host/tests/shell-tool-sup.spec.ts`——真控制器 + stub-ssh + 对 ssh 日志行数断言「结算后的读不再产生调用」。`accept-l2` 本身保持原样并通过。
+
+## 2026-11-20 15:50 修一个改名漏网：`wait_agent` 的标题永远显示「等待 0 个子会话」
+
+- 现象（owner 报）：等一个子会话时，工具行显示「等待 0 个子会话」。
+- 真因：`client.js` 的 `toolTitle` 仍在读旧参数名 `args.agent_id`，而工具在更早的参数对齐里已经改成 `args.agent`——计数拿不到就恒为 0。工具本身没问题（`wait_agent` 只认**直接子会话**，非子会话会抛 "not a direct child"）。
+- 修法：两种名字都读（`args.agent ?? args.agent_id`），旧卡片也能正确显示；补一条回归断言覆盖字符串、数组与旧参数名三种形态。
+- 证据：`client.test.mjs` 16 用例通过；全仓 269 pass / 0 fail；`check-repo` 7 gates。
+- 生效方式：`client.js` 由 `dsh-web` 直接从 `/root/code/dsh-kagari`（指向本仓库）提供，刷新页面即可看到，无需重启。
+
+## 2026-11-20 16:20 被 held 的命令不该在过期时推消息
+
+- 现象（owner 报）：一条被 admission 扣住的递归删除命令，十分钟后过期时推了一条 `finished [status: killed, held-expired]`。命令从未执行，这条消息是纯噪音。
+- 机制（宿主原文 `jobs/tool-jobs/src/index.ts:424`）：`if (killedByModel.delete(job.id) || event.awaited) return` —— **结算若释放了一个仍在等待的 `ctx.jobs.wait`，宿主就把它判为「已送达」，不再推送**。
+- 修法：held 作业登记后立刻挂一个长等待（7 天，远超 10 分钟 TTL）。于是：
+  - 不理会 → 到期静默结算，不推消息；
+  - `job_bypass` 放行 → 先 abort 那个等待，再跑命令，**真正执行后的完成通知照常推送**。
+- 顺手删掉 `job-watchdog` 里从未被调用的 `startWaiter`：注释写着「显式 policy 接管最终通知」，但没有任何调用点，属于旧设计残留，留着会让人以为这条契约还在。
+- 证据：`admission.test.mjs` 18 用例（新增两条：放行后 waiter 被 abort、未放行时保持挂起）；全仓 271 pass / 0 fail；`check-repo` 7 gates。
+
+## 2026-11-20 16:50 毫秒还是秒：删掉那一个真正没意义的参数
+
+- owner 提出「很多 wait 命令用毫秒，但我们是秒级策略，毫秒没意义」。
+- 结论：**不统一改成秒**。理由是单位一致性压在 `job_output` 上——它是宿主工具，参数就是 `timeout_ms`、上限 60000，我们改不了也不想为此去 shadow 一个宿主工具。把 `wait_agent`/`node`/`python` 改成秒，会让相邻两个作业族工具用不同单位，`timeout_ms: 5` 这种笔误变成等 5 毫秒就返回，比多打几个零危险得多。
+- 真正没意义的那一个已经删掉：`bash.timeoutMs`。它是「接受即忽略」——模型写 `900000` 期待十五分钟，实际永远是 60 秒；与其保留一个撒谎的参数，不如让它不存在。删掉后 `bash` 的参数面是 `command / description / workdir / run_in_background`。
+- 顺手把剩下三个 `timeout_ms` 的说明改成「毫秒 + 人读时长」：`300000` = 五分钟（默认与下限）、`3600000` = 一小时；`60000` = 一分钟（默认）、`600000` = 十分钟（上限）。模型不用自己换算。
+- 证据：`bash.test.mjs` 改成断言「参数面里没有可以抬高预算的东西」；全仓 271 pass；工具面基线已刷新；`check-repo` 7 gates。
+
+## 2026-11-20 17:00 单位问题定案：保持毫秒，只把说明写清楚
+
+- owner 追问「全部统一成秒就没有这个错误了吧」。查清后确认：宿主里带 `timeout_ms` 的工具只有两个——`job_output`（在用）和 `wait_agent`（已被我们的同名工具替换、未挂载）。所以「全秒」的拦路虎只有 `job_output` 一个。
+- 选择与代价摆过：接管 `job_output`（250–300 行，复刻读游标/渲染/通知抑制）能彻底消除单位混淆；维持毫秒则零风险但保留那一类笔误。
+- **owner 决定：维持毫秒，只改描述。** 因此不动任何单位，只做两件事：
+  1. 我们自己的四个工具里，`bash` 的 `timeoutMs` **直接删掉**（它本来就是「接受即忽略」）；
+  2. 其余三个 `timeout_ms` 的说明统一成「毫秒 + 人读时长」：`300000` = 五分钟（默认/下限）、`3600000` = 一小时、`60000` = 一分钟、`600000` = 十分钟（上限）。
+- 宿主 `job_output` 的说明改不了；我们的 `job-wait` 仍是唯一把关点：超过 `maxWaitTimeoutMs` 的请求在开跑前被拒，消息里点名 `timeout_ms` 上限。
+- 环境坑记一笔：在 main 里跑 `packages/shellout/host` 的 vitest 时，两条后台用例报 `status: failed`——真因是 `runner-rs/target/debug/dsh-shellout-runner` 是**旧二进制**（早于 `supStart`），不是代码问题；`cargo build --bins` 后 42 pass。这套测试依赖最新的 runner 二进制，改过 Rust 就必须先重建。
+
+## 2026-11-20 17:40 工具面瘦身：node + python 合并为 `script`，两段描述压短
+
+- 起因：owner 关心 token。量出来的账：`node` 与 `python` 的参数 schema **逐字节相同**（各 1,167 字符），每轮请求发两遍；`bash` 描述 605 字符、`subagent` 1,269 字符。
+- 结果：工具面 10 → 9，`node`/`python` → 一个 `script`（`language: "node" | "python"` 必填）；`bash` 描述 605 → 约 390；`subagent` 1,269 → 约 750，并删掉 `describeRoles()` 里与描述重复的一句。
+- 同步：`runner.test.mjs` 全部调用点、`spawn.test.mjs` 的描述断言、`discipline` 提示词里的「read/glob/grep/edit/python/node tools」、`docs/mechanisms/execution-and-jobs.md`、`packages/kagari/README.md`、`docs/architecture.md`、工具面基线。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 271 pass；`check-repo` 7 gates；`check-docs` 85 文件通过。
+- 双塔 review 的运行时限制（记录而非假装）：`agentport:codex` 在本会话**无法返回**——两次 probe 都报 `subagent returned invalid output: value is not lossless JSON`，但子会话确实起来了并回了 "ok"（settlement notice 收到了）。也就是说外部 provider 的 spawn 结果序列化失败，工具报错而工作照做。两席 review 因此退回到宿主 provider（`pai-ds` / `deepseek-flash`），模型多样性缺失，按纪律记录在此。
+- 这个序列化 bug 是**真缺陷**，与本次改动无关但优先级不低：调用方看到失败、实际已派活，会重复派发。已留待单独一轮修（在 `plugins/spawn` 的返回值上定位）。
+
+## 2026-11-20 18:20 双塔 review 结果与更正（工具面瘦身，PR #54 → `bb47f42`）
+
+- 两席 review 分别跑在**契约轴**与**行为轴**，互不可见；首轮结论：契约 `fail`（1 blocking + 4 should-fix + 5 nit）、行为 `fix-then-pass`（1 should-fix）。修完后再各自复审：契约 `pass`、行为 `pass`。
+- 契约轴真正抓到的**真问题**（我自己漏的）：
+  1. `discipline` 的「远程 host 是 shell/python/node 的参数」这句没改，仍在教模型调用已删除的工具；
+  2. `subagent` 描述被我压窄了两条规则——「只合并 blocking」应为「blocking 与 should-fix」，且丢了「只有 Lead 可 reassign」；
+  3. 门禁 `RETIRED_REFERENCE` 不认识这次改名，所以第 1 条能一路绿灯。现在它同时认反引号形式与调用形态（`python(` / `node(`），且不误报 `node_modules` / `Node.js or Python`。
+- 行为轴抓到的**覆盖缺口**：远程 node 用例没有断言解释器选择，所以「永远用 python3 跑」的实现也能过；现在断言命令以 `node '` 开头。
+- 数字更正（原记录写错，只追加不重写）：bash 描述 **574 → 539** 字符（不是 605 → 390），subagent **1,226 → 821**（不是 1,269 → 750）。合并 node/python 省下的是每轮一份 1,167 字符的重复 schema——这一项是准确的。
+- 最终：工具面 9 个；`node --test` 272 pass；`check-repo` 7 gates；`check-docs` 85 文件。
+- 运行时限制（记录，不假装）：两席本应跑在 AgentPort（`agentport:codex` / `gpt-6.1-sol`），但本会话该 provider 无法返回——两次 probe 都是 `subagent returned invalid output: value is not lossless JSON`，而子会话实际已经起来并回了话。两席因此退到宿主 provider `pai-ds` / `deepseek-flash`，模型多样性缺失。该序列化缺陷与本次改动无关，但会让调用方「看到失败、实际已派活」，需要单独修。
+
+## 2026-11-20 18:45 行为轴复审：pass，剩四条 nit 收掉两条（PR #55 → `9efc578`）
+
+- 行为轴第二轮的结论是 `pass`，并且它用**变异测试**证明了新断言有牙：把解释器写死成 `python3`、交换 scratch 扩展名、把 `languageOf` 放宽成任意字符串——三种改动都被现有用例抓住（分别落在 `^node '`、`.py`/`.mjs`、以及新增的 language 用例）。此外它跑了 44 个新旧差分用例，只有 6 处差异且都是有意为之（`python:`/`node:` → `script:` 前缀、无 args 时的标题回退）。
+- 收掉的两条：
+  1. **同一个工具里两套报错前缀**——`ensureOneSource` 用 `${language}:`，其余用 `script:`；语言是参数不是工具名，三处统一成 `script:`，并加一条测试钉住前缀。
+  2. **悬空的交叉引用**——discipline 说「call shape 与 merge rule 在 `subagent` 描述里」，但恢复 merge rule 时没恢复 call shape；补回 `reviewer + consult, or reviewer twice with a different model`。
+- 留着没做的两条（有意）：
+  - 跨语言误用（`language: "python"` 配 `.mjs`）现在只在 `language` 描述里写成要求，不做扩展名校验；加校验会在「没有扩展名」这类情况下引入新的拒绝面，收益不抵风险。
+  - `describeRoles` 不再重复「provider/model 来自调用点」；该事实仍在 `role` 参数描述里，重复才是要消灭的东西。
+- 证据：main `9efc578` 上 `node --test` 273 pass / 0 fail，`check-repo` 7 gates。
+
+## 2026-11-20 19:10 修掉 AgentPort spawn 的静默失败（PR #56 → `53893c7`）
+
+- 根因定位：`plugins/spawn` 的返回值里，外部 provider 那一路写的是 `provider: route.external ? undefined : route.provider`——**显式的 `undefined` 键**。宿主的工具结果守卫要求「lossless JSON」，`undefined` 直接判违规，于是调用方拿到 `tool "subagent" returned invalid output: value is not lossless JSON`，而 child 已经在跑。后果比看起来严重：调用方看到失败会重试，同一份工作被派两次。
+- 为什么只有 AgentPort 触发：内部 provider 走 `route.provider` 有值；外部 route 的名字本来就在 `backend`（`agentport:codex`）里，`provider` 是真的缺席。修法是把该字段按可选字段的惯例**省略**，`model` 同理。
+- 回归测试不是摆设：`spawn.test.mjs` 新增 `assertLosslessJson()`（遍历结果，拒绝 `undefined`、函数、非 plain object/array），并断言 `"provider" in out === false`。把修复回退、只保留测试，用例立刻红；恢复后绿——这一点单独验证过，不是「我改完它绿了」。
+- 证据：main `53893c7` 上 `node --test` 273 pass / 0 fail；`check-repo` 7 gates。
+- 生效条件：preset 在启动时加载，**下次 host 重启后**才修好当前进程里的这条路径；在此之前 agentport spawn 仍会报同一个错。

@@ -19,10 +19,6 @@
           "type": "string",
           "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
         },
-        "timeoutMs": {
-          "type": "number",
-          "description": "Accepted for compatibility and ignored: the foreground budget is 60 seconds. Use `run_in_background` for longer work."
-        },
         "run_in_background": {
           "type": "boolean",
           "description": "Run in the background and return a job id immediately. No timeout applies."
@@ -324,13 +320,18 @@
   },
   {
     "plugin": "kagari-runner",
-    "name": "node",
+    "name": "script",
     "parameters": {
       "type": "object",
       "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["node", "python"],
+          "description": "Interpreter to run the script with. It also fixes the scratch extension for inline code (.mjs for node, .py for python); a script or file source must already be written in that language."
+        },
         "code": {
           "type": "string",
-          "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
+          "description": "Complete script source (exactly one of code, script, or file). Local calls write it to scratch; remote calls send it as stdin."
         },
         "script": {
           "type": "string",
@@ -354,169 +355,14 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Foreground deadline in milliseconds (default 60000, capped at 600000)."
+          "description": "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes)."
         },
         "background": {
           "type": "boolean",
           "description": "Route the process through the jobs registry and return a job id."
         }
       },
-      "required": []
-    },
-    "outputSchema": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "path",
-            "cwd",
-            "exitCode",
-            "signal",
-            "timedOut",
-            "aborted",
-            "timeoutMs",
-            "stdout",
-            "stderr"
-          ],
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "foreground"
-            },
-            "path": {
-              "type": "string"
-            },
-            "cwd": {
-              "type": "string"
-            },
-            "exitCode": {
-              "oneOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "signal": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "timedOut": {
-              "type": "boolean"
-            },
-            "aborted": {
-              "type": "boolean"
-            },
-            "timeoutMs": {
-              "type": "integer"
-            },
-            "stdout": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["text", "truncated"],
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "truncated": {
-                  "type": "boolean"
-                },
-                "spillPath": {
-                  "type": "string"
-                }
-              }
-            },
-            "stderr": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["text", "truncated"],
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "truncated": {
-                  "type": "boolean"
-                },
-                "spillPath": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "path", "cwd", "jobId"],
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "background"
-            },
-            "path": {
-              "type": "string"
-            },
-            "cwd": {
-              "type": "string"
-            },
-            "jobId": {
-              "type": "string"
-            }
-          }
-        }
-      ]
-    }
-  },
-  {
-    "plugin": "kagari-runner",
-    "name": "python",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "code": {
-          "type": "string",
-          "description": "Complete script source. Local calls write it to scratch; remote calls send it as stdin."
-        },
-        "script": {
-          "type": "string",
-          "description": "Local single script file. A remote call uploads only this file; dependencies and workspaces are the caller's sync responsibility."
-        },
-        "file": {
-          "type": "string",
-          "description": "Existing script path on the target. Local: a local path. Remote: a path already present on the host; it is not uploaded."
-        },
-        "host": {
-          "type": "string",
-          "description": "Configured remote host alias. Omit to run locally. Remote calls need the shellout host service."
-        },
-        "description": {
-          "type": "string",
-          "description": "Short label for the job and the scratch filename."
-        },
-        "cwd": {
-          "type": "string",
-          "description": "Working directory. Local: relative paths resolve from the session workspace. Remote: an existing path on the host."
-        },
-        "timeout_ms": {
-          "type": "integer",
-          "description": "Foreground deadline in milliseconds (default 60000, capped at 600000)."
-        },
-        "background": {
-          "type": "boolean",
-          "description": "Route the process through the jobs registry and return a job id."
-        }
-      },
-      "required": []
+      "required": ["language"]
     },
     "outputSchema": {
       "oneOf": [
@@ -786,7 +632,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Shared wait window in milliseconds. Values below 300000 are raised to 300000; the ceiling is 3600000. Omit for the 300000 default."
+          "description": "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 3600000 (one hour). Omit for the default."
         }
       },
       "required": ["agent"]

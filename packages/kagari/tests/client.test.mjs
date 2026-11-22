@@ -329,6 +329,26 @@ test("renders elapsed and the known wait limit", async () => {
   assert.match(rendered.children[0], /^00:42 \/ 06:40$/);
 });
 
+test("counts the child it is waiting on, from the tool's own parameter name", async () => {
+  const { spec } = await loadClient();
+  const plugin = spec.factory(() => React);
+  const { ctx, registered } = fakeContext();
+  plugin.apply(ctx);
+  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
+  const render = (args) =>
+    JSON.stringify(
+      row({
+        toolName: "wait_agent",
+        block: { phase: "start", time: Date.now(), argsRaw: JSON.stringify(args) },
+        t: (key) => key,
+      }),
+    );
+  assert.match(render({ agent: "child-1" }), /wait 1 subagents/);
+  assert.match(render({ agent: ["child-1", "child-2"] }), /wait 2 subagents/);
+  // A card recorded before the rename still reads correctly.
+  assert.match(render({ agent_id: "child-1" }), /wait 1 subagents/);
+});
+
 test("shows a settled wait's elapsed duration without the live limit", async () => {
   const { spec } = await loadClient();
   const plugin = spec.factory(() => React);

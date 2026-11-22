@@ -8,11 +8,12 @@
  * call registers a job, writes a progress line, and settles with the real exit
  * facts.
  *
- * Foreground budget is fixed at 60s and cannot be raised: `timeoutMs` is
- * accepted only because the client and older habits send it. A command still
- * running at the budget is promoted to the same job it already registered —
- * never killed — and the promoted result carries the output produced so far so
- * `job_output` continues exactly where it stops.
+ * Foreground budget is fixed at 60s and cannot be raised. The parameter that
+ * used to raise it is gone rather than accepted-and-ignored: a call that names
+ * a deadline and silently gets another one teaches the wrong model. A command
+ * still running at the budget is promoted to the same job it already
+ * registered — never killed — and the promoted result carries the output
+ * produced so far so `job_output` continues exactly where it stops.
  */
 
 export const name = "kagari-bash";
@@ -124,17 +125,16 @@ export function apply(ctx) {
   ctx.tools.register({
     name: "bash",
     description:
-      // 中文：工具说明。四件事必须让模型一眼看到——60 秒硬预算、长跑一律后台、
-      // 被转后台是自己的失误、需要跨会话/目标机存活时改用 shell 工具。
-      // `timeoutMs` 只做兼容，不再有抬高语义。
+      // 中文：工具说明压缩到三句——跑什么、60 秒硬预算、长跑怎么办。被转后台（promoted）
+      // 是调用方的失误，必须立刻收割或杀；不需要再解释参数面（已经没有任何超时参数）。
+      // 需要跨会话/目标机存活时改用 shell 工具。
       "Run one shell command. The foreground budget is 60 seconds and cannot be raised: " +
-      "`timeoutMs` is accepted for compatibility and ignored. Any command you expect to take longer " +
-      "must pass `run_in_background: true` from the start, which returns a job id immediately " +
-      "(collect it with `job_output`, stop it with `job_kill`); the job reports its own progress. " +
+      "anything longer must pass `run_in_background: true` up front and returns a job id " +
+      "immediately (`job_output` to read, `job_kill` to stop; the job reports its own progress). " +
       'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
-      "with the output so far — treat that as your own mistake and collect or kill it at once. " +
+      "with the output so far — collect or kill it at once. " +
       "Use the `shell` tool when the command must run on a configured host or outlive this session. " +
-      "Do not wrap commands in `timeout`: it competes with this budget and a pipe hides its exit code.",
+      "Never wrap commands in `timeout`: it competes with the budget and a pipe hides its exit code.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -149,11 +149,6 @@ export function apply(ctx) {
           type: "string",
           description:
             "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it.",
-        },
-        timeoutMs: {
-          type: "number",
-          description:
-            "Accepted for compatibility and ignored: the foreground budget is 60 seconds. Use `run_in_background` for longer work.",
         },
         run_in_background: {
           type: "boolean",

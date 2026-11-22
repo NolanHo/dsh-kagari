@@ -185,9 +185,7 @@ export function describeRoles(roles) {
     const cwd = role.cwd === undefined ? "" : `, cwd ${role.cwd}`;
     return `${role.id} — persona via ${role.channel}${cwd}`;
   });
-  return (
-    `Configured roles (role — channel, working directory): ${rows.join("; ")}. ` +
-    "A role supplies the persona and its spawn defaults only; " +
-    "`provider` and `model` always come from the call or the configured default route."
-  );
+  // 中文：角色清单只列事实（persona 走哪个 channel、cwd）。「role 不定路由」那句
+  // 已经写在工具描述里，这里不再重复。
+  return `Configured roles (role — persona channel, cwd): ${rows.join("; ")}.`;
 }

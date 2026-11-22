@@ -132,11 +132,20 @@ function outputSchema() {
 function parameters() {
   return {
     type: "object",
+    required: ["language"],
     properties: {
+      language: {
+        type: "string",
+        enum: ["node", "python"],
+        // 中文：解释器同时决定 scratch 文件扩展名（node → .mjs，python → .py），
+        // 所以 script/file 给的脚本必须与 language 匹配。
+        description:
+          "Interpreter to run the script with. It also fixes the scratch extension for inline code (.mjs for node, .py for python); a script or file source must already be written in that language.",
+      },
       code: {
         type: "string",
         description:
-          "Complete script source. Local calls write it to scratch; remote calls send it as stdin.",
+          "Complete script source (exactly one of code, script, or file). Local calls write it to scratch; remote calls send it as stdin.",
       },
       script: {
         type: "string",
@@ -164,7 +173,10 @@ function parameters() {
       },
       timeout_ms: {
         type: "integer",
-        description: "Foreground deadline in milliseconds (default 60000, capped at 600000).",
+        // 中文：单位是毫秒（与宿主的 job_output 一致），括号里给出人选用的读法：
+        // 60000 是一分钟、600000 是十分钟，省得模型自己换算。
+        description:
+          "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes).",
       },
       background: {
         type: "boolean",
@@ -174,26 +186,35 @@ function parameters() {
   };
 }
 
-function ensureOneSource(args, language) {
+/** Read and validate the interpreter choice. */
+function languageOf(args) {
+  const language = args?.language;
+  if (language !== "node" && language !== "python") {
+    throw new Error('script: "language" must be "node" or "python"');
+  }
+  return language;
+}
+
+function ensureOneSource(args) {
   const sources = ["code", "script", "file"].filter((name) => args[name] !== undefined);
   if (sources.length !== 1) {
-    throw new Error(`${language}: provide exactly one of code, script, or file`);
+    throw new Error("script: provide exactly one of code, script, or file");
   }
   if (args.code !== undefined && (typeof args.code !== "string" || args.code.trim() === "")) {
-    throw new Error(`${language}: code must be a non-empty string`);
+    throw new Error("script: code must be a non-empty string");
   }
   if (args.code === undefined && typeof args[sources[0]] !== "string") {
-    throw new Error(`${language}: ${sources[0]} must be a string`);
+    throw new Error(`script: ${sources[0]} must be a string`);
   }
 }
 
-function toolDefinition(ctx, language) {
-  const ext = language === "python" ? "py" : "mjs";
-  const interpreter = language === "python" ? "python3" : "node";
+function toolDefinition(ctx) {
   return {
-    name: language,
+    name: "script",
+    // 中文：node 与 python 原本是两个工具、参数 schema 逐字节相同，每轮请求都发两遍。
+    // 合并成一个 `script`，语言放进 `language`；行为、输出与卡片语义不变。
     description:
-      `Write or select a ${language} script and execute it locally, or on a named host. ` +
+      "Write or select a node or python script and execute it locally, or on a named host. " +
       "Use this instead of a long inline shell command: local scripts are reproducible and auditable. " +
       "A remote single script is uploaded automatically; directories and workspaces are not. " +
       "Foreground calls are bounded; background: true starts a managed job.",
@@ -224,28 +245,35 @@ function toolDefinition(ctx, language) {
             ];
       return {
         card: "generic",
-        title: `Run ${language}${background ? " in background" : ""}`,
+        title: `Run ${args?.language ?? "script"}${background ? " in background" : ""}`,
         ...(content === undefined ? {} : { content }),
       };
     },
     presentResult(_args, result) {
       if (result.isError) return undefined;
-      return { card: "generic", title: `${language} finished`, content: result.content };
+      return {
+        card: "generic",
+        title: `${_args?.language ?? "script"} finished`,
+        content: result.content,
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      ensureOneSource(args, language);
+      const language = languageOf(args);
+      const ext = language === "python" ? "py" : "mjs";
+      const interpreter = language === "python" ? "python3" : "node";
+      ensureOneSource(args);
       const agent = exec.agent;
-      if (agent === undefined) throw new Error(`${language}: requires a calling agent`);
+      if (agent === undefined) throw new Error("script: requires a calling agent");
       if (args.background === true && ctx.get("jobs") === undefined) {
-        throw new Error(`${language}: background jobs are unavailable (jobs service missing)`);
+        throw new Error("script: background jobs are unavailable (jobs service missing)");
       }
 
       const remote = args.host !== undefined;
       const hosts = remote ? ctx.get("shelloutHosts") : undefined;
       if (remote && hosts === undefined) {
         throw new Error(
-          `${language}: host ${args.host} needs the shellout host service (mount dsh-shellout)`,
+          `script: host ${args.host} needs the shellout host service (mount dsh-shellout)`,
         );
       }
 
@@ -465,6 +493,5 @@ export function apply(ctx) {
       "kagari-runner.scratch-gc",
     );
   }
-  ctx.tools.register(toolDefinition(ctx, "python"));
-  ctx.tools.register(toolDefinition(ctx, "node"));
+  ctx.tools.register(toolDefinition(ctx));
 }
