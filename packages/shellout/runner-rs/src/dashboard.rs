@@ -106,7 +106,7 @@ async function loadStats() {
   document.getElementById('sub').textContent =
     `history: ${stats.history}` +
     (stats.historyRows == null ? '' : ` · rows: ${stats.historyRows}`)
-  const pills = [['sup rows', stats.supRows], ['last started', stats.lastStartedAtMs == null ? null : fmt(stats.lastStartedAtMs)]]
+  const pills = [['sup rows', stats.supRows], ['last started', stats.lastStartedAtMs == null ? null : clock(stats.lastStartedAtMs)]]
   document.getElementById('pills').innerHTML = pills
     .map(([k, v]) => `<span class="pill">${k}<b>${v == null ? 'unavailable' : v}</b></span>`).join('')
 }
