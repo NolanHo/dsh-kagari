@@ -558,14 +558,17 @@ export function apply(ctx, config = {}) {
           ? undefined
           : appendChildName(ctx, ctx.agents.get(started.childId), childName);
       const reportedName = external ? childName : persistedName;
+      // Every field must be lossless JSON: an explicit `undefined` is rejected
+      // by the tool-result guard, and for an external provider `provider` is
+      // genuinely absent (the route is `agentport:*`, which `backend` carries).
       return {
         childId: started.childId,
         external,
         ...(reportedName === undefined ? {} : { name: reportedName }),
         ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
         backend: route.external ? route.provider : "internal",
-        provider: route.external ? undefined : route.provider,
-        model: route.model,
+        ...(route.external || route.provider === undefined ? {} : { provider: route.provider }),
+        ...(route.model === undefined ? {} : { model: route.model }),
         ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
         briefComplete: audit,
       };
