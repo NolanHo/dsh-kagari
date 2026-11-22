@@ -195,16 +195,16 @@ function languageOf(args) {
   return language;
 }
 
-function ensureOneSource(args, language) {
+function ensureOneSource(args) {
   const sources = ["code", "script", "file"].filter((name) => args[name] !== undefined);
   if (sources.length !== 1) {
-    throw new Error(`${language}: provide exactly one of code, script, or file`);
+    throw new Error("script: provide exactly one of code, script, or file");
   }
   if (args.code !== undefined && (typeof args.code !== "string" || args.code.trim() === "")) {
-    throw new Error(`${language}: code must be a non-empty string`);
+    throw new Error("script: code must be a non-empty string");
   }
   if (args.code === undefined && typeof args[sources[0]] !== "string") {
-    throw new Error(`${language}: ${sources[0]} must be a string`);
+    throw new Error(`script: ${sources[0]} must be a string`);
   }
 }
 
@@ -262,7 +262,7 @@ function toolDefinition(ctx) {
       const language = languageOf(args);
       const ext = language === "python" ? "py" : "mjs";
       const interpreter = language === "python" ? "python3" : "node";
-      ensureOneSource(args, language);
+      ensureOneSource(args);
       const agent = exec.agent;
       if (agent === undefined) throw new Error("script: requires a calling agent");
       if (args.background === true && ctx.get("jobs") === undefined) {
