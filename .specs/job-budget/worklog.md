@@ -187,3 +187,14 @@
 - 数字更正（原记录写错，只追加不重写）：bash 描述 **574 → 539** 字符（不是 605 → 390），subagent **1,226 → 821**（不是 1,269 → 750）。合并 node/python 省下的是每轮一份 1,167 字符的重复 schema——这一项是准确的。
 - 最终：工具面 9 个；`node --test` 272 pass；`check-repo` 7 gates；`check-docs` 85 文件。
 - 运行时限制（记录，不假装）：两席本应跑在 AgentPort（`agentport:codex` / `gpt-6.1-sol`），但本会话该 provider 无法返回——两次 probe 都是 `subagent returned invalid output: value is not lossless JSON`，而子会话实际已经起来并回了话。两席因此退到宿主 provider `pai-ds` / `deepseek-flash`，模型多样性缺失。该序列化缺陷与本次改动无关，但会让调用方「看到失败、实际已派活」，需要单独修。
+
+## 2026-11-20 18:45 行为轴复审：pass，剩四条 nit 收掉两条（PR #55 → `9efc578`）
+
+- 行为轴第二轮的结论是 `pass`，并且它用**变异测试**证明了新断言有牙：把解释器写死成 `python3`、交换 scratch 扩展名、把 `languageOf` 放宽成任意字符串——三种改动都被现有用例抓住（分别落在 `^node '`、`.py`/`.mjs`、以及新增的 language 用例）。此外它跑了 44 个新旧差分用例，只有 6 处差异且都是有意为之（`python:`/`node:` → `script:` 前缀、无 args 时的标题回退）。
+- 收掉的两条：
+  1. **同一个工具里两套报错前缀**——`ensureOneSource` 用 `${language}:`，其余用 `script:`；语言是参数不是工具名，三处统一成 `script:`，并加一条测试钉住前缀。
+  2. **悬空的交叉引用**——discipline 说「call shape 与 merge rule 在 `subagent` 描述里」，但恢复 merge rule 时没恢复 call shape；补回 `reviewer + consult, or reviewer twice with a different model`。
+- 留着没做的两条（有意）：
+  - 跨语言误用（`language: "python"` 配 `.mjs`）现在只在 `language` 描述里写成要求，不做扩展名校验；加校验会在「没有扩展名」这类情况下引入新的拒绝面，收益不抵风险。
+  - `describeRoles` 不再重复「provider/model 来自调用点」；该事实仍在 `role` 参数描述里，重复才是要消灭的东西。
+- 证据：main `9efc578` 上 `node --test` 273 pass / 0 fail，`check-repo` 7 gates。
