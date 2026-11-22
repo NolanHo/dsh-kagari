@@ -327,7 +327,7 @@
         "language": {
           "type": "string",
           "enum": ["node", "python"],
-          "description": "Interpreter to run the script with. It also fixes the scratch extension (.mjs for node, .py for python), so a script or file source must match."
+          "description": "Interpreter to run the script with. It also fixes the scratch extension for inline code (.mjs for node, .py for python); a script or file source must already be written in that language."
         },
         "code": {
           "type": "string",

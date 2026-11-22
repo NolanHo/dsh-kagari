@@ -49,18 +49,20 @@ const CONTRACT_FIELDS = ["plugin", "parameters", "outputSchema"];
 /**
  * Referencing a retired tool, as opposed to using its name as a verb.
  *
+ * A backticked identifier names a tool, so a retired tool name must not appear
+ * that way anywhere model-visible. The language names stay allowed as prose
+ * ("a Node.js or Python script"), which is why only the backticked forms and
+ * the call form count: a blanket word match would flag `node_modules` and
+ * every Python discussion.
+ *
  * A backticked name and a call shape are unambiguous; bare words are not. The
  * call shape allows any argument, because `spawn(task_id)` and `spawn({…})` both
  * instruct the model to call a tool that no longer exists. No space is allowed
  * between the name and the parenthesis: real call shapes never carry one, while
  * English prose does ("the task list (owned by the Lead)").
  */
-// A backticked identifier names a tool, so a retired tool name must not appear
-// that way anywhere model-visible. The language names stay allowed as prose
-// ("a Node.js or Python script"), which is why only the backticked forms count:
-// a blanket word match would flag `node_modules` and every Python discussion.
 const RETIRED_REFERENCE =
-  /`spawn`|`list`|`interrupt`|`python`|`node`|(?<![.\w])(?:spawn|list|interrupt)\(/u;
+  /`spawn`|`list`|`interrupt`|`python`|`node`|(?<![.\w])(?:spawn|list|interrupt|python|node)\(/u;
 
 /** One quoted or template string literal in JavaScript source. */
 const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/gu;

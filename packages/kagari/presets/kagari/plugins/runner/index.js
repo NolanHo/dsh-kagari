@@ -140,7 +140,7 @@ function parameters() {
         // 中文：解释器同时决定 scratch 文件扩展名（node → .mjs，python → .py），
         // 所以 script/file 给的脚本必须与 language 匹配。
         description:
-          "Interpreter to run the script with. It also fixes the scratch extension (.mjs for node, .py for python), so a script or file source must match.",
+          "Interpreter to run the script with. It also fixes the scratch extension for inline code (.mjs for node, .py for python); a script or file source must already be written in that language.",
       },
       code: {
         type: "string",

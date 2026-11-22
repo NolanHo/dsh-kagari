@@ -189,6 +189,7 @@ test("remote inline code goes through the host service as stdin, not scratch", a
 test("remote single script is uploaded once and removed after execution", async () => {
   let uploaded;
   let cleanup = 0;
+  let remoteRequest;
   const hosts = {
     entryFor: () => ({ target: "prod", cwd: "/srv/app" }),
     upload: async (_host, source) => {
@@ -200,27 +201,30 @@ test("remote single script is uploaded once and removed after execution", async 
         },
       };
     },
-    execute: async (_host, request) => ({
-      status: "completed",
-      exitCode: 0,
-      signal: null,
-      done: Promise.resolve(),
-      observed: {
-        stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
-        stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
-      },
-      kill: () => true,
-      result: async () => ({
+    execute: async (_host, request) => {
+      remoteRequest = request;
+      return {
+        status: "completed",
         exitCode: 0,
         signal: null,
-        timedOut: false,
-        aborted: false,
-        timeoutMs: 60_000,
-        stdout: { text: "", truncated: false },
-        stderr: { text: "", truncated: false },
-        command: request.command,
-      }),
-    }),
+        done: Promise.resolve(),
+        observed: {
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        },
+        kill: () => true,
+        result: async () => ({
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          aborted: false,
+          timeoutMs: 60_000,
+          stdout: { text: "", truncated: false },
+          stderr: { text: "", truncated: false },
+          command: request.command,
+        }),
+      };
+    },
   };
   const { tools } = harness(undefined, hosts);
   const out = await tools
@@ -229,6 +233,9 @@ test("remote single script is uploaded once and removed after execution", async 
   assert.equal(uploaded, "/work/run.mjs");
   assert.equal(out.path, "/tmp/run.py");
   assert.equal(cleanup, 1);
+  // The merged tool has one code path and two interpreters: pin the dispatch,
+  // or an implementation that always ran python3 would still pass.
+  assert.match(remoteRequest.command, /^node '/, "node dispatch, not python3");
 });
 
 test("remote execution needs the shellout host service", async () => {
