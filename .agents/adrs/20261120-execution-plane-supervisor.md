@@ -54,3 +54,18 @@ supervisor plane:
 This is a replacement, not a second execution-plane design: the supervisor remains the only
 carrier for named-host commands, and `bash` stays independent of both the controller and the
 supervisor.
+
+The same update adds two **index** methods, and they are deliberately not host operations:
+
+- `supList` reads `sup_runs` through the wire (`owner` and `state=running` filters), so the
+  dashboard and startup reconciliation ask one owner instead of opening the controller's
+  SQLite alongside it.
+- `supClaim` records the owner and job for one run, so a run that was not created inside the
+  current call — adopted after a controller restart, or started as a background job — settles
+  into the job that asked for it, exactly once.
+
+Neither starts, reads, or signals a command: `supStart`, `supRead`, and `supKill` stay the only
+methods that reach a host. They exist because retiring the local `ctx.shell` path also removed
+the shim registry that used to answer "what is running, and who owns it". With that gone the
+index is the only place to ask, and adoption becomes a wire operation instead of a directory
+scan.
