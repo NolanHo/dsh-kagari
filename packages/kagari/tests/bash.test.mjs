@@ -164,7 +164,8 @@ test("output schema stays inside the enforced JSON Schema subset", () => {
     for (const key of ["oneOf"]) {
       node[key]?.forEach((child, index) => check(child, `${path}.${key}[${index}]`));
     }
-    for (const [key, child] of Object.entries(node.properties ?? {})) check(child, `${path}.properties.${key}`);
+    for (const [key, child] of Object.entries(node.properties ?? {}))
+      check(child, `${path}.properties.${key}`);
   };
   check(tool.output.schema, "output.schema");
 });

@@ -176,7 +176,17 @@ export function apply(ctx) {
           {
             type: "object",
             additionalProperties: false,
-            required: ["kind", "cwd", "exitCode", "signal", "timedOut", "aborted", "timeoutMs", "stdout", "stderr"],
+            required: [
+              "kind",
+              "cwd",
+              "exitCode",
+              "signal",
+              "timedOut",
+              "aborted",
+              "timeoutMs",
+              "stdout",
+              "stderr",
+            ],
             properties: FOREGROUND_PROPERTIES,
           },
         ],
