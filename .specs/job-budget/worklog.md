@@ -216,7 +216,7 @@
   3. 该会话的 `subagent/catalog` 有 **12 条**子会话记录，`list_agents` 早先调用也正常返回过内容；
   4. 两个子会话随后**以错误结束**：`turn/end { kind: "error", message: "ds-31500: Prefill server error" }`；
   5. 结算通知**正常送达**（seq 8405/8406/8416/8417：「agent-8 failed before it finished」）。
-  所以「列表里没有 agent」不是 kagari 记录缺失，而是那一刻子会话要么在跑、要么已 errored；工具与通知链路的记录都对得上。
+     所以「列表里没有 agent」不是 kagari 记录缺失，而是那一刻子会话要么在跑、要么已 errored；工具与通知链路的记录都对得上。
 - 真正该修的是**等待姿态**：这个会话连续 5 次用 `wait_agent(timeout_ms: 900000)` 等同一个子会话，累计约 75 分钟把回合钉死；随后又一次 900000 等两个子会话。`wait_agent` 允许一小时的上限，等于鼓励模型把整轮对话耗在阻塞上，而结算通知本来就会开启下一轮。
 - 改法（PR 见下）：
   - `wait_agent` 上限 3600000 → **600000**（十分钟），描述里写明「更久的等待没有意义，收工让通知开下一轮」；
@@ -224,3 +224,17 @@
   - discipline 的上限句同步（3600000 → 600000），并补「别把回合烧在长等待上」；
   - client 行内 `elapsed / limit` 的上限同步为 600000。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 275 pass；`check-repo` 7 gates。
+
+## 2026-11-22 06:10 「等待中却看不到 agent」的根因：三个面三套存活判定（PR #59）
+
+- 上一轮只修了等待姿态，没修判定口径。这次把三个用同一份子会话清单的地方摆在一起看，问题就露出来了——**同一个孩子，三个面三套判定**：
+  | 面 | 旧规则 | 后果 |
+  | --- | --- | --- |
+  | `turn-guard` | 活 Agent 为 running **或** catalog `activity` 为 running | 一条过期的 catalog 行就能把回合钉住，而列表那边说 inactive |
+  | `list_agents` | 活 Agent 说了算；只有 external 行才回退到 `activity` | 与守卫不一致 |
+  | `wait_agent` | 只看活 Agent，完全不看 `activity` | external 孩子永远判 ready，只能靠日志折叠兜底 |
+  用户看到的「守卫说有 1 个在跑、列表里一个都没有」正是第一、二行打架的直接结果。
+- 修法：把判定收敛成 `lib/subagents.js` 的 `childStatus(ctx, child)` 一处，三个面都调它。规则本身沿用列表既有的、已被测试钉住的那条：**活 Agent 权威**（`activity` 只表示 Session 存在，不表示这一轮开着）；只有 external 孩子在没有活 Agent 时（轮次之间本来就没有）才用 `activity`；native 行没有活 Agent 就是 inactive。
+- 回归网不是各测各的：`control.test.mjs` 新增一条**跨面一致性**测试，四种 fixture（native 在跑 / native 空闲但 activity 过期 / external 轮次间 / external 空闲）同时断言 `childStatus`、`isRunning`、`list_agents.status` 三者一致。要修的就是「它们会不一致」，所以测试也钉在一致上。
+- 类型检查（渐进式，不引入构建）：`packages/kagari/tsconfig.json`（`checkJs` + `strict` + `noEmit`，`include` 当迁移清单），新增 `pnpm --filter dsh-kagari typecheck`；首个纳入清单的文件就是这次的 `lib/subagents.js`（JSDoc 补全，`tsc` 干净）。依赖只加 `typescript@^5.9.0` 到本包 devDependencies，lockfile 3 行。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 276 pass；`node tools/check-repo.mjs` → 7 gates；`tsc -p packages/kagari/tsconfig.json` → exit 0；`check-docs` 通过。
