@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../presets/kagari/plugins/control/index.js";
+import { childStatus } from "../presets/kagari/plugins/lib/subagents.js";
+import { isRunning } from "../presets/kagari/plugins/turn-guard/index.js";
 import { tempPath } from "./tmp-path.mjs";
 
 const parent = { id: "parent-1" };
@@ -361,6 +363,40 @@ test("a native row keeps the baseline status rule when no live Agent backs it", 
   assert.equal(out.length, 1);
   assert.equal(out[0].status, "inactive", "a native row with no live Agent stays inactive");
   assert.equal(out[0].settled, true);
+});
+
+test("the roster and the turn guard answer the same question the same way", async () => {
+  // One rule (`childStatus`) feeds all three surfaces. The recurring report was
+  // a parent held in a turn by a child the roster called inactive, so this test
+  // pins the agreement rather than either side's wording.
+  const fixtures = [
+    { id: "native-in-turn", mode: "continuable", activity: "idle" },
+    { id: "native-idle-stale-activity", mode: "continuable", activity: "running" },
+    { id: "external-between-turns", mode: "external", activity: "running" },
+    { id: "external-idle", mode: "external", activity: "idle" },
+  ];
+  const agents = {
+    get: (id) =>
+      id === "native-in-turn"
+        ? { status: "running" }
+        : id === "native-idle-stale-activity"
+          ? { status: "idle" }
+          : undefined,
+  };
+  const h = harness({ children: fixtures, agents });
+  const out = await h.tools.get("list_agents").execute({}, exec());
+  const byId = new Map(out.map((row) => [row.id, row]));
+  for (const fixture of fixtures) {
+    const running = childStatus({ agents }, fixture) === "running";
+    assert.equal(isRunning({ agents }, fixture), running, `guard/${fixture.id}`);
+    assert.equal(
+      byId.get(fixture.id)?.status,
+      running ? "running" : "inactive",
+      `roster/${fixture.id}`,
+    );
+  }
+  // The conflict that started this: a live idle Agent outranks a stale catalog row.
+  assert.equal(isRunning({ agents }, fixtures[1]), false);
 });
 
 test("list does not fail when the agent service is absent", async () => {

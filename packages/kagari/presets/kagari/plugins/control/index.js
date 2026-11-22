@@ -9,7 +9,7 @@
 import { peekActivity, rowActivity, usageBrief } from "../lib/activity.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
 import { readChildName } from "../lib/name.js";
-import { directChildren } from "../lib/subagents.js";
+import { childStatus, directChildren } from "../lib/subagents.js";
 
 export const name = "kagari-control";
 
@@ -31,10 +31,15 @@ function isExternal(entry) {
  * running. `activity` is only a fallback for an external row: a native row
  * keeps the baseline rule that no live Agent means inactive.
  */
-function statusOf(ctx, entry, external) {
-  const agent = ctx.agents?.get?.(entry.id);
-  if (agent !== undefined) return agent.status === "running" ? "running" : "inactive";
-  return external && entry.activity === "running" ? "running" : "inactive";
+/**
+ * Status through the shared child rule, so the roster and the turn guard cannot
+ * disagree about the same child.
+ * @param ctx - preset context.
+ * @param entry - one catalog entry.
+ * @returns "running" or "inactive".
+ */
+function statusOf(ctx, entry) {
+  return childStatus(ctx, entry);
 }
 
 async function project(ctx, entry, position, signal) {
@@ -62,7 +67,7 @@ async function project(ctx, entry, position, signal) {
     (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText)) ??
     getBrief(entry.id);
   const briefText = usageBrief(activity);
-  const status = statusOf(ctx, entry, external);
+  const status = statusOf(ctx, entry);
   return {
     kind: "child",
     id: entry.id,

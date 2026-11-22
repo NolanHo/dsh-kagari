@@ -22,7 +22,7 @@
  * NOTICE.
  */
 
-import { directChildren } from "../lib/subagents.js";
+import { childStatus, directChildren } from "../lib/subagents.js";
 
 export const name = "kagari-agent-wait";
 
@@ -215,9 +215,20 @@ export function apply(ctx) {
     };
   }, "kagari-agent-wait.lifecycle");
 
-  const statusOf = (id) => {
+  /**
+   * Status through the shared child rule.
+   *
+   * The entry comes from the caller's direct-child list, which is also what
+   * `list_agents` and the turn guard read; an id that list does not know (an
+   * already-settled child) falls back to the live Agent.
+   * @param id - child Session id.
+   * @returns "running" or "ready".
+   */
+  const statusOf = (id, entries) => {
+    const entry = entries?.find((candidate) => candidate.id === id);
+    if (entry !== undefined) return childStatus(ctx, entry) === "running" ? "running" : "ready";
     const agent = ctx.agents?.get?.(id);
-    return agent === undefined ? "ready" : agent.status === "running" ? "running" : "idle";
+    return agent === undefined ? "ready" : agent.status === "running" ? "running" : "ready";
   };
 
   /**
@@ -225,12 +236,12 @@ export function apply(ctx) {
    * @returns {Promise<{state: string, stopReason?: string}>} `running`, `pending`
    *   and `awaiting` mean "keep waiting".
    */
-  async function evaluate(id, signal) {
-    if (statusOf(id) === "running") return { state: "running" };
+  async function evaluate(id, signal, entries) {
+    if (statusOf(id, entries) === "running") return { state: "running" };
     const end = settled.get(id);
     const start = started.get(id);
     const turns = await readTurns(ctx, id, signal);
-    if (statusOf(id) === "running") return { state: "running" };
+    if (statusOf(id, entries) === "running") return { state: "running" };
     // No observed start is the same case as a matching one: nothing newer has
     // begun, so this end is the terminal edge of the run being awaited.
     const endMatchesStart = end !== undefined && (start === undefined || end.runId === start.runId);
@@ -353,7 +364,7 @@ export function apply(ctx) {
       const decide = async () => {
         for (const target of targets) {
           if (outcomes.has(target.id)) continue;
-          const fact = await evaluate(target.id, exec.signal);
+          const fact = await evaluate(target.id, exec.signal, entries);
           if (fact.state === "running" || fact.state === "pending" || fact.state === "awaiting") {
             // A child that never started gets a grace, then reports not_started.
             if (

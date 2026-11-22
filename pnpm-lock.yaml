@@ -161,6 +161,9 @@ importers:
       react:
         specifier: ^18.3.1
         version: 18.3.1
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.2
 
   packages/session/optimize:
     devDependencies:

@@ -209,6 +209,18 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 - profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
 
+## 类型检查（渐进式）
+
+本包是纯 JS 的 preset bundle，不编译、不发 npm，插件直接从 `presets/kagari/plugins/**` 加载。因此类型检查走 **JSDoc + `checkJs`**，不加构建步骤、不改加载路径：
+
+```sh
+pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
+```
+
+`tsconfig.json` 的 `include` 是一份**渐进清单**：目前只有 `presets/kagari/plugins/lib/subagents.js`。迁移一个文件的步骤是——补 JSDoc 类型 → 把路径加进 `include` → `typecheck` 干净 → 在同一个改动里提交。新写的共享 helper 一律先进清单。
+
+`type: "module"` + `NodeNext`，`strict: true`，`noEmit: true`。`lib` 只列 `ES2022`、`types` 为空：preset 跑在宿主注入的全局对象上，不引用 Node 类型；需要 `AbortSignal` 之类时用结构化 `@typedef` 描述形状，而不是引入 `@types/node`。
+
 ## 配置在哪
 
 配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …

@@ -18,7 +18,7 @@
  */
 
 import crypto from "node:crypto";
-import { directChildren } from "../lib/subagents.js";
+import { childStatus, directChildren } from "../lib/subagents.js";
 
 export const name = "kagari-turn-guard";
 
@@ -30,16 +30,17 @@ const DEFAULTS = {
 };
 
 /**
- * A child is running when its live Agent says so, or — for an external child
- * with no resident Agent — when the catalog row's activity says so. A settled
- * child never reports `running` on either surface.
+ * A child is running when `childStatus` says so.
+ *
+ * This used to OR the live Agent with the catalog's `activity`, which disagreed
+ * with what `list_agents` reported for the same child; the shared rule keeps the
+ * guard and the roster telling the model the same story.
  * @param {object} ctx - preset context.
  * @param {object} child - one direct-child catalog entry.
  * @returns {boolean}
  */
 export function isRunning(ctx, child) {
-  const live = ctx.agents?.get?.(child.id);
-  return live?.status === "running" || child.activity === "running";
+  return childStatus(ctx, child) === "running";
 }
 
 /**

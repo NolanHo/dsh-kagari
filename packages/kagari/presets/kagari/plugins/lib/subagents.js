@@ -9,6 +9,43 @@
  * @module lib/subagents
  */
 
+/**
+ * One direct-child catalog entry.
+ *
+ * Only the fields these helpers read are described: the host catalog carries
+ * more, and a wider type here would have to be kept in step with the host for
+ * no gain.
+ * @typedef {object} SubagentEntry
+ * @property {string} id
+ * @property {number} [depth]
+ * @property {string} [parentId]
+ * @property {string} [mode]
+ * @property {string} [source]
+ * @property {string} [activity]
+ * @property {string} [label]
+ */
+
+/**
+ * The slice of the preset context these helpers use.
+ *
+ * @typedef {object} LiveAgent
+ * @property {string} [status]
+ */
+
+/**
+ * @typedef {object} SubagentContext
+ * @property {{ get?: (id: string) => LiveAgent | undefined }} [agents] live Agent registry
+ * @property {any} [subagents] host subagent service
+ */
+
+/**
+ * The cancellation primitive these helpers accept.
+ *
+ * `@types/node` is not part of this package's typecheck (the preset runs against
+ * the host's globals), so the shape is described rather than imported.
+ * @typedef {{ readonly aborted: boolean }} Cancellation
+ */
+
 /** Request keys this preset renders that only a host advertising them may receive. */
 const CAPABILITY_KEYS = [
   ['systemPrompt', 'systemPrompt'],
@@ -18,9 +55,9 @@ const CAPABILITY_KEYS = [
 
 /**
  * Flatten a nested start request into the activation spec the host expects.
- * @param ctx - context carrying the subagent service.
- * @param spec - provider, label, request, signal, and delivery.
- * @returns the activation result.
+ * @param {any} ctx - context carrying the subagent service.
+ * @param {any} spec - provider, label, request, signal, and delivery.
+ * @returns {any} the activation result.
  */
 export function startActivation(ctx, spec) {
   const { request, ...rest } = spec
@@ -34,17 +71,45 @@ export function startActivation(ctx, spec) {
 }
 
 /**
+ * Whether one direct child is running, decided the same way everywhere.
+ *
+ * Three surfaces asked this question with three different rules: the turn guard
+ * OR-ed a live Agent with the catalog's stale `activity`, `list_agents` let the
+ * live Agent win and fell back to activity only for an external child, and
+ * `wait_agent` consulted the live Agent alone. A parent could therefore be held
+ * in a turn by a child that `list_agents` called inactive — the "waiting, but
+ * the list is empty" report.
+ *
+ * The live Agent is authoritative when it exists: it is the object whose status
+ * the host actually updates, and the catalog's `activity` only says a Session
+ * exists, not that a turn is open. Only an external child between turns has no
+ * resident Agent, and there the catalog row is the only fact left — a native row
+ * with no live Agent is inactive whatever its `activity` says.
+ * @param {SubagentContext} ctx - context carrying `agents`.
+ * @param {SubagentEntry} child - one direct-child catalog entry.
+ * @returns {"running" | "inactive"} the shared answer.
+ */
+export function childStatus(ctx, child) {
+  const live = ctx.agents?.get?.(child.id)
+  if (live !== undefined) return live.status === 'running' ? 'running' : 'inactive'
+  const external = child.mode === 'external' || child.source === 'external'
+  return external && child.activity === 'running' ? 'running' : 'inactive'
+}
+
+/**
  * List a parent's direct children under either host surface.
- * @param ctx - context carrying the subagent service.
- * @param parentId - parent Session id.
- * @param signal - optional cancellation.
- * @returns direct-child entries in catalog order.
+ * @param {any} ctx - context carrying the subagent service.
+ * @param {string} parentId - parent Session id.
+ * @param {Cancellation} [signal] - optional cancellation.
+ * @returns {Promise<SubagentEntry[]>} direct-child entries in catalog order.
  */
 export async function directChildren(ctx, parentId, signal) {
   const descendants = ctx.subagents?.listDescendants
   if (typeof descendants === 'function') {
     const entries = await descendants.call(ctx.subagents, parentId, signal)
-    return entries.filter((entry) => entry.depth === 1 && entry.parentId === parentId)
+    return /** @type {SubagentEntry[]} */ (entries).filter(
+      (entry) => entry.depth === 1 && entry.parentId === parentId,
+    )
   }
   return ctx.subagents.listChildren(parentId, signal)
 }

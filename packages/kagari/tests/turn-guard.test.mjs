@@ -69,7 +69,10 @@ test("a running direct child turns the notice on and names the tool", async () =
 });
 
 test("an external child with no live Agent is running when its activity says so", async () => {
-  const h = harness({ children: [child("child-2", { activity: "running" })], live: {} });
+  const h = harness({
+    children: [child("child-2", { activity: "running", mode: "external" })],
+    live: {},
+  });
   await h.stop(1);
   assert.equal(h.steered.length, 1);
 });
@@ -137,13 +140,16 @@ test("disabled guard leaves the turn alone", async () => {
   assert.equal(h.steered.length, 0);
 });
 
-test("isRunning trusts either surface, because a missed child is worse than a nudge", () => {
+test("isRunning answers exactly what list_agents answers", () => {
   const ctx = { agents: { get: (id) => ({ a: { status: "idle" } })[id] } };
-  // Contradictory surfaces read as running; the one-nudge bound keeps that safe.
-  assert.equal(isRunning(ctx, { id: "a", activity: "running" }), true);
+  // A live Agent is authoritative: a stale catalog `activity` cannot hold a turn
+  // for a child the roster already calls inactive. That disagreement is what the
+  // model saw as "waiting, but the list is empty".
+  assert.equal(isRunning(ctx, { id: "a", activity: "running" }), false);
   // An external child between turns has no live Agent, so activity decides.
-  assert.equal(isRunning(ctx, { id: "b", activity: "running" }), true);
-  assert.equal(isRunning(ctx, { id: "c" }), false);
+  assert.equal(isRunning(ctx, { id: "b", mode: "external", activity: "running" }), true);
+  assert.equal(isRunning(ctx, { id: "c", mode: "external" }), false);
+  assert.equal(isRunning(ctx, { id: "d", activity: "running" }), false);
 });
 
 test("the notice caps the names it lists but keeps the count", () => {
