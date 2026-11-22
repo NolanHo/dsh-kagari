@@ -791,9 +791,11 @@ test("the spawn description lists allowed overrides and the review rule", () => 
   });
   const description = h.tools.get("subagent").description;
   assert.match(description, /reviewer — persona via user/);
-  assert.match(description, /does not decide who answers/);
-  assert.match(description, /provider.*come from the call/);
+  assert.match(description, /fall back to the configured default route/);
+  assert.match(description, /role adds persona and spawn defaults only/);
   assert.match(description, /dispatch two independent reviews in parallel/);
+  assert.match(description, /blocking and should-fix findings/);
+  assert.match(description, /only the Lead may reassign/);
   assert.match(h.tools.get("subagent").parameters.properties.provider.description, /provider/i);
 });
 

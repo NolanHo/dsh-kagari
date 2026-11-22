@@ -195,9 +195,7 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
       // notice is noise. Releasing aborts this waiter, and the released
       // command's completion notifies normally.
       const silence = new AbortController();
-      void ctx.jobs
-        .wait(job.id, HELD_WAIT_MS, exec.agent.id, silence.signal)
-        .catch(() => {});
+      void ctx.jobs.wait(job.id, HELD_WAIT_MS, exec.agent.id, silence.signal).catch(() => {});
       let execution;
       const execute = () => {
         if (execution !== undefined) return execution;
