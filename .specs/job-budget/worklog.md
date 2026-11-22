@@ -228,13 +228,21 @@
 ## 2026-11-22 06:10 「等待中却看不到 agent」的根因：三个面三套存活判定（PR #59）
 
 - 上一轮只修了等待姿态，没修判定口径。这次把三个用同一份子会话清单的地方摆在一起看，问题就露出来了——**同一个孩子，三个面三套判定**：
-  | 面 | 旧规则 | 后果 |
-  | --- | --- | --- |
-  | `turn-guard` | 活 Agent 为 running **或** catalog `activity` 为 running | 一条过期的 catalog 行就能把回合钉住，而列表那边说 inactive |
-  | `list_agents` | 活 Agent 说了算；只有 external 行才回退到 `activity` | 与守卫不一致 |
-  | `wait_agent` | 只看活 Agent，完全不看 `activity` | external 孩子永远判 ready，只能靠日志折叠兜底 |
-  用户看到的「守卫说有 1 个在跑、列表里一个都没有」正是第一、二行打架的直接结果。
+  | 面                                                                              | 旧规则                                                   | 后果                                                       |
+  | ------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------- |
+  | `turn-guard`                                                                    | 活 Agent 为 running **或** catalog `activity` 为 running | 一条过期的 catalog 行就能把回合钉住，而列表那边说 inactive |
+  | `list_agents`                                                                   | 活 Agent 说了算；只有 external 行才回退到 `activity`     | 与守卫不一致                                               |
+  | `wait_agent`                                                                    | 只看活 Agent，完全不看 `activity`                        | external 孩子永远判 ready，只能靠日志折叠兜底              |
+  | 用户看到的「守卫说有 1 个在跑、列表里一个都没有」正是第一、二行打架的直接结果。 |
 - 修法：把判定收敛成 `lib/subagents.js` 的 `childStatus(ctx, child)` 一处，三个面都调它。规则本身沿用列表既有的、已被测试钉住的那条：**活 Agent 权威**（`activity` 只表示 Session 存在，不表示这一轮开着）；只有 external 孩子在没有活 Agent 时（轮次之间本来就没有）才用 `activity`；native 行没有活 Agent 就是 inactive。
 - 回归网不是各测各的：`control.test.mjs` 新增一条**跨面一致性**测试，四种 fixture（native 在跑 / native 空闲但 activity 过期 / external 轮次间 / external 空闲）同时断言 `childStatus`、`isRunning`、`list_agents.status` 三者一致。要修的就是「它们会不一致」，所以测试也钉在一致上。
 - 类型检查（渐进式，不引入构建）：`packages/kagari/tsconfig.json`（`checkJs` + `strict` + `noEmit`，`include` 当迁移清单），新增 `pnpm --filter dsh-kagari typecheck`；首个纳入清单的文件就是这次的 `lib/subagents.js`（JSDoc 补全，`tsc` 干净）。依赖只加 `typescript@^5.9.0` 到本包 devDependencies，lockfile 3 行。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 276 pass；`node tools/check-repo.mjs` → 7 gates；`tsc -p packages/kagari/tsconfig.json` → exit 0；`check-docs` 通过。
+
+## 2026-11-22 06:45 「彻底 review」第二处：interrupt_agent 看不到没有常驻 Agent 的孩子（PR #60）
+
+- 顺着同一条线索把所有读「孩子状态」的面过了一遍（`grep` `status === "running"` / `agents.get(` / `activity === "running"`），除已收口的守卫/列表/等待三面，剩下两处都是作业域（`job-watchdog`、`bash` 的 job view），口径正确不用动。
+- 真发现的是 `interrupt_agent`：成员校验走共享的 `directChildren`（没问题），但打断只看 `ctx.agents.get(id)`——**external 孩子轮次之间根本没有常驻 Agent**，于是对一个守卫和列表都说 running 的孩子返回 `interrupted: false`，还是静默的。宿主其实有 `subagents.interrupt(targetId, { kind: "ancestor", agent })`，manager 级、外部后端也收得到，且「目标不存在」是合法 no-op。
+- 改法：优先走 manager 级 `interrupt`（外部孩子也能收到信号），`interrupted` 用共享的 `childStatus` 判定「打断的是不是正在跑的孩子」；只有服务没有 `interrupt` 时才回退到常驻 Agent 的 `cancel`。`UNAUTHORIZED`（不是自己的孩子 / 已结算）如实报 `false`，不再假装成功。
+- 测试：新增「没有常驻 Agent 的 external 孩子也能被打断」「manager 拒绝时报 false」；原来的三条 cancel 用例改用 `noManagerInterrupt` 显式测回退路径——它们钉的是回退分支，不是主路径。
+- 证据：279 pass / 0 fail；7 gates；`tsc` 干净。

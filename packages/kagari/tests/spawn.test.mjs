@@ -58,6 +58,7 @@ function harness(options = {}) {
         };
   let activation;
   let cancelled;
+  const interrupted = [];
   let childStatus = options.childStatus ?? "running";
   const childId = options.childId ?? "child-1";
   // The native host advertises the depth gate; a test may narrow it explicitly.
@@ -180,11 +181,26 @@ function harness(options = {}) {
         };
       },
       async listChildren() {
-        return [{ id: childId }];
+        return [
+          {
+            id: childId,
+            mode: options.childMode ?? "continuable",
+            activity: options.childActivity,
+          },
+        ];
       },
+      ...(options.noManagerInterrupt === true
+        ? {}
+        : {
+            interrupt(targetId, authority) {
+              if (options.interruptThrows === true) throw new Error("UNAUTHORIZED");
+              interrupted.push({ targetId, authority });
+            },
+          }),
     },
     agents: {
       get(id) {
+        if (options.noLiveAgent === true) return undefined;
         if (id !== childId) return undefined;
         return {
           get status() {
@@ -235,6 +251,7 @@ function harness(options = {}) {
     getActivation: () => activation,
     getTeamUpdates: () => teamUpdates,
     getCancelled: () => cancelled,
+    getInterrupted: () => interrupted,
     getAppends: () => appends,
     getRenames: () => renames,
     getSavedImages: () => savedImages,
@@ -682,7 +699,7 @@ test("rejects caller preset and empty harness on external roles", async () => {
 });
 
 test("interrupt reports false when the cancel races a stop", async () => {
-  const h = harness({ cancelThrows: true });
+  const h = harness({ cancelThrows: true, noManagerInterrupt: true });
   const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
@@ -722,16 +739,41 @@ test("maps external name to the AgentPort label", async () => {
 });
 
 test("interrupt reports false when the child stops during cancel", async () => {
-  const h = harness({ cancelSetsStatus: "idle" });
+  const h = harness({ cancelSetsStatus: "idle", noManagerInterrupt: true });
   const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: false, childId: "child-1" });
 });
 
 test("interrupts an external child from the catalog", async () => {
-  const h = harness({ childId: "ext-child" });
+  const h = harness({ childId: "ext-child", childMode: "external", childActivity: "running" });
   const out = await h.tools.get("interrupt_agent").execute({ agent: "ext-child" }, exec());
   assert.deepEqual(out, { interrupted: true, childId: "ext-child" });
-  assert.deepEqual(h.getCancelled(), { cause: { kind: "user" }, options: { keepInbox: true } });
+  assert.deepEqual(h.getInterrupted(), [
+    { targetId: "ext-child", authority: { kind: "ancestor", agent: { id: "parent-1" } } },
+  ]);
+});
+
+test("interrupts an external child that has no resident Agent", async () => {
+  // An external child between turns has no live Agent at all, so the old
+  // `agents.get(...)` check answered "not running" for a child the guard and the
+  // roster both called running. The manager owns the signal and reaches it.
+  const h = harness({
+    childId: "ext-child",
+    childMode: "external",
+    childActivity: "running",
+    noLiveAgent: true,
+  });
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "ext-child" }, exec());
+  assert.deepEqual(out, { interrupted: true, childId: "ext-child" });
+  assert.deepEqual(h.getInterrupted(), [
+    { targetId: "ext-child", authority: { kind: "ancestor", agent: { id: "parent-1" } } },
+  ]);
+});
+
+test("an unauthorized manager interrupt reports false", async () => {
+  const h = harness({ childId: "ext-child", childMode: "external", interruptThrows: true });
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "ext-child" }, exec());
+  assert.deepEqual(out, { interrupted: false, childId: "ext-child" });
 });
 
 test("normalizes the fallback title without the title service", () => {
@@ -758,8 +800,17 @@ test("normalizes the fallback title without the title service", () => {
   ]);
 });
 
-test("interrupt cancels with keepInbox", async () => {
+test("interrupt goes through the manager, not the resident Agent", async () => {
   const h = harness();
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
+  assert.deepEqual(out, { interrupted: true, childId: "child-1" });
+  assert.deepEqual(h.getInterrupted(), [
+    { targetId: "child-1", authority: { kind: "ancestor", agent: { id: "parent-1" } } },
+  ]);
+});
+
+test("interrupt falls back to the resident Agent when the manager has no signal", async () => {
+  const h = harness({ noManagerInterrupt: true });
   const out = await h.tools.get("interrupt_agent").execute({ agent: "child-1" }, exec());
   assert.deepEqual(out, { interrupted: true, childId: "child-1" });
   assert.deepEqual(h.getCancelled(), { cause: { kind: "user" }, options: { keepInbox: true } });

@@ -29,7 +29,7 @@ import { briefAudit, setBrief } from "../lib/brief.js";
 import { setWaitByDefault } from "../lib/delegation.js";
 import { appendChildName } from "../lib/name.js";
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
-import { directChildren, startActivation } from "../lib/subagents.js";
+import { childStatus, directChildren, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
 
 export const name = "kagari-spawn";
@@ -578,7 +578,7 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: "interrupt_agent",
     description:
-      "Interrupt a direct child's active turn. Queued messages survive (keepInbox); the session remains usable for a corrective message.",
+      "Interrupt a direct child's active turn, including an external AgentPort child. Queued messages survive (keepInbox); the session remains usable for a corrective message.",
     parameters: {
       type: "object",
       properties: {
@@ -629,6 +629,22 @@ export function apply(ctx, config = {}) {
       const children = await directChildren(ctx, parent.id, exec.signal);
       if (!children.some((child) => child.id === args.agent)) {
         throw new Error(`interrupt_agent: "${args.agent}" is not a direct child of this agent`);
+      }
+      const entry = children.find((candidate) => candidate.id === args.agent);
+      const running = entry !== undefined && childStatus(ctx, entry) === "running";
+      // The manager owns the signal, so it reaches an external child that has no
+      // resident Agent at all — the same rule the guard and the roster use to
+      // decide whether that child is running.
+      const service = ctx.subagents;
+      if (typeof service?.interrupt === "function") {
+        try {
+          service.interrupt(args.agent, { kind: "ancestor", agent: parent });
+        } catch {
+          // A child that settled between the check and the signal, or one this
+          // caller does not own, is not an interrupted turn.
+          return { interrupted: false, childId: args.agent };
+        }
+        return { interrupted: running, childId: args.agent };
       }
       const child = ctx.agents.get(args.agent);
       if (child === undefined || child.status !== "running") {
