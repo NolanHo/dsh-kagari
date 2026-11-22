@@ -59,7 +59,7 @@ A foreground call waits on `supRun`; a background call uses `supStart` and then 
 
 ```text
 supRead { runId, stream: "stdout"|"stderr", offset, maxMs? }
-  → { nextOffset, dataBase64, settled, exitCode, signal, timedOut }
+  → { nextOffset, dataBase64, text?, settled, exitCode, signal, timedOut }
 ```
 
 `offset` is an absolute byte offset; `maxMs: 0` is a snapshot and positive values wait up to 180000 ms for bytes. The host decodes `dataBase64` to text for its job display and advances each stream independently. `supRun` returns controller-rendered `{ stdout, stderr, exitCode, signal, timedOut, truncated }`; `supRead` returns raw base64 slices, so the host decodes them for its job display.

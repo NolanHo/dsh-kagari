@@ -108,10 +108,6 @@ fn caller_environment_is_exported_before_exec() {
         !script.contains("exec TOKEN="),
         "assignments must not follow exec"
     );
-    assert!(
-        !script.contains("exec TOKEN="),
-        "assignments must not follow exec"
-    );
 }
 
 #[test]
