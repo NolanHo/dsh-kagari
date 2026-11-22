@@ -63,6 +63,7 @@ function parseArgs(argv) {
       "long-kill",
       "env",
       "stream",
+      "stream-large",
       "raw-bytes",
       "install-fail",
       "old-fmt",
@@ -430,6 +431,23 @@ async function envScenario({ socket, hostRoot, stubSsh, log }) {
     expect(read.text === `env=carried|id=${runId}`, `stdout was ${JSON.stringify(read.text)}`);
     expect(read.last.exitCode === 0, `exitCode was ${JSON.stringify(read.last.exitCode)}`);
     expect(read.last.timedOut === false, "the run reported a timeout");
+    let invalid;
+    try {
+      await client.request(
+        "supStart",
+        {
+          runId: makeRunId("env-invalid"),
+          host: hostSpec(hostRoot, stubSsh),
+          command: "true",
+          timeoutMs: 5_000,
+          env: { "1BAD": "x" },
+        },
+        20_000,
+      );
+    } catch (error) {
+      invalid = error.remote;
+    }
+    expect(invalid?.phase === "env", `invalid env phase was ${JSON.stringify(invalid)}`);
     console.log(
       JSON.stringify({
         scenario: "env",
@@ -542,6 +560,47 @@ async function streamScenario({ socket, hostRoot, stubSsh, log }) {
   }
 }
 
+/** A settled stream larger than one read page must remain fully addressable. */
+async function largeStreamScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "stream-large");
+    const runId = makeRunId("stream-large");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: "head -c 300000 /dev/zero | tr '\\000' x",
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    const read = await readAll(client, runId, "stdout");
+    expect(read.text.length === 300000, `stream length was ${read.text.length}`);
+    const tail = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 262144, maxMs: 0 },
+      20_000,
+    );
+    const tailText = decodeRead(tail);
+    expect(tailText.length === 37856, `tail length was ${tailText.length}`);
+    expect(tail.settled === true, "the terminal tail did not report settled");
+    console.log(
+      JSON.stringify({
+        scenario: "stream-large",
+        calls: callCount(log),
+        runId,
+        bytes: read.text.length,
+        tailBytes: tailText.length,
+        settled: tail.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
 /** A target carrying an old fmt=1 helper must be overwritten, not used blindly. */
 async function oldFormatScenario({ socket, hostRoot, stubSsh, log }) {
   const bin = join(hostRoot, "bin");
@@ -625,6 +684,7 @@ async function main() {
   else if (options.scenario === "long-kill") await longKillScenario(options);
   else if (options.scenario === "env") await envScenario(options);
   else if (options.scenario === "stream") await streamScenario(options);
+  else if (options.scenario === "stream-large") await largeStreamScenario(options);
   else if (options.scenario === "raw-bytes") await rawBytesScenario(options);
   else if (options.scenario === "install-fail") await installFailureScenario(options);
   else await oldFormatScenario(options);

@@ -95,8 +95,16 @@ describe("sup streaming frames", () => {
         },
       },
     ];
+    // Fixed pre-change envelope bytes: compatibility is proven without
+    // re-encoding through the codec under test.
+    const bodies = replies.map((reply) => Buffer.from(JSON.stringify(reply), "utf8"));
+    const frameBytes = bodies.map((body) => {
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.byteLength, 0);
+      return Buffer.concat([header, body]);
+    });
     const decoder = new FrameDecoder();
-    const frames = decoder.push(Buffer.concat(replies.map((reply) => encodeFrame(reply))));
+    const frames = decoder.push(Buffer.concat(frameBytes));
     expect(frames).toEqual(replies);
     expect(frames[1]!.payload).toMatchObject({ nextOffset: 6, settled: false });
   });

@@ -138,7 +138,7 @@ async fn dispatch(
             let host_json = request
                 .host
                 .as_ref()
-                .and_then(|host| serde_json::to_string(host).ok())
+                .map(host_json_without_env)
                 .unwrap_or_default();
             let root = request
                 .host
@@ -252,7 +252,7 @@ async fn dispatch(
             let host_json = request
                 .host
                 .as_ref()
-                .and_then(|host| serde_json::to_string(host).ok())
+                .map(host_json_without_env)
                 .unwrap_or_default();
             let command = request
                 .command
@@ -347,16 +347,33 @@ async fn dispatch(
                     "stdout" => row.stdout.as_bytes().to_vec(),
                     _ => row.stderr.as_bytes().to_vec(),
                 };
-                let raw = match config.sup.clone() {
-                    Some(sup) => sup
-                        .read_final(host.as_ref(), run_id, stream, DEFAULT_READ_LIMIT as usize)
+                match config.sup.clone() {
+                    Some(sup) => match sup
+                        .read_final_from(
+                            host.as_ref(),
+                            run_id,
+                            stream,
+                            offset,
+                            DEFAULT_READ_LIMIT as usize,
+                        )
                         .await
-                        .unwrap_or(fallback),
-                    None => fallback,
-                };
-                let bytes = slice_bytes(&raw, offset, DEFAULT_READ_LIMIT as usize);
-                let end = offset.saturating_add(bytes.len() as u64);
-                (bytes, end >= raw.len() as u64)
+                    {
+                        Ok(bytes) => {
+                            let settled = bytes.len() < DEFAULT_READ_LIMIT as usize;
+                            (bytes, settled)
+                        }
+                        Err(_) => {
+                            let bytes = slice_bytes(&fallback, offset, DEFAULT_READ_LIMIT as usize);
+                            let end = offset.saturating_add(bytes.len() as u64);
+                            (bytes, end >= fallback.len() as u64)
+                        }
+                    },
+                    None => {
+                        let bytes = slice_bytes(&fallback, offset, DEFAULT_READ_LIMIT as usize);
+                        let end = offset.saturating_add(bytes.len() as u64);
+                        (bytes, end >= fallback.len() as u64)
+                    }
+                }
             } else {
                 let Some(sup) = config.sup.clone() else {
                     return error_reply(id, "sup", "host execution is not configured");
@@ -411,13 +428,18 @@ async fn dispatch(
                         &full_err_text,
                         epoch_millis(),
                     );
-                    if let Some(raw) = if stream == "stdout" {
-                        full_out.ok()
-                    } else {
-                        full_err.ok()
-                    } {
-                        bytes = slice_bytes(&raw, offset, DEFAULT_READ_LIMIT as usize);
-                        settled = offset.saturating_add(bytes.len() as u64) >= raw.len() as u64;
+                    if let Ok(raw) = sup
+                        .read_final_from(
+                            host.as_ref(),
+                            run_id,
+                            stream,
+                            offset,
+                            DEFAULT_READ_LIMIT as usize,
+                        )
+                        .await
+                    {
+                        settled = raw.len() < DEFAULT_READ_LIMIT as usize;
+                        bytes = raw;
                     }
                 }
                 (bytes, settled)
@@ -620,6 +642,13 @@ fn parse_rc(rc: Option<&str>) -> (Option<i64>, Option<String>) {
 const DEFAULT_READ_LIMIT: u64 = 256 * 1024;
 /// Longest a single `supRead` may hold the target connection.
 const MAX_READ_WAIT_MS: u64 = 180_000;
+
+/// Persist only routing fields; environment values never enter history.
+fn host_json_without_env(host: &crate::supclient::Host) -> String {
+    let mut redacted = host.clone();
+    redacted.env = None;
+    serde_json::to_string(&redacted).unwrap_or_default()
+}
 
 /// Decode the host entry persisted with a run.
 fn host_from_row(row: &SupRunRow) -> Result<Option<crate::supclient::Host>, String> {

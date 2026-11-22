@@ -62,7 +62,7 @@ supRead { runId, stream: "stdout"|"stderr", offset, maxMs? }
   → { nextOffset, dataBase64, settled, exitCode, signal, timedOut }
 ```
 
-`offset` is an absolute byte offset; `maxMs: 0` is a snapshot and positive values wait up to 180000 ms for bytes. The host decodes `dataBase64` to text for its job display and advances each stream independently. `supRun` returns the already-rendered `{ stdout, stderr, exitCode, signal, timedOut, truncated }`, so the two paths share the controller's rendering rules.
+`offset` is an absolute byte offset; `maxMs: 0` is a snapshot and positive values wait up to 180000 ms for bytes. The host decodes `dataBase64` to text for its job display and advances each stream independently. `supRun` returns controller-rendered `{ stdout, stderr, exitCode, signal, timedOut, truncated }`; `supRead` returns raw base64 slices, so the host decodes them for its job display.
 
 Cancellation is `supKill { runId }`. The plugin sends it on a second controller connection so it is never queued behind a blocked read. The controller kills the target process group or the tmux session.
 

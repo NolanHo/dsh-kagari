@@ -66,7 +66,6 @@ pre{margin:0 0 12px;padding:11px 13px;background:#0b0d11;border:1px solid #22262
   <button class="fbtn on" data-filter="all">全部 <b data-count="all">0</b></button>
   <button class="fbtn" data-filter="running">运行中 <b data-count="running">0</b></button>
   <button class="fbtn" data-filter="finished">已结束 <b data-count="finished">0</b></button>
-  <button class="fbtn" data-filter="remote">远端 <b data-count="remote">0</b></button>
 </div>
 <div class="tools">
   <input id="filter" placeholder="filter by command…" autocomplete="off">
@@ -105,11 +104,9 @@ const commandLine = (execution) => {
 async function loadStats() {
   const stats = await (await fetch('/api/stats', { cache: 'no-store' })).json()
   document.getElementById('sub').textContent =
-    `executor: ${stats.executor} · history: ${stats.history}` +
-    (stats.historyWritable === false ? ' · history writes unavailable' : '') +
-    (stats.version ? ` · ${stats.version}` : '')
-  const pills = [['live', stats.live], ['spawned', stats.spawned], ['settled', stats.settled],
-    ['killed', stats.killed], ['failed', stats.failed], ['leases', stats.leases], ['limit', stats.maxConcurrent]]
+    `history: ${stats.history}` +
+    (stats.historyRows == null ? '' : ` · rows: ${stats.historyRows}`)
+  const pills = [['sup rows', stats.supRows], ['last started', stats.lastStartedAtMs == null ? null : fmt(stats.lastStartedAtMs)]]
   document.getElementById('pills').innerHTML = pills
     .map(([k, v]) => `<span class="pill">${k}<b>${v == null ? 'unavailable' : v}</b></span>`).join('')
 }
@@ -141,7 +138,6 @@ function render() {
   const needle = filter.trim().toLowerCase()
   const byKind = kind === 'running' ? rowsCache.filter(e => e.state === 'running')
     : kind === 'finished' ? rowsCache.filter(e => e.state !== 'running')
-    : kind === 'remote' ? rowsCache.filter(e => e.remote === true)
     : rowsCache
   const visible = needle === '' ? byKind : byKind.filter(e => commandLine(e).toLowerCase().includes(needle))
   const counts = {

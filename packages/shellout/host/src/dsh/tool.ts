@@ -187,6 +187,16 @@ async function startBackground(
         let settledErr = false;
         let failures = 0;
         let final: SupReadResponse | undefined;
+        const decoders = {
+          stdout: new TextDecoder(),
+          stderr: new TextDecoder(),
+        };
+        const decode = (stream: "stdout" | "stderr", part: SupReadResponse): string => {
+          const bytes = Buffer.from(part.dataBase64, "base64");
+          let text = decoders[stream].decode(bytes, { stream: !part.settled });
+          if (part.settled) text += decoders[stream].decode();
+          return text;
+        };
         const read = async (stream: "stdout" | "stderr"): Promise<SupReadResponse> =>
           options.hosts.readRun({
             runId,
@@ -208,10 +218,8 @@ async function startBackground(
             await new Promise((resolve) => setTimeout(resolve, wait));
             continue;
           }
-          const outText = Buffer.from(out.dataBase64, "base64").toString("utf8");
-          const errText = Buffer.from(err.dataBase64, "base64").toString("utf8");
-          streams.stdout += outText;
-          streams.stderr += errText;
+          streams.stdout += decode("stdout", out);
+          streams.stderr += decode("stderr", err);
           sinceOut = out.nextOffset;
           sinceErr = err.nextOffset;
           settledOut ||= out.settled;

@@ -481,11 +481,29 @@ impl SupService {
         stream: &str,
         cap: usize,
     ) -> Result<Vec<u8>, Failure> {
+        self.read_final_from(host, name, stream, 0, cap).await
+    }
+
+    /// Read one final stream from an absolute byte offset.
+    ///
+    /// @param host - remote target; absent means the local root.
+    /// @param name - job name.
+    /// @param stream - `stdout` or `stderr`.
+    /// @param offset - absolute byte offset.
+    /// @param cap - maximum bytes returned.
+    pub async fn read_final_from(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+        stream: &str,
+        offset: u64,
+        cap: usize,
+    ) -> Result<Vec<u8>, Failure> {
         let limit = cap.max(1).to_string();
         let output = self
             .invoke(
                 host,
-                &["read", name, stream, "0", &limit, "0"],
+                &["read", name, stream, &offset.to_string(), &limit, "0"],
                 None,
                 CONTROL_TIMEOUT,
             )
@@ -841,7 +859,12 @@ impl SupService {
                     if let Some(missing) = parse_missing(&message) {
                         return Err(Failure::missing("start", missing));
                     }
-                    return Err(Failure::new("start", message));
+                    let phase = if message.starts_with("phase: env") {
+                        "env"
+                    } else {
+                        "start"
+                    };
+                    return Err(Failure::new(phase, message));
                 }
                 Err(error) => {
                     if tokio::time::Instant::now() >= deadline {

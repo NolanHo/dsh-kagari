@@ -30,7 +30,7 @@ The harness owns every process it spawns. `bash` is the host-native foreground e
 | `shell` tool, `tmux: true`   | `supRun` or `supStart` / `supKill` | tmux session `dsh-<runId>`   | `<host-root>/tmux/<runId>/` |
 | `bash`                       | none                               | host-native `dsh-bash-local` | host process only           |
 
-`supRead` is a pull API: one stream, absolute byte offsets, base64 payloads, and an explicit `settled` flag. Offsets are idempotent, so a reconnecting reader asks for the last offset it consumed. `supRun` is implemented as `supStart` followed by the same read loop, and its rendered output is byte-identical to rendering the streamed bytes.
+`supRead` is a pull API: one stream, absolute byte offsets, base64 payloads, and an explicit `settled` flag. Offsets are idempotent, so a reconnecting reader asks for the last offset it consumed. `supRun` is implemented as `supStart` followed by the same read loop; it applies `render.rs` to the collected bytes. `supRead` returns the raw base64 slices, which the host decodes for its job display.
 
 ## Environment
 

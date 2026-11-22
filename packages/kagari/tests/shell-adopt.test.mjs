@@ -37,20 +37,20 @@ function hosts({ rows = [], reads = {} } = {}) {
       readsSeen.push(request);
       const next = reads[request.runId];
       if (next === undefined) throw new Error("no read scripted");
-      const step = Array.isArray(next) ? next.shift() : next;
+      const selected = next[request.stream];
+      const step = Array.isArray(selected)
+        ? selected.shift()
+        : selected === undefined
+          ? next
+          : next;
+      const data = typeof selected === "string" ? selected : (step[request.stream] ?? "");
       return {
-        state: "running",
-        exitCode: null,
-        signal: null,
-        timedOut: false,
-        alive: true,
-        pid: 1,
-        stdout: "",
-        stderr: "",
-        nextOut: 0,
-        nextErr: 0,
-        truncated: false,
-        ...step,
+        nextOffset: step.nextOffset ?? (request.offset ?? 0) + data.length,
+        dataBase64: Buffer.from(data).toString("base64"),
+        settled: step.settled === true,
+        exitCode: step.exitCode ?? null,
+        signal: step.signal ?? null,
+        timedOut: step.timedOut === true,
       };
     },
     async claimRun(claim) {
@@ -107,10 +107,13 @@ test("a live run of this session becomes a job that replays what it produced", a
   const service = hosts({
     rows: [row()],
     reads: {
-      "run-1": [
-        { stdout: "first\n", nextOut: 6 },
-        { state: "exited", exitCode: 0, stdout: "second\n", nextOut: 13, alive: false },
-      ],
+      "run-1": {
+        stdout: [
+          { stdout: "first\n", nextOffset: 6, settled: false },
+          { stdout: "second\n", nextOffset: 13, settled: true, exitCode: 0 },
+        ],
+        stderr: [{ settled: true }, { settled: true }],
+      },
     },
   });
   const h = harness({ service, registry });
@@ -126,7 +129,7 @@ test("a live run of this session becomes a job that replays what it produced", a
   const outcome = await spec.hooks.done;
   assert.deepEqual(outcome, { status: "completed", detail: "exit code: 0" });
   assert.equal(spec.output[0].read(0).text, "first\nsecond\n");
-  assert.match(spec.progress[0], /^adopted, running \d+s · \d+ B · pid 1$/);
+  assert.match(spec.progress[0], /^adopted, running \d+s · \d+ B$/);
 });
 
 test("a finished run nobody delivered settles at once from the cached streams", async () => {
@@ -134,7 +137,7 @@ test("a finished run nobody delivered settles at once from the cached streams", 
   const service = hosts({
     rows: [row({ state: "exited", exitCode: 3, signal: null })],
     reads: {
-      "run-1": { state: "exited", exitCode: 3, stdout: "tail\n", nextOut: 5, alive: false },
+      "run-1": { stdout: "tail\n", nextOffset: 5, settled: true, exitCode: 3 },
     },
   });
   const h = harness({ service, registry });
@@ -161,7 +164,7 @@ test("the pass is idempotent per agent", async () => {
   const registry = jobs();
   const service = hosts({
     rows: [row({ state: "exited", exitCode: 0 })],
-    reads: { "run-1": { state: "exited", exitCode: 0, stdout: "", nextOut: 0, alive: false } },
+    reads: { "run-1": { stdout: "", nextOffset: 0, settled: true, exitCode: 0 } },
   });
   const h = harness({ service, registry });
   await h.step({ id: "agent-1" });
