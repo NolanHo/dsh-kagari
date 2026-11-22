@@ -198,3 +198,11 @@
   - 跨语言误用（`language: "python"` 配 `.mjs`）现在只在 `language` 描述里写成要求，不做扩展名校验；加校验会在「没有扩展名」这类情况下引入新的拒绝面，收益不抵风险。
   - `describeRoles` 不再重复「provider/model 来自调用点」；该事实仍在 `role` 参数描述里，重复才是要消灭的东西。
 - 证据：main `9efc578` 上 `node --test` 273 pass / 0 fail，`check-repo` 7 gates。
+
+## 2026-11-20 19:10 修掉 AgentPort spawn 的静默失败（PR #56 → `53893c7`）
+
+- 根因定位：`plugins/spawn` 的返回值里，外部 provider 那一路写的是 `provider: route.external ? undefined : route.provider`——**显式的 `undefined` 键**。宿主的工具结果守卫要求「lossless JSON」，`undefined` 直接判违规，于是调用方拿到 `tool "subagent" returned invalid output: value is not lossless JSON`，而 child 已经在跑。后果比看起来严重：调用方看到失败会重试，同一份工作被派两次。
+- 为什么只有 AgentPort 触发：内部 provider 走 `route.provider` 有值；外部 route 的名字本来就在 `backend`（`agentport:codex`）里，`provider` 是真的缺席。修法是把该字段按可选字段的惯例**省略**，`model` 同理。
+- 回归测试不是摆设：`spawn.test.mjs` 新增 `assertLosslessJson()`（遍历结果，拒绝 `undefined`、函数、非 plain object/array），并断言 `"provider" in out === false`。把修复回退、只保留测试，用例立刻红；恢复后绿——这一点单独验证过，不是「我改完它绿了」。
+- 证据：main `53893c7` 上 `node --test` 273 pass / 0 fail；`check-repo` 7 gates。
+- 生效条件：preset 在启动时加载，**下次 host 重启后**才修好当前进程里的这条路径；在此之前 agentport spawn 仍会报同一个错。
