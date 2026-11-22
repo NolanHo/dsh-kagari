@@ -17,6 +17,7 @@
 //! Everything except a live session is pure string building so the command
 //! shape can be unit-tested without a tmux server.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Session names are prefixed so a run id can never collide with a human's
@@ -124,6 +125,7 @@ pub fn prepare_script(
     timeout_ms: u64,
     version: Option<Version>,
     args: &[String],
+    caller_environment: &BTreeMap<String, String>,
 ) -> String {
     let session = session_name(name);
     let seconds = timeout_ms.saturating_add(999) / 1000;
@@ -206,12 +208,30 @@ pub fn prepare_script(
     // The launch line is written by the source shell so `$dir` resolves on
     // the target while every argument keeps its exact shell-quoted bytes.
     writeln!(script, "printf '%s\\n' '#!/bin/sh' > \"$dir/launch\"").unwrap();
-    writeln!(
-        script,
-        "printf 'exec \"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
-        quote(&suffix)
-    )
-    .unwrap();
+    if caller_environment.is_empty() {
+        writeln!(
+            script,
+            "printf 'exec \"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
+            quote(&suffix)
+        )
+        .unwrap();
+    } else {
+        writeln!(script, "printf '%s' 'exec ' >> \"$dir/launch\"").unwrap();
+        for (key, value) in caller_environment {
+            writeln!(
+                script,
+                "printf '%s' {} >> \"$dir/launch\"",
+                quote(&format!("{key}={} ", quote(value)))
+            )
+            .unwrap();
+        }
+        writeln!(
+            script,
+            "printf '\"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
+            quote(&suffix)
+        )
+        .unwrap();
+    }
     writeln!(script, "chmod 700 \"$dir/launch\"").unwrap();
 
     // stdin is the command bytes, exactly like `sup start`.

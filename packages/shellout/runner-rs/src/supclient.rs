@@ -281,6 +281,7 @@ impl SupService {
                 timeout_ms,
                 &script,
                 &args,
+                &environment,
             )
             .await
         } else {
@@ -311,6 +312,7 @@ impl SupService {
                         timeout_ms,
                         &script,
                         &args,
+                        &environment,
                     )
                     .await
                 } else {
@@ -573,11 +575,19 @@ impl SupService {
         timeout_ms: u64,
         script: &str,
         args: &[String],
+        environment: &BTreeMap<String, String>,
     ) -> Result<(), Failure> {
         let version = self.probe_tmux(host).await?;
         let root = self.target_root(host);
-        let prepare =
-            tmux::prepare_script(&root, name, cwd.unwrap_or("."), timeout_ms, version, args);
+        let prepare = tmux::prepare_script(
+            &root,
+            name,
+            cwd.unwrap_or("."),
+            timeout_ms,
+            version,
+            args,
+            environment,
+        );
         let output = self
             .invoke_script_any(host, &prepare, Some(script.as_bytes()), CONTROL_TIMEOUT)
             .await?;

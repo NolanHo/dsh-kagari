@@ -64,6 +64,7 @@ fn capture_is_armed_before_the_command_runs() {
         5_000,
         Some(Version { major: 3, minor: 4 }),
         &[],
+        &Default::default(),
     );
     assert!(script.contains("session='dsh-run-1'"));
     assert!(script.contains("tmux new-session -d -P -F '#{window_index}'"));
@@ -93,6 +94,7 @@ fn older_tmux_sets_the_session_environment_before_the_window() {
         5_000,
         Some(Version { major: 3, minor: 1 }),
         &[],
+        &Default::default(),
     );
     assert!(script.contains("tmux setenv -t \"$session\" PATH \"$PATH\""));
     assert!(script.contains("tmux setenv -t \"$session\" HOME \"$HOME\""));
@@ -111,6 +113,7 @@ fn arguments_are_shell_quoted_into_the_launch_line() {
         1_000,
         Some(Version { major: 3, minor: 4 }),
         &["a b".to_string(), "it's".to_string()],
+        &Default::default(),
     );
     // Argument fidelity is proven end-to-end by `live_arguments_reach_the_command`;
     // the builder must route the quoted suffix through the launch file.
@@ -228,6 +231,7 @@ impl Scratch {
             timeout_ms,
             version,
             args,
+            &Default::default(),
         );
         self.shell(&prepare, Some(script.as_bytes()))
     }
