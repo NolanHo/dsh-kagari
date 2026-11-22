@@ -175,3 +175,15 @@
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 271 pass；`check-repo` 7 gates；`check-docs` 85 文件通过。
 - 双塔 review 的运行时限制（记录而非假装）：`agentport:codex` 在本会话**无法返回**——两次 probe 都报 `subagent returned invalid output: value is not lossless JSON`，但子会话确实起来了并回了 "ok"（settlement notice 收到了）。也就是说外部 provider 的 spawn 结果序列化失败，工具报错而工作照做。两席 review 因此退回到宿主 provider（`pai-ds` / `deepseek-flash`），模型多样性缺失，按纪律记录在此。
 - 这个序列化 bug 是**真缺陷**，与本次改动无关但优先级不低：调用方看到失败、实际已派活，会重复派发。已留待单独一轮修（在 `plugins/spawn` 的返回值上定位）。
+
+## 2026-11-20 18:20 双塔 review 结果与更正（工具面瘦身，PR #54 → `bb47f42`）
+
+- 两席 review 分别跑在**契约轴**与**行为轴**，互不可见；首轮结论：契约 `fail`（1 blocking + 4 should-fix + 5 nit）、行为 `fix-then-pass`（1 should-fix）。修完后再各自复审：契约 `pass`、行为 `pass`。
+- 契约轴真正抓到的**真问题**（我自己漏的）：
+  1. `discipline` 的「远程 host 是 shell/python/node 的参数」这句没改，仍在教模型调用已删除的工具；
+  2. `subagent` 描述被我压窄了两条规则——「只合并 blocking」应为「blocking 与 should-fix」，且丢了「只有 Lead 可 reassign」；
+  3. 门禁 `RETIRED_REFERENCE` 不认识这次改名，所以第 1 条能一路绿灯。现在它同时认反引号形式与调用形态（`python(` / `node(`），且不误报 `node_modules` / `Node.js or Python`。
+- 行为轴抓到的**覆盖缺口**：远程 node 用例没有断言解释器选择，所以「永远用 python3 跑」的实现也能过；现在断言命令以 `node '` 开头。
+- 数字更正（原记录写错，只追加不重写）：bash 描述 **574 → 539** 字符（不是 605 → 390），subagent **1,226 → 821**（不是 1,269 → 750）。合并 node/python 省下的是每轮一份 1,167 字符的重复 schema——这一项是准确的。
+- 最终：工具面 9 个；`node --test` 272 pass；`check-repo` 7 gates；`check-docs` 85 文件。
+- 运行时限制（记录，不假装）：两席本应跑在 AgentPort（`agentport:codex` / `gpt-6.1-sol`），但本会话该 provider 无法返回——两次 probe 都是 `subagent returned invalid output: value is not lossless JSON`，而子会话实际已经起来并回了话。两席因此退到宿主 provider `pai-ds` / `deepseek-flash`，模型多样性缺失。该序列化缺陷与本次改动无关，但会让调用方「看到失败、实际已派活」，需要单独修。
