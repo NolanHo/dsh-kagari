@@ -31,7 +31,7 @@
 
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { openSync, writeFileSync } from "node:fs";
 import net from "node:net";
 
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;

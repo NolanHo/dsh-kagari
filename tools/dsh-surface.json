@@ -22,7 +22,6 @@
     "@deepseek-ai/dsh-session-projection-cache",
     "@deepseek-ai/dsh-session-query",
     "@deepseek-ai/dsh-session-query-sqlite",
-    "@deepseek-ai/dsh-shell",
     "@deepseek-ai/dsh-subagent",
     "@deepseek-ai/dsh-subprocess",
     "@deepseek-ai/dsh-tools",

@@ -72,7 +72,6 @@ The script refuses a dynamically linked artifact. The release `dsh-runner-sup` i
 | `protocol`  | Wire types, framing, version negotiation                 |
 | `host`      | Host plugin: named-host `shell` tool, controller client  |
 | `runner-rs` | Rust controller and per-command supervisor               |
-| `testapp`   | Harness fixture                                          |
 
 `docs/execution-plane.md` owns the controller flags, exact state paths, five supervisor verbs, tmux carrier, failure phases, and restart rules. `host/README.md` owns the `shell` schema and forwarding.
 

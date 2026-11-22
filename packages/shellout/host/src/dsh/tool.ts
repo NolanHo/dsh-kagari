@@ -103,12 +103,6 @@ interface JobRegistry {
   }): string;
 }
 
-/// One buffered stream the job's pull sources read from.
-interface Buffer {
-  text: string;
-  channel: "stdout" | "stderr";
-}
-
 /** Human byte size for the progress line. */
 function bytes(value: number): string {
   if (value < 1024) return `${value} B`;

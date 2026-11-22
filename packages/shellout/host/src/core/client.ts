@@ -304,7 +304,7 @@ export class ShelloutClient {
       });
       // Same rule as the first connect: a transport that already started must
       // not survive a failed handshake, or each retry leaks another session.
-      const { hello, trailing } = await withDeadline(
+      const { trailing } = await withDeadline(
         handshakeOn(socket, this.options),
         this.options.connectTimeoutMs ?? 5_000,
         socket,

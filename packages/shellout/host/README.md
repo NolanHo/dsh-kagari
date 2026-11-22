@@ -2,7 +2,7 @@
 
 Host side of the execution plane. The plugin registers a `shell` tool for named hosts when `hosts` is configured and forwards each call to the controller over a unix socket. Every `shell` call requires a host; host-side `bash` execution belongs to the harness's native executor, and this plugin neither provides nor replaces the harness shell service.
 
-The plugin does not execute host commands itself. It resolves a configured host alias and forwards one `supRun` request. The controller installs the per-command supervisor, starts it, reads both streams, and returns the settled result.
+The plugin does not execute host commands itself. It resolves a configured host alias and forwards one `supRun` request, or `supStart` plus per-stream `supRead` calls for a background job. The controller installs the per-command supervisor, starts it, and owns rendering and terminal facts.
 
 ## `shell` tool
 
