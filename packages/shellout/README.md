@@ -23,12 +23,12 @@ The harness owns every process it spawns. `bash` is the host-native foreground e
 
 ## Execution paths
 
-| Caller                       | Wire methods                         | Carrier                         | Durable state               |
-| ---------------------------- | ------------------------------------ | ------------------------------- | --------------------------- |
-| `shell` tool, foreground     | `supRun` / `supKill`                 | `sup` on the target             | `<host-root>/jobs/<runId>/` |
-| `shell` tool, background job | `supStart` + `supRead` / `supKill`   | `sup` on the target             | `<host-root>/jobs/<runId>/` |
-| `shell` tool, `tmux: true`   | `supRun` or `supStart` / `supKill`   | tmux session `dsh-<runId>`      | `<host-root>/tmux/<runId>/` |
-| `bash`                       | none                                 | host-native `dsh-bash-local`    | host process only            |
+| Caller                       | Wire methods                       | Carrier                      | Durable state               |
+| ---------------------------- | ---------------------------------- | ---------------------------- | --------------------------- |
+| `shell` tool, foreground     | `supRun` / `supKill`               | `sup` on the target          | `<host-root>/jobs/<runId>/` |
+| `shell` tool, background job | `supStart` + `supRead` / `supKill` | `sup` on the target          | `<host-root>/jobs/<runId>/` |
+| `shell` tool, `tmux: true`   | `supRun` or `supStart` / `supKill` | tmux session `dsh-<runId>`   | `<host-root>/tmux/<runId>/` |
+| `bash`                       | none                               | host-native `dsh-bash-local` | host process only           |
 
 `supRead` is a pull API: one stream, absolute byte offsets, base64 payloads, and an explicit `settled` flag. Offsets are idempotent, so a reconnecting reader asks for the last offset it consumed. `supRun` is implemented as `supStart` followed by the same read loop, and its rendered output is byte-identical to rendering the streamed bytes.
 
@@ -67,11 +67,11 @@ The script refuses a dynamically linked artifact. The release `dsh-runner-sup` i
 
 ## Layout
 
-| Package     | Role                                                     |
-| ----------- | -------------------------------------------------------- |
-| `protocol`  | Wire types, framing, version negotiation                 |
-| `host`      | Host plugin: named-host `shell` tool, controller client  |
-| `runner-rs` | Rust controller and per-command supervisor               |
+| Package     | Role                                                    |
+| ----------- | ------------------------------------------------------- |
+| `protocol`  | Wire types, framing, version negotiation                |
+| `host`      | Host plugin: named-host `shell` tool, controller client |
+| `runner-rs` | Rust controller and per-command supervisor              |
 
 `docs/execution-plane.md` owns the controller flags, exact state paths, five supervisor verbs, tmux carrier, failure phases, and restart rules. `host/README.md` owns the `shell` schema and forwarding.
 

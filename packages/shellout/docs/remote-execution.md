@@ -8,11 +8,11 @@ Two parts are still worth reading: the ownership boundaries, which did not chang
 
 ## Boundaries
 
-| Concern                                  | Owner                               |
-| ---------------------------------------- | ----------------------------------- |
-| Host resolution, `ProxyJump`, keys, port | ssh                                 |
+| Concern                                  | Owner                                           |
+| ---------------------------------------- | ----------------------------------------------- |
+| Host resolution, `ProxyJump`, keys, port | ssh                                             |
 | Single-script upload                     | the `shell` tool request (`supStart`/`supRead`) |
-| Multi-file/workspace synchronization     | the agent's `bash` (`rsync`/`git`)  |
+| Multi-file/workspace synchronization     | the agent's `bash` (`rsync`/`git`)              |
 
 Process roles belong to [execution-plane.md](execution-plane.md#roles), not here. The execution core never mirrors a directory: one local script rides inside the call, and a directory, imports, or a workspace is synchronized by the caller before execution. The `shell` tool's parameters belong to [host/README.md](../host/README.md).
 

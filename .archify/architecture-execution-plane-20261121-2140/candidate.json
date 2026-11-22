@@ -12,133 +12,76 @@
       "type": "external",
       "label": "Tool call",
       "sublabel": "shell(host, \u2026)",
-      "pos": [
-        40,
-        300
-      ],
-      "size": [
-        120,
-        60
-      ]
+      "pos": [40, 300],
+      "size": [120, 60]
     },
     {
       "id": "plugin",
       "type": "frontend",
       "label": "Host plugin",
       "sublabel": "in dsh-web \u00b7 shell tool only",
-      "pos": [
-        220,
-        300
-      ],
-      "size": [
-        160,
-        60
-      ]
+      "pos": [220, 300],
+      "size": [160, 60]
     },
     {
       "id": "svc",
       "type": "backend",
       "label": "dsh-shellout-runner",
       "sublabel": "controller: install \u00b7 supStart/supRead \u00b7 render",
-      "pos": [
-        420,
-        300
-      ],
-      "size": [
-        200,
-        70
-      ]
+      "pos": [420, 300],
+      "size": [200, 70]
     },
     {
       "id": "db",
       "type": "database",
       "label": "sup_runs",
       "sublabel": "sqlite \u00b7 stream offsets",
-      "pos": [
-        440,
-        500
-      ],
-      "size": [
-        170,
-        60
-      ]
+      "pos": [440, 500],
+      "size": [170, 60]
     },
     {
       "id": "sup-local",
       "type": "backend",
       "label": "sup (local)",
       "sublabel": "<root>/bin/sup \u00b7 copied",
-      "pos": [
-        740,
-        130
-      ],
-      "size": [
-        170,
-        60
-      ]
+      "pos": [740, 130],
+      "size": [170, 60]
     },
     {
       "id": "sup-remote",
       "type": "backend",
       "label": "sup (remote)",
       "sublabel": "<root>/bin/sup \u00b7 installed once",
-      "pos": [
-        740,
-        300
-      ],
-      "size": [
-        170,
-        60
-      ]
+      "pos": [740, 300],
+      "size": [170, 60]
     },
     {
       "id": "tmuxbox",
       "type": "security",
       "label": "tmux session",
       "sublabel": "dsh-<name> \u00b7 the only pty",
-      "pos": [
-        740,
-        470
-      ],
-      "size": [
-        170,
-        60
-      ]
+      "pos": [740, 470],
+      "size": [170, 60]
     },
     {
       "id": "jobs",
       "type": "database",
       "label": "jobs/<name>/",
       "sublabel": "env \u00b7 cmd \u00b7 state \u00b7 pid \u00b7 stdout \u00b7 stderr \u00b7 rc",
-      "pos": [
-        1000,
-        300
-      ],
-      "size": [
-        210,
-        80
-      ]
+      "pos": [1000, 300],
+      "size": [210, 80]
     }
   ],
   "boundaries": [
     {
       "kind": "region",
       "label": "Controller host",
-      "wraps": [
-        "plugin",
-        "svc",
-        "db",
-        "sup-local"
-      ]
+      "wraps": ["plugin", "svc", "db", "sup-local"]
     },
     {
       "kind": "region",
       "label": "Target host (over ssh)",
-      "wraps": [
-        "sup-remote",
-        "tmuxbox",
-        "jobs"
-      ]
+      "wraps": ["sup-remote", "tmuxbox", "jobs"]
     }
   ],
   "connections": [
@@ -160,10 +103,7 @@
       "from": "svc",
       "to": "db",
       "label": "rows",
-      "labelAt": [
-        520,
-        402
-      ]
+      "labelAt": [520, 402]
     },
     {
       "id": "spawn",

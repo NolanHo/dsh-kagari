@@ -198,11 +198,9 @@ const runnerPath =
   runnerBinary === ""
     ? join(REPO, "runner-rs/target/debug/dsh-shellout-runner")
     : resolve(REPO, runnerBinary);
-const runner = spawn(
-  runnerPath,
-  ["--socket", join(root, "control.sock"), "--cwd", root],
-  { stdio: ["ignore", "pipe", "pipe"] },
-);
+const runner = spawn(runnerPath, ["--socket", join(root, "control.sock"), "--cwd", root], {
+  stdio: ["ignore", "pipe", "pipe"],
+});
 runner.stderr.on("data", (chunk) => {
   process.stdout.write(`runner: ${String(chunk)}`);
 });

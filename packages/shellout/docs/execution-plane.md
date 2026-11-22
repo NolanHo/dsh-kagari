@@ -30,13 +30,13 @@ source of truth for its content; the HTML adds layout, not facts.
 
 ## Roles
 
-| Process               | Lifetime             | Owns                                                                 | Interface                                    |
-| --------------------- | -------------------- | -------------------------------------------------------------------- | -------------------------------------------- |
-| `dsh-shellout-runner` | service lifetime     | socket, `sup_runs` index, installation cache, rendering, optional dashboard | unix socket, optional HTTP loopback listener |
-| `dsh-runner-sup`      | one command          | one process group, one job directory, one deadline                   | five positional verbs on stdin/stdout/stderr |
-| `dsh-web` host plugin | host lifetime        | `shell` tool, host bindings, cancellation connection                 | controller socket                            |
-| `dsh-bash-local`      | host executor        | native foreground `bash`, local background jobs                      | `ctx.shell`                                  |
-| tmux carrier          | one command/session  | pane output and wrapper exit facts                                   | ssh or local shell plus tmux                 |
+| Process               | Lifetime            | Owns                                                                        | Interface                                    |
+| --------------------- | ------------------- | --------------------------------------------------------------------------- | -------------------------------------------- |
+| `dsh-shellout-runner` | service lifetime    | socket, `sup_runs` index, installation cache, rendering, optional dashboard | unix socket, optional HTTP loopback listener |
+| `dsh-runner-sup`      | one command         | one process group, one job directory, one deadline                          | five positional verbs on stdin/stdout/stderr |
+| `dsh-web` host plugin | host lifetime       | `shell` tool, host bindings, cancellation connection                        | controller socket                            |
+| `dsh-bash-local`      | host executor       | native foreground `bash`, local background jobs                             | `ctx.shell`                                  |
+| tmux carrier          | one command/session | pane output and wrapper exit facts                                          | ssh or local shell plus tmux                 |
 
 The per-command supervisor is the carrier for the `shell` tool. `tmux: true` selects the tmux carrier explicitly. There is no tier setting, no remote transport selection, and no silent fallback from `sup` to a shell wrapper. A failed `shell` call reports a structured phase and a copyable `ssh <host> '<command>'` alternative; it never runs the command locally.
 
@@ -109,18 +109,18 @@ The root is `DSH_SHELLOUT_ROOT` when set, otherwise the parent of the directory 
 
 The frame format is unchanged: `[u32 big-endian length][UTF-8 JSON envelope]`. The controller serves:
 
-| Method      | Purpose                                                                 |
-| ----------- | ----------------------------------------------------------------------- |
-| `hello`     | protocol/capability handshake                                            |
-| `ping`      | liveness acknowledgement                                                 |
-| `supStart`  | validate, ensure/install, start one run; returns its id                  |
-| `supRead`   | one stream from an absolute byte offset; base64 data and `settled` facts |
-| `supRun`    | start then drain both streams; blocks until terminal                     |
-| `supList`   | supervisor-plane rows for reconciliation/dashboard                       |
-| `supClaim`  | bind an existing run to a job/session                                    |
-| `supKill`   | terminate a live run                                                     |
-| `drain`     | acknowledged no-op; no local executions remain                           |
-| `shutdown`  | acknowledge controller shutdown                                          |
+| Method     | Purpose                                                                  |
+| ---------- | ------------------------------------------------------------------------ |
+| `hello`    | protocol/capability handshake                                            |
+| `ping`     | liveness acknowledgement                                                 |
+| `supStart` | validate, ensure/install, start one run; returns its id                  |
+| `supRead`  | one stream from an absolute byte offset; base64 data and `settled` facts |
+| `supRun`   | start then drain both streams; blocks until terminal                     |
+| `supList`  | supervisor-plane rows for reconciliation/dashboard                       |
+| `supClaim` | bind an existing run to a job/session                                    |
+| `supKill`  | terminate a live run                                                     |
+| `drain`    | acknowledged no-op; no local executions remain                           |
+| `shutdown` | acknowledge controller shutdown                                          |
 
 `supRead` request:
 
@@ -135,13 +135,13 @@ The frame format is unchanged: `[u32 big-endian length][UTF-8 JSON envelope]`. T
 
 ## Failure surface
 
-| Situation                    | Result                                                                                  |
-| ---------------------------- | --------------------------------------------------------------------------------------- |
-| Invalid environment block    | `phase: env` plus the fact; no command starts                                           |
-| Old supervisor (`fmt<2`)     | overwrite once, then `phase: install` with the installed path and artifact size          |
-| `supStart` failure           | existing `phase` (`install`/`start`/`transport`) plus a copyable `ssh <host> '<command>'` |
-| `supRead` wait expiry        | normal result: `settled: false`, empty or partial data, no error                        |
-| `bash` unavailable           | unrelated to this plane; native `dsh-bash-local` owns it                                |
+| Situation                 | Result                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| Invalid environment block | `phase: env` plus the fact; no command starts                                             |
+| Old supervisor (`fmt<2`)  | overwrite once, then `phase: install` with the installed path and artifact size           |
+| `supStart` failure        | existing `phase` (`install`/`start`/`transport`) plus a copyable `ssh <host> '<command>'` |
+| `supRead` wait expiry     | normal result: `settled: false`, empty or partial data, no error                          |
+| `bash` unavailable        | unrelated to this plane; native `dsh-bash-local` owns it                                  |
 
 ## Restart reconciliation
 
