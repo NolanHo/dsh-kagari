@@ -8,6 +8,8 @@
 #   short    fast command: exact stdout/stderr/exit
 #   long     five lines over five seconds: every line, exit 0
 #   cancel   `sleep 30` settled by `supKill` on a second connection in <5s
+#   env      v2 environment block delivered to the target command
+#   stream   first read returns before settle; the tail settles later
 #   tmux     optional (--tmux): tmux carrier run plus session inspection
 #   restart  a job outlives the service; durable facts read with remote `sup`
 #
@@ -305,6 +307,8 @@ run_scenario() {
 run_scenario short
 run_scenario long
 run_scenario cancel
+run_scenario env
+run_scenario stream
 
 if [ "$WANT_TMUX" -eq 1 ]; then
   run_scenario tmux

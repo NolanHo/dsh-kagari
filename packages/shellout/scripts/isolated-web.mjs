@@ -45,7 +45,6 @@ const source = arg("--source", "/root/.dsh/profiles/web");
 const harness = arg("--harness", "/root/dsh-web/app");
 const credentials = arg("--credentials", "/root/.dsh/.credentials.yaml");
 const profileName = arg("--profile", "shellout-web");
-const runnerProfile = arg("--runner-profile", "shellout-runner");
 const reusePatch = args.includes("--reuse-patch");
 const socketOverride = arg("--socket", "");
 const runnerBinary = arg("--runner-binary", "");
@@ -80,7 +79,6 @@ for (const [name, target] of [
 mkdirSync(join(home, "node_modules"), { recursive: true });
 for (const [name, target] of [
   ["dsh-shellout", join(REPO, "packages/host")],
-  ["dsh-shellout-runner", join(REPO, "packages/runner")],
   ["dsh-shellout-protocol", join(REPO, "packages/protocol")],
 ]) {
   symlinkSync(target, join(home, "node_modules", name));
@@ -116,11 +114,12 @@ if (!reusePatch)
     "  disabled: true",
     "",
     "- insert:",
+    "    - id: bash-local",
+    "      name: '@deepseek-ai/dsh-bash-local'",
     "    - id: shellout",
     "      name: 'dsh-shellout'",
     "      config:",
     `        socketPath: ${socketOverride === "" ? join(root, "control.sock") : socketOverride}`,
-    "        mirrorPollMs: 50",
     "",
   ].join("\n");
 if (!reusePatch) writeFileSync(patchPath, patch);
@@ -160,56 +159,13 @@ if (existsSync(proxyEnv)) {
     env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import /root/dsh-web/proxy-fetch.mjs`;
   }
 }
-// Runner profile in the same home: a local executor plus this repo's service.
-const runnerDir = join(home, "profiles", runnerProfile);
-mkdirSync(runnerDir, { recursive: true });
-symlinkSync(join(source, "node_modules"), join(runnerDir, "node_modules"));
-writeFileSync(
-  join(runnerDir, "package.json"),
-  JSON.stringify(
-    {
-      name: `dsh-profile-${runnerProfile}`,
-      private: true,
-      type: "module",
-      dsh: { profile: { bundles: ["@deepseek-ai/dsh-base"] } },
-    },
-    null,
-    2,
-  ),
-);
-writeFileSync(join(runnerDir, "cordis.yml"), "[]\n");
-writeFileSync(
-  join(runnerDir, "cordis.patch.yml"),
-  [
-    "- insert:",
-    "    - id: subprocess",
-    "      name: '@deepseek-ai/dsh-subprocess-local'",
-    "    - id: shellout-runner",
-    "      name: 'dsh-shellout-runner'",
-    "      config:",
-    `        socketPath: ${join(root, "control.sock")}`,
-    `        cwd: ${root}`,
-    "        leaseTtlMs: 60000",
-    "",
-  ].join("\n"),
-);
-
-const runner =
+const runnerPath =
   runnerBinary === ""
-    ? spawn(
-        process.execPath,
-        ["--import", "tsx/esm", "apps/cli/src/bin.ts", "--profile", runnerProfile],
-        {
-          cwd: harness,
-          env: { ...process.env, DSH_HOME: home, DSH_TELEMETRY_DISABLED: "1" },
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      )
-    : spawn(
-        resolve(REPO, runnerBinary),
-        ["--socket", join(root, "control.sock"), "--cwd", root, "--lease-ttl-ms", "60000"],
-        { stdio: ["ignore", "pipe", "pipe"] },
-      );
+    ? join(REPO, "runner-rs/target/debug/dsh-shellout-runner")
+    : resolve(REPO, runnerBinary);
+const runner = spawn(runnerPath, ["--socket", join(root, "control.sock"), "--cwd", root], {
+  stdio: ["ignore", "pipe", "pipe"],
+});
 runner.stderr.on("data", (chunk) => {
   process.stdout.write(`runner: ${String(chunk)}`);
 });

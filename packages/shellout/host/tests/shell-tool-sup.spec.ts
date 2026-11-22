@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { ShelloutClient } from "../src/core/client.ts";
 import { ShelloutHosts } from "../src/dsh/host-service.ts";
+import { resolveConfig } from "../src/dsh/provider.ts";
 import { registerShellTool } from "../src/dsh/tool.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
@@ -109,15 +110,7 @@ async function harness(job?: FakeJob) {
     bootId: "tool-test-kill",
     connectTimeoutMs: 5_000,
   });
-  const config = {
-    local: {
-      timeoutMs: 10_000,
-      maxTimeoutMs: 10_000,
-      maxOutputBytes: 1_048_576,
-      maxSpillBytes: 1_048_576,
-      graceMs: 100,
-    },
-  } as never;
+  const config = resolveConfig({ maxTimeoutMs: 10_000 }, { HOME: root });
   const hosts = new ShelloutHosts({
     hosts: {
       fake: { target: "fake", ssh: [stub], root: join(root, "remote") },
@@ -196,7 +189,7 @@ describe.skipIf(!ready)("shell tool via sup", () => {
     }
   }, 30_000);
 
-  it("answers a settled run's read from the index without another ssh call", async () => {
+  it("returns exact bytes for a settled run's read", async () => {
     const job: FakeJob = { id: "shell-2", streams: { stdout: "", stderr: "" }, progress: [] };
     const h = await harness(job);
     try {
@@ -206,15 +199,12 @@ describe.skipIf(!ready)("shell tool via sup", () => {
       );
       await job.done;
 
-      const log = join(h.root, "ssh.log");
-      const before = readFileSync(log, "utf8").trim().split("\n").length;
       const [run] = await h.hosts.listRuns({ state: "all" });
       expect(run?.state).toBe("exited");
-      const read = await h.hosts.readRun({ runId: run!.id, sinceOut: 0 });
-      expect(read.state).toBe("exited");
-      expect(read.stdout).toBe("done-out");
-      const after = readFileSync(log, "utf8").trim().split("\n").length;
-      expect(after).toBe(before);
+      const read = await h.hosts.readRun({ runId: run!.id, stream: "stdout", offset: 0 });
+      expect(read.settled).toBe(true);
+      expect(read.nextOffset).toBe(8);
+      expect(Buffer.from(read.dataBase64, "base64").toString("utf8")).toBe("done-out");
     } finally {
       h.client.close();
       h.hosts.close();

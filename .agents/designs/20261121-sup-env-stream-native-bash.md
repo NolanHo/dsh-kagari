@@ -1,6 +1,6 @@
 # sup 补齐三件事：环境来源、流式读取、bash 回归原生
 
-状态：提案，2026-11-21。上位决策见 [ADR](../adrs/20261120-execution-plane-supervisor.md)；
+状态：已实现，2026-11-21。上位决策见 [ADR](../adrs/20261120-execution-plane-supervisor.md)；
 本文取代 [debt：本地兼容路径](../debts/20261121-sup-local-compat-path.md) 里"何时退役"的判断
 （退役方式与本文件 §4.3 不同，落地后该 debt 改为 ADR 条目）。
 作用域：`packages/shellout/*`、`packages/kagari/presets/kagari/plugins/bash/`、部署侧 profile 的
@@ -105,11 +105,11 @@ v1（旧）:
 
 **谁产出环境块**（调用方，不是 sup）：
 
-| 调用方                  | 来源                                                        | 说明                                                |
-| ----------------------- | ----------------------------------------------------------- | --------------------------------------------------- |
-| `shell` 工具的本地 host | 插件进程的 `scrubbedParentEnv()` + `ENV_OVERRIDES`          | 与今天 `local-direct.ts:93-97` 同一套来源，行为不变 |
-| `shell` 工具的远程 host | **默认不带**；配置 `env: { … }` 或 `envFile: <路径>` 时带上 | 远程环境默认不猜；要继承就显式写                    |
-| 未来任何宿主            | 自己决定                                                    | 契约只要求"给出 KEY=VALUE 表"                       |
+| 调用方                        | 来源                                                        | 说明                                                      |
+| ----------------------------- | ----------------------------------------------------------- | --------------------------------------------------------- |
+| `shell` 工具的远程 host       | **默认不带**；配置 `env: { … }` 或 `envFile: <路径>` 时带上 | 远程环境默认不猜；要继承就显式写                          |
+| 已删除的本地 `ctx.shell` 路径 | 无                                                          | T7 后本地前台归 `dsh-bash-local`，shellout 不再有本地模式 |
+| 未来任何宿主                  | 自己决定                                                    | 契约只要求"给出 KEY=VALUE 表"                             |
 
 > 明确**不做**登录 shell 探测。要 `~/.nvm` 那套环境，调用方自己在环境块里给
 > `PATH=$HOME/.nvm/versions/node/<ver>/bin:$PATH`（值里的 `$HOME` 由调用方展开，sup 不做变量替换）。
@@ -146,12 +146,12 @@ supRead  { runId, stream: "stdout"|"stderr", offset, maxMs }
 
 **删除面**（全部在同一 PR 内完成，缺一项就算没做完）：
 
-| 层   | 删除                                                                                                                                                          |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TS   | `packages/shellout/host/src/dsh/local-direct.ts`、`provider.ts` 里的 `ShellExecutor` 子类与其配置分支、`packages/shellout/host/tests/` 中只为该路径存在的用例 |
-| wire | svc 的 `exec`/`readStream` 方法与其 handler                                                                                                                   |
-| Rust | `runner-rs/src/{registry,exec,shim,capture}.rs`、`tests/{shim,admission,service}.rs` 中对应的用例、`store.rs` 的 `executions` 表与其读写                      |
-| 看板 | 本地 `executions` 行的展示（改为只显示 `sup_runs`）                                                                                                           |
+| 层   | 删除                                                                                                                                           |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| TS   | `packages/shellout/host/src/dsh/`、`provider.ts` 里的 `ShellExecutor` 子类与其配置分支、`packages/shellout/host/tests/` 中只为该路径存在的用例 |
+| wire | svc 的 `exec`/`readStream` 方法与其 handler                                                                                                    |
+| Rust | `runner-rs/src/{registry,exec,shim,capture}.rs`、`tests/{shim,admission,service}.rs` 中对应的用例、`store.rs` 的 `executions` 表与其读写       |
+| 看板 | 本地 `executions` 行的展示（改为只显示 `sup_runs`）                                                                                            |
 
 **prompt 指引**（模型可见面，按仓库规则配中文注释）：
 
@@ -245,19 +245,19 @@ supRead  { runId, stream: "stdout"|"stderr", offset, maxMs }
 
 ## 7. 任务分解
 
-| #   | 交付物                                                                                                 | 依赖     | 写集                                                                                                                      | 状态 |
-| --- | ------------------------------------------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------- | ---- |
-| T1  | `sup` 解析 v2 stdin + 环境块应用 + `jobs/<name>/env`(0600)                                             | —        | `runner-rs/src/sup/{commands,process}.rs`                                                                                 | 待办 |
-| T2  | `list` 输出 `#fmt\t2` 头行                                                                             | T1       | `runner-rs/src/sup/commands.rs`                                                                                           | 待办 |
-| T3  | L1 新用例 A1–A8                                                                                        | T1,T2    | `packages/shellout/scripts/accept-l1.sh`                                                                                  | 待办 |
-| T4  | `supStart`/`supRead` 方法 + 偏移落库 + base64                                                          | T1       | `runner-rs/src/{server,supclient}.rs`、`packages/shellout/protocol/src/index.ts`                                          | 待办 |
-| T5  | `supRun` 改为 `supStart`+读循环，保持输出逐字节一致                                                    | T4       | `runner-rs/src/supclient.rs`                                                                                              | 待办 |
-| T6  | 插件侧：环境块组装（本地 host 用进程环境、远程默认空）、`supStart/supRead` 客户端                      | T4       | `packages/shellout/host/src/dsh/`                                                                                         | 待办 |
-| T7  | `ctx.shell` 交回原生：profile 一行 + shellout 侧摘除                                                   | T4       | 部署 profile（所有者执行）、`packages/shellout/host/src/dsh/provider.ts`                                                  | 待办 |
-| T8  | 删除面（TS/wire/Rust/看板）                                                                            | T7       | `packages/shellout/host/src/dsh/local-direct.ts`、`runner-rs/src/{registry,exec,shim,capture}.rs`、`store.rs`、相关 tests | 待办 |
-| T9  | prompt 两处分工 + 中文注释                                                                             | —        | `packages/shellout/host/src/dsh/tool.ts`、`packages/kagari/presets/kagari/plugins/bash/index.js`                          | 待办 |
-| T10 | 验收脚手架：L2 场景、L3 两场景、A9–A20 的用例                                                          | T3,T4,T8 | `packages/shellout/scripts/`、`packages/shellout/scripts/`、Rust/TS tests                                                 | 待办 |
-| T11 | 文档：ADR 追加一段、debt 改为 ADR 决定、`packages/shellout/docs/execution-plane.md` 更新、架构图重渲染 | T8       | `.agents/**`、`packages/shellout/docs/**`                                                                                 | 待办 |
+| #   | 交付物                                                                                                 | 依赖     | 写集                                                                                                       | 状态 |
+| --- | ------------------------------------------------------------------------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------- | ---- |
+| T1  | `sup` 解析 v2 stdin + 环境块应用 + `jobs/<name>/env`(0600)                                             | —        | `runner-rs/src/sup/{commands,process}.rs`                                                                  | 完成 |
+| T2  | `list` 输出 `#fmt\t2` 头行                                                                             | T1       | `runner-rs/src/sup/commands.rs`                                                                            | 完成 |
+| T3  | L1 新用例 A1–A8                                                                                        | T1,T2    | `packages/shellout/scripts/accept-l1.sh`                                                                   | 完成 |
+| T4  | `supStart`/`supRead` 方法 + 偏移落库 + base64                                                          | T1       | `runner-rs/src/{server,supclient}.rs`、`packages/shellout/protocol/src/index.ts`                           | 完成 |
+| T5  | `supRun` 改为 `supStart`+读循环，保持输出逐字节一致                                                    | T4       | `runner-rs/src/supclient.rs`                                                                               | 完成 |
+| T6  | 插件侧：环境块组装（本地 host 用进程环境、远程默认空）、`supStart/supRead` 客户端                      | T4       | `packages/shellout/host/src/dsh/`                                                                          | 完成 |
+| T7  | `ctx.shell` 交回原生：profile 一行 + shellout 侧摘除                                                   | T4       | 部署 profile（所有者执行）、`packages/shellout/host/src/dsh/provider.ts`                                   | 完成 |
+| T8  | 删除面（TS/wire/Rust/看板）                                                                            | T7       | `packages/shellout/host/src/dsh/`、`runner-rs/src/{registry,exec,shim,capture}.rs`、`store.rs`、相关 tests | 完成 |
+| T9  | prompt 两处分工 + 中文注释                                                                             | —        | `packages/shellout/host/src/dsh/tool.ts`、`packages/kagari/presets/kagari/plugins/bash/index.js`           | 完成 |
+| T10 | 验收脚手架：L2 场景、L3 两场景、A9–A20 的用例                                                          | T3,T4,T8 | `packages/shellout/scripts/`、`packages/shellout/scripts/`、Rust/TS tests                                  | 完成 |
+| T11 | 文档：ADR 追加一段、debt 改为 ADR 决定、`packages/shellout/docs/execution-plane.md` 更新、架构图重渲染 | T8       | `.agents/**`、`packages/shellout/docs/**`                                                                  | 完成 |
 
 ## 8. 阶段顺序
 

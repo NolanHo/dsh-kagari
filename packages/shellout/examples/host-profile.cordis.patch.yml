@@ -1,11 +1,13 @@
-# Host profile layer: keep local ctx.shell execution on the controller and
-# expose the named-host `shell` tool.
+# Host profile layer: native bash owns ctx.shell; the shellout plugin exposes
+# only the named-host `shell` tool.
 # Put this file in the profile's cordis.patch.yml (or in a bundle it mounts).
 
 - id: bash-sandbox
   disabled: true
 
 - insert:
+    - id: bash-local
+      name: "@deepseek-ai/dsh-bash-local"
     - id: shellout
       name: "dsh-shellout"
       config:
@@ -19,3 +21,6 @@
             # Optional per-host overrides:
             # root: /root/.dsh-shellout
             # cwd: /root
+            # env:
+            #   PATH: /usr/local/bin:/usr/bin:/bin
+            # envFile: /etc/dsh/shell.env

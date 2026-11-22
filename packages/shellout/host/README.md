@@ -1,8 +1,8 @@
 # dsh-shellout host plugin
 
-Host side of the execution plane. The plugin serves the harness `ctx.shell` seam over the controller's unix socket, and it registers a `shell` tool for named hosts when `hosts` is configured. Every `shell` call requires a host; local commands stay with `bash`.
+Host side of the execution plane. The plugin registers a `shell` tool for named hosts when `hosts` is configured and forwards each call to the controller over a unix socket. Every `shell` call requires a host; host-side `bash` execution belongs to the harness's native executor, and this plugin neither provides nor replaces the harness shell service.
 
-The plugin does not execute host commands itself. It resolves a configured host alias and forwards one `supRun` request. The controller installs the per-command supervisor, starts it, reads both streams, and returns the settled result.
+The plugin does not execute host commands itself. It resolves a configured host alias and forwards one `supRun` request, or `supStart` plus per-stream `supRead` calls for a background job. The controller installs the per-command supervisor, starts it, and owns rendering and terminal facts.
 
 ## `shell` tool
 
@@ -44,32 +44,39 @@ alternative (run it yourself with the bash tool):
 
 For a script the alternative is `ssh <alias> 'bash -s' < '<script>'`. Configuration mistakes such as an unknown host remain caller errors rather than tool results.
 
-## `supRun` forwarding
+## Forwarding
 
 `ShelloutHosts` resolves the alias, converts a `user@host:port` target to the ssh destination plus an explicit port word, and builds the request:
 
 ```text
-supRun {
-  runId, host: { target, ssh, root?, cwd? },
+supRun / supStart {
+  runId, host: { target, ssh, root?, cwd?, env? },
   command | script, args?, cwd?, timeoutMs, tmux?
 }
 ```
 
-The controller's reply is `{ stdout, stderr, exitCode, signal, timedOut, truncated }`. The tool renders it and does not expose the run id.
+A foreground call waits on `supRun`; a background call uses `supStart` and then polls one stream at a time:
 
-Cancellation is `supKill { runId }`. The plugin sends it on a second controller connection so it is never queued behind the blocked `supRun`. The controller kills the target process group or the tmux session.
+```text
+supRead { runId, stream: "stdout"|"stderr", offset, maxMs? }
+  → { nextOffset, dataBase64, text?, settled, exitCode, signal, timedOut }
+```
 
-Host entries are `{ target, ssh?, root?, cwd? }`, where `target` is an ssh alias or `user@host`, `ssh` defaults to `ssh -o BatchMode=yes`, `root` defaults to `$HOME/.dsh-shellout`, and `cwd` is the default working directory. `autoAliases` also accepts names from the account's ssh config.
+`offset` is an absolute byte offset; `maxMs: 0` is a snapshot and positive values wait up to 180000 ms for bytes. The host decodes `dataBase64` to text for its job display and advances each stream independently. `supRun` returns controller-rendered `{ stdout, stderr, exitCode, signal, timedOut, truncated }`; `supRead` returns raw base64 slices, so the host decodes them for its job display.
 
-## Local compatibility
+Cancellation is `supKill { runId }`. The plugin sends it on a second controller connection so it is never queued behind a blocked read. The controller kills the target process group or the tmux session.
 
-`ctx.shell` and `bash` still use the controller's `exec` method on the same socket. The plugin mounts a `ShelloutExecutor` for that seam, including the controller's local shim path. If the controller does not answer within `connectRetryMs`, `fallback: local` mounts the stock in-process executor and logs one warning naming the socket; `fallback: none` refuses to load. This fallback concerns the local `exec` path only. The `shell` tool has no local mode and no fallback carrier.
+Host entries are `{ target, ssh?, root?, cwd?, env?, envFile? }`, where `target` is an ssh alias or `user@host`, `ssh` defaults to `ssh -o BatchMode=yes`, `root` defaults to `$HOME/.dsh-shellout`, and `cwd` is the default working directory. `env` entries are sent in the v2 stdin environment block for the `sup` carrier, and exported before `exec` for the tmux carrier; `envFile` names a local `KEY=VALUE` file read by the plugin before merging explicit `env` overrides. Remote hosts receive no environment by default. `autoAliases` also accepts names from the account's ssh config.
+
+## Local execution
+
+`bash` is the harness's native foreground executor; this plugin does not provide or replace it. The `shell` tool has no local mode and no fallback carrier. If the controller does not answer within `connectRetryMs`, mounting logs one warning naming the socket and the named-host tool is unavailable.
 
 ## Configuration
 
-The plugin fields are `socketPath`, `hosts`, `autoAliases`, `fallback`, `connectTimeoutMs`, `connectRetryMs`, `reconnectDelayMs`, `disconnectGraceMs`, `mirrorPollMs`, `mirrorRetainBytes`, `heartbeatMs`, `local`, `foregroundDirect`, `spillDir`, and `settlementLog`. `socketPath` defaults to `<DSH_HOME>/shellout/control.sock`; `local.maxTimeoutMs` defaults to 600000 and caps `timeout_ms`.
+The plugin fields are `socketPath`, `hosts`, `autoAliases`, `connectTimeoutMs`, `connectRetryMs`, `reconnectDelayMs`, `heartbeatMs`, and `maxTimeoutMs`. `socketPath` defaults to `<DSH_HOME>/shellout/control.sock`; `maxTimeoutMs` defaults to 600000 and caps `timeout_ms`.
 
-See [`../examples/host-profile.cordis.patch.yml`](../examples/host-profile.cordis.patch.yml) for a profile that disables the local sandbox row, mounts the plugin, and lists hosts. The execution plane's controller flags and state paths are in [`../docs/execution-plane.md`](../docs/execution-plane.md).
+See [`../examples/host-profile.cordis.patch.yml`](../examples/host-profile.cordis.patch.yml) for a profile that mounts the plugin and lists hosts. The execution plane's controller flags and state paths are in [`../docs/execution-plane.md`](../docs/execution-plane.md).
 
 ```sh
 pnpm --filter dsh-shellout build

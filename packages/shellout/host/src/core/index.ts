@@ -1,4 +1,3 @@
-/** Host core: socket client and per-execution output mirror. */
+/** Host core: socket client shared by the plugin and its host service. */
 
 export { ShelloutClient, ShelloutRpcError, type ClientOptions } from "./client.js";
-export { RemoteExecution, type RemoteExecutionOptions } from "./execution.js";

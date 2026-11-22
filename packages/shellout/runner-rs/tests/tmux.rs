@@ -7,6 +7,7 @@
 #[path = "../src/tmux.rs"]
 mod tmux;
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -64,6 +65,7 @@ fn capture_is_armed_before_the_command_runs() {
         5_000,
         Some(Version { major: 3, minor: 4 }),
         &[],
+        &Default::default(),
     );
     assert!(script.contains("session='dsh-run-1'"));
     assert!(script.contains("tmux new-session -d -P -F '#{window_index}'"));
@@ -85,6 +87,30 @@ fn capture_is_armed_before_the_command_runs() {
 }
 
 #[test]
+fn caller_environment_is_exported_before_exec() {
+    let mut environment = BTreeMap::new();
+    environment.insert("TOKEN".to_string(), "v".to_string());
+    let script = tmux::prepare_script(
+        "'/tmp/root'",
+        "run-1",
+        ".",
+        1_000,
+        Some(Version { major: 3, minor: 4 }),
+        &[],
+        &environment,
+    );
+    let export = script.find("TOKEN=").expect("export line");
+    let exec = script
+        .find("printf 'exec \"%s/cmd\"%s\\n'")
+        .expect("exec line");
+    assert!(export < exec, "caller environment must precede exec");
+    assert!(
+        !script.contains("exec TOKEN="),
+        "assignments must not follow exec"
+    );
+}
+
+#[test]
 fn older_tmux_sets_the_session_environment_before_the_window() {
     let script = tmux::prepare_script(
         "'/tmp/root'",
@@ -93,6 +119,7 @@ fn older_tmux_sets_the_session_environment_before_the_window() {
         5_000,
         Some(Version { major: 3, minor: 1 }),
         &[],
+        &Default::default(),
     );
     assert!(script.contains("tmux setenv -t \"$session\" PATH \"$PATH\""));
     assert!(script.contains("tmux setenv -t \"$session\" HOME \"$HOME\""));
@@ -111,6 +138,7 @@ fn arguments_are_shell_quoted_into_the_launch_line() {
         1_000,
         Some(Version { major: 3, minor: 4 }),
         &["a b".to_string(), "it's".to_string()],
+        &Default::default(),
     );
     // Argument fidelity is proven end-to-end by `live_arguments_reach_the_command`;
     // the builder must route the quoted suffix through the launch file.
@@ -228,6 +256,7 @@ impl Scratch {
             timeout_ms,
             version,
             args,
+            &Default::default(),
         );
         self.shell(&prepare, Some(script.as_bytes()))
     }

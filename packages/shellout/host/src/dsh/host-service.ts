@@ -6,6 +6,9 @@
  * controller's service connection.
  */
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 
 import type {
   SupClaimRequest,
@@ -41,21 +44,64 @@ export interface ShelloutHostsOptions {
  * A tool call holds one `supRun` request; cancellation is sent on a second
  * connection so it is never queued behind the request it is cancelling.
  */
+/** Expand a leading `~` in an env-file path without invoking a shell. */
+function envFilePath(value: string): string {
+  if (value === "~") return homedir();
+  if (value.startsWith("~/")) return join(homedir(), value.slice(2));
+  return isAbsolute(value) ? value : value;
+}
+
+/**
+ * Read one local `KEY=VALUE` file. Values are verbatim; there is no expansion,
+ * quoting, or shell evaluation, matching `sup`'s no-shell environment contract.
+ * @param path - configured path.
+ * @returns the entries in file order.
+ */
+function readEnvFile(path: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  const text = readFileSync(envFilePath(path), "utf8");
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const separator = line.indexOf("=");
+    if (separator <= 0) {
+      throw new Error(`shell: envFile ${path} has a line without KEY=VALUE`);
+    }
+    const key = line.slice(0, separator).trim();
+    const value = line.slice(separator + 1);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`shell: envFile ${path} has an invalid key`);
+    }
+    entries[key] = value;
+  }
+  return entries;
+}
+
+/** Merge envFile entries with explicit overrides, preserving declaration order. */
+function hostEnvironment(entry: HostEntry): Record<string, string> | undefined {
+  const merged: Record<string, string> = {};
+  if (entry.envFile !== undefined) Object.assign(merged, readEnvFile(entry.envFile));
+  if (entry.env !== undefined) Object.assign(merged, entry.env);
+  return Object.keys(merged).length === 0 ? undefined : merged;
+}
+
 /**
  * Host wire object for one resolved entry.
  *
  * Built once here so `runOn` and `startOn` cannot drift apart: both send the
- * same target, ssh words, root, and cwd, and a field the profile omits stays
- * omitted on the wire.
+ * same target, ssh words, root, cwd, and explicit environment, and a field the
+ * profile omits stays omitted on the wire.
  * @param entry - the resolved host from `entryFor`.
  * @returns the wire host for a `sup*` payload.
  */
 function hostPayload(entry: HostEntry): SupHost {
+  const env = hostEnvironment(entry);
   return {
     target: splitTarget(entry.target).destination,
     ssh: sshWordsFor(entry),
     ...(entry.root === undefined ? {} : { root: entry.root }),
     ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+    ...(env === undefined ? {} : { env }),
   };
 }
 
@@ -72,7 +118,7 @@ export class ShelloutHosts {
 
   /** Upper bound applied to a per-call deadline. */
   get maxTimeoutMs(): number {
-    return this.options.config.local.maxTimeoutMs;
+    return this.options.config.maxTimeoutMs;
   }
 
   /**

@@ -171,7 +171,7 @@ fn start_exit_127_is_command_status() {
 }
 
 #[test]
-fn command_keeps_running_and_read_waits_for_settle() {
+fn a_read_slice_returns_before_the_command_settles() {
     let s = Scratch::new("wait");
     let script = b"#!/bin/sh\nprintf start\nsleep 1\nprintf end\nexit 0\n";
     let out = s.start("slow", script, 10_000, &[]);
@@ -182,16 +182,19 @@ fn command_keeps_running_and_read_waits_for_settle() {
     assert_eq!(fields[4], "1", "alive: {fields:?}");
 
     let started = Instant::now();
-    let read = s.read("slow", "stdout", 0, 0, 5_000);
-    assert_eq!(code(&read), 0, "{}", stderr(&read));
-    assert!(started.elapsed() >= Duration::from_millis(700));
+    let first = s.read("slow", "stdout", 0, 0, 5_000);
+    assert_eq!(code(&first), 10, "{}", stderr(&first));
     assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "settle was not pushed promptly: {:?}",
-        started.elapsed()
+        started.elapsed() < Duration::from_secs(1),
+        "the slice waited"
     );
-    assert_eq!(read.stdout, b"startend");
-    let line = stderr(&read);
+    assert_eq!(first.stdout, b"start");
+    assert!(!stderr(&first).contains("state\t"));
+
+    let second = s.read("slow", "stdout", 5, 0, 5_000);
+    assert_eq!(code(&second), 0, "{}", stderr(&second));
+    assert_eq!(second.stdout, b"end");
+    let line = stderr(&second);
     assert!(
         line.starts_with("state\tsettled\trc\t0\ttimed_out\t0"),
         "{line:?}"
@@ -217,10 +220,19 @@ fn read_slices_are_exact_and_resumable() {
     assert_eq!(first.stdout, b"abcd");
     assert!(!stderr(&first).starts_with("state\t"));
 
-    let rest = s.read("s", "stdout", 4, 0, 8_000);
-    assert_eq!(code(&rest), 0, "{}", stderr(&rest));
-    assert_eq!(rest.stdout, b"efghij");
-    let rest_stderr = stderr(&rest);
+    let mut offset = 4u64;
+    let mut rest = Vec::new();
+    let rest_stderr = loop {
+        let read = s.read("s", "stdout", offset, 0, 8_000);
+        offset += read.stdout.len() as u64;
+        rest.extend_from_slice(&read.stdout);
+        match code(&read) {
+            10 => continue,
+            0 => break stderr(&read),
+            other => panic!("unexpected read exit {other}: {}", stderr(&read)),
+        }
+    };
+    assert_eq!(rest, b"efghij");
     assert!(
         rest_stderr.starts_with("state\tsettled\trc\t0\ttimed_out\t0"),
         "rest stderr was {rest_stderr:?}; state={:?} rc={:?}",
@@ -384,8 +396,10 @@ fn list_has_nine_tsv_fields_with_real_facts() {
     let all = s.run(&["list"]);
     assert_eq!(code(&all), 0);
     let text = stdout(&all);
-    assert_eq!(text.lines().count(), 1, "{text:?}");
-    assert!(text.starts_with("l\t"));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text:?}");
+    assert_eq!(lines[0], "#fmt\t2");
+    assert!(lines[1].starts_with("l\t"));
 }
 
 #[test]

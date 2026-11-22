@@ -19,7 +19,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
 
@@ -56,7 +57,17 @@ function parseArgs(argv) {
   }
   const scenario = options.scenario;
   expect(
-    scenario === "short" || scenario === "fail" || scenario === "long-kill",
+    [
+      "short",
+      "fail",
+      "long-kill",
+      "env",
+      "stream",
+      "stream-large",
+      "raw-bytes",
+      "install-fail",
+      "old-fmt",
+    ].includes(scenario),
     `unknown scenario: ${scenario}`,
   );
   return options;
@@ -379,11 +390,313 @@ async function longKillScenario({ socket, hostRoot, stubSsh, log }) {
   }
 }
 
+/** Decode one base64 stream response. */
+function decodeRead(payload) {
+  return Buffer.from(payload.dataBase64 ?? "", "base64").toString("utf8");
+}
+
+/** Drain one stream until the target reports it settled. */
+async function readAll(client, runId, stream) {
+  let offset = 0;
+  let text = "";
+  let last;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    last = await client.request("supRead", { runId, stream, offset, maxMs: 5_000 }, 20_000);
+    text += decodeRead(last);
+    offset = last.nextOffset;
+    if (last.settled) return { text, offset, last };
+  }
+  throw new CheckError(`stream ${stream} did not settle`);
+}
+
+/** Environment carried by the v2 stdin must override the baseline. */
+async function envScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "env");
+    const runId = makeRunId("env");
+    const runner = await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: 'printf \'env=%s|id=%s\' "$L2_ENV" "$DSH_JOB_ID"',
+        timeoutMs: 10_000,
+        env: { L2_ENV: "carried", DSH_JOB_ID: "forged" },
+      },
+      20_000,
+    );
+    expect(runner.runId === runId, "supStart returned a different run id");
+    const read = await readAll(client, runId, "stdout");
+    expect(read.text === `env=carried|id=${runId}`, `stdout was ${JSON.stringify(read.text)}`);
+    expect(read.last.exitCode === 0, `exitCode was ${JSON.stringify(read.last.exitCode)}`);
+    expect(read.last.timedOut === false, "the run reported a timeout");
+    let invalid;
+    try {
+      await client.request(
+        "supStart",
+        {
+          runId: makeRunId("env-invalid"),
+          host: hostSpec(hostRoot, stubSsh),
+          command: "true",
+          timeoutMs: 5_000,
+          env: { "1BAD": "x" },
+        },
+        20_000,
+      );
+    } catch (error) {
+      invalid = error.remote;
+    }
+    expect(invalid?.phase === "env", `invalid env phase was ${JSON.stringify(invalid)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "env",
+        calls: callCount(log),
+        runId,
+        stdout: read.text,
+        exitCode: read.last.exitCode,
+        settled: read.last.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** Non-UTF-8 output must survive the base64 read path byte for byte. */
+async function rawBytesScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "raw-bytes");
+    const runId = makeRunId("raw-bytes");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: "printf '\\377\\376'",
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    let offset = 0;
+    const chunks = [];
+    let settled = false;
+    for (let attempt = 0; attempt < 50 && !settled; attempt += 1) {
+      const part = await client.request(
+        "supRead",
+        { runId, stream: "stdout", offset, maxMs: 5_000 },
+        20_000,
+      );
+      chunks.push(Buffer.from(part.dataBase64 ?? "", "base64"));
+      offset = part.nextOffset;
+      settled = part.settled;
+    }
+    expect(settled, "the raw-byte run did not settle");
+    const bytes = Buffer.concat(chunks);
+    expect(bytes.equals(Buffer.from([0xff, 0xfe])), `bytes were ${bytes.toString("hex")}`);
+    console.log(
+      JSON.stringify({
+        scenario: "raw-bytes",
+        calls: callCount(log),
+        runId,
+        bytes: bytes.toString("hex"),
+        settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** supStart + supRead must expose the same bytes as the blocking supRun path. */
+async function streamScenario({ socket, hostRoot, stubSsh, log }) {
+  const command = "printf 'first\\n'; sleep 0.2; printf 'second\\n'; printf 'err\\n' >&2";
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "stream");
+    const runId = makeRunId("stream");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command,
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    const read = await readAll(client, runId, "stdout");
+    const repeated = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 0, maxMs: 0 },
+      20_000,
+    );
+    expect(decodeRead(repeated) === read.text, "a repeated offset returned different bytes");
+    const blocking = await client.request(
+      "supRun",
+      {
+        runId: makeRunId("stream-blocking"),
+        host: hostSpec(hostRoot, stubSsh),
+        command,
+        timeoutMs: 10_000,
+      },
+      30_000,
+    );
+    expect(read.text.trimEnd() === blocking.stdout, "supRun and supRead disagree on stdout");
+    expect(read.last.text != null, "supRead did not return rendered text");
+    expect(read.last.text === blocking.stdout, "rendered supRead text disagrees with supRun");
+    expect(blocking.stderr === "err", `supRun stderr was ${JSON.stringify(blocking.stderr)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "stream",
+        calls: callCount(log),
+        runId,
+        stdout: read.text,
+        blockingStdout: blocking.stdout,
+        settled: read.last.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** A settled stream larger than one read page must remain fully addressable. */
+async function largeStreamScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "stream-large");
+    const runId = makeRunId("stream-large");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: "head -c 300000 /dev/zero | tr '\\000' x",
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    const read = await readAll(client, runId, "stdout");
+    expect(read.text.length === 300000, `stream length was ${read.text.length}`);
+    const tail = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 262144, maxMs: 0 },
+      20_000,
+    );
+    const tailText = decodeRead(tail);
+    expect(tailText.length === 37856, `tail length was ${tailText.length}`);
+    expect(tail.settled === true, "the terminal tail did not report settled");
+    const beyond = await client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 400000, maxMs: 0 },
+      20_000,
+    );
+    expect(decodeRead(beyond) === "", "an offset beyond EOF returned bytes");
+    expect(beyond.settled === true, "an offset beyond EOF did not settle");
+    console.log(
+      JSON.stringify({
+        scenario: "stream-large",
+        calls: callCount(log),
+        runId,
+        bytes: read.text.length,
+        tailBytes: tailText.length,
+        settled: tail.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** A target carrying an old fmt=1 helper must be overwritten, not used blindly. */
+async function oldFormatScenario({ socket, hostRoot, stubSsh, log }) {
+  const bin = join(hostRoot, "bin");
+  mkdirSync(bin, { recursive: true });
+  const fake = join(bin, "sup");
+  writeFileSync(fake, "#!/bin/sh\nif [ \"$1\" = list ]; then printf '#fmt\\t1\\n'; fi\nexit 0\n");
+  chmodSync(fake, 0o755);
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "old-fmt");
+    const result = await client.request(
+      "supRun",
+      {
+        runId: makeRunId("old-fmt"),
+        host: hostSpec(hostRoot, stubSsh),
+        command: "printf 'old-fmt-ok\\n'",
+        timeoutMs: 10_000,
+      },
+      30_000,
+    );
+    expect(result.stdout === "old-fmt-ok", `stdout was ${JSON.stringify(result.stdout)}`);
+    const listed = execFileSync(fake, ["list"], {
+      env: { ...process.env, DSH_SHELLOUT_ROOT: hostRoot },
+      encoding: "utf8",
+    });
+    expect(listed.startsWith("#fmt\t2\n"), `installed list began with ${JSON.stringify(listed)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "old-fmt",
+        calls: callCount(log),
+        stdout: result.stdout,
+        header: listed.split("\n")[0],
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/** An installation that cannot replace the target binary must report phase install. */
+async function installFailureScenario({ socket, hostRoot, stubSsh, log }) {
+  const root = join(hostRoot, "fail-root");
+  const bin = join(root, "bin");
+  mkdirSync(join(bin, "sup"), { recursive: true });
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "install-fail");
+    let error;
+    try {
+      await client.request(
+        "supRun",
+        {
+          runId: makeRunId("install-fail"),
+          host: { target: "l2-target", ssh: [stubSsh], root, cwd: "." },
+          command: "true",
+          timeoutMs: 5_000,
+        },
+        20_000,
+      );
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error !== undefined, "supRun unexpectedly installed over a directory");
+    expect(error.remote?.phase === "install", `phase was ${JSON.stringify(error.remote)}`);
+    console.log(
+      JSON.stringify({
+        scenario: "install-fail",
+        calls: callCount(log),
+        phase: error.remote.phase,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   if (options.scenario === "short") await shortScenario(options);
   else if (options.scenario === "fail") await failScenario(options);
-  else await longKillScenario(options);
+  else if (options.scenario === "long-kill") await longKillScenario(options);
+  else if (options.scenario === "env") await envScenario(options);
+  else if (options.scenario === "stream") await streamScenario(options);
+  else if (options.scenario === "stream-large") await largeStreamScenario(options);
+  else if (options.scenario === "raw-bytes") await rawBytesScenario(options);
+  else if (options.scenario === "install-fail") await installFailureScenario(options);
+  else await oldFormatScenario(options);
   console.log(`L2 DRIVER PASS: ${options.scenario}`);
 }
 

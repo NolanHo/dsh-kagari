@@ -127,12 +127,14 @@ export function apply(ctx) {
     description:
       // 中文：工具说明压缩到三句——跑什么、60 秒硬预算、长跑怎么办。被转后台（promoted）
       // 是调用方的失误，必须立刻收割或杀；不需要再解释参数面（已经没有任何超时参数）。
+      // 需要跨会话/目标机存活时改用 shell 工具。
       "Run one shell command. The foreground budget is 60 seconds and cannot be raised: " +
       "anything longer must pass `run_in_background: true` up front and returns a job id " +
       "immediately (`job_output` to read, `job_kill` to stop; the job reports its own progress). " +
       'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
-      "with the output so far — collect or kill it at once. Never wrap commands in `timeout`: it " +
-      "competes with the budget and a pipe hides its exit code.",
+      "with the output so far — collect or kill it at once. " +
+      "Use the `shell` tool when the command must run on a configured host or outlive this session. " +
+      "Never wrap commands in `timeout`: it competes with the budget and a pipe hides its exit code.",
     parameters: {
       type: "object",
       additionalProperties: false,

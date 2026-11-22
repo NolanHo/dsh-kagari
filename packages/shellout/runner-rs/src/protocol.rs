@@ -6,7 +6,7 @@
 
 use std::io;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Largest frame accepted when the caller does not negotiate a smaller one.
@@ -37,97 +37,6 @@ pub struct HelloRequest {
     /// Largest frame the host accepts.
     #[serde(default)]
     pub max_frame_bytes: Option<usize>,
-}
-
-/// How much of each stream is retained and spilled.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CapturePolicy {
-    /// File retention cap for stdout when spill is disabled.
-    pub stdout_max_bytes: usize,
-    /// File retention cap for stderr when spill is disabled.
-    pub stderr_max_bytes: usize,
-    /// File cap for either stream; zero uses the per-stream retention cap.
-    pub spill_max_bytes: u64,
-    /// Host-owned directory the completed capture is linked into; it outlives
-    /// the execution's state directory. Empty disables the spill file.
-    pub spill_dir: String,
-}
-
-/// One fully resolved execution: everything needed to exec, no harness policy.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpawnSpec {
-    /// Executable and arguments.
-    pub argv: Vec<String>,
-    /// Working directory.
-    pub cwd: String,
-    /// Complete child environment.
-    #[serde(default)]
-    pub env: std::collections::BTreeMap<String, String>,
-    /// Bytes written to stdin before it closes.
-    #[serde(default)]
-    pub stdin: Option<String>,
-    /// Deadline in milliseconds, enforced here.
-    pub timeout_ms: u64,
-    /// `kill` kills at the deadline; `none` leaves the process running.
-    pub on_expiry: String,
-    /// Grace between the first signal and SIGKILL.
-    pub grace_ms: u64,
-    /// Capture budgets.
-    pub capture: CapturePolicy,
-}
-
-/// `exec` request.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecRequest {
-    /// Idempotency key for a retried spawn.
-    pub operation_id: String,
-    /// Execution identity chosen by the host.
-    pub execution_id: String,
-    /// The resolved spawn spec.
-    pub spec: SpawnSpec,
-    /// Stable digest of `spec`.
-    pub spec_digest: String,
-}
-
-/// `readStream` request.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadStreamRequest {
-    /// Execution to read.
-    pub execution_id: String,
-    /// `stdout` or `stderr`.
-    pub stream: String,
-    /// Absolute byte offset to resume from.
-    pub offset: u64,
-    /// Byte budget for this reply.
-    pub limit: usize,
-}
-
-/// `kill`, `state` and `readOutput` share this shape.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionRef {
-    /// Execution to address.
-    pub execution_id: String,
-}
-
-/// `ping` request.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PingRequest {
-    /// Boot whose lease is refreshed.
-    pub boot_id: String,
-}
-
-/// `drain` request.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DrainRequest {
-    /// Bound on waiting for live executions to settle.
-    pub timeout_ms: u64,
 }
 
 /// A framed reader over one connection.
@@ -231,52 +140,6 @@ pub fn error_reply(id: u64, code: &str, message: &str) -> serde_json::Value {
         "kind": "err",
         "method": "error",
         "payload": { "code": code, "message": message },
-    })
-}
-
-/// Build one event frame.
-pub fn event(method: &str, payload: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({ "id": 0, "kind": "evt", "method": method, "payload": payload })
-}
-
-/// Name for a terminating signal, as the host reports it.
-///
-/// The wire carries `NodeJS.Signals | null`; a bare signal number is not a
-/// string, so a killed process used to fail the tool's output schema.
-pub fn signal_name(signal: Option<i32>) -> Option<&'static str> {
-    Some(match signal? {
-        1 => "SIGHUP",
-        2 => "SIGINT",
-        3 => "SIGQUIT",
-        4 => "SIGILL",
-        5 => "SIGTRAP",
-        6 => "SIGABRT",
-        7 => "SIGBUS",
-        8 => "SIGFPE",
-        9 => "SIGKILL",
-        10 => "SIGUSR1",
-        11 => "SIGSEGV",
-        12 => "SIGUSR2",
-        13 => "SIGPIPE",
-        14 => "SIGALRM",
-        15 => "SIGTERM",
-        16 => "SIGSTKFLT",
-        17 => "SIGCHLD",
-        18 => "SIGCONT",
-        19 => "SIGSTOP",
-        20 => "SIGTSTP",
-        21 => "SIGTTIN",
-        22 => "SIGTTOU",
-        23 => "SIGURG",
-        24 => "SIGXCPU",
-        25 => "SIGXFSZ",
-        26 => "SIGVTALRM",
-        27 => "SIGPROF",
-        28 => "SIGWINCH",
-        29 => "SIGIO",
-        30 => "SIGPWR",
-        31 => "SIGSYS",
-        _ => return None,
     })
 }
 

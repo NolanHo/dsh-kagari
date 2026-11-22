@@ -21,7 +21,7 @@ packages/
     optimize/                # dsh-session-optimize
     snooze/                  # dsh-session-snooze
   shellout/
-    host/ protocol/ runner/ testapp/   # dsh-shellout* packages
+    host/ protocol/                   # dsh-shellout* packages
     docs/ examples/ scripts/           # family 自有材料
   web/
     chrome-tidy/ personal/ pwa-push/   # dsh-* web packages
@@ -40,7 +40,7 @@ packages/
 | `packages/hub/github/` | `dsh-hub-github` | GitHub watch 集成                                                    |
 | `packages/session/*`   | `dsh-session-*`  | session optimize 与 snooze                                           |
 | `packages/web/*`       | `dsh-*`          | personal web layer、chrome tidy、PWA push、search                    |
-| `packages/shellout/*`  | `dsh-shellout*`  | shell 执行宿主、protocol、runner 和 test app                         |
+| `packages/shellout/*`  | `dsh-shellout*`  | shell 执行宿主、protocol、Rust controller/supervisor                 |
 
 `eng` 和 `research` bundle 在 session 迁移到 `standard` 后已移除；生产 profile 不再链接它们。
 

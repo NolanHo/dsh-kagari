@@ -68,6 +68,7 @@ async fn a_flaky_read_reconnects_at_the_same_offset() {
                 ssh: Some(vec![ssh.display().to_string()]),
                 root: Some(remote.display().to_string()),
                 cwd: None,
+                env: None,
             }),
             command: Some("sleep 0.3; printf retry-ok; printf err >&2; exit 5".into()),
             script: None,
@@ -75,6 +76,7 @@ async fn a_flaky_read_reconnects_at_the_same_offset() {
             cwd: None,
             timeout_ms: Some(5_000),
             tmux: false,
+            env: None,
         })
         .await
         .expect("run completes after reconnect");

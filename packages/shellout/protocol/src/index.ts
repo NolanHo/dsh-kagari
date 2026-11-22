@@ -8,8 +8,6 @@
  * @module dsh-shellout-protocol
  */
 
-import { createHash } from "node:crypto";
-
 /** Exact protocol revision this build speaks. A mismatch is fatal, never negotiated down. */
 export const PROTOCOL_VERSION = "2.0";
 
@@ -22,20 +20,15 @@ export type FrameKind = "req" | "res" | "err" | "evt";
 /** Requests the host sends to the runner. */
 export type RequestMethod =
   | "hello"
-  | "resolve"
-  | "exec"
-  | "readOutput"
-  | "readStream"
-  | "kill"
-  | "state"
   | "ping"
   | "drain"
   | "supRun"
+  | "supStart"
+  | "supRead"
+  | "supList"
+  | "supClaim"
   | "supKill"
   | "shutdown";
-
-/** Events the runner pushes to the host. */
-export type EventMethod = "settled" | "warn";
 
 /** One length-prefixed JSON envelope. `id` is 0 on events, which carry no request. */
 export interface Envelope<T = unknown> {
@@ -95,82 +88,8 @@ export interface RunnerDescriptor {
   readonly sandboxMode?: string;
 }
 
-/** Terminal facts for one execution. */
-export type ExecutionState = "running" | "exited" | "killed" | "lost";
-
-/** How much of each captured stream the runner retains and spills. */
-export interface CapturePolicy {
-  /** In-memory cap for stdout; overflow keeps the tail. */
-  readonly stdoutMaxBytes: number;
-  /** In-memory cap for stderr; overflow keeps the tail. */
-  readonly stderrMaxBytes: number;
-  /** Whole-stream cap for a spill file; a larger stream discards its spill. */
-  readonly spillMaxBytes: number;
-  /** Directory the runner links the completed capture into; it outlives the runner's state. */
-  readonly spillDir: string;
-}
-
-/**
- * One fully resolved execution crossing the wire: everything the runner needs
- * to exec, and nothing about harness policy.
- *
- * The host resolves the command into argv, the final environment, the deadline
- * policy and capture budgets; the runner owns process creation, supervision
- * and byte capture. No shell semantics, sandbox policy or output merging cross
- * this boundary.
- */
-export interface SpawnSpec {
-  /** Executable and arguments; `argv[0]` is the program. */
-  readonly argv: readonly string[];
-  /** Working directory for the child. */
-  readonly cwd: string;
-  /** Complete child environment, already scrubbed and merged by the host. */
-  readonly env: Record<string, string>;
-  /** Bytes written to the child's stdin before it closes; absent means no stdin. */
-  readonly stdin?: string;
-  /** Deadline in milliseconds; enforced by the runner. */
-  readonly timeoutMs: number;
-  /** What to do when the deadline expires. */
-  readonly onExpiry: "kill" | "none";
-  /** Termination grace between the first signal and SIGKILL. */
-  readonly graceMs: number;
-  /** Capture budgets for the two collected streams. */
-  readonly capture: CapturePolicy;
-}
-
-/** One captured stream an execution owns. */
+/** One captured stream. */
 export type StreamName = "stdout" | "stderr";
-
-/** Offset read result, matching the harness subprocess offset-read vocabulary. */
-export interface StreamRead {
-  /** Text captured from the requested offset. */
-  readonly text: string;
-  /**
-   * Whole-stream offset to resume from. Offsets count UTF-8 bytes, not UTF-16
-   * code units, so a stream containing non-ASCII text has shorter offsets than
-   * the decoded text is long.
-   */
-  readonly nextOffset: number;
-  /** True when the requested offset slid out of the retained window. */
-  readonly lossy: boolean;
-  /**
-   * Complete-stream file in the host's `spillDir`, when the capture is complete.
-   * It outlives the runner's state directory, so a reader may open it later.
-   */
-  readonly spillPath?: string;
-}
-
-/** Consuming delta read, matching the harness shell process read vocabulary. */
-export interface OutputRead {
-  /** Output produced since the previous consuming read. */
-  readonly delta: string;
-  /** True when truncation dropped unread bytes the delta cannot include. */
-  readonly lossy: boolean;
-  /** Complete stdout file, when truncation occurred and a safe path exists. */
-  readonly stdoutSpillPath?: string;
-  /** Complete stderr file, when truncation occurred and a safe path exists. */
-  readonly stderrSpillPath?: string;
-}
 
 /** `hello` request payload. */
 export interface HelloRequest {
@@ -178,28 +97,6 @@ export interface HelloRequest {
   readonly clientBuild: string;
   readonly bootId: string;
   readonly maxFrameBytes: number;
-}
-
-/**
- * One execution a runner still holds for a boot.
- *
- * The terminal facts travel with the handshake because a settlement announced
- * while no connection was subscribed is not repeated: a host that reconnects
- * after its execution settled learns the outcome from these fields.
- */
-export interface HeldExecution {
-  /** Execution identity. */
-  readonly executionId: string;
-  /** Current lifecycle state; anything but `running` is terminal. */
-  readonly state: ExecutionState;
-  /** Exit code once settled, else null. */
-  readonly exitCode?: number | null;
-  /** Terminating signal once settled, else null (name or POSIX number, as the runner reports it). */
-  readonly signal?: string | number | null;
-  /** Why the execution was terminated, when a party asked for it. */
-  readonly termination?: string | null;
-  /** Terminal note, including why a lost execution was lost. */
-  readonly detail?: string | null;
 }
 
 /** `hello` reply payload. */
@@ -210,9 +107,6 @@ export interface HelloResponse {
   readonly descriptor: RunnerDescriptor;
   readonly maxFrameBytes: number;
   readonly heartbeatMs: number;
-  readonly leaseTtlMs: number;
-  /** Executions of this boot the runner still holds, for reconnect reconciliation. */
-  readonly executions: readonly HeldExecution[];
 }
 
 /** One host entry passed to the service for per-command supervision. */
@@ -225,6 +119,8 @@ export interface SupHost {
   readonly root?: string;
   /** Default working directory on the target. */
   readonly cwd?: string;
+  /** Additional environment entries for this host. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** `supRun` request payload. */
@@ -245,6 +141,8 @@ export interface SupRunRequest {
   readonly timeoutMs: number;
   /** Use the tmux carrier. */
   readonly tmux?: boolean;
+  /** Extra environment entries, applied after the supervisor baseline. */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 /** `supRun` reply payload. */
@@ -274,28 +172,25 @@ export interface SupStartResponse {
   readonly timeoutMs: number;
 }
 
-/** `supRead` request payload: bytes since one caller-held cursor. */
+/** `supRead` request payload: one stream from one absolute byte offset. */
 export interface SupReadRequest {
   readonly runId: string;
-  readonly sinceOut?: number;
-  readonly sinceErr?: number;
-  readonly limitBytes?: number;
-  readonly waitMs?: number;
+  readonly stream: StreamName;
+  readonly offset: number;
+  /** `0` is a snapshot; positive values wait up to 180000 ms for bytes. */
+  readonly maxMs?: number;
 }
 
-/** `supRead` reply payload. */
+/** `supRead` reply payload; output bytes are base64 so invalid UTF-8 survives. */
 export interface SupReadResponse {
-  readonly state: string;
+  readonly nextOffset: number;
+  readonly dataBase64: string;
+  /** Complete rendered text when the controller could fit it in one page. */
+  readonly text?: string | null;
+  readonly settled: boolean;
   readonly exitCode: number | null;
   readonly signal: string | null;
   readonly timedOut: boolean;
-  readonly alive: boolean;
-  readonly pid: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly nextOut: number;
-  readonly nextErr: number;
-  readonly truncated: boolean;
 }
 
 /** `supList` request payload. */
@@ -351,42 +246,6 @@ export interface SupKillResponse {
   readonly killed: boolean;
 }
 
-/** `exec` request payload. `operationId` makes a retried spawn idempotent. */
-export interface ExecRequest {
-  readonly operationId: string;
-  readonly executionId: string;
-  readonly spec: SpawnSpec;
-  readonly specDigest: string;
-}
-
-/** `exec` reply payload. */
-export interface ExecResponse {
-  readonly executionId: string;
-}
-
-/** `readStream` request payload. */
-export interface ReadStreamRequest {
-  readonly executionId: string;
-  readonly stream: StreamName;
-  readonly offset: number;
-  /** Byte budget for this reply; the runner clamps it to its own frame cap. */
-  readonly limit: number;
-}
-
-/** `kill` reply payload. */
-export interface KillResponse {
-  /** True when a live execution received the termination request. */
-  readonly requested: boolean;
-}
-
-/** `state` reply payload. */
-export interface StateResponse {
-  readonly state: ExecutionState;
-  readonly exitCode: number | null;
-  readonly signal: string | null;
-  readonly sandbox?: Record<string, unknown>;
-}
-
 /** `ping` request payload: refreshes the boot lease. */
 export interface PingRequest {
   readonly bootId: string;
@@ -401,43 +260,6 @@ export interface DrainRequest {
 export interface DrainResponse {
   /** Executions still live when the drain returned. */
   readonly live: number;
-}
-
-/**
- * One notice attached to an execution.
- *
- * Reserved: a runner may inspect a command before executing it and report what
- * it observed. No runner emits notices today; the field and the `warn` event
- * exist so that interception can be added without a protocol change.
- */
-export interface RunnerNotice {
-  /** How the host should surface it. */
-  readonly severity: "info" | "warning";
-  /** Stable machine code. */
-  readonly code: string;
-  /** One human-readable line. */
-  readonly message: string;
-}
-
-/** `settled` event payload. */
-export interface SettledEvent {
-  readonly executionId: string;
-  readonly status: "exited" | "killed" | "failed";
-  readonly exitCode: number | null;
-  readonly signal: string | null;
-  /** Sandbox facts, when the runner confines (no runner does today). */
-  readonly sandbox?: Record<string, unknown>;
-  /** Human-readable terminal note, including the cause when the runner lost the execution. */
-  readonly detail?: string;
-  /** Reserved: notices produced while inspecting this execution (see {@link RunnerNotice}). */
-  readonly notices?: readonly RunnerNotice[];
-}
-
-/** `warn` event payload: a notice the runner raises outside settlement. Reserved. */
-export interface WarnEvent {
-  /** Execution the notice belongs to, when it belongs to one. */
-  readonly executionId?: string;
-  readonly notice: RunnerNotice;
 }
 
 /**
@@ -544,28 +366,4 @@ function decodeBody(body: Buffer): Envelope {
     method: envelope.method,
     payload: envelope.payload,
   };
-}
-
-/**
- * Stable digest of an execution spec, used to make a retried `exec` idempotent
- * without re-sending the payload for comparison.
- * @param spec - the resolved execution spec.
- * @returns a stable hex digest that changes whenever the spec changes.
- */
-export function specDigest(spec: SpawnSpec): string {
-  return createHash("sha256").update(canonicalJson(spec)).digest("hex");
-}
-
-/**
- * Serialize a value with object keys sorted, so equal specs digest equally.
- * @param value - JSON-compatible value.
- * @returns the canonical JSON text.
- */
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entry]) => entry !== undefined)
-    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(",")}}`;
 }

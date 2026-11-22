@@ -11,7 +11,7 @@
 //! Five positional-only verbs, zero flags:
 //!
 //! ```text
-//! sup start  <name> <cwd> <deadline_ms> [arg...]   stdin = script bytes
+//! sup start  <name> <cwd> <deadline_ms> [arg...]   stdin = v1 script or v2 env+script
 //! sup list   [name]
 //! sup read   <name> <stdout|stderr> <offset> <limit> [max_ms]
 //! sup kill   <name>
@@ -66,7 +66,7 @@ pub const USAGE: i32 = 1;
 pub const NO_JOB: i32 = 2;
 pub const CONFLICT: i32 = 3;
 pub const IO_ERROR: i32 = 4;
-/// `read` reached `max_ms` or `limit` while the job was still running.
+/// `read` returned a progress slice, or reached `max_ms`/`limit`, while the job was still running.
 pub const READ_MORE: i32 = 10;
 
 /// Resolved execution-plane root and its `jobs` directory.  There is

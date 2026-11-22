@@ -1,10 +1,10 @@
 # DSH-shellout — Specification
 
-Status: historical (superseded by execution-plane.md on 2026-11-20)
+Status: historical (superseded by execution-plane.md on 2026-11-20; local seam removed 2026-11-21)
 
-This file is the contract written on 2026-10-24 for the 0.2 shell path. It is kept for the parts that still describe something real: the problem the plane was built for (§1), the goals that still hold (§2), the host seam contract (§5.1, §5.2), the frame format that still carries the controller socket (§5.3), the local mirror (§5.4), the security rules (§5.6), and the behaviour table (§6). Paths, flags, the supervisor verbs, failure phases and restart rules live only in [execution-plane.md](execution-plane.md).
+This file is the contract written on 2026-10-24 for the 0.2 shell path. Its host-seam, local-mirror, `exec`, and settlement sections describe a removed path and are not current contracts. The problem statement, isolation goal, frame format, and security assumptions remain useful background.
 
-The transport this contract describes, the boot handshake that went with it, and the composition-row switch that enabled it were removed on 2026-11-20. The plane now forwards one `supRun` per host command to one supervisor process, and the local `exec` path it keeps is summarized in [execution-plane.md](execution-plane.md) under "Local compatibility".
+The transport this contract describes, the boot handshake that went with it, the composition-row switch, the local `ctx.shell` compatibility path, and the `exec`/`readStream` methods were removed. Current paths, flags, the supervisor verbs, environment/streaming methods, failure phases and restart rules live only in [execution-plane.md](execution-plane.md).
 
 ---
 

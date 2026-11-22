@@ -68,7 +68,6 @@ async function harness() {
   const runnerProcess = await startRunner(root);
   await mountPlugin(ctx, {
     socketPath: join(root, "control.sock"),
-    fallback: "local",
     hosts: {
       "test-host": { target: "fake", ssh: [fakeRemote], root: join(root, "remote") },
     },

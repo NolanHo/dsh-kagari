@@ -4,15 +4,15 @@ kagari 调度 preset、AgentPort 和个人 DSH 扩展包的私有 pnpm workspace
 
 ## 包
 
-| Family            | 目录                                                 | 包                                                                                     |
-| ----------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)       | `dsh-kagari`                                                                           |
-| Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                                                        |
-| Search backends   | `packages/web/search`                                | `dsh-web-search`                                                                       |
-| Inbox             | `packages/hub/*`                                     | `dsh-hub`, `dsh-hub-github`                                                            |
-| Session           | `packages/session/*`                                 | `dsh-session-optimize`, `dsh-session-snooze`                                           |
-| Web UI            | `packages/web/*`                                     | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`                                  |
-| Shellout runner   | `packages/shellout/*`                                | `dsh-shellout`, `dsh-shellout-protocol`, `dsh-shellout-runner`, `dsh-shellout-testapp` |
+| Family            | 目录                                                 | 包                                                    |
+| ----------------- | ---------------------------------------------------- | ----------------------------------------------------- |
+| KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)       | `dsh-kagari`                                          |
+| Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                       |
+| Search backends   | `packages/web/search`                                | `dsh-web-search`                                      |
+| Inbox             | `packages/hub/*`                                     | `dsh-hub`, `dsh-hub-github`                           |
+| Session           | `packages/session/*`                                 | `dsh-session-optimize`, `dsh-session-snooze`          |
+| Web UI            | `packages/web/*`                                     | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push` |
+| Shellout runner   | `packages/shellout/*`                                | `dsh-shellout`, `dsh-shellout-protocol`               |
 
 每个包都有自己的 README、license、测试和 `cordis.patch.yml`。2026-11-17 的整合把 hub session producer 并入 hub 包、把三个 search provider 合并为 `dsh-web-search`、把 personal web layer 合并为 `dsh-web-personal`；旧包名不再安装。
 

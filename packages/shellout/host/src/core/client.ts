@@ -1,11 +1,9 @@
 /**
  * Host-side socket client: one connection to the runner, framed requests,
- * replies, and settlement events.
+ * and replies.
  *
  * The client owns the boot id. A dropped connection is retried; a reconnect
- * re-handshakes with the same boot id, which the runner answers with the
- * executions that boot still holds, so live work continues rather than being
- * re-created.
+ * re-handshakes with the same boot id.
  *
  * @module dsh-shellout/core/client
  */
@@ -22,7 +20,6 @@ import {
   type Envelope,
   type HelloResponse,
   type RunnerDescriptor,
-  type SettledEvent,
   type WireError,
   type WireErrorCode,
 } from "dsh-shellout-protocol";
@@ -47,7 +44,7 @@ export interface ClientOptions {
   readonly transport?: TransportOptions;
   /** Runner socket path; ignored when `transport` is given. */
   readonly socketPath?: string;
-  /** Identity for this host boot; executions are owned by it. */
+  /** Identity for this host boot; used by the handshake. */
   readonly bootId: string;
   /** Build label sent at handshake. */
   readonly clientBuild?: string;
@@ -62,9 +59,8 @@ export interface ClientOptions {
 /**
  * Bound a handshake.
  *
- * `connectTimeoutMs` used to cover only the spawn event, so a blackholed host —
- * or a remote bootstrap that pushes three megabytes first — left `connect`
- * pending forever and the caller's fallback unreachable.
+ * `connectTimeoutMs` used to cover only the spawn event, so a blackholed host
+ * left `connect` pending forever.
  *
  * @param handshake - the in-flight handshake.
  * @param timeoutMs - how long the whole exchange may take.
@@ -106,11 +102,9 @@ export class ShelloutClient {
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void }
   >();
-  private readonly eventListeners = new Set<(event: SettledEvent) => void>();
   private readonly closeListeners = new Set<() => void>();
   private readonly disconnectListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<() => void>();
-  private latest: HelloResponse;
   private heartbeat: NodeJS.Timeout | undefined;
   private closed = false;
   private current: Duplex;
@@ -123,7 +117,6 @@ export class ShelloutClient {
     private readonly handshake: HelloResponse,
   ) {
     this.current = socket;
-    this.latest = handshake;
     this.attach(socket);
     this.heartbeat = setInterval(() => {
       void this.ping();
@@ -163,16 +156,6 @@ export class ShelloutClient {
     return client;
   }
 
-  /** Executions the runner held for this boot at the most recent handshake. */
-  get executions(): HelloResponse["executions"] {
-    return this.latest.executions;
-  }
-
-  /** Heartbeat and lease facts answered by the runner. */
-  get lease(): { heartbeatMs: number; leaseTtlMs: number } {
-    return { heartbeatMs: this.handshake.heartbeatMs, leaseTtlMs: this.handshake.leaseTtlMs };
-  }
-
   /** True while the socket is usable. */
   get connected(): boolean {
     return !this.closed && !this.current.destroyed;
@@ -205,18 +188,6 @@ export class ShelloutClient {
         reject(toRpcError(error));
       }
     });
-  }
-
-  /**
-   * Subscribe to settlement events.
-   * @param listener - called once per settled execution.
-   * @returns a disposer.
-   */
-  onSettled(listener: (event: SettledEvent) => void): () => void {
-    this.eventListeners.add(listener);
-    return () => {
-      this.eventListeners.delete(listener);
-    };
   }
 
   /**
@@ -295,12 +266,7 @@ export class ShelloutClient {
   }
 
   private dispatch(frame: Envelope): void {
-    if (frame.kind === "evt") {
-      if (frame.method === "settled") {
-        for (const listener of this.eventListeners) listener(frame.payload as SettledEvent);
-      }
-      return;
-    }
+    if (frame.kind === "evt") return;
     const waiter = this.pending.get(frame.id);
     if (waiter === undefined) return;
     this.pending.delete(frame.id);
@@ -338,7 +304,7 @@ export class ShelloutClient {
       });
       // Same rule as the first connect: a transport that already started must
       // not survive a failed handshake, or each retry leaks another session.
-      const { hello, trailing } = await withDeadline(
+      const { trailing } = await withDeadline(
         handshakeOn(socket, this.options),
         this.options.connectTimeoutMs ?? 5_000,
         socket,
@@ -348,7 +314,6 @@ export class ShelloutClient {
           ? error
           : new ShelloutRpcError("protocol", error.message);
       });
-      this.latest = hello;
       this.current = socket;
       this.attach(socket);
       // The runner replays this boot's retained settlements on this connection,
@@ -398,10 +363,9 @@ interface Handshake {
 /**
  * Perform the handshake on a fresh socket.
  *
- * The runner writes this boot's retained settlement replays right behind the
- * reply. The socket is left paused after the reply so those bytes stay buffered
- * until the caller has attached its handler and dispatched `trailing`: handshake
- * frames are never dropped in the gap between the two.
+ * The socket is left paused after the reply so any bytes that followed stay
+ * buffered until the caller has attached its handler and dispatched `trailing`:
+ * handshake frames are never dropped in the gap between the two.
  * @param socket - connected socket.
  * @param options - boot identity and build label.
  * @returns the runner's hello reply and the frames behind it.

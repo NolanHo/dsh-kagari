@@ -4,16 +4,14 @@ import {
   FrameDecoder,
   ProtocolError,
   encodeFrame,
-  specDigest,
   type Envelope,
-  type SpawnSpec,
 } from "../src/index.ts";
 
 const request: Envelope = {
   id: 7,
   kind: "req",
-  method: "exec",
-  payload: { executionId: "x" },
+  method: "supStart",
+  payload: { runId: "x" },
 };
 
 describe("framing", () => {
@@ -74,45 +72,40 @@ describe("framing", () => {
   });
 });
 
-describe("specDigest", () => {
-  const base: SpawnSpec = {
-    argv: ["bash", "-c", "echo hi"],
-    cwd: "/tmp",
-    env: { PATH: "/usr/bin:/bin" },
-    timeoutMs: 1_000,
-    onExpiry: "kill",
-    graceMs: 3_000,
-    capture: {
-      stdoutMaxBytes: 4_096,
-      stderrMaxBytes: 4_096,
-      spillMaxBytes: 1_048_576,
-      spillDir: "/tmp",
-    },
-  };
-
-  it("is stable across key order", () => {
-    const reordered: SpawnSpec = {
-      capture: {
-        spillDir: "/tmp",
-        spillMaxBytes: 1_048_576,
-        stderrMaxBytes: 4_096,
-        stdoutMaxBytes: 4_096,
+describe("sup streaming frames", () => {
+  it("parses supStart and supRead replies with the existing envelope", () => {
+    const replies: Envelope[] = [
+      {
+        id: 11,
+        kind: "res",
+        method: "supStart",
+        payload: { runId: "run-1" },
       },
-      graceMs: 3_000,
-      onExpiry: "kill",
-      timeoutMs: 1_000,
-      env: { PATH: "/usr/bin:/bin" },
-      cwd: "/tmp",
-      argv: ["bash", "-c", "echo hi"],
-    };
-    expect(specDigest(reordered)).toBe(specDigest(base));
-  });
-
-  it("changes when the spec changes", () => {
-    expect(specDigest({ ...base, argv: ["bash", "-c", "echo bye"] })).not.toBe(specDigest(base));
-  });
-
-  it("ignores undefined optional fields", () => {
-    expect(specDigest({ ...base, stdin: undefined })).toBe(specDigest(base));
+      {
+        id: 12,
+        kind: "res",
+        method: "supRead",
+        payload: {
+          nextOffset: 6,
+          dataBase64: Buffer.from("hello\n").toString("base64"),
+          settled: false,
+          exitCode: null,
+          signal: null,
+          timedOut: false,
+        },
+      },
+    ];
+    // Fixed pre-change envelope bytes: compatibility is proven without
+    // re-encoding through the codec under test.
+    const bodies = replies.map((reply) => Buffer.from(JSON.stringify(reply), "utf8"));
+    const frameBytes = bodies.map((body) => {
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.byteLength, 0);
+      return Buffer.concat([header, body]);
+    });
+    const decoder = new FrameDecoder();
+    const frames = decoder.push(Buffer.concat(frameBytes));
+    expect(frames).toEqual(replies);
+    expect(frames[1]!.payload).toMatchObject({ nextOffset: 6, settled: false });
   });
 });

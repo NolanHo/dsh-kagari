@@ -312,7 +312,7 @@ fn shebang_interpreter(cmd: &Path) -> Option<String> {
 fn describe_exec_error(record: &[u8], cmd: &Path) -> String {
     let text = String::from_utf8_lossy(record);
     let mut parts = text.trim().splitn(2, '\t');
-    let kind = parts.next().unwrap_or("exec");
+    let kind = parts.next().unwrap_or("launch");
     let detail = parts.next().unwrap_or("");
     match kind {
         "enoent" => {
@@ -364,7 +364,7 @@ unsafe fn exec_command(spec: &ExecSpec, exec_status: RawFd) -> ! {
         let interpreter = shebang_interpreter(Path::new(&*cmd)).unwrap_or_else(|| cmd.to_string());
         ("eacces", interpreter)
     } else {
-        ("exec", format!("errno {errno}"))
+        ("launch", format!("errno {errno}"))
     };
     let record = format!("{kind}\t{detail}\0");
     unsafe {
@@ -403,6 +403,16 @@ fn baseline_environment(name: &str) {
                 CString::new(value).unwrap().as_ptr(),
                 1,
             );
+        }
+    }
+}
+
+/// Apply the caller's environment after the baseline, with block values
+/// overriding baseline defaults. `DSH_JOB_ID` is already filtered out.
+fn apply_environment(environment: &[(CString, CString)]) {
+    for (key, value) in environment {
+        unsafe {
+            libc::setenv(key.as_ptr(), value.as_ptr(), 1);
         }
     }
 }
@@ -455,6 +465,7 @@ pub unsafe fn run_supervisor(
     jobdir: &Path,
     name: &str,
     spec: &ExecSpec,
+    environment: &[(CString, CString)],
     deadline_ms: u64,
     ready: RawFd,
     exec_read: RawFd,
@@ -537,6 +548,7 @@ pub unsafe fn run_supervisor(
             close_fd(exec_read);
             close_fd(ready);
             baseline_environment(name);
+            apply_environment(environment);
             exec_command(spec, exec_write);
         }
     }

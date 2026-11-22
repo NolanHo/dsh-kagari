@@ -38,9 +38,6 @@ const DONE_STATES = new Set(["exited", "killed", "lost"]);
  */
 const POLL_WAIT_MS = 15_000;
 
-/** Byte budget per stream per poll. */
-const READ_LIMIT = 64 * 1024;
-
 /** Human byte size for the progress line. */
 function bytes(value) {
   if (value < 1024) return `${value} B`;
@@ -56,14 +53,33 @@ function elapsed(ms) {
 }
 
 /** Outcome facts for one finished run. */
-function outcome(row) {
-  return {
-    status: row.state === "killed" ? "killed" : "completed",
-    detail:
-      row.exitCode === null || row.exitCode === undefined
-        ? `signal ${row.signal ?? "unknown"}`
-        : `exit code: ${row.exitCode}`,
-  };
+function outcome(facts) {
+  if (facts.signal !== null && facts.signal !== undefined) {
+    return { status: "killed", detail: `signal ${facts.signal}` };
+  }
+  if (facts.timedOut === true) {
+    return { status: "completed", detail: "timed out on the host" };
+  }
+  if (facts.exitCode === null || facts.exitCode === undefined) {
+    return { status: "failed", detail: "run settled without exit facts" };
+  }
+  return { status: "completed", detail: `exit code: ${facts.exitCode}` };
+}
+
+/** Drain one terminal stream from the controller's durable job bytes. */
+async function readWhole(hosts, runId, stream) {
+  let offset = 0;
+  const chunks = [];
+  let facts;
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    facts = await hosts.readRun({ runId, stream, offset, maxMs: 0 });
+    chunks.push(Buffer.from(facts.dataBase64 ?? "", "base64"));
+    offset = facts.nextOffset;
+    if (facts.settled) {
+      return { text: Buffer.concat(chunks).toString("utf8"), facts };
+    }
+  }
+  throw new Error(`adopted run ${runId} did not settle while reading ${stream}`);
 }
 
 /**
@@ -74,14 +90,20 @@ function outcome(row) {
  */
 function adopt(ctx, hosts, owner, row) {
   const streams = { stdout: "", stderr: "" };
+  const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   const readStream = (from, channel) => ({
     text: streams[channel].slice(from),
     nextOffset: streams[channel].length,
     lossy: false,
   });
+  const append = (channel, part) => {
+    const bytesPart = Buffer.from(part.dataBase64 ?? "", "base64");
+    streams[channel] += decoders[channel].decode(bytesPart, { stream: !part.settled });
+    if (part.settled) streams[channel] += decoders[channel].decode();
+  };
 
   if (DONE_STATES.has(row.state)) {
-    // Already over: settle at once with the controller's cached streams.
+    // Already over: settle at once with the controller's durable streams.
     const startedAt = Date.now();
     return ctx.jobs.start({
       kind: "shell",
@@ -94,18 +116,16 @@ function adopt(ctx, hosts, owner, row) {
       run: (job) => {
         const done = (async () => {
           try {
-            const read = await hosts.readRun({ runId: row.id, sinceOut: 0, sinceErr: 0 });
-            streams.stdout = read.stdout;
-            streams.stderr = read.stderr;
+            const [out, err] = await Promise.all([
+              readWhole(hosts, row.id, "stdout"),
+              readWhole(hosts, row.id, "stderr"),
+            ]);
+            streams.stdout = out.text;
+            streams.stderr = err.text;
             job.updateProgress(
               `settled ${elapsed(Date.now() - startedAt)} · ${bytes(streams.stdout.length)}`,
             );
-            return outcome({
-              ...row,
-              state: read.state,
-              exitCode: read.exitCode,
-              signal: read.signal,
-            });
+            return outcome(out.facts);
           } catch (error) {
             return {
               status: "failed",
@@ -133,42 +153,40 @@ function adopt(ctx, hosts, owner, row) {
       const done = (async () => {
         let sinceOut = 0;
         let sinceErr = 0;
+        let settledOut = false;
+        let settledErr = false;
         for (;;) {
           if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
-          let step;
+          let out;
+          let err;
           try {
-            step = await hosts.readRun({
+            out = await hosts.readRun({
               runId: row.id,
-              sinceOut,
-              sinceErr,
-              limitBytes: READ_LIMIT,
-              waitMs: POLL_WAIT_MS,
+              stream: "stdout",
+              offset: sinceOut,
+              maxMs: POLL_WAIT_MS,
+            });
+            err = await hosts.readRun({
+              runId: row.id,
+              stream: "stderr",
+              offset: sinceErr,
+              maxMs: POLL_WAIT_MS,
             });
           } catch {
             await new Promise((resolve) => setTimeout(resolve, 2_000));
             continue;
           }
-          const fresh = step.stdout !== "" || step.stderr !== "";
-          streams.stdout += step.stdout;
-          streams.stderr += step.stderr;
-          sinceOut = step.nextOut;
-          sinceErr = step.nextErr;
-          if (!fresh) {
-            // A read that returns no bytes and no terminal state would spin;
-            // the controller normally blocks for `waitMs`, so this only fires
-            // when it cannot.
-            await new Promise((resolve) => setTimeout(resolve, 1_000));
-          }
-          const pid = step.pid === null ? "" : ` · pid ${step.pid}`;
+          append("stdout", out);
+          append("stderr", err);
+          sinceOut = out.nextOffset;
+          sinceErr = err.nextOffset;
+          settledOut ||= out.settled;
+          settledErr ||= err.settled;
           job.updateProgress(
-            `adopted, running ${elapsed(Date.now() - startedAt)} · ${bytes(streams.stdout.length + streams.stderr.length)}${pid}`,
+            `adopted, running ${elapsed(Date.now() - startedAt)} · ${bytes(streams.stdout.length + streams.stderr.length)}`,
           );
-          if (DONE_STATES.has(step.state)) {
-            return outcome(
-              step.state === "killed"
-                ? { ...row, state: "killed" }
-                : { ...row, state: step.state, ...step },
-            );
+          if (settledOut && settledErr) {
+            return outcome(out.settled ? out : err);
           }
         }
       })();
