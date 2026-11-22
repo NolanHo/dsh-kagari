@@ -217,7 +217,17 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 ```
 
-`tsconfig.json` 的 `include` 是一份**渐进清单**：目前只有 `presets/kagari/plugins/lib/subagents.js`。迁移一个文件的步骤是——补 JSDoc 类型 → 把路径加进 `include` → `typecheck` 干净 → 在同一个改动里提交。新写的共享 helper 一律先进清单。
+`tsconfig.json` 的 `include` 是一份**渐进清单**，当前纳入 `plugins/lib/` 下的 `subagents.js`、`delegation.js`、`state.js`。迁移一个文件的步骤是——补 JSDoc 类型 → 把路径加进 `include` → `typecheck` 干净 → 在同一个改动里提交。新写的共享 helper 一律先进清单。
+
+剩下的 `lib/*.js` 各自卡在什么上（按代价排序，谁有需要谁推一格）：
+
+| 文件                                                       | 卡点                                                                                                                              |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `brief.js`、`child-log.js`、`activity.js`、`scan-index.js` | 事件对象没有类型：要先把「会话事件」的窄形状（`type`/`seq`/`data`）落成 `@typedef`，四个文件共用                                  |
+| `name.js`                                                  | 用到 `Buffer` 与 `AbortSignal`：要么引入 `@types/node`（会连带要求给宿主服务写形状），要么改用 `TextEncoder` 与结构化 signal 类型 |
+| `duration.js`、`sections.js`、`review-children.js`         | 未逐一评估，估计只需参数 JSDoc                                                                                                    |
+
+插件本体（`plugins/*/index.js`）尚未纳入：它们依赖宿主注入的 `ctx`，需要先有一份宿主服务的窄接口描述，否则一半字段是 `any`，检查等于没做。
 
 `type: "module"` + `NodeNext`，`strict: true`，`noEmit: true`。`lib` 只列 `ES2022`、`types` 为空：preset 跑在宿主注入的全局对象上，不引用 Node 类型；需要 `AbortSignal` 之类时用结构化 `@typedef` 描述形状，而不是引入 `@types/node`。
 

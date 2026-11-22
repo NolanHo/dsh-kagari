@@ -20,7 +20,7 @@ export function getWaitByDefault() {
 /**
  * Set the documented default posture. The config loader rejects non-booleans;
  * this guard keeps a programmatic caller from silently changing the advice.
- * @param value - `true` advises waiting when no independent work remains.
+ * @param {unknown} value - `true` advises waiting when no independent work remains.
  */
 export function setWaitByDefault(value) {
   if (typeof value !== 'boolean') {
