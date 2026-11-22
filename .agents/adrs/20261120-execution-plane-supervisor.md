@@ -43,7 +43,8 @@ fallback, or serves `exec`/`readStream`. The controller keeps only the `shell` t
 supervisor plane:
 
 - `sup start` carries an optional v2 environment block in stdin and applies it after the fixed
-  baseline; `list` advertises `#fmt\t2`, and `jobs/<name>/env` is 0600.
+  baseline; `list` advertises `#fmt\t2`, and `jobs/<name>/env` is 0600. The tmux carrier
+  exports the same caller entries before its command.
 - `supStart`/`supRead` expose one stream at an absolute byte offset as base64, with explicit
   `settled` facts and a 180000 ms wait cap. `supRun` is their start-plus-drain implementation.
 - `registry`, `exec`, `shim`, `capture`, `inspect`, the `executions` table, the settlement
