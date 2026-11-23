@@ -40,8 +40,42 @@ function harness(options = {}) {
       handle.terminated = true;
     },
   };
+  const runStarts = [];
+  const runWrites = [];
+  const runKills = [];
   const ctx = {
     effect: () => {},
+    // The local subprocess is the fallback carrier, so the default harness has
+    // no shellout service; a test that wants the pty path passes `hosts: true`.
+    shelloutHosts:
+      options.hosts !== true
+        ? undefined
+        : {
+            async startRun(request) {
+              runStarts.push(request);
+              return {
+                runId: "run-1",
+                state: "running",
+                carrier: "sup",
+                tmux: false,
+                timeoutMs: 0,
+              };
+            },
+            async readRun() {
+              return { nextOffset: 0, dataBase64: "", settled: false };
+            },
+            async writeRun(request) {
+              runWrites.push(request);
+              return Buffer.from(request.dataBase64, "base64").length;
+            },
+            async listRuns() {
+              return [{ id: "run-1", state: "exited", exitCode: 0 }];
+            },
+            async killRun(runId) {
+              runKills.push(runId);
+              return true;
+            },
+          },
     tools: {
       register(definition) {
         tools.set(definition.name, definition);
@@ -65,7 +99,7 @@ function harness(options = {}) {
     },
   };
   apply(ctx);
-  return { tools, started, jobs, written, handle };
+  return { tools, started, jobs, written, handle, runStarts, runWrites, runKills };
 }
 
 test("spawns a command with piped stdin and registers a job", async () => {
@@ -129,4 +163,41 @@ test("input rejects a job that has no stdin", async () => {
 test("an empty command is rejected by name", async () => {
   const h = harness();
   await assert.rejects(h.tools.get("job_spawn").execute({ command: "  " }, exec()), /job_spawn/);
+});
+
+test("with shellout mounted, job_spawn starts a pty run instead of a local child", async () => {
+  const h = harness({ hosts: true });
+  const out = await h.tools
+    .get("job_spawn")
+    .execute({ command: "python3 -i", workdir: "/w" }, exec());
+  assert.equal(out.jobId, "job-1");
+  assert.equal(h.started.length, 0, "no local subprocess when shellout is available");
+  assert.equal(h.runStarts[0].pty, true);
+  assert.equal(h.runStarts[0].command, "python3 -i");
+  // Input follows the run, not a local handle.
+  await h.tools.get("job_input").execute({ job_id: "job-1", text: "print(1)" }, exec());
+  const written = Buffer.from(h.runWrites[0].dataBase64, "base64").toString("utf8");
+  assert.equal(written, "print(1)");
+});
+
+test("close on a pty run sends Ctrl-D instead of closing a stream", async () => {
+  const h = harness({ hosts: true });
+  await h.tools.get("job_spawn").execute({ command: "cat" }, exec());
+  await h.tools.get("job_input").execute({ job_id: "job-1", text: "", close: true }, exec());
+  const written = Buffer.from(h.runWrites[0].dataBase64, "base64").toString("utf8");
+  assert.equal(written, "\u0004");
+});
+
+test("a host alias needs the shellout service", async () => {
+  const h = harness();
+  await assert.rejects(
+    h.tools.get("job_spawn").execute({ command: "cat", host: "prod" }, exec()),
+    /mount dsh-shellout/,
+  );
+});
+
+test("without shellout the local subprocess carrier still works", async () => {
+  const h = harness();
+  await h.tools.get("job_spawn").execute({ command: "cat" }, exec());
+  assert.equal(h.started.length, 1, "local fallback spawns a child");
 });

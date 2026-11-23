@@ -141,6 +141,14 @@ export interface SupRunRequest {
   readonly timeoutMs: number;
   /** Use the tmux carrier. */
   readonly tmux?: boolean;
+  /**
+   * Start the command on a terminal instead of pipes.
+   *
+   * A pty is what makes a run interactive: `supWrite` reaches the program,
+   * Ctrl-C and Ctrl-D work, and output carries the terminal's echo. stdout and
+   * stderr merge in this mode, and `stderr` stays empty.
+   */
+  readonly pty?: boolean;
   /** Extra environment entries, applied after the supervisor baseline. */
   readonly env?: Readonly<Record<string, string>>;
 }
@@ -191,6 +199,31 @@ export interface SupReadResponse {
   readonly exitCode: number | null;
   readonly signal: string | null;
   readonly timedOut: boolean;
+}
+
+/** `supWrite` request payload: bytes for a pty run's control channel. */
+export interface SupWriteRequest {
+  readonly runId: string;
+  /** Input bytes, base64 so arbitrary keystrokes survive the wire. */
+  readonly dataBase64: string;
+}
+
+/** `supWrite` reply payload. */
+export interface SupWriteResponse {
+  readonly written: number;
+}
+
+/** `supResize` request payload: the terminal size a pty run should adopt. */
+export interface SupResizeRequest {
+  readonly runId: string;
+  readonly cols: number;
+  readonly rows: number;
+}
+
+/** `supResize` reply payload. */
+export interface SupResizeResponse {
+  readonly cols: number;
+  readonly rows: number;
 }
 
 /** `supList` request payload. */

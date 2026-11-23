@@ -22,6 +22,10 @@ import type {
   SupRunResponse,
   SupRunRow,
   SupStartRequest,
+  SupResizeRequest,
+  SupResizeResponse,
+  SupWriteRequest,
+  SupWriteResponse,
   SupStartResponse,
 } from "dsh-shellout-protocol";
 import type { SupHost } from "dsh-shellout-protocol";
@@ -174,6 +178,7 @@ export class ShelloutHosts {
       ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
       timeoutMs: request.timeoutMs,
       ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
+      ...(request.pty === undefined ? {} : { pty: request.pty }),
     };
     return await client.request<SupRunResponse>("supRun", payload);
   }
@@ -209,6 +214,7 @@ export class ShelloutHosts {
       ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
       timeoutMs: request.timeoutMs,
       ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
+      ...(request.pty === undefined ? {} : { pty: request.pty }),
       ...(meta.owner === undefined ? {} : { owner: meta.owner }),
       ...(meta.jobRef === undefined ? {} : { jobRef: meta.jobRef }),
     };
@@ -226,6 +232,36 @@ export class ShelloutHosts {
       throw new Error("shellout: the host execution service is not connected");
     }
     return await client.request<SupReadResponse>("supRead", request);
+  }
+
+  /**
+   * Deliver input to a pty run.
+   *
+   * The run holds the control channel for its lifetime, so a caller's
+   * disconnect is not the program's end of input.
+   * @param request - run id plus the bytes, base64 encoded.
+   * @returns how many bytes were written.
+   */
+  async writeRun(request: SupWriteRequest): Promise<number> {
+    const client = this.supClient;
+    if (client === undefined) {
+      throw new Error("shellout: the host execution service is not connected");
+    }
+    const reply = await client.request<SupWriteResponse>("supWrite", request);
+    return reply.written;
+  }
+
+  /**
+   * Set a pty run's terminal size.
+   * @param request - run id plus columns and rows.
+   * @returns the size the controller recorded.
+   */
+  async resizeRun(request: SupResizeRequest): Promise<SupResizeResponse> {
+    const client = this.supClient;
+    if (client === undefined) {
+      throw new Error("shellout: the host execution service is not connected");
+    }
+    return await client.request<SupResizeResponse>("supResize", request);
   }
 
   /**
