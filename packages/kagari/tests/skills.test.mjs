@@ -11,6 +11,7 @@ import {
   skillsDir,
   splitFrontmatter,
 } from "../presets/kagari/plugins/skills/index.js";
+import { constitutionText } from "../presets/kagari/plugins/constitution/index.js";
 
 test("splits frontmatter from the body and leaves the body verbatim", () => {
   const { data, body } = splitFrontmatter('---\nname: demo\ndescription: "a demo"\n---\n# Title\n');
@@ -62,6 +63,37 @@ test("the provider lists a candidate without the body and loads it on demand", a
   const loaded = await provider.get(devSop, { cwd: "/tmp" });
   assert.ok(loaded.content.includes("Dev SOP"));
   assert.ok(!loaded.content.startsWith("---"), "frontmatter is not part of the body");
+});
+
+test("a bundled skill is portable: no owner repository or host path", async () => {
+  for (const skill of await listSkills()) {
+    assert.doesNotMatch(
+      skill.body,
+      /nolanho-harness|~\/\.dsh/,
+      `${skill.name} names a deployment instead of the bundle`,
+    );
+    assert.doesNotMatch(
+      skill.body,
+      /(?:^|[\s`(])\/(?:root|home|data)\//m,
+      `${skill.name} carries an absolute host path`,
+    );
+  }
+});
+
+test("every constitution section a bundled skill points at exists", async () => {
+  const headings = new Set(
+    [...constitutionText().matchAll(/^#{2,3} (.+)$/gm)].map((match) =>
+      match[1].trim().toLowerCase(),
+    ),
+  );
+  for (const skill of await listSkills()) {
+    for (const [, section] of skill.body.matchAll(/`### ([^`]+)`/g)) {
+      assert.ok(
+        headings.has(section.trim().toLowerCase()),
+        `${skill.name} points at a missing constitution section: ### ${section}`,
+      );
+    }
+  }
 });
 
 test("a skill directory without frontmatter is ignored rather than half-listed", async () => {

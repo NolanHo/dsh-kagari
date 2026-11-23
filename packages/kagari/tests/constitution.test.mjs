@@ -12,6 +12,7 @@ import {
   apply as applyDiscipline,
   disciplineText,
 } from "../presets/kagari/plugins/discipline/index.js";
+import { skillsDir } from "../presets/kagari/plugins/skills/index.js";
 import { SECTION_ORDER } from "../presets/kagari/plugins/lib/sections.js";
 import { findSibling } from "./paths.mjs";
 
@@ -135,6 +136,13 @@ test("every section carries its load-bearing rule", () => {
       /questions never reach the user verbatim/i,
       /Choose the carrier before writing a prompt/i,
       /Review is a separate carrier by construction/i,
+      // The review gate's criteria are the constitution's alone.
+      /cannot be undone by one command/i,
+      /two axes, two corpora/i,
+      /union of blocking and should-fix findings/i,
+      /strictest verdict/i,
+      /single-model twin/i,
+      /never reported as the gate passed/i,
     ],
     "Language and expression": [
       /Reply in Chinese by default/i,
@@ -202,19 +210,31 @@ test("routes each trigger to its skill, one row per pair", () => {
   });
 });
 
-test(
-  "routes only to skills the sibling harness actually ships",
-  { skip: !existsSync(findSibling("nolanho-harness")) },
-  () => {
-    const skillsRoot = join(findSibling("nolanho-harness"), "skills");
-    for (const skill of routedSkills(text)) {
-      assert.ok(
-        existsSync(join(skillsRoot, skill, "SKILL.md")),
-        `routing table names an unknown skill: ${skill}`,
-      );
-    }
-  },
-);
+test("the review gate keeps one home and the schedule points at it", () => {
+  const discipline = disciplineText(false).replace(/\s+/g, " ");
+  assert.match(discipline, /constitution's `### Review gate`/, "the schedule must name the home");
+  assert.doesNotMatch(
+    discipline,
+    /disagreement is a finding|two independent reviews, not one/i,
+    "the gate's criteria moved back into the schedule",
+  );
+});
+
+test("routes to skills the deployment resolves, bundled first", (t) => {
+  assert.ok(
+    existsSync(join(skillsDir, "dev-sop", "SKILL.md")),
+    "the bundle is dev-sop's source of truth",
+  );
+  const harness = findSibling("nolanho-harness");
+  if (!existsSync(harness)) return t.skip("the sibling harness is not checked out");
+  for (const skill of routedSkills(text)) {
+    if (existsSync(join(skillsDir, skill, "SKILL.md"))) continue;
+    assert.ok(
+      existsSync(join(harness, "skills", skill, "SKILL.md")),
+      `routing table names an unknown skill: ${skill}`,
+    );
+  }
+});
 
 test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
   assert.doesNotMatch(
