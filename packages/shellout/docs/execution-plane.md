@@ -40,6 +40,28 @@ source of truth for its content; the HTML adds layout, not facts.
 
 The per-command supervisor is the carrier for the `shell` tool. `tmux: true` selects the tmux carrier explicitly. There is no tier setting, no remote transport selection, and no silent fallback from `sup` to a shell wrapper. A failed `shell` call reports a structured phase and a copyable `ssh <host> '<command>'` alternative; it never runs the command locally.
 
+## Control and data planes
+
+The host uses three connections to the same controller socket:
+
+- **control** (short RPCs): `supRun`, `supStart`, `supList`, `supClaim`, `supWrite`, `supResize`;
+- **data** (output reads): `supRead`, consumed by the host's `watchRun` subscription;
+- **kill**: `supKill`, independent of both.
+
+The host applies local deadlines: 2s to list/claim/write/resize/kill and 30s to start. A data-plane
+failure is reported as a data-plane failure; it never falls back to sending a long read on the
+control connection. This is the invariant that keeps `agent/pre-step`, job adoption, and
+cancellation independent of how long a run takes to produce output.
+
+The controller dispatches requests from one connection concurrently, up to 64 in flight, and
+serializes only the frame writes. A `supRead` waiting for output therefore no longer holds the
+frame loop that would otherwise read `supList` or `supKill`.
+
+The controller also gives each SSH target a reusable OpenSSH control master for a 60s idle window
+(`ControlMaster=auto`, `ControlPersist=60s`, `ControlPath=/tmp/dsh-shellout-%C`) unless the host
+entry supplies its own `ControlMaster`. Separate `sup` calls still exist, but they stop paying a
+fresh TCP/SSH handshake per read.
+
 ## Controller service
 
 `dsh-shellout-runner` keeps its one process per state directory rule: it takes `flock(LOCK_EX|LOCK_NB)` on `<state>/.lock` before binding the socket, and a second controller on the same state root refuses to start.

@@ -67,6 +67,7 @@ function parseArgs(argv) {
       "raw-bytes",
       "install-fail",
       "old-fmt",
+      "concurrent-control",
     ].includes(scenario),
     `unknown scenario: ${scenario}`,
   );
@@ -649,6 +650,57 @@ async function oldFormatScenario({ socket, hostRoot, stubSsh, log }) {
   }
 }
 
+/**
+ * A waiting read must not block a control request on the same connection.
+ *
+ * The old server dispatched frames serially, so the list could not be read
+ * until the read's 5s window expired.
+ */
+async function concurrentControlScenario({ socket, hostRoot, stubSsh, log }) {
+  const client = await Rpc.connect(socket);
+  try {
+    await handshake(client, "concurrent-control");
+    const runId = makeRunId("concurrent-control");
+    await client.request(
+      "supStart",
+      {
+        runId,
+        host: hostSpec(hostRoot, stubSsh),
+        command: "sleep 3; printf concurrent-done",
+        timeoutMs: 10_000,
+      },
+      20_000,
+    );
+    const read = client.request(
+      "supRead",
+      { runId, stream: "stdout", offset: 0, maxMs: 5_000 },
+      10_000,
+    );
+    const started = Date.now();
+    const listed = await client.request("supList", { state: "all" }, 2_000);
+    const elapsed = Date.now() - started;
+    expect(elapsed < 1_500, `supList waited ${elapsed}ms behind supRead`);
+    expect(
+      listed.runs.some((row) => row.id === runId),
+      "the concurrent supList did not contain the started run",
+    );
+    const part = await read;
+    expect(part.settled === true, "the concurrent run did not settle");
+    expect(decodeRead(part) === "concurrent-done", "stream bytes changed");
+    console.log(
+      JSON.stringify({
+        scenario: "concurrent-control",
+        calls: callCount(log),
+        runId,
+        listMs: elapsed,
+        settled: part.settled,
+      }),
+    );
+  } finally {
+    client.close();
+  }
+}
+
 /** An installation that cannot replace the target binary must report phase install. */
 async function installFailureScenario({ socket, hostRoot, stubSsh, log }) {
   const root = join(hostRoot, "fail-root");
@@ -695,6 +747,7 @@ async function main() {
   else if (options.scenario === "stream") await streamScenario(options);
   else if (options.scenario === "stream-large") await largeStreamScenario(options);
   else if (options.scenario === "raw-bytes") await rawBytesScenario(options);
+  else if (options.scenario === "concurrent-control") await concurrentControlScenario(options);
   else if (options.scenario === "install-fail") await installFailureScenario(options);
   else await oldFormatScenario(options);
   console.log(`L2 DRIVER PASS: ${options.scenario}`);

@@ -8,6 +8,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::net::UnixListener;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::JoinSet;
 
 use crate::protocol::{error_reply, reply, write_frame, Envelope, Frames, HelloRequest};
 use crate::render::{render as render_stream, RenderOptions};
@@ -16,6 +18,13 @@ use crate::supclient::{RunRequest, SupService};
 
 /// Protocol revision this runner accepts.
 const SUPPORTED_PROTOCOLS: [&str; 1] = ["2.0"];
+
+/// Requests one connection may have executing at once.
+///
+/// Reads are allowed to wait for their full window; the cap is backpressure,
+/// not a control-plane queue: `supList` and `supKill` still acquire a slot
+/// independently of which read is holding another slot.
+const MAX_INFLIGHT_REQUESTS: usize = 64;
 
 /// Server configuration.
 #[derive(Clone)]
@@ -75,28 +84,60 @@ pub async fn serve(config: Config) -> std::io::Result<()> {
 ///
 /// The unix socket and the ssh stdio transport share this loop: the framing is
 /// identical, so only the byte source differs.
-pub async fn handle_stream<R, W>(
-    mut reader: R,
-    mut writer: W,
-    config: Config,
-) -> std::io::Result<()>
+pub async fn handle_stream<R, W>(mut reader: R, writer: W, config: Config) -> std::io::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let mut frames = Frames::new(&mut reader);
     let mut max_frame_bytes = config.max_frame_bytes;
     let mut boot_id: Option<String> = None;
+    let writer = Arc::new(Mutex::new(writer));
+    let permits = Arc::new(Semaphore::new(MAX_INFLIGHT_REQUESTS));
+    let mut tasks = JoinSet::new();
 
     loop {
-        let frame = frames.next(max_frame_bytes).await;
+        let frame = tokio::select! {
+            // Reap completed tasks before reading another frame so a long-lived
+            // connection does not retain one join handle per request.
+            Some(_) = tasks.join_next(), if !tasks.is_empty() => continue,
+            frame = frames.next(max_frame_bytes) => frame,
+        };
         let envelope = match frame {
             Ok(Some(envelope)) => envelope,
             Ok(None) | Err(_) => break,
         };
-        let reply_value = dispatch(envelope, &config, &mut boot_id, &mut max_frame_bytes).await;
-        write_frame(&mut writer, &reply_value, max_frame_bytes).await?;
+
+        // `hello` mutates connection state and must finish before anything
+        // else on this connection is dispatched.
+        if envelope.method == "hello" || boot_id.is_none() {
+            let reply_value = dispatch(envelope, &config, &mut boot_id, &mut max_frame_bytes).await;
+            let mut writer = writer.lock().await;
+            write_frame(&mut *writer, &reply_value, max_frame_bytes).await?;
+            continue;
+        }
+
+        let permit = permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("the request semaphore is never closed");
+        let task_writer = Arc::clone(&writer);
+        let task_config = config.clone();
+        let task_boot = boot_id.clone();
+        let task_max = max_frame_bytes;
+        tasks.spawn(async move {
+            let _permit = permit;
+            let mut task_boot = task_boot;
+            let mut task_max = task_max;
+            let reply_value = dispatch(envelope, &task_config, &mut task_boot, &mut task_max).await;
+            let mut writer = task_writer.lock().await;
+            let _ = write_frame(&mut *writer, &reply_value, task_max).await;
+        });
     }
+
+    tasks.abort_all();
+    while tasks.join_next().await.is_some() {}
     Ok(())
 }
 

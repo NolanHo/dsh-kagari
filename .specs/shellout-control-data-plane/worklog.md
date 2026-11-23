@@ -1,0 +1,86 @@
+# Shellout control/data plane worklog
+
+## 2026-11-23
+
+### Trigger
+
+Production dsh-web was responsive (HTTP 200, session/list 200, model gateway 200) while seven
+kagari Sessions stayed at `step/end`/`turn/start` without a following `step/start`.
+
+Observed evidence:
+
+- dsh-web to runner Unix socket had about 39 KB queued;
+- runner was executing `ssh ... sup read ... 180000` for run
+  `4d82228a-f6bc-49a8-97a7-95c7bf4a7721` (`bash /root/cowork-work/waitlanes.sh`);
+- `kagari-shell-adopt` called `listRuns()` on every `agent/pre-step`;
+- the runner's frame loop dispatched requests serially;
+- every read/list also spawned a fresh ssh process.
+
+Sessions advanced once when a read window expired, then stopped again when the next read started.
+
+### Implemented
+
+- `.specs/shellout-control-data-plane/spec.md`: architecture and acceptance.
+- Host:
+  - `packages/shellout/host/src/core/client.ts`: per-request local deadlines; late replies are
+    ignored and never close the connection.
+  - `packages/shellout/host/src/dsh/host-service.ts`: control/watch/kill connection roles; 2s
+    control deadlines, 30s start, read deadline = wait + 30s; `watchRun` async subscription;
+    independent stdout/stderr reads; `stats()` counters; no data-plane fallback to control.
+  - `packages/shellout/host/src/index.ts`: dedicated watch connection.
+  - `packages/shellout/host/src/dsh/tool.ts`: background jobs consume `watchRun`; cancellation
+    aborts the subscription and sends the existing kill.
+- Runner:
+  - `packages/shellout/runner-rs/src/server.rs`: concurrent request dispatch (64 in flight),
+    ordered frame writes under one writer mutex, sequential hello, reaping and abort on EOF.
+  - `packages/shellout/runner-rs/src/supclient.rs`: parallel stdout/stderr drain; OpenSSH control
+    master reuse (`ControlMaster=auto`, `ControlPersist=60s`, `ControlPath=/tmp/dsh-shellout-%C`)
+    unless the host supplies `ControlMaster`/`ControlPath`.
+- Adoption:
+  - `packages/kagari/presets/kagari/plugins/shell-adopt/index.js`: each agent at most one adoption
+    pass, 500ms first-step bound, 30s retry backoff, no repeated per-step `listRuns`.
+- Tests:
+  - host request deadline test (`tests/client.spec.ts`);
+  - host `watchRun` two-stream/offset test;
+  - adoption once/bounded/backoff tests;
+  - L2 `concurrent-control` scenario: `supList` returns while a 5s `supRead` is waiting.
+- Docs:
+  - shellout README, host README, execution-plane, rust-runner docs.
+- Gate:
+  - `tools/dsh-surface.json` records the pre-existing `kagariAdmission` service.
+
+### Verification
+
+- `cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1`:
+  34 + 16 + 6 + 28 + 13 tests pass.
+- `cargo build --release ... --bins`: pass.
+- `accept-l2.sh`: pass, including `concurrent-control` with `supList` in 1ms while the read was
+  still pending.
+- `pnpm test`: shellout host 20 pass / 1 skip (including watch cancellation); kagari 318 pass; all workspace packages pass.
+- `pnpm build`: pass.
+- `pnpm typecheck`: pass.
+- `node tools/check-repo.mjs`: 7/7 gates pass (91 docs).
+- `pnpm fmt:check`: pass.
+- `pnpm lint`: warnings only; no errors (pre-existing warnings remain).
+
+### Deviations / decisions
+
+- `supWatch` is a **host subscription API**, not a new wire method. The wire stays protocol 2.0
+  `supRead`; the data connection and concurrent runner dispatch remove the control-plane
+  head-of-line blocking without a protocol version change.
+- `supStart`'s local deadline is 30s, not 2s, because a first run may install the helper.
+- A missing watch connection is a data-plane failure. It never falls back to the control
+  connection, preserving the core invariant.
+- No remote daemon was added; SSH reuse is OpenSSH control-master multiplexing.
+- Production was not restarted or reconfigured. Deployment requires owner authorization because
+  `AGENTS.md` forbids restarting production dsh-web without it.
+
+### Deployment plan
+
+1. Merge this branch after CI.
+2. Build/install host `lib/` and runner release binaries in the production checkout.
+3. With owner authorization, restart `dsh-runner` (commands survive; active reads reconnect) and
+   `dsh-web` (active turns are interrupted).
+4. Smoke: session/list, short background shell job, read-vs-list latency, and a running Session
+   reaching its next `step/start`.
+5. Roll back binaries/profile from the recorded backup path on failure.

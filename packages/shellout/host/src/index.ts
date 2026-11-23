@@ -64,13 +64,36 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     clientBuild: "dsh-shellout-kill",
     connectTimeoutMs: resolved.connectTimeoutMs,
   }).catch(() => undefined);
-  hosts.setServiceClient(connected, killClient);
+  // Reads may hold a request for its full wait window. A separate data-plane
+  // connection keeps supList/supStart/supKill out of that queue.
+  const watchClient = await ShelloutClient.connect({
+    transport: resolved.transport,
+    socketPath: resolved.socketPath,
+    bootId: randomUUID(),
+    clientBuild: "dsh-shellout-watch",
+    connectTimeoutMs: resolved.connectTimeoutMs,
+    heartbeatMs: resolved.heartbeatMs,
+    reconnectDelayMs: resolved.reconnectDelayMs,
+  }).catch(() => undefined);
+  hosts.setServiceClient(connected, killClient, watchClient);
   if (killClient !== undefined) {
     ctx.effect(
       () => () => {
         killClient.close();
       },
       "shellout.kill-connection",
+    );
+  }
+  if (watchClient !== undefined) {
+    ctx.effect(
+      () => () => {
+        watchClient.close();
+      },
+      "shellout.watch-connection",
+    );
+  } else {
+    ctx.logger?.warn?.(
+      "shellout: the data-plane connection is unavailable; background output will report a structured failure",
     );
   }
   ctx.effect(

@@ -12,19 +12,19 @@ The controller resolves a host, validates the command/script, installs `dsh-runn
 starts one detached supervisor per command. The supervisor owns everything that is
 operating-system work:
 
-| Concern          | Implementation                                                                                   |
-| ---------------- | ------------------------------------------------------------------------------------------------ |
-| Environment      | fixed baseline first, then v2 `KEY\0VALUE\0` block; `DSH_JOB_ID` is not overridable              |
-| Process creation | supervisor calls `setsid` and forks the command into its own process group                       |
-| Output capture   | append-only `stdout`/`stderr` files under `<root>/jobs/<name>/`                                  |
-| Deadline         | supervisor enforces `deadline_ms`; `0` means none                                                |
-| Termination      | `SIGTERM` to the group, then `SIGKILL` after five seconds                                        |
-| Facts            | `rc`, `state`, `pid`, `start_ticks`, `timed_out`, and the job directory mtime                    |
-| Streaming        | `supRead` returns a progress slice from an absolute byte offset; `supRun` starts and drains both |
-| Environment file | `<job>/env`, mode 0600, written before `cmd`; never printed by `list`/`read`                     |
-| Ownership        | one controller per state directory, claimed with `flock` on `<state>/.lock`                      |
-| Recovery         | startup reconciliation reads non-terminal `sup_runs` rows and makes one `sup list` per host      |
-| Dashboard        | reads only `sup_runs`; no live registry or local execution rows                                  |
+| Concern          | Implementation                                                                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Environment      | fixed baseline first, then v2 `KEY\0VALUE\0` block; `DSH_JOB_ID` is not overridable                                                                                             |
+| Process creation | supervisor calls `setsid` and forks the command into its own process group                                                                                                      |
+| Output capture   | append-only `stdout`/`stderr` files under `<root>/jobs/<name>/`                                                                                                                 |
+| Deadline         | supervisor enforces `deadline_ms`; `0` means none                                                                                                                               |
+| Termination      | `SIGTERM` to the group, then `SIGKILL` after five seconds                                                                                                                       |
+| Facts            | `rc`, `state`, `pid`, `start_ticks`, `timed_out`, and the job directory mtime                                                                                                   |
+| Streaming        | `supRead` returns a progress slice from an absolute byte offset; `supRun` starts and drains both in parallel; one connection dispatches reads and control requests concurrently |
+| Environment file | `<job>/env`, mode 0600, written before `cmd`; never printed by `list`/`read`                                                                                                    |
+| Ownership        | one controller per state directory, claimed with `flock` on `<state>/.lock`                                                                                                     |
+| Recovery         | startup reconciliation reads non-terminal `sup_runs` rows and makes one `sup list` per host                                                                                     |
+| Dashboard        | reads only `sup_runs`; no live registry or local execution rows                                                                                                                 |
 
 The controller holds no sessions, model connection, or harness dependency. The separate
 `--mode hub` owns the read-only dashboard and opens history read-only. See

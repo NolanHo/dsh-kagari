@@ -4,6 +4,7 @@
  * in the successful result.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -110,6 +111,11 @@ async function harness(job?: FakeJob) {
     bootId: "tool-test-kill",
     connectTimeoutMs: 5_000,
   });
+  const watchClient = await ShelloutClient.connect({
+    socketPath: join(root, "control.sock"),
+    bootId: "tool-test-watch",
+    connectTimeoutMs: 5_000,
+  });
   const config = resolveConfig({ maxTimeoutMs: 10_000 }, { HOME: root });
   const hosts = new ShelloutHosts({
     hosts: {
@@ -118,7 +124,7 @@ async function harness(job?: FakeJob) {
     autoAliases: false,
     config,
   });
-  hosts.setServiceClient(client, killClient);
+  hosts.setServiceClient(client, killClient, watchClient);
   const captured: CapturedTool[] = [];
   await registerShellTool(
     {
@@ -249,6 +255,87 @@ describe.skipIf(!ready)("shell tool via sup", () => {
       expect(result).toContain("alternative (run it yourself with the bash tool):");
       expect(result).toContain("ssh bad");
       expect(result).not.toContain("jobs/");
+    } finally {
+      h.client.close();
+      h.hosts.close();
+      h.runner.kill("SIGTERM");
+    }
+  }, 30_000);
+
+  it("ends a watch promptly when its signal aborts", async () => {
+    const h = await harness();
+    const runId = randomUUID();
+    const abort = new AbortController();
+    try {
+      await h.hosts.startOn("fake", {
+        runId,
+        command: "sleep 5",
+        timeoutMs: 10_000,
+      });
+      const started = Date.now();
+      const watch = (async () => {
+        for await (const _event of h.hosts.watchRun({
+          runId,
+          streams: ["stdout"],
+          maxWaitMs: 5_000,
+          signal: abort.signal,
+        })) {
+          // The command emits no output; presence of an event is not required.
+        }
+      })();
+      setTimeout(() => {
+        abort.abort();
+      }, 50);
+      await Promise.race([
+        watch,
+        new Promise((_, reject) => {
+          const timer = setTimeout(() => {
+            reject(new Error("watch did not end after abort"));
+          }, 1_500);
+          timer.unref();
+        }),
+      ]);
+      expect(Date.now() - started).toBeLessThan(1_500);
+      await h.hosts.killRun(runId);
+    } finally {
+      h.client.close();
+      h.hosts.close();
+      h.runner.kill("SIGTERM");
+    }
+  }, 30_000);
+
+  it("watches both streams independently from their offsets", async () => {
+    const h = await harness();
+    const runId = randomUUID();
+    try {
+      await h.hosts.startOn("fake", {
+        runId,
+        command: "printf out; sleep 0.1; printf err >&2; sleep 0.1; exit 7",
+        timeoutMs: 10_000,
+      });
+      const events: {
+        stream: "stdout" | "stderr";
+        nextOffset: number;
+        dataBase64: string;
+        settled: boolean;
+      }[] = [];
+      for await (const event of h.hosts.watchRun({ runId, maxWaitMs: 2_000 })) {
+        events.push(event);
+        if (events.filter((entry) => entry.settled).length === 2) break;
+      }
+      const text = (stream: "stdout" | "stderr") =>
+        events
+          .filter((entry) => entry.stream === stream)
+          .map((entry) => Buffer.from(entry.dataBase64, "base64").toString("utf8"))
+          .join("");
+      expect(text("stdout")).toBe("out");
+      expect(text("stderr")).toBe("err");
+      const stdout = events.filter((entry) => entry.stream === "stdout");
+      const stderr = events.filter((entry) => entry.stream === "stderr");
+      expect(stdout.at(-1)?.settled).toBe(true);
+      expect(stderr.at(-1)?.settled).toBe(true);
+      expect(Math.max(...stdout.map((entry) => entry.nextOffset))).toBe(3);
+      expect(Math.max(...stderr.map((entry) => entry.nextOffset))).toBe(3);
     } finally {
       h.client.close();
       h.hosts.close();

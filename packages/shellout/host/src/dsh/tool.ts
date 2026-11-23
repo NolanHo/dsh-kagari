@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool } from "@deepseek-ai/dsh-tools";
-import type { SupReadResponse, SupRunRequest, SupRunResponse } from "dsh-shellout-protocol";
+import type { SupRunRequest, SupRunResponse } from "dsh-shellout-protocol";
 import { ShelloutRpcError } from "../core/client.js";
 
 import type { ShelloutHosts } from "./host-service.js";
@@ -168,6 +168,7 @@ async function startBackground(
       { channel: "stderr", read: (from: number) => readJobStream(from, "stderr") },
     ],
     run: (job) => {
+      const watchAbort = new AbortController();
       const done = (async (): Promise<{ status: string; detail: string }> => {
         try {
           await options.hosts.startOn(
@@ -181,53 +182,66 @@ async function startBackground(
             detail: error instanceof Error ? error.message : String(error),
           };
         }
-        let sinceOut = 0;
-        let sinceErr = 0;
-        let settledOut = false;
-        let settledErr = false;
         let failures = 0;
-        let final: SupReadResponse | undefined;
+        let final:
+          | {
+              readonly exitCode: number | null;
+              readonly signal: string | null;
+              readonly timedOut: boolean;
+            }
+          | undefined;
+        const offsets = { stdout: 0, stderr: 0 };
+        const settled = new Set<"stdout" | "stderr">();
         const decoders = {
           stdout: new TextDecoder(),
           stderr: new TextDecoder(),
         };
-        const decode = (stream: "stdout" | "stderr", part: SupReadResponse): string => {
+        const decode = (
+          stream: "stdout" | "stderr",
+          part: { readonly dataBase64: string; readonly settled: boolean },
+        ): string => {
           const bytes = Buffer.from(part.dataBase64, "base64");
           let text = decoders[stream].decode(bytes, { stream: !part.settled });
           if (part.settled) text += decoders[stream].decode();
           return text;
         };
-        const read = async (stream: "stdout" | "stderr"): Promise<SupReadResponse> =>
-          options.hosts.readRun({
-            runId,
-            stream,
-            offset: stream === "stdout" ? sinceOut : sinceErr,
-            maxMs: 15_000,
-          });
-        for (;;) {
-          if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
-          let out: SupReadResponse;
-          let err: SupReadResponse;
-          try {
-            out = await read("stdout");
-            err = await read("stderr");
-            failures = 0;
-          } catch {
-            failures += 1;
-            const wait = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
-            await new Promise((resolve) => setTimeout(resolve, wait));
-            continue;
-          }
-          streams.stdout += decode("stdout", out);
-          streams.stderr += decode("stderr", err);
-          sinceOut = out.nextOffset;
-          sinceErr = err.nextOffset;
-          settledOut ||= out.settled;
-          settledErr ||= err.settled;
-          final = out.settled ? out : err.settled ? err : undefined;
-          const total = streams.stdout.length + streams.stderr.length;
-          job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
-          if (settledOut && settledErr) {
+        const watch = async (): Promise<{ status: string; detail: string }> => {
+          for (;;) {
+            if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+            try {
+              for await (const event of options.hosts.watchRun({
+                runId,
+                streams: (["stdout", "stderr"] as const).filter((stream) => !settled.has(stream)),
+                offsets,
+                maxWaitMs: 15_000,
+                signal: watchAbort.signal,
+              })) {
+                if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+                streams[event.stream] += decode(event.stream, event);
+                offsets[event.stream] = event.nextOffset;
+                if (event.settled) {
+                  settled.add(event.stream);
+                  final ??= event;
+                }
+                const total = streams.stdout.length + streams.stderr.length;
+                job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
+                if (settled.size === 2) break;
+              }
+              failures = 0;
+            } catch (error: unknown) {
+              if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+              failures += 1;
+              if (failures > 20) {
+                return {
+                  status: "failed",
+                  detail: error instanceof Error ? error.message : String(error),
+                };
+              }
+              const wait = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
+              await new Promise((resolve) => setTimeout(resolve, wait));
+              continue;
+            }
+            if (settled.size !== 2) continue;
             if (final === undefined) {
               return { status: "completed", detail: "exit facts unavailable" };
             }
@@ -242,11 +256,13 @@ async function startBackground(
             }
             return { status: "completed", detail: `exit code: ${final.exitCode}` };
           }
-        }
+        };
+        return await watch();
       })();
       return {
         cancel: () => {
           cancelled = true;
+          watchAbort.abort();
           void options.hosts.killRun(runId);
         },
         done,

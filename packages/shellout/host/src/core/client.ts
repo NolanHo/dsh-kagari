@@ -95,13 +95,27 @@ function transportOf(options: ClientOptions): TransportOptions {
   return { kind: "socket", path: options.socketPath };
 }
 
+/** One outstanding request, including the optional local deadline. */
+interface PendingRequest {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (error: Error) => void;
+}
+
+/** Per-request options. */
+export interface ShelloutRequestOptions {
+  /**
+   * Reject locally when no reply arrives in this many milliseconds.
+   *
+   * The runner may still execute the request; this only releases the caller
+   * and removes the pending entry. It never closes the connection.
+   */
+  readonly deadlineMs?: number;
+}
+
 /** A connected runner client. */
 export class ShelloutClient {
   private nextId = 1;
-  private readonly pending = new Map<
-    number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void }
-  >();
+  private readonly pending = new Map<number, PendingRequest>();
   private readonly closeListeners = new Set<() => void>();
   private readonly disconnectListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<() => void>();
@@ -165,19 +179,42 @@ export class ShelloutClient {
    * Send one request.
    * @param method - protocol method name.
    * @param payload - method payload.
+   * @param options - optional local deadline.
    * @returns the reply payload.
-   * @throws ShelloutRpcError carrying the runner's code or a transport failure.
+   * @throws ShelloutRpcError carrying the runner's code, a transport failure, or a deadline.
    */
-  async request<T>(method: string, payload: unknown): Promise<T> {
+  async request<T>(
+    method: string,
+    payload: unknown,
+    options: ShelloutRequestOptions = {},
+  ): Promise<T> {
     if (!this.connected) throw new ShelloutRpcError("protocol", "runner connection is closed");
     const id = this.nextId++;
     const envelope: Envelope = { id, kind: "req", method, payload };
     return await new Promise<T>((resolve, reject) => {
+      const deadlineMs = options.deadlineMs;
+      const timer =
+        deadlineMs === undefined || deadlineMs <= 0
+          ? undefined
+          : setTimeout(() => {
+              if (!this.pending.delete(id)) return;
+              reject(
+                new ShelloutRpcError(
+                  "internal",
+                  `${method} did not answer within ${String(deadlineMs)}ms`,
+                ),
+              );
+            }, deadlineMs);
+      timer?.unref();
       this.pending.set(id, {
         resolve: (value) => {
+          clearTimeout(timer);
           resolve(value as T);
         },
-        reject,
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
       });
       try {
         this.current.write(
@@ -185,6 +222,7 @@ export class ShelloutClient {
         );
       } catch (error: unknown) {
         this.pending.delete(id);
+        clearTimeout(timer);
         reject(toRpcError(error));
       }
     });
