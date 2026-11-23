@@ -13,7 +13,7 @@
 | 用例 | 27 |
 | 通过（最后一轮） | **24** |
 | 已知缺口，runner 报 `KNOWN`、不计入通过 | 2（`job-watchdog`、`shell-adopt`） |
-| 未通过且未定性 | 1（`dsh-hub-github`） |
+| 未通过（已定性，标注为 `KNOWN`） | 1（`dsh-hub-github`：插件完全没激活） |
 | preset 插件到行为级（L2a/L2b/L3） | 22 / 23（缺 `job-watchdog`） |
 | capability 包到行为级 | 10 / 11（缺 `dsh-hub-github`） |
 | 需重试才通过的用例 | 0 |
@@ -77,7 +77,7 @@
 | `dsh-web-search` | L3 | brave 渠道注册并返回真实来源 |
 | `dsh-kagari`（客户端产物） | L2b | 页面除一条会 404 的 `permissionPresets` 探测（生产同样 404）外无失败请求、无 console error；工具卡片随轮次渲染 |
 | `dsh-agentport` | L3 | `subagent` 指定 `provider: agentport:codex`：外部 provider 被接受，`backend` 不再是 internal |
-| `dsh-hub-github` | L1 | 收件箱面板渲染，但没有构造真实的 GitHub 订阅，轮询链路未走 |
+| `dsh-hub-github` | L1（已定性） | 组合树里有 `hub-github` 行，但插件从未激活：`hub_watch` 不在模型的工具表里，seeded 的 watch 也没被轮询；实例日志里没有它的任何一行 |
 | `dsh-session-optimize` | L2b | 会话列表与名称搜索来自它的 query 行；投影缓存 455 条、索引 `session-index.next.sqlite` 落在隔离 home |
 | `dsh-session-snooze` | L2b | 会话行菜单里出现它自己的 `session-snooze:` 条目 |
 | `dsh-shellout` + `dsh-shellout-protocol` | L2a | `shell --host mac` 经隔离控制器在远端执行 `echo SHELLOUT_OK`，退出码与 stdout 回到 `tool/result` |
@@ -108,6 +108,16 @@
 另一个设计层面的矛盾：bash 与 shell 每个 tick 都调 `updateProgress`，而 progress 会重置静默时钟，所以**静默分支在现有产出方下本来就不该触发**。"长静默作业提醒一次"这个验收点需要先决定：是让产出方不再心跳，还是让静默策略忽略 progress。
 
 已落地的改造：`job-watchdog` 增加 `adopt(jobId)`，工具结果一出现就从 job 注册表补建 policy（顺带修掉跨 scope 时 `policies` 永远为空的隐患），并补一条单测；包内 319 条测试全通过。E2E 仍不发通知，所以该用例标 `expectedFailure`，runner 报 `KNOWN`——**这是已知缺口，不记为通过**。
+
+### `dsh-hub-github`：插件完全没激活
+
+组合树里 `- id: hub-github / name: dsh-hub-github / config: {pollSeconds: 5}` 都在（`--dump-config` 可见），但：
+
+- 一次真实 turn 的 `request/header` 里**没有** `hub_watch`，说明 `host.inject(["hub"], …)` 的回调没跑，工具没注册；
+- 按文档把 `watches.json` 预先放好、`pollSeconds: 5`，90 秒内 `lastState` 仍是空——轮询器同样因为回调没跑而从未启动；
+- 实例日志里 `grep hub-github` 为 0 行：既没报错也没动作，属于"静默不激活"，与 `job-watchdog` 的钩子不触发是同一类问题。
+
+这一条只到 L1，用例保留并标 `expectedFailure`，等 `hub` 注入这一环查清后即可转正。
 
 ### `shell-adopt`：只证到一半
 

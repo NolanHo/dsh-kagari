@@ -11,6 +11,12 @@ export const HUB_CASES = [
   {
     id: "hub-github",
     covers: ["hub-github"],
+    // Diagnosed gap: the plugin's hub injection never fires in this composition,
+    // so neither `hub_watch` nor the poller activates — a seeded watch is never
+    // read and the tool never reaches the model's tool list. The case keeps
+    // checking the behaviour that is missing rather than deleting the coverage.
+    expectedFailure:
+      "dsh-hub-github never activates: its hub injection does not fire, so no tool and no poller",
     ui: true,
     async run({ home }) {
       const { existsSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
