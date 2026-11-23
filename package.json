@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-attachment": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0"
   },

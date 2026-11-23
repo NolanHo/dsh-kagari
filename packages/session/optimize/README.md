@@ -139,4 +139,4 @@ writing.
 - Projection restoration reads the documented per-record `session_projcache` JSON layout. A
   different cache backend disables the fast projection path, not the page path.
 - The controller adapter depends on the public method signatures of
-  `@deepseek-ai/dsh-api-session-controller` 0.2.2-rc.2; the package pins that range.
+  `@deepseek-ai/dsh-api-session-controller` 0.2.2-rc.5; the package pins that range.

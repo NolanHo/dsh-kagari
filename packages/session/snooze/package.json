@@ -32,7 +32,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.5",
     "@types/node": "^22.10.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
@@ -43,10 +43,10 @@
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.2 <0.2.3"
+    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.5 <0.2.3"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.2.3",
+    "dsh": ">=0.2.2-rc.5 <0.2.3",
     "node": ">=20"
   },
   "dsh": {
