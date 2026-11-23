@@ -70,12 +70,13 @@ export const EXTRA_CASES = [
       ]);
       // The notice is raised by a timer after the turn closes, so it has to be
       // awaited rather than read at the boundary.
+      // The shipped window is three minutes; the wait has to outlast it.
       const late = await waitForRecord(home, {
         session,
-        timeoutMs: 60_000,
+        timeoutMs: Number(process.env.DSH_E2E_QUIET_WAIT_MS ?? 240_000),
         predicate: (record) =>
           record.type === "agent/inbox/inserted" &&
-          JSON.stringify(record.data ?? "").includes("trigger"),
+          /trigger: silent/.test(JSON.stringify(record.data ?? "")),
       });
       const quietText = late.found ? JSON.stringify(late.record.data ?? "") : "";
       const quiet = late.found && /silent|quiet/i.test(quietText) ? quietText : undefined;

@@ -142,3 +142,46 @@ Error: hosts.startRun is not a function
 处置：隔离实例用 `secrets run --only BRAVE_API_KEY -- setup-isolated.sh up` 启动（值不进命令行、不进日志）。重跑 `interactive` + `web-search` 两例全绿：`web_search` 通过 brave 渠道返回了真实来源，`job_spawn` 起了真实交互 job。
 
 顺带确认：`/api/permissionPresets/catalog` 在**生产**上也返回 404，所以它不是隔离实例的缺陷，而是客户端一个会忽略的探测请求——客户端层的 console 断言因此只排除这一条。
+
+## 2026-11-23 07:40 · 端到端载具的一个死胡同：绕过 UI 走 RPC 不成立
+
+为了让计时器类用例跑得快，我试过直接调应用自己的 RPC（`page.evaluate` 里 `fetch('/api/session/create' | '/api/session/prompt')`，信封是 `{type:"client-request", rpcId, method, payload:{args:{request}}}`）。`session/create` 返回 `ok:true` 且带正确的 `sessionId` 与 `agentPreset:kagari`，但 `session/prompt` 之后**会话里没有任何记录**——`turn/start` 都不出现，等 240 秒超时。
+
+判断：会话是被创建了，但 agent 没有物化；Web 客户端是在打开会话视图时才把它接上（材料化）。所以"建会话 + 发消息"这两个 RPC 不等于"跑一轮"。这条路放弃，回到 UI 操作。
+
+顺带排掉一个假因果：换回 UI 路径后 baseline 在全新实例上立刻通过，说明之前那次"UI 也点不出 composer"不是代码问题，而是那个实例（带着 fixture 链接 + 已连接的 shellout 控制器 + 多轮残留会话）的状态问题。**结论：一个用例失败时先换一个新实例复现，再判断是不是产品问题**——这条代价不小，写下来。
+
+## 2026-11-23 08:30 · 一个把自己坑了两小时的陷阱：启动失败被缓冲输出吞掉
+
+现象：隔离实例的 composer 再也不出现，`session/create` 返回 `agent-preset/invalid` 并指向**旧的 fixture 路径**；换配置、换 home、换回真实包链接都不管用。
+
+根因：`setup-isolated.sh up` 在端口被占用时会直接退出（"port 3181 is already in use"），但那时它跑在 `secrets run` 里、输出被缓冲，日志里看不到。于是每一次"重启"都没有真正启动新进程，一直是**几小时前那个链接 fixture 的旧进程**在服务 3181；我却在改配置、改 fixture、改 driver——全部无效。
+
+发现方式：用 `ss -ltnp` 拿到监听者 pid，发现它与上一轮记录的都不是同一个进程；`kill` 掉那个 pid 之后，全新实例第一次跑 baseline 就绿了。
+
+三条教训：
+1. **端口就是身份**：每次启动后核对监听者 pid 是否变过，不要相信"脚本没报错"。
+2. **长跑脚本的关键行必须自己写文件**：`secrets run` 会缓冲子进程输出，应用的 `instance.log` 不包含启动脚本自己的报错。
+3. 一个看起来像"产品缺陷"的现象（composer 不出现），先确认**你测的到底是不是新实例**。
+
+## 2026-11-23 09:30 · 覆盖补到每个插件：新用例、两个 fixture、以及三条被推翻的假设
+
+### 结果
+
+25 个用例（原 15 + 新 10）。干净实例一轮 22/25；失败的三个都不是插件行为问题：
+`web-search` 是 composer 间歇性挂不上（同一用例早前跑过绿的），`shellout` / `shell-adopt` 需要独立的 shellout 控制器（那轮配置里没有）。
+
+补跑（干净包 + 隔离控制器）：
+- `shellout`：**通过**（22s，远端 `ssh mac` 上执行 `echo SHELLOUT_OK` 走隔离 socket 的控制器）。
+- `shell-adopt`：**通过**（新会话把上一会话起的 `shell` 后台 run 注册成自己的 job，`jobId` 保持 `shell-…`、`label` 仍是 `mac: sleep 30; echo ADOPT_DONE`、`owner` 仍是**原会话**——这正是"接管"而不是"新建"）。
+
+### 被推翻的三条假设（都写在用例里，避免下次再犯）
+
+1. **绕过 UI 直接调 RPC 能驱动一轮**：不成立。`session/create` 返回 ok 且有正确 `agentPreset`，但 `session/prompt` 之后会话里连 `turn/start` 都没有——agent 是 Web 客户端打开会话视图时才物化的。
+2. **缩短看门狗窗口的 fixture 会破坏会话**：不成立。前提被证伪的原因见下一条。
+3. **"composer 不再出现"是产品缺陷**：不成立。根因是**旧进程一直占着 3181**：`setup-isolated.sh up` 在端口占用时 `die`，而它跑在 `secrets run` 里、输出被缓冲，于是连续几次"重启"都没换进程，一直在测那个链接旧 fixture 的实例。用 `ss -ltnp` 核对监听者 pid 才看出来。
+
+### 用例本身修掉的两个假绿
+
+- 看门狗用例最初把 `agent/inbox/inserted` 的整段 JSON 拿去做正则，**匹配到了我自己刚发的那句 prompt**（prompt 也会进 inbox）。现在 `noticeTexts()` 跳过带用例 marker 的文本，只认插件写的内容。
+- 定时器类通知是在 `turn/end` **之后**才落盘的，读"收尾那一刻"的日志永远读不到。新增 `waitForRecord()`：轮次结束后继续轮询会话日志直到通知出现。

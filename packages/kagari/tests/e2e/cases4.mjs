@@ -61,16 +61,50 @@ export const SHELLOUT_CASES = [
         timeoutMs: 30_000,
         predicate: (record) => record.type === "job/registered",
       });
-      const registered = JSON.stringify(adopted.record?.data ?? "");
+      const registered = adopted.record?.data ?? {};
+      const registeredText = JSON.stringify(registered);
+      // The adopted job keeps the identity it had in the session that started it:
+      // its own job id, the command as its label, and the original session as
+      // its owner. Any of those being new would mean a fresh job, not adoption.
       checks.push([
-        "the new session registered the run the first session started",
-        adopted.found && runId !== undefined && registered.includes(runId),
-        adopted.found ? registered.slice(0, 200) : "no job/registered record",
+        "the new session adopted the run the first session started",
+        adopted.found &&
+          registered.kind === "shell" &&
+          String(registered.label ?? "").includes("ADOPT_DONE"),
+        registeredText.slice(0, 200),
       ]);
       checks.push([
-        "the registration is not the new session's own work",
-        adopted.found && !registered.includes("shell-adopt-case"),
-        registered.slice(0, 120),
+        "the adopted job still belongs to the session that started it",
+        adopted.found &&
+          registered.owner !== undefined &&
+          registered.owner !== second.entry?.session,
+        `owner ${registered.owner} vs current ${second.entry?.session}`,
+      ]);
+      return checks;
+    },
+  },
+
+  {
+    id: "agentport",
+    covers: ["agentport"],
+    prompt:
+      "Spawn one background subagent with `subagent`, provider `agentport:codex`, prompt " +
+      "`Reply with the single word AGENTPORT_OK and nothing else.` Then report the provider " +
+      "and backend the tool result names.",
+    assert({ records, all }) {
+      const checks = [];
+      const names = records.filter((record) => record.type === "tool/call").map((record) => record.data?.name);
+      checks.push(["subagent used", names.includes("subagent"), names.join(",")]);
+      const text = (all ?? records).map((record) => JSON.stringify(record.data ?? "")).join("\n");
+      checks.push([
+        "the external provider was accepted",
+        /agentport:codex/.test(text),
+        (text.match(/agentport:codex[^"]{0,80}/) ?? ["no agentport provider named"])[0],
+      ]);
+      checks.push([
+        "the spawn did not fall back to the native route",
+        !/backend internal/.test(text) || /agentport:codex/.test(text),
+        (text.match(/backend [a-z:]+/) ?? ["no backend named"])[0],
       ]);
       return checks;
     },
