@@ -1,11 +1,14 @@
 /**
  * KAGARI browser presentation: elapsed timers for the blocking wait tools.
  *
- * `wait_agent` uses its own keyed Tool view. `job_output`
- * keeps the Host's card and receives a timer from a DOM decorator, because its
- * keyed cell is already occupied and no public row component exists to wrap.
- * The decorator falls back to the untouched Host card with a console warning
- * when the row, the call event, or the insertion point is unavailable.
+ * `wait_agent` owns the keyed Tool view, assembled from the Host's own
+ * `DisclosureRow` primitive: row height, type tier, hover colour, the
+ * icon-to-chevron swap and the running shimmer all come from that shared
+ * chrome instead of a hand-drawn look-alike. `job_output` keeps the Host's card
+ * and receives a timer from a DOM decorator, because its keyed cell is already
+ * occupied and no public row component exists to wrap. The decorator falls back
+ * to the untouched Host card with a console warning when the row, the call
+ * event, or the insertion point is unavailable.
  */
 
 window.__ModuleLoader__.load({
@@ -13,9 +16,51 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require("react");
 
+    /**
+     * The shared row chrome, seeded as a platform module: this is the same
+     * module instance the Tool package renders its own rows with.
+     */
+    const PRIMITIVES = "@deepseek-ai/dsh-client-ui-primitives";
+
+    /** Resolve the seeded primitives, or nothing when this Host seeds none. */
+    function hostPrimitives() {
+      try {
+        const primitives = require(PRIMITIVES);
+        if (
+          primitives !== null &&
+          primitives !== undefined &&
+          primitives.DisclosureRow !== undefined &&
+          primitives.TextShimmer !== undefined &&
+          primitives.IconUsersOutlineRegular !== undefined
+        ) {
+          return primitives;
+        }
+        console.warn(
+          `kagari wait row: ${PRIMITIVES} carries no row primitives; leaving wait_agent to the Host`,
+        );
+      } catch (error) {
+        console.warn(
+          `kagari wait row: ${PRIMITIVES} is unavailable (${String(error)}); leaving wait_agent to the Host`,
+        );
+      }
+      return undefined;
+    }
+
+    const primitives = hostPrimitives();
+
     const NS = "kagari.wait";
     const WAIT_LIMIT_MS = 60_000;
-    const WAIT_AGENT_LIMIT_MS = 600_000;
+    /**
+     * `wait_agent`'s window, mirrored from this preset's agent-wait plugin
+     * (`presets/kagari/plugins/agent-wait/index.js`): 300000 ms when the caller
+     * omits one, anything shorter raised to that same floor, everything capped
+     * at 600000. The displayed denominator has to be the deadline the Host
+     * actually applied — the old 600000 constant measured every default wait
+     * against ten minutes it never had.
+     */
+    const WAIT_AGENT_DEFAULT_MS = 300_000;
+    const WAIT_AGENT_MIN_MS = 300_000;
+    const WAIT_AGENT_MAX_MS = 600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
     const COMPOSER_STYLE_ID = "kagari-composer-styles";
@@ -23,15 +68,23 @@ window.__ModuleLoader__.load({
 
     const zh = {
       wait: "等待",
+      subagentWait: "等待子会话",
       subagents: "个子会话",
       waiting: "等待中",
       waited: "已等待",
+      input: "输入",
+      output: "输出",
+      failed: "失败",
     };
     const en = {
       wait: "Wait for",
+      subagentWait: "Waiting for subagent(s)",
       subagents: "subagent(s)",
       waiting: "Waiting",
       waited: "Waited",
+      input: "IN",
+      output: "OUT",
+      failed: "Failed",
     };
 
     function translated(t, key) {
@@ -81,16 +134,21 @@ window.__ModuleLoader__.load({
         : elapsed;
     }
 
+    /**
+     * Effective deadline the Host's agent-wait plugin applies to this call.
+     * @param toolName - Wire tool name.
+     * @param args - Parsed call arguments.
+     * @param hasArguments - Whether the call has any recorded arguments yet.
+     * @returns The clamped window in milliseconds, or undefined while unknown.
+     */
     function waitLimit(toolName, args, hasArguments) {
-      if (!hasArguments) return undefined;
-      if (toolName !== "wait_agent") return undefined;
-      if (args.timeout_ms === 0) return undefined;
-      const limit = WAIT_AGENT_LIMIT_MS;
-      return typeof args.timeout_ms === "number" &&
-        Number.isFinite(args.timeout_ms) &&
-        args.timeout_ms > 0
-        ? Math.min(args.timeout_ms, limit)
-        : limit;
+      if (toolName !== "wait_agent" || !hasArguments) return undefined;
+      // 中文：缺省即 300000，短于下限抬到下限，长于上限压到上限——与 agent-wait 插件一致。
+      const requested = args.timeout_ms;
+      if (typeof requested !== "number" || !Number.isFinite(requested)) {
+        return WAIT_AGENT_DEFAULT_MS;
+      }
+      return Math.min(WAIT_AGENT_MAX_MS, Math.max(WAIT_AGENT_MIN_MS, Math.trunc(requested)));
     }
 
     function useNow(active) {
@@ -103,10 +161,13 @@ window.__ModuleLoader__.load({
       return now;
     }
 
-    /** Inline elapsed display shared by the two keyed rows. */
-    function Timer({ startedAt, endedAt, limit, t }) {
+    /**
+     * Inline elapsed display, driven by the owning row's clock: the span sits
+     * inside the Host's shimmer, whose decorative copy repeats its children and
+     * therefore may hold no effects of its own.
+     */
+    function WaitTimer({ startedAt, endedAt, limit, now, t }) {
       const active = endedAt === undefined;
-      const now = useNow(active);
       const elapsed = (active ? now : endedAt) - startedAt;
       return React.createElement(
         "span",
@@ -114,7 +175,6 @@ window.__ModuleLoader__.load({
           className: "kagari-wait-timer",
           "data-kagari-wait-timer": "",
           "data-settled": active ? undefined : "",
-          "aria-label": translated(t, active ? "waiting" : "waited"),
         },
         active ? formatElapsed(elapsed, limit) : formatClock(elapsed),
       );
@@ -135,37 +195,11 @@ window.__ModuleLoader__.load({
         // 于是无论等几个子会话都显示「等待 0 个子会话」；两种名字都认，旧卡片也能正确显示。
         const refs = args.agent ?? args.agent_id;
         const count = Array.isArray(refs) ? refs.length : typeof refs === "string" ? 1 : 0;
+        // 中文：参数还没到达（preparing）时不报一个假的 0，只留一句通用的等待标题。
+        if (count === 0) return translated(t, "subagentWait");
         return `${translated(t, "wait")} ${count} ${translated(t, "subagents")}`;
       }
       return toolName;
-    }
-
-    /**
-     * Standard leading glyph for the two wait rows. Keeping the row's icon
-     * inline avoids importing the Tool package's private presentation layer.
-     */
-    function waitIcon(toolName) {
-      const common = {
-        viewBox: "0 0 16 16",
-        width: 14,
-        height: 14,
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: 1.25,
-        strokeLinecap: "round",
-        strokeLinejoin: "round",
-        "aria-hidden": "true",
-      };
-      return React.createElement(
-        "svg",
-        common,
-        React.createElement("circle", { cx: 5.5, cy: 5.5, r: 2.2 }),
-        React.createElement("path", { d: "M1.8 13.2c0-2.05 1.65-3.7 3.7-3.7s3.7 1.65 3.7 3.7" }),
-        React.createElement("circle", { cx: 11, cy: 6.5, r: 1.7 }),
-        React.createElement("path", {
-          d: "M8.9 12.9c.2-1.7 1.1-2.8 2.8-2.8 1.5 0 2.5 1.1 2.5 2.8",
-        }),
-      );
     }
 
     function resultText(block) {
@@ -182,44 +216,143 @@ window.__ModuleLoader__.load({
           // A non-serializable display block is omitted rather than breaking the row.
         }
       }
+      // 中文：失败但没有正文时保留错误身份，与 Host 的 resultText 回退一致。
+      if (parts.length === 0 && block.error !== undefined) {
+        parts.push(`${block.error.name}: ${block.error.code}`);
+      }
       return parts.join("\n");
     }
 
-    function WaitRow({ toolName, block, t }) {
-      const args = parseArguments(block);
-      const hasArguments = callArguments(block) !== "";
-      const startedAt = startedAtOf(block);
-      const endedAt = "kind" in block ? block.time : undefined;
-      const waiting = true;
-      const limit = waiting ? waitLimit(toolName, args, hasArguments) : undefined;
-      const output = resultText(block);
-      const head = (tag) =>
+    /** Pretty-print recorded JSON arguments; keep opaque text untouched. */
+    function prettyArguments(raw) {
+      try {
+        return JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {
+        return raw;
+      }
+    }
+
+    /** One labelled section of the expanded card, matching the Host's IN/OUT card. */
+    function waitSection(label, text, isError, key) {
+      return React.createElement(
+        "div",
+        { className: "kagari-wait-section", key },
+        React.createElement("span", { className: "kagari-wait-label" }, label),
         React.createElement(
-          tag,
-          {
-            className:
-              tag === "span" ? "kagari-wait-head kagari-wait-head-plain" : "kagari-wait-head",
-          },
-          React.createElement(
-            "span",
-            { className: "kagari-wait-icon", "aria-hidden": "true" },
-            waitIcon(toolName),
-          ),
-          React.createElement(
-            "span",
-            { className: "kagari-wait-title" },
-            toolTitle(toolName, args, t),
-          ),
-          waiting ? React.createElement(Timer, { startedAt, endedAt, limit, t }) : null,
+          "span",
+          { className: "kagari-wait-text", "data-error": isError ? "" : undefined },
+          text,
+        ),
+      );
+    }
+
+    /**
+     * The recorded request and result in the Host's IN/OUT card surface.
+     * @param request - Raw recorded arguments; empty string omits the IN section.
+     * @param output - Flattened result text; empty string omits the OUT section.
+     * @param failed - Whether the settled result is a failure.
+     * @param t - Locale-bound translator.
+     * @returns The card, or null when there is nothing to show.
+     */
+    function waitCard(request, output, failed, t) {
+      // 中文：数组子节点都要带 key，否则 React 会给整行报 key 警告。
+      const sections = [];
+      if (request !== "") {
+        sections.push(
+          waitSection(translated(t, "input"), prettyArguments(request), false, "input"),
         );
-      return output === ""
-        ? React.createElement("div", { className: "kagari-wait-row" }, head("span"))
-        : React.createElement(
-            "details",
-            { className: "kagari-wait-row" },
-            head("summary"),
-            React.createElement("pre", { className: "kagari-wait-output" }, output),
-          );
+      }
+      if (output !== "") {
+        sections.push(waitSection(translated(t, "output"), output, failed, "output"));
+      }
+      if (sections.length === 0) return null;
+      return React.createElement(
+        "div",
+        { className: "kagari-wait-card" },
+        // 中文：两节之间补 Host 的 l2 发丝线，与 ioCard 的 IN/OUT 分隔一致。
+        sections.flatMap((section, index) =>
+          index === 0
+            ? [section]
+            : [
+                React.createElement("span", {
+                  key: `divider-${index}`,
+                  className: "kagari-wait-divider",
+                  "aria-hidden": "true",
+                }),
+                section,
+              ],
+        ),
+      );
+    }
+
+    /**
+     * One `wait_agent` call on the Host's own disclosure chrome.
+     *
+     * The title carries how many sessions this call blocks on, the collapsed
+     * content carries the live clock right after it — the position every other
+     * Tool row gives its own summary — and the expanded body shows the recorded
+     * request and result in the Host's IN/OUT card surface.
+     */
+    function WaitRow({ toolName, block, t, useDisclosure }) {
+      const { expanded, toggle } = useDisclosure();
+      const args = parseArguments(block);
+      const settled = "kind" in block;
+      const failed = settled && block.isError === true;
+      const startedAt = startedAtOf(block);
+      const endedAt = settled ? block.time : undefined;
+      const limit = settled ? undefined : waitLimit(toolName, args, callArguments(block) !== "");
+      const request = block.phase === "preparing" ? "" : callArguments(block);
+      const output = resultText(block);
+      const expandable = request !== "" || output !== "";
+      // 中文：Host 的 useDisclosure 返回 expanded/setExpanded/toggle，没有 open；
+      // 展开态还要和 expandable 取与，否则 body 永远不渲染。
+      const open = expanded && expandable;
+      const now = useNow(!settled);
+      const stateText = failed ? "failed" : settled ? "waited" : "waiting";
+      const { DisclosureRow, IconUsersOutlineRegular } = primitives;
+      return React.createElement(
+        "div",
+        {
+          className: "kagari-wait-root",
+          "data-tool": toolName,
+          "data-state": settled ? (failed ? "error" : "ok") : "running",
+        },
+        React.createElement(
+          DisclosureRow,
+          {
+            icon: React.createElement(IconUsersOutlineRegular, { size: 14 }),
+            title: toolTitle(toolName, args, t),
+            open,
+            expandable,
+            running: !settled,
+            expandOnRowClick: true,
+            keepContentWhenOpen: true,
+            onToggle: toggle,
+            collapsedContent: React.createElement(
+              React.Fragment,
+              null,
+              React.createElement("span", {
+                className: "kagari-wait-sep",
+                "data-shimmer-decoration": "",
+                "aria-hidden": "true",
+              }),
+              React.createElement(WaitTimer, { startedAt, endedAt, limit, now, t }),
+              failed
+                ? React.createElement(
+                    "span",
+                    { className: "kagari-wait-failed" },
+                    translated(t, "failed"),
+                  )
+                : null,
+            ),
+          },
+          // 中文：折叠时就不构建 body（与 Host 的 ToolRow 相同），避免为看不见的行格式化 JSON。
+          open ? waitCard(request, output, failed, t) : null,
+        ),
+        // 中文：像 Host 的 ToolRow 一样，把运行状态交给辅助技术读取，
+        // 而不是靠普通 span 上的 aria-label；逐秒时钟不进 live region。
+        React.createElement("span", { className: "kagari-wait-state" }, translated(t, stateText)),
+      );
     }
 
     function installStyles() {
@@ -228,18 +361,24 @@ window.__ModuleLoader__.load({
         const style = document.createElement("style");
         style.id = STYLE_ID;
         style.textContent = [
-          ".kagari-wait-row{display:flex;flex-direction:column;gap:4px;min-width:0}",
-          ".kagari-wait-head{display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer;list-style:none}",
-          ".kagari-wait-head::-webkit-details-marker{display:none}",
-          ".kagari-wait-head-plain{cursor:default}",
-          ".kagari-wait-head-plain::before{display:none}",
-          ".kagari-wait-head::before{content:'›';width:12px;flex:none;font-size:14px;line-height:1;opacity:.55;transition:transform .12s ease}",
-          ".kagari-wait-row[open]>.kagari-wait-head::before{transform:rotate(90deg)}",
-          ".kagari-wait-icon{display:inline-flex;flex:none;opacity:.75}",
-          ".kagari-wait-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-          ".kagari-wait-timer{margin-left:auto;color:var(--dsw-text-secondary,inherit);font-size:12px;font-variant-numeric:tabular-nums;opacity:.8;white-space:nowrap}",
-          ".kagari-wait-timer[data-settled]{opacity:.55}",
-          ".kagari-wait-output{margin:0;max-height:320px;overflow:auto;padding:8px;border-radius:6px;background:var(--dsw-surface-sunken,rgba(127,127,127,.08));font-family:var(--dsw-font-mono,monospace);font-size:12px;white-space:pre-wrap}",
+          // 中文：行外壳（高度、字号、颜色、hover、chevron、shimmer）全部由 Host 的 DisclosureRow 提供，
+          // 这里只补它没有的两样：标题后的摘要点，以及跟随标题的计时器。
+          ".kagari-wait-root{display:flex;flex-direction:column;min-width:0}",
+          ".kagari-wait-sep{flex:none;width:2px;height:2px;border-radius:1px;margin:0 8px;background:var(--dsw-alias-label-caption)}",
+          // 中文：时钟是这一行的摘要，照 Host `.summary` 的收缩规则来：窄行先省略时钟，而不是硬裁标题。
+          ".kagari-wait-timer{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));font-variant-numeric:tabular-nums;white-space:nowrap;color:inherit}",
+          ".kagari-wait-failed{flex:none;margin-left:8px;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-state-error-primary)}",
+          // 中文：运行状态文本只给辅助技术，视觉上不可见。
+          ".kagari-wait-state{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}",
+          // 中文：展开体沿用 Host 的 IN/OUT 卡片表面（同一组 token），不再自造 pre 块。
+          ".kagari-wait-card{display:flex;flex-direction:column;margin:4px 0 4px 4px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-markdown-code-block);font:var(--dsw-font-markdown-code-block-small)}",
+          ".kagari-wait-section{display:grid;grid-template-columns:max-content 1fr;column-gap:14px;align-items:baseline;padding:12px 16px;max-height:150px;overflow-y:auto}",
+          ".kagari-wait-section::-webkit-scrollbar-thumb{border:2px solid transparent;background-clip:padding-box;border-radius:var(--dsw-radius-sm)}",
+          ".kagari-wait-section::-webkit-scrollbar-track{margin:6px 0}",
+          ".kagari-wait-label{position:sticky;top:0;align-self:start;color:var(--dsw-alias-label-caption)}",
+          ".kagari-wait-text{min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary)}",
+          ".kagari-wait-text[data-error]{color:var(--dsw-alias-state-error-primary)}",
+          ".kagari-wait-divider{flex:none;height:.5px;background:var(--dsw-alias-border-l2)}",
         ].join("");
         document.head.append(style);
       } catch (error) {
@@ -647,12 +786,28 @@ window.__ModuleLoader__.load({
           };
         }, "kagari: composer keyboard and mobile layout");
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
-        ctx.slots.inject("tool.call.toolview", () =>
-          ctx.slots.register(
-            { name: "tool.call.toolview", key: "wait_agent", locale: NS },
-            WaitRow,
-          ),
-        );
+        /**
+         * The Host's Tool package claims `wait_agent` once its build carries the
+         * details row for it; two entries at the same priority make the second
+         * registration throw, which used to abort this block and leave the row
+         * to the Host. A negative priority shadows that entry instead ("lowest
+         * renders"), so the timer this preset exists for survives either Host.
+         */
+        if (primitives !== undefined) {
+          try {
+            ctx.slots.inject("tool.call.toolview", () =>
+              ctx.slots.register(
+                { name: "tool.call.toolview", key: "wait_agent", locale: NS, priority: -1 },
+                WaitRow,
+              ),
+            );
+          } catch (error) {
+            // 中文：注册失败只在本地降级，别让后面的 job_output 计时器等 effect 跟着不装。
+            console.warn(
+              `kagari wait row: registration failed (${String(error)}); leaving wait_agent to the Host`,
+            );
+          }
+        }
         ctx.effect(
           () => installJobTimers(ctx, ctx.locale.bind(NS)),
           "kagari: job_output wait timer",

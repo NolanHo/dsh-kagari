@@ -8,14 +8,45 @@ const MANIFEST = new URL("../package.json", import.meta.url);
 
 /** Minimal React surface needed to inspect the wait row's render tree. */
 const React = {
+  Fragment: Symbol("Fragment"),
   createElement(type, props, ...children) {
-    return { type, props: props ?? {}, children: children.flat(Infinity) };
+    // React drops null/undefined/boolean children; mirroring that keeps the
+    // fixture's rendered tree comparable to the real one.
+    const kept = children
+      .flat(Infinity)
+      .filter((child) => child !== null && child !== undefined && typeof child !== "boolean");
+    return { type, props: props ?? {}, children: kept };
   },
   useState(initial) {
     return [typeof initial === "function" ? initial() : initial, () => {}];
   },
   useEffect() {},
 };
+
+/** Stand-in for the seeded platform primitives the wait row is assembled from. */
+function fakePrimitives() {
+  const marker = (name) => {
+    const component = (props) => ({ type: name, props: props ?? {}, children: [] });
+    component.displayName = name;
+    return component;
+  };
+  return {
+    DisclosureRow: marker("DisclosureRow"),
+    TextShimmer: marker("TextShimmer"),
+    IconUsersOutlineRegular: marker("IconUsersOutlineRegular"),
+  };
+}
+
+/** Module-table require: the platform seed for primitives, the fake React elsewhere. */
+function fakeRequire(primitives) {
+  return (specifier) => {
+    if (specifier === "@deepseek-ai/dsh-client-ui-primitives") {
+      if (primitives === undefined) throw new Error("not in the module table");
+      return primitives;
+    }
+    return React;
+  };
+}
 
 /** Load the browser bundle with the module-loader contract used by the web client. */
 async function loadClient(globals = {}) {
@@ -30,6 +61,61 @@ async function loadClient(globals = {}) {
   runInNewContext(await readFile(CLIENT, "utf8"), { window, console, ...globals });
   assert.ok(registration, "client bundle registered a module-loader row");
   return { spec: registration };
+}
+
+/** Open the keyed wait view the plugin registered against the fake slot table. */
+async function loadWaitRow(primitives = fakePrimitives()) {
+  const { spec } = await loadClient();
+  const plugin = spec.factory(fakeRequire(primitives));
+  const { ctx, registered, locale } = fakeContext();
+  plugin.apply(ctx);
+  return { plugin, spec, registered, locale, primitives };
+}
+
+/** The disclosure chrome of one rendered wait row. */
+function disclosureOf(tree) {
+  assert.equal(tree.props.className, "kagari-wait-root");
+  return tree.children[0];
+}
+
+/** Render one timer element from the row's collapsed content. */
+function timerOf(disclosure) {
+  const collapsed = disclosure.props.collapsedContent;
+  assert.equal(collapsed.type, React.Fragment);
+  const sep = collapsed.children[0];
+  assert.equal(sep.props.className, "kagari-wait-sep");
+  assert.equal(sep.props["data-shimmer-decoration"], "", "the separator follows the shimmer sweep");
+  return collapsed.children[1];
+}
+
+/** The visually hidden run-state text the row hands to assistive technology. */
+function stateTextOf(tree) {
+  const state = tree.children[1];
+  assert.equal(state.props.className, "kagari-wait-state");
+  return state.children[0];
+}
+
+/** The registered `wait_agent` component. */
+function waitRow(registered) {
+  const entry = registered.find((candidate) => candidate.spec.key === "wait_agent");
+  assert.ok(entry, "the wait_agent view is registered");
+  return entry.component;
+}
+
+/** Render one wait row with the props the keyed slot supplies. */
+function renderWaitRow(row, block, expanded = false) {
+  return row({
+    toolName: "wait_agent",
+    block,
+    // The Host hook hands back `expanded`, not `open`; the stub mirrors it exactly.
+    useDisclosure: () => ({ expanded, setExpanded() {}, toggle() {} }),
+    t: (key) => key,
+  });
+}
+
+/** Render a timer element into its span. */
+function renderTimer(timer) {
+  return timer.type(timer.props);
 }
 
 function fakeContext(sessions = {}) {
@@ -287,11 +373,8 @@ test("declares the KAGARI browser plugin in the package manifest", async () => {
   assert.ok(manifest.files.includes("client.js"));
 });
 
-test("registers the standard wait-tool view", async () => {
-  const { spec } = await loadClient();
-  const plugin = spec.factory(() => React);
-  const { ctx, registered, locale } = fakeContext();
-  plugin.apply(ctx);
+test("registers the wait view under the Host's own, shadowing its entry", async () => {
+  const { plugin, registered, locale } = await loadWaitRow();
 
   assert.deepEqual(Array.from(plugin.inject), ["slots", "locale", "sessions"]);
   const toolViews = registered.filter((entry) => entry.spec.name === "tool.call.toolview");
@@ -300,6 +383,12 @@ test("registers the standard wait-tool view", async () => {
     ["wait_agent"],
   );
   assert.ok(toolViews.every((entry) => entry.spec.locale === "kagari.wait"));
+  // The Host Tool package registers the same key at the default priority; a
+  // lower one shadows it instead of throwing the occupied-cell error.
+  assert.deepEqual(
+    toolViews.map((entry) => entry.spec.priority),
+    [-1],
+  );
   assert.ok(
     locale.some(
       (entry) =>
@@ -308,94 +397,154 @@ test("registers the standard wait-tool view", async () => {
   );
 });
 
-test("renders elapsed and the known wait limit", async () => {
-  const { spec } = await loadClient();
-  const plugin = spec.factory(() => React);
-  const { ctx, registered } = fakeContext();
-  plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
-  const startedAt = Date.now() - 42_000;
-  const tree = row({
-    toolName: "wait_agent",
-    block: {
-      phase: "start",
-      time: startedAt,
-      argsRaw: JSON.stringify({ agent: "child-1", timeout_ms: 400_000 }),
-    },
-    t: (key) => key,
+test("draws the row on the Host disclosure chrome with an inline clock", async () => {
+  const { registered, primitives } = await loadWaitRow();
+  const tree = renderWaitRow(waitRow(registered), {
+    phase: "start",
+    time: Date.now() - 42_000,
+    argsRaw: JSON.stringify({ agent: "child-1", timeout_ms: 400_000 }),
   });
-  const timer = tree.children[0].children[2];
-  const rendered = timer.type({ ...timer.props, t: (key) => key });
+  const disclosure = disclosureOf(tree);
+
+  assert.equal(disclosure.type, primitives.DisclosureRow, "the Host primitive owns the chrome");
+  assert.equal(disclosure.props.title, "wait 1 subagents");
+  assert.equal(disclosure.props.running, true, "a live wait shimmers like any running row");
+  assert.equal(disclosure.props.expandOnRowClick, true);
+  assert.equal(disclosure.props.keepContentWhenOpen, true, "the clock survives expansion");
+  assert.equal(disclosure.props.icon.type, primitives.IconUsersOutlineRegular);
+  const rendered = renderTimer(timerOf(disclosure));
   assert.match(rendered.children[0], /^00:42 \/ 06:40$/);
+  assert.equal(stateTextOf(tree), "waiting");
 });
 
 test("counts the child it is waiting on, from the tool's own parameter name", async () => {
-  const { spec } = await loadClient();
-  const plugin = spec.factory(() => React);
-  const { ctx, registered } = fakeContext();
-  plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
-  const render = (args) =>
-    JSON.stringify(
-      row({
-        toolName: "wait_agent",
-        block: { phase: "start", time: Date.now(), argsRaw: JSON.stringify(args) },
-        t: (key) => key,
-      }),
-    );
-  assert.match(render({ agent: "child-1" }), /wait 1 subagents/);
-  assert.match(render({ agent: ["child-1", "child-2"] }), /wait 2 subagents/);
+  const { registered } = await loadWaitRow();
+  const row = waitRow(registered);
+  const title = (args) =>
+    disclosureOf(
+      renderWaitRow(row, { phase: "start", time: Date.now(), argsRaw: JSON.stringify(args) }),
+    ).props.title;
+
+  assert.equal(title({ agent: "child-1" }), "wait 1 subagents");
+  assert.equal(title({ agent: ["child-1", "child-2"] }), "wait 2 subagents");
   // A card recorded before the rename still reads correctly.
-  assert.match(render({ agent_id: "child-1" }), /wait 1 subagents/);
+  assert.equal(title({ agent_id: "child-1" }), "wait 1 subagents");
+  // Preparing arguments are not there yet: no fake "0 subagents".
+  assert.equal(title({}), "subagentWait");
 });
 
-test("shows a settled wait's elapsed duration without the live limit", async () => {
-  const { spec } = await loadClient();
-  const plugin = spec.factory(() => React);
-  const { ctx, registered } = fakeContext();
-  plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
-  const callTime = Date.now() - 72_000;
-  const tree = row({
-    toolName: "wait_agent",
-    block: {
-      kind: "tool-result",
-      time: callTime + 72_000,
-      callTime,
-      call: { argsRaw: JSON.stringify({ agent: ["child-1"] }) },
-      content: [{ type: "text", text: "satisfied" }],
-    },
-    t: (key) => key,
-  });
-  const timer = tree.children[0].children[2];
-  const rendered = timer.type({ ...timer.props, t: (key) => key });
-  assert.equal(rendered.children[0], "01:12");
-  assert.equal(rendered.props["aria-label"], "waited");
-  assert.equal(rendered.props["data-settled"], "");
-  assert.equal(tree.type, "details");
-  assert.equal(tree.children[1].type, "pre");
-  assert.equal(tree.children[1].children[0], "satisfied");
-});
-
-test("a wait_agent call counts a single id and shows the ten-minute ceiling", async () => {
-  const { spec } = await loadClient();
-  const plugin = spec.factory(() => React);
-  const { ctx, registered } = fakeContext();
-  plugin.apply(ctx);
-  const row = registered.find((entry) => entry.spec.key === "wait_agent").component;
-  const tree = row({
-    toolName: "wait_agent",
-    block: {
+test("shows the deadline the agent-wait plugin actually applies", async () => {
+  const { registered } = await loadWaitRow();
+  const row = waitRow(registered);
+  const clock = (args) => {
+    const tree = renderWaitRow(row, {
       phase: "start",
+      time: Date.now() - 42_000,
+      argsRaw: JSON.stringify(args),
+    });
+    return renderTimer(timerOf(disclosureOf(tree))).children[0];
+  };
+
+  // Omitted, short, in-range and over-long windows, clamped exactly as
+  // presets/kagari/plugins/agent-wait/index.js clamps them.
+  assert.equal(clock({ agent: "child-1" }), "00:42 / 05:00");
+  assert.equal(clock({ agent: "child-1", timeout_ms: 120_000 }), "00:42 / 05:00");
+  assert.equal(clock({ agent: "child-1", timeout_ms: 400_000 }), "00:42 / 06:40");
+  assert.equal(clock({ agent: "child-1", timeout_ms: 3_600_000 }), "00:42 / 10:00");
+});
+
+test("shows a settled wait's total duration and its recorded output", async () => {
+  const { registered } = await loadWaitRow();
+  const row = waitRow(registered);
+  const callTime = Date.now() - 72_000;
+  const block = {
+    kind: "tool-result",
+    time: callTime + 72_000,
+    callTime,
+    call: { argsRaw: JSON.stringify({ agent: ["child-1"] }) },
+    content: [{ type: "text", text: '{"timedOut":false}' }],
+    isError: false,
+  };
+  const collapsedTree = renderWaitRow(row, block);
+  const collapsed = disclosureOf(collapsedTree);
+  const timer = renderTimer(timerOf(collapsed));
+
+  assert.equal(timer.children[0], "01:12");
+  assert.equal(timer.props["data-settled"], "");
+  assert.equal(stateTextOf(collapsedTree), "waited", "the run state reaches assistive technology");
+  assert.equal(collapsed.props.running, false, "a settled row stops shimmering");
+  assert.equal(collapsed.props.open, false, "a collapsed row renders no body");
+  assert.equal(collapsed.children.length, 0);
+
+  const disclosure = disclosureOf(renderWaitRow(row, block, true));
+  assert.equal(disclosure.props.open, true, "expanded state reaches the Host chrome");
+  const card = disclosure.children[0];
+  assert.equal(card.props.className, "kagari-wait-card");
+  const [request, divider, output] = card.children;
+  assert.equal(request.children[0].children[0], "input");
+  assert.match(request.children[1].children[0], /"agent"/);
+  assert.equal(divider.props.className, "kagari-wait-divider", "IN and OUT keep the Host hairline");
+  assert.equal(output.children[0].children[0], "output");
+  assert.equal(output.children[1].children[0], '{"timedOut":false}');
+});
+
+test("marks a failed wait on the row and on its output", async () => {
+  const { registered } = await loadWaitRow();
+  const tree = renderWaitRow(
+    waitRow(registered),
+    {
+      kind: "tool-result",
       time: Date.now(),
-      argsRaw: JSON.stringify({ agent: "child-1" }),
+      callTime: Date.now() - 1_000,
+      call: { argsRaw: JSON.stringify({ agent: "child-1" }) },
+      content: [{ type: "text", text: "wait_agent ended because its plugin was unloaded" }],
+      isError: true,
     },
-    t: (key) => key,
+    true,
+  );
+  const disclosure = disclosureOf(tree);
+
+  assert.equal(tree.props["data-state"], "error");
+  assert.equal(disclosure.props.running, false);
+  const failed = disclosure.props.collapsedContent.children[2];
+  assert.equal(failed.props.className, "kagari-wait-failed");
+  assert.equal(failed.children[0], "failed");
+  assert.equal(disclosure.children[0].children[2].children[1].props["data-error"], "");
+  assert.equal(stateTextOf(tree), "failed");
+});
+
+test("keeps the structured error identity when a failed result has no content", async () => {
+  const { registered } = await loadWaitRow();
+  const tree = renderWaitRow(
+    waitRow(registered),
+    {
+      kind: "tool-result",
+      time: Date.now(),
+      callTime: Date.now() - 1_000,
+      call: { argsRaw: JSON.stringify({ agent: "child-1" }) },
+      content: [],
+      isError: true,
+      error: { name: "AgentWaitError", code: "WAIT_UNAVAILABLE" },
+    },
+    true,
+  );
+  const output = disclosureOf(tree).children[0].children[2];
+
+  // The Host's own resultText falls back to `name: code`; a shadowing row must too.
+  assert.equal(output.children[1].children[0], "AgentWaitError: WAIT_UNAVAILABLE");
+});
+
+test("leaves wait_agent to the Host when the seeded primitives are missing", async () => {
+  const warnings = [];
+  const { spec } = await loadClient({
+    console: { warn: (...args) => warnings.push(args.join(" ")) },
   });
-  // The head is [icon, title, timer] in the standard tool-row layout.
-  const timer = tree.children[0].children[2];
-  const rendered = timer.type({ ...timer.props, t: (key) => key });
-  assert.match(rendered.children[0], /\/ 10:00$/);
+  const plugin = spec.factory(fakeRequire(undefined));
+  const { ctx, registered } = fakeContext();
+  plugin.apply(ctx);
+
+  assert.deepEqual(registered, [], "no keyed view competes with the Host row");
+  assert.ok(warnings.some((message) => message.includes("leaving wait_agent to the Host")));
 });
 
 /** Load the plugin against a fake composer document and return its keydown route. */
