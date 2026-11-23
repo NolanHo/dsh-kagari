@@ -214,6 +214,82 @@
     }
   },
   {
+    "plugin": "kagari-interactive",
+    "name": "job_input",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by `job_spawn`."
+        },
+        "text": {
+          "type": "string",
+          "description": "Text to write. A newline is added unless it ends with one."
+        },
+        "close": {
+          "type": "boolean",
+          "description": "Close stdin after writing, sending EOF."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobId", "written", "closed"],
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "written": {
+          "type": "number"
+        },
+        "closed": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-interactive",
+    "name": "job_spawn",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command to run; it is started as `bash -lc <command>`."
+        },
+        "workdir": {
+          "type": "string",
+          "description": "Working directory. Defaults to the session workspace."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short label for the job."
+        }
+      },
+      "required": ["command"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobId", "cwd"],
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-job-condition",
     "name": "job_wait",
     "parameters": {
@@ -243,7 +319,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 600000 (ten minutes)."
+          "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 300000 (five minutes)."
         }
       },
       "required": ["job_id"]

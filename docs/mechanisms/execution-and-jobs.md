@@ -61,6 +61,12 @@ bash 调用
                         └─ watchdog   ──> stalled / overdue / progress / uncollected
 ```
 
+### 可交互的 job
+
+`bash` 与 `script` 的 stdin 是**一次性**的：宿主 `ShellExecSpec` 只带一个 `stdin` 字符串，返回的进程句柄也没有可写流。Codex 的 `write_stdin` 和 omp 的 `ps send` 都建立在「句柄可写」之上，所以我们缺这一层。
+
+宿主的下一层有这个能力：`ctx.subprocess.spawn` 在 `stdio.stdin: 'pipe'` 时返回的 `SubprocessHandle` 带一个可写 `stdin`，输出侧是**按偏移、互不消费**的 reader。所以交互式不是宿主改动，而是一个插件：`job_spawn` 起进程（照常注册成 job，`job_output` / `job_kill` 原样可用），`job_input` 往 stdin 写字或送 EOF。程序提示符一律用文本，不发控制序列。
+
 等条件不要用 shell 循环。`timeout 3600 bash -c 'while ! grep -q ready run.log; do sleep 10; done'` 这类写法里，**没有任何东西能看见生产者已经死了**，循环只会把自己的 deadline 睡满——一小时的回合花在一个早已为假的事实上。`job_wait` 等的是 job 自己的结算事件，所以那个条件不成立时它立刻返回：
 
 ```text

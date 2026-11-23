@@ -282,6 +282,10 @@
   config:
     - id: kagari-admission
       name: ./plugins/admission/index.js
+    # 中文：可交互的 job。它必须和 admission 同一个 isolate realm——spawn 前要复用
+    # kagariAdmission.judge，否则它就成了绕过 forbidden 规则的后门。
+    - id: kagari-interactive
+      name: ./plugins/interactive/index.js
 
 # 中文：等条件的工具。它替代「timeout 3600 bash -c 'while ! grep …; do sleep 10; done'」
 # 这种写法：shell 循环不知道生产者已经死了，而这个工具知道——它等的是 job 的结算。

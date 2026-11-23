@@ -274,7 +274,16 @@
   - `matched`：匹配上了，马上返回（带匹配附近的输出尾部）；
   - `settled`：job 已结算但没匹配，**立刻返回**，这就是 shell 循环没有的 fail-fast；
   - `timeout`：还在跑且窗口用完，job 继续跑，可以再等一次。
-  窗口默认 120 秒、下限 1 秒、上限 10 分钟（与 `wait_agent` 同口径）。
+    窗口默认 120 秒、下限 1 秒、上限 10 分钟（与 `wait_agent` 同口径）。
 - 配套两道防线：admission 新增 `poll-loop` 规则（`timeout` ≥100 秒 + `while/until` + `sleep` → held，理由直接点名 `job_wait`）；discipline 新增一条纪律「等条件用 `job_wait`，不要用 shell 循环」。
 - 过程失误（记录，不掩饰）：我先按 `job-wait` 目录名写新插件，**覆盖了 main 上已有的同名插件**（它是 `job_output` 等待上限的守卫）。已用 `git show main:` 恢复原文与它的测试，新插件改名 `job-condition`（组成里与 `kagari-job-wait` 并存，注释写明两者分工）。教训：目录名撞车要在动手前查，不能只看「文件不存在」就 `write`。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 285 pass / 0 fail（新增 8 条：匹配、结算即返回、无 match 等结束、超时、正则、输入校验、错误前缀、poll-loop 规则）；`check-repo` 7 gates。
+
+## 2026-11-22 11:30 job_wait 上限收到 5 分钟 + 可交互 job（PR #66）
+
+- 上限：`job_wait` 的 `MAX_TIMEOUT_MS` 600000 → **300000**（五分钟）。理由：条件等待是与生产者的会合，不是观察窗口；超时后 job 还在跑，可以再等一次，一次等十分钟只会把「生产者永远不来」这件事藏起来。discipline 与工具描述同步。
+- 交互式：确认现有两个执行接缝的 stdin 都是**一次性**的（`ShellExecSpec.stdin` 单个字符串；`ShellProcess` 无写流；shellout 的 stdin 是调用时 payload）。但宿主下一层可以：`ctx.subprocess.spawn` 在 `stdio.stdin: 'pipe'` 时返回的 `SubprocessHandle` 带可写 `stdin`，输出 reader 按偏移且互不消费。所以不需要改宿主仓，写插件即可：
+  - `job_spawn({ command, workdir?, description? })` → `bash -lc <command>`，注册成普通 job（`job_output` / `job_kill` 不变），保留句柄；
+  - `job_input({ job_id, text, close? })` → 写 stdin（缺换行自动补，EOF 用 close）。
+- 安全：插件挂在 admission 的 isolate 组里，spawn 前复用 `kagariAdmission.judge`，`forbidden` 直接抛（同一错误码），`held` 放行——交互式会话本身就是「明确要求」，held 的意义就是让人或模型显式开口。
+- 证据：292 pass / 0 fail（新增 7 条交互式用例：注册与 reader、写 stdin 补换行、EOF 后句柄失效、forbidden 不 spawn、held 放行、非交互 job 报错、空命令报错）；`check-repo` 7 gates；工具面 10 → 12。
