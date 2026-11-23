@@ -46,8 +46,12 @@ Sessions advanced once when a read window expired, then stopped again when the n
   - L2 `concurrent-control` scenario: `supList` returns while a 5s `supRead` is waiting.
 - Docs:
   - shellout README, host README, execution-plane, rust-runner docs.
-- Gate:
+- Gate / CI prerequisites:
   - `tools/dsh-surface.json` records the pre-existing `kagariAdmission` service.
+  - `sup/pty.rs` passes `null_mut()` for openpty's termios argument; darwin libc rejects the const pointer.
+  - Host integration tests resolve release artifacts when debug is absent, so the CI check job does not skip them.
+
+Branch: `shellout-control-data-plane`; PR: https://github.com/NolanHo/dsh-kagari/pull/75.
 
 ### Verification
 
