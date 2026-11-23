@@ -235,7 +235,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
+配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit`/`jobWaitSeconds` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
 
 ## 依赖方向
 
@@ -248,7 +248,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 ## 边界与未实现
 
-- **续轮会先等后台任务**：better-goal 的驱动在准入下一轮之前等本会话的后台 job，最多 `jobWaitSeconds`（默认 2400 秒），超时后在续跑提示里点名任务要求收割；原生驱动没有这一步。与「异步优先」一致，代价是长任务期间续轮被推迟。
+- **续轮会先等后台任务，但只等一分钟**：better-goal 的驱动在准入下一轮之前等本会话的后台 job，最多 `jobWaitSeconds`（kagari 取 60 秒；上游默认 2400 秒），超时后在续跑提示里点名任务要求收割；原生驱动没有这一步。取一分钟是实测出来的：某部署 9929 个 job 的时长 p75 = 10 秒、p90 = 207 秒，而 2400 秒窗口让每轮平均延后 36 分钟、仍有 86% 的情况是「等完了作业还在跑」。60 秒只兜住本来就快收尾的那批，长任务交给模型用 `job_output` 收。
 - **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent；模型可以 `set`/`resume`，但 `pause` 和 `complete` 还会经过 kagari 的 internal review。review 是一个 seeded、ephemeral 的 Agent，不写入 `subagent/catalog`；结果由调用方收取后立即 dispose。`pause` 只允许用户侧依赖，`complete` 需要只读证据校验。`/go` 的授权仍由 kagari 的 notice 记录，是叙事，不是工具侧闸门。
 - **既有 goal 的轮次上限会被压到 1024**：`roundLimitMode: fixed` 下每次准入都解析成 1024，原生时代显式设过更高 cap 的 goal 会被对齐到 1024；已跑过 1024 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
 - **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 internal review，带原因的阻塞由人类 `/goal fail <reason>` 写入。

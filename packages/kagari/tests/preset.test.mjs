@@ -329,6 +329,9 @@ test("hands the goal domain to dsh-better-goal", () => {
   // stays scheduler state, which is the property kagari's posture needs.
   assert.equal(goal.config.roundLimitMode, "fixed");
   assert.equal(goal.config.roundLimit, 1024);
+  // The driver must not serialize goal rounds behind the background jobs every
+  // long kagari command leaves running; a minute covers the short tail only.
+  assert.equal(goal.config.jobWaitSeconds, 60);
 });
 
 test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {
