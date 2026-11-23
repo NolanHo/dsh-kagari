@@ -256,14 +256,18 @@ export function apply(ctx, config = {}) {
     const notice = buildNotice(policy, job, trigger);
     // Record before handing off: an idle target can claim the message during
     // the same turn, and the claim handler must find the pending id.
+    if (policy.wakes >= settings.wakeBudget) {
+      // The wake budget is spent. Queuing this text would deliver a snapshot:
+      // by the time the session next runs, the job may have settled and the
+      // line "still quiet for 3 minutes" would be false. Mark the fact and
+      // re-derive it at the next step boundary instead.
+      policy.refreshOnStep = true;
+      return false;
+    }
     policy.pendingNoticeId = notice.id;
     policy.pendingNoticeTarget = target.id;
-    if (policy.wakes < settings.wakeBudget) {
-      if (target.status === "idle") target.followup(notice);
-      else target.steer(notice);
-    } else {
-      target.inject(notice);
-    }
+    if (target.status === "idle") target.followup(notice);
+    else target.steer(notice);
     policy.unreadChars = 0;
     policy.unreadLines = 0;
     policy.tail = "";
@@ -306,6 +310,7 @@ export function apply(ctx, config = {}) {
       wakes: 0,
       pendingNoticeId: undefined,
       pendingNoticeTarget: undefined,
+      refreshOnStep: false,
       announced: { silent: false, deadline: false, uncollected: false },
       // A bash job's tool result delivers its output until the call returns;
       // post-execute re-arms it (background) or re-arms and clears (promoted).
@@ -565,6 +570,45 @@ export function apply(ctx, config = {}) {
         }
       }),
     "kagari-watchdog:job.claimed",
+  );
+
+  /**
+   * Deliver the facts the wake budget left behind, freshly rendered.
+   *
+   * A queued notice is a snapshot; a step boundary is the moment the model is
+   * about to look. Re-deriving here means the model never reads a stale alarm
+   * ("quiet for 3 minutes") about a job that has since finished, and it costs
+   * no extra turn: the line rides a step that was going to happen anyway.
+   */
+  ctx.effect(
+    () =>
+      ctx.on("agent/pre-step", async ({ agent }, next) => {
+        const decision = await next();
+        if (decision.kind === "reject") return decision;
+        const pending = [...policies.values()].filter(
+          (policy) => policy.refreshOnStep && policy.target === agent.id,
+        );
+        if (pending.length === 0) return decision;
+        const messages = [...decision.messages];
+        for (const policy of pending) {
+          policy.refreshOnStep = false;
+          let job;
+          try {
+            job = ctx.jobs.get(policy.jobId, policy.owner);
+          } catch {
+            continue;
+          }
+          // Only a live, still-unattended job earns a line. A settled one is the
+          // host's completion notice, or the uncollected pass below.
+          if (job.status !== "running" && job.status !== "stopping") continue;
+          messages.push(buildNotice(policy, job, "attention floor"));
+          policy.lastAttentionAt = Date.now();
+          policy.wakes += 1;
+        }
+        if (messages.length === decision.messages.length) return decision;
+        return { ...decision, messages };
+      }),
+    "kagari-watchdog:job.pre-step",
   );
 
   const check = () => {
