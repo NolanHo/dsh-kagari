@@ -47,7 +47,12 @@ for (const testCase of selected) {
   try {
     await dismissOnboarding(app.page);
     if (testCase.ui === true) {
-      row.checks = await testCase.run({ page: app.page });
+      row.checks = await testCase.run({
+        page: app.page,
+        consoleErrors: app.consoleErrors,
+        httpFailures: app.httpFailures,
+        url,
+      });
     } else {
       await newSession(app.page, { workspace: "e2e" });
       const marker = `E2E-${testCase.id}-${Date.now()}`;

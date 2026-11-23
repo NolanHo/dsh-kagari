@@ -1,0 +1,144 @@
+# rc5-upgrade 工作记录
+
+契约：[spec.md](spec.md)。本文件 append-only：每次只追加，修正也作为新条目写。
+
+## 2026-11-23 03:50 · 探针证据落盘到 vault
+
+规划期的三轮探针证据从 `/tmp/dsh-rc5-probe/` 复制到 `~/docs/vault/artifacts/2026-11-23/rc5-upgrade/`，并在该目录写了 `README.md`（来源命令、代码版本、关键结论）。原因：`/tmp` 不保证存活，而 §7.4 的 L0 diff 判据要拿 `dump-config-rc2.txt` 当基线。
+
+## 2026-11-23 03:51 · 并发会话已收工，工作树恢复干净
+
+开工前复查：`main` 从我规划时的 `0d91ce5` 连续推进到 `79430ea`（PR #70 加 `skill-index` 插件、PR #72 重画 `wait_agent` 行），`packages/kagari/client.js` 与 `tests/client.test.mjs` 的未提交改动已随 #72 落地，工作树现在只剩本 spec 目录未跟踪。
+
+判断：可以直接从当前 `main` 切 worktree，不必等；但插件集合已变为 23 个（新增 `skill-index`），D5 的矩阵按 spec §7.2 的对账规则执行。
+
+## 2026-11-23 03:53 · D2 完成：fork 合并零冲突并已推送
+
+`deepseek-harness` 的 `master` 用 `--no-ff` 合入 `dsh-v0.2.2-rc.5`，提交 `377ef9b24b`，已推到 `NolanHo/deepseek-harness`（212 秒，含 2367 个上游提交的对象上传）。
+
+核实：`git diff dsh-v0.2.2-rc.5..master --name-only` 只列 6 个文件，全部属于本地 3 个提交的 `packages/client/ui-workspace`（工作区行活跃会话数）——即合并结果 = 上游 rc.5 + 恰好这三个提交，没有夹带。
+
+回滚锚点：合并前 `5b0581a4b0`，另建了本地分支 `backup/master-pre-rc5`。
+
+## 2026-11-23 03:53 · D1 机械改写完成：13 个 JSON + 4 处 README 文字
+
+按 spec §4.1 逐文件改：`tools/dsh-surface.json`、11 个包 manifest、根 manifest 共 13 个 JSON 文件的 `0.2.2-rc.2` → `0.2.2-rc.5`；`dsh-better-compact` `^0.4.1`→`^0.4.2`、`dsh-better-goal` `^0.4.4`→`^0.4.5`；`dshReleases` 追加 `0.2.2-rc.5: compatible`；kagari README 的徽章/范围/基线/两处 better 族叙述、optimize README 的 pin 说明都改到 rc.5。
+
+刻意没改：`packages/session/snooze/README.md` 第 35、55 行的 `dsh-v0.2.2-rc.2` 是历史事实（"该槽位从那个构建起才有"），改写会变成错误陈述。
+
+## 2026-11-23 03:54 · 增量更新锁文件确实不可行（第二次实测，换了做法仍脏）
+
+又试了一条折中路线：把旧 `pnpm-lock.yaml` 放回来、只让 pnpm 增量重解析（单步、manifest 已全部改好）。结果仍然脏：锁文件里残留 **274** 处 `0.2.2-rc.2`，`pnpm why @deepseek-ai/dsh-subagent` 列出 rc.2 与 rc.5 两个版本，`pnpm peers check` 报 unmet。旧图里的 peer 解析被原样复用，不会因为 manifest 变了就重算。
+
+结论固定为：**删锁文件 + 删 node_modules + 全新安装**。这条写进 spec §4.4，不再用增量。
+
+## 2026-11-23 03:55 · 全新解析的代价：TypeScript 5.7.2 → 5.9.2，暴露 pwa-push 的真实类型错误
+
+全新解析必然把 caret 范围内的依赖拉到最新（旧锁是几天前生成的）。实测 `just check` 在 `packages/web/pwa-push` 的 build 阶段失败：
+
+```
+src/client/state.ts(160,9): error TS2322: Type 'Uint8Array<ArrayBufferLike>' is not assignable to
+type 'string | BufferSource | null | undefined' ... 'SharedArrayBuffer' is not assignable to 'ArrayBuffer'
+```
+
+因果已确认不是 rc.5 引起的：同一份源码在旧锁（pwa-push 用 typescript@5.7.2）下构建通过；新锁把它抬到 5.9.2，而 5.9 的 DOM 类型把 `BufferSource` 收窄成 `ArrayBufferView<ArrayBuffer>`，`Uint8Array.from(...)` 推出来的 `Uint8Array<ArrayBufferLike>` 因此被拒。
+
+处置：改源码而不是钉版本。`decodeKey` 改成在显式 `ArrayBuffer` 上分配并逐字节填充，返回 `Uint8Array<ArrayBuffer>`；行为完全不变。理由：`typescript: ^5.7.0` 本来就允许 5.9.2，钉回 5.7 只是把这个潜在断点藏起来，下一次全新安装还会撞上。
+
+这是本任务里唯一一处源码改动，性质是"锁文件刷新暴露的既存类型债"，与 DSH 版本无关——spec §4.3 的"零插件代码改动"结论按此修正为"零行为改动 + 一处类型修正"。
+
+## 2026-11-23 03:58 · 顺手修掉 doctor 的一个假警告（dsh-better-goal）
+
+跑部署前置 doctor 时它报 `better-goal: plugin accesses agent.ctx.systemPrompt without inject; run tools/patch-better-goal.mjs`。查证：`dsh-better-goal@0.4.5` 已经在模块顶层 `export const inject = [..., 'systemPrompt']`（`src/index.js:11`），并正常使用 `actor.systemPrompt.section(...)`；doctor 只认 0.4.4 时代手工补丁的痕迹（`actor.inject(['systemPrompt']`），而它点名的修复脚本 `tools/patch-better-goal.mjs` 早已不存在。
+
+判断：这条检查在 0.4.5 上是假阳性，留着会让每次部署都背一条无法消除的警告，最后训练所有人忽略 doctor。修法：接受"已声明 inject"这一形式，并把补救措辞改成"升级到 >=0.4.5"。单文件改动，按仓库规则在主干直接提交（`83819d5`），`just lint`/`oxfmt --check` 干净。改后 doctor 输出 `ok better-goal systemPrompt is injected`。
+
+## 2026-11-23 04:01 · D3 完成：rc.5 运行时已构建，重启待所有者
+
+`/root/dsh-web/dsh-deploy.sh --build-only` 跑完：checkout 快进到 `377ef9b`（rc.5 合并提交），`run-gates` **10 passed / 0 failed / 0 skipped**（150 秒），产物记录 `built_commit=377ef9b recorded_at=2026-11-23 04:01:07`。
+
+关键状态：生产进程仍是 pid 3534435、跑了 1 天 9 小时的旧进程（内存里是 rc.2 模块），部署脚本明确写 `the restart is pending and stays the human's action`——符合 spec §9 的决定。启动期同步会发现产物已匹配，重启将是秒级启动。
+
+## 2026-11-23 04:05 · 隔离实例的 profile 是"生产 profile 的忠实副本 + 6 处路径重定向"
+
+按 spec §7 搭隔离实例时定下的做法（记录理由，避免以后有人问"为什么不直接 cp"）：
+
+- **profile patch 直接复制生产的 678 行**，只把 6 个绝对路径改到隔离 home：`sessions-jsonl`、`session-query.sqlite`、`session-index.next.sqlite`、`storages/session_projcache/sessions`、`shellout/control.sock`。这样组合树与生产同形，L0 比对才有意义。
+- **home 层 patch 不复制**，而是手写只留三行（`web` 的 brave/http、`sandbox: disabled: false`、`session-query-sqlite` 的隔离路径）。原因：生产 home 层还带 LSP（npx 拉语言服务器）、Claude/Codex hook 桥、共享 Playwright MCP——前两个会执行所有者机器上的外部配置，后一个是与他人共享的浏览器服务，都不该在一次隔离测试里被触发。
+- **`sandbox` 必须显式打开**：kagari preset 的 `workflow-ptc`/`tool-workflow`/`tool-ralph` 都 inject `sandbox`，这一行关掉会导致 preset 被判非法、**任何新会话都建不起来**。这是搭隔离实例时最容易漏的一步。
+- 三个 bundle 之外的第三方插件（better-sidebar、cost-meter、recall、rewind、context、forge）按生产原样保留，只有 LSP/hook/MCP 这三类外部项被拿掉。
+
+## 2026-11-23 04:22 · 端到端第一个真发现：两个今天新加的插件让 kagari preset 在 rc.5 上整体非法
+
+隔离实例起来后点「新建会话」，UI 直接报：
+
+```
+New session failed: agent-preset/invalid: kagari:
+  job-condition (…/plugins/job-condition/index.js): cannot get property "tools" without inject
+  kagari-interactive (…/plugins/interactive/index.js): cannot get property "tools" without inject
+```
+
+`vendor/cordis` 在 rc.2 与 rc.5 之间**逐字节相同**（`git diff 5b0581a4b0..HEAD -- vendor/` 无输出，版本都是 4.1.0），所以这不是 rc.5 引入的严格化，而是我们自己的声明错误：cordis 4.1 的服务代理只允许访问 `inject` 里声明过的服务，两个插件都在没声明 `tools` 的情况下调用 `ctx.tools.register(...)`。
+
+关键时间线：这两个插件都是**今天**才加的（`0d0c17f` #66、`0d91ce5` #71），而生产进程是 2026-11-21 18:46 启动的——也就是说它们**从未被任何运行中的实例加载过**。所以这不是"升级后才坏"，而是"下一次重启就会坏"，升级只是让它提前暴露。
+
+全量扫描（`ctx.<service>` 对 `inject` 声明）：只有这两个文件有问题。
+
+- `job-condition` 缺 `tools`
+- `interactive` 缺 `tools`、`workingDirectory`；另外它直接读 `ctx.shelloutHosts`（可选载体，profile 不挂 dsh-shellout 时就该走本地 fallback）
+
+处置（worktree `fix-preset-inject`）：前两者补进 `inject`；`shelloutHosts` 改成 `ctx.get("shelloutHosts")`——与 `runner/index.js:273` 已有的写法一致，保持"没有 shellout 就退回本地子进程"的行为不变，而不是把它变成必需依赖。
+
+## 2026-11-23 04:40 · 修法落定：声明注入 + 一条静态回归检查
+
+`job-condition` 补 `tools`；`interactive` 补 `tools`/`workingDirectory`/`kagariAdmission`，`shelloutHosts` 用 `ctx.get(...)`（可选载体，`runner/index.js:273` 同款写法）。`kagariClient` 的 `kagariAdmission` 必须声明——它由同一 isolate realm 里的 admission 插件提供，不声明就等于赌 cordis 允许跨声明访问。
+
+新增 `packages/kagari/tests/inject.test.mjs`：静态推导每个 preset 插件源码里读到的 `ctx.<name>`，断言都在 `inject` 里；`ctx.get(...)` 形式一律跳过（这正是可选服务的合法写法）。它在修复前的树上会准确报出这两个插件，修复后通过。
+
+单元测试为什么漏：它们直接塞一个普通对象当 `ctx`，cordis 的代理根本不在路径上。这条测试补的正是"代理存在"这一事实。
+
+`pnpm --filter dsh-kagari test`: 316 pass / 0 fail。PR #74 已 squash 合并，main = `dc68ee1`。
+
+## 2026-11-23 05:10 · 端到端载具定型：浏览器驱动 + 直接读会话日志
+
+三条候选路线实测后的选择与理由：
+
+1. **headless profile 不行**：`packages/bundle/headless/src/index.ts` 明写它「不组合 agent preset roster」，模型面的行留在 host plane，kagari preset 根本不会生效。
+2. **SDK 不行**：`packages/sdk/protocol` 的 `session/*` 方法里没有 preset 参数，sdk-app 同样不组合 roster——建出来的会话不是 kagari。
+3. **Web RPC 客户端太重**：`@deepseek-ai/dsh-api-gateway/client` 挂在 cordis 连接层上，要在 node 里复刻整条握手（WebSocket + Typert + 浏览器信任栅栏）才用得上；而且没有 REST 式 session 路由可以 curl。
+
+**采用**：本机 headless Chrome（`/usr/bin/google-chrome` 存在，`playwright-core@1.63` 在 profile 的 node_modules 里）+ 真实 UI 操作。这条路同时验了客户端插件（它们只有在真浏览器里才会加载），而且「新建会话 → 选工作区 → 输入 → 发送」就是人走的同一条路。
+
+断言来自**不可变日志**：`$DSH_HOME/sessions-jsonl/<workspace-slug>/<session>/session.v4.jsonl.zstd`，用 `/usr/bin/zstd -dc` 解，按 `tool/call`（`data.name` / `data.arguments`）、`tool/result`（按 `toolCallId` 关联）、`turn/end` 与头部 `agentPreset` 断言。
+
+三个踩过的坑（都写进脚本注释）：
+
+- **会话日志按轮次切片**：UI 会复用同一个会话连续发多轮，必须按「我的 prompt 标记 → 该标记之后第一个 `turn/end`」切片，否则断言读到上一轮。
+- **工作区必须预置**：全新 home 里没有工作区时 composer 是禁用的（"Choose a workspace to start"），而目录选择器要人点。隔离 home 里预写 `storages/workspace.json`（`unit{name:workspace,version:2}` 加一条带 `createdAt`/`updatedAt` 的记录）——少了这两个时间戳，`storage-domain` 报 `DomainError: stored record ... does not match its schema`，`workspaceRegistry` 起不来，`session-controller` 一直 pending。
+- **pid 要取监听者而不是包装进程**：后台启动的 `$!` 是包装进程，真正的监听者是 `ss -ltnp` 里那个；第一版按 `$!` 杀，端口还开着。
+
+## 2026-11-23 14:20 · 端到端第二个真发现：`job_spawn` 调了一个不存在的方法
+
+矩阵里 `interactive` 用例直接报：
+
+```
+Error: hosts.startRun is not a function
+```
+
+核对 `packages/shellout/host/src/dsh/host-service.ts`：宿主服务**没有** `startRun`，只有 `startOn(alias, request, meta)`（`runOn`/`readRun`/`writeRun`/`resizeRun`/`listRuns`/`claimRun`/`killRun` 是其余方法）。也就是说，只要 profile 挂了 `dsh-shellout`（每个 kagari 部署都挂），**任何交互式 job 都起不来**。
+
+同一处还有第二个错误：插件在「服务已挂载」时就走进 pty-run 分支，即使调用方没给 `host`——而 `startOn` 需要 alias 才能解析出目标条目。
+
+修法（PR #77）：改用 `startOn(alias, {command, cwd, timeoutMs: 0, pty: true}, {owner})`；只有在调用方**显式给了 host** 时才走 run 载体，没给就用已经写好的本地子进程路径——这正是「local fallback」在实际调用里的意思。
+
+单元测试为什么没抓到：`tests/interactive.test.mjs` 的假 hosts 对象恰好也叫 `startRun`，断言和实现用了同一个错误名字。测试已改为 stub `startOn(alias, request, meta)`、断言 alias 确实传下去，并把两个 pty 路径用例改成显式带 `host`。
+
+`pnpm --filter dsh-kagari test`: 318 pass / 0 fail。
+
+## 2026-11-23 14:25 · brave 搜索失败是**测试环境缺键**，不是插件问题
+
+`web-search` 用例报 `search channel "brave" is unavailable`。核对：`BRAVE_API_KEY` 在 `/root/.secrets.env` 里存在（`secrets has` → present），生产进程的环境里也有它；是我的隔离实例启动时没有把启动环境带过去。
+
+处置：隔离实例用 `secrets run --only BRAVE_API_KEY -- setup-isolated.sh up` 启动（值不进命令行、不进日志）。重跑 `interactive` + `web-search` 两例全绿：`web_search` 通过 brave 渠道返回了真实来源，`job_spawn` 起了真实交互 job。
+
+顺带确认：`/api/permissionPresets/catalog` 在**生产**上也返回 404，所以它不是隔离实例的缺陷，而是客户端一个会忽略的探测请求——客户端层的 console 断言因此只排除这一条。

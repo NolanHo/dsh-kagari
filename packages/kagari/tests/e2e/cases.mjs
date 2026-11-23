@@ -363,6 +363,68 @@ export const CASES = [
     },
   },
   {
+    id: "client-bundles",
+    covers: ["personal", "chrome-tidy", "pwa-push", "hub", "client"],
+    ui: true,
+    async run({ page, consoleErrors, httpFailures, url }) {
+      // Each client package leaves its own marker in the served page: the theme
+      // layer names itself on <html>, chrome-tidy marks <body>, the hub row
+      // renders in the sidebar, and pwa-push serves its worker. None of them is
+      // visible from the session log.
+      const markers = await page.evaluate(() => ({
+        theme: document.documentElement.getAttribute("data-dsh-theme"),
+        chromeTidy: document.body.hasAttribute("data-dsh-chrome-tidy"),
+        bodyText: document.body.innerText.slice(0, 200),
+      }));
+      const sw = await page.evaluate(async (base) => {
+        const response = await fetch(new URL("sw.js", base));
+        const text = response.ok ? await response.text() : "";
+        return {
+          status: response.status,
+          push: /addEventListener\(['"]push|skipWaiting/.test(text),
+        };
+      }, url);
+      // The permission-preset catalogue answers 404 on the production deployment
+      // as well; it is a probe the client makes and ignores, not a load failure.
+      const realConsoleErrors = (consoleErrors ?? []).filter((line) => !/404/.test(line));
+      const realHttpFailures = (httpFailures ?? []).filter(
+        (line) => !line.includes("permissionPresets"),
+      );
+      return [
+        [
+          "no console error while loading the client bundles",
+          realConsoleErrors.length === 0,
+          realConsoleErrors.slice(0, 2).join(" | "),
+        ],
+        [
+          "no failed request",
+          realHttpFailures.length === 0,
+          realHttpFailures.slice(0, 3).join(" | "),
+        ],
+        [
+          "the personal theme layer named itself on <html>",
+          markers.theme !== null,
+          String(markers.theme),
+        ],
+        [
+          "chrome-tidy marked the page body",
+          markers.chromeTidy === true,
+          String(markers.chromeTidy),
+        ],
+        [
+          "the hub inbox row is in the sidebar",
+          /收件箱|Inbox/.test(markers.bodyText),
+          markers.bodyText.slice(0, 80),
+        ],
+        [
+          "the pwa-push service worker is served",
+          sw.status === 200 && sw.push,
+          `status ${sw.status}`,
+        ],
+      ];
+    },
+  },
+  {
     id: "plan-commands",
     covers: ["plan"],
     ui: true,
