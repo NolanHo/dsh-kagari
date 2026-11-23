@@ -168,9 +168,19 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 - 一个技能就是一个目录：`SKILL.md`（frontmatter 带 `name` / `description`，正文是提示词）加上它的子文件；子文件留在磁盘上，模型通过 `resourceBase` 按需读。
 - 排名 600，与内置技能同级：项目内的技能（rank 更低）仍然优先，用户的 `~/.dsh/skills` 不会覆盖它。
-- 当前随包的是 `dev-sop`：薄路由（问题分类、三档路由、执行纪律、独立性下限、领域选择器）+ 领域包（`implement/` 9 份、`verify/` 2 份）。入口正文控制在 8 KB 以内，细节按需加载。
+- 当前随包的是 `dev-sop`（薄路由 + 领域包，入口正文 8 KB 以内）与 `skill-search`（按需技能的路由入口，见下节）。
 
 新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——技能目录会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
+
+### 渐进式发现（按需技能）
+
+会话目录是每轮常驻的成本面，所以专门领域的技能可以留在目录外：`SKILL.md` 里写 `disable-model-invocation: true`，目录与 `skill` 工具两侧一起消失，正文改为「读文件」。看不见不等于不存在，补这一环的是 `skill_index` 工具（`plugins/skill-index/`）：
+
+- 从 `ctx.skills.snapshot()` 现读，**不生成任何索引文件**，因此不会与部署漂移；
+- 每条带 `state`：`resident`（有目录行，用 `skill` 工具加载）或 `on-demand`（无目录行，`read` 它给的 `path`）；
+- 无参数、只读；模型在目录里没有匹配时调一次即可，`skill-search` 就是这个调用的路由入口。
+
+工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件若 import `@deepseek-ai/dsh-tools`，会在宿主已运行的那份实例旁再装一份工具系统。
 
 ## 派发与任务板
 

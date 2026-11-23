@@ -26,6 +26,7 @@
       "skill-filesystem",
       "kagari-skills",
       "tool-skill",
+      "skill-index",
       "kagari-goal-prompt",
       "kagari-goal-review",
       "planning",

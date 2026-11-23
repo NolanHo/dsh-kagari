@@ -305,6 +305,6 @@
 - 写代码时踩到两个真 bug，都是「测试通过但人会看到问题」的类型：
   1. supervisor 没忽略 **SIGPIPE**：slave 关闭后往 master 写会直接杀死 supervisor，于是 job 永远停在 `running`、没有 rc。已 `signal(SIGPIPE, SIG_IGN)`。
   2. supervisor 自己的 0/1/2 也曾 dup2 到 **slave**：终端因此永远「有读者」，结算后的 drain 永久阻塞。改成只在**子进程**里 dup2，supervisor fork 后关掉 slave。
-  另有一个契约问题：pty 模式下 supervisor 会继承调用方的 stdout，`sup start` 的调用方（或测试的 `wait_with_output`）永远等不到 EOF。已把 supervisor 自己的 0/1/2 指向 `/dev/null`。
+     另有一个契约问题：pty 模式下 supervisor 会继承调用方的 stdout，`sup start` 的调用方（或测试的 `wait_with_output`）永远等不到 EOF。已把 supervisor 自己的 0/1/2 指向 `/dev/null`。
 - 证据（本机实跑）：`start --pty` → `write "ping"` → `read` 同时看到终端回显与程序输出（`ping` / `got: ping`）→ `kill` → `state=settled rc=signal:TERM`；`cargo test` 全绿（新增 2 条：pty 往返、无终端时 `write` 拒绝），`cargo fmt --check` 干净，`node tools/check-repo.mjs` 7 gates。
 - 尚未接线（下一增量）：shellout host 服务的 `supWrite`/`supResize`，以及 kagari 侧 `job_spawn` 的 `host` 参数与 `job_input` 的分派（本地 `ctx.subprocess`、远端 `sup write`），再加上 `kagari-shell-adopt` 对 pty run 的收养——那一步做完，「重启后还能接着打字」才真正闭环。

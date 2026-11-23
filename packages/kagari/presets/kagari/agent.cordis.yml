@@ -97,6 +97,11 @@
 - id: tool-skill
   name: "@deepseek-ai/dsh-tool-skill"
 
+# 渐进式发现：目录里没有匹配时，模型调 skill_index 从注册表现读全集（含按需
+# 技能及其读取路径）。不生成索引文件，因此不与部署漂移。
+- id: skill-index
+  name: ./plugins/skill-index/index.js
+
 # ── goals (dsh-better-goal owns the domain; rows live in ../cordis.patch.yml) ─
 #
 # The goal row is host-plane: it registers one `goal` tool and the round driver

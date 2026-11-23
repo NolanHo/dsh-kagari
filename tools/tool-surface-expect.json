@@ -635,6 +635,51 @@
     }
   },
   {
+    "plugin": "kagari-skill-index",
+    "name": "skill_index",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skills", "complete"],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "description", "state", "source"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": ["resident", "on-demand"]
+              },
+              "source": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-spawn",
     "name": "subagent",
     "parameters": {

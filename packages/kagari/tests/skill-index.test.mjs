@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  STATE_ON_DEMAND,
+  STATE_RESIDENT,
+  TOOL_NAME,
+  apply,
+  boundedDescription,
+  createTool,
+  indexEntries,
+  renderIndex,
+} from "../presets/kagari/plugins/skill-index/index.js";
+import { listSkills } from "../presets/kagari/plugins/skills/index.js";
+
+/** One registry summary with the four invocation combinations reachable here. */
+function summary(overrides = {}) {
+  return {
+    name: "demo",
+    description: "a demo skill",
+    source: "user-dsh",
+    invocation: { modelInvocable: true, userInvocable: true },
+    ...overrides,
+  };
+}
+
+/** A context whose registry returns the given summaries. */
+function fakeContext(skills, { complete = true, seen = {} } = {}) {
+  return {
+    seen,
+    skills: {
+      async snapshot(options) {
+        seen.options = options;
+        return { skills, complete };
+      },
+    },
+    workingDirectory: {
+      async ensure(agent, signal) {
+        seen.ensure = { agent, signal };
+        return "/work/project";
+      },
+    },
+    tools: {
+      register(tool) {
+        seen.tool = tool;
+      },
+    },
+  };
+}
+
+test("the definition carries exactly what tools.register() validates", () => {
+  const tool = createTool(fakeContext([]));
+  assert.equal(tool.name, TOOL_NAME);
+  assert.equal(tool.name, "skill_index");
+  assert.match(tool.description, /on-demand/); // the reason the tool exists
+  assert.match(tool.description, /no catalog entry matches/);
+  assert.deepEqual(tool.parameters, { type: "object", properties: {} });
+  assert.equal(typeof tool.output.render, "function");
+  assert.equal(tool.output.schema.type, "object");
+  assert.deepEqual(tool.output.schema.required, ["skills", "complete"]);
+  const entry = tool.output.schema.properties.skills.items;
+  assert.deepEqual(entry.required, ["name", "description", "state", "source"]);
+  assert.deepEqual(entry.properties.state.enum, [STATE_RESIDENT, STATE_ON_DEMAND]);
+});
+
+test("apply registers one tool", () => {
+  const ctx = fakeContext([]);
+  apply(ctx);
+  assert.equal(ctx.seen.tool.name, TOOL_NAME);
+});
+
+test("on-demand entries stop being invisible, and skills nobody may invoke stay out", () => {
+  const entries = indexEntries([
+    summary({ name: "zeta", invocation: { modelInvocable: true, userInvocable: true } }),
+    summary({
+      name: "cloud",
+      path: "/root/.dsh/skills/cloud/SKILL.md",
+      invocation: { modelInvocable: false, userInvocable: true },
+    }),
+    summary({ name: "trusted-only", invocation: { modelInvocable: false, userInvocable: false } }),
+  ]);
+  assert.deepEqual(
+    entries.map((entry) => [entry.name, entry.state]),
+    [
+      ["cloud", STATE_ON_DEMAND],
+      ["zeta", STATE_RESIDENT],
+    ],
+  );
+  assert.equal(entries[0].path, "/root/.dsh/skills/cloud/SKILL.md");
+  assert.equal(entries[1].path, undefined);
+});
+
+test("a long description is collapsed and bounded instead of dropped", () => {
+  const long = `${"x".repeat(200)}\n\n${"y".repeat(200)}`;
+  const bounded = boundedDescription(long);
+  assert.equal(bounded.length, 240);
+  assert.ok(bounded.endsWith("..."));
+  assert.ok(!bounded.includes("\n"));
+  assert.equal(boundedDescription("  short   text  "), "short text");
+});
+
+test("the listing says how each state is reached", () => {
+  const text = renderIndex({
+    complete: true,
+    skills: indexEntries([
+      summary({
+        name: "cloud",
+        path: "/root/.dsh/skills/cloud/SKILL.md",
+        invocation: { modelInvocable: false, userInvocable: true },
+      }),
+      summary({ name: "kanon" }),
+    ]),
+  });
+  const lines = text.split("\n");
+  assert.equal(lines[0], "2 skills are visible to this session: 1 resident, 1 on demand.");
+  assert.ok(text.includes("read: /root/.dsh/skills/cloud/SKILL.md"));
+  assert.ok(text.includes("Resident — already in the session catalog"));
+  assert.ok(!text.includes("read: undefined"));
+});
+
+test("an entry with no path says so instead of pointing nowhere", () => {
+  const text = renderIndex({
+    complete: true,
+    skills: indexEntries([
+      summary({ name: "remote", invocation: { modelInvocable: false, userInvocable: true } }),
+    ]),
+  });
+  assert.match(text, /the provider reported no path/);
+});
+
+test("incomplete discovery is disclosed in the listing", () => {
+  const text = renderIndex({ complete: false, skills: indexEntries([summary({})]) });
+  assert.match(text, /Discovery is incomplete/);
+});
+
+test("execute resolves the agent cwd and scope, then projects the snapshot", async () => {
+  const agent = { id: "agent-1" };
+  const signal = new AbortController().signal;
+  const ctx = fakeContext([
+    summary({
+      name: "cloud",
+      path: "/p/SKILL.md",
+      invocation: { modelInvocable: false, userInvocable: true },
+    }),
+  ]);
+  const tool = createTool(ctx);
+  const value = await tool.execute({}, { agent, signal });
+  assert.deepEqual(ctx.seen.ensure, { agent, signal });
+  assert.deepEqual(ctx.seen.options, { cwd: "/work/project", signal, scope: agent });
+  assert.equal(value.complete, true);
+  assert.equal(value.skills[0].name, "cloud");
+});
+
+test("a context without an agent still lists the global layer", async () => {
+  const signal = new AbortController().signal;
+  const ctx = fakeContext([summary({})]);
+  const tool = createTool(ctx);
+  const value = await tool.execute({}, { signal });
+  assert.equal(ctx.seen.ensure, undefined);
+  assert.deepEqual(ctx.seen.options, { signal });
+  assert.equal(value.skills.length, 1);
+});
+
+test("the bundle ships skill-search, and it routes through the tool", async () => {
+  const skills = await listSkills();
+  const search = skills.find((skill) => skill.name === "skill-search");
+  assert.ok(search, "skill-search is missing from the bundled skills");
+  assert.equal(search.invocation.modelInvocable, true);
+  assert.match(search.description, /skill_index/);
+  assert.match(search.body, /skill_index/);
+  assert.match(search.body, /on-demand/);
+});
