@@ -39,6 +39,13 @@
 # the cap is resolved by the host at every admission, and the tool schema carries
 # no `max_goal_rounds` parameter for the model to estimate against. The value
 # stays readable through `goal(action: "get")`, exactly as the native record was.
+#
+# `jobWaitSeconds: 60` keeps the continuation driver from serializing on the
+# background jobs kagari runs for every long command. Measured over one
+# deployment's 9929 jobs: p75 = 10 s, p90 = 207 s, while the default 2400 s
+# window delayed a round by 36 minutes on average and still started it with a
+# job running 86% of the time. A minute covers the short tail; anything longer
+# is a real long run that the round prompt names and the model collects.
 - id: goal
   disabled: true
 - id: goal-round-driver
@@ -57,3 +64,4 @@
         implementation: enhanced
         roundLimitMode: fixed
         roundLimit: 1024
+        jobWaitSeconds: 60

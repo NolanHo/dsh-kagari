@@ -6,20 +6,23 @@
  * stream. Codex's `write_stdin` and omp's `ps send` both assume a handle they can
  * write to, which is why neither has an equivalent here yet.
  *
- * The host does expose that handle one layer down: `ctx.subprocess.spawn` returns
- * a live `SubprocessHandle` whose `stdin` is a `Writable` when the caller asks for
- * `stdio.stdin: 'pipe'`, alongside offset-based, non-consuming output readers. So
- * the capability is a plugin, not a host change:
+ * Two carriers provide the same capability, preferred in this order:
  *
- * - `job_spawn` starts a command with piped stdin, registers it as an ordinary
- *   job (so the host `job_output` / `job_kill` keep working unchanged), and keeps
- *   the handle;
- * - `job_input` writes to that stdin, and closes it on request.
+ * 1. **`sup` (shellout)** — `sup start --pty` runs the command on a real
+ *    terminal owned by the run's supervisor on the target host. That is what
+ *    makes Ctrl-C, line editing and `ssh` work, and because the supervisor
+ *    lives on the target, the session survives a DSH restart: `write` only
+ *    needs the run's name.
+ * 2. **`ctx.subprocess` (local fallback)** — when the shellout service is not
+ *    mounted, a local child with a piped stdin. No tty, so no echo, no signal
+ *    characters, and it dies with this process.
  *
- * Both tools are deliberately separate from `bash`: an interactive process has no
- * foreground budget and no promotion, because the reason to start one is that it
- * stays alive across many calls.
+ * `job_spawn` picks the carrier, registers the work as an ordinary job (so the
+ * host `job_output` / `job_kill` keep working unchanged), and keeps what the
+ * carrier needs to accept input. `job_input` writes through that carrier.
  */
+
+import { forgetRun, rememberRun, resetRuns, runOf } from "../lib/pty-runs.js";
 
 export const name = "kagari-interactive";
 
@@ -55,7 +58,132 @@ function assertAdmissible(ctx, command) {
   throw error;
 }
 
+/**
+ * Start one interactive run through the shellout supervisor.
+ *
+ * The job's readers pull increments from `readRun`, and the run id is kept so
+ * `job_input` can write to it — including after a restart, where the adopted
+ * job only knows the run's name.
+ * @param ctx - preset context.
+ * @param exec - tool execution context.
+ * @param options - command, cwd, label, the host service, and the optional host alias.
+ * @returns the spawn result.
+ */
+async function spawnOnRun(ctx, exec, options) {
+  const { command, cwd, label, hosts, host } = options;
+  const started = await hosts.startRun({
+    host,
+    command,
+    cwd,
+    timeoutMs: 0,
+    pty: true,
+    owner: exec.agent.id,
+  });
+  const runId = started.runId;
+  const jobId = ctx.jobs.start({
+    kind: "interactive",
+    label,
+    owner: exec.agent.id,
+    toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+    output: [
+      {
+        channel: "stdout",
+        read: (from) => readRunChunk(hosts, runId, "stdout", from),
+      },
+      {
+        channel: "stderr",
+        read: (from) => readRunChunk(hosts, runId, "stderr", from),
+      },
+    ],
+    run: () => ({
+      cancel: () => {
+        forgetRun(runId);
+        void hosts.killRun(runId);
+      },
+      done: waitForRun(hosts, runId),
+    }),
+  });
+  rememberRun(jobId, runId, host);
+  return { jobId, cwd, label };
+}
+
+/**
+ * One blocking read from a run, for a job's output reader.
+ *
+ * Readers are synchronous in the job contract, so the increment is served from
+ * a cache that `waitForRun` keeps warm; `readRun` itself is async.
+ * @param hosts - shellout host service.
+ * @param runId - run to read.
+ * @param stream - stdout or stderr.
+ * @param from - byte offset.
+ * @returns the increment.
+ */
+function readRunChunk(hosts, runId, stream, from) {
+  const cached = runCache.get(`${runId}:${stream}`);
+  if (cached === undefined) {
+    void refreshRun(hosts, runId, stream);
+    return { text: "", nextOffset: from, lossy: false };
+  }
+  const text = cached.text.slice(from);
+  return { text, nextOffset: cached.text.length, lossy: false };
+}
+
+/** runId:stream -> accumulated text, so the sync reader has something to serve. */
+const runCache = new Map();
+
+/**
+ * Pull the next increment into the cache.
+ * @param hosts - shellout host service.
+ * @param runId - run to read.
+ * @param stream - stdout or stderr.
+ * @returns nothing; the cache is the result.
+ */
+async function refreshRun(hosts, runId, stream) {
+  const key = `${runId}:${stream}`;
+  const previous = runCache.get(key)?.text ?? "";
+  try {
+    const reply = await hosts.readRun({
+      runId,
+      stream,
+      offset: previous.length,
+      maxMs: 0,
+    });
+    const text = Buffer.from(reply.dataBase64, "base64").toString("utf8");
+    if (text !== "") runCache.set(key, { text: previous + text });
+  } catch {
+    // A run that is gone has nothing to add; settlement ends the reader.
+  }
+}
+
+/**
+ * Resolve when the run settles, keeping its output cache warm meanwhile.
+ * @param hosts - shellout host service.
+ * @param runId - run to watch.
+ * @returns the job outcome.
+ */
+async function waitForRun(hosts, runId) {
+  for (;;) {
+    await refreshRun(hosts, runId, "stdout");
+    await refreshRun(hosts, runId, "stderr");
+    const rows = await hosts.listRuns({ state: "all" });
+    const row = rows.find((candidate) => candidate.id === runId);
+    if (row === undefined || (row.state !== "running" && row.state !== "starting")) {
+      return {
+        status: row?.state === "exited" || row?.exitCode === 0 ? "completed" : "failed",
+        detail: row === undefined ? "run is gone" : `exit code: ${String(row.exitCode)}`,
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 export function apply(ctx) {
+  // A reload must not inherit another composition's handles: the ids are
+  // per-registry, and a stale entry would answer for a job this mount never
+  // created.
+  handles.clear();
+  resetRuns();
+  runCache.clear();
   ctx.effect(
     () => () => {
       for (const handle of handles.values()) {
@@ -132,6 +260,19 @@ export function apply(ctx) {
         typeof args.description === "string" && args.description !== ""
           ? args.description
           : command.split("\n")[0].slice(0, 60);
+      const hosts = ctx.shelloutHosts;
+      const remote = typeof args.host === "string" && args.host !== "";
+      if (remote && hosts === undefined) {
+        throw new Error(
+          `job_spawn: host ${args.host} needs the shellout host service (mount dsh-shellout)`,
+        );
+      }
+      // A pty run is the better carrier: the supervisor owns the terminal on the
+      // target, so the session survives a DSH restart and `ssh` gets a tty. The
+      // local subprocess stays as the fallback for a composition without shellout.
+      if (hosts !== undefined) {
+        return await spawnOnRun(ctx, exec, { command, cwd, label, hosts, host: args.host });
+      }
 
       let started;
       const jobId = ctx.jobs.start({
@@ -239,6 +380,20 @@ export function apply(ctx) {
       if (jobId === "") throw new Error('job_input: "job_id" must be a non-empty string');
       const handle = handles.get(jobId);
       if (handle === undefined || handle.stdin === undefined) {
+        // Not a local child: the job may be a shellout run, including one this
+        // session adopted after a restart, where the job id *is* the run name.
+        const hosts = ctx.shelloutHosts;
+        if (hosts !== undefined) {
+          const runId = runOf(jobId)?.runId ?? jobId;
+          const text = typeof args.text === "string" ? args.text : "";
+          // A terminal reads lines; Ctrl-D is the EOF a pty understands, so
+          // `close` becomes a keystroke instead of a stream shutdown.
+          const payload = String(args.close) === "true" ? `${text}\u0004` : text;
+          const dataBase64 = Buffer.from(payload, "utf8").toString("base64");
+          const written = await hosts.writeRun({ runId, dataBase64 });
+          if (String(args.close) === "true") forgetRun(jobId);
+          return { jobId, written, closed: String(args.close) === "true" };
+        }
         throw new Error(`job_input: ${jobId} is not an interactive job (no stdin to write)`);
       }
       // A terminal program reads lines; a write without a newline just sits in

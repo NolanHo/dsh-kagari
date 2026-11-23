@@ -175,6 +175,9 @@ const SECTIONS = [
   // 收回并记录判断；领导职责清单；子代理的问题不原样进用户视野。
   // 载体三档（Carriers）：内联 / 单发 subagent / 团队任务板；观察只靠结算通知、
   // list_agents 与 wait_agent 的状态行，interrupt_agent 是唯一带外动作。
+  // 双轴审查 gate（Review gate）：判据的 home 就是这里——适用线、两个轴与各自语料、
+  // 合并规则、降级披露、时机。调用形状与模型配对留在 subagent 描述里；纪律只写
+  // 「同一 turn 派发」这一条机制。判据不得回流到技能或纪律，否则技能一缺就消失。
   [
     "## Collaboration",
     "",
@@ -225,11 +228,30 @@ const SECTIONS = [
     "out-of-band action. Never poll, and never turn a child's report into",
     "progress you have not checked.",
     "",
-    "Review is a separate carrier by construction: a non-trivial change gets two",
-    "fresh reviewers on different axes and different corpora, neither seeing the",
-    "other's findings before it returns, and a disagreement is a finding rather",
-    "than a tie to break. The author never reviews their own change, and a gate",
-    "satisfied only by the author's rerun is not satisfied.",
+    "### Review gate",
+    "",
+    "Review is a separate carrier by construction. A change passes the gate only",
+    "through two independent reviews, not one: a rerun by the author is a",
+    "self-check, not a review.",
+    "",
+    "- **Applies to** every change that touches more than one file, changes a test",
+    "  or a contract, or cannot be undone by one command; below all three the",
+    "  author reviews alone and says so in the report.",
+    "- **Two axes, two corpora**: one seat reads the request against the change,",
+    "  the other reads the change itself — structure, failure paths, what the",
+    "  request never mentioned. Hand each seat the corpus it needs; the same",
+    "  prompt twice buys one opinion twice.",
+    "- **Independence**: fresh sessions, never the author, neither seat seeing",
+    "  the other's findings before it returns. A disagreement is a finding, not",
+    "  a tie to break.",
+    "- **Merge**: the union of blocking and should-fix findings, under the",
+    "  strictest verdict of the two.",
+    "- **Degrade out loud**: one axis run → report a single seat; both axes on",
+    "  one model → report a single-model twin; no independent session at all →",
+    "  report a non-independent self-check. A degraded run is never reported as",
+    "  the gate passed.",
+    "- **Timing**: the gate runs on the change that will be handed over, before",
+    "  it is delivered or merged — never after.",
   ].join("\n"),
 
   // 中文：语言与表达。默认用中文回复（用户换语言或明确要求时从其），标识符 /
@@ -429,16 +451,16 @@ const SECTIONS = [
   ].join("\n"),
 
   // 中文：委派政策。怎么拆、六字段 brief、写集分区与载体契约都在 delivery；
-  // 双塔 gate 的适用性在 dev-sop 步骤 3、定义在
+  // 双轴 gate 的判据在上面的 `### Review gate`（本文件），PR 侧操作细节在
   // git-workflow/pr.md。重资源（GPU/端口/共享服务/部署重启/e2e/大构建）由主线
   // 程独占串行；委派深度一层；角色契约必须进派发 prompt；模型面以运行时 preset
   // 为准，多样性拿不到时记录限制；群体智能按 delivery/consult 的触发条件开。
   [
     "## Delegation",
     "",
-    "- `delivery` owns how work is split, dispatched, and briefed; the",
-    "  review gate's applicability is `dev-sop` step 3 and its definition",
-    "  `git-workflow/pr.md`.",
+    "- `delivery` owns how work is split, dispatched, and briefed; the review",
+    "  gate's criteria are in `### Review gate` above, and its pull-request",
+    "  mechanics in `git-workflow/pr.md`.",
     "- Heavy shared resources belong to the main thread alone and run serialized:",
     "  GPUs, ports, shared services, deploys and restarts, end-to-end or load",
     "  tests, large builds. Subagents never touch them.",

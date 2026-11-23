@@ -276,11 +276,14 @@ export function apply(ctx, config = {}) {
     name: "subagent",
     description:
       // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
+      // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
+      // 这里只写怎么派：当 gate 适用时两席并行、两套模型、等齐、按 gate 合并，
+      // 不复述合并规则本身。
       // 删掉的是重复解释（role 不带路由、AgentPort 前缀语义在 parameters 里已写）。
       "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
       "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
       "With a Team task, create it first, reassign it to the returned name (only the Lead may reassign), and complete it after collecting the settlement. " +
-      "For a complex or high-stakes change, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge their blocking and should-fix findings as a union under the strictest verdict. " +
+      "When the review gate applies, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge the two results per the review gate. " +
       describeRoles(roles),
     parameters: {
       type: "object",

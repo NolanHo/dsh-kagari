@@ -13,12 +13,18 @@
  *   so the new job's ring starts with the output the old session saw;
  * - a row already finished but never delivered settles immediately from the
  *   controller's cached streams, which produces the completion notice;
+ * A pty run is adopted the same way: its job id is not the run's name, so the
+ * mapping is recorded here too, which is what lets `job_input` keep typing into
+ * a session that began in an earlier lifetime.
+ *
  * - a row owned by nobody is left alone: another session's work is not this
  *   session's business, and neither is an operator's stray run.
  *
  * The pass is idempotent: a run already claimed by a live job of this session
  * is skipped, and replaying never clears a claim.
  */
+
+import { rememberRun } from "../lib/pty-runs.js";
 
 export const name = "kagari-shell-adopt";
 
@@ -105,7 +111,7 @@ function adopt(ctx, hosts, owner, row) {
   if (DONE_STATES.has(row.state)) {
     // Already over: settle at once with the controller's durable streams.
     const startedAt = Date.now();
-    return ctx.jobs.start({
+    const jobId = ctx.jobs.start({
       kind: "shell",
       label: `adopted ${row.host}: ${String(row.command).slice(0, 60)}`,
       ...(owner === undefined ? {} : { owner }),
@@ -136,10 +142,12 @@ function adopt(ctx, hosts, owner, row) {
         return { cancel: () => {}, done };
       },
     });
+    rememberRun(jobId, row.id, row.host === "local" ? undefined : row.host);
+    return jobId;
   }
 
   // Still running: keep polling from the first byte this session never saw.
-  return ctx.jobs.start({
+  const liveJobId = ctx.jobs.start({
     kind: "shell",
     label: `adopted ${row.host}: ${String(row.command).slice(0, 60)}`,
     ...(owner === undefined ? {} : { owner }),
@@ -199,6 +207,8 @@ function adopt(ctx, hosts, owner, row) {
       };
     },
   });
+  rememberRun(liveJobId, row.id, row.host === "local" ? undefined : row.host);
+  return liveJobId;
 }
 
 export function apply(ctx, config = {}) {

@@ -1,26 +1,26 @@
 # 协作与开发流程
 
-状态：已接受；2026-11-18 起，协作规则从技能层收进预设提示词，并由一份合并后的 `delivery` 技能承载形态。2026-11-19：派发补贴的工单信封已撤销。
+状态：已接受；2026-11-18 起，协作规则从技能层收进预设提示词，并由一份合并后的 `delivery` 技能承载形态。2026-11-19：派发补贴的工单信封已撤销。2026-11-22：双轴审查的判据收进宪法，`dev-sop` 随包自带、与另一仓库断开。
 
 ## 只有两层
 
 协作不是一件独立的事，它是「谁来做、按什么规矩做、怎么证明做对了」三件事叠在一起。切分只有一个真正的分界：**每轮都要用的判断**留在常驻层，**任务到了才用的形态**按需加载。
 
-| 层                  | 文件                                                                                    | 管什么                                                                  | 不管什么                              |
-| ------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------- |
-| **常驻** · 宪法     | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、硬 Gate、协作与委派政策、载体判据、审查义务、路由表               | 具体工具参数、具体交付形态            |
-| **常驻** · 纪律     | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度机制：异步优先、不轮询、等待上限、任务板驱动、会话复用              | 政策判断（它只服从宪法）              |
-| **按需** · delivery | `nolanho-harness` 的 `skills/delivery/`                                                 | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊 | 代码怎么写、git 怎么操作              |
-| **按需** · dev-sop  | `nolanho-harness` 的 `skills/dev-sop/`                                                  | 问题分类、路由、领域细则、验证 gate、TDD 与审查载体                     | 一次派发的组织方式（那是 `delivery`） |
+| 层                  | 文件                                                                                    | 管什么                                                                  | 不管什么                         |
+| ------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | -------------------------------- |
+| **常驻** · 宪法     | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、硬 Gate、协作与委派政策、载体判据、审查义务、路由表               | 具体工具参数、具体交付形态       |
+| **常驻** · 纪律     | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度机制：异步优先、不轮询、等待上限、任务板驱动、会话复用              | 政策判断（它只服从宪法）         |
+| **按需** · delivery | `nolanho-harness` 的 `skills/delivery/`                                                 | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊 | 代码怎么写、git 怎么操作         |
+| **按需** · dev-sop  | 随包：[dev-sop](../../packages/kagari/presets/kagari/skills/dev-sop/SKILL.md)           | 问题分类、路由、领域细则、TDD 与执行纪律                                | 判据（宪法）、形态（`delivery`） |
 
 宪法与纪律是同一个概念层的两段，不是一个新层：政策可移植，机制不可移植——「什么时候该用任务板」对任何装了 kagari 的人都成立，「`wait_agent` 下限 300000ms、上限 3600000ms」是这套工具面的事实。分成两个 section 只是为了让换工具时不必动政策文。
 
-| 层       | 文件                                                                                    | 管什么                                                                     | 不管什么                              |
-| -------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------- |
-| 宪法     | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、硬 Gate、协作与委派政策、载体判据、审查义务、路由表                  | 具体工具参数、具体交付形态            |
-| 调度纪律 | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度机制：异步优先、不轮询、等待上限、任务板驱动、会话复用                 | 政策判断（它只服从宪法）              |
-| 交付形态 | `delivery` 技能（另一仓库 `nolanho-harness` 的 `skills/delivery/`）                     | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊    | 代码怎么写、git 怎么操作              |
-| 开发流程 | `dev-sop` 技能                                                                          | 问题分类、路由（直接/设计-执行/完整）、领域细则、验证 gate、TDD 与审查载体 | 一次派发的组织方式（那是 `delivery`） |
+| 层       | 文件                                                                                    | 管什么                                                                  | 不管什么                             |
+| -------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------ |
+| 宪法     | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、硬 Gate、协作与委派政策、载体判据、审查义务、路由表               | 具体工具参数、具体交付形态           |
+| 调度纪律 | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度机制：异步优先、不轮询、等待上限、任务板驱动、会话复用              | 政策判断（它只服从宪法）             |
+| 交付形态 | `delivery` 技能（另一仓库 `nolanho-harness` 的 `skills/delivery/`）                     | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊 | 代码怎么写、git 怎么操作             |
+| 开发流程 | `dev-sop` 技能（随包）                                                                  | 问题分类、路由（直接/设计-执行/完整）、领域细则、TDD 与执行纪律         | 判据（宪法）、派发形态（`delivery`） |
 
 **为什么宪法与纪律要分开**：政策会被不同部署接受，机制不会。宪法里的「什么时候该用任务板」对任何装了 kagari 的人都成立；纪律里的「`wait_agent` 下限 300000ms、上限 3600000ms」是这套工具面的事实。两者混在一起，改工具参数就得动政策文。
 
@@ -75,15 +75,16 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 
 ## 双塔审查：谁审、审什么
 
+判据的 home 是宪法 `### Review gate`：适用线、两个轴与各自语料、合并规则、降级披露、时机都在那里。本表只回答「派谁、看什么」。
+
 | 轴   | 角色                    | 看什么                                                                     | 典型 finding                             |
 | ---- | ----------------------- | -------------------------------------------------------------------------- | ---------------------------------------- |
 | 契约 | `reviewer`              | 变更是否满足 spec/任务书、有没有把 MUST 弱化成建议、有没有未声明的行为变化 | 验收标准没实现；声明「已完成」但没有证据 |
 | 质量 | `code-quality-reviewer` | 结构、可维护性、测试是否真能捕获退化、文档是否单一 home                    | 测试只断言字符串；同一规则写在两处       |
 
-- 两个审查者同批派、互不看对方结论；都读实际状态，不读实现摘要。
-- 作者不得自审：作者跑一遍检查不等于 gate 通过。
+- 两个审查者同批派；都读实际状态，不读实现摘要。互不可见与「作者不自审」是宪法 `### Review gate` 的条款，这里不重复。
 - 结论四态：`APPROVED` / `APPROVED_WITH_NOTES` / `CHANGES_REQUIRED` / `BLOCKED`；`CHANGES_REQUIRED` 修完派 **fresh** reviewer，不追认。
-- 只能跑一轴要披露「单塔」；两轴同模型要披露「单模型双塔」。
+- 降级（单塔 / 单模型双塔 / 非独立自检）怎么披露以宪法为准；本表只列载体。
 
 ## dev-sop 的位置
 
@@ -92,18 +93,18 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 它不回答「该不该派」「派给谁」「报告怎么读」——那是 `delivery` 与宪法的事。两者的接缝有三处：
 
 1. **实现**：`dev-sop` 的执行纪律（读变更面、最小变更、跑最窄验证、核 diff）由实际执行者遵守，无论执行者是主线程还是 `implementer`。
-2. **审查**：`dev-sop` 判「要不要过双塔、什么档位必须过」；具体两个轴怎么跑、fresh 复审几轮在 `delivery` 与 `git-workflow` 技能的 `pr` 篇。
+2. **审查**：宪法 `### Review gate` 判「要不要过双塔、怎么算过」；`dev-sop` 只负责按路由进入审查；两个轴怎么跑、fresh 复审几轮在 `delivery` 与 `git-workflow` 的 `pr` 篇。
 3. **spec**：`dev-sop` 的设计-执行与完整路由需要 spec；spec 的契约形态与恢复协议在 `delivery` 技能的 `spec` 篇，多 spec 的波次在 `delivery` 的 §5。
 
 ## 改哪一层、跑什么门禁
 
-| 想改的东西                      | 改这里                                                                      | 门禁                                                                |
-| ------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| 原则、硬 Gate、载体判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
-| 调度机制、等待姿态、任务板驱动  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                | 同上                                                                |
-| 交付形态、brief、波次、会诊     | `nolanho-harness` 的 `skills/delivery/`                                     | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
-| 等待状态、回合守卫              | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
-| 开发流程与领域细则              | `nolanho-harness` 的 `skills/dev-sop/`                                      | 同上                                                                |
+| 想改的东西                                      | 改这里                                                                      | 门禁                                                                |
+| ----------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 原则、硬 Gate、载体判据、审查 gate 判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
+| 调度机制、等待姿态、任务板驱动                  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                | 同上                                                                |
+| 交付形态、brief、波次、会诊                     | `nolanho-harness` 的 `skills/delivery/`                                     | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
+| 等待状态、回合守卫                              | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
+| 开发流程与领域细则                              | `packages/kagari/presets/kagari/skills/dev-sop/`                            | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
 
 宪法与技能正文都有测试锚点：改条款要同步改锚点，否则测试会红——这是刻意的，锚点表本身就是「这条规则还在」的台账。
 
