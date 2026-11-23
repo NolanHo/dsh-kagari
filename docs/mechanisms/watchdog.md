@@ -16,27 +16,41 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 
 ## Policy
 
-| Policy     | 触发                                   | 默认                                          |
-| ---------- | -------------------------------------- | --------------------------------------------- |
-| `job`      | job 输出/静默/超时/未关注              | 90 秒静默、10 分钟 overdue、10 分钟 attention |
-| `subagent` | parent turn end + direct child running | 60 秒 grace，每个 idle epoch 一条提醒         |
-| `progress` | 长时间 child                           | first/interval/quiet 都不超过 10 分钟         |
-| `stalled`  | 同一 open turn 长时间无 session record | 15 分钟静默，cancel 后 60 秒未结束再报一次    |
-| `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                    |
+| Policy     | 触发                                   | 默认                                           |
+| ---------- | -------------------------------------- | ---------------------------------------------- |
+| `job`      | job 输出/静默/超时/未关注              | 180 秒静默、10 分钟 overdue、10 分钟 attention |
+| `subagent` | parent turn end + direct child running | 60 秒 grace，每个 idle epoch 一条提醒          |
+| `progress` | 长时间 child                           | first/interval/quiet 都不超过 10 分钟          |
+| `stalled`  | 同一 open turn 长时间无 session record | 15 分钟静默，cancel 后 60 秒未结束再报一次     |
+| `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                     |
 
 `job` 与 `stalled` 挂在 `kagari-watchdog` preset row 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`subagent` 提醒与 `progress` 心跳已于 2026-11-19 删除：回合守卫让父会话带着在途子代理收不了工，结算 notice 又是唯一的内容通道，第二套观察器只会重复宿主已交付的东西。`monitor` 仍是显式 scheduler-backed 路径；模型没有独立 watchdog 工具，需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
+
+## job 的触发与节奏
+
+每个 job 在注册时就拿到 policy（模型不用 opt-in），观察器 15 秒一跳，**每跳最多发一条**，优先级从高到低：
+
+| 触发                    | 条件                                                 | 默认                           | 一次性？              |
+| ----------------------- | ---------------------------------------------------- | ------------------------------ | --------------------- |
+| `deadline`              | `now - startedAt >= durationMs`                      | 600 秒（`bash expect` 可声明） | 是，直到声明被改写    |
+| `progress`              | 有产出，且 `now - lastProgressAt >= progressFloorMs` | 600 秒                         | 否：每次投递重新计时  |
+| `silent`                | `now - lastActivityAt >= quietMs`                    | 180 秒                         | 是，直到有新产出      |
+| `attention floor`       | `now - lastAttentionAt >= attentionFloorMs`          | 600 秒                         | 否：周期性            |
+| `uncollected`（已结算） | 结算后 `uncollectedGraceMs` 内没人读                 | 300 秒                         | 是，投完即丢弃 policy |
+
+还在被创建它的工具调用等待的 job 不发通知（`armed === false`）：那一刻工具结果就是投递，重复只会噪音；`bash` 的后台返回、promoted 结果会把它武装起来。
 
 ## 投递
 
 policy 只返回 notice；owner 通过 Agent 契约接收：
 
-- owner 空闲 → `followup`，开启新一轮；
-- owner 忙碌 → `inject`，下一步消费；
-- wake budget 用完 → 只 inject；
-- pending notice 被 claim 前不重复；
+- owner 空闲 → `followup`，**开启新一轮**；
+- owner 忙碌 → `steer`，进当前 turn 的下一步；
+- wake budget（默认 5）用完 → 只 `inject`，不再开新一轮；
+- pending notice 被 claim 之前不重复投递（位移抑制）；
 - read 或 settlement 会清掉 policy 状态。
 
-所以 watchdog 是提醒，不是第二个 scheduler。
+所以 watchdog 是提醒，不是第二个 scheduler：它能唤醒空闲的 parent，但**一个 job 最多唤醒 5 次**，之后只做注入；job 结算并投完 `uncollected` 后 policy 直接丢弃。这与回合守卫方向相反——守卫拦的是「还有 child 在跑就想收工」，watchdog 拉的是「已经收工但 job 没人看」。
 
 ## 硬上限
 
