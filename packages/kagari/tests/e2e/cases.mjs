@@ -453,3 +453,6 @@ function sleep(ms) {
 import { EXTRA_CASES } from "./cases3.mjs";
 import { SHELLOUT_CASES } from "./cases4.mjs";
 CASES.push(...EXTRA_CASES, ...SHELLOUT_CASES);
+
+import { WATCHDOG_CASES } from "./cases5.mjs";
+CASES.push(...WATCHDOG_CASES);

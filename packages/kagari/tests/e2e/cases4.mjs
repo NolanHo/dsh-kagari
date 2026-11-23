@@ -109,4 +109,68 @@ export const SHELLOUT_CASES = [
       return checks;
     },
   },
+
+  {
+    id: "hub-github",
+    covers: ["hub-github"],
+    prompt:
+      "Call `hub_watch` once with action `add`, repo `nodejs/node`, number `1`, note `e2e read-only watch`. " +
+      "Then report exactly what the tool returned and stop.",
+    async assert({ records, all, home, waitForRecord, session }) {
+      const checks = [];
+      const names = records.filter((record) => record.type === "tool/call").map((record) => record.data?.name);
+      checks.push(["hub_watch used", names.includes("hub_watch"), names.join(",")]);
+
+      const { existsSync, readFileSync } = await import("node:fs");
+      const { join } = await import("node:path");
+      const registryPath = join(home, "hub-github", "watches.json");
+      const readRegistry = () => {
+        if (!existsSync(registryPath)) return undefined;
+        try {
+          return JSON.parse(readFileSync(registryPath, "utf8"));
+        } catch {
+          return undefined;
+        }
+      };
+      const registered = readRegistry();
+      const watch = (registered?.watches ?? []).find(
+        (entry) => entry.repo === "nodejs/node" && entry.number === 1,
+      );
+      checks.push([
+        "the watch was persisted in the plugin's registry",
+        watch !== undefined,
+        watch === undefined ? `${registryPath} has no nodejs/node#1` : JSON.stringify(watch).slice(0, 160),
+      ]);
+
+      // The poller now runs every five seconds in this home; the observed state
+      // only appears if a read-only GitHub call actually answered.
+      const polled = await waitForRecord(home, {
+        session,
+        timeoutMs: 90_000,
+        predicate: () => {
+          const current = readRegistry();
+          const entry = (current?.watches ?? []).find(
+            (candidate) => candidate.repo === "nodejs/node" && candidate.number === 1,
+          );
+          return entry?.lastState !== undefined;
+        },
+      });
+      const afterPoll = readRegistry();
+      const observed = (afterPoll?.watches ?? []).find(
+        (entry) => entry.repo === "nodejs/node" && entry.number === 1,
+      );
+      checks.push([
+        "the poller fetched the thread read-only and recorded its state",
+        polled.found && observed?.lastState !== undefined,
+        observed === undefined ? "no watch after the wait" : `state ${observed.lastState}`,
+      ]);
+      const text = [...(all ?? records)].map((record) => JSON.stringify(record.data ?? "")).join("\n");
+      checks.push([
+        "no authentication or rate-limit error was reported",
+        !/bad credentials|rate limit|401|403/i.test(text),
+        (text.match(/.{0,40}(bad credentials|rate limit|401|403).{0,40}/i) ?? ["clean"])[0],
+      ]);
+      return checks;
+    },
+  },
 ];

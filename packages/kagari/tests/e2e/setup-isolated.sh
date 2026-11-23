@@ -92,6 +92,12 @@ JS2
 # Search backends: brave stays the default provider, fetch stays http. The three
 # external search providers (academic/brave/zhihu) arrive through the profile's
 # dsh-web-search bundle.
+# The hub's GitHub poller runs every five minutes by default; a case cannot wait
+# that long, so the isolated home polls every five seconds. Read-only either way.
+- id: hub-github
+  config:
+    pollSeconds: 5
+
 - id: web
   config:
     searchProvider: brave
@@ -193,8 +199,17 @@ JS
 cmd_up() {
   cmd_home
   port_listening && die "port $PORT is already in use"
+  # The preset's rolesRoot is preset-relative. A fixture bundle that lives outside
+  # the workspace resolves it to a directory that does not exist, and every new
+  # session then fails with `agent-preset/invalid` — so pin the root the source
+  # package resolves to.
+  local src_pkg="${DSH_SRC_KAGARI:-/data/user/nolanho/code/dsh-kagari/packages/kagari}"
+  local roles_root
+  roles_root="$(realpath -m "$src_pkg/presets/kagari/../../../../../nolanho-harness")"
+  [ -d "$roles_root/subagents" ] || die "resolved roles root is not a harness tree: $roles_root"
+  say "up: roles root $roles_root"
   say "up: launching from $APP with DSH_HOME=$HOME_DIR"
-  ( cd "$APP" && DSH_HOME="$HOME_DIR" setsid nohup node --import tsx/esm apps/cli/src/bin.ts \
+  ( cd "$APP" && DSH_HOME="$HOME_DIR" KAGARI_ROLES_ROOT="$roles_root" setsid nohup node --import tsx/esm apps/cli/src/bin.ts \
       --profile web --patch "$ROOT/bind.yml" --no-open \
       >"$ROOT/instance.log" 2>&1 </dev/null & )
   # setsid may fork, so $! is the wrapper rather than the listener. The socket
@@ -265,7 +280,9 @@ cmd_fixture() {
   [ -d "$src" ] || die "source package missing: $src"
   rm -rf "$dst"
   mkdir -p "$dst"
-  ( cd "$src" && tar -cf - --exclude node_modules --exclude lib . ) | ( cd "$dst" && tar -xf - )
+  # Keep lib/: the preset plugins import the built sources, and a copy without
+  # them leaves every row "never started".
+  ( cd "$src" && tar -cf - --exclude node_modules . ) | ( cd "$dst" && tar -xf - )
   ln -sfn "$src/node_modules" "$dst/node_modules"
   python3 - "$dst/presets/kagari/agent.cordis.yml" <<'PY2'
 import sys

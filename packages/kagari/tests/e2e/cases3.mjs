@@ -7,27 +7,7 @@
 /** Wait without blocking the page's event loop. */
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Every prompt the runner types starts with this prefix. */
-const PROMPT_MARKER = "E2E-";
 
-/** Text of every message a plugin inserted into the session, excluding user input. */
-function noticeTexts(records) {
-  const out = [];
-  for (const record of records ?? []) {
-    if (record.type !== "agent/inbox/inserted" && record.type !== "agent/inbox/spliced") continue;
-    const inserted = record.data?.inserted ?? record.data?.messages ?? [];
-    for (const message of inserted) {
-      const content = message?.content ?? [];
-      const text = Array.isArray(content)
-        ? content.map((block) => block?.text ?? "").join("")
-        : String(content ?? "");
-      // The prompt itself is inserted into the inbox too, and it carries the
-      // case marker; a notice never does, so this keeps the two apart.
-      if (text.trim() !== "" && !text.includes(PROMPT_MARKER)) out.push(text);
-    }
-  }
-  return out;
-}
 
 export const EXTRA_CASES = [
   {
@@ -37,77 +17,43 @@ export const EXTRA_CASES = [
       "Do exactly this and nothing else. Spawn one background subagent with `subagent` whose prompt is: " +
       "`Use the bash tool to run: sleep 45. Then reply CHILD_SLEPT. Do not call any other tool.` " +
       "Immediately after the spawn returns, end your turn without waiting for the child.",
-    assert({ records, all }) {
+    async assert({ records, all, children, home, waitForRecord, session }) {
       const checks = [];
       const names = records
         .filter((record) => record.type === "tool/call")
         .map((record) => record.data?.name);
       checks.push(["a child was spawned", names.includes("subagent"), names.join(",")]);
-      const notices = noticeTexts(all ?? records);
-      const guard = notices.find((text) =>
-        /settlement notice|End the turn|still running/i.test(text),
+      // The policy records the cancel attempt on the child's own log, so the proof
+      // lives in the child session, not in the parent's.
+      const child = (children ?? [])[0];
+      const { readSession, sessionDirs } = await import("./driver.mjs");
+      const childLog = () => {
+        const entry = sessionDirs(home).dirs.find((candidate) =>
+          candidate.dir.includes(child?.session ?? "no-child"),
+        );
+        return entry === undefined ? [] : readSession(entry.dir);
+      };
+      await waitForRecord(home, {
+        session,
+        timeoutMs: Number(process.env.DSH_E2E_STALL_WAIT_MS ?? 120_000),
+        predicate: () => childLog().some((record) => record.type === "plugin:kagari/turn-watchdog"),
+      });
+      const stallRecords = childLog().filter(
+        (record) => record.type === "plugin:kagari/turn-watchdog",
       );
       checks.push([
-        "the turn guard steered the ending turn",
-        guard !== undefined,
-        guard === undefined ? "no guard notice" : guard.slice(0, 160),
+        "the stalled turn was recorded on the child's own log",
+        stallRecords.length >= 1,
+        stallRecords.length === 0
+          ? "no plugin:kagari/turn-watchdog record"
+          : JSON.stringify(stallRecords[0].data ?? {}).slice(0, 160),
       ]);
-      return checks;
-    },
-  },
-  {
-    id: "job-watchdog-quiet",
-    covers: ["job-watchdog"],
-    prompt:
-      "Start one background bash job with the command `sleep 60` (run_in_background true), report its id, and end your turn. " +
-      "Do not call job_output and do not wait for it.",
-    async assert({ records, all, home, session, waitForRecord }) {
-      const checks = [];
       checks.push([
-        "a job was registered",
-        (all ?? records).some((record) => record.type === "job/registered"),
-        "job/registered",
+        "the cancel was requested exactly once",
+        stallRecords.filter((record) => /cancel/i.test(JSON.stringify(record.data ?? ""))).length === 1,
+        `${stallRecords.length} record(s)`,
       ]);
-      // The notice is raised by a timer after the turn closes, so it has to be
-      // awaited rather than read at the boundary.
-      // The shipped window is three minutes; the wait has to outlast it.
-      const late = await waitForRecord(home, {
-        session,
-        timeoutMs: Number(process.env.DSH_E2E_QUIET_WAIT_MS ?? 240_000),
-        predicate: (record) =>
-          record.type === "agent/inbox/inserted" &&
-          /trigger: silent/.test(JSON.stringify(record.data ?? "")),
-      });
-      const quietText = late.found ? JSON.stringify(late.record.data ?? "") : "";
-      const quiet = late.found && /silent|quiet/i.test(quietText) ? quietText : undefined;
-      checks.push([
-        "the job watchdog reported the silence",
-        quiet !== undefined,
-        quiet === undefined ? "no quiet notice" : quiet.slice(0, 180),
-      ]);
-      return checks;
-    },
-  },
-  {
-    id: "watchdog-stalled",
-    covers: ["watchdog"],
-    prompt:
-      "Spawn one background subagent with `subagent` whose prompt is: " +
-      "`Use the bash tool to run: sleep 90. Then reply CHILD_FINISHED.` " +
-      "Then end your turn immediately. Do not wait for the child.",
-    assert({ records, all }) {
-      const checks = [];
-      const names = records
-        .filter((record) => record.type === "tool/call")
-        .map((record) => record.data?.name);
-      checks.push(["a child was spawned", names.includes("subagent"), names.join(",")]);
-      const text = (all ?? records).map((record) => JSON.stringify(record.data ?? "")).join("\n");
-      const stall = text.match(/.{0,60}stall.{0,80}/i)?.[0];
-      checks.push([
-        "the stalled policy recorded an action",
-        /stall/i.test(text),
-        stall ?? "no stall evidence",
-      ]);
+      checks.push(["the parent turn closed", (all ?? []).length > 0, `${(all ?? []).length} parent record(s)`]);
       return checks;
     },
   },

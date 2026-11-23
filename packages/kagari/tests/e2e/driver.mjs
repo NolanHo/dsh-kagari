@@ -80,52 +80,61 @@ export async function dismissOnboarding(page) {
  * Start a new session bound to the given workspace title and return once the
  * composer accepts input.
  */
+/** True once the app shows a usable composer instead of the workspace prompt. */
+async function composerReady(page) {
+  return page
+    .evaluate(() => {
+      const blocked = document.body.innerText.includes("Choose a workspace to start");
+      const editor = document.querySelector("[contenteditable='true'], textarea");
+      return !blocked && editor !== null;
+    })
+    .catch(() => false);
+}
+
+/**
+ * Put the page on a session with a mounted composer.
+ *
+ * The composer intermittently never mounts after the New-session screen binds a
+ * workspace. A reload is the cheap recovery: the app then opens the last
+ * session, which mounts one, and the flow continues from there.
+ */
 export async function newSession(page, { workspace }) {
-  await dismissOnboarding(page);
-  await page
-    .getByRole("button", { name: /new session/i })
-    .first()
-    .click({ timeout: 20_000 });
-  await sleep(1500);
-  await dismissOnboarding(page);
-  const choose = page.getByRole("button", { name: "Choose workspace" });
-  if ((await choose.count()) > 0) {
-    await choose.first().click({ timeout: 10_000 });
-    await sleep(800);
-    await page
-      .getByRole("menuitem", { name: workspace, exact: true })
-      .first()
-      .click({ timeout: 10_000 });
-    await sleep(1500);
-  }
-  // Binding the workspace replaces the prompt screen with the composer; the
-  // send button is the reliable signal that the composer finished mounting.
-  // The composer's placeholder is the honest signal: it stays "Choose a
-  // workspace to start" until the binding lands, and the send button exists
-  // (disabled) regardless, so the button alone proves nothing.
-  const bound = () =>
-    page
-      .waitForFunction(() => !document.body.innerText.includes("Choose a workspace to start"), {
-        timeout: 45_000,
-      })
-      .then(() => true)
-      .catch(() => false);
-  if (!(await bound())) {
-    const again = page.getByRole("button", { name: "Choose workspace" });
-    if ((await again.count()) > 0) {
-      await again
-        .first()
-        .click({ timeout: 8000 })
-        .catch(() => {});
-      await sleep(900);
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (attempt > 1) {
+      await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+      await sleep(2500);
+    }
+    await dismissOnboarding(page);
+    if (await composerReady(page)) return;
+
+    const create = page.getByRole("button", { name: /new session/i });
+    if ((await create.count()) > 0) {
+      await create.first().click({ timeout: 20_000 }).catch(() => {});
+      await sleep(1500);
+      await dismissOnboarding(page);
+    }
+    const choose = page.getByRole("button", { name: "Choose workspace" });
+    if ((await choose.count()) > 0) {
+      await choose.first().click({ timeout: 10_000 }).catch(() => {});
+      await sleep(800);
       await page
         .getByRole("menuitem", { name: workspace, exact: true })
         .first()
-        .click({ timeout: 8000 })
+        .click({ timeout: 10_000 })
         .catch(() => {});
-      await bound();
+      await sleep(2000);
     }
+    // The placeholder is the honest signal: the send button exists (disabled)
+    // even before a workspace is bound.
+    const bound = await page
+      .waitForFunction(() => !document.body.innerText.includes("Choose a workspace to start"), {
+        timeout: 20_000,
+      })
+      .then(() => true)
+      .catch(() => false);
+    if (bound && (await composerReady(page))) return;
   }
+  throw new Error("the composer never mounted on the new session screen");
 }
 
 /** Type one prompt and send it. */
@@ -187,10 +196,17 @@ export function sessionDirs(homeDir) {
 export function readSession(dir) {
   const file = join(dir, "session.v4.jsonl.zstd");
   if (!existsSync(file)) return [];
-  const text = execFileSync("zstd", ["-dc", file], {
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
+  let text;
+  try {
+    text = execFileSync("zstd", ["-dc", file], {
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+    });
+  } catch {
+    // The writer appends frames while a turn runs, and a decode racing that can
+    // fail outright. A miss here is "not yet", never a case failure.
+    return [];
+  }
   const records = [];
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;

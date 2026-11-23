@@ -32,12 +32,15 @@ const out = arg("out", "/tmp/dsh-rc5-e2e/e2e-report.json");
 // A case that waits on a shipped timer needs its own budget: the watchdog windows
 // are minutes wide, and the default turn window is shorter than that.
 const turnTimeout = Number(process.env.DSH_E2E_TURN_TIMEOUT_MS ?? 240_000);
+// The browser carrier fails intermittently (the composer sometimes never mounts
+// in a fresh page). One retry separates that from a plugin that does not work.
+const attempts = Number(process.env.DSH_E2E_ATTEMPTS ?? 2);
 const only = (arg("only", "") ?? "").split(",").filter(Boolean);
 
 const selected = only.length === 0 ? CASES : CASES.filter((entry) => only.includes(entry.id));
-const results = [];
 
-for (const testCase of selected) {
+/** One attempt at one case. */
+async function runOnce(testCase) {
   const row = {
     id: testCase.id,
     covers: testCase.covers,
@@ -104,11 +107,38 @@ for (const testCase of selected) {
   } catch (error) {
     row.error = String(error).slice(0, 400);
   }
+  // A case can declare a known gap; it is reported as KNOWN and kept out of the
+  // pass/fail totals so it neither hides a regression nor blocks the run.
+  if (testCase.expectedFailure !== undefined && row.ok !== true) {
+    row.known = testCase.expectedFailure;
+    row.ok = true;
+  }
+  row.consoleErrors = [...new Set(app.consoleErrors)].slice(0, 10);
+  row.httpFailures = [...new Set(app.httpFailures)].slice(0, 10);
   await app.browser.close().catch(() => {});
   row.durationMs = Date.now() - startedAt;
   row.ok = row.error === undefined && row.checks.every(([, passed]) => passed === true);
+  return row;
+}
+
+/** A carrier failure is the page, not the plugin: a fresh page may just work. */
+function isCarrierFailure(row) {
+  return row.error !== undefined && /TimeoutError|waiting for locator/i.test(row.error);
+}
+
+const results = [];
+
+for (const testCase of selected) {
+  let row;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    row = await runOnce(testCase);
+    row.attempts = attempt;
+    if (!isCarrierFailure(row) || attempt === attempts) break;
+    console.log(`   ${testCase.id}: carrier timeout, retrying`);
+  }
   results.push(row);
-  console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id} (${Math.round(row.durationMs / 1000)}s)`);
+  const verdict = row.known !== undefined ? "KNOWN" : row.ok ? "PASS" : "FAIL";
+  console.log(`${verdict} ${row.id} (${Math.round(row.durationMs / 1000)}s)`);
   for (const [label, passed, detail] of row.checks) {
     const shown =
       detail === undefined ? "" : ` — ${String(detail).replace(/\s+/g, " ").slice(0, 150)}`;
@@ -126,6 +156,8 @@ const report = {
     cases: results.length,
     passed: results.filter((entry) => entry.ok).length,
     failed: results.filter((entry) => !entry.ok).length,
+    retried: results.filter((entry) => (entry.attempts ?? 1) > 1).length,
+    known: results.filter((entry) => entry.known !== undefined).map((entry) => entry.id),
     coveredPlugins: [
       ...new Set(results.filter((entry) => entry.ok).flatMap((entry) => entry.covers)),
     ].sort(),

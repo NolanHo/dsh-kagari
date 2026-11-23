@@ -185,3 +185,25 @@ Error: hosts.startRun is not a function
 
 - 看门狗用例最初把 `agent/inbox/inserted` 的整段 JSON 拿去做正则，**匹配到了我自己刚发的那句 prompt**（prompt 也会进 inbox）。现在 `noticeTexts()` 跳过带用例 marker 的文本，只认插件写的内容。
 - 定时器类通知是在 `turn/end` **之后**才落盘的，读"收尾那一刻"的日志永远读不到。新增 `waitForRecord()`：轮次结束后继续轮询会话日志直到通知出现。
+
+## 2026-11-23 09:20 · 三个根因：两次"composer 不见了"其实是 agent preset 建不起来
+
+### 1. fixture 少了一个 `lib`，整个 preset 起不来
+
+`cmd_fixture` 用 `tar --exclude lib` 复制包，本意是跳过构建产物。但 `lib` 作为 tar 的匹配模式会**在任何层级**命中，于是 `presets/kagari/plugins/lib/`（`constitution` 等插件真正 import 的共享模块）也被排除了。结果是每一行插件都报 `never started`，`session/create` 返回 `agent-preset/invalid`。
+
+表面现象是"Web UI 的 composer 不出现"，实际是会话根本没建起来——这解释了本轮之前反复失败的好几轮。修法：不排除 `lib`（包根根本没有 `lib`，唯一那个在 `plugins/` 下）。
+
+### 2. `rolesRoot` 是相对 preset 的，fixture 放在 /tmp 就解析到 /tmp
+
+`agent.cordis.yml` 里 `rolesRoot: ../../../../../nolanho-harness`。真实包解析到 `/data/user/nolanho/code/nolanho-harness`，而 `/tmp/dsh-e2e/fixture/kagari/...` 解析到 `/tmp/nolanho-harness`，那里什么都没有。于是 `kagari-spawn` 抛错，`session/create` 再一次 `agent-preset/invalid`。插件的错误信息自己给了答案：`set KAGARI_ROLES_ROOT to an absolute path`。修法：`setup-isolated.sh up` 里从源包解析出绝对路径并注入 `KAGARI_ROLES_ROOT`。
+
+**教训**：`agent-preset/invalid` 的详情字段里有具体行名与原因，测试载具必须把它打印出来；只看"composer 没出现"会把一个服务端配置错误当成前端 bug 追很久。
+
+### 3. `kagari-job-watchdog` 在真实会话里一条通知都不发
+
+隔离实例上，静默与超期两条策略都拿不到通知（`agent/inbox/inserted` 里没有任何 `kagari job` 文本）。同一行的 stalled 策略却正常工作（子会话里出现 `plugin:kagari/turn-watchdog` `cancel-requested` 记录）。
+
+已排除：阈值（fixture 里 `quietMs` 15s、`deadlineMs` 40s）；产出方不静默（bash 与 shell 都每个 tick 调 `updateProgress`，而 progress 会重置静默时钟，所以**静默分支在现有产出方下本来就永远不触发**）；armed 状态（held → `job_bypass` 路径也会 arm，同样没有通知）。用一个 `expect: {durationMs: 500}` 探针验证 `tools/post-execute` 是否改写结果：没有出现 `[expect]` 注记，说明**这个钩子在 live 会话里没跑**。
+
+已做的改造：在 `job-watchdog` 里加 `adopt(jobId)`，工具结果一出现就从注册表补建 policy（同时修掉"事件订阅只按 scope 投递、跨 scope 时 policy 永远为空"这个隐患），并补一条单测（19/19 通过）。E2E 仍然不发通知，所以该用例标成 `expectedFailure`，runner 报 `KNOWN` 而不是 `FAIL`——**这是已知缺口，不是通过**。

@@ -396,10 +396,37 @@ export function apply(ctx, config = {}) {
   };
 
   /** Arm a policy whose creating call has returned the job id. */
+
+  /**
+   * Adopt a job the registry never announced inside this scope.
+   *
+   * The event subscription is scope-filtered, and in a scheduler preset the agent
+   * that owns the job is not always the scope the subscriber landed in: the job
+   * then exists in the registry while `policies` stays empty, and every notice
+   * this plugin owes is silently never raised. The tool result carries the job id,
+   * so the registry — not the event — is the authoritative source here.
+   * @param jobId - job identity taken from a tool result.
+   * @returns the existing or newly adopted policy, or undefined when unknown.
+   */
+  const adopt = (jobId) => {
+    const known = policies.get(jobId);
+    if (known !== undefined) return known;
+    let job;
+    try {
+      job = ctx.jobs.get(jobId, undefined);
+    } catch {
+      return undefined;
+    }
+    if (job === undefined || job.owner === undefined) return undefined;
+    const policy = createPolicy(job, job.owner, false);
+    policies.set(jobId, policy);
+    return policy;
+  };
+
   const onBashResult = (value, args) => {
     if (value === null || typeof value !== "object" || typeof value.jobId !== "string")
       return undefined;
-    const policy = policies.get(value.jobId);
+    const policy = adopt(value.jobId);
     if (policy === undefined) return undefined;
     if (value.kind === "held") return applyHeldExpect(value.jobId, args?.expect);
     policy.armed = true;
@@ -422,7 +449,7 @@ export function apply(ctx, config = {}) {
     if (value === null || typeof value !== "object") return;
     const job = value.job;
     if (job === null || typeof job !== "object" || typeof job.id !== "string") return;
-    const policy = policies.get(job.id);
+    const policy = adopt(job.id);
     if (policy === undefined) return;
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
@@ -440,7 +467,7 @@ export function apply(ctx, config = {}) {
   const onBypass = (value) => {
     if (value === null || typeof value !== "object" || value.accepted !== true) return;
     if (typeof value.jobId !== "string") return;
-    const policy = policies.get(value.jobId);
+    const policy = adopt(value.jobId);
     if (policy === undefined) return;
     policy.armed = true;
     skipBacklog(policy);
