@@ -89,7 +89,6 @@ Branch: `shellout-control-data-plane`; PR: https://github.com/NolanHo/dsh-kagari
    reaching its next `step/start`.
 5. Roll back binaries/profile from the recorded backup path on failure.
 
-
 ### Production deployment (2026-11-23)
 
 - Backed up the old runner binaries and host `lib/` to
