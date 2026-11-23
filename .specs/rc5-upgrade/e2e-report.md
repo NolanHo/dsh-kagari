@@ -53,7 +53,7 @@
 | interactive | L2a | `job_spawn` 起真实交互 job，`job_input` 写入（修复后） |
 | job-condition | L2a | `job_wait` 匹配到后台作业的 `CONDITION_HIT` |
 | job-wait | L2a | 超过 60000 的等待请求被拒，错误文本带 `maxWaitTimeoutMs` |
-| job-watchdog | L1（已知缺口） | 用例已写并跑通流程，但插件在 live 会话里不发任何通知；已定位到 `tools/post-execute` 钩子未运行，见文末 |
+| job-watchdog | L1（已知缺口） | 用例已写并跑通流程，但插件在 live 会话里不发任何通知；已定位到 post-execute 工具钩子未运行，见文末 |
 | plan | L2b | `/` 菜单里出现 `go` 与 `goplus` 两条 owner-only 命令 |
 | runner | L2a | `script` 工具两次（node 输出 `11`、python 输出 `22`） |
 | shell-adopt | L2a（部分） | 后台 run 以 job 形式注册且保留 `kind`/`label`/`owner`；"另一个会话看到它"这一步驱动做不到，见文末 |
@@ -103,7 +103,7 @@
 
 ### 这一轮发现的产品问题：`kagari-job-watchdog` 一条通知都不发
 
-同一行的 stalled 策略正常工作（子会话里有 `plugin:kagari/turn-watchdog` 的 `cancel-requested` 记录，`watchdog-stalled` 用例通过），但 job 策略的静默与超期两条通知在真实会话里从未出现。已排除阈值、armed 状态，以及"事件订阅跨 scope"这一层：两种路径（后台作业、held→`job_bypass`）都不发。用 `expect: {durationMs: 500}` 探针验证 `tools/post-execute` 是否改写结果——结果里没有 `[expect]` 注记，说明**这个钩子在 live 会话里没跑**。
+同一行的 stalled 策略正常工作（子会话里有 `plugin:kagari/turn-watchdog` 的 `cancel-requested` 记录，`watchdog-stalled` 用例通过），但 job 策略的静默与超期两条通知在真实会话里从未出现。已排除阈值、armed 状态，以及"事件订阅跨 scope"这一层：两种路径（后台作业、held→`job_bypass`）都不发。用 `expect: {durationMs: 500}` 探针验证 post-execute 工具钩子是否改写结果——结果里没有 `[expect]` 注记，说明**这个钩子在 live 会话里没跑**。
 
 另一个设计层面的矛盾：bash 与 shell 每个 tick 都调 `updateProgress`，而 progress 会重置静默时钟，所以**静默分支在现有产出方下本来就不该触发**。"长静默作业提醒一次"这个验收点需要先决定：是让产出方不再心跳，还是让静默策略忽略 progress。
 
