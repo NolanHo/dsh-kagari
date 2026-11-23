@@ -24,6 +24,7 @@ import { apply as applyAdmission } from "../packages/kagari/presets/kagari/plugi
 import { apply as applyJobCondition } from "../packages/kagari/presets/kagari/plugins/job-condition/index.js";
 import { apply as applyInteractive } from "../packages/kagari/presets/kagari/plugins/interactive/index.js";
 import { apply as applyWebSearch } from "../packages/kagari/presets/kagari/plugins/web-search/index.js";
+import { apply as applySkillIndex } from "../packages/kagari/presets/kagari/plugins/skill-index/index.js";
 
 /**
  * Every preset plugin that registers a model-facing tool, with the config it
@@ -41,6 +42,7 @@ const PLUGINS = [
   { plugin: "kagari-job-condition", apply: applyJobCondition, config: undefined },
   { plugin: "kagari-interactive", apply: applyInteractive, config: undefined },
   { plugin: "kagari-web-search", apply: applyWebSearch, config: undefined },
+  { plugin: "kagari-skill-index", apply: applySkillIndex, config: undefined },
 ];
 
 /** Preset plugin ids that register a tool, exported for the composition check. */
@@ -99,6 +101,11 @@ function makeContext(collect) {
     shellEnv: { resolve: () => ({}) },
     web: {},
     workingDirectory: { ensure: async () => process.cwd() },
+    skills: {
+      async snapshot() {
+        return { skills: [], complete: true };
+      },
+    },
     jobs: { start: async () => "stub-job", list: () => [] },
     systemPrompt: {
       section: () => () => {},

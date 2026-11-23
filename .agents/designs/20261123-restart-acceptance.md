@@ -101,12 +101,12 @@ job_output({ job_id })   → 期望 2
 
 ## 已经验证过的部分（不必重跑）
 
-| 项 | 证据 |
-| --- | --- |
-| runner 的 PTY 路径（start → write → read → kill → settled） | 本机 CLI 实跑，`state=settled rc=signal:TERM`；`cargo test` 全绿 |
-| kagari 侧 12 个工具与四个新插件的行为 | `node --test packages/kagari/tests/*.test.mjs` → 297 pass |
-| 组成与工具面基线 | `check-repo` 7 gates；隔离实例（`DSH_HOME=/tmp/dsh-accept/home`，端口 3097）能起并返回 200 |
-| shellout host 服务的 sup 方法 | `vitest` 15 pass；`tsc` 干净 |
+| 项                                                          | 证据                                                                                       |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| runner 的 PTY 路径（start → write → read → kill → settled） | 本机 CLI 实跑，`state=settled rc=signal:TERM`；`cargo test` 全绿                           |
+| kagari 侧 12 个工具与四个新插件的行为                       | `node --test packages/kagari/tests/*.test.mjs` → 297 pass                                  |
+| 组成与工具面基线                                            | `check-repo` 7 gates；隔离实例（`DSH_HOME=/tmp/dsh-accept/home`，端口 3097）能起并返回 200 |
+| shellout host 服务的 sup 方法                               | `vitest` 15 pass；`tsc` 干净                                                               |
 
 ## 尚未验证（本清单要补的）
 

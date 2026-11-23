@@ -482,7 +482,8 @@ const SECTIONS = [
 
   // 中文：工作流路由。本节是路由的唯一 home：触发条件 → skill。命中即先加载再
   // 动手；当前 runtime 未部署某个 skill 时视为「不适用」，不是阻塞。skill 正文
-  // 因此不再互相指路。
+  // 因此不再互相指路。末行覆盖「目录里没有匹配」：目录只列常驻技能，专门领域
+  // 技能按需加载，先走 skill-search 再到 skill_index 取全集，避免误判成没有技能。
   [
     "## Workflow routing",
     "",
@@ -500,7 +501,7 @@ const SECTIONS = [
     "| Work records, staged reports, handover | `secretary` |",
     "| Git, commit, branch, PR, review | `git-workflow` |",
     "| Credentials or secrets in a command | `secrets` |",
-    "| Unknown skill choice, or a specialist domain | `skill-search` |",
+    "| No catalog entry matches, a specialist domain, or an unknown skill choice | `skill-search` |",
   ].join("\n"),
 ];
 

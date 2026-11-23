@@ -209,7 +209,7 @@ test("routes each trigger to its skill, one row per pair", () => {
     "Work records, staged reports, handover": "`secretary`",
     "Git, commit, branch, PR, review": "`git-workflow`",
     "Credentials or secrets in a command": "`secrets`",
-    "Unknown skill choice, or a specialist domain": "`skill-search`",
+    "No catalog entry matches, a specialist domain, or an unknown skill choice": "`skill-search`",
   });
 });
 
