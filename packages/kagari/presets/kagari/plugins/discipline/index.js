@@ -178,17 +178,17 @@ const TEXT = [
   "",
   "- `INTERACTION:` " + INTERACTION_GUIDANCE + ".",
   "",
-  // 中文：复杂审查。
-  // 复杂或高风险改动需要两个独立 review，而不是一个。两者在同一 turn 发出；
-  // 在返回前不要让一个 reviewer 看到另一个的发现；把分歧当作 finding，而不是需要打破的平局。
-  // 调用形状和合并规则在 subagent description 中；双轴 gate 在 dev-sop 中。
+  // 中文：复杂审查。本节只留调度机制：两席在同一 turn 发出，并发是调度器的贡献。
+  // 判据——适用线、两个轴与各自语料、合并规则、降级披露、时机——的 home 是宪法
+  // `### Review gate`；调用形状与模型配对在 subagent description 中。判据不得回流
+  // 到本节或任何技能，否则技能没部署时 gate 就没有定义。
   "## Complex review",
   "",
-  "A complex or high-stakes change gets two independent reviews, not one. Send",
-  "both in the same turn, never show one reviewer the other's findings before it",
-  "returns, and treat a disagreement as a finding rather than a tie to break.",
-  "The call shape and merge rule live in the `subagent` description; the dual-axis",
-  "gate is in `dev-sop`.",
+  "The gate's two seats are dispatched in the same turn, never one after another:",
+  "concurrency is the scheduler's contribution. The criteria — applicability, the",
+  "two axes and their corpora, the merge rule, the degraded-run report, the timing",
+  "— are the constitution's `### Review gate`; the call shape and the model",
+  "pairing live in the `subagent` description.",
   "",
   // 中文：Session 复用。
   // 同一 workspace 的后续工作，优先用 send_message 发送给之前 spawn、已 settled、

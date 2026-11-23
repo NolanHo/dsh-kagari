@@ -49,5 +49,7 @@ This product includes software developed at:
   taken.
 
 DeepSeek Harness packages (@deepseek-ai/*) are used under the MIT License.
-The preset's role prompts and skill text belong to the `nolanho-harness`
-repository and keep that repository's copyright and license.
+The preset's role prompts and the skill text outside
+`packages/kagari/presets/kagari/skills/` belong to the `nolanho-harness`
+repository and keep that repository's copyright and license. The bundled skills
+are maintained in this repository.
