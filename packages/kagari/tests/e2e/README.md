@@ -17,11 +17,22 @@ new session — passed every unit test and failed the first real boot.
 | Behaviour | one real turn per case; the assertions read `tool/call`, `tool/result`, `turn/end`, and the session header from `session.v4.jsonl.zstd` |
 | Client    | the turns are driven through a real browser, so the client bundles load and render or the run fails                                     |
 
-It does **not** cover timer-driven plugins that need a fifteen-minute window
-(`watchdog`'s stall policy, `job-watchdog`'s quiet/deadline notices) or anything
-that needs a second machine (`shell-adopt`'s remote runs). Those keep their unit
-coverage, and the upgrade record written beside the run states the layer each
-plugin actually reached instead of claiming blanket coverage.
+What it does not cover is stated per case rather than in prose: a case that
+cannot pass yet declares `expectedFailure`, the runner reports it as `KNOWN` and
+keeps it out of the pass/fail totals. Today that is `job-watchdog`'s job arm —
+the plugin's tool-result hook never runs in a live kagari session, so neither the
+overrun nor the silence notice is raised (see the upgrade record beside the run).
+
+## Two traps worth knowing before changing the fixture
+
+- **Do not exclude `lib` when copying the bundle.** `presets/kagari/plugins/lib`
+  is what the preset rows import; a copy without it makes every row report
+  `never started` and `session/create` fail with `agent-preset/invalid`, which
+  looks exactly like a browser that will not mount a composer.
+- **`rolesRoot` in the preset is relative.** A fixture outside the workspace
+  resolves it to a directory that does not exist and `kagari-spawn` refuses the
+  preset. `setup-isolated.sh up` pins `KAGARI_ROLES_ROOT` to the path the source
+  package resolves to.
 
 ## Two things the matrix needs from the environment
 

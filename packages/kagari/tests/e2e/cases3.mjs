@@ -7,8 +7,6 @@
 /** Wait without blocking the page's event loop. */
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-
-
 export const EXTRA_CASES = [
   {
     id: "turn-guard",
@@ -50,10 +48,15 @@ export const EXTRA_CASES = [
       ]);
       checks.push([
         "the cancel was requested exactly once",
-        stallRecords.filter((record) => /cancel/i.test(JSON.stringify(record.data ?? ""))).length === 1,
+        stallRecords.filter((record) => /cancel/i.test(JSON.stringify(record.data ?? "")))
+          .length === 1,
         `${stallRecords.length} record(s)`,
       ]);
-      checks.push(["the parent turn closed", (all ?? []).length > 0, `${(all ?? []).length} parent record(s)`]);
+      checks.push([
+        "the parent turn closed",
+        (all ?? []).length > 0,
+        `${(all ?? []).length} parent record(s)`,
+      ]);
       return checks;
     },
   },

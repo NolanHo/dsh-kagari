@@ -41,8 +41,9 @@ export const WATCHDOG_CASES = [
       );
       checks.push([
         "the watchdog reported the overrun exactly once",
-        noticeRecords.filter((record) => /trigger: deadline/.test(JSON.stringify(record.data ?? "")))
-          .length === 1,
+        noticeRecords.filter((record) =>
+          /trigger: deadline/.test(JSON.stringify(record.data ?? "")),
+        ).length === 1,
         noticeRecords.length === 0
           ? "no watchdog notice"
           : `${noticeRecords.length} notice(s): ${JSON.stringify(noticeRecords[0].data ?? "").slice(0, 160)}`,
@@ -86,8 +87,7 @@ export const WATCHDOG_CASES = [
       await waitForRecord(home, {
         session,
         timeoutMs: Number(process.env.DSH_E2E_STALL_WAIT_MS ?? 120_000),
-        predicate: () =>
-          childLog().some((record) => record.type === "plugin:kagari/turn-watchdog"),
+        predicate: () => childLog().some((record) => record.type === "plugin:kagari/turn-watchdog"),
       });
       const stallRecords = childLog().filter(
         (record) => record.type === "plugin:kagari/turn-watchdog",
@@ -101,8 +101,8 @@ export const WATCHDOG_CASES = [
       ]);
       checks.push([
         "the cancel was requested exactly once",
-        stallRecords.filter((record) => /cancel/i.test(JSON.stringify(record.data ?? ""))).length ===
-          1,
+        stallRecords.filter((record) => /cancel/i.test(JSON.stringify(record.data ?? "")))
+          .length === 1,
         `${stallRecords.length} record(s)`,
       ]);
       checks.push([

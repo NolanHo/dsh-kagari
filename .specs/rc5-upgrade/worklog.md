@@ -207,3 +207,15 @@ Error: hosts.startRun is not a function
 已排除：阈值（fixture 里 `quietMs` 15s、`deadlineMs` 40s）；产出方不静默（bash 与 shell 都每个 tick 调 `updateProgress`，而 progress 会重置静默时钟，所以**静默分支在现有产出方下本来就永远不触发**）；armed 状态（held → `job_bypass` 路径也会 arm，同样没有通知）。用一个 `expect: {durationMs: 500}` 探针验证 `tools/post-execute` 是否改写结果：没有出现 `[expect]` 注记，说明**这个钩子在 live 会话里没跑**。
 
 已做的改造：在 `job-watchdog` 里加 `adopt(jobId)`，工具结果一出现就从注册表补建 policy（同时修掉"事件订阅只按 scope 投递、跨 scope 时 policy 永远为空"这个隐患），并补一条单测（19/19 通过）。E2E 仍然不发通知，所以该用例标成 `expectedFailure`，runner 报 `KNOWN` 而不是 `FAIL`——**这是已知缺口，不是通过**。
+
+## 2026-11-23 10:10 · 矩阵定型：27 个用例，24 通过、2 个已知缺口、1 个未定性
+
+载具修对之后跑完一整轮（隔离实例、fixture 只改四个计时常数、独立 shellout 控制器、真实 brave/GitHub 凭据）：
+
+- **24 个用例通过**，其中这一轮新拿到行为证据的有 `turn-guard`、`team-compaction`、`goal-review`、`session-optimize`、`session-snooze`、`shellout`、`watchdog`、`agentport`。
+- **2 个已知缺口**（runner 报 `KNOWN`，不计入通过）：`job-watchdog`（live 会话里不发通知，已定位到 `tools/post-execute` 钩子未运行）与 `shell-adopt`（只证到"后台 run 以 job 注册并保留原 owner"，"另一个会话看到它"这一步驱动做不到）。
+- **1 个未定性**：`dsh-hub-github`——seeded 一条 watch、`pollSeconds: 5`，90 秒内轮询器没有写回 `lastState`，既没报错也没动作，要单独查。
+
+产品侧落地：`job-watchdog` 增加 `adopt(jobId)`（工具结果一出现就从 job 注册表补建 policy），补一条单测；`packages/kagari` 319 条测试全通过。
+
+载具侧（都已提交）：fixture 不再排除 `lib`；启动时注入绝对的 `KAGARI_ROLES_ROOT`；会话日志解码失败按"还没好"处理；载具类失败整例重试一次；用例可用 `expectedFailure` 申报已知缺口，runner 报 `KNOWN` 且不混进通过率。

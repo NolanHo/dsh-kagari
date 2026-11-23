@@ -456,3 +456,6 @@ CASES.push(...EXTRA_CASES, ...SHELLOUT_CASES);
 
 import { WATCHDOG_CASES } from "./cases5.mjs";
 CASES.push(...WATCHDOG_CASES);
+
+import { HUB_CASES } from "./cases6.mjs";
+CASES.push(...HUB_CASES);

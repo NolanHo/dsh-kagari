@@ -57,8 +57,8 @@ async function runOnce(testCase) {
   try {
     await dismissOnboarding(app.page);
     if (testCase.ui === true) {
-      const prompt = async (text, { timeoutMs = 240_000 } = {}) => {
-        await newSession(app.page, { workspace: "e2e" });
+      const prompt = async (text, { timeoutMs = 240_000, force = false } = {}) => {
+        await newSession(app.page, { workspace: "e2e", force });
         const marker = `E2E-${testCase.id}-${Date.now()}`;
         await send(app.page, `[${marker}] ${text}`);
         const outcome = await waitForTurn(home, { marker, timeoutMs });

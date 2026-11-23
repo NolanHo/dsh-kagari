@@ -6,21 +6,25 @@
 
 ## 结论
 
-**26 个用例、23 个 preset 插件、11 个 capability 包；两个真 bug 被这轮端到端抓出来并已修复。**
+**27 个用例、23 个 preset 插件、11 个 capability 包；三个真 bug 被这轮端到端抓出来（其中两个已修复、一个已定位）。**
 
 | 结果 | 数量 |
 | --- | --- |
-| 用例 | 26 |
-| preset 插件到 L2a / L2b / L3（行为级） | 21 / 23 |
-| capability 包到 L2b / L3 | 9 / 11 |
-| 仍只到 L1（挂载、无加载错误） | 2 个插件（`job-watchdog`、`watchdog`）+ 2 个包（`dsh-hub-github`、`dsh-agentport`） |
+| 用例 | 27 |
+| 通过（最后一轮） | **24** |
+| 已知缺口，runner 报 `KNOWN`、不计入通过 | 2（`job-watchdog`、`shell-adopt`） |
+| 未通过且未定性 | 1（`dsh-hub-github`） |
+| preset 插件到行为级（L2a/L2b/L3） | 22 / 23（缺 `job-watchdog`） |
+| capability 包到行为级 | 10 / 11（缺 `dsh-hub-github`） |
+| 需重试才通过的用例 | 0 |
 
 第一轮 15 个用例，第二轮把计时器、命令、压缩、审查、外部执行面这些"难碰到"的路径补成用例：新增 `turn-guard`、`job-watchdog`、`watchdog`、`team-compaction`、`goal-review`、`session-optimize`、`session-snooze`、`shellout`、`shell-adopt`、`agentport` 十个。判据没变：每个用例只认**插件自己写进会话日志的那条记录**。
 
-两个真 bug（都不是升级引起的，是**从未被运行中实例加载过的新代码**）：
+三个真 bug，共同点都是**从未被运行中的实例加载过**：
 
 1. `job-condition` 与 `interactive` 读 `ctx.tools` 等未声明服务 → cordis 代理抛错 → `agent-preset/invalid` → **任何新会话都建不起来**（修复 PR #74，附带一条静态回归测试）。
 2. `job_spawn` 调用宿主服务上不存在的 `startRun`，真实方法是 `startOn(alias, request, meta)` → **任何交互式 job 都起不来**（修复 PR #77）。
+3. `kagari-job-watchdog` 的 job 策略在 live 会话里**一条通知都不发**：注册事件到不了它的 scope，工具结果钩子也没跑（详见文末）。已加 `adopt()` 从注册表补建 policy 并补单测，但钩子这条还没解决，用例因此报 `KNOWN`。
 
 另外两处在升级路径上被发现并修掉：`pwa-push` 在 TypeScript 5.9 下的类型错误（PR #73），以及 `harness-doctor` 对 `dsh-better-goal` 的假警告（`83819d5`）。
 
@@ -49,16 +53,16 @@
 | interactive | L2a | `job_spawn` 起真实交互 job，`job_input` 写入（修复后） |
 | job-condition | L2a | `job_wait` 匹配到后台作业的 `CONDITION_HIT` |
 | job-wait | L2a | 超过 60000 的等待请求被拒，错误文本带 `maxWaitTimeoutMs` |
-| job-watchdog | L1 | 用例已写（`job-watchdog` 静默通知），但两轮都在等到通知前被同一个 UI 卡顿打断，未拿到干净的一次 |
+| job-watchdog | L1（已知缺口） | 用例已写并跑通流程，但插件在 live 会话里不发任何通知；已定位到 `tools/post-execute` 钩子未运行，见文末 |
 | plan | L2b | `/` 菜单里出现 `go` 与 `goplus` 两条 owner-only 命令 |
 | runner | L2a | `script` 工具两次（node 输出 `11`、python 输出 `22`） |
-| shell-adopt | L2a | 新会话把上一会话起的 `shell` 后台 run 注册为自己的 job：`jobId` 仍是 `shell-…`、`label` 仍是原命令、`owner` 仍是**原会话** |
+| shell-adopt | L2a（部分） | 后台 run 以 job 形式注册且保留 `kind`/`label`/`owner`；"另一个会话看到它"这一步驱动做不到，见文末 |
 | skill-index | L2a | `skill_index` 工具被调用并返回目录 |
 | skills | L2a | `skill` 列出 7 个技能，含 `kanon` |
 | spawn | L2a | 子会话 id 返回；子会话文件存在于磁盘且 preset 为 kagari |
 | team-compaction | L2a | `/compact` 后压缩记录的 summary 里带着活跃 team 任务标题 |
 | turn-guard | L2a | 回合结束时 child 仍在跑 → 注入 `kagari turn g…` 提醒（`agent/inbox/inserted`） |
-| watchdog | L1 | 同上；一次"通过"是断言写错匹配到了自己的 prompt，已作废并改成只读插件写入的通知 |
+| watchdog | L2a | 卡死子会话被请求取消一次，子会话日志出现 `plugin:kagari/turn-watchdog` 的 `cancel-requested` 记录 |
 | web-search | L3 | `channels:[brave]` 返回真实来源（GitHub releases URL） |
 | worklog-guard | L2a | 覆写已有 `worklog.md` 被拒，磁盘内容未变 |
 
@@ -72,19 +76,39 @@
 | `dsh-hub` | L2b | 侧栏「收件箱」行渲染 |
 | `dsh-web-search` | L3 | brave 渠道注册并返回真实来源 |
 | `dsh-kagari`（客户端产物） | L2b | 页面除一条会 404 的 `permissionPresets` 探测（生产同样 404）外无失败请求、无 console error；工具卡片随轮次渲染 |
-| `dsh-agentport` | L1 | 用例已写（`subagent` 带 `provider: agentport:codex`），最后一轮跑到该用例时被 UI 卡顿打断，未取得结果 |
+| `dsh-agentport` | L3 | `subagent` 指定 `provider: agentport:codex`：外部 provider 被接受，`backend` 不再是 internal |
 | `dsh-hub-github` | L1 | 收件箱面板渲染，但没有构造真实的 GitHub 订阅，轮询链路未走 |
 | `dsh-session-optimize` | L2b | 会话列表与名称搜索来自它的 query 行；投影缓存 455 条、索引 `session-index.next.sqlite` 落在隔离 home |
 | `dsh-session-snooze` | L2b | 会话行菜单里出现它自己的 `session-snooze:` 条目 |
 | `dsh-shellout` + `dsh-shellout-protocol` | L2a | `shell --host mac` 经隔离控制器在远端执行 `echo SHELLOUT_OK`，退出码与 stdout 回到 `tool/result` |
 
-## 剩下的两处，以及为什么还留着
+## 26 个用例之后的实际状态
 
-- **`dsh-hub-github`**：需要一条真实的 GitHub 订阅（仓库 + 事件轮询）才会产生条目。构造它要往隔离 home 的 hub 存储里写订阅并把轮询指向真实仓库；本轮只确认"收件箱面板正常渲染"，轮询链路没走。
-- **`dsh-agentport` 的外部 provider 分支**：`subagent` 带 `provider: agentport:codex` 的用例已经写好并跑过；本机有 `codex`，但这条分支要求外部 CLI 正常应答，用例结果以最后一轮运行为准（见下）。
+| 结果 | 数量 |
+| --- | --- |
+| 用例 | 27 |
+| 通过 | 见下方最后一轮 |
+| 已知缺口（runner 报 `KNOWN`，不计入通过） | `job-watchdog`、`shell-adopt` |
+| 未通过且未定性 | `hub-github` |
 
-## 判据与失败定义（第二轮补充）
+### 这一轮把载具本身修对了三次
 
-- 每个用例的断言只读**插件自己写入的记录**：`agent/inbox/*` 的通知文本、`job/registered`、`compaction` 记录、`tool/result`、子会话文件。提示词本身也会进 inbox，因此 `noticeTexts()` 跳过带用例标记的文本——这条是被自己坑出来的：最初的看门狗用例"通过"是因为正则匹配到了测试自己发的那句 prompt。
-- 计时器类通知在 `turn/end` **之后**才落盘，所以 `waitForRecord()` 会在轮次结束后继续轮询会话日志，而不是在收尾那一刻读一次。
-- 两处 fixture 只改常数：`quietMs` 180s→15s、`deadlineMs` 600s→40s、`stallMs` 900s→20s、`escalateMs` 60s→5s。其余文件与随包一致，`node_modules` 指回真实包，依赖解析不受影响。
+| 现象 | 真正原因 | 修法 |
+| --- | --- | --- |
+| composer 永远不出现 | fixture 用 `tar --exclude lib` 复制，而 `lib` 在任意层级都匹配，把 `presets/kagari/plugins/lib` 也排掉了 → 每行插件 `never started` → `session/create` 返回 `agent-preset/invalid` | 不再排除 `lib` |
+| 同上 | `rolesRoot` 是 preset 相对路径，fixture 在 `/tmp` 下解析成 `/tmp/nolanho-harness`（不存在）→ `kagari-spawn` 拒绝 preset | `setup-isolated.sh up` 注入绝对的 `KAGARI_ROLES_ROOT` |
+| 用例随机失败 | 会话日志正在写入时 `zstd -dc` 会直接失败；页面偶发挂不上 composer | 读日志把解码失败当"还没好"；载具类失败整例重试一次 |
+
+判据也收紧了两处：插件通知只从 `agent/inbox/*` 的插件消息里读（**跳过带用例标记的 prompt 文本**，否则用例会匹配到自己刚发的那句）；定时器通知在 `turn/end` 之后才落盘，因此新增 `waitForRecord()` 在收尾后继续轮询。
+
+### 这一轮发现的产品问题：`kagari-job-watchdog` 一条通知都不发
+
+同一行的 stalled 策略正常工作（子会话里有 `plugin:kagari/turn-watchdog` 的 `cancel-requested` 记录，`watchdog-stalled` 用例通过），但 job 策略的静默与超期两条通知在真实会话里从未出现。已排除阈值、armed 状态，以及"事件订阅跨 scope"这一层：两种路径（后台作业、held→`job_bypass`）都不发。用 `expect: {durationMs: 500}` 探针验证 `tools/post-execute` 是否改写结果——结果里没有 `[expect]` 注记，说明**这个钩子在 live 会话里没跑**。
+
+另一个设计层面的矛盾：bash 与 shell 每个 tick 都调 `updateProgress`，而 progress 会重置静默时钟，所以**静默分支在现有产出方下本来就不该触发**。"长静默作业提醒一次"这个验收点需要先决定：是让产出方不再心跳，还是让静默策略忽略 progress。
+
+已落地的改造：`job-watchdog` 增加 `adopt(jobId)`，工具结果一出现就从 job 注册表补建 policy（顺带修掉跨 scope 时 `policies` 永远为空的隐患），并补一条单测；包内 319 条测试全通过。E2E 仍不发通知，所以该用例标 `expectedFailure`，runner 报 `KNOWN`——**这是已知缺口，不记为通过**。
+
+### `shell-adopt`：只证到一半
+
+已经证明：新起的 `shell --host mac` 后台 run 会作为 job 注册，`kind` 仍是 `shell`、`label` 仍是原命令、`owner` 仍是原会话。没有证明的是"**另一个**会话看到它"——Web UI 在点 New Session 之后仍停留在当前会话，第二个 prompt 进的是同一个会话，用例的身份检查如实失败。要补这一环，需要一个能把页面切到新会话的动作（点侧栏新会话行），当前驱动做不到。

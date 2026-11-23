@@ -98,24 +98,33 @@ async function composerReady(page) {
  * workspace. A reload is the cheap recovery: the app then opens the last
  * session, which mounts one, and the flow continues from there.
  */
-export async function newSession(page, { workspace }) {
+export async function newSession(page, { workspace, force = false }) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     if (attempt > 1) {
       await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
       await sleep(2500);
     }
     await dismissOnboarding(page);
-    if (await composerReady(page)) return;
+    // `force` asks for a session that did not exist before: the app opens the
+    // last one on load, so accepting it would quietly turn "a new session" into
+    // the same session with another turn.
+    if (!force && (await composerReady(page))) return;
 
     const create = page.getByRole("button", { name: /new session/i });
     if ((await create.count()) > 0) {
-      await create.first().click({ timeout: 20_000 }).catch(() => {});
+      await create
+        .first()
+        .click({ timeout: 20_000 })
+        .catch(() => {});
       await sleep(1500);
       await dismissOnboarding(page);
     }
     const choose = page.getByRole("button", { name: "Choose workspace" });
     if ((await choose.count()) > 0) {
-      await choose.first().click({ timeout: 10_000 }).catch(() => {});
+      await choose
+        .first()
+        .click({ timeout: 10_000 })
+        .catch(() => {});
       await sleep(800);
       await page
         .getByRole("menuitem", { name: workspace, exact: true })
