@@ -138,6 +138,12 @@ fn valid_env_key(key: &[u8]) -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
+    // `--pty` must lead: anything after the job name belongs to the command,
+    // and a command may legitimately contain the word `--pty`.
+    let (pty, args) = match args.first().and_then(|arg| arg.to_str()) {
+        Some("--pty") => (true, &args[1..]),
+        _ => (false, args),
+    };
     if args.len() < 3 {
         return fail(
             USAGE,
@@ -293,6 +299,7 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
                 &spec,
                 &payload.environment,
                 deadline_ms,
+                pty,
                 ready_write,
                 exec_read,
                 exec_write,
@@ -631,6 +638,58 @@ fn job_alive(jobdir: &Path) -> bool {
 // ---------------------------------------------------------------------------
 // kill
 // ---------------------------------------------------------------------------
+
+/// `sup write <name>` — push this process' stdin into the run's control FIFO.
+pub fn write(ctx: &Ctx, args: &[OsString]) -> i32 {
+    let name = match args.first() {
+        Some(name) => match validate_name(name) {
+            Ok(name) => name,
+            Err(code) => return code,
+        },
+        None => return fail(USAGE, "phase: usage, write needs <name>"),
+    };
+    let jobdir = ctx.job_dir(&name);
+    if !crate::sup::pty::is_pty(&jobdir) {
+        return fail(
+            USAGE,
+            &format!("phase: usage, job {name} has no control channel (start it with --pty)"),
+        );
+    }
+    match crate::sup::pty::write_control(&jobdir, io::stdin().lock()) {
+        Ok(total) => {
+            println!("written {total}");
+            OK
+        }
+        Err(err) => fail(IO_ERROR, &format!("phase: write, error: {err}")),
+    }
+}
+
+/// `sup resize <name> <cols> <rows>` — record a new terminal size.
+pub fn resize(ctx: &Ctx, args: &[OsString]) -> i32 {
+    if args.len() < 3 {
+        return fail(USAGE, "phase: usage, resize needs <name> <cols> <rows>");
+    }
+    let name = match validate_name(&args[0]) {
+        Ok(name) => name,
+        Err(code) => return code,
+    };
+    let cols = match args[1].to_str().and_then(|text| text.parse::<u16>().ok()) {
+        Some(cols) if cols > 0 => cols,
+        _ => return fail(USAGE, "phase: usage, cols must be a positive integer"),
+    };
+    let rows = match args[2].to_str().and_then(|text| text.parse::<u16>().ok()) {
+        Some(rows) if rows > 0 => rows,
+        _ => return fail(USAGE, "phase: usage, rows must be a positive integer"),
+    };
+    let jobdir = ctx.job_dir(&name);
+    if !jobdir.exists() {
+        return fail(NO_JOB, &format!("phase: resize, error: no job {name}"));
+    }
+    match crate::sup::pty::write_size(&jobdir, cols, rows) {
+        Ok(()) => OK,
+        Err(err) => fail(IO_ERROR, &format!("phase: resize, error: {err}")),
+    }
+}
 
 pub fn kill(ctx: &Ctx, args: &[OsString]) -> i32 {
     if args.len() != 1 {

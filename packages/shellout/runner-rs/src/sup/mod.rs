@@ -8,15 +8,22 @@
 //!
 //! # Command surface
 //!
-//! Five positional-only verbs, zero flags:
+//! Positional-only verbs, one optional flag:
 //!
 //! ```text
-//! sup start  <name> <cwd> <deadline_ms> [arg...]   stdin = v1 script or v2 env+script
+//! sup start  [--pty] <name> <cwd> <deadline_ms> [arg...]   stdin = v1 script or v2 env+script
 //! sup list   [name]
 //! sup read   <name> <stdout|stderr> <offset> <limit> [max_ms]
+//! sup write  <name>                                        bytes from this process' stdin
+//! sup resize <name> <cols> <rows>
 //! sup kill   <name>
 //! sup remove <name> [name...]
 //! ```
+//!
+//! `--pty` runs the command on a terminal instead of pipes: line editing, Ctrl-C
+//! and Ctrl-D work, `ssh` can forward a terminal, and `resize` applies. Output
+//! merges stdout and stderr into `stdout`, and input goes through `write`, which
+//! forwards to the pty master the supervisor keeps for the run's lifetime.
 //!
 //! Exit codes: `0` success, `1` usage, `2` unknown job, `3` conflict
 //! (`remove` on a live job), `4` internal I/O, `10` read still running
@@ -57,6 +64,7 @@
 mod commands;
 mod fsutil;
 mod process;
+mod pty;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -140,6 +148,8 @@ pub fn run(args: Vec<OsString>) -> i32 {
         "start" => commands::start(&ctx, rest),
         "list" => commands::list(&ctx, rest),
         "read" => commands::read(&ctx, rest),
+        "write" => commands::write(&ctx, rest),
+        "resize" => commands::resize(&ctx, rest),
         "kill" => commands::kill(&ctx, rest),
         "remove" => commands::remove(&ctx, rest),
         _ => usage(),
@@ -148,9 +158,11 @@ pub fn run(args: Vec<OsString>) -> i32 {
 
 fn usage() -> i32 {
     eprintln!(
-        "usage: sup start <name> <cwd> <deadline_ms> [arg...]\n       \
+        "usage: sup start [--pty] <name> <cwd> <deadline_ms> [arg...]\n       \
          sup list [name]\n       \
          sup read <name> <stdout|stderr> <offset> <limit> [max_ms]\n       \
+         sup write <name>\n       \
+         sup resize <name> <cols> <rows>\n       \
          sup kill <name>\n       \
          sup remove <name> [name...]"
     );

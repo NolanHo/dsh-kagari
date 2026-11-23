@@ -695,3 +695,100 @@ fn deadline_escalates_to_sigkill_when_term_is_ignored() {
     assert!(s.job("st").join("timed_out").exists());
     assert_eq!(s.fields("st")[4], "0");
 }
+
+/// A pty run keeps a terminal open: `write` reaches the program, the tty echo
+/// and the program's own output land in `stdout`, and `resize` records a size
+/// the supervisor applies.
+#[test]
+fn pty_run_accepts_input_and_reports_output() {
+    let scratch = Scratch::new("pty");
+    let script = b"#!/bin/bash\nwhile IFS= read -r line; do echo \"got: $line\"; done\n";
+    let mut command = scratch.base();
+    command
+        .args(["start", "--pty", "pty1"])
+        .arg(&scratch.root)
+        .arg("0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(script)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "start failed: {out:?}");
+    scratch.wait_running("pty1", Duration::from_secs(5));
+
+    let mut write = scratch.base();
+    write
+        .args(["write", "pty1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut handle = write.spawn().unwrap();
+    handle
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"ping\n")
+        .unwrap();
+    assert!(handle.wait_with_output().unwrap().status.success());
+
+    // The program answers, and the terminal echoes the input line.
+    let started = Instant::now();
+    loop {
+        let read = scratch.read("pty1", "stdout", 0, 4096, 500);
+        let text = String::from_utf8_lossy(&read.stdout).to_string();
+        if text.contains("got: ping") {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "no answer reached stdout: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert!(scratch
+        .run(&["resize", "pty1", "90", "30"])
+        .status
+        .success());
+    let size = fs::read_to_string(scratch.job("pty1").join("size")).unwrap();
+    assert_eq!(size.trim(), "90x30");
+
+    assert!(scratch.run(&["kill", "pty1"]).status.success());
+    let rc = scratch.wait_rc("pty1", Duration::from_secs(5));
+    assert!(
+        rc.starts_with("signal:") || rc == "143",
+        "unexpected rc after kill: {rc}"
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.job("pty1").join("state"))
+            .unwrap()
+            .trim(),
+        "settled"
+    );
+}
+
+/// A run started without a terminal has no control channel to write into.
+#[test]
+fn write_rejects_a_run_without_a_terminal() {
+    let scratch = Scratch::new("no-pty");
+    let script = b"#!/bin/bash\ntrue\n";
+    let out = scratch.start("plain1", script, 0, &[]);
+    assert!(out.status.success(), "start failed: {out:?}");
+    let write = scratch
+        .base()
+        .args(["write", "plain1"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!write.status.success(), "write must refuse a piped run");
+    let stderr = String::from_utf8_lossy(&write.stderr);
+    assert!(
+        stderr.contains("no control channel"),
+        "stderr was {stderr:?}"
+    );
+}
