@@ -42,13 +42,19 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 
 ## 投递
 
-policy 只返回 notice；owner 通过 Agent 契约接收：
+policy 只返回 notice；owner 通过 Agent 契约接收。三个方法只差在「排到哪」和「要不要叫醒」：
 
-- owner 空闲 → `followup`，**开启新一轮**；
-- owner 忙碌 → `steer`，进当前 turn 的下一步；
-- wake budget（默认 5）用完 → 只 `inject`，不再开新一轮；
-- pending notice 被 claim 之前不重复投递（位移抑制）；
-- read 或 settlement 会清掉 policy 状态。
+| 方法 | 排到 | 唤醒 | 对空闲 owner 的效果 |
+| --- | --- | --- | --- |
+| `followup` | 下一轮 | 是 | **开新一轮**，立刻处理这条 notice |
+| `steer` | 下一步 | 是 | 开新一轮（当前没有轮可插） |
+| `inject` | 下一步 | **否** | 只是落进 inbox，**什么都没有发生**，直到有别的东西叫醒这个会话 |
+
+宿主的实现只有一句区别（`core/agent-loop/src/agent.ts`）：`send(message, target, wakeup)` 里 `wakeup` 为真才调用 `wakeDriver()`；`followup`/`steer` 传 `true`，`inject` 传 `false`。
+
+watchdog 的策略因此是：owner 空闲走 `followup`、忙碌走 `steer`，wake budget（默认 5）用完改走 `inject`——**notice 仍然写进 inbox（durable，不丢），但不再自动开轮**。所以「第 6 次之后不再推送」不等于「这个 job 消失了」：下次有任何东西（你的人话、另一条 notice、schedule）叫醒这个会话时，积压的 notice 会在那一步被消费。
+
+其余抑制规则：pending notice 被 claim 之前不重复投递（位移抑制）；read 或 settlement 会清掉 policy 状态。
 
 所以 watchdog 是提醒，不是第二个 scheduler：它能唤醒空闲的 parent，但**一个 job 最多唤醒 5 次**，之后只做注入；job 结算并投完 `uncollected` 后 policy 直接丢弃。这与回合守卫方向相反——守卫拦的是「还有 child 在跑就想收工」，watchdog 拉的是「已经收工但 job 没人看」。
 
