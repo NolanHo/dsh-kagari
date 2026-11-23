@@ -39,7 +39,7 @@ export const SHELLOUT_CASES = [
     id: "shell-adopt",
     covers: ["shell-adopt"],
     ui: true,
-    async run({ prompt }) {
+    async run({ prompt, waitForRecord, home }) {
       const first = await prompt(
         "Call the `shell` tool once with host `mac`, command `sleep 30; echo ADOPT_DONE`, run_in_background true. " +
           "Report the exact job id the tool returned and then end your turn without waiting.",
@@ -53,23 +53,24 @@ export const SHELLOUT_CASES = [
         runId ?? text.slice(0, 120),
       ]);
 
-      // A new session must pick the run up: that is what the adoption pass is
-      // for. Without it a run that outlived its session never settles. `prompt`
-      // opens its own session, so this is the second one by construction.
-      const second = await prompt(
-        `Call \`job_output\` once with job_id \`${runId ?? "unknown"}\` and report exactly what it returned.`,
-      );
-      const secondText = [...second.results.values()].join("\n");
-      const registered = (second.all ?? []).some((record) => record.type === "job/registered");
+      // A run outlives the session that started it. The next session must find it
+      // as one of its own jobs; that registration is the whole point of the pass.
+      const second = await prompt("Reply with the single word READY.");
+      const adopted = await waitForRecord(home, {
+        session: second.entry?.session,
+        timeoutMs: 30_000,
+        predicate: (record) => record.type === "job/registered",
+      });
+      const registered = JSON.stringify(adopted.record?.data ?? "");
       checks.push([
-        "the new session registered the adopted run",
-        registered,
-        registered ? "job/registered present" : "no job/registered",
+        "the new session registered the run the first session started",
+        adopted.found && runId !== undefined && registered.includes(runId),
+        adopted.found ? registered.slice(0, 200) : "no job/registered record",
       ]);
       checks.push([
-        "the adopted run answered job_output instead of 'unknown'",
-        runId !== undefined && !/unknown job|no such job|not found/i.test(secondText),
-        secondText.slice(0, 160),
+        "the registration is not the new session's own work",
+        adopted.found && !registered.includes("shell-adopt-case"),
+        registered.slice(0, 120),
       ]);
       return checks;
     },

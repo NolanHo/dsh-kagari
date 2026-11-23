@@ -7,6 +7,9 @@
 /** Wait without blocking the page's event loop. */
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Every prompt the runner types starts with this prefix. */
+const PROMPT_MARKER = "E2E-";
+
 /** Text of every message a plugin inserted into the session, excluding user input. */
 function noticeTexts(records) {
   const out = [];
@@ -18,7 +21,9 @@ function noticeTexts(records) {
       const text = Array.isArray(content)
         ? content.map((block) => block?.text ?? "").join("")
         : String(content ?? "");
-      if (text.trim() !== "") out.push(text);
+      // The prompt itself is inserted into the inbox too, and it carries the
+      // case marker; a notice never does, so this keeps the two apart.
+      if (text.trim() !== "" && !text.includes(PROMPT_MARKER)) out.push(text);
     }
   }
   return out;
@@ -56,15 +61,24 @@ export const EXTRA_CASES = [
     prompt:
       "Start one background bash job with the command `sleep 60` (run_in_background true), report its id, and end your turn. " +
       "Do not call job_output and do not wait for it.",
-    assert({ records, all }) {
+    async assert({ records, all, home, session, waitForRecord }) {
       const checks = [];
       checks.push([
         "a job was registered",
         (all ?? records).some((record) => record.type === "job/registered"),
         "job/registered",
       ]);
-      const notices = noticeTexts(all ?? records);
-      const quiet = notices.find((text) => /silent|quiet|no output|still running/i.test(text));
+      // The notice is raised by a timer after the turn closes, so it has to be
+      // awaited rather than read at the boundary.
+      const late = await waitForRecord(home, {
+        session,
+        timeoutMs: 60_000,
+        predicate: (record) =>
+          record.type === "agent/inbox/inserted" &&
+          JSON.stringify(record.data ?? "").includes("trigger"),
+      });
+      const quietText = late.found ? JSON.stringify(late.record.data ?? "") : "";
+      const quiet = late.found && /silent|quiet/i.test(quietText) ? quietText : undefined;
       checks.push([
         "the job watchdog reported the silence",
         quiet !== undefined,

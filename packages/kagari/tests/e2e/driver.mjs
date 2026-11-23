@@ -10,7 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 // playwright-core comes from the deployment profile rather than this workspace:
 // the harness verifies that deployment and is not a package dependency.
@@ -379,5 +379,36 @@ export function workspaceIdOf(homeDir) {
     return registry.global?.workspaceIds?.[0];
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Wait for a record a plugin writes after the turn has ended.
+ *
+ * A watchdog notice is raised by a timer, so it lands after `turn/end` — reading
+ * the log at the closing boundary would always miss it. This re-reads the
+ * session file until the predicate matches or the window closes.
+ */
+export async function waitForRecord(
+  homeDir,
+  { session, predicate, timeoutMs = 120_000, intervalMs = 2000 },
+) {
+  const deadline = Date.now() + timeoutMs;
+  const directories = sessionDirs(homeDir).dirs;
+  const entry =
+    directories.find((candidate) => basename(candidate.dir) === session) ?? directories[0];
+  if (entry === undefined) return { found: false, records: [] };
+  for (;;) {
+    const records = readSession(entry.dir);
+    const match = records.find((record) => {
+      try {
+        return predicate(record) === true;
+      } catch {
+        return false;
+      }
+    });
+    if (match !== undefined) return { found: true, record: match, records };
+    if (Date.now() >= deadline) return { found: false, records };
+    await sleep(intervalMs);
   }
 }

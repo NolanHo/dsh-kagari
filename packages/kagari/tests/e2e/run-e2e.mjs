@@ -16,6 +16,7 @@ import {
   openApp,
   send,
   toolResults,
+  waitForRecord,
   waitForTurn,
 } from "./driver.mjs";
 
@@ -71,6 +72,7 @@ for (const testCase of selected) {
         url,
         home,
         prompt,
+        waitForRecord,
         newSession: (options) => newSession(app.page, options),
       });
     } else {
@@ -88,12 +90,14 @@ for (const testCase of selected) {
         session: child.session,
         agentPreset: child.agentPreset,
       }));
-      row.checks = testCase.assert({
+      row.checks = await testCase.assert({
         records,
         all,
         results: toolResults(records),
         session: entry?.session,
         children,
+        home,
+        waitForRecord,
       });
       if (timedOut) row.error = "turn never ended within the window";
     }
