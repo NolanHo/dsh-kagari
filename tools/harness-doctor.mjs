@@ -141,16 +141,21 @@ else {
   else ok("profile", "disabled upstream rows all name their replacement");
 }
 
-// 3b. The vendored-behaviour patch on dsh-better-goal survives reinstalls.
+// 3b. dsh-better-goal must declare the systemPrompt service it touches.
+// 0.4.4 and earlier reached agent.ctx.systemPrompt without injecting it, so the
+// deployment carried a hand patch; 0.4.5 declares it at module scope, which is
+// what upstream wants. Accept either form, and stop pointing at the retired
+// patch script.
 const BTG = "/root/.dsh/profiles/web/node_modules/dsh-better-goal/src/index.js";
 if (existsSync(BTG)) {
   const body = readFileSync(BTG, "utf8");
-  if (body.includes("actor.inject(['systemPrompt']"))
-    ok("better-goal", "systemPrompt patch present");
+  const declaresInject = /export const inject = \[[^\]]*'systemPrompt'/.test(body);
+  if (body.includes("actor.inject(['systemPrompt']") || declaresInject)
+    ok("better-goal", "systemPrompt is injected");
   else
     warn(
       "better-goal",
-      "plugin accesses agent.ctx.systemPrompt without inject; run tools/patch-better-goal.mjs",
+      "plugin accesses agent.ctx.systemPrompt without inject; upgrade dsh-better-goal to >=0.4.5",
     );
 }
 
