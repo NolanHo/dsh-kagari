@@ -26,7 +26,7 @@ import { forgetRun, rememberRun, resetRuns, runOf } from "../lib/pty-runs.js";
 
 export const name = "kagari-interactive";
 
-export const inject = ["jobs", "subprocess"];
+export const inject = ["jobs", "subprocess", "tools", "workingDirectory", "kagariAdmission"];
 
 /** Bytes kept per stream before the ring spills. */
 const RING_BYTES = 1_000_000;
@@ -260,7 +260,8 @@ export function apply(ctx) {
         typeof args.description === "string" && args.description !== ""
           ? args.description
           : command.split("\n")[0].slice(0, 60);
-      const hosts = ctx.shelloutHosts;
+      // Optional carrier: a composition without dsh-shellout keeps the local child.
+      const hosts = ctx.get("shelloutHosts");
       const remote = typeof args.host === "string" && args.host !== "";
       if (remote && hosts === undefined) {
         throw new Error(
@@ -382,7 +383,7 @@ export function apply(ctx) {
       if (handle === undefined || handle.stdin === undefined) {
         // Not a local child: the job may be a shellout run, including one this
         // session adopted after a restart, where the job id *is* the run name.
-        const hosts = ctx.shelloutHosts;
+        const hosts = ctx.get("shelloutHosts");
         if (hosts !== undefined) {
           const runId = runOf(jobId)?.runId ?? jobId;
           const text = typeof args.text === "string" ? args.text : "";

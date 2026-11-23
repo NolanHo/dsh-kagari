@@ -22,7 +22,7 @@
 
 export const name = "kagari-job-condition";
 
-export const inject = ["jobs"];
+export const inject = ["jobs", "tools"];
 
 /**
  * Longest single wait.

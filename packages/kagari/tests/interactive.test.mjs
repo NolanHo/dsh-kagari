@@ -45,6 +45,12 @@ function harness(options = {}) {
   const runKills = [];
   const ctx = {
     effect: () => {},
+    // cordis resolves an optional service through ctx.get, which answers
+    // undefined instead of throwing. The plugin reads shelloutHosts that way so
+    // a composition without dsh-shellout keeps the local subprocess carrier.
+    get(name) {
+      return this[name];
+    },
     // The local subprocess is the fallback carrier, so the default harness has
     // no shellout service; a test that wants the pty path passes `hosts: true`.
     shelloutHosts:
