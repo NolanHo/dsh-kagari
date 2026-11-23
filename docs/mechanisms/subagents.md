@@ -2,6 +2,44 @@
 
 Subagent 是 durable 的委派平面：child 是一个 Session 加一个 Agent，而不是一次短生命周期进程的返回值。
 
+## 一次派发的完整交互
+
+```text
+parent                              child（Session + Agent，durable）
+  │
+  ├─ subagent({...}) ─────────────────> 激活：native spawn/fork，或 AgentPort 外部进程
+  │     └─ 返回 { childId, name, backend, provider, model, ... }
+  │        （返回值必须是 lossless JSON：缺席的字段要省略，不能写 undefined）
+  │
+  ├─ catalog 追加一行 ────────────────> parent 的 subagent/catalog 事件（id · label · mode）
+  │
+  │                                  ┌─ 干活：turn / step / tool call
+  │                                  └─ 结束：completed / errored / aborted / evicted
+  │
+  ├─ <──────────── settlement notice ── 唯一通道，带 child 的收尾原文，只到一次
+  │     └─ parent 忙：inject 到下一步；parent 空闲：followup 开新一轮
+  │
+  ├─ wait_agent([id...]) ────────────> 只回状态，不回原文；已在跑就等到下个终态
+  ├─ send_message(id, text) ─────────> 追加输入；child in-turn 则下一步消费
+  ├─ interrupt_agent(id) ────────────> manager 级信号（外部 child 也收得到）
+  └─ list_agents / list_agents(descendants) ──> 名册：状态、名字、label、最近活动
+```
+
+三个面读的是同一份直属子会话清单，也必须给同一个答案：
+
+```text
+                    childStatus(ctx, child)        ← lib/subagents.js，唯一判定
+                              │
+        ┌─────────────────────┼─────────────────────┐
+        │                     │                     │
+   turn-guard           list_agents            wait_agent
+  （回合收不了工）      （名册状态列）        （要不要继续等）
+```
+
+判定规则：**有常驻 Agent 时以它为准**（catalog 的 `activity` 只说明 Session 存在，不说明这一轮开着）；外部 child 轮次之间没有常驻 Agent，才回退到 catalog 的 `activity`；native 行没有常驻 Agent 就是 inactive。三面各有一套规则的时期，出现过「守卫说有 1 个在跑、名册里一个都没有」。
+
+回合守卫只覆盖 subagent，不覆盖 job：job 的对应物是 watchdog 的 `uncollected` / `stalled` 提醒，因为 job 的结算由宿主 completion notice 负责，不依赖 parent 停在 turn 里。
+
 ## 宿主 seam
 
 `ctx.subagents` 提供 provider registry、activation、catalog 和 settlement 生命周期。kagari 使用这个 seam，不维护第二套 subagent registry。

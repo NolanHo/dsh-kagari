@@ -246,3 +246,12 @@
 - 改法：优先走 manager 级 `interrupt`（外部孩子也能收到信号），`interrupted` 用共享的 `childStatus` 判定「打断的是不是正在跑的孩子」；只有服务没有 `interrupt` 时才回退到常驻 Agent 的 `cancel`。`UNAUTHORIZED`（不是自己的孩子 / 已结算）如实报 `false`，不再假装成功。
 - 测试：新增「没有常驻 Agent 的 external 孩子也能被打断」「manager 拒绝时报 false」；原来的三条 cancel 用例改用 `noManagerInterrupt` 显式测回退路径——它们钉的是回退分支，不是主路径。
 - 证据：279 pass / 0 fail；7 gates；`tsc` 干净。
+
+## 2026-11-22 07:30 文档补图：job 管线与 subagent 交互（PR #62）
+
+- 顺带纠正文档里一处**过期结论**：`docs/mechanisms/execution-and-jobs.md` 还写着「timeout promotion 已关闭：前台超时直接 killing」，而 `bash` 现在用 `onExpiry: "none"`（不装 deadline）+ `jobs.wait(60s)`，到点是 **promoted 且不杀进程**。宿主的 `ShellExec` 契约原文：「`onExpiry: 'none'` arms no deadline; `'kill'` kills at expiry」（`api-catalog.ts:3602`）。
+- 新增两张 ASCII 图（都是把已实现行为写清楚，不是设计愿景）：
+  1. `execution-and-jobs.md`：前台/后台只差「谁在等」的调用链，以及 admission → jobs.start → wait/promoted → 通知/watchdog 的完整管线；
+  2. `subagents.md`：一次派发的完整交互（spawn 返回值 → catalog → 结算通知 → wait/send/interrupt/list），以及「三面共用 `childStatus`」的判定图。
+- 澄清了一个容易问错的点：**exit guard（turn-guard）只覆盖 subagent**，不覆盖 job；job 的对应物是 watchdog 的 `uncollected`/`stalled`，因为 job 结算由宿主 completion notice 负责，不需要 parent 停在 turn 里。
+- 证据：`node tools/check-docs.mjs` → 83 文件通过；`node tools/check-repo.mjs` → 7 gates。

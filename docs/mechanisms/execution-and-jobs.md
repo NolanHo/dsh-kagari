@@ -16,20 +16,52 @@ Job 不是“bash job”或“python job”。任何通过 `ctx.jobs` 注册的�
 | `shellout`  | out-of-process 宿主执行包                                                             |
 | remote host | `shell` / `script` 的 `host` 参数；shellout transport                                 |
 
-前台本地命令走 direct local 执行，不落 shim/state/spill；后台显式 `run_in_background` 才走 runner。timeout promotion 已关闭：前台超时直接 killing，需要 durable 就用 background。script 的本地 inline code 写在 DSH home 的 scratch 目录，远端单脚本由 transport 自动上传；`background: true` 会把进程交给 jobs registry。
+前台本地命令走 direct local 执行，不落 shim/state/spill；后台显式 `run_in_background` 才走 runner。script 的本地 inline code 写在 DSH home 的 scratch 目录，远端单脚本由 transport 自动上传；`background: true` 会把进程交给 jobs registry。
+
+### 前台与后台只差「谁在等」
+
+`bash` 的进程用 `onExpiry: "none"` 启动：**没有到期即杀的 deadline**，`timeoutMs: 60000` 只是元数据。前台和后台的区别不是进程形态，而是调用方等不等：
+
+```text
+bash 调用
+  ├─ ctx.shell.resolve({ onExpiry: "none", timeoutMs: 60_000 })
+  ├─ ctx.jobs.start(...)                    ← 进程还没起，job 已经存在
+  ├─ run_in_background: true ──> 立刻返回 job id，进程在后台跑
+  └─ 前台 ──> jobs.wait(jobId, 60_000)
+               ├─ 60 秒内结束 ──> 返回完整结果，job 从 registry 移除
+               └─ 还在跑      ──> kind: "promoted" + 同一个 jobId + 已有输出
+```
+
+因此 **promoted 不杀进程，也不新建 job**：进程从头到尾都在同一个 job 下，「promoted」只表示「调用方停止等待，并且知道了 id」。模型忘了写 `run_in_background` 的代价是白等最多 60 秒，不是丢工作。真正会杀进程的只有两种情况：调用被 abort，或有人 `job_kill`。
+
+前台预算写死 60 秒、不提供参数抬高，是刻意的：留一个 `timeoutMs` 参数，模型就会写 `900000`，而实际永远 60 秒。
 
 ## Job 生命周期
 
 ```text
-tool call
-  → 前台执行，或后台注册
-  → ctx.jobs.start / registered
-  → output / progress / wait
-  → settle（producer、kill、teardown）
-  → 宿主 completion notice
+命令 / 脚本
+     │
+     ├─[admission 判定]── forbidden ──> 直接失败，进程永不启动
+     │                ├── held ──────> 注册 job（无进程）
+     │                │                  ├─ job_bypass ──> 放行后执行
+     │                │                  └─ TTL 到期   ──> 静默过期（结算保持 awaited，不发通知）
+     │                └── pass
+     │
+     └──> ctx.jobs.start ──> job id（权威句柄）
+              │
+              ├─ 前台：jobs.wait(60s) ──> 结束 ──> 结果，job 移除
+              │                       └─ 未结束 ──> promoted（同一个 job）
+              │
+              └─ 后台：立刻返回 id ──> 进程继续
+                        │
+                        ├─ 宿主 completion notice（结算的唯一来源）
+                        │
+                        ├─ job_output ──> 读增量输出 / wait 阻塞读
+                        ├─ job_kill   ──> 请求取消
+                        └─ watchdog   ──> stalled / overdue / progress / uncollected
 ```
 
-`job_output`、`job_kill` 和等待路径属于宿主 job 工具。job record 是权威 handle，模型不需要第二套 registry。
+`job_output`、`job_list`、`job_kill` 属于宿主 job 工具；`job_bypass` 是 kagari 唯一自带的 job 工具，因为它服务于自己的 admission。job record 是权威 handle，模型不需要第二套 registry。
 
 ## kagari 增加的部分
 
