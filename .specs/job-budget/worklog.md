@@ -265,3 +265,16 @@
 - 因此改 kagari 的 job watchdog：删掉 `progress`（周期性「仍在产出」）、`attention floor`（周期性「没人管」）、`uncollected`（结算后「你没读」——完成通知已经投递过同一件事），只留 `deadline` 与 `silent` 两个**各报一次**的事实。这两个是宿主不会说、且意味着「完成通知可能永远不来」的情况。
 - 组成里 `job.attentionFloorMs` 一并删除；`docs/mechanisms/watchdog.md` 的触发表换成「两个事实」并附上 omp/codex 的对照表。
 - 证据：`node --test packages/kagari/tests/*.test.mjs` → 277 pass；`check-repo` 7 gates。
+
+## 2026-11-22 10:20 job_wait：用工具等条件，替代 shell 轮询循环（PR #65）
+
+- 事故模式（owner 复述的真实案例）：模型起一个生产者写日志，再用 `timeout 3600 bash -c 'while ! grep -q ready run.log; do sleep 10; done'` 轮询。生产者早就死了，循环却只能睡满自己的 deadline——一小时的回合花在一个早已为假的事实上，价值为零。
+- 根因不是「模型忘了看」，而是**shell 循环看不见生产者状态**：`grep` 读的是文件，文件不会说话；而 job 是 harness 的对象，它的结算事件一定会到。
+- 所以补一个工具（`plugins/job-condition`，工具名 `job_wait`）：等 job 输出匹配（字面量或正则）或等它结束。三种答案——
+  - `matched`：匹配上了，马上返回（带匹配附近的输出尾部）；
+  - `settled`：job 已结算但没匹配，**立刻返回**，这就是 shell 循环没有的 fail-fast；
+  - `timeout`：还在跑且窗口用完，job 继续跑，可以再等一次。
+  窗口默认 120 秒、下限 1 秒、上限 10 分钟（与 `wait_agent` 同口径）。
+- 配套两道防线：admission 新增 `poll-loop` 规则（`timeout` ≥100 秒 + `while/until` + `sleep` → held，理由直接点名 `job_wait`）；discipline 新增一条纪律「等条件用 `job_wait`，不要用 shell 循环」。
+- 过程失误（记录，不掩饰）：我先按 `job-wait` 目录名写新插件，**覆盖了 main 上已有的同名插件**（它是 `job_output` 等待上限的守卫）。已用 `git show main:` 恢复原文与它的测试，新插件改名 `job-condition`（组成里与 `kagari-job-wait` 并存，注释写明两者分工）。教训：目录名撞车要在动手前查，不能只看「文件不存在」就 `write`。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 285 pass / 0 fail（新增 8 条：匹配、结算即返回、无 match 等结束、超时、正则、输入校验、错误前缀、poll-loop 规则）；`check-repo` 7 gates。

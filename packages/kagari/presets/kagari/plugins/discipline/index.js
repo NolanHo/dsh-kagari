@@ -76,11 +76,16 @@ const TEXT = [
   "  end your turn; do not silently guess and do not widen the scope yourself.",
   "- **Wait limits:** `job_output(wait: true)` caps at 60000ms;",
   "  `wait_agent` defaults to 300000ms, raises anything shorter to that floor, and",
-  "  caps at 600000ms. Do not exceed either cap; if the work can take longer, end",
-  "  the turn and let the settlement notice open your next one instead of blocking",
-  "- **There is no generic wait-for-external-state tool.** To wait on a file, a",
-  "  process, or a command, start that work as a background job and let its",
-  "  completion notice find you; do not poll.",
+  "  caps at 600000ms; `job_wait` caps at 600000ms as well. Do not exceed any cap:",
+  "  if the work can take longer, end the turn and let the notice open your next one.",
+  // 中文：等条件用工具，不要用 shell 循环。这是被真实事故逼出来的：模型起一个
+  // 生产者写日志，再用 timeout 3600 包一个 grep 轮询；生产者早死了，循环照样睡满
+  // 一小时。job 是 harness 的对象，结算了就立刻返回，shell 循环看不见这件事。
+  "- **Wait on a condition with `job_wait`, never with a shell loop.**",
+  "  `timeout 3600 bash -c 'while ! grep -q ready log; do sleep 10; done'` keeps",
+  "  sleeping after its producer died, because nothing inside it can observe that",
+  "  death. `job_wait` returns at once when the job has settled — one wait, one",
+  "  budget, no polling.",
   "- **Output is evidence:** a read or a notice carries the child's own output —",
   "  quote it; never restate another agent's conclusion as your observation.",
   "- **Backpressure is normal:** messages to a dormant session queue. A delivery",

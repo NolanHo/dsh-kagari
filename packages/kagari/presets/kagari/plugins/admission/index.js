@@ -103,6 +103,18 @@ const DEFAULT_RULES = [
       "start it as a background job when the wait itself must be watchable",
   },
   {
+    // The pathology: a producer is started, then a poll loop is wrapped in its
+    // own deadline. Nothing inside the loop can see the producer die, so it
+    // burns the whole wrapper — an hour of turn spent on a fact already false.
+    // `job_wait` answers that question from the job's own settle event.
+    id: "poll-loop",
+    pattern: "\\btimeout\\s+\\d{3,}[^\\n]*\\b(?:while|until)\\b[^\\n]*\\bsleep\\b",
+    policy: "held",
+    reason:
+      "a long timeout wrapper around a poll loop cannot see its producer die; " +
+      "start the work as a background job and wait on it with job_wait",
+  },
+  {
     id: "pipe-to-shell",
     pattern: "\\bcurl\\b[^\\n]*\\|\\s*(?:ba|z)?sh\\b",
     policy: "held",

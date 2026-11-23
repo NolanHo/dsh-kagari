@@ -283,6 +283,12 @@
     - id: kagari-admission
       name: ./plugins/admission/index.js
 
+# 中文：等条件的工具。它替代「timeout 3600 bash -c 'while ! grep …; do sleep 10; done'」
+# 这种写法：shell 循环不知道生产者已经死了，而这个工具知道——它等的是 job 的结算。
+# 注意与上面的 kagari-job-wait 区分：那个管 job_output 的等待上限，这个提供等待本身。
+- id: kagari-job-condition
+  name: ./plugins/job-condition/index.js
+
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
   config:

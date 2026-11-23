@@ -61,6 +61,15 @@ bash 调用
                         └─ watchdog   ──> stalled / overdue / progress / uncollected
 ```
 
+等条件不要用 shell 循环。`timeout 3600 bash -c 'while ! grep -q ready run.log; do sleep 10; done'` 这类写法里，**没有任何东西能看见生产者已经死了**，循环只会把自己的 deadline 睡满——一小时的回合花在一个早已为假的事实上。`job_wait` 等的是 job 自己的结算事件，所以那个条件不成立时它立刻返回：
+
+```text
+job_wait({ job_id, match: "ready", timeout_ms: 120000 })
+  ├─ 输出里出现 ready ──> state: "matched"（马上）
+  ├─ job 结算但没匹配 ──> state: "settled"（马上，这才是 fail-fast）
+  └─ 还在跑且超时     ──> state: "timeout"（job 继续跑，可再等一次）
+```
+
 `job_output`、`job_list`、`job_kill` 属于宿主 job 工具；`job_bypass` 是 kagari 唯一自带的 job 工具，因为它服务于自己的 admission。job record 是权威 handle，模型不需要第二套 registry。
 
 ## kagari 增加的部分
