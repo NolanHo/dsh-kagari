@@ -85,7 +85,7 @@ job_output({ job_id })   → 期望 2
 3. **新会话**里 `list_agents` 之外，用 `job_output({ job_id })` 找到它（`kagari-shell-adopt` 会收养），然后 `job_input` 继续写字。
 
 - 期望：写入成功且 `job_output` 能看到新回显；
-- 反证条件：`job_input` 报 `not an interactive job` = `lib/pty-runs.js` 的 `job → run` 映射没在收养时登记。
+- 反证条件：`job_input` 报 `not an interactive job` = 插件共用的 pty-runs 模块里的 `job → run` 映射没在收养时登记。
 
 ## 7. subagent 三面一致（PR #59 / #60）
 
