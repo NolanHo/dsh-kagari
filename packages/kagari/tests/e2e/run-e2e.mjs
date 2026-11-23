@@ -28,10 +28,12 @@ const arg = (name, fallback) => {
 const url = arg("url", "http://127.0.0.1:3181/");
 const home = arg("home", "/tmp/dsh-rc5-e2e/home");
 const out = arg("out", "/tmp/dsh-rc5-e2e/e2e-report.json");
+// A case that waits on a shipped timer needs its own budget: the watchdog windows
+// are minutes wide, and the default turn window is shorter than that.
+const turnTimeout = Number(process.env.DSH_E2E_TURN_TIMEOUT_MS ?? 240_000);
 const only = (arg("only", "") ?? "").split(",").filter(Boolean);
 
 const selected = only.length === 0 ? CASES : CASES.filter((entry) => only.includes(entry.id));
-const app = await openApp({ url });
 const results = [];
 
 for (const testCase of selected) {
@@ -44,14 +46,32 @@ for (const testCase of selected) {
     durationMs: 0,
   };
   const startedAt = Date.now();
+  // One browser per case: after a dozen cases in the same page the app stops
+  // mounting the composer, and a stale page turns a passing case into a
+  // timeout that looks like a product failure.
+  const app = await openApp({ url });
   try {
     await dismissOnboarding(app.page);
     if (testCase.ui === true) {
+      const prompt = async (text, { timeoutMs = 240_000 } = {}) => {
+        await newSession(app.page, { workspace: "e2e" });
+        const marker = `E2E-${testCase.id}-${Date.now()}`;
+        await send(app.page, `[${marker}] ${text}`);
+        const outcome = await waitForTurn(home, { marker, timeoutMs });
+        return {
+          ...outcome,
+          results: toolResults(outcome.records),
+          children: outcome.entry === undefined ? [] : childrenOf(home, outcome.entry.session),
+        };
+      };
       row.checks = await testCase.run({
         page: app.page,
         consoleErrors: app.consoleErrors,
         httpFailures: app.httpFailures,
         url,
+        home,
+        prompt,
+        newSession: (options) => newSession(app.page, options),
       });
     } else {
       await newSession(app.page, { workspace: "e2e" });
@@ -59,7 +79,7 @@ for (const testCase of selected) {
       await send(app.page, `[${marker}] ${testCase.prompt}`);
       const { entry, records, all, timedOut } = await waitForTurn(home, {
         marker,
-        timeoutMs: 240_000,
+        timeoutMs: turnTimeout,
       });
       row.session = entry?.session;
       row.timedOut = timedOut;
@@ -80,6 +100,7 @@ for (const testCase of selected) {
   } catch (error) {
     row.error = String(error).slice(0, 400);
   }
+  await app.browser.close().catch(() => {});
   row.durationMs = Date.now() - startedAt;
   row.ok = row.error === undefined && row.checks.every(([, passed]) => passed === true);
   results.push(row);
@@ -105,9 +126,8 @@ const report = {
       ...new Set(results.filter((entry) => entry.ok).flatMap((entry) => entry.covers)),
     ].sort(),
   },
-  consoleErrors: [...new Set(app.consoleErrors)].slice(0, 20),
-  httpFailures: [...new Set(app.httpFailures)].slice(0, 20),
+  consoleErrors: [...new Set(results.flatMap((row) => row.consoleErrors ?? []))].slice(0, 20),
+  httpFailures: [...new Set(results.flatMap((row) => row.httpFailures ?? []))].slice(0, 20),
 };
 writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
 console.log(`\n${report.totals.passed}/${report.totals.cases} cases passed; report at ${out}`);
-await app.browser.close();

@@ -15,8 +15,7 @@ test:
 # durable session log, then tears the instance down. See
 # packages/kagari/tests/e2e/README.md for requirements and coverage.
 e2e:
-    packages/kagari/tests/e2e/setup-isolated.sh up
-    sh -c 'node packages/kagari/tests/e2e/run-e2e.mjs; rc=$$?; packages/kagari/tests/e2e/setup-isolated.sh down; exit $$rc'
+    packages/kagari/tests/e2e/run-e2e.sh
 
 build:
     pnpm build

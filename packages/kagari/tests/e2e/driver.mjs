@@ -98,28 +98,64 @@ export async function newSession(page, { workspace }) {
       .click({ timeout: 10_000 });
     await sleep(1500);
   }
-  await page
-    .waitForFunction(
-      () => {
-        const composer = document.querySelector(
-          "[data-kagari-composer], textarea, [contenteditable='true']",
-        );
-        return composer !== null && composer.getAttribute("aria-disabled") !== "true";
-      },
-      { timeout: 30_000 },
-    )
-    .catch(() => {});
+  // Binding the workspace replaces the prompt screen with the composer; the
+  // send button is the reliable signal that the composer finished mounting.
+  // The composer's placeholder is the honest signal: it stays "Choose a
+  // workspace to start" until the binding lands, and the send button exists
+  // (disabled) regardless, so the button alone proves nothing.
+  const bound = () =>
+    page
+      .waitForFunction(() => !document.body.innerText.includes("Choose a workspace to start"), {
+        timeout: 45_000,
+      })
+      .then(() => true)
+      .catch(() => false);
+  if (!(await bound())) {
+    const again = page.getByRole("button", { name: "Choose workspace" });
+    if ((await again.count()) > 0) {
+      await again
+        .first()
+        .click({ timeout: 8000 })
+        .catch(() => {});
+      await sleep(900);
+      await page
+        .getByRole("menuitem", { name: workspace, exact: true })
+        .first()
+        .click({ timeout: 8000 })
+        .catch(() => {});
+      await bound();
+    }
+  }
 }
 
 /** Type one prompt and send it. */
 export async function send(page, text) {
   // The composer is a contenteditable editor; a plain textarea shows up in some
   // builds, so both are accepted.
-  const editor =
-    (await page.locator("[contenteditable='true']").count()) > 0
-      ? page.locator("[contenteditable='true']").first()
-      : page.locator("textarea").first();
-  await editor.waitFor({ state: "visible", timeout: 20_000 });
+  const editor = page.locator("[contenteditable='true'], textarea").first();
+  const visible = await editor
+    .waitFor({ state: "visible", timeout: 45_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!visible) {
+    // The page can still be sitting on the workspace prompt; answer it and let
+    // the composer mount before giving up.
+    const choose = page.getByRole("button", { name: "Choose workspace" });
+    if ((await choose.count()) > 0) {
+      await choose
+        .first()
+        .click({ timeout: 8000 })
+        .catch(() => {});
+      await sleep(600);
+      await page
+        .getByRole("menuitem", { name: "e2e", exact: true })
+        .first()
+        .click({ timeout: 8000 })
+        .catch(() => {});
+      await sleep(1200);
+    }
+    await editor.waitFor({ state: "visible", timeout: 30_000 });
+  }
   await editor.click({ timeout: 10_000 });
   await page.keyboard.type(text, { delay: 3 });
   await sleep(600);
@@ -274,4 +310,74 @@ export function childrenOf(homeDir, parentSession) {
     });
   }
   return out;
+}
+
+/**
+ * Drive a turn through the app's own RPC instead of the composer.
+ *
+ * The page is same-origin, so a `fetch` from it carries the browser trust the
+ * fence wants; clicking through the workspace picker and the composer is a
+ * longer path with more failure modes (menu timing, editor mount) and it tests
+ * the picker rather than the plugins. The UI is still exercised by the cases
+ * that check the client packages.
+ */
+export async function createSession(page, { workspaceId, preset = "kagari" }) {
+  return page.evaluate(
+    async ({ workspaceId, preset }) => {
+      const response = await fetch("/api/session/create", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "client-request",
+          rpcId: crypto.randomUUID(),
+          method: "session/create",
+          payload: { args: { request: { workspaceId, agentPreset: preset } } },
+        }),
+      });
+      const body = await response.json().catch(() => null);
+      return { status: response.status, body };
+    },
+    { workspaceId, preset },
+  );
+}
+
+/** Enter one user message into a session and report the receipt. */
+export async function promptRpc(page, { sessionId, text }) {
+  return page.evaluate(
+    async ({ sessionId, text }) => {
+      const response = await fetch("/api/session/prompt", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "client-request",
+          rpcId: crypto.randomUUID(),
+          method: "session/prompt",
+          payload: {
+            args: {
+              request: {
+                requestId: crypto.randomUUID(),
+                sessionId,
+                mode: "queue",
+                content: [{ type: "text", text }],
+              },
+            },
+          },
+        }),
+      });
+      const body = await response.json().catch(() => null);
+      return { status: response.status, body };
+    },
+    { sessionId, text },
+  );
+}
+
+/** The workspace id the isolated home was seeded with. */
+export function workspaceIdOf(homeDir) {
+  try {
+    const file = join(homeDir, "storages", "workspace.json");
+    const registry = JSON.parse(readFileSync(file, "utf8"));
+    return registry.global?.workspaceIds?.[0];
+  } catch {
+    return undefined;
+  }
 }

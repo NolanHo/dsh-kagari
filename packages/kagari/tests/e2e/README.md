@@ -23,6 +23,32 @@ that needs a second machine (`shell-adopt`'s remote runs). Those keep their unit
 coverage, and the upgrade record written beside the run states the layer each
 plugin actually reached instead of claiming blanket coverage.
 
+## Two things the matrix needs from the environment
+
+**An isolated shellout controller.** `dsh-shellout` and `shell-adopt` only exist
+when the execution-plane socket answers, so the run needs a controller of its
+own — never the production one:
+
+```sh
+SH=$DSH_E2E_ROOT/shellout
+mkdir -p "$SH/bin"
+cp packages/shellout/runner-rs/target/release/dsh-runner-sup "$SH/bin/sup"
+packages/shellout/runner-rs/target/release/dsh-shellout-runner \
+  --socket "$SH/control.sock" --history "$SH/history.sqlite" \
+  --state "$SH/state" --cwd "$DSH_E2E_ROOT/work" --timeout-ms 60000
+```
+
+`setup-isolated.sh` rewrites the profile's `shellout/control.sock` to exactly
+that path, so the host connects to it and nothing else.
+
+**A fixture bundle for the timer cases.** `setup-isolated.sh fixture` copies
+`packages/kagari` and shortens four watchdog constants — `quietMs` 180000→15000,
+`deadlineMs` 600000→40000, `stallMs` 900000→20000, `escalateMs` 60000→5000 —
+then symlinks the copy's `node_modules` back to the real package so dependency
+resolution is unchanged. Nothing else differs from the shipped preset; without
+it a single case would wait three to fifteen minutes for a notice. Point the
+host at it with `DSH_E2E_KAGARI=<fixture>/kagari`.
+
 ## Requirements
 
 - a built DSH checkout (`DSH_APP`, default `/root/dsh-web/app`)

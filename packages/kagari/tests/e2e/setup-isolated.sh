@@ -55,6 +55,20 @@ for (const name of ['@deepseek-ai/dsh-credentials', '@deepseek-ai/dsh-home-paths
 fs.writeFileSync(dst, `${JSON.stringify(manifest, null, 2)}\n`)
 JS
 
+  # A fixture copy of the bundle lets the timing-sensitive cases run inside a
+  # test window. It differs from the shipped preset only in the watchdog
+  # constants; the runner records the delta.
+  if [ -n "${DSH_E2E_KAGARI:-}" ]; then
+    node - "$PROFILE/package.json" "$DSH_E2E_KAGARI" <<'JS2'
+const fs = require('node:fs')
+const [, , file, target] = process.argv
+const manifest = JSON.parse(fs.readFileSync(file, 'utf8'))
+manifest.dependencies['dsh-kagari'] = `link:${target}`
+fs.writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
+console.log('  dsh-kagari ->', target)
+JS2
+  fi
+
   say "home: profile patch with every absolute path pointed into $HOME_DIR"
   sed -e "s#/root/\.dsh/sessions-jsonl#$HOME_DIR/sessions-jsonl#g" \
       -e "s#/root/\.dsh/session-query\.sqlite#$HOME_DIR/session-query.sqlite#g" \
@@ -132,6 +146,13 @@ print(', '.join(m.group(1) for m in (re.match(r'^\s*([A-Z0-9_]+)\s*:', line) for
     say "home: WARNING no production credentials file; provider turns will fail"
   fi
 
+  # The worklog-guard case needs a worklog that already exists: the guard only
+  # refuses a rewrite that would drop text.
+  mkdir -p "$ROOT/work/.specs/e2e"
+  if [ ! -f "$ROOT/work/.specs/e2e/worklog.md" ]; then
+    printf '# fixture worklog\n\n- one existing line\n- a second existing line\n' >"$ROOT/work/.specs/e2e/worklog.md"
+  fi
+
   say "home: launch patch binding 127.0.0.1:$PORT"
   cat >"$ROOT/bind.yml" <<YAML
 # Isolated instance bind. The webserver row replaces its whole config, so the
@@ -175,7 +196,7 @@ cmd_up() {
   say "up: launching from $APP with DSH_HOME=$HOME_DIR"
   ( cd "$APP" && DSH_HOME="$HOME_DIR" setsid nohup node --import tsx/esm apps/cli/src/bin.ts \
       --profile web --patch "$ROOT/bind.yml" --no-open \
-      >"$ROOT/instance.log" 2>&1 & )
+      >"$ROOT/instance.log" 2>&1 </dev/null & )
   # setsid may fork, so $! is the wrapper rather than the listener. The socket
   # owner is the process this script must signal, and it is also the identity
   # the isolation proof and the teardown use.
@@ -235,11 +256,40 @@ cmd_down() {
   cmd_isolation
 }
 
+cmd_fixture() {
+  # A copy of the preset bundle whose watchdog windows fit a test run. Everything
+  # else is the shipped file; the node_modules symlink keeps dependency
+  # resolution in the real package (pnpm links are relative to the workspace).
+  local src="${DSH_SRC_KAGARI:-/data/user/nolanho/code/dsh-kagari/packages/kagari}"
+  local dst="$ROOT/fixture/kagari"
+  [ -d "$src" ] || die "source package missing: $src"
+  rm -rf "$dst"
+  mkdir -p "$dst"
+  ( cd "$src" && tar -cf - --exclude node_modules --exclude lib . ) | ( cd "$dst" && tar -xf - )
+  ln -sfn "$src/node_modules" "$dst/node_modules"
+  python3 - "$dst/presets/kagari/agent.cordis.yml" <<'PY2'
+import sys
+path = sys.argv[1]
+text = open(path, encoding='utf8').read()
+for old, new in (("quietMs: 180000", "quietMs: 15000"),
+                 ("deadlineMs: 600000", "deadlineMs: 40000"),
+                 ("stallMs: 900000", "stallMs: 20000"),
+                 ("escalateMs: 60000", "escalateMs: 5000")):
+    if old not in text:
+        raise SystemExit(f"fixture: missing {old}")
+    text = text.replace(old, new, 1)
+open(path, "w", encoding='utf8').write(text)
+print("  watchdog windows shortened for the test run")
+PY2
+  say "fixture: $dst"
+}
+
 case "${1:-}" in
+  fixture) cmd_fixture ;;
   up) cmd_up ;;
   home) cmd_home ;;
   status) cmd_status ;;
   isolation) cmd_isolation ;;
   down) cmd_down ;;
-  *) die "usage: $0 {up|home|status|isolation|down}" ;;
+  *) die "usage: $0 {up|home|fixture|status|isolation|down}" ;;
 esac

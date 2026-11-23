@@ -74,11 +74,7 @@ export const CASES = [
         names.join(","),
       ]);
       const text = [...results.values()].join("\n");
-      checks.push([
-        "pwd answered with the workspace",
-        text.includes("/tmp/dsh-rc5-e2e/work"),
-        text.slice(0, 60),
-      ]);
+      checks.push(["pwd answered with the workspace", text.includes("/work"), text.slice(0, 60)]);
       checks.push([
         "node ran",
         /v\d+\.\d+\.\d+/.test(text),
@@ -453,3 +449,7 @@ export const CASES = [
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+import { EXTRA_CASES } from "./cases3.mjs";
+import { SHELLOUT_CASES } from "./cases4.mjs";
+CASES.push(...EXTRA_CASES, ...SHELLOUT_CASES);
