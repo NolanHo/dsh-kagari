@@ -40,11 +40,15 @@ export const WATCHDOG_CASES = [
           notices.push({ id: message.id, text });
         }
       }
-      const jobIds = new Set(notices.map((notice) => notice.text.match(/kagari job (\S+)/)?.[1]).filter(Boolean));
+      const jobIds = new Set(
+        notices.map((notice) => notice.text.match(/kagari job (\S+)/)?.[1]).filter(Boolean),
+      );
       checks.push([
         "the watchdog reported an overrun",
         notices.length >= 1,
-        notices.length === 0 ? "no deadline notice" : `${notices.length} notice(s) across ${jobIds.size} job(s)`,
+        notices.length === 0
+          ? "no deadline notice"
+          : `${notices.length} notice(s) across ${jobIds.size} job(s)`,
       ]);
       checks.push([
         "each job was reported at most once",
