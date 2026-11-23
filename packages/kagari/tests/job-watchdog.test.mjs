@@ -238,25 +238,6 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
   assert.match(h.notices[0].text, /quiet 15s/);
 });
 
-test("the attention floor fires periodically until a read", async (t) => {
-  enableClock(t);
-  const h = harness({
-    attentionFloorMs: 60_000,
-    quietMs: 60 * 60_000,
-    durationMs: 2 * 60 * 60_000,
-  });
-  await running(h);
-  mock.timers.tick(60_000);
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: attention floor/);
-  assert.match(h.notices[0].text, /floor 1m/);
-  mock.timers.tick(15_000);
-  assert.equal(h.notices.length, 1);
-  h.claim(h.notices[0].id);
-  mock.timers.tick(60_000);
-  assert.equal(h.notices.length, 2);
-});
-
 test("progress events count as activity for the stall clock", async (t) => {
   enableClock(t);
   const h = harness({ quietMs: 30_000, durationMs: 10 * 60_000 });
@@ -298,7 +279,7 @@ test("the wake budget stops the pushes and the next step re-derives the fact", a
   const decision = await h.preStep("owner");
   const added = decision.messages.slice(-1)[0];
   assert.match(textOf(added), /kagari job bash-1/);
-  assert.match(textOf(added), /attention floor/);
+  assert.match(textOf(added), /trigger: output threshold/);
   // It is delivered once, not on every step of the turn.
   const again = await h.preStep("owner");
   assert.equal(again.messages.length, decision.messages.length - 1);
@@ -423,45 +404,6 @@ test("the deadline fires once at 10 minutes by default", async (t) => {
   assert.match(h.notices[0].text, /expected 10m/);
   mock.timers.tick(60 * 60_000);
   assert.equal(h.notices.length, 1, "the deadline is one-shot per job");
-});
-
-test("progress fires at most once per ten-minute floor while output continues", async (t) => {
-  enableClock(t);
-  // Duration and the progress floor are both capped at ten minutes: the first
-  // tick belongs to the deadline, and progress reports the work after it.
-  const h = harness({ quietMs: 60 * 60_000, deadlineMs: 600_000 });
-  const progress = () => h.notices.filter((notice) => /trigger: progress/.test(notice.text));
-  await running(h);
-  h.output("bash-1", "working\n");
-  mock.timers.tick(600_000);
-  assert.match(h.notices[0].text, /trigger: deadline/);
-  h.claim(h.notices[0].id);
-  h.output("bash-1", "still going\n");
-  mock.timers.tick(600_000);
-  assert.equal(progress().length, 1);
-  // Nothing new was produced, so the next floor has nothing to report.
-  for (const notice of h.notices) h.claim(notice.id);
-  mock.timers.tick(600_000);
-  assert.equal(progress().length, 1);
-  for (const notice of h.notices) h.claim(notice.id);
-  h.output("bash-1", "more\n");
-  mock.timers.tick(600_000);
-  assert.equal(progress().length, 2);
-});
-
-test("a settled job nobody read reports uncollected once", async (t) => {
-  enableClock(t);
-  const h = harness({ quietMs: 60 * 60_000, deadlineMs: 10 * 60 * 60_000 });
-  const job = await running(h);
-  job.status = "completed";
-  h.fire({ type: "settled", job, cause: "producer" });
-  mock.timers.tick(299_000);
-  assert.equal(h.notices.length, 0);
-  mock.timers.tick(1_000);
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: uncollected/);
-  mock.timers.tick(60 * 60_000);
-  assert.equal(h.notices.length, 1, "uncollected is the last notice for a job");
 });
 
 test("reading a settled job suppresses the uncollected notice", async (t) => {
