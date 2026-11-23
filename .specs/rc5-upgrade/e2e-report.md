@@ -37,6 +37,40 @@
 
 生产 rc.2 组合树 243 行 vs 隔离 rc.5 组合树 237 行；差异**恰好**是上面刻意排除的 6 行，无新增、无改名、无 enabled/disabled 变化。
 
+## 对账：目录 vs 组合行 vs 用例（spec §7.2 的硬规则）
+
+- `packages/kagari/presets/kagari/plugins/` 下有 **24** 个目录，其中 `lib/` 是共享模块，**插件 23 个**。
+- `agent.cordis.yml` 里 `name: ./plugins/*/index.js` 的行有 **22** 行：22 个插件各自一行，`job-watchdog` 由 `watchdog` 行以子插件方式挂载（`index.js` 里 import 后 `ctx.plugin`）。
+- 逐个插件到用例的映射（来自最后一次全量运行的 JSON，未通过的用例不计入）：
+
+| 插件 | 用例 |
+| --- | --- |
+| `admission` | `admission` |
+| `agent-wait` | `delegation` |
+| `bash` | `bash` |
+| `constitution` | `baseline` |
+| `control` | `delegation`, `control` |
+| `discipline` | `baseline` |
+| `goal-prompt` | `goal` |
+| `goal-review` | `goal`, `goal-review` |
+| `interactive` | `interactive` |
+| `job-condition` | `job-condition` |
+| `job-wait` | `jobs` |
+| `job-watchdog` | `job-watchdog-quiet` |
+| `plan` | `plan-commands` |
+| `runner` | `bash`, `runner-tools` |
+| `shell-adopt` | — |
+| `skill-index` | `skills` |
+| `skills` | `skills` |
+| `spawn` | `delegation` |
+| `team-compaction` | `team-task`, `team-compaction` |
+| `turn-guard` | `delegation`, `turn-guard` |
+| `watchdog` | `watchdog-stalled` |
+| `web-search` | `web-search` |
+| `worklog-guard` | `worklog-guard` |
+
+结果：**22/23** 个插件有通过的用例；缺的是 `shell-adopt`（见上文 `KNOWN` 说明）。
+
 ## 逐插件覆盖（23 个）
 
 | 插件 | 层 | 证据 |
@@ -115,4 +149,10 @@
 
 ### `shell-adopt`：只证到一半
 
-已经证明：新起的 `shell --host mac` 后台 run 会作为 job 注册，`kind` 仍是 `shell`、`label` 仍是原命令、`owner` 仍是原会话。没有证明的是"**另一个**会话看到它"——Web UI 在点 New Session 之后仍停留在当前会话，第二个 prompt 进的是同一个会话，用例的身份检查如实失败。后续又试了一步：**用第二个全新浏览器**打开页面并新建会话，确实拿到了不同的会话 id（`session-ca5a22f9…` vs `session-956899b5…`），说明"跨会话"这件事可以构造。但新会话里仍然没有该 run 的 `job/registered` 记录，即使把 run 拉长到 90 秒也如此——所以缺的不是"第二会话"，而是接管本身在新会话里没有落记录。这一条仍未证成，用例继续报 `KNOWN`。
+已经证明：新起的 `shell --host mac` 后台 run 会作为 job 注册，`kind` 仍是 `shell`、`label` 仍是原命令、`owner` 仍是原会话。没有证明的是"**另一个**会话看到它"——Web UI 在点 New Session 之后仍停留在当前会话，第二个 prompt 进的是同一个会话，用例的身份检查如实失败。后续试了三步，都没能构造出插件要的那个场景：
+
+1. **第二个全新浏览器**能拿到不同的会话 id，但新会话里没有该 run 的 `job/registered`；
+2. 读源码后确认契约：`pass()` 只接管 `row.owner === agent.id` 的 run，**每个 agent 实例一次**——它是给"宿主进程换过之后把同一会话的 run 捡回来"用的；
+3. 于是做了**真正的两阶段**：起 run → `setup-isolated.sh down/up` 重启宿主 → 再打开页面。结果应用在重启后总是**新建**会话（即使 `session/create` 显式带上原 `sessionId`，返回的仍是新 id），原会话的 agent 没有被重新物化，接管自然没发生。
+
+结论：这条路径在当前载具上不可达，原因是应用的会话打开方式（总是新建/复用空白会话）而不是插件逻辑。用例继续报 `KNOWN`，证据保留在 `agentport`/`shellout` 两个用例里（同一 `shell` 后台 run 以 job 形式注册、`kind`/`label`/`owner` 不变）。
