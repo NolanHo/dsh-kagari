@@ -169,6 +169,9 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
   });
   const controller = new AbortController();
   const gate = deferred();
+  // Declared before `start` because the quiet waiter is armed once it returns,
+  // and the release path aborts it before the command runs.
+  const silence = new AbortController();
   const heldByJobs = ctx.jobs.supportsHeldJobs === true && typeof ctx.jobs.release === "function";
   let proc;
   const record = {
@@ -202,12 +205,11 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
       },
     ],
     run: (job) => {
-      // Hold the settlement silent while the command is only held: the deny
-      // result already told the model what happened, so a later "expired"
-      // notice is noise. Releasing aborts this waiter, and the released
-      // command's completion notifies normally.
-      const silence = new AbortController();
-      void ctx.jobs.wait(job.id, HELD_WAIT_MS, exec.agent.id, silence.signal).catch(() => {});
+      // The quiet waiter cannot be armed from inside `run`: the registry calls
+      // it *before* committing the record, so a `wait` here throws
+      // JOB_NOT_FOUND. That was swallowed by a bare `.catch`, which left no
+      // waiter — and the "held-expired" notice this silence exists to prevent
+      // went out anyway. It is armed after `start` returns; see below.
       let execution;
       const execute = () => {
         if (execution !== undefined) return execution;
@@ -259,6 +261,20 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
       };
     },
   });
+
+  // Hold the settlement silent while the command is only held: the deny result
+  // already told the model what happened, so a later "expired" notice is noise.
+  // Releasing aborts this waiter, and the released command's completion then
+  // notifies normally. Nobody awaits this waiter, so a failure here is logged
+  // rather than swallowed: a silently missing waiter is exactly the bug above.
+  void ctx.jobs
+    .wait(jobId, HELD_WAIT_MS, exec.agent.id, silence.signal)
+    .catch((error) =>
+      ctx.logger?.warn?.(
+        `kagari-admission: held job ${jobId} lost its quiet waiter: ${String(error)}`,
+      ),
+    );
+
   record.jobId = jobId;
   held.set(jobId, record);
   return record;
