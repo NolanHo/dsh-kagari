@@ -57,8 +57,8 @@ function harness(options = {}) {
       options.hosts !== true
         ? undefined
         : {
-            async startRun(request) {
-              runStarts.push(request);
+            async startOn(alias, request, meta) {
+              runStarts.push({ alias, ...request, owner: meta?.owner });
               return {
                 runId: "run-1",
                 state: "running",
@@ -171,13 +171,14 @@ test("an empty command is rejected by name", async () => {
   await assert.rejects(h.tools.get("job_spawn").execute({ command: "  " }, exec()), /job_spawn/);
 });
 
-test("with shellout mounted, job_spawn starts a pty run instead of a local child", async () => {
+test("a named host routes job_spawn through a pty run instead of a local child", async () => {
   const h = harness({ hosts: true });
   const out = await h.tools
     .get("job_spawn")
-    .execute({ command: "python3 -i", workdir: "/w" }, exec());
+    .execute({ command: "python3 -i", workdir: "/w", host: "mac" }, exec());
   assert.equal(out.jobId, "job-1");
-  assert.equal(h.started.length, 0, "no local subprocess when shellout is available");
+  assert.equal(h.started.length, 0, "no local subprocess when a host alias is given");
+  assert.equal(h.runStarts[0].alias, "mac");
   assert.equal(h.runStarts[0].pty, true);
   assert.equal(h.runStarts[0].command, "python3 -i");
   // Input follows the run, not a local handle.
@@ -188,7 +189,7 @@ test("with shellout mounted, job_spawn starts a pty run instead of a local child
 
 test("close on a pty run sends Ctrl-D instead of closing a stream", async () => {
   const h = harness({ hosts: true });
-  await h.tools.get("job_spawn").execute({ command: "cat" }, exec());
+  await h.tools.get("job_spawn").execute({ command: "cat", host: "mac" }, exec());
   await h.tools.get("job_input").execute({ job_id: "job-1", text: "", close: true }, exec());
   const written = Buffer.from(h.runWrites[0].dataBase64, "base64").toString("utf8");
   assert.equal(written, "\u0004");

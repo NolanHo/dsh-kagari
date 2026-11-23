@@ -71,14 +71,11 @@ function assertAdmissible(ctx, command) {
  */
 async function spawnOnRun(ctx, exec, options) {
   const { command, cwd, label, hosts, host } = options;
-  const started = await hosts.startRun({
+  const started = await hosts.startOn(
     host,
-    command,
-    cwd,
-    timeoutMs: 0,
-    pty: true,
-    owner: exec.agent.id,
-  });
+    { command, cwd, timeoutMs: 0, pty: true },
+    { owner: exec.agent.id },
+  );
   const runId = started.runId;
   const jobId = ctx.jobs.start({
     kind: "interactive",
@@ -268,10 +265,11 @@ export function apply(ctx) {
           `job_spawn: host ${args.host} needs the shellout host service (mount dsh-shellout)`,
         );
       }
-      // A pty run is the better carrier: the supervisor owns the terminal on the
-      // target, so the session survives a DSH restart and `ssh` gets a tty. The
-      // local subprocess stays as the fallback for a composition without shellout.
-      if (hosts !== undefined) {
+      // A pty run is the better carrier when the caller names a host: the
+      // supervisor owns the terminal on that target, so the session survives a
+      // DSH restart and `ssh` gets a tty. Without a host alias there is no
+      // entry to resolve, so the local subprocess carries the job.
+      if (remote) {
         return await spawnOnRun(ctx, exec, { command, cwd, label, hosts, host: args.host });
       }
 
