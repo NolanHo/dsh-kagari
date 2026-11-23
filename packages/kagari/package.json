@@ -30,18 +30,18 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "dsh-better-goal": "^0.4.4",
+    "dsh-better-goal": "^0.4.5",
     "yaml": "^2.9.0"
   },
   "devDependencies": {
     "dsh-agentport": "workspace:*",
-    "dsh-better-compact": "^0.4.1",
+    "dsh-better-compact": "^0.4.2",
     "react": "^18.3.1",
     "typescript": "^5.9.0"
   },
   "peerDependencies": {
     "dsh-agentport": "workspace:^",
-    "dsh-better-compact": "^0.4.1",
+    "dsh-better-compact": "^0.4.2",
     "react": "^18.2.0"
   },
   "peerDependenciesMeta": {
@@ -50,7 +50,7 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.2 <0.2.3",
+    "dsh": ">=0.2.2-rc.5 <0.2.3",
     "node": "^22.19.0 || >=24.0.0"
   },
   "dsh": {

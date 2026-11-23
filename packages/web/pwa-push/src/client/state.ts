@@ -63,10 +63,15 @@ function supported(): boolean {
  * @param value - the host's base64url public key.
  * @returns the raw key bytes.
  */
-function decodeKey(value: string): Uint8Array {
+function decodeKey(value: string): Uint8Array<ArrayBuffer> {
   const padded = value.replace(/-/g, "+").replace(/_/g, "/");
   const raw = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-  return Uint8Array.from(raw, (character) => character.charCodeAt(0));
+  // Allocate over an explicit ArrayBuffer so the result is a `BufferSource`
+  // that `applicationServerKey` accepts: TypeScript 5.9's DOM types reject a
+  // `Uint8Array<ArrayBufferLike>` because it may be backed by a SharedArrayBuffer.
+  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let index = 0; index < raw.length; index += 1) bytes[index] = raw.charCodeAt(index);
+  return bytes;
 }
 
 /**

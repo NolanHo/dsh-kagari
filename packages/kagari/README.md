@@ -7,7 +7,7 @@
 <p align="center">
   <a href="../../LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="package.json"><img alt="Node ^22.19.0 || >=24.0.0" src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24-339933?logo=node.js&amp;logoColor=white"></a>
-  <a href="package.json"><img alt="DSH 0.2.2-rc.2" src="https://img.shields.io/badge/DSH-0.2.2--rc.2-4B32C3"></a>
+  <a href="package.json"><img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-0.2.2--rc.5-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -203,7 +203,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.2 <0.2.3`（测试基线 `0.2.2-rc.2`）。包本身 `private: true`，尚未发布 npm。
+需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.5 <0.2.3`（测试基线 `0.2.2-rc.5`）。包本身 `private: true`，尚未发布 npm。
 
 ```sh
 # 根 workspace 安装会同时构建 AgentPort 的 lib/（lib/ 不入库）
@@ -219,7 +219,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 > **安装、升级或换包都改变运行的代码，必须重启对应 profile 的 DSH 进程**；只刷新网页不够。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.4`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。`0.4.4` 的 `engines.dsh` 已对齐 `0.2.2-rc.2`。
+> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.5`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。`0.4.5` 的 `engines.dsh` 已对齐 `0.2.2-rc.5`。
 
 - profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
@@ -253,7 +253,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 ## 依赖方向
 
 - **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，kagari 通过 peer 关系使用它；两者发布与装载互不替代。
-- **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.4` 已对齐 `0.2.2-rc.2`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
+- **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.5` 已对齐 `0.2.2-rc.5`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
 - 角色 prompt 与随包之外的技能正文在 `nolanho-harness`，本仓库只解析路径；随包的 `dev-sop` / `skill-search` 正文在本仓库。

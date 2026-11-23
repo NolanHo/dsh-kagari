@@ -1,6 +1,6 @@
 {
-  "tested": "0.2.2-rc.2",
-  "range": ">=0.2.2-rc.2 <0.2.3",
+  "tested": "0.2.2-rc.5",
+  "range": ">=0.2.2-rc.5 <0.2.3",
   "hostPackages": [
     "@deepseek-ai/cordis",
     "@deepseek-ai/dsh-agent",
