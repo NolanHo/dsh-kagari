@@ -206,7 +206,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 > **安装、升级或换包都改变运行的代码，必须重启对应 profile 的 DSH 进程**；只刷新网页不够。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.4`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/256。`0.4.4` 的 `engines.dsh` 已对齐 `0.2.2-rc.2`。
+> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.4`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。`0.4.4` 的 `engines.dsh` 已对齐 `0.2.2-rc.2`。
 
 - profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
@@ -235,7 +235,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 256`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
+配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
 
 ## 依赖方向
 
@@ -250,7 +250,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 - **续轮会先等后台任务**：better-goal 的驱动在准入下一轮之前等本会话的后台 job，最多 `jobWaitSeconds`（默认 2400 秒），超时后在续跑提示里点名任务要求收割；原生驱动没有这一步。与「异步优先」一致，代价是长任务期间续轮被推迟。
 - **目标写入不再要求人类消息**：better-goal 的 `goal` 只校验调用方是一个活着的 agent；模型可以 `set`/`resume`，但 `pause` 和 `complete` 还会经过 kagari 的 internal review。review 是一个 seeded、ephemeral 的 Agent，不写入 `subagent/catalog`；结果由调用方收取后立即 dispose。`pause` 只允许用户侧依赖，`complete` 需要只读证据校验。`/go` 的授权仍由 kagari 的 notice 记录，是叙事，不是工具侧闸门。
-- **既有 goal 的轮次上限会被压到 256**：`roundLimitMode: fixed` 下每次准入都解析成 256，原生时代显式设过更高 cap 的 goal 会被对齐到 256；已跑过 256 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
+- **既有 goal 的轮次上限会被压到 1024**：`roundLimitMode: fixed` 下每次准入都解析成 1024，原生时代显式设过更高 cap 的 goal 会被对齐到 1024；已跑过 1024 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
 - **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 internal review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
 - **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
 - **native 子会话没有 `appendSystem` 槽时会降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色保留独立通道，但 `channel: system` 仍被拒绝。

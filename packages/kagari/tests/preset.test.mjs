@@ -328,7 +328,7 @@ test("hands the goal domain to dsh-better-goal", () => {
   // Fixed resolution keeps `max_goal_rounds` out of the model's schema: the cap
   // stays scheduler state, which is the property kagari's posture needs.
   assert.equal(goal.config.roundLimitMode, "fixed");
-  assert.equal(goal.config.roundLimit, 256);
+  assert.equal(goal.config.roundLimit, 1024);
 });
 
 test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {

@@ -56,4 +56,4 @@
       config:
         implementation: enhanced
         roundLimitMode: fixed
-        roundLimit: 256
+        roundLimit: 1024
