@@ -12,8 +12,7 @@
 | --- | --- |
 | 用例 | 27 |
 | 通过（`just e2e` 最后一次全量） | **26**（另有 `shell-adopt` 报 `KNOWN`） |
-| 已知缺口，runner 报 `KNOWN`、不计入通过 | 1（`shell-adopt`：载具做不到跨会话观测） |
-| 未通过（已定性，标注为 `KNOWN`） | 1（`dsh-hub-github`：插件完全没激活） |
+| 已知缺口，runner 报 `KNOWN`、不计入通过 | 1（`shell-adopt`：接管按 agent 实例进行，需要中途重启宿主才能复现） |
 | preset 插件到行为级（L2a/L2b/L3） | **23 / 23** |
 | capability 包到行为级 | **11 / 11** |
 | 需重试才通过的用例 | 0 |
