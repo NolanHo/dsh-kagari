@@ -137,7 +137,10 @@ test("every section carries its load-bearing rule", () => {
       /Choose the carrier before writing a prompt/i,
       /Review is a separate carrier by construction/i,
       // The review gate's criteria are the constitution's alone.
+      /touches more than one file/i,
+      /changes a test or a contract/i,
       /cannot be undone by one command/i,
+      /below all three the author reviews alone/i,
       /two axes, two corpora/i,
       /union of blocking and should-fix findings/i,
       /strictest verdict/i,

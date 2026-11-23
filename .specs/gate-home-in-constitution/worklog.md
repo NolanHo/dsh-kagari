@@ -46,3 +46,15 @@ $ cd /tmp/kagari-isolated-*/packages/kagari && node --test tests/skills.test.mjs
 ```
 
 跳过的那 1 条是「其余路由技能由 sibling harness 提供」，它的前置条件缺失时按设计跳过；`dev-sop` 由 bundle 解析的断言无条件通过。`yaml` 通过临时树顶层的 `node_modules` 提供，未改动任何仓库文件。
+
+## 2026-11-22 审查第一轮
+
+质量轴（fresh 会话，AgentPort）报 CHANGES_REQUIRED，三条 SHOULD-FIX，已全部修：
+
+1. `packages/kagari/README.md` 许可段仍把全部技能正文归给 `nolanho-harness` → 改为「随包之外的技能正文」并写明 `presets/kagari/skills/` 在本仓库维护。
+2. `docs/mechanisms/collaboration.md` 双塔节的 bullet 仍在复述判据（作者不自审、降级三档、互不可见）→ 改成指针；同时把 `subagent` 描述里的合并规则换成「按 gate 合并」，触发条件从「complex or high-stakes」改成「gate 适用时」。
+3. `skills.test.mjs` 的 `### 小节` 指针检查大小写敏感 → 归一化为小写比较。
+
+契约轴第一席在返回前被中止（未给结论），其未完成的部分换成第二席（`review-contract-2`）对 `main...HEAD` 重跑。第一席中止前留下的线索（README 许可段 + 另外两处把技能正文归给 harness）已按上面的第 1 条处理，其余 grep 复查只剩 delivery/角色相关表述，属正确的来源说明。
+
+修完后：295 测试全过、7/7 repo gates、lint 0 error、fmt:check 通过。提交 `aa0f5e7`，分支已推送，PR #69。
