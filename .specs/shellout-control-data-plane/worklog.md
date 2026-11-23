@@ -51,7 +51,7 @@ Sessions advanced once when a read window expired, then stopped again when the n
   - `sup/pty.rs` passes `null_mut()` for openpty's termios argument; darwin libc rejects the const pointer.
   - Host integration tests resolve release artifacts when debug is absent, so the CI check job does not skip them.
 
-Branch: `shellout-control-data-plane`; PR: https://github.com/NolanHo/dsh-kagari/pull/75.
+Branch: `shellout-control-data-plane`; PR: https://github.com/NolanHo/dsh-kagari/pull/75; merged as `eb08be6`.
 
 ### Verification
 
@@ -88,3 +88,18 @@ Branch: `shellout-control-data-plane`; PR: https://github.com/NolanHo/dsh-kagari
 4. Smoke: session/list, short background shell job, read-vs-list latency, and a running Session
    reaching its next `step/start`.
 5. Roll back binaries/profile from the recorded backup path on failure.
+
+
+### Production deployment (2026-11-23)
+
+- Backed up the old runner binaries and host `lib/` to
+  `/root/dsh-web/backups/shellout-control-data-plane-20261123/`.
+- Built the merged main checkout (`pnpm build`, release runner binaries).
+- Restarted only `dsh-runner`; it now runs pid 3705399 from the new binary.
+- Old dsh-web remained running, as the repository requires explicit owner authorization for a
+  dsh-web restart. The new runner's concurrent dispatch immediately unblocked the old host:
+  `session-5425…`, `53c7…`, `2a6d…`, and `da15…` all wrote a fresh `step/start` after the
+  restart; `9cf1…` reached `turn/end`. The runner had one live read and no control queueing.
+- The new host code (watch connection, deadlines, one-pass adoption) is built into the checkout
+  but is not loaded by the running dsh-web. Activating it requires a dsh-web restart, which
+  interrupts active turns; awaiting explicit authorization.

@@ -1,6 +1,6 @@
 # Shellout control/data plane split
 
-状态：已实现（2026-11-23；生产部署待所有者授权重启）
+状态：已实现（2026-11-23）；runner 已部署，dsh-web 主机更新待所有者授权重启
 
 ## 背景
 
