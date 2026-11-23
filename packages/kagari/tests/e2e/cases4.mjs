@@ -38,13 +38,14 @@ export const SHELLOUT_CASES = [
   {
     id: "shell-adopt",
     covers: ["shell-adopt"],
-    // Partial evidence only: the run started in one session shows up as a
-    // registered job that keeps its kind, its command label and its original
-    // owner. What is NOT proven is that a *different* session saw it — the Web UI
-    // keeps showing the current session after "New session", so the second prompt
-    // lands in the same session and the identity check fails honestly.
+    // The plugin's pass adopts runs whose owner IS this agent, once per agent
+    // instance, so a run that outlived a host process is picked up again. Proving
+    // it needs the host to restart between the two turns, which the shared
+    // isolated instance deliberately does not do mid-run. What is proven
+    // instead: the run shows up as a registered job with its kind, its command
+    // label and its original owner.
     expectedFailure:
-      "the harness cannot make the Web UI switch to the newly created session, so a second session is never observed",
+      "adoption is per agent instance for runs owned by the same session; proving it needs a host restart between turns",
     ui: true,
     async run({ prompt, waitForRecord, home }) {
       const first = await prompt(
