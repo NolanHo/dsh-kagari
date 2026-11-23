@@ -58,3 +58,11 @@ $ cd /tmp/kagari-isolated-*/packages/kagari && node --test tests/skills.test.mjs
 契约轴第一席在返回前被中止（未给结论），其未完成的部分换成第二席（`review-contract-2`）对 `main...HEAD` 重跑。第一席中止前留下的线索（README 许可段 + 另外两处把技能正文归给 harness）已按上面的第 1 条处理，其余 grep 复查只剩 delivery/角色相关表述，属正确的来源说明。
 
 修完后：295 测试全过、7/7 repo gates、lint 0 error、fmt:check 通过。提交 `aa0f5e7`，分支已推送，PR #69。
+
+## 2026-11-22 审查第二轮
+
+- 契约轴第一席（`review-contract`）返回前被中止，未给结论。
+- 契约轴第二席（`review-contract-2`）对 `main...HEAD`：**BLOCKED** —— 一条 BLOCKING：宪法锚点没锚住适用线，把「more than one file」改成「one file」测试仍绿。其注入证据：适用线退化、`strictest verdict`→`weakest` 会红、随包正文塞 owner 仓库名会红。
+- 修法：`constitution.test.mjs` 补三条锚点（上界「touches more than one file」、触发「changes a test or a contract」、下界「below all three the author reviews alone」），提交 `3329ffb`。自查注入：改「one file」后测试失败（`section "Collaboration" lost its rule: /touches more than one file/i`），清版 17 过 1 跳过。
+- 契约轴第三席（`review-contract-3`，fresh）复核：**APPROVED**（anchor fix）＋**APPROVED**（branch），四条注入全部命中预期断言。
+- 质量轴第一席：CHANGES_REQUIRED，三条 SHOULD-FIX 已修（见上一节）；质量轴第二席（fresh）复核中。
