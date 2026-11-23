@@ -604,8 +604,61 @@ export function apply(ctx, config = {}) {
     "kagari-watchdog:job.pre-step",
   );
 
+  /**
+   * Adopt jobs the registry knows about but this plugin never heard of.
+   *
+   * The registration event is scope-filtered and the tool-result hook is not
+   * guaranteed to run for a preset plugin, so `policies` can stay empty while the
+   * agent owns live jobs — every notice this plugin owes would then never be
+   * raised. The registry is the authoritative source, and `ctx.jobs.list(session)`
+   * is the read the host exposes for exactly this.
+   *
+   * Arming waits for a second sighting: a foreground call whose result has not
+   * returned yet is indistinguishable from a background one here, and that result
+   * is its own delivery.
+   */
+  const adoptVisible = () => {
+    let agents = [];
+    try {
+      agents = ctx.agents.list() ?? [];
+    } catch {
+      return;
+    }
+    for (const agent of agents) {
+      const sessionId = agent?.session?.id;
+      if (sessionId === undefined) continue;
+      let visible;
+      try {
+        visible = ctx.jobs.list(sessionId);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(visible)) continue;
+      for (const job of visible) {
+        if (job?.id === undefined || job.owner === undefined) continue;
+        const known = policies.get(job.id);
+        if (known === undefined) {
+          const policy = createPolicy(job, job.owner, false);
+          policy.seenTicks = 0;
+          policies.set(job.id, policy);
+          continue;
+        }
+        if (known.armed !== true) {
+          known.seenTicks = (known.seenTicks ?? 0) + 1;
+          if (known.seenTicks >= 2) known.armed = true;
+        }
+      }
+    }
+  };
+
   const check = () => {
     const now = Date.now();
+    try {
+      adoptVisible();
+    } catch {
+      // Adoption is opportunistic; a registry shape change must not stop the
+      // policies that are already tracked.
+    }
     for (const policy of policies.values()) {
       let job;
       try {

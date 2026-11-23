@@ -107,7 +107,12 @@
 
 另一个设计层面的矛盾：bash 与 shell 每个 tick 都调 `updateProgress`，而 progress 会重置静默时钟，所以**静默分支在现有产出方下本来就不该触发**。"长静默作业提醒一次"这个验收点需要先决定：是让产出方不再心跳，还是让静默策略忽略 progress。
 
-已落地的改造：`job-watchdog` 增加 `adopt(jobId)`，工具结果一出现就从 job 注册表补建 policy（顺带修掉跨 scope 时 `policies` 永远为空的隐患），并补一条单测；包内 319 条测试全通过。E2E 仍不发通知，所以该用例标 `expectedFailure`，runner 报 `KNOWN`——**这是已知缺口，不记为通过**。
+已落地的改造（两处，都有单测、都没能让 E2E 出现通知）：
+
+1. `adopt(jobId)`：工具结果一出现就从 job 注册表补建 policy（顺带修掉"事件订阅按 scope 投递、跨 scope 时 `policies` 永远为空"的隐患）；
+2. `adoptVisible()`：每个 tick 用 `ctx.agents.list()` × `ctx.jobs.list(session)` 枚举可见作业并补建 policy，第二次看到同一个作业时才 arm（避免把还没返回结果的前台调用误判成后台）。
+
+两处都做了防御（注入了 fake ctx 的单测 19/19 通过），但真实实例上仍然没有任何通知——说明这一层的**入口根本没被调用**（不是 handler 里的逻辑问题）。这已经超出"补一条用例"的范围，需要单独查 kagari preset 插件在 agent 平面的钩子/事件/服务可见性。该用例标 `expectedFailure`，runner 报 `KNOWN`——**这是已知缺口，不记为通过**。
 
 ### `dsh-hub-github`：插件完全没激活
 

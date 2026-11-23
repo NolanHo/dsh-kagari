@@ -219,3 +219,14 @@ Error: hosts.startRun is not a function
 产品侧落地：`job-watchdog` 增加 `adopt(jobId)`（工具结果一出现就从 job 注册表补建 policy），补一条单测；`packages/kagari` 319 条测试全通过。
 
 载具侧（都已提交）：fixture 不再排除 `lib`；启动时注入绝对的 `KAGARI_ROLES_ROOT`；会话日志解码失败按"还没好"处理；载具类失败整例重试一次；用例可用 `expectedFailure` 申报已知缺口，runner 报 `KNOWN` 且不混进通过率。
+
+## 2026-11-23 10:45 · 又试了两条补建路径，仍然没有通知：问题不在 handler
+
+`kagari-job-watchdog` 的 job 策略在真实会话里没有任何通知。这一轮又加了两条"不依赖钩子"的补建路径，两条都通过单测、都在真实实例上无效：
+
+1. `adopt(jobId)`：工具结果一出现就从注册表补建 policy；
+2. `adoptVisible()`：每个 tick 用 `ctx.agents.list()` × `ctx.jobs.list(session)` 枚举可见作业补建，第二次看到才 arm。
+
+结论收窄：**入口根本没被调用**，不是 handler 里的判断写错。stalled 策略在同一次 tick 里正常工作，所以外层定时器是活的，缺的是"这个插件怎么知道有作业"这一环——要么 `ctx.jobs.list()` 在 preset 平面返回空，要么 `ctx.agents.list()` 看不到本会话的 agent。下一步该查的是 preset 插件拿到的 ctx 在 agent 平面能看到哪些服务，而不是继续在 handler 里加分支。
+
+两次改动都保留（防御式、有单测），E2E 用例继续标 `expectedFailure` / `KNOWN`。
