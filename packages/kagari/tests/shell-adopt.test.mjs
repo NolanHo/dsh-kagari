@@ -27,10 +27,13 @@ function jobs() {
 function hosts({ rows = [], reads = {} } = {}) {
   const claims = [];
   const readsSeen = [];
+  let listCalls = 0;
   return {
     claims,
     readsSeen,
+    listCalls: () => listCalls,
     async listRuns() {
+      listCalls += 1;
       return rows;
     },
     async readRun(request) {
@@ -172,6 +175,41 @@ test("the pass is idempotent per agent", async () => {
   await h.step({ id: "agent-1" });
   assert.equal(registry.started.length, 1);
   assert.equal(service.claims.length, 1);
+  assert.equal(service.listCalls(), 1);
+});
+
+test("a pending list is bounded and does not hold the first step", async () => {
+  const registry = jobs();
+  let release;
+  const service = {
+    async listRuns() {
+      await new Promise((resolve) => {
+        release = resolve;
+      });
+      return [];
+    },
+  };
+  const h = harness({ service, registry });
+  const started = Date.now();
+  await h.step({ id: "agent-1" });
+  assert.ok(Date.now() - started < 1_200, "the adoption pass held the step past its bound");
+  release();
+});
+
+test("a failed list is retried only after the backoff window", async () => {
+  const registry = jobs();
+  let calls = 0;
+  const service = {
+    async listRuns() {
+      calls += 1;
+      if (calls === 1) throw new Error("down");
+      return [];
+    },
+  };
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+  await assert.doesNotReject(() => h.step({ id: "agent-1" }));
+  assert.equal(calls, 1);
 });
 
 test("a controller that cannot list runs does not break the step", async () => {

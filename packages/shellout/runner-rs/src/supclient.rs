@@ -965,8 +965,12 @@ impl SupService {
         Result<Capture, Failure>,
         Option<Settled>,
     ) {
-        let (stdout, out_settled) = self.read_stream(host, name, "stdout", deadline).await;
-        let (stderr, err_settled) = self.read_stream(host, name, "stderr", deadline).await;
+        let (stdout, stderr) = tokio::join!(
+            self.read_stream(host, name, "stdout", deadline),
+            self.read_stream(host, name, "stderr", deadline),
+        );
+        let (stdout, out_settled) = stdout;
+        let (stderr, err_settled) = stderr;
         let settled = out_settled.or(err_settled);
         (stdout, stderr, settled)
     }
@@ -1299,10 +1303,26 @@ fn shell_quote(value: &str) -> String {
 }
 
 fn ssh_command(host: &Host, line: &str) -> Command {
-    let words = host
+    let mut words = host
         .ssh
         .clone()
         .unwrap_or_else(|| vec!["ssh".into(), "-o".into(), "BatchMode=yes".into()]);
+    let carries_control = words.iter().any(|word| word.contains("ControlMaster"));
+    let carries_path = words.iter().any(|word| word.contains("ControlPath"));
+    if !carries_control {
+        // A sup call is one short request; without a master every read pays a
+        // fresh SSH handshake. Keep one master per target for a minute and let
+        // OpenSSH multiplex the request. An explicit ControlMaster or
+        // ControlPath word remains the caller's decision.
+        words.push("-o".into());
+        words.push("ControlMaster=auto".into());
+        words.push("-o".into());
+        words.push("ControlPersist=60s".into());
+        if !carries_path {
+            words.push("-o".into());
+            words.push("ControlPath=/tmp/dsh-shellout-%C".into());
+        }
+    }
     let (program, rest) = words.split_first().expect("ssh words are non-empty");
     let mut command = Command::new(program);
     command.args(rest);
@@ -1345,5 +1365,57 @@ mod tests {
             parse_missing("phase: start, missing: /usr/bin/nope"),
             Some("/usr/bin/nope".into())
         );
+    }
+
+    #[test]
+    fn ssh_defaults_to_a_reusable_control_master() {
+        let host = Host {
+            target: "target".into(),
+            ssh: None,
+            root: None,
+            cwd: None,
+            env: None,
+        };
+        let command = ssh_command(&host, "root=.; sup list");
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "ControlMaster=auto"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "ControlPersist=60s"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "ControlPath=/tmp/dsh-shellout-%C"]));
+    }
+
+    #[test]
+    fn an_explicit_control_master_is_not_duplicated() {
+        let host = Host {
+            target: "target".into(),
+            ssh: Some(vec!["ssh".into(), "-o".into(), "ControlMaster=no".into()]),
+            root: None,
+            cwd: None,
+            env: None,
+        };
+        let command = ssh_command(&host, "root=.; sup list");
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.iter()
+                .filter(|word| word.contains("ControlMaster"))
+                .count(),
+            1
+        );
+        assert!(!args
+            .iter()
+            .any(|word| word == "ControlPath=/tmp/dsh-shellout-%C"));
     }
 }

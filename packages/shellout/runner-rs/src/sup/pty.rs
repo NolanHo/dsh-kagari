@@ -47,7 +47,7 @@ pub fn open_pair(cols: u16, rows: u16) -> std::io::Result<(RawFd, RawFd)> {
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
-            std::ptr::null(),
+            std::ptr::null_mut(),
             &mut size,
         )
     };

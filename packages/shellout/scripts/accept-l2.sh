@@ -147,6 +147,7 @@ run_scenario fail
 run_scenario long-kill
 run_scenario env
 run_scenario stream
+run_scenario concurrent-control
 run_scenario stream-large
 run_scenario raw-bytes
 run_scenario install-fail

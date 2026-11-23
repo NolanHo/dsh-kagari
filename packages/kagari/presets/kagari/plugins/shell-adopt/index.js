@@ -44,6 +44,25 @@ const DONE_STATES = new Set(["exited", "killed", "lost"]);
  */
 const POLL_WAIT_MS = 15_000;
 
+/**
+ * Longest a first step may spend discovering runs.
+ *
+ * Adoption is bookkeeping, not a prompt prerequisite. A slow controller must
+ * not hold a turn; the background pass can finish after the step has started.
+ */
+const ADOPTION_DEADLINE_MS = 500;
+
+/** A failed or timed-out adoption pass is retried only after this window. */
+const RETRY_AFTER_MS = 30_000;
+
+/** Resolve after `ms`; used only to bound the first-step wait. */
+function delay(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
 /** Human byte size for the progress line. */
 function bytes(value) {
   if (value < 1024) return `${value} B`;
@@ -222,13 +241,7 @@ export function apply(ctx, config = {}) {
     const owner = agent.id;
     const seen = adopted.get(owner) ?? new Set();
     adopted.set(owner, seen);
-    let rows;
-    try {
-      rows = await service.listRuns({ owner, state: "all" });
-    } catch {
-      // A controller that is down or old must not break the turn.
-      return;
-    }
+    const rows = await service.listRuns({ owner, state: "all" });
     for (const row of rows) {
       if (seen.has(row.id)) continue;
       if (!LIVE_STATES.has(row.state) && !DONE_STATES.has(row.state)) continue;
@@ -245,12 +258,48 @@ export function apply(ctx, config = {}) {
     }
   };
 
+  /** Per-agent adoption state; the pass is a prologue, not a per-step query. */
+  const progress = new Map();
+
+  const attempt = async (agent) => {
+    const owner = agent.id;
+    let state = progress.get(owner);
+    if (state === undefined) {
+      state = { done: false, failedAt: 0, inFlight: undefined };
+      progress.set(owner, state);
+    }
+    if (state.done) return;
+    if (state.inFlight !== undefined) {
+      // A pass already started is shared. Once its bounded window expires,
+      // later steps do not pay that window again while the controller is slow.
+      if (state.deadlineExpired === true) return;
+      await Promise.race([state.inFlight, delay(ADOPTION_DEADLINE_MS)]);
+      if (state.inFlight !== undefined) state.deadlineExpired = true;
+      return;
+    }
+    if (state.failedAt !== 0 && Date.now() - state.failedAt < RETRY_AFTER_MS) return;
+    const task = pass(agent);
+    state.inFlight = task;
+    state.deadlineExpired = false;
+    void task
+      .then(() => {
+        state.done = true;
+        state.failedAt = 0;
+      })
+      .catch(() => {
+        state.failedAt = Date.now();
+      })
+      .finally(() => {
+        state.inFlight = undefined;
+      });
+    await Promise.race([task, delay(ADOPTION_DEADLINE_MS)]);
+    if (state.inFlight !== undefined) state.deadlineExpired = true;
+  };
+
   ctx.effect(
     () =>
       ctx.on("agent/pre-step", async ({ agent }, next) => {
-        // Adoption is a per-agent prologue, not a per-step cost: the second
-        // step of the same agent finds every run already in `seen`.
-        await pass(agent).catch(() => {});
+        await attempt(agent).catch(() => {});
         return next();
       }),
     "kagari-shell-adopt.pre-step",

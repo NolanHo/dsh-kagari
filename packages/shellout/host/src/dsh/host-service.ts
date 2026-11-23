@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 import type {
+  StreamName,
   SupClaimRequest,
   SupClaimResponse,
   SupKillResponse,
@@ -30,10 +31,25 @@ import type {
 } from "dsh-shellout-protocol";
 import type { SupHost } from "dsh-shellout-protocol";
 
-import type { ShelloutClient } from "../core/client.js";
+import type { ShelloutClient, ShelloutRequestOptions } from "../core/client.js";
 import { resolveHost, sshWordsFor, splitTarget, type HostEntry, type Hosts } from "./hosts.js";
 import { aliasesFromSshConfig } from "./ssh-aliases.js";
 import type { ResolvedShelloutConfig } from "./provider.js";
+
+/** Local bound for a control round trip; a diagnosis, not a command deadline. */
+const CONTROL_DEADLINE_MS = 2_000;
+
+/** A start may install the helper on a fresh host; keep its control bound wider. */
+const START_DEADLINE_MS = 30_000;
+
+/** A read reply may take its own wait plus transport slack. */
+const READ_DEADLINE_MARGIN_MS = 30_000;
+
+/** Default single-read wait for a watched stream. */
+const DEFAULT_WATCH_WAIT_MS = 15_000;
+
+/** Upper bound a caller may request for one watched read. */
+const MAX_WATCH_WAIT_MS = 30_000;
 
 /** Options needed to reach configured hosts. */
 export interface ShelloutHostsOptions {
@@ -42,11 +58,94 @@ export interface ShelloutHostsOptions {
   readonly config: ResolvedShelloutConfig;
 }
 
+/** One watched run stream, from the caller's current offset. */
+export interface WatchRunRequest {
+  readonly runId: string;
+  readonly streams?: readonly StreamName[];
+  readonly offsets?: Partial<Record<StreamName, number>>;
+  readonly maxWaitMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** One increment delivered by {@link ShelloutHosts.watchRun}. */
+export interface RunWatchEvent {
+  readonly stream: StreamName;
+  readonly nextOffset: number;
+  readonly dataBase64: string;
+  readonly settled: boolean;
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+}
+
+/** Host-service counters; values are diagnostics, never model-visible facts. */
+export interface ShelloutHostStats {
+  readonly controlRequests: number;
+  readonly controlTimeouts: number;
+  readonly watchRequests: number;
+  readonly watchFailures: number;
+  readonly watches: number;
+}
+
+/** A small single-consumer async queue for the watch generator. */
+class WatchQueue<T> implements AsyncIterable<T> {
+  private readonly values: T[] = [];
+  private readonly waiters: ((result: IteratorResult<T>) => void)[] = [];
+  private closed = false;
+  private failure: unknown;
+
+  push(value: T): void {
+    if (this.closed) return;
+    const waiter = this.waiters.shift();
+    if (waiter === undefined) {
+      this.values.push(value);
+      return;
+    }
+    waiter({ value, done: false });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
+  }
+
+  fail(error: unknown): void {
+    if (this.closed) return;
+    this.failure = error;
+    this.closed = true;
+    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<T> {
+    for (;;) {
+      const value = this.values.shift();
+      if (value !== undefined) {
+        yield value;
+        continue;
+      }
+      if (this.closed) {
+        if (this.failure !== undefined) throw this.failure;
+        return;
+      }
+      const result = await new Promise<IteratorResult<T>>((resolve) => {
+        this.waiters.push(resolve);
+      });
+      if (result.done) {
+        if (this.failure !== undefined) throw this.failure;
+        return;
+      }
+      yield result.value;
+    }
+  }
+}
+
 /**
- * Named host resolution plus the two service calls the tool needs.
+ * Named host resolution plus the service calls the tool needs.
  *
- * A tool call holds one `supRun` request; cancellation is sent on a second
- * connection so it is never queued behind the request it is cancelling.
+ * Control, watch, and kill use independent connections: a long read cannot
+ * queue behind a prompt's `listRuns`, and cancellation cannot queue behind the
+ * request it is cancelling.
  */
 /** Expand a leading `~` in an env-file path without invoking a shell. */
 function envFilePath(value: string): string {
@@ -113,11 +212,27 @@ export class ShelloutHosts {
   private sshAliases: readonly string[];
   private closed = false;
   private supClient: ShelloutClient | undefined;
+  private watchClient: ShelloutClient | undefined;
   private killClient: ShelloutClient | undefined;
+  private readonly counters = {
+    controlRequests: 0,
+    controlTimeouts: 0,
+    watchRequests: 0,
+    watchFailures: 0,
+    watches: 0,
+  };
 
   /** @param options - configured hosts and display limits. */
   constructor(private readonly options: ShelloutHostsOptions) {
     this.sshAliases = options.autoAliases === false ? [] : aliasesFromSshConfig();
+  }
+
+  /**
+   * Snapshot host-service counters for diagnostics.
+   * @returns the current control/watch counts and active watch total.
+   */
+  stats(): ShelloutHostStats {
+    return { ...this.counters };
   }
 
   /** Upper bound applied to a per-call deadline. */
@@ -142,13 +257,36 @@ export class ShelloutHosts {
   }
 
   /**
-   * Bind the controller-side service connection used for per-command hosts.
-   * @param client - the connected local service.
-   * @param killClient - an independent connection used only for cancellation.
+   * Bind the controller-side service connections.
+   * @param client - control-plane connection.
+   * @param killClient - independent connection used only for cancellation.
+   * @param watchClient - data-plane connection used only for reads.
    */
-  setServiceClient(client: ShelloutClient, killClient?: ShelloutClient): void {
+  setServiceClient(
+    client: ShelloutClient,
+    killClient?: ShelloutClient,
+    watchClient?: ShelloutClient,
+  ): void {
     this.supClient = client;
     this.killClient = killClient;
+    this.watchClient = watchClient;
+  }
+
+  /**
+   * Run one control-plane request while accounting for local deadlines.
+   * @param request - request thunk.
+   * @returns the reply payload.
+   */
+  private async control<T>(request: () => Promise<T>): Promise<T> {
+    this.counters.controlRequests += 1;
+    try {
+      return await request();
+    } catch (error: unknown) {
+      if (error instanceof Error && /did not answer within/.test(error.message)) {
+        this.counters.controlTimeouts += 1;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -180,7 +318,7 @@ export class ShelloutHosts {
       ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
       ...(request.pty === undefined ? {} : { pty: request.pty }),
     };
-    return await client.request<SupRunResponse>("supRun", payload);
+    return await this.control(() => client.request<SupRunResponse>("supRun", payload));
   }
 
   /**
@@ -218,20 +356,107 @@ export class ShelloutHosts {
       ...(meta.owner === undefined ? {} : { owner: meta.owner }),
       ...(meta.jobRef === undefined ? {} : { jobRef: meta.jobRef }),
     };
-    return await client.request<SupStartResponse>("supStart", payload);
+    return await this.control(() =>
+      client.request<SupStartResponse>("supStart", payload, {
+        deadlineMs: START_DEADLINE_MS,
+      }),
+    );
   }
 
   /**
    * Read one run's new output from a caller-held cursor.
    * @param request - run id, cursors, byte budget and how long to wait for bytes.
+   * @param options - optional local deadline.
    * @returns the increment plus the run's current facts.
    */
-  async readRun(request: SupReadRequest): Promise<SupReadResponse> {
-    const client = this.supClient;
+  async readRun(
+    request: SupReadRequest,
+    options: ShelloutRequestOptions = {},
+  ): Promise<SupReadResponse> {
+    const client = this.watchClient;
     if (client === undefined) {
-      throw new Error("shellout: the host execution service is not connected");
+      throw new Error("shellout: the data-plane connection is not connected");
     }
-    return await client.request<SupReadResponse>("supRead", request);
+    this.counters.watchRequests += 1;
+    try {
+      return await client.request<SupReadResponse>("supRead", request, {
+        deadlineMs: options.deadlineMs ?? Math.max(0, request.maxMs ?? 0) + READ_DEADLINE_MARGIN_MS,
+      });
+    } catch (error: unknown) {
+      this.counters.watchFailures += 1;
+      throw error;
+    }
+  }
+
+  /**
+   * Watch one run's output as a subscription.
+   *
+   * Each requested stream consumes its own offset and is read independently, so
+   * a quiet stderr stream cannot delay a busy stdout stream. The underlying
+   * wire method is still `supRead`; using the dedicated watch connection keeps
+   * that long poll out of the control plane.
+   * @param request - run id, streams, starting offsets, wait bound and cancellation.
+   * @returns an async stream of increments.
+   */
+  async *watchRun(request: WatchRunRequest): AsyncIterable<RunWatchEvent> {
+    const streams = request.streams ?? (["stdout", "stderr"] as const);
+    if (streams.length === 0) return;
+    const maxWaitMs = Math.min(
+      MAX_WATCH_WAIT_MS,
+      Math.max(0, request.maxWaitMs ?? DEFAULT_WATCH_WAIT_MS),
+    );
+    const queue = new WatchQueue<RunWatchEvent>();
+    const controller = new AbortController();
+    const abort = (): void => {
+      controller.abort();
+      queue.close();
+    };
+    if (request.signal?.aborted === true) abort();
+    else request.signal?.addEventListener("abort", abort, { once: true });
+    let remaining = streams.length;
+    this.counters.watches += 1;
+    for (const stream of streams) {
+      void (async () => {
+        let offset = request.offsets?.[stream] ?? 0;
+        try {
+          while (!controller.signal.aborted) {
+            const part = await this.readRun(
+              {
+                runId: request.runId,
+                stream,
+                offset,
+                maxMs: maxWaitMs,
+              },
+              { deadlineMs: maxWaitMs + READ_DEADLINE_MARGIN_MS },
+            );
+            if (controller.signal.aborted) return;
+            offset = part.nextOffset;
+            queue.push({
+              stream,
+              nextOffset: part.nextOffset,
+              dataBase64: part.dataBase64,
+              settled: part.settled,
+              exitCode: part.exitCode,
+              signal: part.signal,
+              timedOut: part.timedOut,
+            });
+            if (part.settled) return;
+          }
+        } catch (error: unknown) {
+          if (!controller.signal.aborted) queue.fail(error);
+        } finally {
+          remaining -= 1;
+          if (remaining === 0) queue.close();
+        }
+      })();
+    }
+    try {
+      for await (const event of queue) yield event;
+    } finally {
+      controller.abort();
+      request.signal?.removeEventListener("abort", abort);
+      this.counters.watches -= 1;
+    }
   }
 
   /**
@@ -247,7 +472,9 @@ export class ShelloutHosts {
     if (client === undefined) {
       throw new Error("shellout: the host execution service is not connected");
     }
-    const reply = await client.request<SupWriteResponse>("supWrite", request);
+    const reply = await this.control(() =>
+      client.request<SupWriteResponse>("supWrite", request, { deadlineMs: CONTROL_DEADLINE_MS }),
+    );
     return reply.written;
   }
 
@@ -261,7 +488,11 @@ export class ShelloutHosts {
     if (client === undefined) {
       throw new Error("shellout: the host execution service is not connected");
     }
-    return await client.request<SupResizeResponse>("supResize", request);
+    return await this.control(() =>
+      client.request<SupResizeResponse>("supResize", request, {
+        deadlineMs: CONTROL_DEADLINE_MS,
+      }),
+    );
   }
 
   /**
@@ -272,7 +503,9 @@ export class ShelloutHosts {
   async listRuns(request: SupListRequest = {}): Promise<readonly SupRunRow[]> {
     const client = this.supClient;
     if (client === undefined) return [];
-    const reply = await client.request<SupListResponse>("supList", request);
+    const reply = await this.control(() =>
+      client.request<SupListResponse>("supList", request, { deadlineMs: CONTROL_DEADLINE_MS }),
+    );
     return reply.runs;
   }
 
@@ -284,7 +517,9 @@ export class ShelloutHosts {
   async claimRun(request: SupClaimRequest): Promise<boolean> {
     const client = this.supClient;
     if (client === undefined) return false;
-    const reply = await client.request<SupClaimResponse>("supClaim", request);
+    const reply = await this.control(() =>
+      client.request<SupClaimResponse>("supClaim", request, { deadlineMs: CONTROL_DEADLINE_MS }),
+    );
     return reply.claimed;
   }
 
@@ -297,7 +532,9 @@ export class ShelloutHosts {
     const client = this.killClient ?? this.supClient;
     if (client === undefined) return false;
     try {
-      const reply = await client.request<SupKillResponse>("supKill", { runId });
+      const reply = await this.control(() =>
+        client.request<SupKillResponse>("supKill", { runId }, { deadlineMs: CONTROL_DEADLINE_MS }),
+      );
       return reply.killed;
     } catch {
       return false;
@@ -307,6 +544,8 @@ export class ShelloutHosts {
   close(): void {
     this.closed = true;
     this.killClient?.close();
+    this.watchClient?.close();
     this.killClient = undefined;
+    this.watchClient = undefined;
   }
 }

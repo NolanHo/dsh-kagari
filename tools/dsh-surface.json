@@ -94,6 +94,7 @@
     "fs",
     "hub",
     "jobs",
+    "kagariAdmission",
     "locale",
     "planMode",
     "sessionController",
