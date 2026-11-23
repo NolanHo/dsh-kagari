@@ -10,6 +10,14 @@ frozen-install:
 test:
     pnpm test
 
+# End-to-end verification against an isolated instance of the built DSH
+# checkout: boots its own home and port, drives real turns, asserts on the
+# durable session log, then tears the instance down. See
+# packages/kagari/tests/e2e/README.md for requirements and coverage.
+e2e:
+    packages/kagari/tests/e2e/setup-isolated.sh up
+    sh -c 'node packages/kagari/tests/e2e/run-e2e.mjs; rc=$$?; packages/kagari/tests/e2e/setup-isolated.sh down; exit $$rc'
+
 build:
     pnpm build
 
