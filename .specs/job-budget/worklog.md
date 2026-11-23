@@ -287,3 +287,12 @@
   - `job_input({ job_id, text, close? })` → 写 stdin（缺换行自动补，EOF 用 close）。
 - 安全：插件挂在 admission 的 isolate 组里，spawn 前复用 `kagariAdmission.judge`，`forbidden` 直接抛（同一错误码），`held` 放行——交互式会话本身就是「明确要求」，held 的意义就是让人或模型显式开口。
 - 证据：292 pass / 0 fail（新增 7 条交互式用例：注册与 reader、写 stdin 补换行、EOF 后句柄失效、forbidden 不 spawn、held 放行、非交互 job 报错、空命令报错）；`check-repo` 7 gates；工具面 10 → 12。
+
+## 2026-11-22 12:40 「held 到期静默」其实从未生效（PR #67）
+
+- 触发：一条真实通知 `background job bash-536f8f0c4ad24bb5 (bash: …) finished [status: killed, held-expired]`——正是 `e7bc215` 声称已经消掉的那种噪音。
+- 现场取证：本会话日志里该 job 的 `job/settled` 事件为 `{status: killed, cause: producer, producerReported: true, detail: held-expired}`；宿主 `jobs-local` 的判定是 `awaited: waitResolvers.length > 0`（`jobs-local/src/index.ts:644`），也就是说结算时**没有任何活跃 waiter**。
+- 根因：admission 在 `run: (job) => {...}` 里布安静等待，而宿主 `start()` 是**先**调用 `spec.run(handle)`、**后**才 `store.set(id, job)`（`jobs-local/src/index.ts:252` vs `:281`）。因此在 `run` 里 `ctx.jobs.wait(job.id, …)` 必然抛 `JOB_NOT_FOUND`，再被那行 `.catch(() => {})` 吞掉——waiter 从来没注册上，静默从未生效。
+- 修法：`wait` 移到 `start` 返回之后（`silence` 控制器提前声明，释放路径仍能 abort 它）；`.catch` 不再静默，改为 `ctx.logger.warn`，因为「没人 await 的 waiter 丢了」正是这类 bug 的形态。
+- 测试为什么没抓住：假 registry 在 `run` 里就允许 `wait`，与真实顺序不符。已让假 registry 复刻真实顺序（未提交前 `wait` 返回 rejected），修正前该用例变红、修正后绿。
+- 证据：292 pass / 0 fail；`check-repo` 7 gates。生效需重启 dsh-web。

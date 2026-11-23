@@ -19,11 +19,17 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   const hooksByJob = new Map();
   let jobSpec;
   let hooks;
+  // The real registry calls `spec.run` *before* it commits the record, so a
+  // `wait` from inside `run` hits JOB_NOT_FOUND. The fake reproduces that
+  // ordering: a harness that allowed the wait would pass while the silence
+  // silently never armed in production.
+  let committed = false;
   const releaseCalls = [];
   const waits = [];
   const jobs = {
     supportsHeldJobs: heldJobsSupported,
     wait(id, timeoutMs, owner, signal) {
+      if (!committed) return Promise.reject(new Error(`unknown job ${id}`));
       const record = { id, timeoutMs, owner, aborted: false };
       waits.push(record);
       signal?.addEventListener?.("abort", () => {
@@ -35,6 +41,7 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
       jobSpec = spec;
       hooks = spec.run({ id: "bash-held" });
       hooksByJob.set("bash-held", hooks);
+      committed = true;
       return "bash-held";
     },
     release(id, caller) {
