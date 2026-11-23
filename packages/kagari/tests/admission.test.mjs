@@ -120,6 +120,20 @@ test("publishes the compiled rules as the kagariAdmission service", () => {
   });
 });
 
+test("a long timeout wrapper around a poll loop is held with the job_wait advice", () => {
+  const { getAdmission } = harness();
+  const admission = getAdmission();
+  const verdict = admission.judge(
+    "timeout 3600 bash -c 'while ! grep -q ready run.log; do sleep 10; done'",
+  );
+  assert.equal(verdict?.policy, "held");
+  assert.equal(verdict?.id, "poll-loop");
+  assert.match(verdict?.reason ?? "", /job_wait/);
+  // A short wait, or a loop without a wrapper, is not this rule's business.
+  assert.equal(admission.judge("timeout 5 bash -c 'sleep 1'"), undefined);
+  assert.equal(admission.judge("bash -c 'while read -r l; do echo $l; done'"), undefined);
+});
+
 test("denies forbidden commands before dispatch", async () => {
   const { handlers } = harness();
   const decision = await handlers.get("tools/pre-execute")(execution("rm -rf /"), async () => ({

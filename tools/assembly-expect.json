@@ -38,6 +38,7 @@
       "kagari-runner",
       "kagari-shell-adopt",
       "admission",
+      "kagari-job-condition",
       "kagari-watchdog",
       "workflows",
       "tool-ask-user",

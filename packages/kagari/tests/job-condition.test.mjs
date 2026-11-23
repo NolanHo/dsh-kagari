@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  apply,
+  compileMatch,
+  resolveTimeout,
+} from "../presets/kagari/plugins/job-condition/index.js";
+
+const agent = { id: "owner" };
+const exec = () => ({ agent, signal: new AbortController().signal });
+
+function harness(options = {}) {
+  const tools = new Map();
+  const job = {
+    id: "job-1",
+    status: options.status ?? "running",
+    chunks: options.chunks ?? [],
+  };
+  const waits = [];
+  const ctx = {
+    tools: {
+      register(definition) {
+        tools.set(definition.name, definition);
+      },
+    },
+    jobs: {
+      get(id) {
+        assert.equal(id, job.id);
+        return job;
+      },
+      readAt(_id, cursor) {
+        const text = job.chunks.join("");
+        const slice = text.slice(cursor);
+        return {
+          chunks: slice === "" ? [] : [{ channel: "stdout", text: slice }],
+          next: text.length,
+        };
+      },
+      async wait(_id, ms) {
+        waits.push(ms);
+        if (options.onWait) options.onWait(job);
+        return job;
+      },
+    },
+  };
+  apply(ctx);
+  return { tool: tools.get("job_wait"), job, waits };
+}
+
+test("returns as soon as the output matches", async () => {
+  const h = harness({ chunks: ["booting\n", "ready to serve\n"] });
+  const out = await h.tool.execute({ job_id: "job-1", match: "ready" }, exec());
+  assert.equal(out.state, "matched");
+  assert.equal(out.status, "running");
+  assert.match(out.output, /ready to serve/);
+});
+
+test("a job that settled without a match answers at once, not at the deadline", async () => {
+  // The whole point: the producer died, so the wait must not burn its budget.
+  const h = harness({ chunks: ["error: cannot bind port\n"], status: "failed" });
+  const started = Date.now();
+  const out = await h.tool.execute(
+    { job_id: "job-1", match: "ready", timeout_ms: 600_000 },
+    exec(),
+  );
+  assert.equal(out.state, "settled");
+  assert.equal(out.status, "failed");
+  assert.equal(h.waits.length, 0, "a settled job never waits");
+  assert.ok(Date.now() - started < 1_000);
+});
+
+test("without a match it waits for the job to finish", async () => {
+  const h = harness({
+    onWait(job) {
+      job.status = "completed";
+    },
+  });
+  const out = await h.tool.execute({ job_id: "job-1", timeout_ms: 5_000 }, exec());
+  assert.equal(out.state, "settled");
+  assert.equal(h.waits.length, 1);
+});
+
+test("a still-running job reports a timeout without claiming a match", async () => {
+  const h = harness();
+  const out = await h.tool.execute({ job_id: "job-1", match: "ready", timeout_ms: 1_000 }, exec());
+  assert.equal(out.state, "timeout");
+  assert.equal(out.status, "running");
+  assert.ok(h.waits.length >= 1);
+});
+
+test("a pattern match uses a regular expression", async () => {
+  const h = harness({ chunks: ["listening on 8080\n"] });
+  const out = await h.tool.execute(
+    { job_id: "job-1", match: { pattern: "listening on \\d+" } },
+    exec(),
+  );
+  assert.equal(out.state, "matched");
+});
+
+test("match and timeout inputs are validated", () => {
+  assert.equal(compileMatch(undefined), undefined);
+  assert.throws(() => compileMatch(""), /non-empty string/);
+  assert.throws(() => compileMatch({ pattern: "(" }), /invalid pattern/);
+  assert.equal(resolveTimeout(undefined), 120_000);
+  assert.equal(resolveTimeout(10), 1_000);
+  assert.equal(resolveTimeout(9_999_999), 600_000);
+  assert.equal(resolveTimeout(Number.NaN), 120_000);
+});
+
+test("a rejected call names the tool", async () => {
+  const h = harness();
+  await assert.rejects(h.tool.execute({}, exec()), /job_wait: "job_id"/);
+});

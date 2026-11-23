@@ -21,6 +21,7 @@ import { apply as applyAgentWait } from "../packages/kagari/presets/kagari/plugi
 import { apply as applyBash } from "../packages/kagari/presets/kagari/plugins/bash/index.js";
 import { apply as applyRunner } from "../packages/kagari/presets/kagari/plugins/runner/index.js";
 import { apply as applyAdmission } from "../packages/kagari/presets/kagari/plugins/admission/index.js";
+import { apply as applyJobCondition } from "../packages/kagari/presets/kagari/plugins/job-condition/index.js";
 import { apply as applyWebSearch } from "../packages/kagari/presets/kagari/plugins/web-search/index.js";
 
 /**
@@ -36,6 +37,7 @@ const PLUGINS = [
   { plugin: "kagari-bash", apply: applyBash, config: undefined },
   { plugin: "kagari-runner", apply: applyRunner, config: undefined },
   { plugin: "kagari-admission", apply: applyAdmission, config: undefined },
+  { plugin: "kagari-job-condition", apply: applyJobCondition, config: undefined },
   { plugin: "kagari-web-search", apply: applyWebSearch, config: undefined },
 ];
 

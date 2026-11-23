@@ -214,6 +214,64 @@
     }
   },
   {
+    "plugin": "kagari-job-condition",
+    "name": "job_wait",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by the tool that started the background work."
+        },
+        "match": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["pattern"],
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                }
+              }
+            }
+          ],
+          "description": "Literal substring, or { pattern } for a regular expression, to find in the job output. Omit to wait for the job to finish."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 600000 (ten minutes)."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "jobId", "status"],
+      "properties": {
+        "state": {
+          "type": "string"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "elapsedMs": {
+          "type": "number"
+        },
+        "output": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-control",
     "name": "list_agents",
     "parameters": {
