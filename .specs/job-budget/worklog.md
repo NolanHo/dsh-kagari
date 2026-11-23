@@ -255,3 +255,13 @@
   2. `subagents.md`：一次派发的完整交互（spawn 返回值 → catalog → 结算通知 → wait/send/interrupt/list），以及「三面共用 `childStatus`」的判定图。
 - 澄清了一个容易问错的点：**exit guard（turn-guard）只覆盖 subagent**，不覆盖 job；job 的对应物是 watchdog 的 `uncollected`/`stalled`，因为 job 结算由宿主 completion notice 负责，不需要 parent 停在 turn 里。
 - 证据：`node tools/check-docs.mjs` → 83 文件通过；`node tools/check-repo.mjs` → 7 gates。
+
+## 2026-11-22 09:10 对照 omp / codex 之后砍掉 watchdog 的心跳（PR #64）
+
+- 研究结论（本机实测，不是记忆）：
+  - **Codex**：`exec_command` 用 `yield_time_ms` 早退，回一句 `Process running with session ID <id>`，之后由模型自己 `write_stdin` 去读；提示里写着「prefer longer waits (minutes) to avoid busy polling」。也就是说**从不主动叙述状态**，也没有「任务还在跑」的提醒。
+  - **omp**：后台任务是守护进程管的 unit（`omp ps` 支持 `list/info/logs/stop/kill/restart/send`，mode 有 `persist|session|detached`），结果是**作为新一轮**送回会话——「start another turn in the same session with each job's result」；后台工作没排空之前会话不 settle。
+  - 两者都没有周期性「还在跑」推送。结果由完成投递承担，状态只在模型主动问的时候给。
+- 因此改 kagari 的 job watchdog：删掉 `progress`（周期性「仍在产出」）、`attention floor`（周期性「没人管」）、`uncollected`（结算后「你没读」——完成通知已经投递过同一件事），只留 `deadline` 与 `silent` 两个**各报一次**的事实。这两个是宿主不会说、且意味着「完成通知可能永远不来」的情况。
+- 组成里 `job.attentionFloorMs` 一并删除；`docs/mechanisms/watchdog.md` 的触发表换成「两个事实」并附上 omp/codex 的对照表。
+- 证据：`node --test packages/kagari/tests/*.test.mjs` → 277 pass；`check-repo` 7 gates。
