@@ -10,19 +10,23 @@
  * at call time, so the answer follows the registry instead of a generated file
  * that drifts away from it.
  *
- * Why a plain definition object instead of `defineTool`: a preset plugin that
- * imported `@deepseek-ai/dsh-tools` would load a second copy of the host's tool
- * system beside the instance the profile already runs. `tools.register()`
- * validates the same fields at runtime (name, description, JSON-Schema
- * parameters, `output.render`, a supported output schema), so the definition is
- * written directly in the shape that boundary accepts.
+ * Why a plain definition object instead of `defineTool`: a preset plugin cannot
+ * resolve `@deepseek-ai/dsh-tools` from its own directory (measured:
+ * ERR_MODULE_NOT_FOUND — the host's copy lives in the profile, not on the
+ * plugin's resolution path), and declaring the dependency would install a
+ * workspace copy at another version beside the instance already running.
+ * `tools.register()` validates the same fields at runtime (name, description,
+ * JSON-Schema parameters, `output.render`, a supported output schema), so the
+ * definition is written directly in the shape that boundary accepts.
  *
  * Prompt surface (model-visible tool description):
  *   "List every skill visible to this session, including the on-demand ones the
- *    catalog omits, with the file path to read."
- * 中文：模型可见的工具描述——列出本会话可见的全部技能，含目录故意省略的按需技能，
- * 并给出该读的文件路径；无参数，调用一次即得全集。描述里不点名任何具体技能，
- * 名单只由运行时注册表决定。
+ *    catalog omits, with the file path to read. Call it when no catalog entry
+ *    matches the task, before concluding that no skill applies."
+ * 中文：模型可见的工具描述，分两句——第一句说列什么：本会话可见的全部技能，含目录
+ * 故意省略的按需技能，并给出该读的文件路径；第二句说什么时候调：目录里没有匹配项
+ * 时先调它，再判断「没有适用技能」。无参数，调用一次即得全集；描述里不点名任何
+ * 具体技能，名单只由运行时注册表决定。
  */
 
 export const name = "kagari-skill-index";

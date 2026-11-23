@@ -18,3 +18,16 @@
 - 新增工具必然让 `check-tool-surface` 与 `check-assembly` 双红：前者要在 `tools/tool-surface.mjs` 的 `PLUGINS` 登记（并为 stub context 补 `skills` 服务），再 `--update`；后者手改 `tools/assembly-expect.json` 的 rows（该 gate 没有 `--update`）。
 - `--update` 会把 JSON 重排成多行数组，先跑 `npx oxfmt` 再提交，diff 才只剩新增的那 45 行。
 - `just check` 全绿：frozen install / peers / lint / fmt:check / test / build / 7 道 repo gate / typecheck。
+
+## 2026-11-23 04:05 两轴审查
+
+第一轴（契约/运行时安全）在 AgentPort 上流断、无输出（`neartoken: Invalid token`），按「载体重试」换成默认路由重派，保留独立性；第二轴（设计/卫生）返回 reject，6 条：
+
+1. blocking：PR 结论「依赖已移除」不成立——harness 清理还在部署顺序之后。→ 收窄 spec 与 PR 措辞为「已自带独立实现，旧副本待重启用撤除」。
+2. README 仍有「技能正文在 harness」的笼统说法（:48 / :74 / :99 / :256-257）。→ 逐处限定为「角色 prompt 与未随包的技能正文」。
+3. `disable-model-invocation` 对随包技能无效，README 没写。→ 关系段与 README 都补该限制。
+4. spec 可写范围漏了 `tools/` 与 `.specs/`。→ 补全，并披露 job-budget 那行格式化。
+5. 工具描述的中文注释没覆盖「目录无匹配时才调」这条触发条件。→ 注释补第二句。
+6. 子会话是否可见 `skill_index` 未核实。→ 查 `tools.register()` 的 scope 语义并写进 spec：preset 作用域、同 preset 子会话可见，标注「未做子会话实测」。
+
+另修一处自查：原注释说 import `@deepseek-ai/dsh-tools`「会装第二份」，实测是从插件目录 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），声明依赖才会有第二份——已按实测改写。

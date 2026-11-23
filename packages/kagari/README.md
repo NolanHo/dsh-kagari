@@ -40,12 +40,12 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ### 与谁为邻
 
-| 邻居                                                     | 关系                                                                                       |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造 |
-| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                   |
-| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                   |
-| `nolanho-harness`                                        | 角色 prompt 与技能正文所在仓库；kagari 只解析角色路径，宪法正文随包自带（见「宪法层」）    |
+| 邻居                                                     | 关系                                                                                                          |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造                    |
+| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                                      |
+| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                                      |
+| `nolanho-harness`                                        | 角色 prompt 与未随包的技能正文所在仓库；kagari 只解析角色路径，宪法与随包技能自带（见「宪法层」「随包技能」） |
 
 机制的总体分层、ownership 和运行时数据流见
 [docs/architecture.md](../../docs/architecture.md)：
@@ -71,7 +71,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文            |
 | Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                     |
 | 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                    |
-| 技能             | 只暴露目录与按需加载；正文在 harness 仓库                                                                                                             |
+| 技能             | 目录与按需加载；`dev-sop` / `skill-search` 随包，其余正文在 harness 仓库                                                                              |
 
 ### 同源：dsh-apollo
 
@@ -96,7 +96,7 @@ flowchart TB
     S --> I["internal<br/>native spawn / fork"]
     S --> E["external<br/>AgentPort runtime"]
     A["packages/agentport"] -. provider .-> E
-    H["nolanho-harness"] -. 角色与技能正文 .-> K
+    H["nolanho-harness"] -. 角色与其余技能正文 .-> K
     P["dsh-apollo"] -.->|同源 · 互相借鉴| K
 ```
 
@@ -174,13 +174,15 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 ### 渐进式发现（按需技能）
 
-会话目录是每轮常驻的成本面，所以专门领域的技能可以留在目录外：`SKILL.md` 里写 `disable-model-invocation: true`，目录与 `skill` 工具两侧一起消失，正文改为「读文件」。看不见不等于不存在，补这一环的是 `skill_index` 工具（`plugins/skill-index/`）：
+会话目录是每轮常驻的成本面，所以专门领域的技能可以留在目录外：**由文件系统 provider 提供的**技能在 `SKILL.md` 里写 `disable-model-invocation: true`，目录与 `skill` 工具两侧一起消失，正文改为「读文件」。看不见不等于不存在，补这一环的是 `skill_index` 工具（`plugins/skill-index/`）：
 
 - 从 `ctx.skills.snapshot()` 现读，**不生成任何索引文件**，因此不会与部署漂移；
 - 每条带 `state`：`resident`（有目录行，用 `skill` 工具加载）或 `on-demand`（无目录行，`read` 它给的 `path`）；
 - 无参数、只读；模型在目录里没有匹配时调一次即可，`skill-search` 就是这个调用的路由入口。
+- 随包的 `kagari-skills` provider 把两项调用开关都固定为 `true`，所以那个字段**只对文件系统 provider 的技能生效**，随包技能恒为常驻；
+- 工具落在 preset 作用域：每个用这个 preset 组合出来的 agent 各挂载一次，因此同一 preset 下的子会话也看得到，换别的 preset 的子会话看不到。
 
-工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件若 import `@deepseek-ai/dsh-tools`，会在宿主已运行的那份实例旁再装一份工具系统。
+工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件从自己的目录 import `@deepseek-ai/dsh-tools` 会 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），而声明依赖又会在 workspace 装一份别的版本贴在运行实例旁。
 
 ## 派发与任务板
 
@@ -253,8 +255,8 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 - **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.4` 已对齐 `0.2.2-rc.2`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
-- 角色 prompt 与技能正文在 `nolanho-harness`，本仓库只解析路径。
-- **宪法正文在本仓库**：`kagari:constitution` 是可移植层，不从 `nolanho-harness` 取正文（见「宪法层」）；角色 prompt 与技能正文仍只存在于该仓库。
+- 角色 prompt 与未随包的技能正文在 `nolanho-harness`，本仓库只解析路径；随包的 `dev-sop` / `skill-search` 正文在本仓库。
+- **宪法正文在本仓库**：`kagari:constitution` 是可移植层，不从 `nolanho-harness` 取正文（见「宪法层」）；角色 prompt 与未随包的技能正文仍只存在于该仓库。
 
 ## 边界与未实现
 

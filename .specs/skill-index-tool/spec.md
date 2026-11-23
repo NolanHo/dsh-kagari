@@ -1,12 +1,14 @@
 # 渐进式发现的宿主内实现
 
-状态：实现中（2026-11-23）。
+状态：实现完成，待合并（2026-11-23）。两轴独立审查已过，findings 见 worklog。
 
 ## 目标
 
 `skill-search` 现在住在所有者自己的 `nolanho-harness` 仓库：技能文件在那里，`INDEX.md` 由它的 `render-index.py` 从 `config/runtimes.json` 生成，表头给的是仓库相对路径。按需加载因此绑死在一个私人仓库上——换机器、换部署、仓库里改一行清单，索引和真实技能面就会对不上。
 
 本次把这条链路搬进 kagari：技能随包分发，索引在运行时现读，不再有任何生成文件。
+
+**本分支交付的是替代实现，不是依赖的最终移除**：harness 侧的删除按「部署顺序」在合并 + 重启之后完成。在那之前说「依赖已移除」不成立，只能说「kagari 已自带独立实现，旧副本仍在遮蔽它」。
 
 ## 交付物
 
@@ -28,7 +30,7 @@
 
 ## 可写范围
 
-只动 `packages/kagari`（插件、预设行、随包技能、测试、README、宪法一行）。不碰 `packages/agentport`、`packages/shellout`、宿主源码、`nolanho-harness`。
+只动 `packages/kagari`（插件、预设行、随包技能、测试、README、宪法一行）与 `tools/`（工具面与组合两处门禁基线，新增工具必然要动），外加 `.specs/skill-index-tool/` 记录。另有 `.specs/job-budget/worklog.md` 的一行格式化——它在 `HEAD` 上就未格式化、让 `fmt:check` 恒红，与本次功能无关，PR 里已披露。不碰 `packages/agentport`、`packages/shellout`、宿主源码、`nolanho-harness`。
 
 ## 否决的方案
 
@@ -60,6 +62,11 @@
 4. 之后再在 `nolanho-harness` 删除 `skills/skill-search/`、manifest 条目、`render_skill_search_index`，并撤掉 `rules/dsh/AGENTS.md` 里引用 `INDEX.md` 的那段。
 
 第 3、4 步要等前两步；提前撤会出现「提示词说去读 INDEX，但 INDEX 已经没了」的空窗。
+
+## 限制与披露
+
+- **随包技能不吃 `disable-model-invocation`**：`kagari-skills` provider 把两项调用开关都固定为 `true`，所以这个字段只对文件系统 provider 的技能生效。本次不扩这个 provider（见非目标），README 已写明该限制。
+- **可见性是 preset 作用域**：`tools.register()` 注册在调用方 agent 的作用域（`/root/dsh-web/app/packages/core/tools/src/index.ts:119-121`），preset 行在每个用该 preset 组合出来的 agent 里各挂载一次，所以同一 preset 下的子会话看得到、换 preset 的子会话看不到。未做子会话实测。
 
 ## 非目标
 
