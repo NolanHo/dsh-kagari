@@ -101,8 +101,9 @@ function entryLine(skill) {
 export function renderIndex(value) {
   const onDemand = value.skills.filter((skill) => skill.state === STATE_ON_DEMAND);
   const resident = value.skills.filter((skill) => skill.state === STATE_RESIDENT);
+  const subject = value.skills.length === 1 ? "skill is" : "skills are";
   const lines = [
-    `${value.skills.length} skills are visible to this session: ${resident.length} resident, ${onDemand.length} on demand.`,
+    `${value.skills.length} ${subject} visible to this session: ${resident.length} resident, ${onDemand.length} on demand.`,
   ];
   if (value.complete === false) {
     lines.push(
@@ -169,17 +170,30 @@ export function createTool(ctx) {
       schema: OUTPUT_SCHEMA,
       render: (_args, value) => [{ type: "text", text: renderIndex(value) }],
     },
-    async execute(_args, exec) {
+    async execute(args, exec) {
       const agent = exec.agent;
-      // Resolve the agent's cwd first: project-scoped skills are only visible
-      // for the workspace the catalog itself was built for.
-      const cwd =
-        agent === undefined ? undefined : await ctx.workingDirectory.ensure(agent, exec.signal);
-      const snapshot = await ctx.skills.snapshot({
-        ...(cwd === undefined ? {} : { cwd }),
-        signal: exec.signal,
-        ...(agent === undefined ? {} : { scope: agent }),
-      });
+      // Every provider in this deployment is mounted per preset revision, so an
+      // unscoped read finds none of them and would report "no skills at all" —
+      // a wrong answer dressed as an empty one. The host sets `agent` on every
+      // model call, so this branch is defensive; fail loudly rather than lie.
+      if (agent === undefined) {
+        throw new Error(
+          `${TOOL_NAME} needs an agent context: skill providers register per preset scope, so an unscoped listing reports no skills at all`,
+        );
+      }
+      // The definition declares no parameters, and the host does not validate
+      // arguments centrally, so reject a foreign shape here instead of
+      // silently ignoring it.
+      if (
+        args !== undefined &&
+        (args === null || typeof args !== "object" || Array.isArray(args))
+      ) {
+        throw new Error(`${TOOL_NAME} takes no arguments; received ${JSON.stringify(args)}`);
+      }
+      // Resolve the agent's cwd: project-scoped skills are only visible for the
+      // workspace the catalog itself was built for.
+      const cwd = await ctx.workingDirectory.ensure(agent, exec.signal);
+      const snapshot = await ctx.skills.snapshot({ cwd, signal: exec.signal, scope: agent });
       return { complete: snapshot.complete, skills: indexEntries(snapshot.skills) };
     },
   };

@@ -180,7 +180,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 - 每条带 `state`：`resident`（有目录行，用 `skill` 工具加载）或 `on-demand`（无目录行，`read` 它给的 `path`）；
 - 无参数、只读；模型在目录里没有匹配时调一次即可，`skill-search` 就是这个调用的路由入口。
 - 随包的 `kagari-skills` provider 把两项调用开关都固定为 `true`，所以那个字段**只对文件系统 provider 的技能生效**，随包技能恒为常驻；
-- 工具落在 preset 作用域：每个用这个 preset 组合出来的 agent 各挂载一次，因此同一 preset 下的子会话也看得到，换别的 preset 的子会话看不到。
+- 工具落在 preset 层：一个 preset revision 只挂载一次，选中它的所有 agent（含继承同一 revision 的子会话）共享该层，各自按自己的 scope 与 cwd 取列表。
 
 工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件从自己的目录 import `@deepseek-ai/dsh-tools` 会 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），而声明依赖又会在 workspace 装一份别的版本贴在运行实例旁。
 

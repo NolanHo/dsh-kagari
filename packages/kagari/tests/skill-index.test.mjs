@@ -151,14 +151,28 @@ test("execute resolves the agent cwd and scope, then projects the snapshot", asy
   assert.equal(value.skills[0].name, "cloud");
 });
 
-test("a context without an agent still lists the global layer", async () => {
-  const signal = new AbortController().signal;
+test("an agent-less context fails loudly instead of reporting no skills", async () => {
   const ctx = fakeContext([summary({})]);
   const tool = createTool(ctx);
-  const value = await tool.execute({}, { signal });
-  assert.equal(ctx.seen.ensure, undefined);
-  assert.deepEqual(ctx.seen.options, { signal });
-  assert.equal(value.skills.length, 1);
+  await assert.rejects(
+    () => tool.execute({}, { signal: new AbortController().signal }),
+    /needs an agent context/,
+  );
+  assert.equal(ctx.seen.options, undefined, "no snapshot is taken without a scope");
+});
+
+test("arguments that are not an object are rejected", async () => {
+  const tool = createTool(fakeContext([summary({})]));
+  const exec = { agent: { id: "agent-1" }, signal: new AbortController().signal };
+  for (const args of ["x", null, [1], 7]) {
+    await assert.rejects(() => tool.execute(args, exec), /takes no arguments/);
+  }
+  await tool.execute({}, exec);
+});
+
+test("the count reads correctly for a single skill", () => {
+  const text = renderIndex({ complete: true, skills: indexEntries([summary({})]) });
+  assert.equal(text.split("\n")[0], "1 skill is visible to this session: 1 resident, 0 on demand.");
 });
 
 test("the bundle ships skill-search, and it routes through the tool", async () => {

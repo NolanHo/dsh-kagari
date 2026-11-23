@@ -31,3 +31,14 @@
 6. 子会话是否可见 `skill_index` 未核实。→ 查 `tools.register()` 的 scope 语义并写进 spec：preset 作用域、同 preset 子会话可见，标注「未做子会话实测」。
 
 另修一处自查：原注释说 import `@deepseek-ai/dsh-tools`「会装第二份」，实测是从插件目录 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），声明依赖才会有第二份——已按实测改写。
+
+## 2026-11-23 04:35 契约轴（换载体重派）归来
+
+`approve-with-fixes`，无 blocking。两条 should-fix 都成立，已改：
+
+1. **无 agent 分支静默答错**：本部署的 provider 全挂在 preset 层，无 scope 的 `snapshot()` 一条都读不到，会输出「0 个技能」——把错误答成空集。改成直接抛错，并删掉那条固化错误行为的测试（原 fake context 无条件返回技能，所以测试是绿的但事实是错的）。宿主有 `ToolContextUnavailableError`，本插件不 import（理由同 `defineTool`），用同义错误信息。
+2. **spec 把挂载机制写反**：不是「每个 agent 各挂载一次」，而是每个 preset revision 挂载一次、选中它的 agent 共享（反证：逐 agent 挂载会撞同名重复注册）。spec 与 README 都改写，并引宿主源码与宿主测试。
+
+低优先一条也修了：`defineTool` 会拒绝非对象参数，手写定义不会，于是补一行显式拒绝；顺带修了单条时的 "1 skills are"。`whenToUse` / `provider` / `resourceBase` 不进索引，作为接受的债写进 spec。
+
+审查者未能验证的项（如实记录）：全量 `just check`（约束禁止）、子会话实测、生产 GUI 工具列表、PTC `run_code` 路径。前两项我另跑/另证：`just check` 在 `d61cc36` 上全绿；子会话可见性只有源码与宿主测试证据。
