@@ -76,6 +76,7 @@ async fn a_flaky_read_reconnects_at_the_same_offset() {
             cwd: None,
             timeout_ms: Some(5_000),
             tmux: false,
+            pty: false,
             env: None,
         })
         .await

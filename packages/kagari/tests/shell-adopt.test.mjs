@@ -185,3 +185,24 @@ test("a controller that cannot list runs does not break the step", async () => {
   await assert.doesNotReject(() => h.step({ id: "agent-1" }));
   assert.equal(registry.started.length, 0);
 });
+
+test("an adopted run is addressable from job_input by its job id", async () => {
+  // The job id the registry hands out is not the run's name, so adoption has to
+  // record the mapping — otherwise a pty session that began in an earlier
+  // lifetime is readable but not writable.
+  const registry = jobs();
+  // A finished row settles at once, so the job leaves nothing polling.
+  const service = hosts({
+    rows: [row({ id: "run-pty-1", state: "exited", exitCode: 0 })],
+    reads: {
+      "run-pty-1": {
+        stdout: [{ settled: true, exitCode: 0 }],
+        stderr: [{ settled: true, exitCode: 0 }],
+      },
+    },
+  });
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+  const { runOf } = await import("../presets/kagari/plugins/lib/pty-runs.js");
+  assert.deepEqual(runOf("job-1"), { runId: "run-pty-1", host: "mint" });
+});

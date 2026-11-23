@@ -483,6 +483,87 @@ async fn dispatch(
                 }),
             )
         }
+        "supWrite" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let Some(sup) = config.sup.clone() else {
+                return error_reply(id, "sup", "host execution is not configured");
+            };
+            let run_id = envelope
+                .payload
+                .get("runId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if run_id.is_empty() {
+                return error_reply(id, "sup", "bad supWrite: runId is required");
+            }
+            let Some(data) = envelope.payload.get("data").and_then(Value::as_str) else {
+                return error_reply(id, "sup", "bad supWrite: data is required");
+            };
+            let bytes = match BASE64.decode(data) {
+                Ok(bytes) => bytes,
+                Err(error) => return error_reply(id, "sup", &format!("bad supWrite: {error}")),
+            };
+            let row = match store.sup_get(run_id) {
+                Ok(Some(row)) => row,
+                Ok(None) => return error_reply(id, "sup", "unknown runId"),
+                Err(error) => return error_reply(id, "store", &error),
+            };
+            let host = match host_from_row(&row) {
+                Ok(host) => host,
+                Err(error) => return error_reply(id, "sup", &error),
+            };
+            match sup.write(host.as_ref(), run_id, &bytes).await {
+                Ok(()) => reply(id, "supWrite", json!({ "written": bytes.len() })),
+                Err(failure) => sup_error_reply(id, failure),
+            }
+        }
+        "supResize" => {
+            let Some(store) = config.store.clone() else {
+                return error_reply(id, "store", "no history store is configured");
+            };
+            let Some(sup) = config.sup.clone() else {
+                return error_reply(id, "sup", "host execution is not configured");
+            };
+            let run_id = envelope
+                .payload
+                .get("runId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if run_id.is_empty() {
+                return error_reply(id, "sup", "bad supResize: runId is required");
+            }
+            let cols = envelope
+                .payload
+                .get("cols")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let rows = envelope
+                .payload
+                .get("rows")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if !(1..=u16::MAX as u64).contains(&cols) || !(1..=u16::MAX as u64).contains(&rows) {
+                return error_reply(id, "sup", "bad supResize: cols and rows are required");
+            }
+            let row = match store.sup_get(run_id) {
+                Ok(Some(row)) => row,
+                Ok(None) => return error_reply(id, "sup", "unknown runId"),
+                Err(error) => return error_reply(id, "store", &error),
+            };
+            let host = match host_from_row(&row) {
+                Ok(host) => host,
+                Err(error) => return error_reply(id, "sup", &error),
+            };
+            match sup
+                .resize(host.as_ref(), run_id, cols as u16, rows as u16)
+                .await
+            {
+                Ok(()) => reply(id, "supResize", json!({ "cols": cols, "rows": rows })),
+                Err(failure) => sup_error_reply(id, failure),
+            }
+        }
         "supList" => {
             let Some(store) = config.store.clone() else {
                 return error_reply(id, "store", "no history store is configured");

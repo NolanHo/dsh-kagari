@@ -308,3 +308,15 @@
      另有一个契约问题：pty 模式下 supervisor 会继承调用方的 stdout，`sup start` 的调用方（或测试的 `wait_with_output`）永远等不到 EOF。已把 supervisor 自己的 0/1/2 指向 `/dev/null`。
 - 证据（本机实跑）：`start --pty` → `write "ping"` → `read` 同时看到终端回显与程序输出（`ping` / `got: ping`）→ `kill` → `state=settled rc=signal:TERM`；`cargo test` 全绿（新增 2 条：pty 往返、无终端时 `write` 拒绝），`cargo fmt --check` 干净，`node tools/check-repo.mjs` 7 gates。
 - 尚未接线（下一增量）：shellout host 服务的 `supWrite`/`supResize`，以及 kagari 侧 `job_spawn` 的 `host` 参数与 `job_input` 的分派（本地 `ctx.subprocess`、远端 `sup write`），再加上 `kagari-shell-adopt` 对 pty run 的收养——那一步做完，「重启后还能接着打字」才真正闭环。
+
+## 2026-11-23 05:10 三步接线：supWrite/supResize → host 服务 → kagari 走 sup（PR #69）
+
+- 第 1 步（runner-rs）：`RunRequest` 加 `pty`，`launch` 在首位插 `--pty`；`SupService::write/resize` 复用 `invoke`（stdin 走 ssh/本地通道）；RPC 新增 `supWrite`（base64 载荷，`store.sup_get` → `host_from_row`，与 `supRead` 同一套解析）与 `supResize`。
+- 第 2 步（host 服务 + protocol）：`SupRunRequest.pty`；新增 `SupWriteRequest/Response`、`SupResizeRequest/Response`；`HostService.writeRun/resizeRun`。
+- 第 3 步（kagari）：
+  - `job_spawn` 加 `host` 参数；**有 shellout 就优先走 sup PTY run**（真终端、跨重启可写），没有则退回本地子进程（管道、无终端、随进程死）——两条通道都保留，因为组成可能没挂 shellout。
+  - `job_input` 分派：本地写 `handle.stdin`；否则 `writeRun`，`close` 在 pty 上变成 Ctrl-D 字节（关流会直接挂断终端，不是 EOF）。
+  - 新增 `plugins/lib/pty-runs.js`（job → run 映射），`kagari-shell-adopt` 收养 run 时登记，因此**重启后 `job_input` 仍能往同一个终端写字**。
+- 期间修掉一个自己的坑：`handles`/`runs` 是模块级状态，两个测试互相串（上一个用例的本地 job 让下一个用例走了错误分支）。已改为每次 `apply` 清空，并抽成共享映射模块。
+- 证据：kagari `node --test` 297 pass（新增 4 条：sup 通道 spawn、Ctrl-D、无 shellout 时 host 报错、本地回退；shell-adopt 新增映射用例）；`cargo test` 全绿（32+16+4+28+13）、`cargo fmt --check` 干净；shellout host `vitest` 15 pass；kagari `tsc` 干净；`check-repo` 7 gates。
+- 未验证（诚实标注）：真实远端 PTY 的端到端（需要目标机 + dsh-shellout 重启后），以及「重启后 `job_input` 继续写」的实机验证——本轮只有单测与新代码路径。

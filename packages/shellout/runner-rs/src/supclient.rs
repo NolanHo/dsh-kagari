@@ -73,6 +73,10 @@ pub struct RunRequest {
     /// Use the tmux carrier instead of `sup`.
     #[serde(default)]
     pub tmux: bool,
+    /// Start the command on a terminal instead of pipes, so `write` can reach
+    /// it after the start call returns.
+    #[serde(default)]
+    pub pty: bool,
     /// Additional environment entries for the command, applied after the
     /// supervisor's fixed baseline. Empty for remote hosts unless requested.
     #[serde(default)]
@@ -303,6 +307,7 @@ impl SupService {
                 &script,
                 &args,
                 &environment,
+                request.pty,
             )
             .await
         };
@@ -334,6 +339,7 @@ impl SupService {
                         &script,
                         &args,
                         &environment,
+                        request.pty,
                     )
                     .await
                 };
@@ -553,6 +559,54 @@ impl SupService {
                 .await?;
         }
         Ok(true)
+    }
+
+    /// Push bytes into a pty run's control channel.
+    ///
+    /// The run itself holds the channel open, so a caller that disconnects does
+    /// not end the program's input: every write is just a burst of bytes.
+    ///
+    /// @param host - remote target; absent means the local root.
+    /// @param name - run name (`runId`).
+    /// @param data - bytes to deliver.
+    pub async fn write(&self, host: Option<&Host>, name: &str, data: &[u8]) -> Result<(), Failure> {
+        let output = self
+            .invoke(host, &["write", name], Some(data), CONTROL_TIMEOUT)
+            .await?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(Failure::new(
+            "write",
+            stderr_text(&output.stderr).unwrap_or_else(|| "the run refused the input".into()),
+        ))
+    }
+
+    /// Record a terminal size the run's supervisor applies.
+    ///
+    /// @param host - remote target; absent means the local root.
+    /// @param name - run name (`runId`).
+    /// @param cols - terminal columns.
+    /// @param rows - terminal rows.
+    pub async fn resize(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), Failure> {
+        let cols = cols.to_string();
+        let rows = rows.to_string();
+        let output = self
+            .invoke(host, &["resize", name, &cols, &rows], None, CONTROL_TIMEOUT)
+            .await?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(Failure::new(
+            "resize",
+            stderr_text(&output.stderr).unwrap_or_else(|| "the run refused the size".into()),
+        ))
     }
 
     /// Prove the carrier exists before touching a session. Returns the parsed
@@ -844,14 +898,18 @@ impl SupService {
         script: &str,
         args: &[String],
         environment: &BTreeMap<String, String>,
+        pty: bool,
     ) -> Result<(), Failure> {
         let deadline = timeout_ms.to_string();
-        let mut words = vec![
-            "start".to_string(),
-            name.to_string(),
-            cwd_expression(host, cwd),
-            deadline,
-        ];
+        let mut words = Vec::new();
+        words.push("start".to_string());
+        if pty {
+            // `--pty` leads: everything after the job name belongs to the command.
+            words.push("--pty".to_string());
+        }
+        words.push(name.to_string());
+        words.push(cwd_expression(host, cwd));
+        words.push(deadline);
         words.extend(args.iter().cloned());
         let word_refs: Vec<&str> = words.iter().map(String::as_str).collect();
         let payload = versioned_stdin(script, environment);
