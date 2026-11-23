@@ -230,3 +230,16 @@ Error: hosts.startRun is not a function
 结论收窄：**入口根本没被调用**，不是 handler 里的判断写错。stalled 策略在同一次 tick 里正常工作，所以外层定时器是活的，缺的是"这个插件怎么知道有作业"这一环——要么 `ctx.jobs.list()` 在 preset 平面返回空，要么 `ctx.agents.list()` 看不到本会话的 agent。下一步该查的是 preset 插件拿到的 ctx 在 agent 平面能看到哪些服务，而不是继续在 handler 里加分支。
 
 两次改动都保留（防御式、有单测），E2E 用例继续标 `expectedFailure` / `KNOWN`。
+
+## 2026-11-23 11:20 · 撤回一个误报：job-watchdog 一直是对的，是我的断言读错了记录类型
+
+前面几条把 `kagari-job-watchdog` 判成"live 会话里不发通知"，并据此在插件里加了 `adopt()` / `adoptVisible()`。这一轮用三处日志埋点把链路走完，结论反过来了：
+
+- `tools/post-execute` **是会触发的**（埋点每次都打印，`bash`、`job_output` 都过）；
+- 注册事件也是会到的（`policies` 从 0 变 1、变 2）；
+- 通知**确实发出去了**——它落在 `agent/inbox/spliced` 的插入消息里（`target: next-step`），随后以 `user/message` 出现；我却一直在 `agent/inbox/inserted` 里找，所以永远找不到；
+- 另一处是我自己把时间卡死了：作业 45 秒、`deadlineMs` 40 秒、tick 15 秒，超期那一 tick 到来时作业刚好已经 settle，策略在 settle 分支就被删掉了。把作业拉长到 55 秒之后，`running: 40223ms (expected 40s)` 的通知稳定出现。
+
+处理：三处埋点已删，为"修"而加的 `adopt()`/`adoptVisible()` 与配套单测一并 `git checkout` 回滚，**产品代码与本轮开始时一致**；只保留用例侧的修正（读 spliced、作业时长跨过 deadline）。用例现在稳定通过。
+
+教训：**断言的记录类型要先用一次真实产出核对**。"没找到"必须先排除"找错地方了"，再谈产品缺陷——这一条和前面"用端口核对实例身份"是同一类错误：把载具的盲点当成被测对象的缺陷。

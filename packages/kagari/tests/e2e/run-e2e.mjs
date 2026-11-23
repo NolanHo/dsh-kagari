@@ -107,17 +107,17 @@ async function runOnce(testCase) {
   } catch (error) {
     row.error = String(error).slice(0, 400);
   }
+  row.consoleErrors = [...new Set(app.consoleErrors)].slice(0, 10);
+  row.httpFailures = [...new Set(app.httpFailures)].slice(0, 10);
+  await app.browser.close().catch(() => {});
+  row.durationMs = Date.now() - startedAt;
+  row.ok = row.error === undefined && row.checks.every(([, passed]) => passed === true);
   // A case can declare a known gap; it is reported as KNOWN and kept out of the
   // pass/fail totals so it neither hides a regression nor blocks the run.
   if (testCase.expectedFailure !== undefined && row.ok !== true) {
     row.known = testCase.expectedFailure;
     row.ok = true;
   }
-  row.consoleErrors = [...new Set(app.consoleErrors)].slice(0, 10);
-  row.httpFailures = [...new Set(app.httpFailures)].slice(0, 10);
-  await app.browser.close().catch(() => {});
-  row.durationMs = Date.now() - startedAt;
-  row.ok = row.error === undefined && row.checks.every(([, passed]) => passed === true);
   return row;
 }
 

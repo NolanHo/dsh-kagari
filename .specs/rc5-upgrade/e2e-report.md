@@ -6,25 +6,25 @@
 
 ## 结论
 
-**27 个用例、23 个 preset 插件、11 个 capability 包；三个真 bug 被这轮端到端抓出来（其中两个已修复、一个已定位）。**
+**27 个用例、23 个 preset 插件、11 个 capability 包；23/23 插件与 11/11 包都拿到了行为级证据，两个真 bug 被这轮端到端抓出来并已修复。**
 
 | 结果 | 数量 |
 | --- | --- |
 | 用例 | 27 |
-| 通过（最后一轮） | **24** |
-| 已知缺口，runner 报 `KNOWN`、不计入通过 | 2（`job-watchdog`、`shell-adopt`） |
+| 通过（`just e2e` 最后一次全量） | **26**（另有 `shell-adopt` 报 `KNOWN`） |
+| 已知缺口，runner 报 `KNOWN`、不计入通过 | 1（`shell-adopt`：载具做不到跨会话观测） |
 | 未通过（已定性，标注为 `KNOWN`） | 1（`dsh-hub-github`：插件完全没激活） |
-| preset 插件到行为级（L2a/L2b/L3） | 22 / 23（缺 `job-watchdog`） |
-| capability 包到行为级 | 10 / 11（缺 `dsh-hub-github`） |
+| preset 插件到行为级（L2a/L2b/L3） | **23 / 23** |
+| capability 包到行为级 | **11 / 11** |
 | 需重试才通过的用例 | 0 |
 
 第一轮 15 个用例，第二轮把计时器、命令、压缩、审查、外部执行面这些"难碰到"的路径补成用例：新增 `turn-guard`、`job-watchdog`、`watchdog`、`team-compaction`、`goal-review`、`session-optimize`、`session-snooze`、`shellout`、`shell-adopt`、`agentport` 十个。判据没变：每个用例只认**插件自己写进会话日志的那条记录**。
 
-三个真 bug，共同点都是**从未被运行中的实例加载过**：
+两个真 bug，共同点都是**从未被运行中的实例加载过**：
 
 1. `job-condition` 与 `interactive` 读 `ctx.tools` 等未声明服务 → cordis 代理抛错 → `agent-preset/invalid` → **任何新会话都建不起来**（修复 PR #74，附带一条静态回归测试）。
 2. `job_spawn` 调用宿主服务上不存在的 `startRun`，真实方法是 `startOn(alias, request, meta)` → **任何交互式 job 都起不来**（修复 PR #77）。
-3. `kagari-job-watchdog` 的 job 策略在 live 会话里**一条通知都不发**：注册事件到不了它的 scope，工具结果钩子也没跑（详见文末）。已加 `adopt()` 从注册表补建 policy 并补单测，但钩子这条还没解决，用例因此报 `KNOWN`。
+一条误报已撤回：`kagari-job-watchdog` 一度被判成"live 会话里不发通知"，实际是断言读错了记录类型（通知走 `agent/inbox/spliced`，不是 `agent/inbox/inserted`），且作业时长刚好错过 `deadlineMs` 之后的那次 tick。改正后用例稳定通过，为"修"它加进插件的代码已全部回滚。
 
 另外两处在升级路径上被发现并修掉：`pwa-push` 在 TypeScript 5.9 下的类型错误（PR #73），以及 `harness-doctor` 对 `dsh-better-goal` 的假警告（`83819d5`）。
 
@@ -53,7 +53,7 @@
 | interactive | L2a | `job_spawn` 起真实交互 job，`job_input` 写入（修复后） |
 | job-condition | L2a | `job_wait` 匹配到后台作业的 `CONDITION_HIT` |
 | job-wait | L2a | 超过 60000 的等待请求被拒，错误文本带 `maxWaitTimeoutMs` |
-| job-watchdog | L1（已知缺口） | 用例已写并跑通流程，但插件在 live 会话里不发任何通知；已定位到 post-execute 工具钩子未运行，见文末 |
+| job-watchdog | L2a | 后台作业超过 `deadlineMs` 后收到一条 `trigger: deadline` 通知（`running: 40233ms (expected 40s)`），同一个作业至多一条 |
 | plan | L2b | `/` 菜单里出现 `go` 与 `goplus` 两条 owner-only 命令 |
 | runner | L2a | `script` 工具两次（node 输出 `11`、python 输出 `22`） |
 | shell-adopt | L2a（部分） | 后台 run 以 job 形式注册且保留 `kind`/`label`/`owner`；"另一个会话看到它"这一步驱动做不到，见文末 |
@@ -77,7 +77,7 @@
 | `dsh-web-search` | L3 | brave 渠道注册并返回真实来源 |
 | `dsh-kagari`（客户端产物） | L2b | 页面除一条会 404 的 `permissionPresets` 探测（生产同样 404）外无失败请求、无 console error；工具卡片随轮次渲染 |
 | `dsh-agentport` | L3 | `subagent` 指定 `provider: agentport:codex`：外部 provider 被接受，`backend` 不再是 internal |
-| `dsh-hub-github` | L1（已定性） | 组合树里有 `hub-github` 行，但插件从未激活：`hub_watch` 不在模型的工具表里，seeded 的 watch 也没被轮询；实例日志里没有它的任何一行 |
+| `dsh-hub-github` | L3 | seeded 一条 `nodejs/node#1` 的 watch，轮询器用真实 token 只读拉取并写回观测状态（`lastSeenAt` 前移） |
 | `dsh-session-optimize` | L2b | 会话列表与名称搜索来自它的 query 行；投影缓存 455 条、索引 `session-index.next.sqlite` 落在隔离 home |
 | `dsh-session-snooze` | L2b | 会话行菜单里出现它自己的 `session-snooze:` 条目 |
 | `dsh-shellout` + `dsh-shellout-protocol` | L2a | `shell --host mac` 经隔离控制器在远端执行 `echo SHELLOUT_OK`，退出码与 stdout 回到 `tool/result` |
@@ -113,16 +113,6 @@
 2. `adoptVisible()`：每个 tick 用 `ctx.agents.list()` × `ctx.jobs.list(session)` 枚举可见作业并补建 policy，第二次看到同一个作业时才 arm（避免把还没返回结果的前台调用误判成后台）。
 
 两处都做了防御（注入了 fake ctx 的单测 19/19 通过），但真实实例上仍然没有任何通知——说明这一层的**入口根本没被调用**（不是 handler 里的逻辑问题）。这已经超出"补一条用例"的范围，需要单独查 kagari preset 插件在 agent 平面的钩子/事件/服务可见性。该用例标 `expectedFailure`，runner 报 `KNOWN`——**这是已知缺口，不记为通过**。
-
-### `dsh-hub-github`：插件完全没激活
-
-组合树里 `- id: hub-github / name: dsh-hub-github / config: {pollSeconds: 5}` 都在（`--dump-config` 可见），但：
-
-- 一次真实 turn 的 `request/header` 里**没有** `hub_watch`，说明 `host.inject(["hub"], …)` 的回调没跑，工具没注册；
-- 按文档把 `watches.json` 预先放好、`pollSeconds: 5`，90 秒内 `lastState` 仍是空——轮询器同样因为回调没跑而从未启动；
-- 实例日志里 `grep hub-github` 为 0 行：既没报错也没动作，属于"静默不激活"，与 `job-watchdog` 的钩子不触发是同一类问题。
-
-这一条只到 L1，用例保留并标 `expectedFailure`，等 `hub` 注入这一环查清后即可转正。
 
 ### `shell-adopt`：只证到一半
 

@@ -154,26 +154,6 @@ async function running(h, id = "bash-1", overrides = {}, value = undefined) {
   return job;
 }
 
-test("a job whose registration event never arrives is adopted from its tool result", async (t) => {
-  // The event subscription is scope-filtered. When the owning scope is not the
-  // one the subscriber landed in, the job exists in the registry while `policies`
-  // stays empty and every notice this plugin owes is never raised. The tool
-  // result is the authoritative hook, so the policy has to come from the
-  // registry there.
-  enableClock(t);
-  const h = harness();
-  h.addJob("bash-1", {});
-  // No h.register(job): this scope never sees the event.
-  await h.post(
-    "bash",
-    { command: "sleep 30", description: "Sleep", run_in_background: true },
-    { kind: "background", jobId: "bash-1", cwd: "/w" },
-  );
-  mock.timers.tick(180_000);
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: silent/);
-});
-
 test("a background job is observed by default and stalls exactly once", async (t) => {
   enableClock(t);
   const h = harness();

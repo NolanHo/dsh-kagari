@@ -396,37 +396,10 @@ export function apply(ctx, config = {}) {
   };
 
   /** Arm a policy whose creating call has returned the job id. */
-
-  /**
-   * Adopt a job the registry never announced inside this scope.
-   *
-   * The event subscription is scope-filtered, and in a scheduler preset the agent
-   * that owns the job is not always the scope the subscriber landed in: the job
-   * then exists in the registry while `policies` stays empty, and every notice
-   * this plugin owes is silently never raised. The tool result carries the job id,
-   * so the registry — not the event — is the authoritative source here.
-   * @param jobId - job identity taken from a tool result.
-   * @returns the existing or newly adopted policy, or undefined when unknown.
-   */
-  const adopt = (jobId) => {
-    const known = policies.get(jobId);
-    if (known !== undefined) return known;
-    let job;
-    try {
-      job = ctx.jobs.get(jobId, undefined);
-    } catch {
-      return undefined;
-    }
-    if (job === undefined || job.owner === undefined) return undefined;
-    const policy = createPolicy(job, job.owner, false);
-    policies.set(jobId, policy);
-    return policy;
-  };
-
   const onBashResult = (value, args) => {
     if (value === null || typeof value !== "object" || typeof value.jobId !== "string")
       return undefined;
-    const policy = adopt(value.jobId);
+    const policy = policies.get(value.jobId);
     if (policy === undefined) return undefined;
     if (value.kind === "held") return applyHeldExpect(value.jobId, args?.expect);
     policy.armed = true;
@@ -449,7 +422,7 @@ export function apply(ctx, config = {}) {
     if (value === null || typeof value !== "object") return;
     const job = value.job;
     if (job === null || typeof job !== "object" || typeof job.id !== "string") return;
-    const policy = adopt(job.id);
+    const policy = policies.get(job.id);
     if (policy === undefined) return;
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
@@ -467,7 +440,7 @@ export function apply(ctx, config = {}) {
   const onBypass = (value) => {
     if (value === null || typeof value !== "object" || value.accepted !== true) return;
     if (typeof value.jobId !== "string") return;
-    const policy = adopt(value.jobId);
+    const policy = policies.get(value.jobId);
     if (policy === undefined) return;
     policy.armed = true;
     skipBacklog(policy);
@@ -604,61 +577,8 @@ export function apply(ctx, config = {}) {
     "kagari-watchdog:job.pre-step",
   );
 
-  /**
-   * Adopt jobs the registry knows about but this plugin never heard of.
-   *
-   * The registration event is scope-filtered and the tool-result hook is not
-   * guaranteed to run for a preset plugin, so `policies` can stay empty while the
-   * agent owns live jobs — every notice this plugin owes would then never be
-   * raised. The registry is the authoritative source, and `ctx.jobs.list(session)`
-   * is the read the host exposes for exactly this.
-   *
-   * Arming waits for a second sighting: a foreground call whose result has not
-   * returned yet is indistinguishable from a background one here, and that result
-   * is its own delivery.
-   */
-  const adoptVisible = () => {
-    let agents = [];
-    try {
-      agents = ctx.agents.list() ?? [];
-    } catch {
-      return;
-    }
-    for (const agent of agents) {
-      const sessionId = agent?.session?.id;
-      if (sessionId === undefined) continue;
-      let visible;
-      try {
-        visible = ctx.jobs.list(sessionId);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(visible)) continue;
-      for (const job of visible) {
-        if (job?.id === undefined || job.owner === undefined) continue;
-        const known = policies.get(job.id);
-        if (known === undefined) {
-          const policy = createPolicy(job, job.owner, false);
-          policy.seenTicks = 0;
-          policies.set(job.id, policy);
-          continue;
-        }
-        if (known.armed !== true) {
-          known.seenTicks = (known.seenTicks ?? 0) + 1;
-          if (known.seenTicks >= 2) known.armed = true;
-        }
-      }
-    }
-  };
-
   const check = () => {
     const now = Date.now();
-    try {
-      adoptVisible();
-    } catch {
-      // Adoption is opportunistic; a registry shape change must not stop the
-      // policies that are already tracked.
-    }
     for (const policy of policies.values()) {
       let job;
       try {
