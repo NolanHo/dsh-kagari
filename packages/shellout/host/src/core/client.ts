@@ -95,7 +95,7 @@ function transportOf(options: ClientOptions): TransportOptions {
   return { kind: "socket", path: options.socketPath };
 }
 
-/** One outstanding request, including the optional local deadline. */
+/** One outstanding request's completion callbacks. */
 interface PendingRequest {
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: Error) => void;
