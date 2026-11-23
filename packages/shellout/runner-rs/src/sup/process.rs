@@ -139,7 +139,7 @@ pub fn alive(pid: libc::pid_t, expected: Option<u64>) -> bool {
 }
 
 /// Format a waitpid status as `<code>` or `signal:<NAME>`.
-fn status_text(status: libc::c_int) -> String {
+pub fn status_text(status: libc::c_int) -> String {
     if libc::WIFEXITED(status) {
         libc::WEXITSTATUS(status).to_string()
     } else if libc::WIFSIGNALED(status) {
@@ -467,6 +467,7 @@ pub unsafe fn run_supervisor(
     spec: &ExecSpec,
     environment: &[(CString, CString)],
     deadline_ms: u64,
+    pty: bool,
     ready: RawFd,
     exec_read: RawFd,
     exec_write: RawFd,
@@ -494,6 +495,36 @@ pub unsafe fn run_supervisor(
         }
     }
 
+    // A pty run gets a terminal on 0/1/2 instead of the three files. The slave
+    // is duplicated in the *child* only: a supervisor that also pointed its own
+    // stdio at the slave would keep the terminal alive after the command exits,
+    // and the drain read would block forever instead of reporting EIO.
+    let mut pty_master: Option<RawFd> = None;
+    let mut pty_slave: Option<RawFd> = None;
+    if pty {
+        if let Err(err) = crate::sup::pty::create_control(jobdir) {
+            report_failure(
+                jobdir,
+                ready,
+                &format!("phase: start, error: cannot create control channel: {err}"),
+            );
+        }
+        match crate::sup::pty::open_pair(
+            crate::sup::pty::DEFAULT_COLS,
+            crate::sup::pty::DEFAULT_ROWS,
+        ) {
+            Ok((master, slave)) => {
+                pty_master = Some(master);
+                pty_slave = Some(slave);
+            }
+            Err(err) => report_failure(
+                jobdir,
+                ready,
+                &format!("phase: start, error: cannot allocate a terminal: {err}"),
+            ),
+        }
+    }
+
     let stdin = open_stdin(jobdir);
     let stdout = open_append(&jobdir.join("stdout"));
     let stderr = open_append(&jobdir.join("stderr"));
@@ -512,10 +543,30 @@ pub unsafe fn run_supervisor(
     let stderr_fd = stderr.into_raw_fd();
     // Redirection must be complete before the parent is told `started`;
     // otherwise the supervisor would hold the ssh channel's stdout open.
+    // A pty run already holds the terminal on 0/1/2; its files are only
+    // opened so a failed allocation still leaves them behind for diagnosis.
+    // A pty run must not keep the caller's streams: the supervisor outlives
+    // `start`, so an inherited stdout would hold the caller's pipe open and
+    // `wait_with_output` (or a pipe-reading transport) would never see EOF.
+    // Point them at /dev/null; the command gets the terminal instead.
     let redirect = (|| -> io::Result<()> {
-        dup2_checked(stdin_fd, 0)?;
-        dup2_checked(stdout_fd, 1)?;
-        dup2_checked(stderr_fd, 2)?;
+        if pty_master.is_none() {
+            dup2_checked(stdin_fd, 0)?;
+            dup2_checked(stdout_fd, 1)?;
+            dup2_checked(stderr_fd, 2)?;
+        } else {
+            let null = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/null")?;
+            let null_fd = null.into_raw_fd();
+            dup2_checked(null_fd, 0)?;
+            dup2_checked(null_fd, 1)?;
+            dup2_checked(null_fd, 2)?;
+            if null_fd > 2 {
+                close_fd(null_fd);
+            }
+        }
         Ok(())
     })();
     for fd in [stdin_fd, stdout_fd, stderr_fd] {
@@ -547,6 +598,20 @@ pub unsafe fn run_supervisor(
             libc::signal(libc::SIGHUP, libc::SIG_DFL);
             close_fd(exec_read);
             close_fd(ready);
+            if let Some(slave) = pty_slave {
+                if let Some(master) = pty_master {
+                    close_fd(master);
+                }
+                if dup2_checked(slave, 0).is_err()
+                    || dup2_checked(slave, 1).is_err()
+                    || dup2_checked(slave, 2).is_err()
+                {
+                    libc::_exit(127);
+                }
+                if slave > 2 {
+                    close_fd(slave);
+                }
+            }
             baseline_environment(name);
             apply_environment(environment);
             exec_command(spec, exec_write);
@@ -554,6 +619,9 @@ pub unsafe fn run_supervisor(
     }
 
     // Supervisor.
+    if let Some(slave) = pty_slave {
+        close_fd(slave);
+    }
     close_fd(exec_write);
     let failure = unsafe { read_fd_to_end(exec_read) };
     close_fd(exec_read);
@@ -578,6 +646,9 @@ pub unsafe fn run_supervisor(
         close_fd(ready);
     }
 
+    if let Some(master) = pty_master {
+        unsafe { crate::sup::pty::supervise(jobdir, name, pid, deadline_ms, master) }
+    }
     supervise(jobdir, name, pid, deadline_ms)
 }
 
@@ -694,7 +765,7 @@ pub fn terminate_survivors(name: &str) {
 /// Signal the job's process group, falling back to the leader pid when
 /// `setpgid` did not take effect.  The fallback matters: a missed group lead
 /// would otherwise make the deadline timer unable to kill anything.
-fn signal_job(pid: libc::pid_t, signal: libc::c_int) {
+pub fn signal_job(pid: libc::pid_t, signal: libc::c_int) {
     let group = unsafe { libc::kill(-pid, signal) };
     if group != 0 {
         unsafe {
