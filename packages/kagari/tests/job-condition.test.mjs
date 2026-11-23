@@ -103,7 +103,7 @@ test("match and timeout inputs are validated", () => {
   assert.throws(() => compileMatch({ pattern: "(" }), /invalid pattern/);
   assert.equal(resolveTimeout(undefined), 120_000);
   assert.equal(resolveTimeout(10), 1_000);
-  assert.equal(resolveTimeout(9_999_999), 600_000);
+  assert.equal(resolveTimeout(9_999_999), 300_000);
   assert.equal(resolveTimeout(Number.NaN), 120_000);
 });
 

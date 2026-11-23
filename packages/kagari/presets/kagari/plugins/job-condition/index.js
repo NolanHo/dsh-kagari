@@ -24,8 +24,14 @@ export const name = "kagari-job-condition";
 
 export const inject = ["jobs"];
 
-/** Longest single wait; a longer rendezvous belongs to the scheduler. */
-const MAX_TIMEOUT_MS = 600_000;
+/**
+ * Longest single wait.
+ *
+ * Five minutes: a conditional wait is a rendezvous with a producer, not an
+ * observation window, and the job keeps running either way — the caller can
+ * wait again. A longer single wait only hides a producer that is never coming.
+ */
+const MAX_TIMEOUT_MS = 300_000;
 /** Floor keeps a typo from becoming a busy loop against the ring. */
 const MIN_TIMEOUT_MS = 1_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -89,7 +95,7 @@ export function apply(ctx) {
     // 它结算了而没匹配上，这个调用立刻返回；shell 里的 `while … sleep` 永远
     // 不知道生产者已经死了，只会把自己的 timeout 睡满。
     description:
-      'Wait for a background job\'s output to match a literal or pattern, or for the job to finish. A job that settles without a match returns at once with state "settled" — the fail-fast a `timeout … while … sleep` loop cannot have, because a shell loop cannot see that the producer died. `timeout_ms` bounds the wait (default 120000, max 600000).',
+      'Wait for a background job\'s output to match a literal or pattern, or for the job to finish. A job that settles without a match returns at once with state "settled" — the fail-fast a `timeout … while … sleep` loop cannot have, because a shell loop cannot see that the producer died. `timeout_ms` bounds the wait (default 120000, max 300000).',
     parameters: {
       type: "object",
       properties: {
@@ -113,7 +119,7 @@ export function apply(ctx) {
         timeout_ms: {
           type: "integer",
           description:
-            "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 600000 (ten minutes).",
+            "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 300000 (five minutes).",
         },
       },
       required: ["job_id"],
