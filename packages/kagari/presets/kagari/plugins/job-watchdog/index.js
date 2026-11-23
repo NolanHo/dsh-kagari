@@ -8,12 +8,16 @@
  * lifetime on the `bash` call itself, but there is no separate model-facing
  * watchdog override: explicit external pushes belong to the scheduler.
  *
- * Triggers:
- * - output: unread chars/lines threshold, or a keyword match;
- * - stalled: `now - lastActivityAt >= quietMs`;
- * - overdue: `now - startedAt >= durationMs`;
- * The host's own completion notice owns settlement; this watchdog handles
- * stalled/overdue/content reminders only.
+ * Two facts, each once per job until its condition changes:
+ * - `silent`: `now - lastActivityAt >= quietMs` — the producer went quiet;
+ * - `deadline`: `now - startedAt >= durationMs` — it outlived the expectation.
+ *
+ * Nothing periodic, and nothing about results: the host's completion notice
+ * owns those, and it already wakes an idle parent. Codex's `exec_command`
+ * never narrates a running command (it hands back a session id and the model
+ * decides when to look), and omp delivers a background job's *result* as a new
+ * turn rather than pushing its status. A timer that repeats "still running"
+ * is noise in both designs, so it is not here either.
  *
  * Each alert type is one-shot per job until its condition changes (W14): new
  * output, a read, or an extended duration re-arms it. There is no cooldown.
@@ -37,23 +41,18 @@ const MAX_QUIET_MS = WATCHDOG_MAX_GAP_MS;
 const MIN_DURATION_MS = 10_000;
 /** First look is never later than this, whatever the declared expectation. */
 const INITIAL_DURATION_MAX_MS = WATCHDOG_MAX_GAP_MS;
-/** Attention floor: no single expectation may exceed this, and no job may go this long unnoticed. */
 const MAX_DURATION_MS = WATCHDOG_MAX_GAP_MS;
-const MIN_ATTENTION_FLOOR_MS = 60 * 1000;
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
 
 const DEFAULTS = {
   enabled: true,
   // Content thresholds are OFF unless a caller asks for them: a job that pings
-  // the model every 300 characters is noise. Stall, overdue and the attention
-  // floor are what makes a forgotten job visible.
+  // the model every 300 characters is noise. Silence and overrun are the two
+  // facts that make a forgotten job visible.
   minChars: Number.POSITIVE_INFINITY,
   minLines: Number.POSITIVE_INFINITY,
   quietMs: 180_000,
   deadlineMs: 600_000,
-  uncollectedGraceMs: 300_000,
-  progressFloorMs: 600_000,
-  attentionFloorMs: 600_000,
   wakeBudget: 5,
 };
 
@@ -168,20 +167,6 @@ function buildNotice(policy, job, trigger) {
       `running: ${formatDuration(now - policy.startedAt)} (expected ${formatDuration(policy.durationMs)})`,
     );
   }
-  if (trigger === "progress") {
-    lines.push(`progress: ${formatDuration(now - policy.startedAt)} elapsed, still producing`);
-  }
-  if (trigger === "uncollected") {
-    lines.push(
-      `settled: ${formatDuration(now - (policy.settledAt ?? now))} ago and never read`,
-      "read it once with job_output, or ignore it — this is the last notice for this job",
-    );
-  }
-  if (trigger === "attention floor") {
-    lines.push(
-      `unattended: ${formatDuration(now - policy.lastAttentionAt)} (floor ${formatDuration(policy.attentionFloorMs)})`,
-    );
-  }
   lines.push(`unread: ${policy.unreadChars} chars / ${policy.unreadLines} lines`);
   if (job.detail !== undefined) lines.push(`detail: ${job.detail}`);
   if (policy.tail !== "") lines.push("", bound(policy.tail));
@@ -211,29 +196,11 @@ export function apply(ctx, config = {}) {
     ...config,
     quietMs: settingMs(config.quietMs, DEFAULTS.quietMs, MIN_QUIET_MS, MAX_QUIET_MS),
     durationMs: settingMs(config.durationMs, DEFAULTS.durationMs, MIN_DURATION_MS, MAX_DURATION_MS),
-    attentionFloorMs: settingMs(
-      config.attentionFloorMs,
-      DEFAULTS.attentionFloorMs,
-      MIN_ATTENTION_FLOOR_MS,
-      MAX_DURATION_MS,
-    ),
   };
   // The deployment can still violate the pair; keep the invariant.
   settings.durationMs = settingMs(
     config.deadlineMs ?? config.durationMs,
     DEFAULTS.deadlineMs,
-    MIN_DURATION_MS,
-    MAX_DURATION_MS,
-  );
-  settings.uncollectedGraceMs = settingMs(
-    config.uncollectedGraceMs,
-    DEFAULTS.uncollectedGraceMs,
-    MIN_DURATION_MS,
-    MAX_DURATION_MS,
-  );
-  settings.progressFloorMs = settingMs(
-    config.progressFloorMs,
-    DEFAULTS.progressFloorMs,
     MIN_DURATION_MS,
     MAX_DURATION_MS,
   );
@@ -262,6 +229,7 @@ export function apply(ctx, config = {}) {
       // line "still quiet for 3 minutes" would be false. Mark the fact and
       // re-derive it at the next step boundary instead.
       policy.refreshOnStep = true;
+      policy.refreshTrigger = trigger;
       return false;
     }
     policy.pendingNoticeId = notice.id;
@@ -298,12 +266,9 @@ export function apply(ctx, config = {}) {
       durationMs: settings.durationMs,
       startedAt: job.startedAt,
       lastActivityAt: Date.now(),
-      lastAttentionAt: Date.now(),
-      lastProgressAt: Date.now(),
       settledAt: undefined,
       collected: false,
       status: "running",
-      attentionFloorMs: settings.attentionFloorMs,
       unreadChars: 0,
       unreadLines: 0,
       tail: "",
@@ -311,7 +276,8 @@ export function apply(ctx, config = {}) {
       pendingNoticeId: undefined,
       pendingNoticeTarget: undefined,
       refreshOnStep: false,
-      announced: { silent: false, deadline: false, uncollected: false },
+      refreshTrigger: undefined,
+      announced: { silent: false, deadline: false },
       // A bash job's tool result delivers its output until the call returns;
       // post-execute re-arms it (background) or re-arms and clears (promoted).
       armed: job.kind !== "bash",
@@ -481,7 +447,7 @@ export function apply(ctx, config = {}) {
     policy.startedAt = Date.now();
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
-    policy.announced = { silent: false, deadline: false, uncollected: false };
+    policy.announced = { silent: false, deadline: false };
     policy.pendingNoticeId = undefined;
     policy.pendingNoticeTarget = undefined;
   };
@@ -598,10 +564,10 @@ export function apply(ctx, config = {}) {
           } catch {
             continue;
           }
-          // Only a live, still-unattended job earns a line. A settled one is the
-          // host's completion notice, or the uncollected pass below.
+          // Only a live job earns a line; a settled one already has the host's
+          // completion notice.
           if (job.status !== "running" && job.status !== "stopping") continue;
-          messages.push(buildNotice(policy, job, "attention floor"));
+          messages.push(buildNotice(policy, job, policy.refreshTrigger ?? "silent"));
           policy.lastAttentionAt = Date.now();
           policy.wakes += 1;
         }
@@ -623,17 +589,11 @@ export function apply(ctx, config = {}) {
         continue;
       }
       if (job.status !== "running" && job.status !== "stopping") {
-        // Settled. The host delivers the completion; the one thing it cannot
-        // know is whether anyone ever looked, so report an unread result once.
-        if (policy.collected || policy.announced.uncollected) {
-          policies.delete(policy.jobId);
-          continue;
-        }
-        const settledAt = policy.settledAt ?? now;
-        if (now - settledAt >= settings.uncollectedGraceMs) {
-          if (deliver(policy, job, "uncollected")) policy.announced.uncollected = true;
-          policies.delete(policy.jobId);
-        }
+        // Settled: the host's completion notice is the delivery. Pushing a
+        // second "you never read it" notice would be a nag about a fact the
+        // model already received (omp delivers the result as the new turn and
+        // stops there), so the policy simply ends here.
+        policies.delete(policy.jobId);
         continue;
       }
       if (policy.settledAt !== undefined) {
@@ -649,24 +609,8 @@ export function apply(ctx, config = {}) {
         if (deliver(policy, job, "deadline")) policy.announced.deadline = true;
         continue;
       }
-      // Progress before silence: both clocks can expire on the same tick, and
-      // "still producing after 10 minutes" is the more useful fact than "quiet
-      // for the last few minutes" when output did arrive.
-      if (
-        policy.lastActivityAt > policy.lastProgressAt &&
-        now - policy.lastProgressAt >= settings.progressFloorMs
-      ) {
-        if (deliver(policy, job, "progress")) policy.lastProgressAt = now;
-        continue;
-      }
       if (now - policy.lastActivityAt >= policy.quietMs && !policy.announced.silent) {
         if (deliver(policy, job, "silent")) policy.announced.silent = true;
-        continue;
-      }
-      // Attention floor (W13): no running job may go unattended this long.
-      // It is periodic by design, not one-shot: every delivery restarts it.
-      if (now - policy.lastAttentionAt >= policy.attentionFloorMs) {
-        deliver(policy, job, "attention floor");
       }
     }
   };

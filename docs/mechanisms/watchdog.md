@@ -26,17 +26,23 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 
 `job` 与 `stalled` 挂在 `kagari-watchdog` preset row 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`subagent` 提醒与 `progress` 心跳已于 2026-11-19 删除：回合守卫让父会话带着在途子代理收不了工，结算 notice 又是唯一的内容通道，第二套观察器只会重复宿主已交付的东西。`monitor` 仍是显式 scheduler-backed 路径；模型没有独立 watchdog 工具，需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
 
-## job 的触发与节奏
+## job 的两个事实
 
-每个 job 在注册时就拿到 policy（模型不用 opt-in），观察器 15 秒一跳，**每跳最多发一条**，优先级从高到低：
+每个 job 在注册时就拿到 policy（模型不用 opt-in），观察器 15 秒一跳，**只报两种事实，各一次**，直到条件变化：
 
-| 触发                    | 条件                                                 | 默认                           | 一次性？              |
-| ----------------------- | ---------------------------------------------------- | ------------------------------ | --------------------- |
-| `deadline`              | `now - startedAt >= durationMs`                      | 600 秒（`bash expect` 可声明） | 是，直到声明被改写    |
-| `progress`              | 有产出，且 `now - lastProgressAt >= progressFloorMs` | 600 秒                         | 否：每次投递重新计时  |
-| `silent`                | `now - lastActivityAt >= quietMs`                    | 180 秒                         | 是，直到有新产出      |
-| `attention floor`       | `now - lastAttentionAt >= attentionFloorMs`          | 600 秒                         | 否：周期性            |
-| `uncollected`（已结算） | 结算后 `uncollectedGraceMs` 内没人读                 | 300 秒                         | 是，投完即丢弃 policy |
+| 触发 | 条件 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `deadline` | `now - startedAt >= durationMs` | 600 秒（`bash expect` 可声明） | 超出预期时长：去读或去杀 |
+| `silent` | `now - lastActivityAt >= quietMs` | 180 秒 | 生产者不再说话：去读或去杀 |
+
+没有周期性提醒，也**不报结果**。理由来自两个外部产品的做法：
+
+| 产品 | 后台任务的投递模型 |
+| --- | --- |
+| Codex `exec_command` | 早退（`yield_time_ms`）后回一个 session id，模型自己去 `write_stdin` 看；提示里明说「prefer longer waits (minutes) to avoid busy polling」——**从不主动叙述状态** |
+| omp async jobs | 守护进程管 unit（`omp ps` / `logs` / `send`），结果**作为新一轮**送回会话：「start another turn in the same session with each job's result」；会话在后台工作排空前不 settle |
+
+两者都没有「每 10 分钟提醒你它还在跑」这种东西。结果的投递归完成通知（宿主已经会 `followup` 唤醒空闲会话），状态只在**模型问的时候**才给它。所以 kagari 的 watchdog 只补两个宿主不会说的事实：**它安静了**和**它超期了**——这两种情况下，完成通知可能永远不会来。
 
 还在被创建它的工具调用等待的 job 不发通知（`armed === false`）：那一刻工具结果就是投递，重复只会噪音；`bash` 的后台返回、promoted 结果会把它武装起来。
 

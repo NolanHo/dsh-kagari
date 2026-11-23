@@ -290,9 +290,10 @@
     # 结算 notice 接替）；stalled 策略保留——它管的是一个永远结束不了的 turn，
     # 那正是守卫管不到的一类（守卫只管「还有 child 在跑时不许收工」）。
     job:
+      # 中文：只报两种事实——静默与超期，各一次。结果由宿主 completion notice 投递，
+      # 周期性「还在跑」的提醒按 omp/codex 的做法不该存在（见 docs/mechanisms/watchdog.md）。
       quietMs: 180000
       deadlineMs: 600000
-      attentionFloorMs: 600000
     stalled:
       stallMs: 900000
       escalateMs: 60000
