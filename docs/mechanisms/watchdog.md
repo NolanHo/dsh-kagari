@@ -50,7 +50,7 @@ policy 只返回 notice；owner 通过 Agent 契约接收。三个方法只差�
 | `steer` | 下一步 | 是 | 开新一轮（当前没有轮可插） |
 | `inject` | 下一步 | **否** | 只是落进 inbox，**什么都没有发生**，直到有别的东西叫醒这个会话 |
 
-宿主的实现只有一句区别（`core/agent-loop/src/agent.ts`）：`send(message, target, wakeup)` 里 `wakeup` 为真才调用 `wakeDriver()`；`followup`/`steer` 传 `true`，`inject` 传 `false`。
+宿主的实现只有一句区别：Agent 的 `send(message, target, wakeup)` 里 `wakeup` 为真才调用 `wakeDriver()`；`followup`/`steer` 传 `true`，`inject` 传 `false`。
 
 watchdog 的策略因此是：owner 空闲走 `followup`、忙碌走 `steer`，wake budget（默认 5）用完改走 `inject`——**notice 仍然写进 inbox（durable，不丢），但不再自动开轮**。所以「第 6 次之后不再推送」不等于「这个 job 消失了」：下次有任何东西（你的人话、另一条 notice、schedule）叫醒这个会话时，积压的 notice 会在那一步被消费。
 
