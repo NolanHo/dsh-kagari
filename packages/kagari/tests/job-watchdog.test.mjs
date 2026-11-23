@@ -130,6 +130,15 @@ function harness(config) {
       assert.ok(handler, "job-watchdog registered an inbox-claimed hook");
       handler({ agent, message: { id } });
     },
+    /** Run the pre-step hook the way the agent loop does: `next()` then the hook. */
+    async preStep(agentId) {
+      const handler = handlers.get("agent/pre-step");
+      assert.ok(handler, "job-watchdog registered a pre-step hook");
+      return handler(
+        { agent: agents.get(agentId) ?? agent, messages: [], turn: 1, step: 1 },
+        async () => ({ kind: "enter", messages: [] }),
+      );
+    },
   };
 }
 
@@ -273,18 +282,41 @@ test("the 15s tick is the quiet floor", async (t) => {
   assert.match(h.notices[0].text, /quiet 15s/);
 });
 
-test("the wake budget degrades repeated notices to injection", async (t) => {
+test("the wake budget stops the pushes and the next step re-derives the fact", async (t) => {
   enableClock(t);
   const h = harness({ wakeBudget: 2, minChars: 300, minLines: 20 });
   await running(h);
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 2; index += 1) {
     h.output("bash-1", "x".repeat(300));
     h.claim(h.notices[index].id);
   }
-  assert.deepEqual(
-    h.notices.map((notice) => notice.kind),
-    ["followup", "followup", "inject"],
-  );
+  // Budget spent: a third threshold would only queue a snapshot that describes
+  // a state the job may have left by the time anyone reads it.
+  h.output("bash-1", "x".repeat(300));
+  assert.equal(h.notices.length, 2, "no third push");
+  // The fact survives to the next step boundary, freshly rendered.
+  const decision = await h.preStep("owner");
+  const added = decision.messages.slice(-1)[0];
+  assert.match(textOf(added), /kagari job bash-1/);
+  assert.match(textOf(added), /attention floor/);
+  // It is delivered once, not on every step of the turn.
+  const again = await h.preStep("owner");
+  assert.equal(again.messages.length, decision.messages.length - 1);
+});
+
+test("a job that settled before the next step earns no stale line", async (t) => {
+  enableClock(t);
+  const h = harness({ wakeBudget: 1, minChars: 300, minLines: 20 });
+  const job = await running(h);
+  h.output("bash-1", "x".repeat(300));
+  h.claim(h.notices[0].id);
+  h.output("bash-1", "x".repeat(300));
+  // The registry is the authority the pre-step pass re-reads: once it reports a
+  // settled status the queued fact is obsolete, not merely late.
+  job.status = "completed";
+  h.fire({ type: "settled", job, cause: "producer", awaited: false });
+  const decision = await h.preStep("owner");
+  assert.equal(decision.messages.length, 0, "nothing stale is appended");
 });
 
 test("default policies leave the settlement notice to the host", async (t) => {

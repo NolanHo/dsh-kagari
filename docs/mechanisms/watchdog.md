@@ -44,15 +44,15 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 
 policy 只返回 notice；owner 通过 Agent 契约接收。三个方法只差在「排到哪」和「要不要叫醒」：
 
-| 方法 | 排到 | 唤醒 | 对空闲 owner 的效果 |
-| --- | --- | --- | --- |
-| `followup` | 下一轮 | 是 | **开新一轮**，立刻处理这条 notice |
-| `steer` | 下一步 | 是 | 开新一轮（当前没有轮可插） |
-| `inject` | 下一步 | **否** | 只是落进 inbox，**什么都没有发生**，直到有别的东西叫醒这个会话 |
+| 方法       | 排到   | 唤醒   | 对空闲 owner 的效果                                            |
+| ---------- | ------ | ------ | -------------------------------------------------------------- |
+| `followup` | 下一轮 | 是     | **开新一轮**，立刻处理这条 notice                              |
+| `steer`    | 下一步 | 是     | 开新一轮（当前没有轮可插）                                     |
+| `inject`   | 下一步 | **否** | 只是落进 inbox，**什么都没有发生**，直到有别的东西叫醒这个会话 |
 
 宿主的实现只有一句区别：Agent 的 `send(message, target, wakeup)` 里 `wakeup` 为真才调用 `wakeDriver()`；`followup`/`steer` 传 `true`，`inject` 传 `false`。
 
-watchdog 的策略因此是：owner 空闲走 `followup`、忙碌走 `steer`，wake budget（默认 5）用完改走 `inject`——**notice 仍然写进 inbox（durable，不丢），但不再自动开轮**。所以「第 6 次之后不再推送」不等于「这个 job 消失了」：下次有任何东西（你的人话、另一条 notice、schedule）叫醒这个会话时，积压的 notice 会在那一步被消费。
+wake budget（默认 5）用完之后的处理值得单独说：**不排队，也不留着过期文本**。把 notice 塞进 inbox 意味着它会在某个更晚的轮次被读到，而那时 job 可能早就结束了——「still quiet for 3 minutes」读起来就是假话。watchdog 因此只在 policy 上记一个事实位，到下一个 **step 边界**（`agent/pre-step`）时按**当下**状态重新判定：还在跑就现渲染一行并入这一步，已结算就什么都不加。晚到的提醒要么是新的，要么不存在。
 
 其余抑制规则：pending notice 被 claim 之前不重复投递（位移抑制）；read 或 settlement 会清掉 policy 状态。
 
