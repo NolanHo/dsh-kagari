@@ -1,0 +1,7 @@
+# dsh-session-recall bundle patch: the profile layer row that mounts this
+# package's host half (which registers the read-only `session_recall` tool and
+# also lets the Web shell's client-modules scan pick up the `dsh.client`
+# declaration, so lib/client.js is served).
+- insert:
+    - id: dsh-session-recall
+      name: "dsh-session-recall"
