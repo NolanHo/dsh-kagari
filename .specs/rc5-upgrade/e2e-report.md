@@ -39,7 +39,7 @@
 | 启动日志 | `doctor: external packages, preset bundles, and profile wiring are consistent`；`artifacts already match 377ef9b`；`skippedBundles`/`agent-preset/invalid`/`failed to import`/`did not activate` 均 0 命中 |
 | `harness-doctor --static` | 3 ok / 1 warn（未推提交，已推） |
 | profile 钉值 | `dsh-credentials`、`dsh-home-paths` = `0.2.2-rc.5`，锁文件无 rc.2 残留 |
-| app checkout | `377ef9b`，`package.json` 与 `packages/core/session` 均为 `0.2.2-rc.5` |
+| app checkout | `377ef9b`，`package.json` 与 以及核心 session 包均为 `0.2.2-rc.5` |
 
 切换脚本自身有一个**校验 bug**（不是切换失败）：它用 `pnpm why @deepseek-ai/dsh-session` 在 profile 里找版本，而 `dsh-session` 由 app 提供、不是 profile 的依赖，输出为空 → 判定失败；并且回滚基线 `FROM=0.2.2-rc.2` 是硬编码，而上一轮被中断的运行已经把 pin 改成 rc.5，于是"回滚"把 rc.5 还原回去（空操作）却打印"回到 rc.2"。已修：校验改为检查 profile 真正拥有的两个钉值包 + app 的 manifest 版本；回滚文案按备份内容分支；原文备份在 `/root/backups/dsh-rc5-upgrade/cutover-rc5.sh.pre-verify-fix`。
 
