@@ -112,25 +112,25 @@ job_output({ job_id })   → 期望 2
 
 进程：PID 1122774，启动 **18:32:02**。据此判定在跑的提交边界：
 
-| commit | 合入 | 在进程里 |
-| --- | --- | --- |
-| `3f3f36e` watchdog 两项事实 | 16:59 | ✅ |
-| `0d0c17f` job_wait + 交互式 | 17:13 | ✅ |
-| `336bd8b` held 静默 | 17:25 | ✅ |
-| `58aa32a` pty runner | 18:34 | ❌ 晚 2 分钟 |
-| `0d91ce5` sup 接线 | 18:46 | ❌ |
-| `df84acf` startRun 真实 API | 22:09 | ❌ |
+| commit                      | 合入  | 在进程里     |
+| --------------------------- | ----- | ------------ |
+| `3f3f36e` watchdog 两项事实 | 16:59 | ✅           |
+| `0d0c17f` job_wait + 交互式 | 17:13 | ✅           |
+| `336bd8b` held 静默         | 17:25 | ✅           |
+| `58aa32a` pty runner        | 18:34 | ❌ 晚 2 分钟 |
+| `0d91ce5` sup 接线          | 18:46 | ❌           |
+| `df84acf` startRun 真实 API | 22:09 | ❌           |
 
 实测结论：
 
-| 清单项 | 结果 | 证据 |
-| --- | --- | --- |
-| 3. watchdog 只报两事实 | ✅ | `trigger: silent · silent: 190784ms (quiet 3m)`，随后 `trigger: deadline · running: 612286ms (expected 10m)`；此后无 `progress`/`attention floor`；结算只有完成通知，无 `uncollected` |
-| 2. held 到期静默 | ✅ | `bash-4945d2b8e0fb472e` 在 `job_list` 里是 `killed`，但**没有任何** `held-expired` 通知；同会话两个正常 job 的完成通知照常到达（对照） |
-| 4. `job_wait` fail-fast | ✅ | 对已死生产者 `job_wait({match:"ready", timeout_ms:300000})` 返回 `settled (failed) after 0ms without a match` |
-| 5. 交互式 job（本地通道） | ✅ | `job_spawn("python3 -i")` → `job_input("print(6*7)")` → `job_output` 得 `42`；`close` 后 `[status: completed, exit code: 0]` |
-| 5. 交互式 job（sup PTY） | ⏸ 未验 | 进程早于 `58aa32a`/`0d91ce5` |
-| 6. 跨重启续写 | ⏸ 未验 | 同上 |
+| 清单项                    | 结果   | 证据                                                                                                                                                                                  |
+| ------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 3. watchdog 只报两事实    | ✅     | `trigger: silent · silent: 190784ms (quiet 3m)`，随后 `trigger: deadline · running: 612286ms (expected 10m)`；此后无 `progress`/`attention floor`；结算只有完成通知，无 `uncollected` |
+| 2. held 到期静默          | ✅     | `bash-4945d2b8e0fb472e` 在 `job_list` 里是 `killed`，但**没有任何** `held-expired` 通知；同会话两个正常 job 的完成通知照常到达（对照）                                                |
+| 4. `job_wait` fail-fast   | ✅     | 对已死生产者 `job_wait({match:"ready", timeout_ms:300000})` 返回 `settled (failed) after 0ms without a match`                                                                         |
+| 5. 交互式 job（本地通道） | ✅     | `job_spawn("python3 -i")` → `job_input("print(6*7)")` → `job_output` 得 `42`；`close` 后 `[status: completed, exit code: 0]`                                                          |
+| 5. 交互式 job（sup PTY）  | ⏸ 未验 | 进程早于 `58aa32a`/`0d91ce5`                                                                                                                                                          |
+| 6. 跨重启续写             | ⏸ 未验 | 同上                                                                                                                                                                                  |
 
 一个可观察的旁证：交互式输出里**没有输入回显**，说明走的是本地子进程（管道），而不是 pty——与提交时间边界一致，不是缺陷。
 
