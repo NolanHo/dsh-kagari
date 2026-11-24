@@ -144,11 +144,14 @@ export class HubClientStore {
   readonly #items = new Map<string, HubItem>();
   readonly #notices = new Map<string, HubNotice>();
   /**
-   * How many frames have touched each entry since this browser started: the
-   * only ordering a browser can trust, because it is observed locally instead
-   * of compared against the host's clock.
+   * The sequence number of the last authoritative change this browser saw for
+   * one entry — a frame, a snapshot, or a fetched list. Local observation is
+   * the only ordering a browser can trust; the counter never resets, so a
+   * reconnect cannot make a stale request look current.
    */
-  readonly #revision = new Map<string, number>();
+  readonly #observed = new Map<string, number>();
+  /** Monotonic source of {@link #observed}. */
+  #observedSeq = 0;
   readonly #listeners = new Set<() => void>();
   #snapshot: HubSnapshot = EMPTY;
   #source: EventSource | undefined;
@@ -181,11 +184,10 @@ export class HubClientStore {
       if (payload === undefined) return;
       this.#items.clear();
       // A snapshot is the host's whole authoritative list, so every entry in
-      // it counts as a frame that arrived now.
-      this.#revision.clear();
+      // it counts as a change observed now.
       for (const item of payload.items) {
         this.#items.set(item.id, item);
-        this.#revision.set(item.id, 1);
+        this.#touch(item.id);
       }
       this.#connected = true;
       this.#publish();
@@ -194,7 +196,7 @@ export class HubClientStore {
       const item = parseEvent<HubItem>(event);
       if (item === undefined) return;
       this.#items.set(item.id, item);
-      this.#bump(item.id);
+      this.#touch(item.id);
       this.#remember(item);
       this.#publish();
     });
@@ -202,7 +204,7 @@ export class HubClientStore {
       const item = parseEvent<HubItem>(event);
       if (item === undefined) return;
       this.#items.set(item.id, item);
-      this.#bump(item.id);
+      this.#touch(item.id);
       // A producer that upserts (one entry per Session, refreshed when the
       // Session finishes again) delivers a change, not a new entry: the human
       // is waiting for that second completion too, so it reaches them the same
@@ -214,7 +216,7 @@ export class HubClientStore {
       const payload = parseEvent<{ id: string }>(event);
       if (payload === undefined) return;
       this.#items.delete(payload.id);
-      this.#bump(payload.id);
+      this.#touch(payload.id);
       this.#notices.delete(payload.id);
       this.#publish();
     });
@@ -242,6 +244,17 @@ export class HubClientStore {
       const items = readItems(body);
       if (items === undefined) throw new Error("unexpected body");
       const merged = mergeSnapshot(this.#items, items, requestedAt);
+      for (const [id, item] of merged) {
+        const previous = this.#items.get(id);
+        // A fetched list is authoritative too: a mark still in flight must not
+        // roll back what the reload just read.
+        if (
+          previous === undefined ||
+          previous.status !== item.status ||
+          previous.updatedAt !== item.updatedAt
+        )
+          this.#touch(id);
+      }
       this.#items.clear();
       for (const [id, item] of merged) this.#items.set(id, item);
       this.#publish();
@@ -262,7 +275,7 @@ export class HubClientStore {
     // leaves. A frame that arrives before the answer means the host has said
     // something newer than this response; a clock comparison cannot tell that,
     // because the answer's `updatedAt` is stamped on the host.
-    const observed = new Map(ids.map((id) => [id, this.#revisionOf(id)]));
+    const observed = new Map(ids.map((id) => [id, this.#observedOf(id)]));
     try {
       const response = await fetch(`${API_PREFIX}/mark`, {
         method: "POST",
@@ -272,7 +285,7 @@ export class HubClientStore {
       if (!response.ok) throw new Error(`mark refused (HTTP ${response.status})`);
       for (const id of ids) {
         const current = this.#items.get(id);
-        const changed = this.#revisionOf(id) !== observed.get(id);
+        const changed = this.#observedOf(id) !== observed.get(id);
         if (current !== undefined && !changed)
           this.#items.set(id, { ...current, status, updatedAt: Date.now() });
         if (status !== "unread") this.#notices.delete(id);
@@ -313,14 +326,15 @@ export class HubClientStore {
     this.#listeners.clear();
   }
 
-  /** Frames seen for one entry. */
-  #revisionOf(id: string): number {
-    return this.#revision.get(id) ?? 0;
+  /** Sequence of the last change observed for one entry. */
+  #observedOf(id: string): number {
+    return this.#observed.get(id) ?? 0;
   }
 
-  /** Record that a frame touched one entry. */
-  #bump(id: string): void {
-    this.#revision.set(id, this.#revisionOf(id) + 1);
+  /** Record that one entry changed under this browser. */
+  #touch(id: string): void {
+    this.#observedSeq += 1;
+    this.#observed.set(id, this.#observedSeq);
   }
 
   /** Queue the notice a freshly arrived entry earns. */

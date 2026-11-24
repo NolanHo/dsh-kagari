@@ -154,6 +154,8 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   const pollOnce = async (
     hub: HubService,
+    // `failed` counts watches that failed *this round*, not first outages: it
+    // is the per-poll summary, while the warnings are deduplicated separately.
   ): Promise<{ watches: number; delivered: number; failed: number }> => {
     if (client === undefined) return { watches: 0, delivered: 0, failed: 0 };
     const watches = await registry.load();
@@ -196,8 +198,6 @@ export function apply(ctx: Context, config: Config = {}): void {
           noteOutage(identity, "thread not readable");
           continue;
         }
-        noteHealthy(identity);
-
         const comments = [
           ...(await client.issueComments(watch.repo, watch.number, watch.lastSeenAt)),
           ...(await client.reviewComments(watch.repo, watch.number, watch.lastSeenAt)),
@@ -231,6 +231,9 @@ export function apply(ctx: Context, config: Config = {}): void {
           watch.lastMerged = merged;
           changed = true;
         }
+        // Recovered only once the whole watch was processed: "healthy" is the
+        // poll for that watch succeeding, not merely its thread being readable.
+        noteHealthy(identity);
       } catch (error) {
         const detail =
           error instanceof GithubHttpError

@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { HubStore, type HubRetention } from "../src/store.ts";
 import type { HubDomainHandle } from "../src/domain.ts";
-import { failingReceiptDeletes, memoryDomain } from "./helpers.ts";
+import { failingReceiptDeletes, flakyReceiptDeletes, memoryDomain } from "./helpers.ts";
 
 const NO_AGE: HubRetention = { maxPerKind: 0, maxAgeDays: 0 };
 
@@ -136,5 +136,30 @@ describe("age sweep", () => {
     // The entry is gone from the host, so the browser has to be told — a
     // receipt that refuses to be deleted is a later sweep's problem.
     expect(removed).toEqual([item.id]);
+  });
+
+  it("cleans the orphan receipt once the storage recovers", async () => {
+    let clock = 1_000;
+    const domain = flakyReceiptDeletes(1);
+    const store = await HubStore.open(domain, {
+      retention: { maxPerKind: 0, maxAgeDays: 1 },
+      now: () => clock,
+    });
+    const { item } = await store.ingest({
+      kind: "note",
+      source: "probe",
+      externalId: "flaky",
+      title: "flaky",
+    });
+    await store.mark([item.id], "read");
+
+    clock += 2 * 24 * 60 * 60 * 1000;
+    // The first cleanup fails and is swallowed; the entry is still gone.
+    await expect(store.sweep()).resolves.toBe(1);
+    expect(receipts(domain)).toHaveLength(1);
+
+    // The next sweep collects the orphan the failure left behind.
+    await expect(store.sweep()).resolves.toBe(0);
+    expect(receipts(domain)).toHaveLength(0);
   });
 });

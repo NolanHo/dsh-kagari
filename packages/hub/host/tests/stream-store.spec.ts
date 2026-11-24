@@ -23,8 +23,8 @@ function item(overrides: Partial<HubItem> = {}): HubItem {
     severity: "info",
     notify: "badge",
     status: "unread",
-    createdAt: 1,
-    updatedAt: 1,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
     ...overrides,
   };
 }
@@ -263,6 +263,61 @@ describe("HubClientStore", () => {
     expect(store.getSnapshot().alerting).toBe(1);
     stream.emit("removed", { id: "b" });
     expect(store.getSnapshot().alerting).toBe(0);
+    store.dispose();
+  });
+
+  it("does not let an in-flight mark roll back what a reload just read", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [item({ id: "a", status: "unread" })] });
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/mark")) {
+        await gate;
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          value: { items: [item({ id: "a", status: "archived", updatedAt: Date.now() })] },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const pending = store.mark(["a"], "read");
+    await store.refresh();
+    release();
+    await pending;
+
+    expect(store.getSnapshot().items.find((row) => row.id === "a")?.status).toBe("archived");
+    store.dispose();
+  });
+
+  it("does not let an in-flight mark override a reconnect snapshot", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [item({ id: "a", status: "unread" })] });
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    globalThis.fetch = (async () => {
+      await gate;
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
+    }) as unknown as typeof fetch;
+
+    const pending = store.mark(["a"], "read");
+    stream.emit("snapshot", { items: [item({ id: "a", status: "archived" })] });
+    release();
+    await pending;
+
+    expect(store.getSnapshot().items.find((row) => row.id === "a")?.status).toBe("archived");
     store.dispose();
   });
 

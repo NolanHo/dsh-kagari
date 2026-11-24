@@ -49,6 +49,32 @@ export function memoryDomain(): HubDomainHandle {
 }
 
 /**
+ * One domain whose receipt deletes fail a few times and then work, so a test
+ * can tell "the failure was tolerated" from "the failure was permanent".
+ */
+export function flakyReceiptDeletes(failures: number): HubDomainHandle {
+  const domain = memoryDomain();
+  let remaining = failures;
+  return {
+    table<V>(name: string): HubTable<V> {
+      const table = domain.table<V>(name);
+      if (name !== "receipts") return table;
+      return {
+        ...table,
+        delete: async (key: string) => {
+          if (remaining > 0) {
+            remaining -= 1;
+            throw new Error("storage is briefly read-only");
+          }
+          await table.delete(key);
+        },
+      };
+    },
+    close: () => domain.close(),
+  };
+}
+
+/**
  * One domain whose receipt deletes always fail: the storage contract lets the
  * two tables fail independently, and a removal must not depend on cleaning up
  * an idempotency receipt.
