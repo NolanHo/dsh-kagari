@@ -298,6 +298,13 @@ export function apply(ctx, config = {}) {
             "Configured role id. It supplies the persona, its channel, cwd and spawn defaults; the provider and model come from the call.",
         },
         description: { type: "string", description: "Short display label for the child." },
+        // 中文：绑任务。传了就校验「ready 且无 owner」，建完子会话立刻 reassign，
+        // 结果里带回新的 revision，于是 complete 可以直接一次调用、不用先 get。
+        task_id: {
+          type: "string",
+          description:
+            "Team task to bind this child to. The task must be ready and unowned; the call reassigns it to the child, so no separate team_task_update is needed. The result carries the task revision for a single-call complete.",
+        },
         name: {
           type: "string",
           description:
@@ -347,6 +354,9 @@ export function apply(ctx, config = {}) {
           provider: { type: "string" },
           model: { type: "string" },
           reasoningEffort: { type: "string" },
+          taskId: { type: "string" },
+          taskRevision: { type: "number" },
+          taskBindError: { type: "string" },
           briefComplete: {
             type: "object",
             additionalProperties: false,
@@ -453,6 +463,28 @@ export function apply(ctx, config = {}) {
         typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
       const route = resolveRoute(role, args, defaults);
       const external = route.external;
+      // Bind before creating the child: a task that is not ready must fail the
+      // call, not leave a running child holding work someone else owns.
+      let task;
+      const team = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
+      if (args.task_id !== undefined) {
+        if (team === undefined) {
+          throw new Error(
+            'subagent: "task_id" needs the Agent Teams board (agent-team is not mounted in this composition)',
+          );
+        }
+        task = team.getTask(parent, args.task_id);
+        if (task.ownerId !== undefined || task.status !== "pending") {
+          throw new Error(
+            `subagent: task ${task.id} is ${task.status}${task.ownerId === undefined ? "" : " and already owned"}; only a ready, unowned task can be bound`,
+          );
+        }
+        if (!task.ready) {
+          throw new Error(
+            `subagent: task ${task.id} is blocked by ${task.blockedBy.length === 0 ? "an unfinished dependency" : task.blockedBy.join(", ")}`,
+          );
+        }
+      }
       if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
         throw new Error('subagent: "mode" must be "spawn" or "fork"');
       }
@@ -554,6 +586,22 @@ export function apply(ctx, config = {}) {
         () => {},
         () => {},
       );
+      let bound;
+      let bindError;
+      if (task !== undefined) {
+        try {
+          bound = await team.updateTask(parent, {
+            taskId: task.id,
+            expectedRevision: task.revision,
+            action: "reassign",
+            owner: started.childId,
+          });
+        } catch (error) {
+          // The child is real and its id must not be lost: report the failed
+          // bind so the Lead can retry the reassign with the current revision.
+          bindError = error instanceof Error ? error.message : String(error);
+        }
+      }
       const audit = briefAudit(promptText);
       setBrief(started.childId, audit);
       const persistedName =
@@ -573,6 +621,9 @@ export function apply(ctx, config = {}) {
         ...(route.external || route.provider === undefined ? {} : { provider: route.provider }),
         ...(route.model === undefined ? {} : { model: route.model }),
         ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+        ...(task === undefined ? {} : { taskId: String(task.id) }),
+        ...(bound === undefined ? {} : { taskRevision: bound.revision }),
+        ...(bindError === undefined ? {} : { taskBindError: bindError }),
         briefComplete: audit,
       };
     },

@@ -75,7 +75,9 @@ test("adds Team coordination rules only when Agent Teams is enabled", () => {
   // constitution's; this section starts from a task that already exists.
   assert.match(team, /In plan mode, write the task graph into the spec/i);
   assert.match(team, /Do not create Team tasks and do not spawn execution children before `\/go`/i);
-  assert.match(team, /subagent\(\{ task_id \}\)/i);
+  assert.match(team, /subagent\(\{ prompt, task_id \}\)/i);
+  // The completion path is one call now: the revision comes from the spawn result.
+  assert.match(team, /expected_revision` taken from the `subagent` result/i);
   assert.match(team, /task readiness never starts a child/i);
   assert.match(team, /After compaction, call `team_task_list`/i);
   assert.match(team, /write_scopes.*advisory, not a filesystem lock/i);

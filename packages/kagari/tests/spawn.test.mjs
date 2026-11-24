@@ -129,6 +129,9 @@ function harness(options = {}) {
           },
           async updateTask(caller, request) {
             teamUpdates.push({ caller, request });
+            if (options.teamUpdateFails === true) {
+              throw new Error("team task revision moved; read it again");
+            }
             return {
               ...teamTask,
               revision: teamTask.revision + 1,
@@ -990,4 +993,54 @@ test("interrupt has call and result cards", () => {
     title: "Child interrupted",
     content: result.content,
   });
+});
+
+test("task_id binds the child in the same call", async () => {
+  const h = harness({ teamTask: { id: "task-1", revision: 3 } });
+  const out = await h.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec());
+  assert.equal(out.taskId, "task-1");
+  assert.equal(out.taskRevision, 4, "the result carries the post-assign revision");
+  assert.deepEqual(h.getTeamUpdates().at(-1).request, {
+    taskId: "task-1",
+    expectedRevision: 3,
+    action: "reassign",
+    owner: out.childId,
+  });
+});
+
+test("a blocked or owned task refuses the call before any child exists", async () => {
+  const blocked = harness({
+    teamTask: { id: "task-1", ready: false, blockedBy: ["task-0"] },
+  });
+  await assert.rejects(
+    blocked.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec()),
+    /blocked by task-0/,
+  );
+  assert.equal(blocked.getActivation(), undefined, "no child for a blocked task");
+
+  const owned = harness({
+    teamTask: { id: "task-1", ownerId: "session-9", status: "in_progress" },
+  });
+  await assert.rejects(
+    owned.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec()),
+    /already owned/,
+  );
+  assert.equal(owned.getActivation(), undefined);
+});
+
+test("task_id without the board names the missing mount", async () => {
+  const h = harness();
+  await assert.rejects(
+    h.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec()),
+    /agent-team is not mounted/,
+  );
+});
+
+test("a failed bind keeps the child id and reports the reason", async () => {
+  const h = harness({ teamTask: { id: "task-1", revision: 2 }, teamUpdateFails: true });
+  const out = await h.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec());
+  assert.equal(out.childId, "child-1");
+  assert.equal(out.taskId, "task-1");
+  assert.equal(out.taskRevision, undefined);
+  assert.match(out.taskBindError, /revision/);
 });

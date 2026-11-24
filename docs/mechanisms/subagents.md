@@ -70,19 +70,17 @@ wake 与心跳在 2026-11-19 被删除：守卫让父会话保持在 turn 里，
 
 ## Team 任务绑定
 
-原生 `subagent` 没有 `task_id` 参数，绑定因此是两步：
+绑定是**一次调用**：`subagent({ prompt, task_id })`。工具在建子会话之前校验任务（必须是 ready 且无 owner），建完立刻 `reassign` 给新子会话，并在结果里带回 `taskId` 与 `taskRevision`。
 
 ```text
-team_task_create(...) → subagent({ prompt, role }) → team_task_update(reassign, owner: <返回的名字>)
+subagent({ prompt, task_id }) ──> 校验 ready/unowned ──> 建 child ──> reassign ──> { childId, taskId, taskRevision }
 ```
 
-- 先建任务，再派发；派发返回 child 的名字（native 子会话另有 durable id）；
-- 只有 Team Lead 能 reassign；
-- 两步之间有一小段「child 在跑、任务无 owner」的窗口，由纪律文本（紧接着 reassign）与回合守卫（父会话收不了工）共同兜住；
-- 外部 AgentPort 子会话没有 DSH Team 工具，所以只能由 Lead 代绑、代完成；
-- `complete` 仍要显式调用 `team_task_update`，settlement 不会自动完成任务。
-
-Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；任务板更新不会唤醒 child，也不会结束等待。详细生命周期见 [Agent Teams](teams.md)。
+- 阻塞或已被占用的任务**直接拒绝**，不会先起一个无主的 child；
+- 绑定失败（例如 revision 被别人改过）不丢 child：结果里给 `childId` + `taskBindError`，Lead 用当前 revision 重试一次即可；
+- 完成也只要一次调用：`team_task_update({ action: "complete", expected_revision: taskRevision })`——revision 来自 spawn 结果（或压缩后用一次 `team_task_list` 重新取）；
+- 外部 AgentPort 子会话没有 DSH Team 工具，绑定与完成都由 Lead 代做；
+- Team task 的完成与 `wait_agent` 观察到的 settlement 仍是两套状态；任务板更新不会唤醒 child，也不会结束等待。详细生命周期见 [Agent Teams](teams.md)。
 
 ## Role 与 dispatch
 
