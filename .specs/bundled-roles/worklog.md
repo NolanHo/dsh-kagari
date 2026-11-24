@@ -15,13 +15,13 @@
 
 ## 验证
 
-| 判据 | 命令 / 实验 | 结果 |
-| ---- | ----------- | ---- |
-| A1 无兄弟 checkout 可加载 | 临时树（无 `nolanho-harness`，只 symlink `node_modules`）跑 `node --test tests/preset.test.mjs` | 13 pass / 0 fail / **0 skip**，两条角色测试均通过 |
-| A2 包内不再引用兄弟仓库 | `rg -n 'nolanho-harness' packages/kagari` | 仅剩 README/SPEC/roles-README/测试断言（说明与守卫）；`agent.cordis.yml` 与 8 份 PERSONA 0 命中 |
-| A3 正文与来源一致 | 逐角色比较 `loadRoles` 渲染的 prompt 与 harness 文件 body | 8/8 identical |
-| A4 角色面行为不变 | `roles.size === 9`、channel/描述断言、两条 `KAGARI_ROLES_ROOT` 优先级测试 | 全过 |
-| A5 闸门 | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`、`pnpm fmt:check`、`pnpm lint` | 320 pass / 7 gates / 干净 / 0 error |
-| A6 e2e 不再需要 harness | `setup-isolated.sh` 的 roles 根与 `die` 文案 | 指向包内目录 |
+| 判据                      | 命令 / 实验                                                                                     | 结果                                                                                            |
+| ------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A1 无兄弟 checkout 可加载 | 临时树（无 `nolanho-harness`，只 symlink `node_modules`）跑 `node --test tests/preset.test.mjs` | 13 pass / 0 fail / **0 skip**，两条角色测试均通过                                               |
+| A2 包内不再引用兄弟仓库   | `rg -n 'nolanho-harness' packages/kagari`                                                       | 仅剩 README/SPEC/roles-README/测试断言（说明与守卫）；`agent.cordis.yml` 与 8 份 PERSONA 0 命中 |
+| A3 正文与来源一致         | 逐角色比较 `loadRoles` 渲染的 prompt 与 harness 文件 body                                       | 8/8 identical                                                                                   |
+| A4 角色面行为不变         | `roles.size === 9`、channel/描述断言、两条 `KAGARI_ROLES_ROOT` 优先级测试                       | 全过                                                                                            |
+| A5 闸门                   | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`、`pnpm fmt:check`、`pnpm lint`     | 320 pass / 7 gates / 干净 / 0 error                                                             |
+| A6 e2e 不再需要 harness   | `setup-isolated.sh` 的 roles 根与 `die` 文案                                                    | 指向包内目录                                                                                    |
 
 `just check` 见末尾。
