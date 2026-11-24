@@ -12,8 +12,10 @@
 # jobs, skills, subagent providers) is composed from official rows. Behavior
 # DSH does not ship lives in preset-local plugins under ./plugins/.
 #
-# Skills are content, not scheduler code: the harness (nolanho-harness)
-# provides them, and skill-filesystem + tool-skill expose the catalog here.
+# Skills and role personas are content, not scheduler code. The preset ships the
+# ones every deployment needs (./skills/, ./roles/); the deployment's own skill
+# root supplies the rest, and skill-filesystem + tool-skill expose the catalog.
+# Nothing in this composition reads a sibling checkout.
 
 # ── identity and context ────────────────────────────────────────────────────
 
@@ -193,28 +195,30 @@
       waitByDefault: true
     # 中文：role 只提供 persona 与派发默认值（channel、cwd、preset、depth），
     # 不钉 provider/model——「谁回答」只由调用点（或上面三个 default* 配置）决定。
-    # source 是相对 rolesRoot 的 persona 路径；`subagent({ prompt })` 覆盖无 role 的通用派发。
-    rolesRoot: ../../../../../nolanho-harness
+    # 正文随包：rolesRoot 指向 preset 自己的 roles/，不再读兄弟仓库；目录源由
+    # roles.js 解析成其中的 PERSONA.md，KAGARI_ROLES_ROOT 仍可整体改指（fork 用）。
+    # `subagent({ prompt })` 覆盖无 role 的通用派发。
+    rolesRoot: roles
     roles:
       researcher:
-        source: subagents/researcher
+        source: researcher
         channel: system
         cwd: /root/code
         description: 研究员——外部搜索、头脑风暴、计划制定；产出带来源的结论与可执行计划
       scout:
-        source: subagents/scout
+        source: scout
         channel: system
         description: 快速只读代码库侦察；返回压缩、可检验、自包含的上下文
       tdd-tester:
-        source: subagents/tdd-tester
+        source: tdd-tester
         channel: system
         description: 测试工程师——从验收标准写测试、跑门禁、做 mutation 检验
       implementer:
-        source: subagents/implementer
+        source: implementer
         channel: system
         description: 单个边界清晰变更的实现负责人——收集上下文、编辑、验证
       reviewer:
-        source: subagents/reviewer
+        source: reviewer
         channel: appendSystem
         description: 代码变更的独立只读审查——正确性与需求符合度；gpt-6.1-sol（codex 后端），复杂变更与 consult 两塔并行
       consult:
@@ -239,16 +243,16 @@
 
           输出先结论后论据；引用文件用 `path:line`；不复制大段源码或日志；末尾列出未决问题。证据不足时明说“证据不足”，不要猜。
       code-quality-reviewer:
-        source: subagents/code-quality-reviewer
+        source: code-quality-reviewer
         channel: system
         description: 代码质量审查——结构、异味、命名、复杂度、语言惯用写法
       lark:
-        source: subagents/lark
+        source: lark
         channel: system
         cwd: /root/.dsh/lark-agent
         description: 飞书域执行者——所有 Lark/飞书操作经 lark-cli 完成
       roundtable:
-        source: skills/collective-intel/SKILL.md
+        source: roundtable
         channel: system
         description: 圆桌多视角审议——用多个模型/视角对同一问题做去相关判断
 

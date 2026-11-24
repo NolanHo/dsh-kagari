@@ -88,13 +88,11 @@ Team task 的完成和 `wait_agent` 观察到的 settlement 是两套状态；�
 
 Role 只提供 persona 文本、channel 与派发默认值（`cwd`、`preset`、`maxDepth`）——**它不钉 provider/model**。「谁回答」由调用点决定：`subagent` 的 `provider` / `model` 参数，缺省时落到组成里的默认路由（`defaultProvider` / `defaultModel` / `defaultReasoningEffort`）。`agentport:` 前缀表示外部子会话。
 
-persona 正文来自 `rolesRoot` 下的 `subagents/<role>/PERSONA.md`，在与路由同一处（`kagari-spawn.config.roles`）用 `source` 指向；`consult` 是唯一内联 `prompt:` 的 role。加载发生在插件 apply 时一次，改 persona 要重载预设。
+persona 正文来自 `rolesRoot` 下的 `<role>/PERSONA.md`——随包在 `presets/kagari/roles/`，在与路由同一处（`kagari-spawn.config.roles`）用 `source` 指向；`consult` 是唯一内联 `prompt:` 的 role。加载发生在插件 apply 时一次，改 persona 要重载预设。
 
 ### persona 的 frontmatter 归谁
 
-`PERSONA.md` 的 frontmatter 里有 `models:` 与 `dsh_models:` 两行，**它们不属于 kagari**：`models:` 是 `nolanho-harness` 里 pi 侧的模型优先级（pi 逐行读，嵌套会读空），`dsh_models:` 是该仓 `scripts/check-skills.py` 的 `persona-models` 检查项。kagari 读 persona 时把 frontmatter 整段剥掉，不读这两个字段——dsh 侧真正的绑定就是组成里的 `provider` / `model`。
-
-代价是两处会漂移：至少 `reviewer` 的 `dsh_models` 写的是 deepseek 系，而 kagari 实际把它路由到 `agentport:codex` / `gpt-6.1-sol`。彻底收敛要动那个仓（删掉 `dsh_models` 与它的检查项，让 dsh 绑定只剩 kagari 一处），不在本仓的改动范围内。
+随包正文**不带 frontmatter**：搬进来时已经剥掉，`roles.js` 运行时本来也会剥。所以 `models:`（pi 侧优先级）与 `dsh_models:`（`nolanho-harness` 的 `persona-models` 检查项）这两个字段在本仓库不再存在，dsh 侧唯一的绑定就是组成里的 `provider` / `model`。这两行仍留在 harness 的源文件里，只服务 pi / codex；它们与 kagari 的路由不一致也不再是漂移，因为 kagari 不读它们。
 
 ## 观察与收工
 

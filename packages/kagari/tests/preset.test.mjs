@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,79 +15,90 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { loadPreset } from "../src/preset.js";
 import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
-import { findSibling } from "./paths.mjs";
 
-/** The roles root a caller named, or undefined. An empty value counts as unset,
- * exactly as `roles.js` reads the variable. */
-function namedRolesRoot() {
-  const configured = process.env.KAGARI_ROLES_ROOT;
-  return configured === undefined || configured === "" ? undefined : configured;
-}
+/** Directories under `presets/kagari/roles/`, sorted. */
+const ROLES_DIR = new URL("../presets/kagari/roles/", import.meta.url);
 
 /**
- * Roles root for the shipped registry.
+ * The shipped registry, loaded the way the plugin loads it.
  *
- * The composition ships a preset-relative `rolesRoot`, which `roles.js` resolves
- * against the preset root inside whatever checkout the preset lives in: from a
- * nested worktree that is a sibling of the worktree, where no harness content
- * exists. The roles therefore load from the sibling checkout beside this repo —
- * `findSibling` walks up, so the lookup does not depend on how deep the worktree
- * sits. `KAGARI_ROLES_ROOT` keeps its documented precedence over that default.
- *
- * A function rather than a constant: `roles.js` resolves the variable on every
- * `loadRoles` call, so the test reads it the same way instead of freezing an
- * import-time snapshot with a different lifetime from the code that owns it.
- * @returns the directory relative role sources resolve against.
+ * The composition ships a preset-relative `rolesRoot` (`roles`), which `roles.js`
+ * resolves against the preset root of whatever checkout the preset lives in. The
+ * role text now ships inside that checkout, so no sibling repository has to be
+ * present; the environment is cleared here so a developer's `KAGARI_ROLES_ROOT`
+ * cannot silently substitute another tree for the one under test.
  */
-function rolesRoot() {
-  return namedRolesRoot() ?? findSibling("nolanho-harness");
-}
-
 function shippedRoles() {
+  const saved = process.env.KAGARI_ROLES_ROOT;
+  delete process.env.KAGARI_ROLES_ROOT;
   const preset = loadPreset();
   const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
-  const roles = loadRoles(spawn.config.roles, { root: rolesRoot() });
+  let roles;
+  try {
+    roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot });
+  } finally {
+    if (saved !== undefined) process.env.KAGARI_ROLES_ROOT = saved;
+  }
   return { preset, spawn, roles };
 }
 
-// The skip admits one honest absence: nobody named a root and no sibling
-// checkout is here. A named `KAGARI_ROLES_ROOT` claims where that content lives,
-// so a wrong claim fails the test loudly instead of quietly skipping the
-// registry it was meant to validate.
-test(
-  "loads the shipped role registry from relative sources",
-  { skip: namedRolesRoot() === undefined && !existsSync(findSibling("nolanho-harness")) },
-  () => {
-    const { roles } = shippedRoles();
-    assert.equal(roles.size, 9);
-    for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id);
-    const reviewer = roles.get("reviewer");
-    assert.equal(reviewer.channel, "appendSystem");
-    assert.equal(roles.has("reviewer_claude"), false);
+test("loads the shipped role registry from the bundle", () => {
+  const { spawn, roles } = shippedRoles();
+  assert.equal(spawn.config.rolesRoot, "roles", "role text ships inside the preset");
+  assert.equal(roles.size, 9);
+  for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id);
+  const reviewer = roles.get("reviewer");
+  assert.equal(reviewer.channel, "appendSystem");
+  assert.equal(roles.has("reviewer_claude"), false);
 
-    assert.match(reviewer.description, /gpt-6\.1-sol/);
-    assert.match(reviewer.description, /两塔并行/);
+  assert.match(reviewer.description, /gpt-6\.1-sol/);
+  assert.match(reviewer.description, /两塔并行/);
 
-    const consult = roles.get("consult");
-    assert.equal(consult.channel, "appendSystem");
-    assert.equal(consult.allowedModels, undefined);
-    assert.match(consult.description, /gpt-6\.1-sol/);
-    assert.match(consult.description, /两塔并行/);
-    assert.match(consult.prompt, /只读/);
-    assert.match(consult.prompt, /证据/);
+  const consult = roles.get("consult");
+  assert.equal(consult.channel, "appendSystem");
+  assert.equal(consult.allowedModels, undefined);
+  assert.match(consult.description, /gpt-6\.1-sol/);
+  assert.match(consult.description, /两塔并行/);
+  assert.match(consult.prompt, /只读/);
+  assert.match(consult.prompt, /证据/);
 
-    assert.equal(consult.allowedModels, undefined);
+  assert.throws(
+    () =>
+      loadRoles(
+        { bad: { source: "missing", provider: "p", model: "m" } },
+        { root: "/nonexistent-root" },
+      ),
+    /cannot read source/,
+  );
+});
 
-    assert.throws(
-      () =>
-        loadRoles(
-          { bad: { source: "subagents/missing", provider: "p", model: "m" } },
-          { root: "/nonexistent-root" },
-        ),
-      /cannot read source/,
-    );
-  },
-);
+test("the bundle carries every role source and no sibling reference", () => {
+  const { roles } = shippedRoles();
+  const shipped = readdirSync(ROLES_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  assert.deepEqual(shipped, [
+    "code-quality-reviewer",
+    "implementer",
+    "lark",
+    "researcher",
+    "reviewer",
+    "roundtable",
+    "scout",
+    "tdd-tester",
+  ]);
+  for (const name of shipped) {
+    const text = readFileSync(new URL(`${name}/PERSONA.md`, ROLES_DIR), "utf8");
+    assert.ok(text.trim().length > 500, `${name} carries a usable persona`);
+    assert.doesNotMatch(text, /nolanho-harness/, `${name} names the sibling repository`);
+  }
+  // The registry's own text is the shipped file, not a copy that could drift.
+  for (const name of shipped) {
+    const file = readFileSync(new URL(`${name}/PERSONA.md`, ROLES_DIR), "utf8").trim();
+    assert.equal(roles.get(name).prompt, file, `${name} renders the shipped file`);
+  }
+});
 
 test("loads the kagari preset definition from the YAML sources", () => {
   const preset = loadPreset();
