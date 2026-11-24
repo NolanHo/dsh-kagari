@@ -8,6 +8,7 @@ import {
   attentionLabel,
   deriveAttention,
   filterAttention,
+  pendingSessions,
   type AttentionRow,
   type SessionListLike,
   type SessionStatusLike,
@@ -153,5 +154,39 @@ describe("filterAttention", () => {
     expect(
       filterAttention(rows, [{ status: "unread", link: { url: "https://example.com" } }]),
     ).toEqual(rows);
+  });
+});
+
+describe("pendingSessions", () => {
+  it("maps each Session to the highest sequence among its unread entries", () => {
+    expect(
+      pendingSessions([
+        { status: "unread", seq: 10, link: { sessionId: "s1" } },
+        { status: "unread", seq: 30, link: { sessionId: "s1" } },
+        { status: "read", seq: 99, link: { sessionId: "s2" } },
+        { status: "archived", seq: 99, link: { sessionId: "s3" } },
+        { status: "unread", seq: 5, link: { url: "https://example.com" } },
+        { status: "unread", seq: 5 },
+      ]),
+    ).toEqual(new Map([["s1", 30]]));
+  });
+
+  it("changes the token when another entry arrives for a visible Session", () => {
+    const before = pendingSessions([{ status: "unread", seq: 10, link: { sessionId: "s1" } }]);
+    const after = pendingSessions([
+      { status: "unread", seq: 10, link: { sessionId: "s1" } },
+      { status: "unread", seq: 11, link: { sessionId: "s1" } },
+    ]);
+    expect(before.has("s1")).toBe(true);
+    expect(after.get("s1")).not.toBe(before.get("s1"));
+  });
+
+  it("answers nothing when every entry is settled", () => {
+    expect(
+      pendingSessions([
+        { status: "read", seq: 1, link: { sessionId: "s1" } },
+        { status: "archived", seq: 2, link: { sessionId: "s2" } },
+      ]).size,
+    ).toBe(0);
   });
 });

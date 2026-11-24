@@ -152,6 +152,8 @@ export class HubClientStore {
   readonly #observed = new Map<string, number>();
   /** Monotonic source of {@link #observed}. */
   #observedSeq = 0;
+  /** In-flight settlement per Session, so two surfaces cannot post it twice. */
+  readonly #acks = new Map<string, Promise<void>>();
   readonly #listeners = new Set<() => void>();
   #snapshot: HubSnapshot = EMPTY;
   #source: EventSource | undefined;
@@ -299,13 +301,29 @@ export class HubClientStore {
   /**
    * Mark every unread entry linked to one Session as read: the panel calls this
    * when the human opens the Session, so looking at it settles the inbox.
+   *
+   * Two surfaces settle the same Session (the visibility watcher and the notice
+   * gate), and both may run in the same tick; a Session in view may also gain
+   * another entry while the first request is out. Acks for one Session are
+   * therefore queued rather than merged: each turn re-reads the mirror, so a
+   * shared in-flight request cannot swallow an entry that arrived after the ids
+   * were collected.
    * @param sessionId - the Session identity.
    */
-  async ackSession(sessionId: string): Promise<void> {
-    const ids = [...this.#items.values()]
-      .filter((item) => item.status === "unread" && item.link?.sessionId === sessionId)
-      .map((item) => item.id);
-    if (ids.length > 0) await this.mark(ids, "read");
+  ackSession(sessionId: string): Promise<void> {
+    const previous = this.#acks.get(sessionId) ?? Promise.resolve();
+    const ack = previous
+      .then(async () => {
+        const ids = [...this.#items.values()]
+          .filter((item) => item.status === "unread" && item.link?.sessionId === sessionId)
+          .map((item) => item.id);
+        if (ids.length > 0) await this.mark(ids, "read");
+      })
+      .finally(() => {
+        if (this.#acks.get(sessionId) === ack) this.#acks.delete(sessionId);
+      });
+    this.#acks.set(sessionId, ack);
+    return ack;
   }
 
   /**

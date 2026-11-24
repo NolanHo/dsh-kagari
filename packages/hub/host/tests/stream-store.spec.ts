@@ -333,6 +333,85 @@ describe("HubClientStore", () => {
     store.dispose();
   });
 
+  it("settles an entry that arrives while the first ack is still in flight", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [item({ id: "a", link: { sessionId: "s1" } })] });
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let marks = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("/mark")) {
+        marks += 1;
+        await gate;
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: { items: [] } }) };
+    }) as unknown as typeof fetch;
+
+    const first = store.ackSession("s1");
+    // A Session in view gains another entry while the first request is out.
+    stream.emit("item", item({ id: "b", link: { sessionId: "s1" }, updatedAt: Date.now() + 5 }));
+    const second = store.ackSession("s1");
+    release();
+    await Promise.all([first, second]);
+
+    const statuses = store
+      .getSnapshot()
+      .items.filter((row) => row.link?.sessionId === "s1")
+      .map((row) => row.status);
+    expect(statuses).toEqual(["read", "read"]);
+    // One or two requests are both correct (the queued turn may see the entry
+    // that arrived before it read the mirror); losing it is not.
+    expect(marks).toBeGreaterThanOrEqual(1);
+    store.dispose();
+  });
+
+  it("posts one request when two surfaces settle the same Session at once", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [item({ id: "a", link: { sessionId: "s1" } })] });
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let marks = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes("/mark")) {
+        marks += 1;
+        await gate;
+        return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: { items: [] } }) };
+    }) as unknown as typeof fetch;
+
+    const watcher = store.ackSession("s1");
+    const gateCall = store.ackSession("s1");
+    release();
+    await Promise.all([watcher, gateCall]);
+
+    expect(store.getSnapshot().items[0]?.status).toBe("read");
+    expect(marks).toBe(1);
+    store.dispose();
+  });
+
+  it("settles a Session's entry and drops its notice when the Session is read", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [] });
+    stream.emit("item", item({ id: "a", notify: "push", link: { sessionId: "s1" } }));
+    expect(store.getSnapshot().notices).toHaveLength(1);
+
+    await store.ackSession("s1");
+
+    const snapshot = store.getSnapshot();
+    expect(snapshot.items.find((row) => row.id === "a")?.status).toBe("read");
+    expect(snapshot.notices).toHaveLength(0);
+    expect(snapshot.alerting).toBe(0);
+    store.dispose();
+  });
+
   it("keeps the last durable state when the stream reports an error", () => {
     const { store, stream } = connected();
     stream.emit("snapshot", { items: [item({ id: "a" })] });
