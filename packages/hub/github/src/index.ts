@@ -121,6 +121,18 @@ export function apply(ctx: Context, config: Config = {}): void {
   const repoCache = new Map<string, { full_name: string; private: boolean } | undefined>();
   let running = false;
 
+  // A poller that cannot poll must say so: silence is what made an earlier
+  // "the inbox never got a GitHub entry" report impossible to diagnose.
+  console.info("dsh-hub-github: poller configured", {
+    stateDir,
+    pollSeconds: pollMs / 1000,
+    token: client !== undefined,
+  });
+  if (client === undefined)
+    console.warn(
+      "dsh-hub-github: no GitHub token (config.token, GITHUB_TOKEN, or `gh auth token`); watches are recorded but never polled",
+    );
+
   /**
    * Deliver one attention record into the hub.
    * @param attention - the record.
@@ -138,11 +150,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     });
   };
 
-  const pollOnce = async (hub: HubService): Promise<void> => {
-    if (client === undefined) return;
+  const pollOnce = async (
+    hub: HubService,
+  ): Promise<{ watches: number; delivered: number; failed: number }> => {
+    if (client === undefined) return { watches: 0, delivered: 0, failed: 0 };
     const watches = await registry.load();
-    if (watches.length === 0) return;
+    if (watches.length === 0) return { watches: 0, delivered: 0, failed: 0 };
     let changed = false;
+    let delivered = 0;
+    let failed = 0;
     for (const watch of watches) {
       try {
         if (!repoCache.has(watch.repo))
@@ -150,7 +166,16 @@ export function apply(ctx: Context, config: Config = {}): void {
         const repo = repoCache.get(watch.repo);
         if (repo === undefined) continue;
         const thread = await client.thread(watch.repo, watch.number);
-        if (thread === undefined) continue;
+        if (thread === undefined) {
+          // A 404 is either a deleted thread or a repository this token may no
+          // longer read; either way the watch stays until a human removes it.
+          failed += 1;
+          console.warn("dsh-hub-github: thread not readable", {
+            repo: watch.repo,
+            number: watch.number,
+          });
+          continue;
+        }
 
         const comments = [
           ...(await client.issueComments(watch.repo, watch.number, watch.lastSeenAt)),
@@ -159,7 +184,10 @@ export function apply(ctx: Context, config: Config = {}): void {
 
         for (const comment of comments) {
           const attention = attentionFromComment(repo, thread, comment, policy);
-          if (attention !== undefined) await deliver(hub, attention);
+          if (attention !== undefined) {
+            await deliver(hub, attention);
+            delivered += 1;
+          }
           if (comment.created_at > watch.lastSeenAt) {
             watch.lastSeenAt = comment.created_at;
             changed = true;
@@ -173,13 +201,17 @@ export function apply(ctx: Context, config: Config = {}): void {
           policy,
         );
         const merged = thread.merged_at !== null && thread.merged_at !== undefined;
-        if (state !== undefined) await deliver(hub, state);
+        if (state !== undefined) {
+          await deliver(hub, state);
+          delivered += 1;
+        }
         if (watch.lastState !== thread.state || watch.lastMerged !== merged) {
           watch.lastState = thread.state;
           watch.lastMerged = merged;
           changed = true;
         }
       } catch (error) {
+        failed += 1;
         const detail =
           error instanceof GithubHttpError
             ? error.message
@@ -192,6 +224,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
     }
     if (changed) await registry.save(watches);
+    return { watches: watches.length, delivered, failed };
   };
 
   host.inject(["hub"], (scoped: GithubContext) => {
@@ -199,10 +232,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (hub === undefined) return;
 
     let inFlight: Promise<void> | undefined;
+    let firstPoll = true;
     const tick = (): void => {
       if (running) return;
       running = true;
       inFlight = pollOnce(hub)
+        .then((summary) => {
+          if (firstPoll) {
+            firstPoll = false;
+            console.info("dsh-hub-github: first poll", summary);
+            return;
+          }
+          if (summary.delivered > 0) console.info("dsh-hub-github: delivered", summary);
+        })
         .catch((error: unknown) => {
           console.warn("dsh-hub-github: poll failed", error);
         })
@@ -304,14 +346,18 @@ export function apply(ctx: Context, config: Config = {}): void {
               })),
             };
           }
-          if (client !== undefined) {
-            const repository = await client.repository(repo);
-            if (repository === undefined) throw new Error(`hub_watch: cannot read ${repo}`);
-            if (!attentionAllowed(repository, policy)) {
-              throw new Error(
-                `hub_watch: ${repo} is private or in the organization denylist, so it would never notify`,
-              );
-            }
+          // Without a token the poller is disabled, so recording a watch would
+          // promise a delivery that can never happen.
+          if (client === undefined)
+            throw new Error(
+              "hub_watch: no GitHub token is configured, so a watch could never deliver (set config.token, GITHUB_TOKEN, or run `gh auth login`)",
+            );
+          const repository = await client.repository(repo);
+          if (repository === undefined) throw new Error(`hub_watch: cannot read ${repo}`);
+          if (!attentionAllowed(repository, policy)) {
+            throw new Error(
+              `hub_watch: ${repo} is private or in the organization denylist, so it would never notify`,
+            );
           }
           if (existing >= 0) {
             if (args.note !== undefined)
