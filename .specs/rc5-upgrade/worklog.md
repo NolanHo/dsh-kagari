@@ -292,3 +292,15 @@ cutover 第一次真的卡在 `pnpm install`（13 线程全 S、5 秒 CPU 零增
 ### 待所有者执行
 
 重新跑一次重启预演（`dsh-deploy.sh --no-build` 或 cutover），新进程会加载重建后的 `packages/shellout/host/lib/`（18:29 构建），`shell` 应当在启动时就出现在工具表里；前置检查会先确认 runner socket 可用。
+
+## 2026-11-24 10:35 · 重启预演通过：`shell` 回到工具表
+
+所有者跑完 `dsh-deploy.sh --no-build`，只读复核结果：
+
+- 进程 pid **1122774**（新），3080 → 200，版本串 `0.2.2-rc.5`；
+- 执行面**连上了**：`ss -xp` 显示 dsh-web 对 `/root/.dsh/shellout/control.sock` 有 **3 条 ESTAB 连接**（control / kill / watch），此前是 0 条；
+- 会话工具表：重启后的 `request/header` 是 **72 个工具，`shell` 与 `job_spawn` 同时在列**（重启前是 71 个、没有 `shell`）；
+- 启动日志：`doctor: external packages, preset bundles, and profile wiring are consistent`、`artifacts already match 377ef9b`，最近 80 行里 `skippedBundles` / `agent-preset/invalid` / `failed to import` / `did not activate` / `shellout:` 警告全部 **0 命中**；
+- `harness-doctor --static`：**4 ok / 0 warn / 0 failed**（此前那条"未推提交"的 warn 也随 push 消失）。
+
+至此 D8 完成：rc.5 在生产上运行，kagari 预设与 shellout 执行面都在。
