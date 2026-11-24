@@ -62,11 +62,11 @@
 ### R5 roles root
 
 - 新增 `rolesRoot` 配置（绝对路径，或相对 preset root）；`loadRoles(raw, { root })` 用它解析相对 `source`。
-- shipped `agent.cordis.yml` 使用 `rolesRoot: ../../../../../nolanho-harness`，role `source` 写成 `subagents/<role>`。
+- shipped `agent.cordis.yml` 使用 `rolesRoot: roles`（preset 相对），role `source` 写成 `<role>` 的目录源，正文随包在 `presets/kagari/roles/<role>/PERSONA.md`。
 - root 缺失或 source 不可读时 fail loud，错误包含配置的 root。
-- 角色内容仍只存在于 `nolanho-harness`，本仓库不复制正文。
+- 角色正文随包：`presets/kagari/roles/` 是唯一 home；`nolanho-harness` 的同名文件只服务 codex / pi 侧，分叉是预期的。
 
-**验收**: 既有 shipped roles 测试在 sibling 存在时加载 8 个角色；root 缺失负例报错含 root；相对 source 不依赖 CWD。
+**验收**: shipped roles 测试在**没有 sibling checkout** 时加载 9 个角色（8 个来自包内文件、`consult` 内联），并断言渲染出的 prompt 与包内文件逐字一致；root 缺失负例报错含 root；相对 source 不依赖 CWD。
 
 ### R6 包元数据
 

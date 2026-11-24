@@ -29,10 +29,13 @@ overrun nor the silence notice is raised (see the upgrade record beside the run)
   is what the preset rows import; a copy without it makes every row report
   `never started` and `session/create` fail with `agent-preset/invalid`, which
   looks exactly like a browser that will not mount a composer.
-- **`rolesRoot` in the preset is relative.** A fixture outside the workspace
-  resolves it to a directory that does not exist and `kagari-spawn` refuses the
-  preset. `setup-isolated.sh up` pins `KAGARI_ROLES_ROOT` to the path the source
-  package resolves to.
+- **`rolesRoot` in the preset is relative, and the role text ships with the
+  package.** The root resolves against the preset that actually loads, so the
+  package can live anywhere without a sibling checkout; a fixture that points
+  the profile at a different package needs that package's
+  `presets/kagari/roles/`. `setup-isolated.sh up` prints the roles root of the
+  package the profile links (`DSH_E2E_KAGARI` when set, otherwise
+  `DSH_SRC_KAGARI`), so a failure names the tree it tried.
 
 ## Two things the matrix needs from the environment
 

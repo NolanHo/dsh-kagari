@@ -8,6 +8,16 @@
     "packages/client/web/src/fork/themes.css": "upstream harness source path, not this workspace",
     "packages/client/web/src/fork/reduce-motion.ts": "upstream harness source path, not this workspace"
   },
+  "packages/kagari/presets/kagari/roles/lark/PERSONA.md": {
+    ".agents/skills/feishu-doc-sync/SKILL.md": "skill-relative path inside the shipped persona, not a repo path"
+  },
+  "packages/kagari/presets/kagari/roles/researcher/PERSONA.md": {
+    "plan/spec.md": "skill-relative path inside the shipped persona, not a repo path"
+  },
+  "packages/kagari/presets/kagari/roles/roundtable/PERSONA.md": {
+    "git-workflow/pr.md": "skill-relative path inside the shipped persona, not a repo path",
+    "orchestration/spec.md": "skill-relative path inside the shipped persona, not a repo path"
+  },
   "docs/repo-layout.md": {
     "packages/bundles/kagari": "historical migration source path",
     "packages/subagent/agentport": "historical migration source path",
