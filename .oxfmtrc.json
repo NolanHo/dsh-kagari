@@ -7,6 +7,7 @@
     "**/.worktrees/**",
     "**/vendor/**",
     "pnpm-lock.yaml",
-    "packages/shellout/docs/*.html"
+    "packages/shellout/docs/*.html",
+    "**/presets/kagari/roles/**/PERSONA.md"
   ]
 }

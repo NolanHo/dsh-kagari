@@ -6,6 +6,8 @@
 
 全部取自 `nolanho-harness` 在提交 `94df84c` 处的同名文件，**只保留正文**——YAML frontmatter 被剥掉（`roles.js` 运行时本来就会剥，留着只会让 `models:` / `dsh_models:` / `tools:` 这些属于 pi / codex 的字段看起来像是 kagari 的配置）。
 
+**这些文件是提示词正文，不是仓库文档**：已加进 `.oxfmtrc.json` 的 `ignorePatterns`，`oxfmt` 不得重排它们。`oxfmt` 会给列表插空行、把表格重新对齐，那会改变模型的输入——第一版就因此与来源产生了 6 处差异。文件内容 = 源文件 body（剥 frontmatter 后 trim）+ 一个结尾换行；运行时也按 `trim()` 读取，所以渲染结果与源正文逐字一致。
+
 | 目录                     | 来源（harness 相对路径）                   | 正文 sha256                                                        | 字节 |
 | ------------------------ | ------------------------------------------ | ------------------------------------------------------------------ | ---- |
 | `researcher/`            | subagents/researcher/PERSONA.md            | `0b0e8e07b014789818aa631b83f018c2aa6df48d0b84ddbf400ec41077b63367` | 2866 |

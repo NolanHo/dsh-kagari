@@ -25,3 +25,16 @@
 | A6 e2e 不再需要 harness   | `setup-isolated.sh` 的 roles 根与 `die` 文案                                                    | 指向包内目录                                                                                    |
 
 `just check` 见末尾。
+
+## 2026-11-23 审查第一轮（两席都被中止，但各留下一条真问题）
+
+两席在返回前被平台停止，没有正式结论；它们各自独立发现的线索经我复核后成立，且是同一个根因：
+
+**`oxfmt` 重写了 persona 正文。** 我把 `PERSONA.md` 交给 `pnpm fmt` 之后又提交，格式化器给列表插了空行、把 roundtable 的表格重新对齐——8 份里有 6 份（researcher / scout / tdd-tester / implementer / lark / roundtable）与来源不再逐字一致，而 README 里的 sha256 是格式化之前算的。A3 的「正文与来源一致」当时只在**渲染结果**上成立（`roles.js` 会 `trim()`），文件字节已经漂了。
+
+修法：
+
+1. `.oxfmtrc.json` 的 `ignorePatterns` 加 `**/presets/kagari/roles/**/PERSONA.md`——提示词正文不是仓库文档。
+2. 按来源重新生成 8 份文件（body trim + 一个结尾换行），README 表的 sha256/字节数原本就是按这个口径算的，复核后一致。
+3. 复核：`pnpm fmt` 之后再 `git status`，persona 不再变化；`fmt:check` 通过（扫描文件数 437 → 429，正是被排除的 8 份）；渲染结果与源正文 8/8 相同；无兄弟 checkout 的 `preset.test.mjs` 13 pass / 0 skip。
+4. spec 的 A3 改写成「渲染结果」，并加一条决定：正文必须躲开格式化器。
