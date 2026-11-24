@@ -46,6 +46,14 @@
 
 也就是说：要么上游加一个 per-skill 调用策略（或读 frontmatter），要么在 kagari 里复制上游正文另起 provider（内容双份、升级即漂移）。两者都不是本单元的价值对得上成本的做法，留待上游提供开关。
 
+### 三条「不改上游也能省」的路，逐条走不通（2026-11-23 复核）
+
+- **禁用整行 `skill-office`**（Web bundle 的行，profile patch 一行可关）：三个 office 工具由技能激活——`tool-office` 的 `activationSkills` 默认就是这四个名字（`/root/dsh-web/app/packages/document/tool-office/src/index.ts:45-48`），技能不存在则工具永不进工具面。省了 385 字符，丢的是整个 Office 工作流，不是「少四行」。
+- **`assetRoot` 指向只含 `office/` 的目录**：目录行降到 1，但 router 正文要求加载另外三条，registry 里没有它们，`skill` 会回 unknown——死路。
+- **kagari 侧 shadow 三条并标 `modelInvocable: false`**：目录行降到 1，但 `skill` 工具的准入检查看的就是这个字段（`packages/skill/tool-skill/src/index.ts` 的 `isModelInvocable`），于是它们既不在目录、也加载不了，router 同样指向死路。「进目录」与「可被 `skill` 加载」在宿主里是同一个开关，owner 侧拆不开。
+
+结论：只要 Office 能力要保留且不动宿主，这四行就是能力的价格（385 字符，约占本机目录 5.9%）。
+
 ## 风险
 
 - 投影让每条多几个字段，列表变长（本部署当前 0 个技能设置 `whenToUse`，实际不增行）。
