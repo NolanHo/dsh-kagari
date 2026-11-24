@@ -5,8 +5,11 @@
  * that tool uses. Local shell execution belongs to the harness's native bash
  * executor; this plugin neither provides nor replaces it.
  *
- * If the controller does not answer within `connectRetryMs`, the plugin logs
- * one warning naming the socket and leaves the named-host tool unavailable.
+ * The `shell` tool is registered even when the controller is slow to answer: a
+ * caller then gets `shellout: the host execution service is not connected`
+ * instead of a session that silently lost the tool. When the controller misses
+ * the startup window the plugin keeps retrying in the background and publishes
+ * the connection as soon as it lands.
  *
  * @module dsh-shellout
  */
@@ -46,93 +49,142 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     },
     "shellout.host-service",
   );
-  const client = await connectWithRetry(resolved);
-  if (client === undefined) {
-    ctx.logger?.warn?.(
-      `shellout: ${described(resolved)} did not answer within ${String(resolved.connectRetryMs)} ms; the named-host shell tool is unavailable`,
-    );
-    return;
-  }
-  const connected: ShelloutClient = client;
-  // A kill request must not share the connection whose supRun is blocked
-  // waiting for the command. Keep a second local service connection for
-  // cancellation only.
-  const killClient = await ShelloutClient.connect({
-    transport: resolved.transport,
-    socketPath: resolved.socketPath,
-    bootId: randomUUID(),
-    clientBuild: "dsh-shellout-kill",
-    connectTimeoutMs: resolved.connectTimeoutMs,
-    heartbeatMs: resolved.heartbeatMs,
-    reconnectDelayMs: resolved.reconnectDelayMs,
-  }).catch(() => undefined);
-  // Reads may hold a request for its full wait window. A separate data-plane
-  // connection keeps supList/supStart/supKill out of that queue.
-  const watchClient = await ShelloutClient.connect({
-    transport: resolved.transport,
-    socketPath: resolved.socketPath,
-    bootId: randomUUID(),
-    clientBuild: "dsh-shellout-watch",
-    connectTimeoutMs: resolved.connectTimeoutMs,
-    heartbeatMs: resolved.heartbeatMs,
-    reconnectDelayMs: resolved.reconnectDelayMs,
-  }).catch(() => undefined);
-  hosts.setServiceClient(connected, killClient, watchClient);
-  if (killClient !== undefined) {
-    ctx.effect(
-      () => () => {
-        killClient.close();
-      },
-      "shellout.kill-connection",
-    );
-  }
-  if (watchClient !== undefined) {
-    ctx.effect(
-      () => () => {
-        watchClient.close();
-      },
-      "shellout.watch-connection",
-    );
-  } else {
-    ctx.logger?.warn?.(
-      "shellout: the data-plane connection is unavailable; background output will report a structured failure",
-    );
-  }
+
+  // One live connection set, replaced when a retry lands.
+  let connection:
+    | { sup: ShelloutClient; kill?: ShelloutClient; watch?: ShelloutClient }
+    | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  const closeConnection = (): void => {
+    connection?.kill?.close();
+    connection?.watch?.close();
+    connection?.sup.close();
+    connection = undefined;
+  };
+
+  /**
+   * Connect the control, kill and watch planes and publish them to the host
+   * service.
+   * @returns true when the control plane answered.
+   */
+  const connectOnce = async (): Promise<boolean> => {
+    const sup = await connectWithRetry(resolved);
+    if (sup === undefined) return false;
+    // A kill request must not share the connection whose supRun is blocked
+    // waiting for the command. Keep a second local service connection for
+    // cancellation only.
+    const kill = await ShelloutClient.connect({
+      transport: resolved.transport,
+      socketPath: resolved.socketPath,
+      bootId: randomUUID(),
+      clientBuild: "dsh-shellout-kill",
+      connectTimeoutMs: resolved.connectTimeoutMs,
+      heartbeatMs: resolved.heartbeatMs,
+      reconnectDelayMs: resolved.reconnectDelayMs,
+    }).catch(() => undefined);
+    // Reads may hold a request for its full wait window. A separate data-plane
+    // connection keeps supList/supStart/supKill out of that queue.
+    const watch = await ShelloutClient.connect({
+      transport: resolved.transport,
+      socketPath: resolved.socketPath,
+      bootId: randomUUID(),
+      clientBuild: "dsh-shellout-watch",
+      connectTimeoutMs: resolved.connectTimeoutMs,
+      heartbeatMs: resolved.heartbeatMs,
+      reconnectDelayMs: resolved.reconnectDelayMs,
+    }).catch(() => undefined);
+    if (stopped) {
+      kill?.close();
+      watch?.close();
+      sup.close();
+      return false;
+    }
+    connection = { sup, kill, watch };
+    hosts.setServiceClient(sup, kill, watch);
+    if (watch === undefined) {
+      ctx.logger?.warn?.(
+        "shellout: the data-plane connection is unavailable; background output will report a structured failure",
+      );
+    }
+    return true;
+  };
+
+  /** Keep trying after the startup window, so a slow runner does not cost the process its surface. */
+  const scheduleRetry = (): void => {
+    if (stopped || retryTimer !== undefined) return;
+    const delayMs = Math.min(Math.max(resolved.connectRetryMs, 1_000), 10_000);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      void connectOnce().then((connected) => {
+        if (connected) {
+          ctx.logger?.info?.(`shellout: connected to ${described(resolved)}`);
+          return;
+        }
+        scheduleRetry();
+      });
+    }, delayMs);
+    retryTimer.unref?.();
+  };
+
   ctx.effect(
     () => () => {
-      connected.close();
+      stopped = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      closeConnection();
     },
     "shellout.connection",
   );
+
   // The `shell` tool is the only model-visible surface this plugin adds; a
-  // deployment that names no hosts keeps exactly the surface it had.
-  if (Object.keys(resolved.hosts).length === 0) return;
-  await registerShellTool(ctx, {
-    hosts,
-    readScript: async (path, exec) => {
-      const fs = ctx.get("fs") as
-        | {
-            resolve(path: string, options: { cwd: string; signal: AbortSignal }): Promise<unknown>;
-            processPath(target: unknown): string;
-            readBytes(
-              target: unknown,
-              signal: AbortSignal | undefined,
-              maxBytes: number,
-            ): Promise<Uint8Array>;
-          }
-        | undefined;
-      const workingDirectory = ctx.get("workingDirectory") as
-        | { ensure(agent: unknown, signal: AbortSignal): Promise<string> }
-        | undefined;
-      if (fs === undefined || workingDirectory === undefined || exec.agent === undefined) {
-        throw new Error("shell: script upload needs the fs and workingDirectory services");
-      }
-      const cwd = await workingDirectory.ensure(exec.agent, exec.signal);
-      const target = await fs.resolve(path, { cwd, signal: exec.signal });
-      const bytes = await fs.readBytes(target, exec.signal, 16 * 1024 * 1024);
-      return { path: fs.processPath(target), bytes };
-    },
-  });
+  // deployment that names no hosts keeps exactly the surface it had. It is
+  // registered BEFORE the first connection attempt: a runner that is not up yet
+  // is a condition of one call, not a reason to remove the tool from every
+  // session of this process for its whole lifetime. Until the connection lands,
+  // a call answers with `shellout: the host execution service is not connected`.
+  const exposesTool = Object.keys(resolved.hosts).length > 0;
+  if (exposesTool) {
+    await registerShellTool(ctx, {
+      hosts,
+      readScript: async (path, exec) => {
+        const fs = ctx.get("fs") as
+          | {
+              resolve(
+                path: string,
+                options: { cwd: string; signal: AbortSignal },
+              ): Promise<unknown>;
+              processPath(target: unknown): string;
+              readBytes(
+                target: unknown,
+                signal: AbortSignal | undefined,
+                maxBytes: number,
+              ): Promise<Uint8Array>;
+            }
+          | undefined;
+        const workingDirectory = ctx.get("workingDirectory") as
+          | { ensure(agent: unknown, signal: AbortSignal): Promise<string> }
+          | undefined;
+        if (fs === undefined || workingDirectory === undefined || exec.agent === undefined) {
+          throw new Error("shell: script upload needs the fs and workingDirectory services");
+        }
+        const cwd = await workingDirectory.ensure(exec.agent, exec.signal);
+        const target = await fs.resolve(path, { cwd, signal: exec.signal });
+        const bytes = await fs.readBytes(target, exec.signal, 16 * 1024 * 1024);
+        return { path: fs.processPath(target), bytes };
+      },
+    });
+  }
+
+  if (!(await connectOnce())) {
+    ctx.logger?.warn?.(
+      `shellout: ${described(resolved)} did not answer within ${String(resolved.connectRetryMs)} ms; ` +
+        (exposesTool
+          ? "the shell tool stays registered and reports the runner as unavailable until it answers"
+          : "the named-host service is unavailable until the runner answers"),
+    );
+    scheduleRetry();
+  }
 }
 
 /** Name the target a failure refers to. */
