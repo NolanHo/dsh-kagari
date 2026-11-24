@@ -157,38 +157,46 @@ export function apply(ctx: Context, config: Config = {}): void {
   ): Promise<{ watches: number; delivered: number; failed: number }> => {
     if (client === undefined) return { watches: 0, delivered: 0, failed: 0 };
     const watches = await registry.load();
+    // Forget outage state for watches that no longer exist: a re-added watch
+    // must not stay silenced by a warning from its previous life.
+    const watching = new Set(watches.map((watch) => `${watch.repo}#${String(watch.number)}`));
+    for (const identity of unreadable) if (!watching.has(identity)) unreadable.delete(identity);
     if (watches.length === 0) return { watches: 0, delivered: 0, failed: 0 };
     let changed = false;
     let delivered = 0;
     let failed = 0;
+    // One outage, one warning: every failure mode of a watch — an unreadable
+    // repository, a 404 thread, a 403 from the API, a timeout — goes through
+    // these two, so a persistently broken watch says it once and its recovery
+    // is recorded once.
+    const noteOutage = (identity: string, detail: string): void => {
+      failed += 1;
+      if (unreadable.has(identity)) return;
+      unreadable.add(identity);
+      console.warn("dsh-hub-github: watch unreadable", { identity, detail });
+    };
+    const noteHealthy = (identity: string): void => {
+      if (unreadable.delete(identity))
+        console.info("dsh-hub-github: watch readable again", { identity });
+    };
     for (const watch of watches) {
+      const identity = `${watch.repo}#${String(watch.number)}`;
       try {
         if (!repoCache.has(watch.repo))
           repoCache.set(watch.repo, await client.repository(watch.repo));
         const repo = repoCache.get(watch.repo);
-        if (repo === undefined) continue;
+        if (repo === undefined) {
+          noteOutage(identity, "repository not readable");
+          continue;
+        }
         const thread = await client.thread(watch.repo, watch.number);
-        const identity = `${watch.repo}#${String(watch.number)}`;
         if (thread === undefined) {
           // A 404 is either a deleted thread or a repository this token may no
           // longer read; either way the watch stays until a human removes it.
-          // Warn once per outage: a failing watch would otherwise say the same
-          // thing every poll, forever.
-          failed += 1;
-          if (!unreadable.has(identity)) {
-            unreadable.add(identity);
-            console.warn("dsh-hub-github: thread not readable", {
-              repo: watch.repo,
-              number: watch.number,
-            });
-          }
+          noteOutage(identity, "thread not readable");
           continue;
         }
-        if (unreadable.delete(identity))
-          console.info("dsh-hub-github: thread readable again", {
-            repo: watch.repo,
-            number: watch.number,
-          });
+        noteHealthy(identity);
 
         const comments = [
           ...(await client.issueComments(watch.repo, watch.number, watch.lastSeenAt)),
@@ -224,16 +232,13 @@ export function apply(ctx: Context, config: Config = {}): void {
           changed = true;
         }
       } catch (error) {
-        failed += 1;
         const detail =
           error instanceof GithubHttpError
             ? error.message
             : error instanceof Error
               ? error.message
               : String(error);
-        console.warn(
-          `dsh-hub-github: ${watch.repo}#${String(watch.number)} poll failed: ${detail}`,
-        );
+        noteOutage(identity, detail);
       }
     }
     if (changed) await registry.save(watches);
@@ -372,17 +377,19 @@ export function apply(ctx: Context, config: Config = {}): void {
               `hub_watch: ${repo} is private or in the organization denylist, so it would never notify`,
             );
           }
-          // The repository being readable says nothing about the thread: a
-          // watch on a number this token cannot read would 404 on every poll.
-          const thread = await client.thread(repo, args.number);
-          if (thread === undefined)
-            throw new Error(
-              `hub_watch: cannot read ${repo}#${String(args.number)} (deleted, or invisible to this token)`,
-            );
           if (existing >= 0) {
             if (args.note !== undefined)
               watches[existing] = { ...watches[existing], note: args.note };
           } else {
+            // The repository being readable says nothing about the thread: a
+            // watch on a number this token cannot read would 404 on every
+            // poll. Only a new watch pays for that read — refreshing the note
+            // of an existing one must not fail on a thread hiccup.
+            const thread = await client.thread(repo, args.number);
+            if (thread === undefined)
+              throw new Error(
+                `hub_watch: cannot read ${repo}#${String(args.number)} (deleted, or invisible to this token)`,
+              );
             const added: Watch = {
               repo,
               number: args.number,

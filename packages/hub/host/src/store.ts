@@ -313,8 +313,11 @@ export class HubStore {
         // collects it. The other order would leave a live entry that can never
         // be deduplicated again.
         await this.#entries.delete(id);
-        if (entry !== undefined) await this.#forgetReceipt(entry);
+        // Announce the removal before touching the receipt: the client mirrors
+        // entries, and a failed receipt write must not hide a deletion that has
+        // already happened.
         this.#emit({ type: "removed", id });
+        if (entry !== undefined) await this.#forgetReceiptQuietly(entry);
       }
       return doomed.length;
     });
@@ -351,8 +354,8 @@ export class HubStore {
     rows.sort((left, right) => left.seq - right.seq);
     for (const entry of rows.slice(0, rows.length - max)) {
       await this.#entries.delete(entry.id);
-      await this.#forgetReceipt(entry);
       this.#emit({ type: "removed", id: entry.id });
+      await this.#forgetReceiptQuietly(entry);
     }
   }
 
@@ -363,6 +366,20 @@ export class HubStore {
     const receipt = this.#receipts.get(key);
     if (receipt?.id !== entry.id) return;
     await this.#receipts.delete(key);
+  }
+
+  /**
+   * Forget one receipt, tolerating a storage failure. The entry is already
+   * gone, so a leftover receipt can never absorb a delivery again and the next
+   * sweep collects it — that is no reason to abort the deletion that produced
+   * it, or to skip the change a client still has to mirror.
+   */
+  async #forgetReceiptQuietly(entry: HubEntryRecord): Promise<void> {
+    try {
+      await this.#forgetReceipt(entry);
+    } catch (error) {
+      console.warn("dsh-hub: receipt cleanup failed", error);
+    }
   }
 
   /** Drop receipts whose entry no longer exists. */

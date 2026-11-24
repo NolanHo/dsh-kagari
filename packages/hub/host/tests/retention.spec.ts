@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import { HubStore, type HubRetention } from "../src/store.ts";
 import type { HubDomainHandle } from "../src/domain.ts";
-import { memoryDomain } from "./helpers.ts";
+import { failingReceiptDeletes, memoryDomain } from "./helpers.ts";
 
 const NO_AGE: HubRetention = { maxPerKind: 0, maxAgeDays: 0 };
 
@@ -110,5 +110,31 @@ describe("age sweep", () => {
 
     await expect(store.sweep()).resolves.toBe(0);
     expect(receipts(domain)).toHaveLength(0);
+  });
+
+  it("announces a removal even when the receipt cleanup fails", async () => {
+    let clock = 1_000;
+    const store = await HubStore.open(failingReceiptDeletes(), {
+      retention: { maxPerKind: 0, maxAgeDays: 1 },
+      now: () => clock,
+    });
+    const { item } = await store.ingest({
+      kind: "note",
+      source: "probe",
+      externalId: "doomed",
+      title: "doomed",
+    });
+    await store.mark([item.id], "read");
+
+    const removed: string[] = [];
+    store.subscribe((change) => {
+      if (change.type === "removed") removed.push(change.id);
+    });
+
+    clock += 2 * 24 * 60 * 60 * 1000;
+    await expect(store.sweep()).resolves.toBe(1);
+    // The entry is gone from the host, so the browser has to be told — a
+    // receipt that refuses to be deleted is a later sweep's problem.
+    expect(removed).toEqual([item.id]);
   });
 });

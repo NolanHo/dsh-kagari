@@ -169,7 +169,8 @@ if [ "$WITH_BROWSER" = "1" ]; then
     TOKEN_UI="$(grep -o 'token=[A-Za-z0-9._-]*' "$VERIFY_ROOT/instance.log" | tail -1 | cut -d= -f2)"
     # Every browser call carries a deadline: this CLI can wedge, and a hung
     # call would otherwise stall the whole run instead of failing one check.
-    browser() { timeout 25 agent-browser "$@"; }
+    # -k: a TERM the CLI ignores must still end — a soft timeout is not a deadline.
+    browser() { timeout -k 5s 25s agent-browser "$@"; }
     browser open "http://127.0.0.1:$PORT/?token=$TOKEN_UI" >/dev/null 2>&1 || true
     # Bounded wait for the rail: a cold browser needs seconds to boot the app,
     # and a first-run surface sits over it on a fresh origin (the preview

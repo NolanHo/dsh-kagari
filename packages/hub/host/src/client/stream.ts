@@ -111,7 +111,10 @@ export function mergeSnapshot(
   }
   for (const [id, item] of live) {
     if (listed.has(id)) continue;
-    if (item.updatedAt > requestedAt) merged.set(id, item);
+    // `>=`, not `>`: a change stamped in the same millisecond the request went
+    // out may or may not be in the answer, and keeping a row one cycle too long
+    // is recoverable where dropping one is not.
+    if (item.updatedAt >= requestedAt) merged.set(id, item);
   }
   return merged;
 }
@@ -140,6 +143,12 @@ export function noticeOf(item: HubItem, at: number): HubNotice | undefined {
 export class HubClientStore {
   readonly #items = new Map<string, HubItem>();
   readonly #notices = new Map<string, HubNotice>();
+  /**
+   * How many frames have touched each entry since this browser started: the
+   * only ordering a browser can trust, because it is observed locally instead
+   * of compared against the host's clock.
+   */
+  readonly #revision = new Map<string, number>();
   readonly #listeners = new Set<() => void>();
   #snapshot: HubSnapshot = EMPTY;
   #source: EventSource | undefined;
@@ -171,7 +180,13 @@ export class HubClientStore {
       const payload = parseEvent<{ items: HubItem[] }>(event);
       if (payload === undefined) return;
       this.#items.clear();
-      for (const item of payload.items) this.#items.set(item.id, item);
+      // A snapshot is the host's whole authoritative list, so every entry in
+      // it counts as a frame that arrived now.
+      this.#revision.clear();
+      for (const item of payload.items) {
+        this.#items.set(item.id, item);
+        this.#revision.set(item.id, 1);
+      }
       this.#connected = true;
       this.#publish();
     });
@@ -179,6 +194,7 @@ export class HubClientStore {
       const item = parseEvent<HubItem>(event);
       if (item === undefined) return;
       this.#items.set(item.id, item);
+      this.#bump(item.id);
       this.#remember(item);
       this.#publish();
     });
@@ -186,6 +202,7 @@ export class HubClientStore {
       const item = parseEvent<HubItem>(event);
       if (item === undefined) return;
       this.#items.set(item.id, item);
+      this.#bump(item.id);
       // A producer that upserts (one entry per Session, refreshed when the
       // Session finishes again) delivers a change, not a new entry: the human
       // is waiting for that second completion too, so it reaches them the same
@@ -197,6 +214,7 @@ export class HubClientStore {
       const payload = parseEvent<{ id: string }>(event);
       if (payload === undefined) return;
       this.#items.delete(payload.id);
+      this.#bump(payload.id);
       this.#notices.delete(payload.id);
       this.#publish();
     });
@@ -240,7 +258,11 @@ export class HubClientStore {
    * @param status - target status.
    */
   async mark(ids: readonly string[], status: HubItem["status"]): Promise<void> {
-    const requestedAt = Date.now();
+    // What the browser has *observed* for these entries when the request
+    // leaves. A frame that arrives before the answer means the host has said
+    // something newer than this response; a clock comparison cannot tell that,
+    // because the answer's `updatedAt` is stamped on the host.
+    const observed = new Map(ids.map((id) => [id, this.#revisionOf(id)]));
     try {
       const response = await fetch(`${API_PREFIX}/mark`, {
         method: "POST",
@@ -250,10 +272,8 @@ export class HubClientStore {
       if (!response.ok) throw new Error(`mark refused (HTTP ${response.status})`);
       for (const id of ids) {
         const current = this.#items.get(id);
-        // A frame that landed while this request was in flight is newer than
-        // the answer to it: another browser may already have moved the entry
-        // somewhere else, and this response must not drag it back.
-        if (current !== undefined && current.updatedAt <= requestedAt)
+        const changed = this.#revisionOf(id) !== observed.get(id);
+        if (current !== undefined && !changed)
           this.#items.set(id, { ...current, status, updatedAt: Date.now() });
         if (status !== "unread") this.#notices.delete(id);
       }
@@ -291,6 +311,16 @@ export class HubClientStore {
     this.#source = undefined;
     this.#connected = false;
     this.#listeners.clear();
+  }
+
+  /** Frames seen for one entry. */
+  #revisionOf(id: string): number {
+    return this.#revision.get(id) ?? 0;
+  }
+
+  /** Record that a frame touched one entry. */
+  #bump(id: string): void {
+    this.#revision.set(id, this.#revisionOf(id) + 1);
   }
 
   /** Queue the notice a freshly arrived entry earns. */

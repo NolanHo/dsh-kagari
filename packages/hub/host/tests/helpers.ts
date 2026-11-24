@@ -48,6 +48,28 @@ export function memoryDomain(): HubDomainHandle {
   };
 }
 
+/**
+ * One domain whose receipt deletes always fail: the storage contract lets the
+ * two tables fail independently, and a removal must not depend on cleaning up
+ * an idempotency receipt.
+ */
+export function failingReceiptDeletes(): HubDomainHandle {
+  const domain = memoryDomain();
+  return {
+    table<V>(name: string): HubTable<V> {
+      const table = domain.table<V>(name);
+      if (name !== "receipts") return table;
+      return {
+        ...table,
+        delete: async () => {
+          throw new Error("storage is read-only");
+        },
+      };
+    },
+    close: () => domain.close(),
+  };
+}
+
 /** One fake request: whatever node facts the routes read, and an optional body. */
 export function fakeRequest(options: {
   url: string;

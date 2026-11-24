@@ -266,6 +266,18 @@ describe("HubClientStore", () => {
     store.dispose();
   });
 
+  it("shows a successful mark even when the host clock is ahead of the browser", async () => {
+    const { store, stream } = connected();
+    // The host stamps `updatedAt`; a clock a minute ahead is normal enough and
+    // must not make the browser swallow its own successful mark.
+    stream.emit("snapshot", {
+      items: [item({ id: "a", status: "unread", updatedAt: Date.now() + 60_000 })],
+    });
+    await store.mark(["a"], "read");
+    expect(store.getSnapshot().items.find((row) => row.id === "a")?.status).toBe("read");
+    store.dispose();
+  });
+
   it("keeps the last durable state when the stream reports an error", () => {
     const { store, stream } = connected();
     stream.emit("snapshot", { items: [item({ id: "a" })] });
