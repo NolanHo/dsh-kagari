@@ -7,20 +7,23 @@ DSH 的**人的收件箱**：把需要人处理的事——Session 注意力事�
 - `ctx.storageDomain` 存条目、幂等回执与序列号：重启不丢，所有浏览器共享同一份未读状态。
 - `ctx.webServer` 挂载 API，前缀默认 `/plugins/dsh-hub/api`。
 - `ctx.provide('hub')` 让同进程生产者直接投递，不必走 HTTP。
-- client 半注册到右侧面板，只负责展示与导航。
+- client 半注册到右侧面板，只负责展示与导航；侧栏行带未读角标，
+  `notify: 'push'` 的条目另在 shell overlay 里弹一条短提示（8 秒自动消失）。
 - 它**不写 Session**、不处置审批或提问；条目状态与时间戳由 host 生成。
 
 ## API
 
-| 方法   | 路径      | 用途                                         |
-| ------ | --------- | -------------------------------------------- |
-| `GET`  | `/health` | 存活检查                                     |
-| `POST` | `/ingest` | 适配器投递一条；`source` + `externalId` 幂等 |
-| `GET`  | `/items`  | 按状态 / kind / 数量读列表                   |
-| `POST` | `/mark`   | 标记已读或归档                               |
-| `GET`  | `/stream` | SSE 变更流，先给 snapshot 帧                 |
+| 方法   | 路径      | 用途                                                         |
+| ------ | --------- | ------------------------------------------------------------ |
+| `GET`  | `/health` | 存活检查                                                     |
+| `POST` | `/ingest` | 适配器投递一条；`source` + `externalId` 幂等                 |
+| `GET`  | `/items`  | 按状态 / kind / 数量读列表；`includeArchived=1` 连归档一起给 |
+| `POST` | `/mark`   | 标记已读或归档                                               |
+| `GET`  | `/stream` | SSE 变更流，先给 snapshot 帧；同样认 `includeArchived=1`     |
 
 `/ingest` 用 Bearer token 鉴权；投递体的字段与错误码见 `src/shared.ts`。
+`notify` 决定一条条目怎么找到人：`push` 角标 + overlay 提示，`badge` 只进角标，
+`none` 只留在列表里。
 
 ## 安装
 
@@ -47,8 +50,12 @@ Session 事件生产者已内置为 `dsh-hub/session`，由本包的 `cordis.pat
 | `retention.maxPerKind` | `500`            | 每个 kind 保留的条目数；`0` 关闭上限     |
 | `retention.maxAgeDays` | `30`             | 非未读条目的保留天数；`0` 关闭清理       |
 
+保留策略在启动时跑一次，之后每小时再跑一次（进程长驻也不会只靠重启清理）；
+每个 kind 的条目被剪掉时会连它的幂等回执一起删，孤儿回执也一并扫掉。
+
 ## 边界
 
 - 条目归属于 host，不被任何单个浏览器持有；换设备仍看到同一份未读。
 - 只从 Session 投影读注意力事件，不写回 Session。
 - 未读/已读/归档是 hub 自己的状态，不改变 Session 或工作区。
+- 未读条目不参与过期清理（`maxAgeDays` 只管非未读）；未读只受 `maxPerKind` 约束。

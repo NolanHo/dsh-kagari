@@ -1,9 +1,14 @@
 /**
- * dsh-hub browser half: registers the inbox as a global main panel and adds
- * its sidebar row. The panel mirrors the host's durable list over SSE and
- * merges the shell's own Session attention; the row sits in
- * `sidebar.panellist` next to the shipped panels, so the shell's own
- * `selectPanel` handles navigation.
+ * dsh-hub browser half: registers the inbox as a global main panel, adds its
+ * sidebar row, and gives the delivery policy a surface. The panel mirrors the
+ * host's durable list over SSE and merges the shell's own Session attention;
+ * the row sits in `sidebar.panellist` next to the shipped panels, so the
+ * shell's own `selectPanel` handles navigation.
+ *
+ * Two surfaces read `notify`, so a producer's push/badge/none choice is real:
+ * the sidebar row carries the unread count, and `notify: "push"` entries also
+ * appear as a transient notice in `shell.overlay` — the frame-wide seat that
+ * exists whether or not the inbox panel is open.
  *
  * `ctx.hubKinds` is this half's extension point: another client plugin
  * registers a renderer for its kind instead of the panel collapsing every
@@ -11,12 +16,13 @@
  *
  * @module dsh-hub/client
  */
+import { useEffect, useSyncExternalStore } from "react";
 import type { Context } from "cordis";
 import type { SessionListLike, SessionStatusLike } from "./attention.ts";
 import { HubKindRegistry } from "./kinds.ts";
-import { HubPanel, type RetainInfoLike, type SessionSelectorHook } from "./panel.tsx";
+import { HubPanel, type SessionSelectorHook } from "./panel.tsx";
+import { HubClientStore, type HubNotice, type HubSnapshot } from "./stream.ts";
 import { SessionAckWatcher, type RetainHook, type SessionsHook } from "./watcher.tsx";
-import { HubClientStore } from "./stream.ts";
 
 /** Panel id; the sidebar row and the main seat share it. */
 export const PANEL_ID = "hub";
@@ -29,6 +35,9 @@ export const inject = ["slots"];
 
 /** Row order: after the plugin manager (0) and automation tasks (10). */
 const ROW_ORDER = 20;
+
+/** How long one push notice stays on screen, in milliseconds. */
+const NOTICE_TTL_MS = 8_000;
 
 /** The slots face this plugin consumes (structural subset of the client runtime). */
 interface ClientSlots {
@@ -44,36 +53,143 @@ interface ClientContext {
   get(name: string): unknown;
 }
 
-/** Framework props the main seat hands its occupant (structural subset). */
-interface MainSeatProps {
+/** Framework hook props every global seat hands its occupant (structural subset). */
+interface SeatHooks {
   useSessionStatus?: SessionSelectorHook<ReadonlyMap<string, SessionStatusLike>>;
   useSessions?: SessionSelectorHook<SessionListLike>;
-  useSessionRetainInfo?: (
-    sessionId: string,
-    selector: (info: RetainInfoLike | undefined) => boolean,
-  ) => boolean;
 }
 
-/** Overlay seat props: the shell hands the same global shares here. */
-type OverlaySeatProps = MainSeatProps;
+/** Main-seat props: navigation and the live attention shares. */
+type MainSeatProps = SeatHooks;
 
-/** Sidebar glyph: a tray. */
-function HubIcon(): React.ReactElement {
+/** Overlay-seat props: the shell hands the same global shares here. */
+interface OverlaySeatProps extends SeatHooks {
+  useSessionRetainInfo?: RetainHook;
+}
+
+/** Sidebar glyph: a tray, with the unread count when there is one. */
+function HubIcon(props: { alerting?: number }): React.ReactElement {
+  const alerting = props.alerting ?? 0;
   return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
+    <span style={{ position: "relative", display: "inline-flex" }}>
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M3 13h4l2 3h6l2-3h4" />
+        <path d="M4 5h16l1 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z" />
+      </svg>
+      {alerting === 0 ? null : (
+        <span
+          aria-label={`${alerting} 条待处理`}
+          style={{
+            position: "absolute",
+            top: -4,
+            right: -6,
+            minWidth: 15,
+            height: 15,
+            padding: "0 3px",
+            borderRadius: 8,
+            background: "var(--dsh-danger, #c2564b)",
+            color: "#fff",
+            fontSize: 10,
+            lineHeight: "15px",
+            fontWeight: 600,
+            textAlign: "center",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {alerting > 99 ? "99+" : alerting}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * One transient notice for a `notify: "push"` entry. The overlay layer is
+ * click-through, so the card opts back into pointer events.
+ */
+function NoticeCard(props: {
+  notice: HubNotice;
+  onOpen: (notice: HubNotice) => void;
+  onDismiss: (id: string) => void;
+}): React.ReactElement {
+  const { notice, onOpen, onDismiss } = props;
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      onDismiss(notice.id);
+    }, NOTICE_TTL_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [notice.id, onDismiss]);
+  return (
+    <div
+      style={{
+        pointerEvents: "auto",
+        display: "flex",
+        alignItems: "flex-start",
+        gap: 8,
+        maxWidth: 320,
+        padding: "10px 12px",
+        borderRadius: 10,
+        // Same idiom as the panel: a translucent wash of the inherited text
+        // colour, so the card follows the light and the dark theme.
+        background: "color-mix(in srgb, currentColor 8%, transparent)",
+        border: `1px solid ${
+          notice.severity === "error"
+            ? "var(--dsh-danger, #c2564b)"
+            : "color-mix(in srgb, currentColor 18%, transparent)"
+        }`,
+        boxShadow: "0 8px 24px rgb(0 0 0 / 14%)",
+        backdropFilter: "blur(8px)",
+        fontSize: 12,
+      }}
     >
-      <path d="M3 13h4l2 3h6l2-3h4" />
-      <path d="M4 5h16l1 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z" />
-    </svg>
+      <button
+        style={{
+          flex: 1,
+          minWidth: 0,
+          textAlign: "left",
+          background: "transparent",
+          border: "none",
+          color: "inherit",
+          padding: 0,
+          cursor: "pointer",
+          fontSize: 12,
+        }}
+        onClick={() => {
+          onOpen(notice);
+        }}
+      >
+        {notice.title}
+      </button>
+      <button
+        aria-label="关闭"
+        style={{
+          background: "transparent",
+          border: "none",
+          color: "inherit",
+          opacity: 0.6,
+          cursor: "pointer",
+          fontSize: 12,
+          padding: 0,
+        }}
+        onClick={() => {
+          onDismiss(notice.id);
+        }}
+      >
+        ✕
+      </button>
+    </div>
   );
 }
 
@@ -95,27 +211,77 @@ export function apply(ctx: Context): void {
   );
   client.provide("hubKinds", kinds);
 
+  /** Read the live snapshot from any surface that has the store in scope. */
+  const useSnapshot = (): HubSnapshot =>
+    useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+
+  const openSession = (sessionId: string): void => {
+    openSessionThrough(client, sessionId);
+  };
+
+  // Stable identities: NoticeCard schedules its dismissal from these, and a
+  // fresh closure per render would reset that timer on every store change.
+  const dismissNotice = (id: string): void => {
+    store.dismiss(id);
+  };
+  const openNotice = (notice: HubNotice): void => {
+    if (notice.sessionId !== undefined) openSessionThrough(client, notice.sessionId);
+    else if (notice.url !== undefined) window.open(notice.url, "_blank", "noreferrer");
+    store.dismiss(notice.id);
+  };
+
+  /** Sidebar glyph with the unread count: the badge half of the notify policy. */
+  function BadgedIcon(): React.ReactElement {
+    const snapshot = useSnapshot();
+    return <HubIcon alerting={snapshot.alerting} />;
+  }
+
+  /** Push notices: the reach half of the notify policy. */
+  function NoticeLayer(): React.ReactElement | null {
+    const snapshot = useSnapshot();
+    if (snapshot.notices.length === 0) return null;
+    return (
+      <div
+        style={{
+          position: "fixed",
+          right: 16,
+          bottom: 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 8,
+          zIndex: 40,
+          pointerEvents: "none",
+        }}
+      >
+        {snapshot.notices.map((notice) => (
+          <NoticeCard
+            key={notice.id}
+            notice={notice}
+            onOpen={openNotice}
+            onDismiss={dismissNotice}
+          />
+        ))}
+      </div>
+    );
+  }
+
   client.slots.inject("main", () =>
     client.slots.register({ name: "main", key: PANEL_ID }, (props: MainSeatProps) => (
       <HubPanel
         store={store}
         kinds={kinds}
-        openSession={(sessionId) => {
-          openSession(client, sessionId);
-        }}
+        openSession={openSession}
         {...(props?.useSessionStatus === undefined
           ? {}
           : { useSessionStatus: props.useSessionStatus })}
         {...(props?.useSessions === undefined ? {} : { useSessions: props.useSessions })}
-        {...(props?.useSessionRetainInfo === undefined
-          ? {}
-          : { useSessionRetainInfo: props.useSessionRetainInfo })}
       />
     )),
   );
 
-  // Mount point that exists whether or not the inbox panel is open: a Session
-  // the main view holds settles its entries without the human typing.
+  // Mount points that exist whether or not the inbox panel is open: a Session
+  // the main view holds settles its entries without the human typing, and a
+  // pushed entry reaches the human wherever they are.
   client.slots.inject("shell.overlay", () =>
     client.slots.register(
       { name: "shell.overlay", id: "hub.session-ack" },
@@ -124,10 +290,14 @@ export function apply(ctx: Context): void {
           <SessionAckWatcher
             store={store}
             useSessions={props.useSessions as SessionsHook}
-            useSessionRetainInfo={props.useSessionRetainInfo as RetainHook}
+            useSessionRetainInfo={props.useSessionRetainInfo}
           />
         ),
     ),
+  );
+
+  client.slots.inject("shell.overlay", () =>
+    client.slots.register({ name: "shell.overlay", id: "hub.notices" }, NoticeLayer),
   );
 
   client.slots.inject("sidebar.panellist", () =>
@@ -136,9 +306,11 @@ export function apply(ctx: Context): void {
         name: "sidebar.panellist",
         id: PANEL_ID,
         order: ROW_ORDER,
+        // The label is projected once by the sidebar, so a count here would go
+        // stale; the badge in the icon is the one live number.
         label: () => "收件箱",
       },
-      HubIcon,
+      BadgedIcon,
     ),
   );
 }
@@ -202,7 +374,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * @param ctx - the client context.
  * @param sessionId - the Session to open.
  */
-function openSession(ctx: ClientContext, sessionId: string): void {
+function openSessionThrough(ctx: ClientContext, sessionId: string): void {
   if (sessionId === "") return;
   const workspace = ctx.get("uiWorkspace") as { openSession?: (id: string) => unknown } | undefined;
   workspace?.openSession?.(sessionId);

@@ -13,6 +13,7 @@ const item: HubItem = {
   source: "probe",
   title: "a",
   severity: "info",
+  notify: "badge",
   status: "unread",
   createdAt: 0,
   updatedAt: 0,

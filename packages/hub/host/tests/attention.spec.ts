@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import {
   attentionLabel,
   deriveAttention,
+  filterAttention,
+  type AttentionRow,
   type SessionListLike,
   type SessionStatusLike,
 } from "../src/client/attention.ts";
@@ -112,5 +114,44 @@ describe("attentionLabel", () => {
 
   it("passes an unknown domain kind through unchanged", () => {
     expect(attentionLabel("custom-kind")).toBe("custom-kind");
+  });
+});
+
+describe("filterAttention", () => {
+  const rows: AttentionRow[] = [
+    { sessionId: "s1", kind: "completed", title: "publish-check", completion: true },
+    { sessionId: "s2", kind: "question", title: "inbox-refactor", completion: false },
+  ];
+
+  it("drops the live row an unread durable entry already speaks for", () => {
+    expect(filterAttention(rows, [{ status: "unread", link: { sessionId: "s1" } }])).toEqual([
+      rows[1],
+    ]);
+  });
+
+  it("drops a completion row even when its entry is already read or archived", () => {
+    // Reading the durable row is the human saying they saw the completion, so
+    // the live row must not put the same Session back in the unread tab.
+    expect(
+      filterAttention(rows, [
+        { status: "read", link: { sessionId: "s1" } },
+        { status: "archived", link: { sessionId: "s2" } },
+      ]),
+    ).toEqual([rows[1]]);
+  });
+
+  it("keeps an interaction row covered only by a read or archived entry", () => {
+    expect(filterAttention([rows[1]], [{ status: "read", link: { sessionId: "s2" } }])).toEqual([
+      rows[1],
+    ]);
+    expect(filterAttention([rows[1]], [{ status: "unread", link: { sessionId: "s2" } }])).toEqual(
+      [],
+    );
+  });
+
+  it("ignores entries that point at no Session", () => {
+    expect(
+      filterAttention(rows, [{ status: "unread", link: { url: "https://example.com" } }]),
+    ).toEqual(rows);
   });
 });

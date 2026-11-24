@@ -6,10 +6,11 @@
  *
  * @module dsh-hub/client/panel
  */
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import {
   attentionLabel,
   deriveAttention,
+  filterAttention,
   type SessionListLike,
   type SessionStatusLike,
 } from "./attention.ts";
@@ -31,34 +32,19 @@ export interface HubPanelProps {
   useSessionStatus?: SessionSelectorHook<ReadonlyMap<string, SessionStatusLike>>;
   /** The shell's Session list hook; absent outside the web shell. */
   useSessions?: SessionSelectorHook<SessionListLike>;
-  /** The shell's retain-info hook: tells us which Session the main view holds. */
-  useSessionRetainInfo?: (
-    sessionId: string,
-    selector: (info: RetainInfoLike | undefined) => boolean,
-  ) => boolean;
-}
-
-/** The retain facts the shell publishes per Session (structural subset). */
-export interface RetainInfoLike {
-  readonly retainedBy?: { readonly mainView?: number };
 }
 
 const NO_STATUS: ReadonlyMap<string, SessionStatusLike> = new Map();
 const NO_SESSIONS: SessionListLike = { ids: [], byId: {} };
 
 /** Stub hook for a shell that does not provide the status share. */
-function useNoStatus<ReadonlyMap>(): never {
-  return NO_STATUS as never;
+function useNoStatus(): ReadonlyMap<string, SessionStatusLike> {
+  return NO_STATUS;
 }
 
 /** Stub hook for a shell that does not provide the list share. */
-function useNoSessions<SessionListLike>(): never {
-  return NO_SESSIONS as never;
-}
-
-/** Stub retain hook: a shell without the share never reports a visible Session. */
-function useNoRetain(): boolean {
-  return false;
+function useNoSessions(): SessionListLike {
+  return NO_SESSIONS;
 }
 
 const S = {
@@ -167,10 +153,9 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const statusHook = props.useSessionStatus ?? useNoStatus;
   const sessionsHook = props.useSessions ?? useNoSessions;
-  const retireHook = props.useSessionRetainInfo ?? useNoRetain;
   const statuses = statusHook((value) => value);
   const sessions = sessionsHook((value) => value);
-  const attention = deriveAttention(statuses, sessions);
+  const attention = filterAttention(deriveAttention(statuses, sessions), snapshot.items);
   const [tab, setTab] = useState<"unread" | "read" | "archived">("unread");
   const [expanded, setExpanded] = useState<string | undefined>(undefined);
 
@@ -226,16 +211,6 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
         {tab === "unread" && attention.length > 0 ? (
           <div style={S.section}>会话 · {attention.length}</div>
         ) : null}
-        {tab === "unread"
-          ? attention.map((row) => (
-              <SessionWatch
-                key={`watch:${row.sessionId}`}
-                sessionId={row.sessionId}
-                store={store}
-                useSessionRetainInfo={retireHook}
-              />
-            ))
-          : null}
         {tab === "unread"
           ? attention.map((row) => (
               <div key={`attention:${row.sessionId}:${row.kind}`} style={S.row}>
@@ -373,29 +348,6 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
       </div>
     );
   }
-}
-
-/**
- * The "opened but not typed" path: the shell retains the Session the main view
- * shows, so seeing it retained is the human acknowledging it — even when they
- * never send a message. Renders nothing.
- */
-function SessionWatch(props: {
-  sessionId: string;
-  store: HubClientStore;
-  useSessionRetainInfo: (
-    sessionId: string,
-    selector: (info: RetainInfoLike | undefined) => boolean,
-  ) => boolean;
-}): null {
-  const visible = props.useSessionRetainInfo(
-    props.sessionId,
-    (info) => (info?.retainedBy?.mainView ?? 0) > 0,
-  );
-  useEffect(() => {
-    if (visible) void props.store.ackSession(props.sessionId);
-  }, [visible, props.sessionId, props.store]);
-  return null;
 }
 
 function relative(timestamp: number): string {
