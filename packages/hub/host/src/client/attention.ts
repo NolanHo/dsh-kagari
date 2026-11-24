@@ -116,8 +116,8 @@ export function attentionLabel(kind: string): string {
 /** The entry facts {@link filterAttention} reads. */
 export interface LinkedEntryLike {
   readonly status: string;
-  /** Host stamp of the last change; the pending token is derived from it. */
-  readonly updatedAt?: number;
+  /** Host sequence: strictly increasing per stored entry, unlike a clock. */
+  readonly seq?: number;
   readonly link?: { readonly sessionId?: string; readonly url?: string };
 }
 
@@ -130,12 +130,14 @@ export interface LinkedEntryLike {
  * of them. The caller restricts this to Sessions the main view actually holds —
  * being *listed* is not being read.
  *
- * The token is the newest `updatedAt` among that Session's unread entries. It
+ * The token is the highest host `seq` among that Session's unread entries. It
  * exists so a watcher that is already mounted and already acking can notice
  * that *another* entry turned up: a plain "has anything unread" flag would stay
- * true and the effect would never run again.
+ * true and the effect would never run again. `seq` and not `updatedAt`, because
+ * a clock stamp can repeat within one millisecond and two entries landing then
+ * would look like no change at all.
  * @param items - the mirrored entries.
- * @returns Session identity → newest unread change stamp.
+ * @returns Session identity → highest unread sequence number.
  */
 export function pendingSessions(items: Iterable<LinkedEntryLike>): Map<string, number> {
   const pending = new Map<string, number>();
@@ -143,7 +145,7 @@ export function pendingSessions(items: Iterable<LinkedEntryLike>): Map<string, n
     if (item.status !== "unread") continue;
     const sessionId = item.link?.sessionId;
     if (sessionId === undefined) continue;
-    const stamp = item.updatedAt ?? 0;
+    const stamp = item.seq ?? 0;
     const seen = pending.get(sessionId);
     if (seen === undefined || stamp > seen) pending.set(sessionId, stamp);
   }

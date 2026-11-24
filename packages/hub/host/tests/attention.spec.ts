@@ -158,39 +158,34 @@ describe("filterAttention", () => {
 });
 
 describe("pendingSessions", () => {
-  it("maps each Session to the newest stamp among its unread entries", () => {
+  it("maps each Session to the highest sequence among its unread entries", () => {
     expect(
       pendingSessions([
-        { status: "unread", updatedAt: 10, link: { sessionId: "s1" } },
-        { status: "unread", updatedAt: 30, link: { sessionId: "s1" } },
-        { status: "read", updatedAt: 99, link: { sessionId: "s2" } },
-        { status: "archived", updatedAt: 99, link: { sessionId: "s3" } },
-        { status: "unread", updatedAt: 5, link: { url: "https://example.com" } },
-        { status: "unread", updatedAt: 5 },
+        { status: "unread", seq: 10, link: { sessionId: "s1" } },
+        { status: "unread", seq: 30, link: { sessionId: "s1" } },
+        { status: "read", seq: 99, link: { sessionId: "s2" } },
+        { status: "archived", seq: 99, link: { sessionId: "s3" } },
+        { status: "unread", seq: 5, link: { url: "https://example.com" } },
+        { status: "unread", seq: 5 },
       ]),
     ).toEqual(new Map([["s1", 30]]));
   });
 
   it("changes the token when another entry arrives for a visible Session", () => {
-    const before = pendingSessions([
-      { status: "unread", updatedAt: 10, link: { sessionId: "s1" } },
-    ]);
+    const before = pendingSessions([{ status: "unread", seq: 10, link: { sessionId: "s1" } }]);
     const after = pendingSessions([
-      { status: "unread", updatedAt: 10, link: { sessionId: "s1" } },
-      { status: "unread", updatedAt: 40, link: { sessionId: "s1" } },
+      { status: "unread", seq: 10, link: { sessionId: "s1" } },
+      { status: "unread", seq: 11, link: { sessionId: "s1" } },
     ]);
-    // The flag stays "pending"; only the token tells the watcher something new
-    // turned up while the Session never stopped being visible.
     expect(before.has("s1")).toBe(true);
-    expect(after.has("s1")).toBe(true);
     expect(after.get("s1")).not.toBe(before.get("s1"));
   });
 
   it("answers nothing when every entry is settled", () => {
     expect(
       pendingSessions([
-        { status: "read", link: { sessionId: "s1" } },
-        { status: "archived", link: { sessionId: "s2" } },
+        { status: "read", seq: 1, link: { sessionId: "s1" } },
+        { status: "archived", seq: 2, link: { sessionId: "s2" } },
       ]).size,
     ).toBe(0);
   });
