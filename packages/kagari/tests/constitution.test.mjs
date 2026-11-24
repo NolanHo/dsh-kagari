@@ -122,6 +122,7 @@ test("every section carries its load-bearing rule", () => {
       // Records and reports: the portable half of what `secretary` used to carry.
       /how a human reads the work/i,
       /the difficulty and its resolution/i,
+      /the lessons that stay useful/i,
       /knowledge that outlives the task/i,
       /a record standing in for a verification/i,
     ],
@@ -237,13 +238,22 @@ test("routes to skills the deployment ships, bundled first", (t) => {
   // A SKILL.md on disk is not a deployment: the harness keeps skills for other
   // runtimes, and `secretary` sat in the routing table that way until the record
   // policy moved into the constitution. Ask the manifest which runtime gets it.
-  const { skills } = JSON.parse(readFileSync(join(harness, "config", "runtimes.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(join(harness, "config", "runtimes.json"), "utf8"));
+  const { skills } = manifest;
+  assert.ok(
+    skills !== null && typeof skills === "object",
+    "the harness manifest must carry a skills map",
+  );
   for (const skill of routedSkills(text)) {
     if (existsSync(join(skillsDir, skill, "SKILL.md"))) continue;
     const entry = skills[skill];
-    assert.ok(entry, `routing table names an unknown skill: ${skill}`);
+    assert.ok(entry !== undefined, `routing table names an unknown skill: ${skill}`);
     assert.ok(
-      (entry.runtimes ?? []).includes("dsh"),
+      Array.isArray(entry.runtimes),
+      `${skill} must list "runtimes" as an array in the harness manifest`,
+    );
+    assert.ok(
+      entry.runtimes.includes("dsh"),
       `routing table names ${skill}, which the harness does not deploy to dsh`,
     );
   }

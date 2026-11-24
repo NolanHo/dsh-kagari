@@ -2,13 +2,13 @@
 
 ## 目标与验收
 
-| # | 目标 | 验收方式 |
-| - | ---- | -------- |
-| 1 | 可移植的记录/汇报政策随宪法走：何时写、写什么、不写什么、详略判据、反模式 | 宪法 `## Evidence and honesty` 下新增 `### Records and reports`；`tests/constitution.test.mjs` 锚点表覆盖四节；`constitutionText()` 里 `secretary` 零出现 |
-| 2 | 落位（本机路径、记忆库、报告 crate）留在 workspace 指令层，不写进宪法 | 宪法正文不含 `kanon` / `~/` / 绝对路径 / CJK；`stays portable` 测试通过 |
-| 3 | 路由表不再指向 dsh 不部署的技能 | 路由表删掉 `secretary` 行；`constitution.test.mjs` 的期望表同步 |
-| 4 | 路由校验改成看部署事实，而不是磁盘上有没有目录 | 测试读 sibling harness 的 `config/runtimes.json`，要求每个被路由的技能 `runtimes` 含 `dsh`（bundle 内的除外）；拿 `secretary` 做反例验证会红 |
-| 5 | 不破坏既有闸门 | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`、`just check`、`pnpm fmt:check`、`pnpm lint` 全绿 |
+| #   | 目标                                                                      | 验收方式                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | 可移植的记录/汇报政策随宪法走：何时写、写什么、不写什么、详略判据、反模式 | 宪法 `## Evidence and honesty` 下新增 `### Records and reports`；`tests/constitution.test.mjs` 锚点表覆盖四节；`constitutionText()` 里 `secretary` 零出现 |
+| 2   | 落位（本机路径、记忆库、报告 crate）留在 workspace 指令层，不写进宪法     | 宪法正文不含 `kanon` / `~/` / 绝对路径 / CJK；`stays portable` 测试通过                                                                                   |
+| 3   | 路由表不再指向 dsh 不部署的技能                                           | 路由表删掉 `secretary` 行；`constitution.test.mjs` 的期望表同步                                                                                           |
+| 4   | 路由校验改成看部署事实，而不是磁盘上有没有目录                            | 测试读 sibling harness 的 `config/runtimes.json`，要求每个被路由的技能 `runtimes` 含 `dsh`（bundle 内的除外）；拿 `secretary` 做反例验证会红              |
+| 5   | 不破坏既有闸门                                                            | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`、`just check`、`pnpm fmt:check`、`pnpm lint` 全绿                                            |
 
 ## 可写范围
 
