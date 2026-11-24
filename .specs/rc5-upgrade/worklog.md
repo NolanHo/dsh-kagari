@@ -306,3 +306,13 @@ cutover 第一次真的卡在 `pnpm install`（13 线程全 S、5 秒 CPU 零增
 - `harness-doctor --static`：**4 ok / 0 warn / 0 failed**（此前那条"未推提交"的 warn 也随 push 消失）。
 
 至此 D8 完成：rc.5 在生产上运行，kagari 预设与 shellout 执行面都在。
+
+## 2026-11-24 10:55 · `job_wait` 不响应取消：这次真改了
+
+现象：按"停止"对卡在 `job_wait` 的回合无效，最长要等 5 分钟（`job_wait` 默认 120s、上限 300s）。对照发现宿主自己的 `job_output` 是**会**响应取消的（`packages/jobs/tool-jobs/src/index.ts:506` 把 `AbortSignal.any([exec.signal, input.signal])` 传进 wait，`:515` 再判一次），所以同一次会话里"别的都能停、就这个不能停"，是 kagari 自己的 `job-condition` 少了一步。
+
+改动（`presets/kagari/plugins/job-condition/index.js`，等待循环里）：每个 tick 先判 `exec.signal?.aborted`，命中就立刻返回 `state: "cancelled"` 并带上已经读到的输出。循环本来就把等待切成 `TICK_MS = 250` 的片，所以最多多等一个 tick。
+
+测试（`tests/job-condition.test.mjs`）：第一次 wait 时 abort，断言返回 `cancelled`、`waits.length === 1`（没有跑到 deadline）。`packages/kagari` 331 条测试全过，7 道门禁通过。
+
+生效时机：插件模块在宿主启动时加载，所以要**下一次 dsh-web 重启**才可用。
