@@ -25,7 +25,7 @@
 
 - **索引是运行时事实，不该是生成文件**：`ctx.skills.snapshot()` 已经给出每个技能的 `name` / `description` / `path` / `invocation`；工具每次调用现读，天然跟着部署、层级与 cwd 变，没有可漂移的副本。
 - **不 import `defineTool`**：preset 插件 import `@deepseek-ai/dsh-tools` 会在宿主已运行的那份实例旁再装一份工具系统。`tools.register()` 在运行时校验 `name`、`description`、JSON-Schema 参数与 `output.render`，所以直接按它接受的形状写普通对象。
-- **两种状态，一个入口**：`resident` 走原有 `skill` 工具；`on-demand` 只有 `read path`。工具只列举、不加载——`disable-model-invocation` 是目录开关不是权限，绕过它的加载入口不该存在。
+- **两种状态，一个入口**：`resident` 走原有 `skill` 工具；`on-demand` 只有 `read path`（首版行为；后续单元 `.specs/skill-index-projection/` 补了 `resourceBase` 回退）。工具只列举、不加载——`disable-model-invocation` 是目录开关不是权限，绕过它的加载入口不该存在。
 - **不点名技能**：工具描述与技能正文都不列举具体技能，名单只来自注册表。
 
 ## 可写范围
@@ -68,7 +68,7 @@
 - **随包技能不吃 `disable-model-invocation`**：`kagari-skills` provider 把两项调用开关都固定为 `true`，所以这个字段只对文件系统 provider 的技能生效。本次不扩这个 provider（见非目标），README 已写明该限制。
 - **可见性是 preset revision 层**：`mountPreset` 每个 revision 只 `createScope` 一次，agent 的 scope 挂在 generation 之下，子 agent 加入父的同一 revision（`/root/dsh-web/app/packages/preset/agent-preset-registry/src/index.ts:118-137,282,311-331`）——反证是「每个 agent 各挂载一次」会当场撞同名重复注册（`/root/dsh-web/app/packages/core/tools/src/index.ts:68-70`）。`ToolsService.view()` 合并 global + 整条 scope 链（同文件 `:199-227`），所以同 preset 的所有 agent 与子会话都可见，各按自己的 scope/cwd 取列表（宿主 `core/tools/tests/scoped.spec.ts:216-232` 演示同形结构）。未做子会话实测。
 - **没有 agent 上下文时抛错**：本部署的 provider 都挂在 preset 层，无 scope 的读会一条都找不到，返回「0 个技能」就是把错误答成空集。`execute` 直接抛错（`ToolContextUnavailableError` 同义，不 import 该类以免引第二份工具系统）。
-- **索引不投影 `whenToUse` / `provider` / `resourceBase`**：`whenToUse` 在本部署全部为空，暂不增加面上的噪声；一旦有技能真正设置它，索引是唯一该展示它的地方（目录为了每轮成本刻意不带），届时要补投影。
+- **索引不投影 `whenToUse` / `provider` / `resourceBase`**：首版如此，已由后续单元 `.specs/skill-index-projection/` 补上。
 
 ## 非目标
 

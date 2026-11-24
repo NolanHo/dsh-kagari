@@ -160,6 +160,7 @@ Error: hosts.startRun is not a function
 发现方式：用 `ss -ltnp` 拿到监听者 pid，发现它与上一轮记录的都不是同一个进程；`kill` 掉那个 pid 之后，全新实例第一次跑 baseline 就绿了。
 
 三条教训：
+
 1. **端口就是身份**：每次启动后核对监听者 pid 是否变过，不要相信"脚本没报错"。
 2. **长跑脚本的关键行必须自己写文件**：`secrets run` 会缓冲子进程输出，应用的 `instance.log` 不包含启动脚本自己的报错。
 3. 一个看起来像"产品缺陷"的现象（composer 不出现），先确认**你测的到底是不是新实例**。
@@ -172,6 +173,7 @@ Error: hosts.startRun is not a function
 `web-search` 是 composer 间歇性挂不上（同一用例早前跑过绿的），`shellout` / `shell-adopt` 需要独立的 shellout 控制器（那轮配置里没有）。
 
 补跑（干净包 + 隔离控制器）：
+
 - `shellout`：**通过**（22s，远端 `ssh mac` 上执行 `echo SHELLOUT_OK` 走隔离 socket 的控制器）。
 - `shell-adopt`：**通过**（新会话把上一会话起的 `shell` 后台 run 注册成自己的 job，`jobId` 保持 `shell-…`、`label` 仍是 `mac: sleep 30; echo ADOPT_DONE`、`owner` 仍是**原会话**——这正是"接管"而不是"新建"）。
 

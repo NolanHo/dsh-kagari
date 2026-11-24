@@ -179,6 +179,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 - 从 `ctx.skills.snapshot()` 现读，**不生成任何索引文件**，因此不会与部署漂移；
 - 每条带 `state`：`resident`（有目录行，用 `skill` 工具加载）或 `on-demand`（无目录行，`read` 它给的 `path`）；
+- 每条还带 `provider` 与可选的 `whenToUse` / `resourceBase`：`whenToUse` 是目录为省每轮成本刻意不带的路由提示；`resourceBase` 是 provider 没给 `path` 时的退化读取目标（URL、目录或「由 provider 托管」）；
 - 无参数、只读；模型在目录里没有匹配时调一次即可，`skill-search` 就是这个调用的路由入口。
 - 随包的 `kagari-skills` provider 把两项调用开关都固定为 `true`，所以那个字段**只对文件系统 provider 的技能生效**，随包技能恒为常驻；
 - 工具落在 preset 层：一个 preset revision 只挂载一次，选中它的所有 agent（含继承同一 revision 的子会话）共享该层，各自按自己的 scope 与 cwd 取列表。

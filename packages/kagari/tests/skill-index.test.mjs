@@ -19,6 +19,7 @@ function summary(overrides = {}) {
     name: "demo",
     description: "a demo skill",
     source: "user-dsh",
+    provider: "demo-provider",
     invocation: { modelInvocable: true, userInvocable: true },
     ...overrides,
   };
@@ -59,7 +60,7 @@ test("the definition carries exactly what tools.register() validates", () => {
   assert.equal(tool.output.schema.type, "object");
   assert.deepEqual(tool.output.schema.required, ["skills", "complete"]);
   const entry = tool.output.schema.properties.skills.items;
-  assert.deepEqual(entry.required, ["name", "description", "state", "source"]);
+  assert.deepEqual(entry.required, ["name", "description", "state", "source", "provider"]);
   assert.deepEqual(entry.properties.state.enum, [STATE_RESIDENT, STATE_ON_DEMAND]);
 });
 
@@ -118,14 +119,48 @@ test("the listing says how each state is reached", () => {
   assert.ok(!text.includes("read: undefined"));
 });
 
-test("an entry with no path says so instead of pointing nowhere", () => {
-  const text = renderIndex({
-    complete: true,
-    skills: indexEntries([
-      summary({ name: "remote", invocation: { modelInvocable: false, userInvocable: true } }),
-    ]),
-  });
-  assert.match(text, /the provider reported no path/);
+test("an entry with no path falls back to the resource base, then says so", () => {
+  const render = (overrides) =>
+    renderIndex({
+      complete: true,
+      skills: indexEntries([
+        summary({
+          name: "remote",
+          invocation: { modelInvocable: false, userInvocable: true },
+          ...overrides,
+        }),
+      ]),
+    });
+  // A url base is where relative resources resolve, not a fetchable body.
+  const url = render({ resourceBase: { kind: "url", url: "https://example.test/base/" } });
+  assert.match(url, /relative resources resolve against https:\/\/example\.test\/base\//);
+  assert.doesNotMatch(url, /read: https/);
+  assert.match(
+    render({ resourceBase: { kind: "directory", path: "/srv/skills/remote" } }),
+    /resource base is the directory \/srv\/skills\/remote/,
+  );
+  assert.match(
+    render({ resourceBase: { kind: "opaque", description: "behind the vendor API" } }),
+    /the provider manages it: behind the vendor API/,
+  );
+  assert.match(render({}), /no path reported and no resource base, so this entry cannot be opened/);
+});
+
+test("routing guidance and provenance travel with each entry", () => {
+  const [entry] = indexEntries([
+    summary({
+      name: "cloud",
+      provider: "kagari",
+      whenToUse: "  when a task touches an\n aliyun account  ",
+      resourceBase: { kind: "directory", path: "/root/.dsh/skills/cloud" },
+      invocation: { modelInvocable: false, userInvocable: true },
+    }),
+  ]);
+  assert.equal(entry.provider, "kagari");
+  assert.equal(entry.whenToUse, "when a task touches an aliyun account");
+  assert.deepEqual(entry.resourceBase, { kind: "directory", path: "/root/.dsh/skills/cloud" });
+  const text = renderIndex({ complete: true, skills: [entry] });
+  assert.match(text, /when: when a task touches an aliyun account/);
 });
 
 test("incomplete discovery is disclosed in the listing", () => {
