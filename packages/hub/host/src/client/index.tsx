@@ -203,14 +203,18 @@ const noRetain: RetainHook = () => false;
  * The shell retains the Session the main view shows, so that retain count is
  * the only signal for "it is on screen right now". A notice with no Session (a
  * GitHub thread, an adapter entry) is never withheld.
+ *
+ * The seat hook is a stateful hook: it must be called the same number of times
+ * on every render, so this asks the shell even for a notice that names no
+ * Session and falls back to the empty identity (which is never retained). Call
+ * this unconditionally from a component's top level, never behind a branch.
  * @param notice - the notice about to be shown.
  * @param retain - the shell's retain hook, or the no-retain fallback.
  * @returns true when the entry is settled instead of shown.
  */
 export function noticeSuppressed(notice: HubNotice, retain: RetainHook): boolean {
   const sessionId = notice.sessionId ?? "";
-  if (sessionId === "") return false;
-  return retain(sessionId, (info) => (info?.retainedBy?.mainView ?? 0) > 0);
+  return retain(sessionId, (info) => sessionId !== "" && (info?.retainedBy?.mainView ?? 0) > 0);
 }
 
 /**

@@ -56,15 +56,20 @@ export function SessionAckWatcher(props: SessionAckWatcherProps): React.ReactEle
   const pending = sessionsWithUnread(snapshot.items);
   return (
     <>
-      {ids.map((id) => (
-        <SessionWatch
-          key={id}
-          sessionId={id}
-          store={props.store}
-          useSessionRetainInfo={props.useSessionRetainInfo}
-          pending={pending.has(id)}
-        />
-      ))}
+      {/* Only Sessions with something to settle get a watcher. A listed but
+          settled Session would otherwise re-run the seat's retain hook on every
+          unrelated store change, and a busy inbox would make that hundreds of
+          times over. */}
+      {ids
+        .filter((id) => pending.has(id))
+        .map((id) => (
+          <SessionWatch
+            key={id}
+            sessionId={id}
+            store={props.store}
+            useSessionRetainInfo={props.useSessionRetainInfo}
+          />
+        ))}
     </>
   );
 }
@@ -74,15 +79,13 @@ function SessionWatch(props: {
   sessionId: string;
   store: HubClientStore;
   useSessionRetainInfo: RetainHook;
-  /** Whether that Session still has an unread entry to settle. */
-  pending: boolean;
 }): null {
   const visible = props.useSessionRetainInfo(
     props.sessionId,
     (info) => (info?.retainedBy?.mainView ?? 0) > 0,
   );
   useEffect(() => {
-    if (visible && props.pending) void props.store.ackSession(props.sessionId);
-  }, [visible, props.pending, props.sessionId, props.store]);
+    if (visible) void props.store.ackSession(props.sessionId);
+  }, [visible, props.sessionId, props.store]);
   return null;
 }
