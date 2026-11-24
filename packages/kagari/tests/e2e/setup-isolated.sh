@@ -203,7 +203,7 @@ cmd_up() {
   # package, so a checkout carries its own personas: no sibling repository and no
   # `KAGARI_ROLES_ROOT` pin. A fixture that resolves the package elsewhere still
   # fails loudly (`agent-preset/invalid`), so say which tree the run used.
-  local src_pkg="${DSH_SRC_KAGARI:-/data/user/nolanho/code/dsh-kagari/packages/kagari}"
+  local src_pkg="${DSH_E2E_KAGARI:-${DSH_SRC_KAGARI:-/data/user/nolanho/code/dsh-kagari/packages/kagari}}"
   local roles_root
   roles_root="$(realpath -m "$src_pkg/presets/kagari/roles")"
   [ -d "$roles_root" ] || die "resolved roles root is not a package roles tree: $roles_root"

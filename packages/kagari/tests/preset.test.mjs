@@ -31,15 +31,14 @@ const ROLES_DIR = new URL("../presets/kagari/roles/", import.meta.url);
 function shippedRoles() {
   const saved = process.env.KAGARI_ROLES_ROOT;
   delete process.env.KAGARI_ROLES_ROOT;
-  const preset = loadPreset();
-  const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
-  let roles;
   try {
-    roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot });
+    const preset = loadPreset();
+    const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
+    const roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot });
+    return { preset, spawn, roles };
   } finally {
     if (saved !== undefined) process.env.KAGARI_ROLES_ROOT = saved;
   }
-  return { preset, spawn, roles };
 }
 
 test("loads the shipped role registry from the bundle", () => {
@@ -74,6 +73,12 @@ test("loads the shipped role registry from the bundle", () => {
 
 test("the bundle carries every role source and no sibling reference", () => {
   const { roles } = shippedRoles();
+  // The composition is the other place a sibling path could creep back in.
+  const composition = readFileSync(
+    new URL("../presets/kagari/agent.cordis.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(composition, /nolanho-harness/, "the composition names the sibling");
   const shipped = readdirSync(ROLES_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
