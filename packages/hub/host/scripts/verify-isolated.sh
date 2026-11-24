@@ -32,9 +32,14 @@ say() { printf '%s\n' "$*" >&2; }
 die() { printf 'verify-isolated: %s\n' "$*" >&2; exit 1; }
 
 # The web surface answers only with the boot token printed in the log, so
-# readiness is "the port is listening", not "GET / returns 200".
+# readiness is "the port is listening", not "GET / returns 200". The listener
+# must be *our* pid: a stale instance already holding $PORT would otherwise
+# report success while the process this script started died of EADDRINUSE.
 port_listening() {
-  ss -ltn 2>/dev/null | grep -q ":$PORT "
+  local pid
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  ss -ltnp 2>/dev/null | grep -q ":$PORT .*pid=$pid,"
 }
 
 # Every process holding an fd on the production session root. A correctly
@@ -158,6 +163,11 @@ cmd_up() {
       say "up: listening on http://127.0.0.1:$PORT (pid $(cat "$PIDFILE"))"
       cmd_isolation
       return $?
+    fi
+    if grep -q 'startup failed' "$LOG" 2>/dev/null; then
+      say "up: the instance reported a startup failure; tail of $LOG:"
+      tail -20 "$LOG" >&2
+      return 1
     fi
     kill -0 "$(cat "$PIDFILE")" 2>/dev/null || { say "up: process exited; tail of $LOG:"; tail -20 "$LOG" >&2; return 1; }
     sleep 1

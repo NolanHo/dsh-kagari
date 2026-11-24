@@ -5,47 +5,8 @@
  */
 import { describe, expect, it } from "vitest";
 import { HubStore, HubValidationError, type HubRetention } from "../src/store.ts";
-import type { HubDomainHandle, HubTable } from "../src/domain.ts";
 import type { HubChange } from "../src/shared.ts";
-
-/** One in-memory table standing in for a durable one. */
-function memoryTable<V>(): HubTable<V> {
-  const rows = new Map<string, V>();
-  return {
-    get: (key) => rows.get(key),
-    entries: () => rows.entries(),
-    keys: () => rows.keys(),
-    put: async (key, value) => {
-      rows.set(key, value);
-    },
-    update: async (key, next) => {
-      const current = rows.get(key);
-      if (current === undefined) throw new Error(`missing ${key}`);
-      const value = next(current);
-      rows.set(key, value);
-      return value;
-    },
-    delete: async (key) => {
-      rows.delete(key);
-    },
-  };
-}
-
-/** One in-memory domain handle. */
-function memoryDomain(): HubDomainHandle {
-  const tables = new Map<string, HubTable<never>>();
-  return {
-    table<V>(name: string): HubTable<V> {
-      let table = tables.get(name);
-      if (table === undefined) {
-        table = memoryTable<V>() as HubTable<never>;
-        tables.set(name, table);
-      }
-      return table as HubTable<V>;
-    },
-    close: async () => {},
-  };
-}
+import { memoryDomain } from "./helpers.ts";
 
 /** Open a store over a fresh in-memory domain. */
 async function openStore(retention?: HubRetention): Promise<HubStore> {

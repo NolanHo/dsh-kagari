@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import {
   attentionLabel,
   deriveAttention,
+  filterAttention,
+  type AttentionRow,
   type SessionListLike,
   type SessionStatusLike,
 } from "../src/client/attention.ts";
@@ -112,5 +114,33 @@ describe("attentionLabel", () => {
 
   it("passes an unknown domain kind through unchanged", () => {
     expect(attentionLabel("custom-kind")).toBe("custom-kind");
+  });
+});
+
+describe("filterAttention", () => {
+  const rows: AttentionRow[] = [
+    { sessionId: "s1", kind: "completed", title: "publish-check", completion: true },
+    { sessionId: "s2", kind: "question", title: "inbox-refactor", completion: false },
+  ];
+
+  it("drops the live row an unread durable entry already speaks for", () => {
+    expect(filterAttention(rows, [{ status: "unread", link: { sessionId: "s1" } }])).toEqual([
+      rows[1],
+    ]);
+  });
+
+  it("keeps a row whose entry is already read, and one with no entry at all", () => {
+    expect(
+      filterAttention(rows, [
+        { status: "read", link: { sessionId: "s1" } },
+        { status: "archived", link: { sessionId: "s2" } },
+      ]),
+    ).toEqual(rows);
+  });
+
+  it("ignores entries that point at no Session", () => {
+    expect(
+      filterAttention(rows, [{ status: "unread", link: { url: "https://example.com" } }]),
+    ).toEqual(rows);
   });
 });

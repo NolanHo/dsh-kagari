@@ -38,6 +38,36 @@ items_count() { curl -sS -H "Host: 127.0.0.1:$PORT" "$API/items?limit=500" | fie
 items_ids() { curl -sS -H "Host: 127.0.0.1:$PORT" "$API/items?limit=500" | python3 -c "import json,sys;d=json.load(sys.stdin);print(' '.join(sorted(i['id'] for i in d['value']['items'])))"; }
 unread_count() { curl -sS -H "Host: 127.0.0.1:$PORT" "$API/items?status=unread" | field "['value']['items'].__len__()"; }
 
+# probe — deliver one entry through POST /ingest and print its `value` object,
+# so callers can read `id`/`seq`/`deduped` the same way they read a response.
+probe() {
+  local kind="" source="" external="" title="" payload=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --kind) kind="${2:-}"; shift 2 ;;
+      --source) source="${2:-}"; shift 2 ;;
+      --external-id) external="${2:-}"; shift 2 ;;
+      --title) title="${2:-}"; shift 2 ;;
+      --payload) payload="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  local body
+  body="$(KIND="$kind" SOURCE="$source" EXTERNAL="$external" TITLE="$title" PAYLOAD="$payload" python3 - <<'PY'
+import json, os
+body = {"kind": os.environ["KIND"], "source": os.environ["SOURCE"], "title": os.environ["TITLE"]}
+if os.environ["EXTERNAL"]:
+    body["externalId"] = os.environ["EXTERNAL"]
+if os.environ["PAYLOAD"]:
+    body["payload"] = json.loads(os.environ["PAYLOAD"])
+print(json.dumps(body))
+PY
+)"
+  curl -sS -X POST -H "Host: 127.0.0.1:$PORT" -H "Authorization: Bearer $TOKEN" \
+    -H 'content-type: application/json' -d "$body" "$API/ingest" \
+    | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['value'],separators=(',',':')))"
+}
+
 
 up() {
   PROD_PID="$PROD_PID" DSH_HUB_PORT="$PORT" DSH_HUB_TOKEN="$TOKEN" "$VERIFY" up >/dev/null 2>&1
@@ -139,8 +169,27 @@ if [ "$WITH_BROWSER" = "1" ]; then
     TOKEN_UI="$(grep -o 'token=[A-Za-z0-9._-]*' "$VERIFY_ROOT/instance.log" | tail -1 | cut -d= -f2)"
     agent-browser open "http://127.0.0.1:$PORT/?token=$TOKEN_UI" >/dev/null 2>&1
     sleep 5
-    # A first-run modal ("Get started") covers the rail; Escape dismisses it.
-    agent-browser press Escape >/dev/null 2>&1; sleep 1
+    # A first-run surface sits over the app on a fresh origin: the preview
+    # notice ("Continue") on first load, then the "Get started" dialog
+    # ("Close", or Escape). Dismiss whatever is there before snapshotting —
+    # otherwise the snapshot contains the modal and no sidebar at all.
+    dismiss_first_run() {
+      local ref
+      for _ in 1 2 3; do
+        local snap
+        snap="$(agent-browser snapshot -i 2>/dev/null)"
+        ref="$(sed -n 's/.*button "\(Continue\|Close\)" \[ref=\(e[0-9]*\)\].*/\2/p' <<<"$snap" | head -1)"
+        if [ -n "$ref" ]; then
+          agent-browser click "@$ref" >/dev/null 2>&1
+        else
+          agent-browser press Escape >/dev/null 2>&1
+          break
+        fi
+        sleep 1
+      done
+    }
+    dismiss_first_run
+    sleep 1
     SNAP="$(agent-browser snapshot -i 2>/dev/null)"
     ROW_REF="$(sed -n 's/.*button "收件箱" \[ref=\(e[0-9]*\)\].*/\1/p' <<<"$SNAP" | head -1)"
     [ -n "$ROW_REF" ] && { agent-browser click "@$ROW_REF" >/dev/null 2>&1; sleep 2; }
