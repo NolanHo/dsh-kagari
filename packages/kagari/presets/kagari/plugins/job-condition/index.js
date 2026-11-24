@@ -186,6 +186,11 @@ export function apply(ctx) {
       for (;;) {
         const job = ctx.jobs.get(jobId, owner);
         drain();
+        // Cancellation belongs to the operator, not to the caller: an interrupted
+        // turn must stop waiting now instead of at its deadline. The host hands
+        // every tool the turn's signal and the wait below is already sliced to
+        // TICK_MS, so observing it costs at most one tick.
+        if (exec.signal?.aborted === true) return answer("cancelled", job);
         if (matcher !== undefined && matcher.test(seen)) return answer("matched", job);
         const live = job.status === "running" || job.status === "stopping";
         // The whole point: a dead producer answers now, not at the deadline.
