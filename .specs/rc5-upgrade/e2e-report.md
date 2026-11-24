@@ -163,12 +163,12 @@
 
 两处都做了防御（注入了 fake ctx 的单测 19/19 通过），但真实实例上仍然没有任何通知——说明这一层的**入口根本没被调用**（不是 handler 里的逻辑问题）。这已经超出"补一条用例"的范围，需要单独查 kagari preset 插件在 agent 平面的钩子/事件/服务可见性。该用例标 `expectedFailure`，runner 报 `KNOWN`——**这是已知缺口，不记为通过**。
 
-### `shell-adopt`：只证到一半
+### `shell-adopt`：场景不可达，风险已评估（保留 `KNOWN`）
 
-已经证明：新起的 `shell --host mac` 后台 run 会作为 job 注册，`kind` 仍是 `shell`、`label` 仍是原命令、`owner` 仍是原会话。没有证明的是"**另一个**会话看到它"——Web UI 在点 New Session 之后仍停留在当前会话，第二个 prompt 进的是同一个会话，用例的身份检查如实失败。后续试了三步，都没能构造出插件要的那个场景：
+插件的契约比"另一个会话看到这个 run"窄：`pass()` 只接管 `row.owner === agent.id` 的 run，**每个 agent 实例跑一次**——它是给"宿主进程重启后，把同一会话还在跑的 run 重新挂成 job"用的，不是跨会话转移。
 
-1. **第二个全新浏览器**能拿到不同的会话 id，但新会话里没有该 run 的 `job/registered`；
-2. 读源码后确认契约：`pass()` 只接管 `row.owner === agent.id` 的 run，**每个 agent 实例一次**——它是给"宿主进程换过之后把同一会话的 run 捡回来"用的；
-3. 于是做了**真正的两阶段**：起 run → `setup-isolated.sh down/up` 重启宿主 → 再打开页面。结果应用在重启后总是**新建**会话（即使 `session/create` 显式带上原 `sessionId`，返回的仍是新 id），原会话的 agent 没有被重新物化，接管自然没发生。
+**已证明的部分**：`shell --host mac` 起后台 run → 注册为 job，`kind` 仍是 `shell`、`label` 仍是原命令、`owner` 仍是原会话（`shellout` 与 `shell-adopt` 两个用例都在断言这一半）。
 
-结论：这条路径在当前载具上不可达，原因是应用的会话打开方式（总是新建/复用空白会话）而不是插件逻辑。用例继续报 `KNOWN`，证据保留在 `agentport`/`shellout` 两个用例里（同一 `shell` 后台 run 以 job 形式注册、`kind`/`label`/`owner` 不变）。
+**为什么另一半不可达**：要构造它必须在用例中途重启宿主并把同一个会话重新物化。实测三步都做不到——第二个全新浏览器拿到的是新会话；`session/create` 显式带原 `sessionId` 仍返回新 id；`setup-isolated.sh down/up` 之后应用总是新建会话。载具是共享单实例，也刻意不在用例中途重启。
+
+**残余风险（可接受）**：`listRuns` 只被 `shell-adopt` 消费，没有别的模型面入口。因此极端情况下（dsh-web 重启时远端 run 还在跑、且接管没生效）后果是：命令在目标机上继续跑完、输出留在 runner 的历史里，**但这次会话不会把它显示为 job**；不丢数据、不卡会话，下一次调用照常。因此不为此再改造载具或插件，用例保留并把已验证的一半作为回归门。
