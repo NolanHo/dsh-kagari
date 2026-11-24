@@ -36,8 +36,9 @@ function harness(options = {}) {
           next: text.length,
         };
       },
-      async wait(_id, ms) {
+      async wait(_id, ms, _owner, signal) {
         waits.push(ms);
+        if (options.onWaitSignal !== undefined) options.onWaitSignal(signal);
         if (options.onWait) options.onWait(job);
         return job;
       },
@@ -67,6 +68,26 @@ test("an interrupted turn stops waiting at the next tick, not at the deadline", 
   assert.equal(out.state, "cancelled");
   assert.equal(h.waits.length, 1, "one tick is enough to observe the abort");
   assert.ok(out.elapsedMs < 300_000, "it did not wait for the deadline");
+});
+
+test("passes the turn signal into the host wait, so cancellation needs no tick", async () => {
+  // The host wait is event-driven and aborts on the signal it is given; passing
+  // the turn's signal is what makes the stop immediate instead of next-tick.
+  let sawSignal;
+  const h = harness({
+    onWaitSignal: (signal) => {
+      sawSignal = signal;
+    },
+    onWait: (job) => {
+      job.status = "failed";
+    },
+  });
+  const controller = new AbortController();
+  await h.tool.execute(
+    { job_id: "job-1", timeout_ms: 30_000 },
+    { agent, signal: controller.signal },
+  );
+  assert.equal(sawSignal, controller.signal);
 });
 
 test("a job that settled without a match answers at once, not at the deadline", async () => {

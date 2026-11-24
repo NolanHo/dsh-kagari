@@ -197,7 +197,16 @@ export function apply(ctx) {
         if (!live) return answer("settled", job);
         const remaining = deadline - Date.now();
         if (remaining <= 0) return answer("timeout", job);
-        await ctx.jobs.wait(jobId, Math.min(TICK_MS, remaining), owner);
+        // The host's wait is event-driven and already accepts the caller's
+        // signal: passing it cancels the sleep the moment the turn is aborted,
+        // with no polling. The tick check above stays as the portable path for a
+        // host that ignores the argument.
+        try {
+          await ctx.jobs.wait(jobId, Math.min(TICK_MS, remaining), owner, exec.signal);
+        } catch (error) {
+          if (exec.signal?.aborted === true) return answer("cancelled", job);
+          throw error;
+        }
       }
     },
   });
