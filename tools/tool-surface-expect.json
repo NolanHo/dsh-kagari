@@ -723,6 +723,10 @@
           "type": "string",
           "description": "Short display label for the child."
         },
+        "task_id": {
+          "type": "string",
+          "description": "Team task to bind this child to. The task must be ready and unowned; the call reassigns it to the child, so no separate team_task_update is needed. The result carries the task revision for a single-call complete."
+        },
         "name": {
           "type": "string",
           "description": "Durable independent name; internal children store it in the title log, external AgentPort children use it as the label."
@@ -782,6 +786,15 @@
           "type": "string"
         },
         "reasoningEffort": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "taskRevision": {
+          "type": "number"
+        },
+        "taskBindError": {
           "type": "string"
         },
         "briefComplete": {

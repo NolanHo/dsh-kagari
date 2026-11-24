@@ -320,3 +320,11 @@
 - 期间修掉一个自己的坑：`handles`/`runs` 是模块级状态，两个测试互相串（上一个用例的本地 job 让下一个用例走了错误分支）。已改为每次 `apply` 清空，并抽成共享映射模块。
 - 证据：kagari `node --test` 297 pass（新增 4 条：sup 通道 spawn、Ctrl-D、无 shellout 时 host 报错、本地回退；shell-adopt 新增映射用例）；`cargo test` 全绿（32+16+4+28+13）、`cargo fmt --check` 干净；shellout host `vitest` 15 pass；kagari `tsc` 干净；`check-repo` 7 gates。
 - 未验证（诚实标注）：真实远端 PTY 的端到端（需要目标机 + dsh-shellout 重启后），以及「重启后 `job_input` 继续写」的实机验证——本轮只有单测与新代码路径。
+
+## 2026-11-24 06:30 Agent Teams 绑定改成一次调用（PR #84）
+
+- 起因：查「Agent Teams 为什么没人用」。先纠正自己的错误结论——之前说 docs 会话有 350 次调用，那其实是 prompt 里重复携带的工具 schema；精确判据（`"name":"team_task_create","arguments"`）在最新 300 会话里 **0 命中**，最新 700 会话里只有 3 个会话各 1 次（都是查板子）。
+- 根因有三条，最硬的一条是**提示词承诺了不存在的调用**：纪律文本写着 `subagent({ task_id })`，而 `plugins/spawn` 根本没有 `task_id` 参数、`additionalProperties: false`、也没有注入 team 服务。模型照做只会失败，然后退回三步手工流程，中间还有「child 在跑、任务无主」的窗口。
+- A（让承诺成真）：`subagent` 新增 `task_id`。建子会话**之前**校验「ready 且无 owner」，不满足就拒绝（不会先起一个无主 child）；建完立刻 `reassign` 给新 child（`owner: childId`）；结果带回 `taskId` + `taskRevision`；绑定失败不丢 child，返回 `childId` + `taskBindError` 让 Lead 用当前 revision 重试一次。
+- B（砍记账）：完成从「`team_task_get` → `team_task_update`」两次调用变成**一次**——revision 直接用 spawn 结果里的 `taskRevision`。纪律文本与 `docs/mechanisms/subagents.md` 同步改写，删掉「两步之间有一小段无主窗口」那段已经不存在的历史。
+- 证据：336 pass / 0 fail（新增 4 条：绑定成功带 revision、blocked/owned 在起 child 之前拒绝、无板子报错、绑定失败保留 childId 与原因）；`check-repo` 7 gates；工具面 13（含他人新增的 `skill_index`）与基线一致。
