@@ -93,6 +93,16 @@ export const hubQuerySchema = z.object({
   source: z.string().min(1).max(64).optional(),
   since: z.coerce.number().int().nonnegative().optional(),
   limit: z.coerce.number().int().min(1).max(HUB_PAGE_MAX).optional(),
+  /**
+   * Include archived entries. Absent keeps the default list uncluttered (the
+   * panel asks for them explicitly to fill its archived tab, which otherwise
+   * empties itself on every reload).
+   */
+  includeArchived: z.preprocess(
+    (value) =>
+      value === "1" || value === "true" ? true : value === "0" || value === "false" ? false : value,
+    z.boolean().optional(),
+  ),
 });
 /** Inferred query type. */
 export type HubQuery = z.infer<typeof hubQuerySchema>;

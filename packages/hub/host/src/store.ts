@@ -171,6 +171,9 @@ export class HubStore {
             await this.#meta.put(META_KEY, { newestSeq: refreshedSeq });
             this.#newestSeq = refreshedSeq;
             this.#emit({ type: "update", item: refreshed });
+            // An upsert can move an entry to another kind, so the per-kind cap
+            // has to be re-checked here too.
+            await this.#pruneKind(refreshed.kind);
             return { item: refreshed, deduped: true };
           }
         }
@@ -213,10 +216,13 @@ export class HubStore {
     const parsed = hubQuerySchema.safeParse(query);
     if (!parsed.success)
       throw new HubValidationError(parsed.error.issues.map((issue) => issue.message).join("; "));
-    const { status, kind, source, since, limit } = parsed.data;
+    const { status, kind, source, since, limit, includeArchived } = parsed.data;
     const rows: HubItem[] = [];
     for (const [, entry] of this.#entries.entries()) {
-      if (status === undefined ? entry.status === "archived" : entry.status !== status) continue;
+      if (status === undefined) {
+        // The default list is the live inbox: archived entries are opt-in.
+        if (entry.status === "archived" && includeArchived !== true) continue;
+      } else if (entry.status !== status) continue;
       if (kind !== undefined && entry.kind !== kind) continue;
       if (source !== undefined && entry.source !== source) continue;
       if (since !== undefined && entry.seq <= since) continue;
@@ -290,6 +296,9 @@ export class HubStore {
    */
   sweep(): Promise<number> {
     return this.#serialize(async () => {
+      // Idempotency receipts outlive their entry only by accident: an orphan
+      // can never absorb a delivery again, and left alone it grows forever.
+      await this.#sweepOrphanReceipts();
       if (this.#retention.maxAgeDays <= 0) return 0;
       const cutoff = this.#now() - this.#retention.maxAgeDays * DAY_MS;
       const doomed: string[] = [];
@@ -297,6 +306,8 @@ export class HubStore {
         if (entry.createdAt < cutoff && entry.status !== "unread") doomed.push(id);
       }
       for (const id of doomed) {
+        const entry = this.#entries.get(id);
+        if (entry !== undefined) await this.#forgetReceipt(entry);
         await this.#entries.delete(id);
         this.#emit({ type: "removed", id });
       }
@@ -334,9 +345,29 @@ export class HubStore {
     if (rows.length <= max) return;
     rows.sort((left, right) => left.seq - right.seq);
     for (const entry of rows.slice(0, rows.length - max)) {
+      await this.#forgetReceipt(entry);
       await this.#entries.delete(entry.id);
       this.#emit({ type: "removed", id: entry.id });
     }
+  }
+
+  /** Drop the receipt one entry produced, when it still points at that entry. */
+  async #forgetReceipt(entry: HubEntryRecord): Promise<void> {
+    if (entry.externalId === undefined) return;
+    const key = `${entry.source}\u0000${entry.externalId}`;
+    const receipt = this.#receipts.get(key);
+    if (receipt?.id !== entry.id) return;
+    await this.#receipts.delete(key);
+  }
+
+  /** Drop receipts whose entry no longer exists. */
+  async #sweepOrphanReceipts(): Promise<number> {
+    const doomed: string[] = [];
+    for (const [key, receipt] of this.#receipts.entries()) {
+      if (this.#entries.get(receipt.id) === undefined) doomed.push(key);
+    }
+    for (const key of doomed) await this.#receipts.delete(key);
+    return doomed.length;
   }
 
   #emit(change: HubChange): void {

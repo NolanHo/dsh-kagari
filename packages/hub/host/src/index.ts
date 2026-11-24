@@ -34,6 +34,12 @@ import type {
 /** Plugin identity for cordis rows. */
 export const name = "dsh-hub";
 
+/**
+ * Interval of the retention sweep, in milliseconds. The startup sweep alone is
+ * not enough: a host that stays up for weeks would never age an entry out.
+ */
+const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
 /** Deployment settings; every value has a documented default. */
 export interface Config {
   /** Bearer token adapters present on `POST /ingest`. Falls back to `DSH_HUB_TOKEN`. */
@@ -157,6 +163,20 @@ export function apply(ctx: Context, config: Config = {}): void {
     ready.catch((error) => {
       console.warn("dsh-hub: store unavailable", error);
     });
+
+    // Age entries out while the host runs, not only when it restarts.
+    sctx.effect(() => {
+      const timer = setInterval(() => {
+        void ready
+          .then(async (store) => {
+            const removed = await store.sweep();
+            if (removed > 0) console.info("dsh-hub: swept entries", { removed });
+          })
+          .catch(() => undefined);
+      }, SWEEP_INTERVAL_MS);
+      timer.unref?.();
+      return () => clearInterval(timer);
+    }, "dsh-hub.retention");
 
     const handler = createHubHandler({
       store: () => ready,
