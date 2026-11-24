@@ -113,6 +113,37 @@ export function attentionLabel(kind: string): string {
   }
 }
 
+/** The entry facts {@link filterAttention} reads. */
+export interface LinkedEntryLike {
+  readonly status: string;
+  readonly link?: { readonly sessionId?: string; readonly url?: string };
+}
+
+/**
+ * Drop the live attention rows a durable entry already speaks for.
+ *
+ * A finished turn is reported twice: once by the shell's native status
+ * projection (transient) and once by the hub entry the session producer stores
+ * (durable, with its own read state). Rendering both puts the same Session in
+ * the inbox twice, so the durable row wins and the live row only fills in
+ * Sessions the list does not carry — an interaction that has no unread entry
+ * of its own still shows here.
+ * @param rows - attention rows derived from the shell's status map.
+ * @param items - the mirrored entries.
+ * @returns the rows still worth rendering.
+ */
+export function filterAttention(
+  rows: readonly AttentionRow[],
+  items: Iterable<LinkedEntryLike>,
+): AttentionRow[] {
+  const covered = new Set<string>();
+  for (const item of items) {
+    if (item.status !== "unread") continue;
+    if (item.link?.sessionId !== undefined) covered.add(item.link.sessionId);
+  }
+  return rows.filter((row) => !covered.has(row.sessionId));
+}
+
 function titleOf(sessionId: string, row: SessionRowLike | undefined): string {
   const cwd = row?.cwd;
   if (cwd !== undefined && cwd !== "") {

@@ -104,7 +104,6 @@ export function entryForEvent(
     const data = isRecord(event.data) ? event.data : {};
     const reason = isRecord(data.reason) ? data.reason : {};
     const kind = typeof reason.kind === "string" ? reason.kind : "completed";
-    const turn = typeof data.turn === "number" ? data.turn : (event.seq ?? 0);
     if (kind === "completed") {
       return {
         kind: "session.completed",
