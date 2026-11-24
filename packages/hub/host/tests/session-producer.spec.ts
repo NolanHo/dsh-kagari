@@ -1,6 +1,6 @@
 /**
  * The producer's wiring: which Session events arm a completion, which cancel
- * one, and what a live background job does to the window.
+ * one, which merely restart the window, and what a live background job does.
  *
  * The plugin is mounted on a fake cordis context and driven through its own
  * `session/event` listener, so the test covers the path the host runs — the
@@ -16,22 +16,32 @@ const CHILD: SessionLike = {
   header: { cwd: "/root/code/mint", origin: "subagent" },
 };
 
-/** One turn that finished normally. */
-function turnEnd(turn = 1): SessionEventLike {
-  return { type: "turn/end", data: { turn, reason: { kind: "completed" } } };
+/** One turn that finished with the given reason. */
+function turnEnd(kind = "completed", turn = 1): SessionEventLike {
+  return { type: "turn/end", data: { turn, reason: { kind } } };
+}
+
+/** One job record the fake registry answers with. */
+interface FakeJob {
+  status: string;
+  owner?: string;
 }
 
 /** Mount the producer and hand back what it pushed and how to drive it. */
-function mount(options: { jobs?: readonly string[]; settleSeconds?: number } = {}): {
+function mount(options: { jobs?: readonly FakeJob[]; settleSeconds?: number } = {}): {
   pushed: Array<{ kind: string; title: string }>;
   emit: (session: SessionLike, event: SessionEventLike) => void;
   stop: () => void;
-  setJobs: (statuses: readonly string[]) => void;
+  setJobs: (jobs: readonly FakeJob[]) => void;
+  reads: () => number;
+  breakJobs: () => void;
 } {
   const pushed: Array<{ kind: string; title: string }> = [];
   let listener: ((session: SessionLike, event: SessionEventLike) => void) | undefined;
   const cleanups: Array<() => unknown> = [];
-  let jobs: readonly string[] = options.jobs ?? [];
+  let jobs: readonly FakeJob[] = options.jobs ?? [];
+  let broken = false;
+  let reads = 0;
 
   const scoped = {
     inject: (_names: string[], run: (ctx: unknown) => void): void => run(scoped),
@@ -56,7 +66,14 @@ function mount(options: { jobs?: readonly string[]; settleSeconds?: number } = {
             return { ok: true };
           },
         };
-      if (name === "jobs") return { list: () => jobs.map((status) => ({ status })) };
+      if (name === "jobs")
+        return {
+          list: () => {
+            reads += 1;
+            if (broken) throw new Error("registry unavailable");
+            return jobs;
+          },
+        };
       return undefined;
     },
   };
@@ -71,8 +88,12 @@ function mount(options: { jobs?: readonly string[]; settleSeconds?: number } = {
     stop: () => {
       for (const cleanup of cleanups) void cleanup();
     },
-    setJobs: (statuses) => {
-      jobs = statuses;
+    setJobs: (next) => {
+      jobs = next;
+    },
+    reads: () => reads,
+    breakJobs: () => {
+      broken = true;
     },
   };
 }
@@ -99,30 +120,84 @@ describe("dsh-hub/session producer", () => {
     producer.stop();
   });
 
-  it("drops the completion when the Session gets another turn or message", () => {
+  it("drops the completion when a new turn starts", () => {
     const producer = mount();
     producer.emit(SESSION, turnEnd());
     producer.emit(SESSION, { type: "turn/start", data: { turn: 2 } });
+
     vi.advanceTimersByTime(20_000);
     expect(producer.pushed).toHaveLength(0);
 
-    producer.emit(SESSION, turnEnd(2));
-    producer.emit(SESSION, { type: "user/message", data: {} });
-    vi.advanceTimersByTime(20_000);
-    expect(producer.pushed).toHaveLength(0);
+    // That turn's own end arms again.
+    producer.emit(SESSION, turnEnd("completed", 2));
+    vi.advanceTimersByTime(10_000);
+    expect(producer.pushed).toHaveLength(1);
     producer.stop();
   });
 
-  it("waits another window while a background job is still running", () => {
-    const producer = mount({ jobs: ["running"] });
+  it("restarts the window for a message that may never wake the Session", () => {
+    const producer = mount();
+    producer.emit(SESSION, turnEnd());
+    vi.advanceTimersByTime(9_000);
+    // An injected message that does not start a turn: still a true completion,
+    // so it waits another window instead of being lost.
+    producer.emit(SESSION, { type: "agent/inbox/spliced", data: {} });
+
+    vi.advanceTimersByTime(9_999);
+    expect(producer.pushed).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(producer.pushed).toHaveLength(1);
+    producer.stop();
+  });
+
+  it("restarts the window for a message from the human that starts nothing", () => {
+    const producer = mount();
+    producer.emit(SESSION, turnEnd());
+    producer.emit(SESSION, { type: "user/message", data: {} });
+
+    vi.advanceTimersByTime(10_000);
+    expect(producer.pushed).toHaveLength(1);
+    producer.stop();
+  });
+
+  it("delivers an interruption at once", () => {
+    const producer = mount();
+    producer.emit(SESSION, turnEnd("error"));
+    expect(producer.pushed).toHaveLength(1);
+    expect(producer.pushed[0]?.kind).toBe("session.error");
+    producer.stop();
+  });
+
+  it("waits another window while this Session's job is still running", () => {
+    const producer = mount({ jobs: [{ status: "running", owner: "session-1" }] });
     producer.emit(SESSION, turnEnd());
 
     vi.advanceTimersByTime(10_000);
     expect(producer.pushed).toHaveLength(0);
 
-    producer.setJobs([]);
+    producer.setJobs([{ status: "completed", owner: "session-1" }]);
     vi.advanceTimersByTime(10_000);
     expect(producer.pushed).toHaveLength(1);
+    producer.stop();
+  });
+
+  it("is not silenced by a job another Session owns or by an unowned one", () => {
+    const producer = mount({
+      jobs: [{ status: "running", owner: "session-other" }, { status: "running" }],
+    });
+    producer.emit(SESSION, turnEnd());
+    vi.advanceTimersByTime(10_000);
+    expect(producer.pushed).toHaveLength(1);
+    producer.stop();
+  });
+
+  it("still delivers when the job registry cannot answer", () => {
+    const producer = mount();
+    producer.breakJobs();
+    producer.emit(SESSION, turnEnd());
+    vi.advanceTimersByTime(10_000);
+    expect(producer.pushed).toHaveLength(1);
+    expect(producer.reads()).toBeGreaterThan(0);
     producer.stop();
   });
 
@@ -136,8 +211,8 @@ describe("dsh-hub/session producer", () => {
 
   it("keeps one completion per Session while the window is open", () => {
     const producer = mount();
-    producer.emit(SESSION, turnEnd(1));
-    producer.emit(SESSION, turnEnd(2));
+    producer.emit(SESSION, turnEnd("completed", 1));
+    producer.emit(SESSION, turnEnd("completed", 2));
 
     vi.advanceTimersByTime(10_000);
     expect(producer.pushed).toHaveLength(1);

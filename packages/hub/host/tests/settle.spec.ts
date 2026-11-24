@@ -13,13 +13,16 @@ function fakeTimer(): SettleTimer & {
   advance(): void;
   armed(): number;
   cleared(): number;
+  lastDelay(): number;
 } {
   const callbacks = new Map<number, () => void>();
   let next = 0;
   let cleared = 0;
+  let lastDelay = 0;
   return {
-    set(callback) {
+    set(callback, ms) {
       next += 1;
+      lastDelay = ms;
       callbacks.set(next, callback);
       return next;
     },
@@ -36,6 +39,9 @@ function fakeTimer(): SettleTimer & {
     },
     cleared() {
       return cleared;
+    },
+    lastDelay() {
+      return lastDelay;
     },
   };
 }
@@ -72,6 +78,9 @@ describe("CompletionQueue", () => {
   it("delivers once the window passes with nothing running", () => {
     const { queue, delivered, timer } = queueWith(() => false);
     queue.arm("session-1", entry("跑完了"));
+    // The window itself is part of the contract: a zero delay would deliver
+    // the moment a turn ends, which is the behaviour this replaced.
+    expect(timer.lastDelay()).toBe(10_000);
     expect(delivered).toHaveLength(0);
     expect(queue.pending("session-1")).toBe(true);
 

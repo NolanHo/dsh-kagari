@@ -79,6 +79,25 @@ export class CompletionQueue {
   }
 
   /**
+   * Restart the window for the completion already waiting on one Session.
+   *
+   * Something happened that is not a new turn — an injected message, an inbox
+   * edit — so the completion may no longer be the latest word, but it is still
+   * true: the Session may not wake up for it, and dropping the entry outright
+   * would lose the reminder for good. Waiting again is the honest answer.
+   * @param sessionId - the Session identity.
+   */
+  restart(sessionId: string): void {
+    const armed = this.#armed.get(sessionId);
+    if (armed === undefined) return;
+    this.#timer.clear(armed.handle);
+    const handle = this.#timer.set(() => {
+      this.#fire(sessionId);
+    }, this.#delayMs);
+    this.#armed.set(sessionId, { entry: armed.entry, handle });
+  }
+
+  /**
    * Drop the completion waiting for one Session: it got busy again.
    * @param sessionId - the Session identity.
    */

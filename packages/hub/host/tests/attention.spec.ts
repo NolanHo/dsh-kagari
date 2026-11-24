@@ -124,36 +124,37 @@ describe("filterAttention", () => {
     { sessionId: "s2", kind: "question", title: "inbox-refactor", completion: false },
   ];
 
-  it("drops the live row an unread durable entry already speaks for", () => {
+  it("never renders the shell's own completion row: the durable entry owns it", () => {
+    // The entry that the settle window delayed may not exist yet; showing the
+    // native row would put "跑完了" in front of the human on every turn end.
+    expect(filterAttention(rows, [])).toEqual([rows[1]]);
     expect(filterAttention(rows, [{ status: "unread", link: { sessionId: "s1" } }])).toEqual([
       rows[1],
     ]);
-  });
-
-  it("drops a completion row even when its entry is already read or archived", () => {
-    // Reading the durable row is the human saying they saw the completion, so
-    // the live row must not put the same Session back in the unread tab.
-    expect(
-      filterAttention(rows, [
-        { status: "read", link: { sessionId: "s1" } },
-        { status: "archived", link: { sessionId: "s2" } },
-      ]),
-    ).toEqual([rows[1]]);
-  });
-
-  it("keeps an interaction row covered only by a read or archived entry", () => {
-    expect(filterAttention([rows[1]], [{ status: "read", link: { sessionId: "s2" } }])).toEqual([
+    expect(filterAttention(rows, [{ status: "read", link: { sessionId: "s1" } }])).toEqual([
       rows[1],
     ]);
+  });
+
+  it("drops an interaction row an unread entry already speaks for", () => {
     expect(filterAttention([rows[1]], [{ status: "unread", link: { sessionId: "s2" } }])).toEqual(
       [],
     );
   });
 
-  it("ignores entries that point at no Session", () => {
+  it("keeps an interaction row while its entry is read, archived, or absent", () => {
     expect(
-      filterAttention(rows, [{ status: "unread", link: { url: "https://example.com" } }]),
-    ).toEqual(rows);
+      filterAttention(
+        [rows[1]],
+        [
+          { status: "read", link: { sessionId: "s2" } },
+          { status: "archived", link: { sessionId: "s2" } },
+        ],
+      ),
+    ).toEqual([rows[1]]);
+    expect(filterAttention([rows[1]], [{ status: "read", link: { url: "https://x" } }])).toEqual([
+      rows[1],
+    ]);
   });
 });
 
