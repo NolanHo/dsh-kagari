@@ -198,6 +198,26 @@ describe("HubClientStore", () => {
     store.dispose();
   });
 
+  it("notifies again when a producer upserts the same entry", () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [] });
+    stream.emit("item", item({ id: "a", notify: "push", title: "第一次跑完" }));
+    stream.emit("update", item({ id: "a", notify: "push", title: "又跑完了", updatedAt: 9 }));
+
+    const notices = store.getSnapshot().notices;
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.title).toBe("又跑完了");
+    store.dispose();
+  });
+
+  it("stays quiet when the change is a status flip", () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [] });
+    stream.emit("update", item({ id: "a", notify: "push", status: "read" }));
+    expect(store.getSnapshot().notices).toHaveLength(0);
+    store.dispose();
+  });
+
   it("reports the badge count from the snapshot and the update frames", () => {
     const { store, stream } = connected();
     stream.emit("snapshot", { items: [item({ id: "a" }), item({ id: "b", seq: 2 })] });

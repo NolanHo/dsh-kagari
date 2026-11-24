@@ -186,6 +186,11 @@ export class HubClientStore {
       const item = parseEvent<HubItem>(event);
       if (item === undefined) return;
       this.#items.set(item.id, item);
+      // A producer that upserts (one entry per Session, refreshed when the
+      // Session finishes again) delivers a change, not a new entry: the human
+      // is waiting for that second completion too, so it reaches them the same
+      // way. A status flip to read/archived earns no notice.
+      this.#remember(item);
       this.#publish();
     });
     source.addEventListener("removed", (event) => {
