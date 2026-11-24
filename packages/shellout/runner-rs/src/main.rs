@@ -99,11 +99,12 @@ fn main() -> std::io::Result<()> {
             if mode != "executor" {
                 return Err(std::io::Error::other(format!("unknown mode {mode}")));
             }
-            // One executor owns a state directory. Take the claim before the
-            // socket is unlinked, so a refused start leaves the live one intact.
-            // A second session may start while the first is still building its
-            // registry and has not bound the socket yet; retry the bridge before
-            // declaring the state root owned.
+            // One executor owns a state directory and one owns a socket path.
+            // Take both claims before the socket is unlinked, so a refused start
+            // leaves the live process intact. Two state dirs cannot steal one
+            // socket and leave the first listener reachable only to its existing
+            // connections.
+            let _socket_claim = lock::SocketLock::acquire(&paths.socket)?;
             let _claim = lock::StateLock::acquire(&paths.state)?;
             let cwd = arg_value("--cwd").unwrap_or(std::env::current_dir()?.display().to_string());
             let sup_root = paths

@@ -64,7 +64,7 @@ fresh TCP/SSH handshake per read.
 
 ## Controller service
 
-`dsh-shellout-runner` keeps its one process per state directory rule: it takes `flock(LOCK_EX|LOCK_NB)` on `<state>/.lock` before binding the socket, and a second controller on the same state root refuses to start.
+`dsh-shellout-runner` keeps its one process per state directory rule: it takes `flock(LOCK_EX|LOCK_NB)` on `<state>/.lock` before binding the socket, and a second controller on the same state root refuses to start. It also claims `<socket>.lock` with the same non-blocking flock, so a controller with a different state root cannot unlink and replace a live socket path.
 
 | Flag                 | Environment            | Default                              | Meaning                                                |
 | -------------------- | ---------------------- | ------------------------------------ | ------------------------------------------------------ |

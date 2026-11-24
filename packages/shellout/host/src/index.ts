@@ -63,6 +63,8 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     bootId: randomUUID(),
     clientBuild: "dsh-shellout-kill",
     connectTimeoutMs: resolved.connectTimeoutMs,
+    heartbeatMs: resolved.heartbeatMs,
+    reconnectDelayMs: resolved.reconnectDelayMs,
   }).catch(() => undefined);
   // Reads may hold a request for its full wait window. A separate data-plane
   // connection keeps supList/supStart/supKill out of that queue.

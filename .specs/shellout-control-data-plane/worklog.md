@@ -102,3 +102,16 @@ Branch: `shellout-control-data-plane`; PR: https://github.com/NolanHo/dsh-kagari
 - The new host code (watch connection, deadlines, one-pass adoption) is built into the checkout
   but is not loaded by the running dsh-web. Activating it requires a dsh-web restart, which
   interrupts active turns; awaiting explicit authorization.
+
+### 2026-11-23 follow-up: stale controller socket
+
+After the dsh-web restart, the plugin manager listed `shellout` active but the process had no
+runner connection. `/root/.dsh/shellout/control.sock` existed, but its path inode differed from
+the live listener inode: another runner had bound and then exited on the same path, leaving the
+production listener reachable only to its already-connected peers.
+
+- Restarted `dsh-runner` to restore the path (new pid 1047534), then hot-reloaded the shellout
+  plugin with `pluginManager/setPluginEnabled` disable/enable. The runner then showed three
+  connections (control/watch/kill).
+- Added a `<socket>.lock` claim in the runner before unlinking/binding the socket. It prevents a
+  different state directory from replacing a live controller path. Tests cover two claimants.
