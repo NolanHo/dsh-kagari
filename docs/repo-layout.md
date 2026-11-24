@@ -20,6 +20,7 @@ packages/
   session/
     optimize/                # dsh-session-optimize
     snooze/                  # dsh-session-snooze
+    recall/                  # dsh-session-recall
   shellout/
     host/ protocol/                   # dsh-shellout* packages
     docs/ examples/ scripts/           # family 自有材料
@@ -38,7 +39,7 @@ packages/
 | `packages/agentport/`  | `dsh-agentport`  | external provider 实现及其 bundle patch                              |
 | `packages/hub/host/`   | `dsh-hub`        | 带内置 Session producer 的收件箱宿主                                 |
 | `packages/hub/github/` | `dsh-hub-github` | GitHub watch 集成                                                    |
-| `packages/session/*`   | `dsh-session-*`  | session optimize 与 snooze                                           |
+| `packages/session/*`   | `dsh-session-*`  | session optimize、snooze 与 recall（会话回看视图 + 只读召回工具）    |
 | `packages/web/*`       | `dsh-*`          | personal web layer、chrome tidy、PWA push、search                    |
 | `packages/shellout/*`  | `dsh-shellout*`  | shell 执行宿主、protocol、Rust controller/supervisor                 |
 
