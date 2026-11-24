@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   DESCRIPTION,
+  PROVIDER,
   apply,
   listOfficeSkills,
   routerBody,
@@ -93,6 +94,11 @@ test("the router body carries the configured paths and never the stale load-by-n
   );
   assert.ok(body.includes(join(root, "office-xlsx", "SKILL.md")));
   assert.match(body, /「Load office-docx」一句不适用/);
+  // The host router's two PDF boundaries are load-bearing for tool choice and
+  // for what gets delivered, and an export-only task never opens a format body.
+  assert.match(body, /office_convert.*不接 PDF/);
+  assert.match(body, /%PDF-/);
+  assert.match(body, /加载后仍不在/);
 });
 
 test("the provider serves the generated router and the untouched asset bodies", async (t) => {
@@ -137,11 +143,41 @@ test("a missing authoring asset drops only that entry", async (t) => {
   assert.deepEqual(names, ["office", "office-docx"]);
 });
 
+test("every candidate reports exactly the registered provider name", async (t) => {
+  const root = await assetTree();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { ctx, provider } = fakeContext();
+  apply(ctx, { assets: root });
+  const registry = provider();
+  assert.equal(registry.name, PROVIDER);
+  // The registry rejects a candidate whose provider differs from the registered
+  // name, and that rejection throws outside the provider's own error handling.
+  for (const candidate of (await registry.list({ cwd: "/tmp" })).candidates) {
+    assert.equal(
+      candidate.provider,
+      PROVIDER,
+      `${candidate.name} must carry the registration name`,
+    );
+  }
+  for (const name of ["office", "office-docx"]) {
+    assert.equal((await registry.get({ name })).provider, PROVIDER);
+  }
+});
+
 test("without an assets directory the plugin registers nothing", () => {
   const { ctx, provider } = fakeContext();
   apply(ctx, {});
   apply(ctx, { assets: "   " });
   assert.equal(provider(), undefined);
+});
+
+test("a relative assets path is refused, because it would resolve against the cwd", () => {
+  const warnings = [];
+  const { ctx, provider } = fakeContext();
+  ctx.logger = { warn: (message) => warnings.push(message) };
+  apply(ctx, { assets: "skills/office" });
+  assert.equal(provider(), undefined);
+  assert.match(warnings.join("\n"), /assets must be an absolute directory/);
 });
 
 test("the module exports the description the catalog shows", () => {

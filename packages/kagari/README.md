@@ -191,7 +191,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 宿主自带的四条 office 技能（router + docx/pptx/xlsx）合计 385 字符常驻描述。它们的 provider 不能按技能调，但**三个工具只要求加载过任一激活名**（`office` 本身就在激活集里），所以可以把三条格式技能移出目录、走「读文件」的按需形态：
 
 - `office-skills` 插件在 preset 层 shadow 宿主那四个名字（近层直接赢），只让 `office` 常驻；
-- `office-docx` / `pptx` / `xlsx` 变 on-demand，带真实 `path`；**描述与正文都在 list/get 时从宿主资产目录现读**，本仓库不存第二份内容；
+- `office-docx` / `pptx` / `xlsx` 变 on-demand，带真实 `path`；**这三条的描述与正文都在 list/get 时从宿主资产目录现读**，本仓库不存第二份内容（router 那行与正文归本仓库，宿主改 router 规则时要跟）；
 - `office` 的正文由本仓库生成（带真实绝对路径），因为宿主那份要求「用 `skill` 加载 docx」，而按需形态下那条会失效；
 - 配置给资产目录才生效（`assets`），不配就是 no-op，宿主原样服务四条。
 

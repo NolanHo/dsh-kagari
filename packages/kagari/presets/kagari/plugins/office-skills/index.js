@@ -24,7 +24,7 @@
  * four skills unchanged.
  */
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import { splitFrontmatter } from "../skills/index.js";
 
@@ -32,6 +32,9 @@ export const name = "kagari-office-skills";
 
 // The skill registry is the only service this plugin needs.
 export const inject = ["skills"];
+
+/** Registry provider name; every candidate must report exactly this value. */
+export const PROVIDER = "kagari-office";
 
 /** Bundle-owned candidates rank with the built-in skills; the layer already wins. */
 const BUNDLED_RANK = 600;
@@ -85,23 +88,29 @@ async function readAsset(root, skillName) {
  * @returns {string} markdown body for the resident `office` skill.
  */
 export function routerBody(root, present) {
+  const path = (skillName) => join(root, skillName, "SKILL.md").split("\\").join("/");
   const lines = [
     "# Office 任务路由",
     "",
-    "本技能加载后，`office_render` / `office_convert` / `office_recalculate` 在下一步的工具列表里；它们不在时，说明这一轮还没加载过 office，先加载它再继续。",
+    "本技能加载后，`office_render` / `office_convert` / `office_recalculate` 在下一步的工具列表里。加载后仍不在，说明这次部署没挂 office 工具：按纯 Python 库的路径做，别假设工具存在。",
     "",
     "按格式读正文——它们不在会话目录里，直接读文件：",
     "",
     ...present.map(
-      (skillName) =>
-        `- ${FORMAT_LABELS[skillName] ?? skillName}：\`${join(root, skillName, "SKILL.md").split("\\").join("/")}\``,
+      (skillName) => `- ${FORMAT_LABELS[skillName] ?? skillName}：\`${path(skillName)}\``,
     ),
     "",
     "只做渲染、转换或重算而不改内容时，不必读格式正文。读到的正文里出现的相对路径，按该文件所在目录解析。",
     "",
-    `完整路由规则（含 PDF 导出与转换的边界）见 \`${join(root, ROUTER, "SKILL.md").split("\\").join("/")}\`；其中「Load office-docx」一句不适用，加载方式以上面的路径为准。`,
+    "工具边界（不读格式正文也要守）：",
+    "",
+    "- `office_convert` 只接 Office 输入，不接 PDF；`format` 指明目标格式。",
+    "- 只做 PDF 导出时，先确认拷出来的文件非空且以 `%PDF-` 开头，再交付，不要为它渲染。",
+    "- 视觉检查（版式、配色、幻灯片内容）才用 `office_render`；用户说跳过就不渲染。",
     "",
     "临时产物要拷到目标位置；除非用户要求替换，保留已有文件；已加载的技能直接复用。",
+    "",
+    `完整路由规则见 \`${path(ROUTER)}\`；其中「Load office-docx」一句不适用，加载方式以上面的路径为准。`,
   ];
   return `${lines.join("\n")}\n`;
 }
@@ -127,7 +136,9 @@ export async function listOfficeSkills(root) {
       description: asset.description,
       rank: BUNDLED_RANK,
       source: "bundled",
-      provider: "kagari",
+      // The registry rejects a candidate whose provider differs from the
+      // registered name, so this must stay in lockstep with PROVIDER.
+      provider: PROVIDER,
       // Out of the catalog, still user-invocable by `/name`; the model reads the
       // body from `path`, which is the on-demand contract everywhere else.
       invocation: { modelInvocable: false, userInvocable: true },
@@ -142,7 +153,7 @@ export async function listOfficeSkills(root) {
       description: DESCRIPTION,
       rank: BUNDLED_RANK,
       source: "bundled",
-      provider: "kagari",
+      provider: PROVIDER,
       invocation: { modelInvocable: true, userInvocable: true },
       resourceBase: { kind: "directory", path: root },
       locator: ROUTER,
@@ -158,8 +169,16 @@ export async function listOfficeSkills(root) {
 export function apply(ctx, config = {}) {
   const assets = typeof config.assets === "string" ? config.assets.trim() : "";
   if (assets === "") return; // No configuration: the host provider serves the four skills.
+  if (!isAbsolute(assets)) {
+    // The host provider rejects a relative asset root for the same reason: the
+    // resolved directory would depend on the process working directory.
+    ctx.logger?.warn?.(
+      `kagari-office-skills: assets must be an absolute directory; got "${assets}" — leaving the host skills in place`,
+    );
+    return;
+  }
   ctx.skills.registerProvider(() => ({
-    name: "kagari-office",
+    name: PROVIDER,
     async list() {
       return { candidates: await listOfficeSkills(assets), complete: true };
     },
