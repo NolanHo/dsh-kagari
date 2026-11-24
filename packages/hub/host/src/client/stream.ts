@@ -240,6 +240,7 @@ export class HubClientStore {
    * @param status - target status.
    */
   async mark(ids: readonly string[], status: HubItem["status"]): Promise<void> {
+    const requestedAt = Date.now();
     try {
       const response = await fetch(`${API_PREFIX}/mark`, {
         method: "POST",
@@ -249,7 +250,10 @@ export class HubClientStore {
       if (!response.ok) throw new Error(`mark refused (HTTP ${response.status})`);
       for (const id of ids) {
         const current = this.#items.get(id);
-        if (current !== undefined)
+        // A frame that landed while this request was in flight is newer than
+        // the answer to it: another browser may already have moved the entry
+        // somewhere else, and this response must not drag it back.
+        if (current !== undefined && current.updatedAt <= requestedAt)
           this.#items.set(id, { ...current, status, updatedAt: Date.now() });
         if (status !== "unread") this.#notices.delete(id);
       }

@@ -362,4 +362,26 @@ describe("GET /stream", () => {
     await store.ingest({ kind: "note", source: "probe", title: "after-close" });
     expect(log.text()).toBe(written);
   });
+
+  it("refuses a cursor that is not a whole number", async () => {
+    const store = await openStore();
+    const handler = handlerOver(store, { token: TOKEN });
+    for (const cursor of ["10junk", "1.5", "-3"]) {
+      const log = await call(
+        handler,
+        fakeRequest({ url: `${API_PREFIX}/stream?since=${cursor}`, headers: LOOPBACK }),
+      );
+      expect(log.status, `since=${cursor}`).toBe(400);
+      expect(log.json()).toMatchObject({ ok: false, error: { code: "bad-request" } });
+    }
+  });
+
+  it("refuses an includeArchived value the item route would refuse too", async () => {
+    const store = await openStore();
+    const log = await call(
+      handlerOver(store, { token: TOKEN }),
+      fakeRequest({ url: `${API_PREFIX}/stream?includeArchived=maybe`, headers: LOOPBACK }),
+    );
+    expect(log.status).toBe(400);
+  });
 });

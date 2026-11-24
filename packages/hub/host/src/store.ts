@@ -307,8 +307,13 @@ export class HubStore {
       }
       for (const id of doomed) {
         const entry = this.#entries.get(id);
-        if (entry !== undefined) await this.#forgetReceipt(entry);
+        // The entry goes first, the receipt second: if the process dies between
+        // the two writes, a restart finds a receipt whose entry is gone (the
+        // ingest path already treats that as "create") and the next sweep
+        // collects it. The other order would leave a live entry that can never
+        // be deduplicated again.
         await this.#entries.delete(id);
+        if (entry !== undefined) await this.#forgetReceipt(entry);
         this.#emit({ type: "removed", id });
       }
       return doomed.length;
@@ -345,8 +350,8 @@ export class HubStore {
     if (rows.length <= max) return;
     rows.sort((left, right) => left.seq - right.seq);
     for (const entry of rows.slice(0, rows.length - max)) {
-      await this.#forgetReceipt(entry);
       await this.#entries.delete(entry.id);
+      await this.#forgetReceipt(entry);
       this.#emit({ type: "removed", id: entry.id });
     }
   }

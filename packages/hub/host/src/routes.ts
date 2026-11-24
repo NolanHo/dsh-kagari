@@ -245,18 +245,23 @@ export function createHubHandler(
 
       if (path === "/stream" && method === "GET") {
         if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
-        const sinceParam = url.searchParams.get("since");
-        const since = sinceParam === null ? 0 : Number.parseInt(sinceParam, 10);
-        if (!Number.isFinite(since) || since < 0)
-          throw new HubError("bad-request", "since: must be a non-negative integer");
+        // Validate both parameters through the shared schema, so a cursor that
+        // is not a whole number is refused instead of silently truncated by
+        // `parseInt` — a cursor read as a smaller number replays the list.
+        const parsed = hubQuerySchema.safeParse({
+          since: url.searchParams.get("since") ?? undefined,
+          includeArchived: url.searchParams.get("includeArchived") ?? undefined,
+        });
+        if (!parsed.success) {
+          throw new HubError(
+            "bad-request",
+            parsed.error.issues
+              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+              .join("; "),
+          );
+        }
         const store = await storeReady(options);
-        openStream(
-          response,
-          store,
-          since,
-          url.searchParams.get("includeArchived") === "1" ||
-            url.searchParams.get("includeArchived") === "true",
-        );
+        openStream(response, store, parsed.data.since ?? 0, parsed.data.includeArchived === true);
         return;
       }
 

@@ -129,13 +129,24 @@ describe("filterAttention", () => {
     ]);
   });
 
-  it("keeps a row whose entry is already read, and one with no entry at all", () => {
+  it("drops a completion row even when its entry is already read or archived", () => {
+    // Reading the durable row is the human saying they saw the completion, so
+    // the live row must not put the same Session back in the unread tab.
     expect(
       filterAttention(rows, [
         { status: "read", link: { sessionId: "s1" } },
         { status: "archived", link: { sessionId: "s2" } },
       ]),
-    ).toEqual(rows);
+    ).toEqual([rows[1]]);
+  });
+
+  it("keeps an interaction row covered only by a read or archived entry", () => {
+    expect(filterAttention([rows[1]], [{ status: "read", link: { sessionId: "s2" } }])).toEqual([
+      rows[1],
+    ]);
+    expect(filterAttention([rows[1]], [{ status: "unread", link: { sessionId: "s2" } }])).toEqual(
+      [],
+    );
   });
 
   it("ignores entries that point at no Session", () => {

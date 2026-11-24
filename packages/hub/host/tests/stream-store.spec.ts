@@ -157,6 +157,43 @@ describe("HubClientStore", () => {
     store.dispose();
   });
 
+  it("keeps an archived entry a reload fetches, so the archived tab survives", async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, value: { items: [item({ id: "z", status: "archived" })] } }),
+    })) as unknown as typeof fetch;
+    const store = new HubClientStore();
+    await store.refresh();
+    const snapshot = store.getSnapshot();
+    expect(snapshot.items.map((row) => row.id)).toEqual(["z"]);
+    expect(snapshot.unread).toBe(0);
+    store.dispose();
+  });
+
+  it("does not drag an entry back to a status a newer frame already replaced", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [item({ id: "a", status: "unread", updatedAt: 5 })] });
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    globalThis.fetch = (async () => {
+      await gate;
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
+    }) as unknown as typeof fetch;
+
+    const pending = store.mark(["a"], "read");
+    // Another browser moved the entry while our request was in flight.
+    stream.emit("update", item({ id: "a", status: "archived", updatedAt: Date.now() + 1_000 }));
+    release();
+    await pending;
+
+    expect(store.getSnapshot().items.find((row) => row.id === "a")?.status).toBe("archived");
+    store.dispose();
+  });
+
   it("queues a notice for a pushed entry and drops it on dismiss", () => {
     const { store, stream } = connected();
     stream.emit("snapshot", { items: [] });

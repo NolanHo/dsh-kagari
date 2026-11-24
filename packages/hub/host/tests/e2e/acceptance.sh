@@ -167,36 +167,39 @@ wait "$CURL_PID" 2>/dev/null
 if [ "$WITH_BROWSER" = "1" ]; then
   if command -v agent-browser >/dev/null 2>&1; then
     TOKEN_UI="$(grep -o 'token=[A-Za-z0-9._-]*' "$VERIFY_ROOT/instance.log" | tail -1 | cut -d= -f2)"
-    agent-browser open "http://127.0.0.1:$PORT/?token=$TOKEN_UI" >/dev/null 2>&1
-    sleep 5
-    # A first-run surface sits over the app on a fresh origin: the preview
-    # notice ("Continue") on first load, then the "Get started" dialog
-    # ("Close", or Escape). Dismiss whatever is there before snapshotting —
-    # otherwise the snapshot contains the modal and no sidebar at all.
-    dismiss_first_run() {
-      local ref
-      for _ in 1 2 3; do
-        local snap
-        snap="$(agent-browser snapshot -i 2>/dev/null)"
-        ref="$(sed -n 's/.*button "\(Continue\|Close\)" \[ref=\(e[0-9]*\)\].*/\2/p' <<<"$snap" | head -1)"
-        if [ -n "$ref" ]; then
-          agent-browser click "@$ref" >/dev/null 2>&1
-        else
-          agent-browser press Escape >/dev/null 2>&1
-          break
-        fi
-        sleep 1
-      done
-    }
-    dismiss_first_run
-    sleep 1
-    SNAP="$(agent-browser snapshot -i 2>/dev/null)"
-    ROW_REF="$(sed -n 's/.*button "收件箱" \[ref=\(e[0-9]*\)\].*/\1/p' <<<"$SNAP" | head -1)"
-    [ -n "$ROW_REF" ] && { agent-browser click "@$ROW_REF" >/dev/null 2>&1; sleep 2; }
-    BODY="$(agent-browser get text body 2>/dev/null)"
+    # Every browser call carries a deadline: this CLI can wedge, and a hung
+    # call would otherwise stall the whole run instead of failing one check.
+    browser() { timeout 25 agent-browser "$@"; }
+    browser open "http://127.0.0.1:$PORT/?token=$TOKEN_UI" >/dev/null 2>&1 || true
+    # Bounded wait for the rail: a cold browser needs seconds to boot the app,
+    # and a first-run surface sits over it on a fresh origin (the preview
+    # notice's "Continue", then the "Get started" dialog's "Close"). Snapshot
+    # in a loop, dismiss whatever is in the way, and only then look for the row —
+    # a single snapshot after a fixed sleep is why this check used to flip
+    # between pass and fail on the same code.
+    ROW_REF=""
+    for _ in $(seq 1 12); do
+      SNAP="$(browser snapshot -i 2>/dev/null || true)"
+      ROW_REF="$(sed -n 's/.*button "收件箱" \[ref=\(e[0-9]*\)\].*/\1/p' <<<"$SNAP" | head -1)"
+      [ -n "$ROW_REF" ] && break
+      MODAL_REF="$(sed -n 's/.*button "\(Continue\|Close\)" \[ref=\(e[0-9]*\)\].*/\2/p' <<<"$SNAP" | head -1)"
+      if [ -n "$MODAL_REF" ]; then
+        browser click "@$MODAL_REF" >/dev/null 2>&1 || true
+      else
+        browser press Escape >/dev/null 2>&1 || true
+      fi
+      sleep 1
+    done
+    [ -n "$ROW_REF" ] && { browser click "@$ROW_REF" >/dev/null 2>&1 || true; }
+    BODY=""
+    for _ in $(seq 1 6); do
+      BODY="$(browser get text body 2>/dev/null || true)"
+      grep -qE '条未读|还没有条目' <<<"$BODY" && break
+      sleep 1
+    done
     if [ -n "$ROW_REF" ]; then ok "A6 sidebar row renders"; else no "A6 sidebar row renders"; fi
     if grep -qE '条未读|还没有条目' <<<"$BODY"; then ok "A6 inbox panel renders"; else no "A6 inbox panel renders"; fi
-    agent-browser screenshot "$VERIFY_ROOT/a6-inbox.png" >/dev/null 2>&1 \
+    browser screenshot "$VERIFY_ROOT/a6-inbox.png" >/dev/null 2>&1 \
       && ok "A6 screenshot captured at $VERIFY_ROOT/a6-inbox.png" || no "A6 screenshot captured"
   else
     no "A6 sidebar row renders (agent-browser not installed)"

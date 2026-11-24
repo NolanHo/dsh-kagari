@@ -119,6 +119,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   const token = resolveToken(config.token);
   const client = token === undefined ? undefined : new GithubClient(token);
   const repoCache = new Map<string, { full_name: string; private: boolean } | undefined>();
+  /** Threads whose last poll could not read them; keeps one warning per outage. */
+  const unreadable = new Set<string>();
   let running = false;
 
   // A poller that cannot poll must say so: silence is what made an earlier
@@ -130,7 +132,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   });
   if (client === undefined)
     console.warn(
-      "dsh-hub-github: no GitHub token (config.token, GITHUB_TOKEN, or `gh auth token`); watches are recorded but never polled",
+      "dsh-hub-github: no GitHub token (config.token, GITHUB_TOKEN, or `gh auth token`); existing watches stay recorded and are never polled, and `hub_watch add` refuses new ones",
     );
 
   /**
@@ -166,16 +168,27 @@ export function apply(ctx: Context, config: Config = {}): void {
         const repo = repoCache.get(watch.repo);
         if (repo === undefined) continue;
         const thread = await client.thread(watch.repo, watch.number);
+        const identity = `${watch.repo}#${String(watch.number)}`;
         if (thread === undefined) {
           // A 404 is either a deleted thread or a repository this token may no
           // longer read; either way the watch stays until a human removes it.
+          // Warn once per outage: a failing watch would otherwise say the same
+          // thing every poll, forever.
           failed += 1;
-          console.warn("dsh-hub-github: thread not readable", {
+          if (!unreadable.has(identity)) {
+            unreadable.add(identity);
+            console.warn("dsh-hub-github: thread not readable", {
+              repo: watch.repo,
+              number: watch.number,
+            });
+          }
+          continue;
+        }
+        if (unreadable.delete(identity))
+          console.info("dsh-hub-github: thread readable again", {
             repo: watch.repo,
             number: watch.number,
           });
-          continue;
-        }
 
         const comments = [
           ...(await client.issueComments(watch.repo, watch.number, watch.lastSeenAt)),
@@ -359,6 +372,13 @@ export function apply(ctx: Context, config: Config = {}): void {
               `hub_watch: ${repo} is private or in the organization denylist, so it would never notify`,
             );
           }
+          // The repository being readable says nothing about the thread: a
+          // watch on a number this token cannot read would 404 on every poll.
+          const thread = await client.thread(repo, args.number);
+          if (thread === undefined)
+            throw new Error(
+              `hub_watch: cannot read ${repo}#${String(args.number)} (deleted, or invisible to this token)`,
+            );
           if (existing >= 0) {
             if (args.note !== undefined)
               watches[existing] = { ...watches[existing], note: args.note };

@@ -126,8 +126,15 @@ export interface LinkedEntryLike {
  * projection (transient) and once by the hub entry the session producer stores
  * (durable, with its own read state). Rendering both puts the same Session in
  * the inbox twice, so the durable row wins and the live row only fills in
- * Sessions the list does not carry — an interaction that has no unread entry
- * of its own still shows here.
+ * Sessions the list does not carry.
+ *
+ * The rule differs by kind. A completion is covered by *any* entry: reading or
+ * archiving the durable row is the human saying they saw it, while the shell's
+ * `completionUnread` clears only when the Session is opened in the main view —
+ * so keeping the live row would put the Session back in the unread tab right
+ * after the human read it. An interaction (approval / question / plan review)
+ * still demands attention on its own, so it is covered only by an entry that is
+ * still unread.
  * @param rows - attention rows derived from the shell's status map.
  * @param items - the mirrored entries.
  * @returns the rows still worth rendering.
@@ -136,12 +143,17 @@ export function filterAttention(
   rows: readonly AttentionRow[],
   items: Iterable<LinkedEntryLike>,
 ): AttentionRow[] {
-  const covered = new Set<string>();
+  const linked = new Set<string>();
+  const unread = new Set<string>();
   for (const item of items) {
-    if (item.status !== "unread") continue;
-    if (item.link?.sessionId !== undefined) covered.add(item.link.sessionId);
+    const sessionId = item.link?.sessionId;
+    if (sessionId === undefined) continue;
+    linked.add(sessionId);
+    if (item.status === "unread") unread.add(sessionId);
   }
-  return rows.filter((row) => !covered.has(row.sessionId));
+  return rows.filter((row) =>
+    row.completion ? !linked.has(row.sessionId) : !unread.has(row.sessionId),
+  );
 }
 
 function titleOf(sessionId: string, row: SessionRowLike | undefined): string {
