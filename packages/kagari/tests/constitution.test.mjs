@@ -239,15 +239,19 @@ test("routes to skills the deployment ships, bundled first", (t) => {
   // runtimes, and `secretary` sat in the routing table that way until the record
   // policy moved into the constitution. Ask the manifest which runtime gets it.
   const manifest = JSON.parse(readFileSync(join(harness, "config", "runtimes.json"), "utf8"));
-  const { skills } = manifest;
+  const { skills } = manifest ?? {};
   assert.ok(
-    skills !== null && typeof skills === "object",
+    skills !== null && typeof skills === "object" && !Array.isArray(skills),
     "the harness manifest must carry a skills map",
   );
   for (const skill of routedSkills(text)) {
     if (existsSync(join(skillsDir, skill, "SKILL.md"))) continue;
     const entry = skills[skill];
     assert.ok(entry !== undefined, `routing table names an unknown skill: ${skill}`);
+    assert.ok(
+      entry !== null && typeof entry === "object" && !Array.isArray(entry),
+      `the harness manifest must describe ${skill} as an object`,
+    );
     assert.ok(
       Array.isArray(entry.runtimes),
       `${skill} must list "runtimes" as an array in the harness manifest`,
