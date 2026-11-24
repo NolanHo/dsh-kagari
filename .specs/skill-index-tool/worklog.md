@@ -42,3 +42,12 @@
 低优先一条也修了：`defineTool` 会拒绝非对象参数，手写定义不会，于是补一行显式拒绝；顺带修了单条时的 "1 skills are"。`whenToUse` / `provider` / `resourceBase` 不进索引，作为接受的债写进 spec。
 
 审查者未能验证的项（如实记录）：全量 `just check`（约束禁止）、子会话实测、生产 GUI 工具列表、PTC `run_code` 路径。前两项我另跑/另证：`just check` 在 `d61cc36` 上全绿；子会话可见性只有源码与宿主测试证据。
+
+## 2026-11-23 18:40 部署完成（重启后）
+
+所有者重启 `dsh-web`（进程起始 `18:32:02`）。随后按 spec 的部署顺序收尾：
+
+- 新会话实测：`skill_index` 在工具列表里、无参数、描述与设计一致；调用返回 `29 skills … 22 resident, 7 on demand`，`skill-search` 那条已是 `(bundled)`。
+- `skill` 工具加载 `skill-search`，`<skill_resources>` 的 Base directory 指向 `packages/kagari/presets/kagari/skills/skill-search`——即随包副本，不再是被 harness 遮蔽的那份。
+- 按正文读一个 on-demand 的 path 成功（`handoff/SKILL.md`），端到端闭环。
+- 之后才从 `nolanho-harness` 删掉旧副本（`skills/skill-search/`、manifest 条目、`render_skill_search_index` 与其生成物），并把 `rules/dsh/AGENTS.md` 与 `skill-writing-discipline.md` 里引用 `INDEX.md` 的两处改成 `skill_index`；harness 侧 `check-skills` / `render --check` / `drift` / 193 项测试 / 密钥扫描全过，提交 `78645ae`。
