@@ -116,24 +116,36 @@ export function attentionLabel(kind: string): string {
 /** The entry facts {@link filterAttention} reads. */
 export interface LinkedEntryLike {
   readonly status: string;
+  /** Host stamp of the last change; the pending token is derived from it. */
+  readonly updatedAt?: number;
   readonly link?: { readonly sessionId?: string; readonly url?: string };
 }
 
 /**
- * Sessions that still carry an unread entry.
+ * Sessions that still carry an unread entry, with a token that changes whenever
+ * another one arrives.
  *
  * A Session the human is reading keeps its entries settled; a turn that ends
  * while it is on screen must not raise a reminder for content already in front
  * of them. The caller restricts this to Sessions the main view actually holds —
  * being *listed* is not being read.
+ *
+ * The token is the newest `updatedAt` among that Session's unread entries. It
+ * exists so a watcher that is already mounted and already acking can notice
+ * that *another* entry turned up: a plain "has anything unread" flag would stay
+ * true and the effect would never run again.
  * @param items - the mirrored entries.
- * @returns the Session identities with at least one unread entry.
+ * @returns Session identity → newest unread change stamp.
  */
-export function sessionsWithUnread(items: Iterable<LinkedEntryLike>): Set<string> {
-  const pending = new Set<string>();
+export function pendingSessions(items: Iterable<LinkedEntryLike>): Map<string, number> {
+  const pending = new Map<string, number>();
   for (const item of items) {
     if (item.status !== "unread") continue;
-    if (item.link?.sessionId !== undefined) pending.add(item.link.sessionId);
+    const sessionId = item.link?.sessionId;
+    if (sessionId === undefined) continue;
+    const stamp = item.updatedAt ?? 0;
+    const seen = pending.get(sessionId);
+    if (seen === undefined || stamp > seen) pending.set(sessionId, stamp);
   }
   return pending;
 }

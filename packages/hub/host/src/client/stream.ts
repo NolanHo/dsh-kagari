@@ -303,21 +303,25 @@ export class HubClientStore {
    * when the human opens the Session, so looking at it settles the inbox.
    *
    * Two surfaces settle the same Session (the visibility watcher and the notice
-   * gate), and both may run in the same tick. The mirror only changes after the
-   * request returns, so without this they would post the same ids twice: an
-   * in-flight ack per Session is shared instead.
+   * gate), and both may run in the same tick; a Session in view may also gain
+   * another entry while the first request is out. Acks for one Session are
+   * therefore queued rather than merged: each turn re-reads the mirror, so a
+   * shared in-flight request cannot swallow an entry that arrived after the ids
+   * were collected.
    * @param sessionId - the Session identity.
    */
-  async ackSession(sessionId: string): Promise<void> {
-    const running = this.#acks.get(sessionId);
-    if (running !== undefined) return running;
-    const ids = [...this.#items.values()]
-      .filter((item) => item.status === "unread" && item.link?.sessionId === sessionId)
-      .map((item) => item.id);
-    if (ids.length === 0) return;
-    const ack = this.mark(ids, "read").finally(() => {
-      this.#acks.delete(sessionId);
-    });
+  ackSession(sessionId: string): Promise<void> {
+    const previous = this.#acks.get(sessionId) ?? Promise.resolve();
+    const ack = previous
+      .then(async () => {
+        const ids = [...this.#items.values()]
+          .filter((item) => item.status === "unread" && item.link?.sessionId === sessionId)
+          .map((item) => item.id);
+        if (ids.length > 0) await this.mark(ids, "read");
+      })
+      .finally(() => {
+        if (this.#acks.get(sessionId) === ack) this.#acks.delete(sessionId);
+      });
     this.#acks.set(sessionId, ack);
     return ack;
   }

@@ -7,7 +7,7 @@
  * @module dsh-hub/client/watcher
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { sessionsWithUnread } from "./attention.ts";
+import { pendingSessions } from "./attention.ts";
 import type { HubClientStore } from "./stream.ts";
 
 /** Retain facts the shell publishes per Session (structural subset). */
@@ -53,7 +53,7 @@ export function SessionAckWatcher(props: SessionAckWatcherProps): React.ReactEle
     props.store.getSnapshot,
     props.store.getSnapshot,
   );
-  const pending = sessionsWithUnread(snapshot.items);
+  const pending = pendingSessions(snapshot.items);
   return (
     <>
       {/* Only Sessions with something to settle get a watcher. A listed but
@@ -68,6 +68,7 @@ export function SessionAckWatcher(props: SessionAckWatcherProps): React.ReactEle
             sessionId={id}
             store={props.store}
             useSessionRetainInfo={props.useSessionRetainInfo}
+            token={pending.get(id) ?? 0}
           />
         ))}
     </>
@@ -79,13 +80,15 @@ function SessionWatch(props: {
   sessionId: string;
   store: HubClientStore;
   useSessionRetainInfo: RetainHook;
+  /** Change stamp of the newest unread entry: a new one must re-run the ack. */
+  token: number;
 }): null {
   const visible = props.useSessionRetainInfo(
     props.sessionId,
     (info) => (info?.retainedBy?.mainView ?? 0) > 0,
   );
   useEffect(() => {
-    if (visible) void props.store.ackSession(props.sessionId);
-  }, [visible, props.sessionId, props.store]);
+    if (visible && props.token > 0) void props.store.ackSession(props.sessionId);
+  }, [visible, props.token, props.sessionId, props.store]);
   return null;
 }

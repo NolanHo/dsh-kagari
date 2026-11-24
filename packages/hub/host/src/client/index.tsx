@@ -197,24 +197,20 @@ function NoticeCard(props: {
 const noRetain: RetainHook = () => false;
 
 /**
- * Whether a notice should be withheld because the human is already reading
- * that Session.
+ * Whether a notice should be withheld, given what the shell says about its
+ * Session.
  *
- * The shell retains the Session the main view shows, so that retain count is
- * the only signal for "it is on screen right now". A notice with no Session (a
- * GitHub thread, an adapter entry) is never withheld.
- *
- * The seat hook is a stateful hook: it must be called the same number of times
- * on every render, so this asks the shell even for a notice that names no
- * Session and falls back to the empty identity (which is never retained). Call
- * this unconditionally from a component's top level, never behind a branch.
+ * Pure on purpose: the seat's retain hook is stateful and is called by the
+ * component on a straight line, so hook order never depends on what a notice
+ * happens to name. A notice with no Session (a GitHub thread, an adapter entry)
+ * is never withheld.
  * @param notice - the notice about to be shown.
- * @param retain - the shell's retain hook, or the no-retain fallback.
+ * @param retained - whether the main view currently holds that Session.
  * @returns true when the entry is settled instead of shown.
  */
-export function noticeSuppressed(notice: HubNotice, retain: RetainHook): boolean {
+export function noticeWithheld(notice: HubNotice, retained: boolean): boolean {
   const sessionId = notice.sessionId ?? "";
-  return retain(sessionId, (info) => sessionId !== "" && (info?.retainedBy?.mainView ?? 0) > 0);
+  return sessionId !== "" && retained;
 }
 
 /**
@@ -231,7 +227,10 @@ function NoticeGate(props: {
   onDismiss: (id: string) => void;
 }): React.ReactElement | null {
   const sessionId = props.notice.sessionId ?? "";
-  const reading = noticeSuppressed(props.notice, props.retain);
+  // The seat hook is stateful: it is called on every render, on a straight
+  // line, and its selector answers for the empty identity too.
+  const retained = props.retain(sessionId, (info) => (info?.retainedBy?.mainView ?? 0) > 0);
+  const reading = noticeWithheld(props.notice, retained);
   useEffect(() => {
     if (reading && sessionId !== "") void props.store.ackSession(sessionId);
   }, [reading, sessionId, props.store]);
