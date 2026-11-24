@@ -60,11 +60,33 @@ export function boundedDescription(description) {
 }
 
 /**
+ * Normalise one provider resource base for the listing.
+ * @param {Record<string, any>} base - provider-declared resource base.
+ * @returns {Record<string, string>} `kind` plus whichever locator it carries.
+ */
+export function normalizeResourceBase(base) {
+  return {
+    kind: String(base.kind),
+    ...(base.path === undefined ? {} : { path: String(base.path) }),
+    ...(base.url === undefined ? {} : { url: String(base.url) }),
+    ...(base.description === undefined
+      ? {}
+      : { description: boundedDescription(base.description) }),
+  };
+}
+
+/**
  * Project registry summaries into listing entries, on-demand first.
  *
  * A skill with both invocation controls off stays reachable only through a
  * trusted in-process `ctx.skills.get()`, so it is not the model's business and
  * is dropped here rather than advertised.
+ *
+ * `whenToUse` is routing guidance the session catalog omits on purpose (it is
+ * paid every turn); the index is paid only when discovery runs, so it carries
+ * the field when a provider supplies one. `provider` and `resourceBase` travel
+ * for consumers that are not the model: the former names who serves the body,
+ * the latter is the read target when a provider reports no file path.
  * @param {ReadonlyArray<Record<string, any>>} skills - invocation-neutral summaries.
  * @returns {Array<Record<string, any>>} entries sorted on-demand first, then by name.
  */
@@ -76,7 +98,12 @@ export function indexEntries(skills) {
       description: boundedDescription(skill.description),
       state: skill.invocation.modelInvocable ? STATE_RESIDENT : STATE_ON_DEMAND,
       source: String(skill.source),
+      provider: String(skill.provider),
+      ...(skill.whenToUse === undefined ? {} : { whenToUse: boundedDescription(skill.whenToUse) }),
       ...(skill.path === undefined ? {} : { path: String(skill.path) }),
+      ...(skill.resourceBase === undefined
+        ? {}
+        : { resourceBase: normalizeResourceBase(skill.resourceBase) }),
     }))
     .sort((left, right) => {
       if (left.state !== right.state) return left.state === STATE_ON_DEMAND ? -1 : 1;
@@ -84,13 +111,26 @@ export function indexEntries(skills) {
     });
 }
 
-/** One listing line; only an on-demand entry carries a read instruction. */
+/** How an on-demand entry is opened, from the richest locator the provider gave. */
+function reachText(skill) {
+  if (skill.path !== undefined) return `read: ${skill.path}`;
+  const base = skill.resourceBase;
+  if (base?.kind === "url" && base.url !== undefined) return `read: ${base.url}`;
+  if (base?.kind === "directory" && base.path !== undefined) {
+    return `no path reported; its resource base is the directory ${base.path}`;
+  }
+  if (base?.kind === "opaque") {
+    return `no path reported; the provider manages it: ${base.description ?? "opaque"}`;
+  }
+  return "no path reported, so this entry cannot be opened";
+}
+
+/** One listing line; on-demand entries also carry how to reach them. */
 function entryLine(skill) {
-  const head = `- \`${skill.name}\` (${skill.source}) ${skill.description}`;
-  if (skill.state !== STATE_ON_DEMAND) return head;
-  return skill.path === undefined
-    ? `${head} — read: the provider reported no path, so this entry cannot be opened`
-    : `${head} — read: ${skill.path}`;
+  const parts = [`- \`${skill.name}\` (${skill.source}) ${skill.description}`];
+  if (skill.whenToUse !== undefined) parts.push(`when: ${skill.whenToUse}`);
+  if (skill.state === STATE_ON_DEMAND) parts.push(reachText(skill));
+  return parts.join(" — ");
 }
 
 /**
@@ -142,13 +182,26 @@ const OUTPUT_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["name", "description", "state", "source"],
+        required: ["name", "description", "state", "source", "provider"],
         properties: {
           name: { type: "string" },
           description: { type: "string" },
           state: { type: "string", enum: [STATE_RESIDENT, STATE_ON_DEMAND] },
           source: { type: "string" },
+          provider: { type: "string" },
+          whenToUse: { type: "string" },
           path: { type: "string" },
+          resourceBase: {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind"],
+            properties: {
+              kind: { type: "string", enum: ["directory", "url", "opaque"] },
+              path: { type: "string" },
+              url: { type: "string" },
+              description: { type: "string" },
+            },
+          },
         },
       },
     },

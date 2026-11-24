@@ -68,7 +68,7 @@
 - **随包技能不吃 `disable-model-invocation`**：`kagari-skills` provider 把两项调用开关都固定为 `true`，所以这个字段只对文件系统 provider 的技能生效。本次不扩这个 provider（见非目标），README 已写明该限制。
 - **可见性是 preset revision 层**：`mountPreset` 每个 revision 只 `createScope` 一次，agent 的 scope 挂在 generation 之下，子 agent 加入父的同一 revision（`/root/dsh-web/app/packages/preset/agent-preset-registry/src/index.ts:118-137,282,311-331`）——反证是「每个 agent 各挂载一次」会当场撞同名重复注册（`/root/dsh-web/app/packages/core/tools/src/index.ts:68-70`）。`ToolsService.view()` 合并 global + 整条 scope 链（同文件 `:199-227`），所以同 preset 的所有 agent 与子会话都可见，各按自己的 scope/cwd 取列表（宿主 `core/tools/tests/scoped.spec.ts:216-232` 演示同形结构）。未做子会话实测。
 - **没有 agent 上下文时抛错**：本部署的 provider 都挂在 preset 层，无 scope 的读会一条都找不到，返回「0 个技能」就是把错误答成空集。`execute` 直接抛错（`ToolContextUnavailableError` 同义，不 import 该类以免引第二份工具系统）。
-- **索引不投影 `whenToUse` / `provider` / `resourceBase`**：`whenToUse` 在本部署全部为空，暂不增加面上的噪声；一旦有技能真正设置它，索引是唯一该展示它的地方（目录为了每轮成本刻意不带），届时要补投影。
+- **索引不投影 `whenToUse` / `provider` / `resourceBase`**：首版如此，已由后续单元 `.specs/skill-index-projection/` 补上。
 
 ## 非目标
 

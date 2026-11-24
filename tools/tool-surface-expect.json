@@ -655,7 +655,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "description", "state", "source"],
+            "required": ["name", "description", "state", "source", "provider"],
             "properties": {
               "name": {
                 "type": "string"
@@ -670,8 +670,34 @@
               "source": {
                 "type": "string"
               },
+              "provider": {
+                "type": "string"
+              },
+              "whenToUse": {
+                "type": "string"
+              },
               "path": {
                 "type": "string"
+              },
+              "resourceBase": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind"],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["directory", "url", "opaque"]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
