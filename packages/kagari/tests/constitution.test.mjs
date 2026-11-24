@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -119,6 +119,12 @@ test("every section carries its load-bearing rule", () => {
       /passing linter is not runtime behavior/i,
       /token usage or context pressure/i,
       /estimate human time/i,
+      // Records and reports: the portable half of what `secretary` used to carry.
+      /how a human reads the work/i,
+      /the difficulty and its resolution/i,
+      /the lessons that stay useful/i,
+      /knowledge that outlives the task/i,
+      /a record standing in for a verification/i,
     ],
     "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
     "Editing and artifacts": [
@@ -206,7 +212,6 @@ test("routes each trigger to its skill, one row per pair", () => {
     "Any search, fact check, or page read": "`search-sop`",
     "Dispatching, delivery chains, or staged collaboration": "`delivery`",
     "Hard, repeated, or non-converging problems; analysis with a decision": "`delivery` (consult)",
-    "Work records, staged reports, handover": "`secretary`",
     "Git, commit, branch, PR, review": "`git-workflow`",
     "Credentials or secrets in a command": "`secrets`",
     "No catalog entry matches, a specialist domain, or an unknown skill choice": "`skill-search`",
@@ -223,18 +228,37 @@ test("the review gate keeps one home and the schedule points at it", () => {
   );
 });
 
-test("routes to skills the deployment resolves, bundled first", (t) => {
+test("routes to skills the deployment ships, bundled first", (t) => {
   assert.ok(
     existsSync(join(skillsDir, "dev-sop", "SKILL.md")),
     "the bundle is dev-sop's source of truth",
   );
   const harness = findSibling("nolanho-harness");
   if (!existsSync(harness)) return t.skip("the sibling harness is not checked out");
+  // A SKILL.md on disk is not a deployment: the harness keeps skills for other
+  // runtimes, and `secretary` sat in the routing table that way until the record
+  // policy moved into the constitution. Ask the manifest which runtime gets it.
+  const manifest = JSON.parse(readFileSync(join(harness, "config", "runtimes.json"), "utf8"));
+  const { skills } = manifest ?? {};
+  assert.ok(
+    skills !== null && typeof skills === "object" && !Array.isArray(skills),
+    "the harness manifest must carry a skills map",
+  );
   for (const skill of routedSkills(text)) {
     if (existsSync(join(skillsDir, skill, "SKILL.md"))) continue;
+    const entry = skills[skill];
+    assert.ok(entry !== undefined, `routing table names an unknown skill: ${skill}`);
     assert.ok(
-      existsSync(join(harness, "skills", skill, "SKILL.md")),
-      `routing table names an unknown skill: ${skill}`,
+      entry !== null && typeof entry === "object" && !Array.isArray(entry),
+      `the harness manifest must describe ${skill} as an object`,
+    );
+    assert.ok(
+      Array.isArray(entry.runtimes),
+      `${skill} must list "runtimes" as an array in the harness manifest`,
+    );
+    assert.ok(
+      entry.runtimes.includes("dsh"),
+      `routing table names ${skill}, which the harness does not deploy to dsh`,
     );
   }
 });
