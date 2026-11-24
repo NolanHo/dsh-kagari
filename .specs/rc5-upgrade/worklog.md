@@ -268,3 +268,27 @@ Error: hosts.startRun is not a function
 ### 过程中的一个环境坑
 
 cutover 第一次真的卡在 `pnpm install`（13 线程全 S、5 秒 CPU 零增长、无网络、`node_modules` 时间戳不动），原因是 pnpm 共享 store 的 `index.db` 被 `/data/user/nolanho/code/vue-blog` 的 `pnpm dev`（pid 4034620，跑了 6 天 19 小时）占着；脚本又把 install 管道给 `tail -5`，所以屏幕上什么也看不到。按所有者授权停掉那个 dev 循环（连同它的两层 `while true` 外壳，避免自动重启）后 store 释放，install 537ms 完成。**这类"看起来卡住"要先看进程状态与共享资源争用，再看脚本逻辑。**
+
+## 2026-11-24 10:30 · `shell` 消失的根因与修复（执行面在启动时连不上就永久放弃）
+
+### 现象
+
+切换后会话的工具列表少了一个 `shell`，多了 `job_input`/`job_spawn`/`job_wait`/`skill_index`。那 4 个是 kagari 预设自己的执行面（老进程建于 11 月 22 日，加载的还是 PR #74/#77 之前的插件，所以没有；重启后加载新代码就有了）。`shell` 的消失另有原因。
+
+### 根因（三层）
+
+1. **socket 文件与监听 inode 不一致**：`/root/.dsh/shellout/control.sock` 的 inode 是 `1207657`，而 runner（pid 3705399）实际监听的 inode 是 `3733099168`；用 `net.connect` 直连该路径得到 **ECONNREFUSED**。路径指向的是一个死文件。
+2. **插件只在启动时连一次**：`packages/shellout/host/src/index.ts` 的 `apply()` 里 `connectWithRetry` 失败就 `warn` + `return`，于是整个进程生命周期内**都不注册 `shell`**，`shelloutHosts` 也没有 `setServiceClient`（`job_spawn(host)` 会报 `shellout: the host execution service is not connected`）。
+3. 所以 cutover 的那次重启把一个"路径坏掉"的瞬间固化成了"这一代进程没有 shell 工具"。
+
+所有者自己的 PR #78（`96e5223`）已经修掉了第 1 层的成因：runner 在 bind 前对 `<socket>.lock` 取非阻塞 flock，持有别的 state 目录的 runner 不能再 unlink 活动控制器的 socket。
+
+### 这次做的三件事
+
+1. **清掉 9 个两天前的 runner**：逐个核对 cmdline（都指向 `.agents/worktrees/sup-runs-as-jobs/` 的 debug 构建 + `/tmp/shell-tool-sup-*`）后按 PID `TERM`，现在只剩生产 executor（pid 1047534）与 hub（3523512）。附带发现 `/tmp/shell-tool-sup-*` 还留着 304 个空目录（未清理，等所有者决定）。
+2. **插件改为"先注册、后台重连"**：`shell` 在首次连接之前就注册；连不上时调用方拿到 host service 自己的 `shellout: the host execution service is not connected`（点名问题而不是悄悄消失）；首次连接失败后按 `connectRetryMs`（夹在 1–10 s）后台重试，连上后 `setServiceClient` 并打一行 info。没配 host 的部署仍然不多出工具。新增 `tests/startup.spec.ts` 两条用例（runner 从不回答时工具仍在、未配 host 时不多出工具），包内 23 条测试全通过。
+3. **部署阶梯加执行面前置检查**：`/root/dsh-web/dsh-deploy.sh` 的 `restart_and_verify` 前先探测 `control.sock` 能否连接；连不上就 `supervisorctl restart dsh-runner` 并重试（≤10 s），仍不通则**拒绝重启 dsh-web**（rc=7），避免把"执行面连不上"固化进新进程。原脚本备份在 `/root/backups/dsh-rc5-upgrade/dsh-deploy.sh.pre-shellout-preflight`。三条路径都用桩验证过：活的 socket → `ok answers`；真 stale socket → 尝试重启后 `error ... refusing`（rc=7）；无 socket 文件 → 跳过。
+
+### 待所有者执行
+
+重新跑一次重启预演（`dsh-deploy.sh --no-build` 或 cutover），新进程会加载重建后的 `packages/shellout/host/lib/`（18:29 构建），`shell` 应当在启动时就出现在工具表里；前置检查会先确认 runner socket 可用。
