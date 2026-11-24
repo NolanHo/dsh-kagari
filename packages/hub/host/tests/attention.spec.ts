@@ -8,6 +8,7 @@ import {
   attentionLabel,
   deriveAttention,
   filterAttention,
+  sessionsWithUnread,
   type AttentionRow,
   type SessionListLike,
   type SessionStatusLike,
@@ -153,5 +154,29 @@ describe("filterAttention", () => {
     expect(
       filterAttention(rows, [{ status: "unread", link: { url: "https://example.com" } }]),
     ).toEqual(rows);
+  });
+});
+
+describe("sessionsWithUnread", () => {
+  it("collects the Sessions that still carry an unread entry", () => {
+    expect(
+      sessionsWithUnread([
+        { status: "unread", link: { sessionId: "s1" } },
+        { status: "unread", link: { sessionId: "s1" } },
+        { status: "read", link: { sessionId: "s2" } },
+        { status: "archived", link: { sessionId: "s3" } },
+        { status: "unread", link: { url: "https://example.com" } },
+        { status: "unread" },
+      ]),
+    ).toEqual(new Set(["s1"]));
+  });
+
+  it("answers nothing when every entry is settled", () => {
+    expect(
+      sessionsWithUnread([
+        { status: "read", link: { sessionId: "s1" } },
+        { status: "archived", link: { sessionId: "s2" } },
+      ]).size,
+    ).toBe(0);
   });
 });

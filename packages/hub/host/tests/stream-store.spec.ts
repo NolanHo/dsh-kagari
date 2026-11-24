@@ -333,6 +333,21 @@ describe("HubClientStore", () => {
     store.dispose();
   });
 
+  it("settles a Session's entry and drops its notice when the Session is read", async () => {
+    const { store, stream } = connected();
+    stream.emit("snapshot", { items: [] });
+    stream.emit("item", item({ id: "a", notify: "push", link: { sessionId: "s1" } }));
+    expect(store.getSnapshot().notices).toHaveLength(1);
+
+    await store.ackSession("s1");
+
+    const snapshot = store.getSnapshot();
+    expect(snapshot.items.find((row) => row.id === "a")?.status).toBe("read");
+    expect(snapshot.notices).toHaveLength(0);
+    expect(snapshot.alerting).toBe(0);
+    store.dispose();
+  });
+
   it("keeps the last durable state when the stream reports an error", () => {
     const { store, stream } = connected();
     stream.emit("snapshot", { items: [item({ id: "a" })] });

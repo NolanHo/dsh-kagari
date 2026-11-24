@@ -193,6 +193,48 @@ function NoticeCard(props: {
   );
 }
 
+/** Fallback used when the seat does not publish retain information. */
+const noRetain: RetainHook = () => false;
+
+/**
+ * Whether a notice should be withheld because the human is already reading
+ * that Session.
+ *
+ * The shell retains the Session the main view shows, so that retain count is
+ * the only signal for "it is on screen right now". A notice with no Session (a
+ * GitHub thread, an adapter entry) is never withheld.
+ * @param notice - the notice about to be shown.
+ * @param retain - the shell's retain hook, or the no-retain fallback.
+ * @returns true when the entry is settled instead of shown.
+ */
+export function noticeSuppressed(notice: HubNotice, retain: RetainHook): boolean {
+  const sessionId = notice.sessionId ?? "";
+  if (sessionId === "") return false;
+  return retain(sessionId, (info) => (info?.retainedBy?.mainView ?? 0) > 0);
+}
+
+/**
+ * One notice, unless the human is already reading that Session.
+ *
+ * A Session held by the main view is being read, so its entry is settled on
+ * arrival instead of raising a card for content that is already on screen.
+ */
+function NoticeGate(props: {
+  notice: HubNotice;
+  store: HubClientStore;
+  retain: RetainHook;
+  onOpen: (notice: HubNotice) => void;
+  onDismiss: (id: string) => void;
+}): React.ReactElement | null {
+  const sessionId = props.notice.sessionId ?? "";
+  const reading = noticeSuppressed(props.notice, props.retain);
+  useEffect(() => {
+    if (reading && sessionId !== "") void props.store.ackSession(sessionId);
+  }, [reading, sessionId, props.store]);
+  if (reading) return null;
+  return <NoticeCard notice={props.notice} onOpen={props.onOpen} onDismiss={props.onDismiss} />;
+}
+
 /**
  * Mount the inbox into the client shell.
  * @param ctx - the client cordis context.
@@ -237,8 +279,9 @@ export function apply(ctx: Context): void {
   }
 
   /** Push notices: the reach half of the notify policy. */
-  function NoticeLayer(): React.ReactElement | null {
+  function NoticeLayer(props: { retain?: RetainHook }): React.ReactElement | null {
     const snapshot = useSnapshot();
+    const retain = props?.retain ?? noRetain;
     if (snapshot.notices.length === 0) return null;
     return (
       <div
@@ -254,9 +297,11 @@ export function apply(ctx: Context): void {
         }}
       >
         {snapshot.notices.map((notice) => (
-          <NoticeCard
+          <NoticeGate
             key={notice.id}
             notice={notice}
+            store={store}
+            retain={retain}
             onOpen={openNotice}
             onDismiss={dismissNotice}
           />
@@ -297,7 +342,16 @@ export function apply(ctx: Context): void {
   );
 
   client.slots.inject("shell.overlay", () =>
-    client.slots.register({ name: "shell.overlay", id: "hub.notices" }, NoticeLayer),
+    client.slots.register(
+      { name: "shell.overlay", id: "hub.notices" },
+      (props: OverlaySeatProps) => (
+        <NoticeLayer
+          {...(props?.useSessionRetainInfo === undefined
+            ? {}
+            : { retain: props.useSessionRetainInfo })}
+        />
+      ),
+    ),
   );
 
   client.slots.inject("sidebar.panellist", () =>

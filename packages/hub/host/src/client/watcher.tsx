@@ -6,7 +6,8 @@
  *
  * @module dsh-hub/client/watcher
  */
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { sessionsWithUnread } from "./attention.ts";
 import type { HubClientStore } from "./stream.ts";
 
 /** Retain facts the shell publishes per Session (structural subset). */
@@ -33,13 +34,26 @@ export interface SessionAckWatcherProps {
 }
 
 /**
- * Watch every listed Session and settle its entries once the main view holds it.
+ * Watch every listed Session and settle its entries while the main view holds
+ * it.
+ *
+ * "While", not "when": a Session that stays on screen keeps receiving entries —
+ * a turn ends, the producer upserts, the window is still open — and each of
+ * those would otherwise raise a reminder for content the human is looking at.
+ * The pending set comes from the store, so a new entry re-runs the effect for a
+ * Session that never stopped being visible.
  * @param props - the store and the two shell hooks.
  * @returns one null-rendering watcher per Session.
  */
 export function SessionAckWatcher(props: SessionAckWatcherProps): React.ReactElement {
   const state = props.useSessions((value) => value);
   const ids = state?.ids ?? [];
+  const snapshot = useSyncExternalStore(
+    props.store.subscribe,
+    props.store.getSnapshot,
+    props.store.getSnapshot,
+  );
+  const pending = sessionsWithUnread(snapshot.items);
   return (
     <>
       {ids.map((id) => (
@@ -48,24 +62,27 @@ export function SessionAckWatcher(props: SessionAckWatcherProps): React.ReactEle
           sessionId={id}
           store={props.store}
           useSessionRetainInfo={props.useSessionRetainInfo}
+          pending={pending.has(id)}
         />
       ))}
     </>
   );
 }
 
-/** One Session's watcher: settles its entries when the main view holds it. */
+/** One Session's watcher: settles its entries while the main view holds it. */
 function SessionWatch(props: {
   sessionId: string;
   store: HubClientStore;
   useSessionRetainInfo: RetainHook;
+  /** Whether that Session still has an unread entry to settle. */
+  pending: boolean;
 }): null {
   const visible = props.useSessionRetainInfo(
     props.sessionId,
     (info) => (info?.retainedBy?.mainView ?? 0) > 0,
   );
   useEffect(() => {
-    if (visible) void props.store.ackSession(props.sessionId);
-  }, [visible, props.sessionId, props.store]);
+    if (visible && props.pending) void props.store.ackSession(props.sessionId);
+  }, [visible, props.pending, props.sessionId, props.store]);
   return null;
 }

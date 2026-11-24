@@ -120,6 +120,25 @@ export interface LinkedEntryLike {
 }
 
 /**
+ * Sessions that still carry an unread entry.
+ *
+ * A Session the human is reading keeps its entries settled; a turn that ends
+ * while it is on screen must not raise a reminder for content already in front
+ * of them. The caller restricts this to Sessions the main view actually holds —
+ * being *listed* is not being read.
+ * @param items - the mirrored entries.
+ * @returns the Session identities with at least one unread entry.
+ */
+export function sessionsWithUnread(items: Iterable<LinkedEntryLike>): Set<string> {
+  const pending = new Set<string>();
+  for (const item of items) {
+    if (item.status !== "unread") continue;
+    if (item.link?.sessionId !== undefined) pending.add(item.link.sessionId);
+  }
+  return pending;
+}
+
+/**
  * Drop the live attention rows a durable entry already speaks for.
  *
  * A finished turn is reported twice: once by the shell's native status
