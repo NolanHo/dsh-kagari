@@ -23,18 +23,18 @@
 ## 渲染规则
 
 - `whenToUse` 存在时追加一个 ` — when: <text>` 段，与描述同样归一化、同样 240 上限；
-- on-demand 条目按「最具体的定位器」给读取方式：`path` → `read: <path>`；否则 `resourceBase.url` → `read: <url>`；否则目录 → 说明「resource base 是这个目录」；否则 opaque → 说明「由 provider 托管」；都没有 → 明说打不开；
+- on-demand 条目按「最具体的定位器」给读取方式：`path` → `read: <path>`；否则按 `resourceBase` 描述——`url` 是相对资源的基址（不是正文本身）、`directory` 是资源目录（可列出找正文）、`opaque` 说明由 provider 托管；都没有 → 明说打不开。`resourceBase` 按注册表定义只作基址，从不冒充正文位置；
 - resident 条目不加读取段。
 
 ## 验收
 
-| 判据              | 证据                                                                  |
-| ----------------- | --------------------------------------------------------------------- |
-| 三个字段都投影    | 测试：`provider` / `whenToUse`（归一化后）/ `resourceBase` 逐字段断言 |
-| 退化路径可执行    | 测试：四种 resourceBase 情形各一条，且都不出现 `read: undefined`      |
-| 渲染带 when 段    | 测试：`when: <text>` 出现在列表行里                                   |
-| schema 与渲染一致 | 测试断言 `required` 含 `provider`、`resourceBase.kind` 的 enum        |
-| 门禁              | `just check`（含 tool-surface 基线重生成）                            |
+| 判据              | 证据                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| 三个字段都投影    | 测试：`provider` / `whenToUse`（归一化后）/ `resourceBase` 逐字段断言                        |
+| 退化路径可执行    | 测试：三种 `resourceBase.kind` 各一条 + 无 `resourceBase` 一条，且都不出现 `read: undefined` |
+| 渲染带 when 段    | 测试：`when: <text>` 出现在列表行里                                                          |
+| schema 与渲染一致 | 测试断言 `required` 含 `provider`、`resourceBase.kind` 的 enum                               |
+| 门禁              | `just check`（含 tool-surface 基线重生成）                                                   |
 
 ## 非目标：office 四条收成一条
 

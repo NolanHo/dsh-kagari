@@ -131,10 +131,10 @@ test("an entry with no path falls back to the resource base, then says so", () =
         }),
       ]),
     });
-  assert.match(
-    render({ resourceBase: { kind: "url", url: "https://example.test/SKILL.md" } }),
-    /read: https:\/\/example\.test\/SKILL\.md/,
-  );
+  // A url base is where relative resources resolve, not a fetchable body.
+  const url = render({ resourceBase: { kind: "url", url: "https://example.test/base/" } });
+  assert.match(url, /relative resources resolve against https:\/\/example\.test\/base\//);
+  assert.doesNotMatch(url, /read: https/);
   assert.match(
     render({ resourceBase: { kind: "directory", path: "/srv/skills/remote" } }),
     /resource base is the directory \/srv\/skills\/remote/,
@@ -143,7 +143,7 @@ test("an entry with no path falls back to the resource base, then says so", () =
     render({ resourceBase: { kind: "opaque", description: "behind the vendor API" } }),
     /the provider manages it: behind the vendor API/,
   );
-  assert.match(render({}), /no path reported, so this entry cannot be opened/);
+  assert.match(render({}), /no path reported and no resource base, so this entry cannot be opened/);
 });
 
 test("routing guidance and provenance travel with each entry", () => {

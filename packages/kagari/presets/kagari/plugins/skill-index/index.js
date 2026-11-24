@@ -111,18 +111,28 @@ export function indexEntries(skills) {
     });
 }
 
-/** How an on-demand entry is opened, from the richest locator the provider gave. */
+/**
+ * How an on-demand entry is opened, from the richest locator the provider gave.
+ *
+ * The registry defines a resource base as what a loaded body resolves its
+ * relative resources against — not as the body's own location. A base is
+ * therefore never presented as a read target: a `url` base says where relative
+ * resources resolve, a `directory` base says where to look, and neither claims
+ * the body is fetchable from there.
+ */
 function reachText(skill) {
   if (skill.path !== undefined) return `read: ${skill.path}`;
   const base = skill.resourceBase;
-  if (base?.kind === "url" && base.url !== undefined) return `read: ${base.url}`;
+  if (base?.kind === "url" && base.url !== undefined) {
+    return `no path reported; relative resources resolve against ${base.url}, which is not the body itself`;
+  }
   if (base?.kind === "directory" && base.path !== undefined) {
-    return `no path reported; its resource base is the directory ${base.path}`;
+    return `no path reported; its resource base is the directory ${base.path} — list it to find the body`;
   }
   if (base?.kind === "opaque") {
     return `no path reported; the provider manages it: ${base.description ?? "opaque"}`;
   }
-  return "no path reported, so this entry cannot be opened";
+  return "no path reported and no resource base, so this entry cannot be opened";
 }
 
 /** One listing line; on-demand entries also carry how to reach them. */
@@ -168,8 +178,10 @@ export function renderIndex(value) {
 }
 
 /**
- * Canonical listing value. Every field is duplicated in the rendered text; the
- * schema exists so a non-model consumer can read the same answer.
+ * Canonical listing value. The rendered text carries what the model needs to
+ * route — description, state, the read target, and `whenToUse` when a provider
+ * supplies one. `provider` and `resourceBase` exist for consumers that are not
+ * the model, so they do not appear as text of their own.
  */
 const OUTPUT_SCHEMA = {
   type: "object",

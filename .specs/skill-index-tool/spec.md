@@ -25,7 +25,7 @@
 
 - **索引是运行时事实，不该是生成文件**：`ctx.skills.snapshot()` 已经给出每个技能的 `name` / `description` / `path` / `invocation`；工具每次调用现读，天然跟着部署、层级与 cwd 变，没有可漂移的副本。
 - **不 import `defineTool`**：preset 插件 import `@deepseek-ai/dsh-tools` 会在宿主已运行的那份实例旁再装一份工具系统。`tools.register()` 在运行时校验 `name`、`description`、JSON-Schema 参数与 `output.render`，所以直接按它接受的形状写普通对象。
-- **两种状态，一个入口**：`resident` 走原有 `skill` 工具；`on-demand` 只有 `read path`。工具只列举、不加载——`disable-model-invocation` 是目录开关不是权限，绕过它的加载入口不该存在。
+- **两种状态，一个入口**：`resident` 走原有 `skill` 工具；`on-demand` 只有 `read path`（首版行为；后续单元 `.specs/skill-index-projection/` 补了 `resourceBase` 回退）。工具只列举、不加载——`disable-model-invocation` 是目录开关不是权限，绕过它的加载入口不该存在。
 - **不点名技能**：工具描述与技能正文都不列举具体技能，名单只来自注册表。
 
 ## 可写范围
