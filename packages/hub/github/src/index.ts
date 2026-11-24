@@ -101,6 +101,149 @@ function resolveToken(configured: string | undefined): string | undefined {
   }
 }
 
+/** What one poll round needs from its owner. */
+export interface PollDeps {
+  /** GitHub reader; absent means the poller is disabled for this deployment. */
+  readonly client: GithubClient | undefined;
+  readonly registry: WatchRegistry;
+  readonly policy: FilterPolicy;
+  readonly hub: HubService;
+  /** Repository reads that succeeded, so a poll does not re-ask for each watch. */
+  readonly repoCache: Map<string, { full_name: string; private: boolean }>;
+  /** Watches whose last poll failed; keeps one warning per outage. */
+  readonly unreadable: Set<string>;
+  readonly warn: (message: string, detail: Record<string, unknown>) => void;
+  readonly info: (message: string, detail: Record<string, unknown>) => void;
+}
+
+/** Counts of one poll round. */
+export interface PollStats {
+  /** Watches the round covered. */
+  readonly watches: number;
+  /** Entries delivered. */
+  readonly delivered: number;
+  /** Watches that failed *this round*; warnings are deduplicated separately. */
+  readonly failed: number;
+}
+
+/**
+ * Run one poll round over the recorded watches.
+ *
+ * A watch that fails says so once and again only after recovering, and its
+ * state is dropped when the watch is removed — a re-added watch must not stay
+ * silent because of a warning from its previous life.
+ * @param deps - reader, registry, caches and the log sinks.
+ * @returns what the round did.
+ */
+async function deliver(hub: HubService, attention: Attention): Promise<void> {
+  await hub.push({
+    kind: attention.kind,
+    source: "github",
+    externalId: attention.dedupeKey,
+    title: attention.title,
+    body: attention.body,
+    severity: "info",
+    notify: attention.notify,
+    link: { url: attention.url },
+  });
+}
+
+export async function pollWatchList(deps: PollDeps): Promise<PollStats> {
+  const { client, registry, policy, repoCache, unreadable } = deps;
+  if (client === undefined) return { watches: 0, delivered: 0, failed: 0 };
+  const watches = await registry.load();
+  const watching = new Set(watches.map((watch) => `${watch.repo}#${String(watch.number)}`));
+  for (const identity of unreadable) if (!watching.has(identity)) unreadable.delete(identity);
+  if (watches.length === 0) return { watches: 0, delivered: 0, failed: 0 };
+
+  let changed = false;
+  let delivered = 0;
+  let failed = 0;
+  const noteOutage = (identity: string, detail: string): void => {
+    failed += 1;
+    if (unreadable.has(identity)) return;
+    unreadable.add(identity);
+    deps.warn("dsh-hub-github: watch unreadable", { identity, detail });
+  };
+  const noteHealthy = (identity: string): void => {
+    if (unreadable.delete(identity))
+      deps.info("dsh-hub-github: watch readable again", { identity });
+  };
+
+  for (const watch of watches) {
+    const identity = `${watch.repo}#${String(watch.number)}`;
+    try {
+      // Only a successful read is cached: a failed one is not a fact about the
+      // repository, and caching it would mean never noticing its recovery.
+      let repo = repoCache.get(watch.repo);
+      if (repo === undefined) {
+        const fetched = await client.repository(watch.repo);
+        if (fetched !== undefined) repoCache.set(watch.repo, fetched);
+        repo = fetched;
+      }
+      if (repo === undefined) {
+        noteOutage(identity, "repository not readable");
+        continue;
+      }
+
+      const thread = await client.thread(watch.repo, watch.number);
+      if (thread === undefined) {
+        // A 404 is either a deleted thread or a repository this token may no
+        // longer read; either way the watch stays until a human removes it.
+        noteOutage(identity, "thread not readable");
+        continue;
+      }
+
+      const comments = [
+        ...(await client.issueComments(watch.repo, watch.number, watch.lastSeenAt)),
+        ...(await client.reviewComments(watch.repo, watch.number, watch.lastSeenAt)),
+      ].sort((left, right) => left.created_at.localeCompare(right.created_at));
+
+      for (const comment of comments) {
+        const attention = attentionFromComment(repo, thread, comment, policy);
+        if (attention !== undefined) {
+          await deliver(deps.hub, attention);
+          delivered += 1;
+        }
+        if (comment.created_at > watch.lastSeenAt) {
+          watch.lastSeenAt = comment.created_at;
+          changed = true;
+        }
+      }
+
+      const state = attentionFromState(
+        repo,
+        thread,
+        { state: watch.lastState, merged: watch.lastMerged },
+        policy,
+      );
+      const merged = thread.merged_at !== null && thread.merged_at !== undefined;
+      if (state !== undefined) {
+        await deliver(deps.hub, state);
+        delivered += 1;
+      }
+      if (watch.lastState !== thread.state || watch.lastMerged !== merged) {
+        watch.lastState = thread.state;
+        watch.lastMerged = merged;
+        changed = true;
+      }
+      // Recovered only once the whole watch was processed: "healthy" is the
+      // poll for that watch succeeding, not merely its thread being readable.
+      noteHealthy(identity);
+    } catch (error) {
+      const detail =
+        error instanceof GithubHttpError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      noteOutage(identity, detail);
+    }
+  }
+  if (changed) await registry.save(watches);
+  return { watches: watches.length, delivered, failed };
+}
+
 /**
  * Start the watch poller and register the tool.
  * @param ctx - the host cordis context.
@@ -118,7 +261,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const pollMs = Math.max(30, config.pollSeconds ?? 300) * 1000;
   const token = resolveToken(config.token);
   const client = token === undefined ? undefined : new GithubClient(token);
-  const repoCache = new Map<string, { full_name: string; private: boolean } | undefined>();
+  const repoCache = new Map<string, { full_name: string; private: boolean }>();
   /** Threads whose last poll could not read them; keeps one warning per outage. */
   const unreadable = new Set<string>();
   let running = false;
@@ -135,118 +278,25 @@ export function apply(ctx: Context, config: Config = {}): void {
       "dsh-hub-github: no GitHub token (config.token, GITHUB_TOKEN, or `gh auth token`); existing watches stay recorded and are never polled, and `hub_watch add` refuses new ones",
     );
 
-  /**
-   * Deliver one attention record into the hub.
-   * @param attention - the record.
-   */
-  const deliver = async (hub: HubService, attention: Attention): Promise<void> => {
-    await hub.push({
-      kind: attention.kind,
-      source: "github",
-      externalId: attention.dedupeKey,
-      title: attention.title,
-      body: attention.body,
-      severity: "info",
-      notify: attention.notify,
-      link: { url: attention.url },
-    });
-  };
-
   const pollOnce = async (
     hub: HubService,
     // `failed` counts watches that failed *this round*, not first outages: it
     // is the per-poll summary, while the warnings are deduplicated separately.
-  ): Promise<{ watches: number; delivered: number; failed: number }> => {
-    if (client === undefined) return { watches: 0, delivered: 0, failed: 0 };
-    const watches = await registry.load();
-    // Forget outage state for watches that no longer exist: a re-added watch
-    // must not stay silenced by a warning from its previous life.
-    const watching = new Set(watches.map((watch) => `${watch.repo}#${String(watch.number)}`));
-    for (const identity of unreadable) if (!watching.has(identity)) unreadable.delete(identity);
-    if (watches.length === 0) return { watches: 0, delivered: 0, failed: 0 };
-    let changed = false;
-    let delivered = 0;
-    let failed = 0;
-    // One outage, one warning: every failure mode of a watch — an unreadable
-    // repository, a 404 thread, a 403 from the API, a timeout — goes through
-    // these two, so a persistently broken watch says it once and its recovery
-    // is recorded once.
-    const noteOutage = (identity: string, detail: string): void => {
-      failed += 1;
-      if (unreadable.has(identity)) return;
-      unreadable.add(identity);
-      console.warn("dsh-hub-github: watch unreadable", { identity, detail });
-    };
-    const noteHealthy = (identity: string): void => {
-      if (unreadable.delete(identity))
-        console.info("dsh-hub-github: watch readable again", { identity });
-    };
-    for (const watch of watches) {
-      const identity = `${watch.repo}#${String(watch.number)}`;
-      try {
-        if (!repoCache.has(watch.repo))
-          repoCache.set(watch.repo, await client.repository(watch.repo));
-        const repo = repoCache.get(watch.repo);
-        if (repo === undefined) {
-          noteOutage(identity, "repository not readable");
-          continue;
-        }
-        const thread = await client.thread(watch.repo, watch.number);
-        if (thread === undefined) {
-          // A 404 is either a deleted thread or a repository this token may no
-          // longer read; either way the watch stays until a human removes it.
-          noteOutage(identity, "thread not readable");
-          continue;
-        }
-        const comments = [
-          ...(await client.issueComments(watch.repo, watch.number, watch.lastSeenAt)),
-          ...(await client.reviewComments(watch.repo, watch.number, watch.lastSeenAt)),
-        ].sort((left, right) => left.created_at.localeCompare(right.created_at));
-
-        for (const comment of comments) {
-          const attention = attentionFromComment(repo, thread, comment, policy);
-          if (attention !== undefined) {
-            await deliver(hub, attention);
-            delivered += 1;
-          }
-          if (comment.created_at > watch.lastSeenAt) {
-            watch.lastSeenAt = comment.created_at;
-            changed = true;
-          }
-        }
-
-        const state = attentionFromState(
-          repo,
-          thread,
-          { state: watch.lastState, merged: watch.lastMerged },
-          policy,
-        );
-        const merged = thread.merged_at !== null && thread.merged_at !== undefined;
-        if (state !== undefined) {
-          await deliver(hub, state);
-          delivered += 1;
-        }
-        if (watch.lastState !== thread.state || watch.lastMerged !== merged) {
-          watch.lastState = thread.state;
-          watch.lastMerged = merged;
-          changed = true;
-        }
-        // Recovered only once the whole watch was processed: "healthy" is the
-        // poll for that watch succeeding, not merely its thread being readable.
-        noteHealthy(identity);
-      } catch (error) {
-        const detail =
-          error instanceof GithubHttpError
-            ? error.message
-            : error instanceof Error
-              ? error.message
-              : String(error);
-        noteOutage(identity, detail);
-      }
-    }
-    if (changed) await registry.save(watches);
-    return { watches: watches.length, delivered, failed };
-  };
+  ): Promise<{ watches: number; delivered: number; failed: number }> =>
+    pollWatchList({
+      client,
+      registry,
+      policy,
+      hub,
+      repoCache,
+      unreadable,
+      warn: (message, detail) => {
+        console.warn(message, detail);
+      },
+      info: (message, detail) => {
+        console.info(message, detail);
+      },
+    });
 
   host.inject(["hub"], (scoped: GithubContext) => {
     const hub = scoped.get("hub") as HubService | undefined;
