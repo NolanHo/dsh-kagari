@@ -186,6 +186,17 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件从自己的目录 import `@deepseek-ai/dsh-tools` 会 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），而声明依赖又会在 workspace 装一份别的版本贴在运行实例旁。
 
+### Office：一条目录行 + 三条按需
+
+宿主自带的四条 office 技能（router + docx/pptx/xlsx）合计 385 字符常驻描述。它们的 provider 不能按技能调，但**三个工具只要求加载过任一激活名**（`office` 本身就在激活集里），所以可以把三条格式技能移出目录、走「读文件」的按需形态：
+
+- `office-skills` 插件在 preset 层 shadow 宿主那四个名字（近层直接赢），只让 `office` 常驻；
+- `office-docx` / `pptx` / `xlsx` 变 on-demand，带真实 `path`；**这三条的描述与正文都在 list/get 时从宿主资产目录现读**，本仓库不存第二份内容（router 那行与正文归本仓库，宿主改 router 规则时要跟）；
+- `office` 的正文由本仓库生成（带真实绝对路径），因为宿主那份要求「用 `skill` 加载 docx」，而按需形态下那条会失效；
+- 配置给资产目录才生效（`assets`），不配就是 no-op，宿主原样服务四条。
+
+效果：目录 4 行 → 1 行，省 270 字符（385 → 115）；Office 能力不变——加载 `office` 后三个工具上线，正文按路径读。
+
 ## 派发与任务板
 
 派发是一次 `subagent` 调用：role 决定 persona 与后端，工具把 persona 拼在 prompt 前面，子会话结束时的结算 notice 带回它的原话。工单信封已撤销（2026-11-19）——它要求「声明即执行」，而 `acceptance.verify` 从未被执行过，留着只会给出一张看起来很严的假闸门。

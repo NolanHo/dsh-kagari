@@ -94,6 +94,12 @@
 - id: kagari-skills
   name: ./plugins/skills/index.js
 
+# 宿主那四条 office 技能在目录里占 385 字符，而它们的工具由「加载任一激活名」准入。
+# 这个 provider 在 preset 层 shadow 掉宿主那份：只留 office 一行，三条格式技能转按需，
+# 描述与正文仍从宿主资产现读。未配置 assets 时整体不生效，宿主原样服务。
+- id: office-skills
+  name: ./plugins/office-skills/index.js
+
 - id: tool-skill
   name: "@deepseek-ai/dsh-tool-skill"
 
