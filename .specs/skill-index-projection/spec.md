@@ -50,9 +50,13 @@
 
 - **禁用整行 `skill-office`**（Web bundle 的行，profile patch 一行可关）：三个 office 工具由技能激活——`tool-office` 的 `activationSkills` 默认就是这四个名字（`/root/dsh-web/app/packages/document/tool-office/src/index.ts:45-48`），技能不存在则工具永不进工具面。省了 385 字符，丢的是整个 Office 工作流，不是「少四行」。
 - **`assetRoot` 指向只含 `office/` 的目录**：目录行降到 1，但 router 正文要求加载另外三条，registry 里没有它们，`skill` 会回 unknown——死路。
-- **kagari 侧 shadow 三条并标 `modelInvocable: false`**：目录行降到 1，但 `skill` 工具的准入检查看的就是这个字段（`packages/skill/tool-skill/src/index.ts` 的 `isModelInvocable`），于是它们既不在目录、也加载不了，router 同样指向死路。「进目录」与「可被 `skill` 加载」在宿主里是同一个开关，owner 侧拆不开。
+- **kagari 侧 shadow 三条并标 `modelInvocable: false`**：**这条走不通的判断是错的，2026-11-23 复核后更正。** 宿主的「进目录」与「可被 `skill` 加载」确实是同一个开关（`isModelInvocable`），但 office 不需要那三条走 `skill`——三个工具靠 `skill` 加载**任一**激活名就把 agent 记进 `marked`（`tool-office/src/index.ts:144-159`），所以只要 `office` router 可加载，三条正文改从路径读即可，与 `cloud` / `kernel-opt` 的 on-demand 形态一致。
 
-结论：只要 Office 能力要保留且不动宿主，这四行就是能力的价格（385 字符，约占本机目录 5.9%）。
+可行的形态（仍未做，代价见下）：kagari 注册 4 个候选 shadow 掉宿主那份——`office` 保持 resident 且正文改成「按格式读 `<assets>/<name>/SKILL.md`」，另三条 `modelInvocable: false` 并带真实 `path`，描述与正文都在 list/get 时从上游资产现读（不复制内容）。这样目录只剩 1 行。
+
+代价与收益：省下的是三条（199 字符）；`office` 那一行若沿用上游描述（现读）则省 199，若自写短描述可省到约 340。代价是 kagari 必须知道 office 资产的绝对路径（配置给，且要存在性守卫），并且 `office` router 的正文由 kagari 拥有、上游改版时需要跟。
+
+结论：Office 能力要保留且不动宿主时，**四行不是硬约束，但省下的是 199–340 字符**——是否值得用「kagari 记住宿主资产路径 + 自持一份 router」换这三行，是取舍问题，不是可行性问题。
 
 ## 风险
 
