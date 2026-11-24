@@ -243,3 +243,28 @@ Error: hosts.startRun is not a function
 处理：三处埋点已删，为"修"而加的 `adopt()`/`adoptVisible()` 与配套单测一并 `git checkout` 回滚，**产品代码与本轮开始时一致**；只保留用例侧的修正（读 spliced、作业时长跨过 deadline）。用例现在稳定通过。
 
 教训：**断言的记录类型要先用一次真实产出核对**。"没找到"必须先排除"找错地方了"，再谈产品缺陷——这一条和前面"用端口核对实例身份"是同一类错误：把载具的盲点当成被测对象的缺陷。
+
+## 2026-11-24 10:12 · D8：切换实际已完成，失败的是脚本的校验（校验对象搞错了）
+
+### 结果
+
+生产现在是 **rc.5 在跑**：pid `1038098`（由 deploy ladder 起），3080 → 200，页面版本串 `0.2.2-rc.5`；`agentPresets/list` 里 `kagari`（篝火模式）在列；`session/list` 正常（`agentAvailable: true`、`formatStatus: current`）；`web/listProviders`、`costMeter/getState`、`credentials/describe` 全部 `ok`。启动日志里 `[dsh-deploy] doctor: external packages, preset bundles, and profile wiring are consistent`、`artifacts already match 377ef9b`，`skippedBundles` / `agent-preset/invalid` / `failed to import` / `did not activate` **0 命中**；`harness-doctor --static` 3 ok / 1 warn（warn 是本地仓库有未推提交，已推）。profile 两个钉值 `dsh-credentials`、`dsh-home-paths` 均为 `0.2.2-rc.5`，锁文件无 rc.2 残留。
+
+### 脚本报错的原因（两个）
+
+1. **校验对象错了**：脚本用 `pnpm why @deepseek-ai/dsh-session` 在 **profile** 里找版本，并断言"恰好一个"。但 `dsh-session` 不是 profile 的依赖——profile 只有 5 个 `@deepseek-ai` 包（cosmokit、dsh-brand、dsh-credentials、dsh-home-paths、schemastery），`dsh-session` 由 app checkout 提供。所以 `pnpm why` 输出为空 → `versions.length !== 1` → 判定失败，且错误文案写成了"resolved more than one host package version"（把"没有"说成"多个"）。
+2. **回滚基线错了**：`FROM=0.2.2-rc.2` 是硬编码，而**上一次被中断的 cutover 已经把 pin 改成 rc.5**，于是这一轮的备份里存的就是 rc.5；"回滚"把 rc.5 备份还原回去（等于什么都没回滚），却打印了"the deployment is back on 0.2.2-rc.2 artifacts"。随后它按回滚路径跑了 `dsh-deploy.sh --no-build`，**这一跑才是真正把生产重启到 rc.5 的那一步**。
+
+也就是说：切换本身成功，失败的是校验；而"回滚"分支顺带完成了重启，最终状态是正确的 rc.5。
+
+### 已修（原脚本备份在 `/root/backups/dsh-rc5-upgrade/cutover-rc5.sh.pre-verify-fix`）
+
+- 校验改为检查 **profile 真正拥有的东西**：两个钉值包在 `node_modules` 里的 `version`、锁文件里是否还有非 `$TO` 的钉值；再单独检查 **app checkout** 的 `package.json` 与 `packages/core/session/package.json` 版本（app 是 monorepo，`pnpm ls` 只会给出 `link:`，版本在各自 manifest 里）。
+- 回滚的收尾文案按备份内容分支：备份里已经是 `$TO` 时不再谎称"回到 rc.2"。
+- "profile already pins $TO; nothing to install" 改成"the install below only reconciles the tree"（它并没有跳过 install）。
+
+新校验已用当前状态跑过一遍：`dsh-credentials 0.2.2-rc.5`、`dsh-home-paths 0.2.2-rc.5`、锁文件无残留、`app version 0.2.2-rc.5 | core/session 0.2.2-rc.5` → `verification: ok`。
+
+### 过程中的一个环境坑
+
+cutover 第一次真的卡在 `pnpm install`（13 线程全 S、5 秒 CPU 零增长、无网络、`node_modules` 时间戳不动），原因是 pnpm 共享 store 的 `index.db` 被 `/data/user/nolanho/code/vue-blog` 的 `pnpm dev`（pid 4034620，跑了 6 天 19 小时）占着；脚本又把 install 管道给 `tail -5`，所以屏幕上什么也看不到。按所有者授权停掉那个 dev 循环（连同它的两层 `while true` 外壳，避免自动重启）后 store 释放，install 537ms 完成。**这类"看起来卡住"要先看进程状态与共享资源争用，再看脚本逻辑。**

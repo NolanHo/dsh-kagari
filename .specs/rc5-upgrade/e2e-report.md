@@ -27,6 +27,22 @@
 
 另外两处在升级路径上被发现并修掉：`pwa-push` 在 TypeScript 5.9 下的类型错误（PR #73），以及 `harness-doctor` 对 `dsh-better-goal` 的假警告（`83819d5`）。
 
+## D8：切换后的只读复核（2026-11-24）
+
+生产已切到 rc.5：pid `1038098`，3080 → 200，页面版本串 `0.2.2-rc.5`。
+
+| 检查 | 结果 |
+| --- | --- |
+| `agentPresets/list` | 含 `kagari`（篝火模式），其余 standard/ptc/minimal/cordis 均在 |
+| `session/list` | ok，`agentAvailable: true`、`formatStatus: current` |
+| `web/listProviders` / `costMeter/getState` / `credentials/describe` | 全部 `ok` |
+| 启动日志 | `doctor: external packages, preset bundles, and profile wiring are consistent`；`artifacts already match 377ef9b`；`skippedBundles`/`agent-preset/invalid`/`failed to import`/`did not activate` 均 0 命中 |
+| `harness-doctor --static` | 3 ok / 1 warn（未推提交，已推） |
+| profile 钉值 | `dsh-credentials`、`dsh-home-paths` = `0.2.2-rc.5`，锁文件无 rc.2 残留 |
+| app checkout | `377ef9b`，`package.json` 与 `packages/core/session` 均为 `0.2.2-rc.5` |
+
+切换脚本自身有一个**校验 bug**（不是切换失败）：它用 `pnpm why @deepseek-ai/dsh-session` 在 profile 里找版本，而 `dsh-session` 由 app 提供、不是 profile 的依赖，输出为空 → 判定失败；并且回滚基线 `FROM=0.2.2-rc.2` 是硬编码，而上一轮被中断的运行已经把 pin 改成 rc.5，于是"回滚"把 rc.5 还原回去（空操作）却打印"回到 rc.2"。已修：校验改为检查 profile 真正拥有的两个钉值包 + app 的 manifest 版本；回滚文案按备份内容分支；原文备份在 `/root/backups/dsh-rc5-upgrade/cutover-rc5.sh.pre-verify-fix`。
+
 ## 隔离证明
 
 - 隔离实例的 pid 不持有生产 session 根的任何文件描述符：`isolation: processes holding /root/.dsh/sessions-jsonl: 3534435`（只有生产进程）。
