@@ -697,3 +697,64 @@ test("falls back untouched with a warning when the job row header is unavailable
   assert.equal(tool.children.length, 0);
   assert.ok(warnings.some((message) => message.includes("tool row header is unavailable")));
 });
+
+test("an external child row opens that child's Session", async () => {
+  const handlers = new Map();
+  const document = {
+    addEventListener(type, handler) {
+      handlers.set(type, handler);
+    },
+    removeEventListener(type) {
+      handlers.delete(type);
+    },
+    // The rest of the plugin installs styles and timers through the same object.
+    getElementById: () => null,
+    createElement: () => ({ style: {}, setAttribute() {}, append() {} }),
+    head: { append() {} },
+    documentElement: { setAttribute() {} },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const opened = [];
+  const sessions = {
+    list: {
+      getSnapshot: () => ({
+        projectionsBySession: {
+          "parent-1": {
+            values: {
+              subagentCatalog: [
+                { id: "child-native", mode: "continuable", label: "native work", name: "agent-1" },
+                {
+                  id: "child-ext",
+                  mode: "external",
+                  label: "consult-cuda-assert",
+                  name: "agent-4",
+                },
+              ],
+            },
+          },
+        },
+      }),
+    },
+  };
+  const { spec } = await loadClient({ document });
+  const { ctx } = fakeContext(sessions);
+  ctx.uiWorkspace = { openSession: (id) => opened.push(id) };
+  spec.factory(() => React).apply(ctx);
+
+  const row = {
+    getAttribute: (name) => (name === "aria-label" ? "consult-cuda-assert agent-4 3m" : null),
+  };
+  const click = handlers.get("click");
+  assert.equal(typeof click, "function", "the decorator installed a click listener");
+  click({ target: { closest: () => row }, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(opened, ["child-ext"], "the external child opens by its Session id");
+
+  // A row that names nothing in any catalog is left to the Host.
+  click({
+    target: { closest: () => ({ getAttribute: () => "some other row" }) },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.deepEqual(opened, ["child-ext"]);
+});

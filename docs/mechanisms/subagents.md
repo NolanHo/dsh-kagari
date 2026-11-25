@@ -82,6 +82,14 @@ subagent({ prompt, task_id }) ──> 校验 ready/unowned ──> 建 child ─
 - 外部 AgentPort 子会话没有 DSH Team 工具，绑定与完成都由 Lead 代做；
 - Team task 的完成与 `wait_agent` 观察到的 settlement 仍是两套状态；任务板更新不会唤醒 child，也不会结束等待。详细生命周期见 [Agent Teams](teams.md)。
 
+## 外部子会话的 GUI 入口
+
+AgentPort 子会话在父会话的 catalog 里是 `mode: "external"`，宿主列表对它禁用点击（`aria-disabled`、`tabIndex=-1`）。但它的 Session 是**真实落盘**的——bridge 把每一轮都追加进去（`turn/start`、`user/message`、`assistant/attempt`、tool call），所以历史可读。
+
+`packages/kagari/client.js` 因而补了一个入口：捕获阶段的点击装饰器，当被点的禁用行 `aria-label` 命中某个 `mode: "external"` 的 catalog 行时，直接 `uiWorkspace.openSession(childId)` 打开那个子会话。不存在的行、非子会话的行一律放行给宿主，行为不变。
+
+代价与边界：打开看到的是 bridge 写入的 DSH 事件流，不是外部产品（omp / codex）自己的终端渲染。
+
 ## Role 与 dispatch
 
 Role 只提供 persona 文本、channel 与派发默认值（`cwd`、`preset`、`maxDepth`）——**它不钉 provider/model**。「谁回答」由调用点决定：`subagent` 的 `provider` / `model` 参数，缺省时落到组成里的默认路由（`defaultProvider` / `defaultModel` / `defaultReasoningEffort`）。`agentport:` 前缀表示外部子会话。

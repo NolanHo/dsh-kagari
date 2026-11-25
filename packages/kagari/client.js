@@ -536,6 +536,47 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * Open an external child's Session from the Host's subagent list.
+     *
+     * AgentPort children are recorded as `mode: "external"` in the parent's
+     * catalog, and the Host's row refuses the click for that mode. Their
+     * Session is real and persisted (the bridge appends every turn to it), so
+     * the only missing piece is a way in: this decorator opens the child when a
+     * disabled row names one of them.
+     */
+    function installExternalChildLinks(doc, context) {
+      // A Host without a real document (tests, headless shells) keeps the list
+      // exactly as it renders today.
+      if (typeof doc?.addEventListener !== "function") return () => {};
+      const open = (event) => {
+        try {
+          const row = event.target?.closest?.('[role="treeitem"][aria-disabled="true"]');
+          if (row === null || row === undefined) return;
+          const label = row.getAttribute("aria-label") ?? "";
+          if (label === "") return;
+          const snapshot = context.sessions?.list?.getSnapshot?.();
+          const projections = snapshot?.projectionsBySession ?? {};
+          for (const projection of Object.values(projections)) {
+            for (const entry of projection?.values?.subagentCatalog ?? []) {
+              if (entry.mode !== "external") continue;
+              const text = entry.label ?? "";
+              if (text === "" || !label.includes(text)) continue;
+              if (entry.name !== undefined && !label.includes(entry.name)) continue;
+              event.preventDefault();
+              event.stopPropagation();
+              context.uiWorkspace?.openSession?.(entry.id);
+              return;
+            }
+          }
+        } catch (error) {
+          console.warn(`kagari external child link: ${String(error)}`);
+        }
+      };
+      doc.addEventListener("click", open, true);
+      return () => doc.removeEventListener("click", open, true);
+    }
+
     /** Read the paired tool/call event from the Session's loaded window. */
     function findJobCall(sessions, sessionId, callId) {
       try {
@@ -812,6 +853,14 @@ window.__ModuleLoader__.load({
           () => installJobTimers(ctx, ctx.locale.bind(NS)),
           "kagari: job_output wait timer",
         );
+        // 中文：外部（AgentPort）子会话在宿主列表里是 mode: external，宿主拒绝对它
+        // 的点击；但它的 Session 是真实落盘的，所以这里补一个入口把它打开。
+        if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+          ctx.effect(
+            () => installExternalChildLinks(document, ctx),
+            "kagari: external child session link",
+          );
+        }
       },
     };
   },
