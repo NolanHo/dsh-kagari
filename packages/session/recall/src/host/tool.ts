@@ -11,6 +11,7 @@
  * is done here, against the same JSON Schema the model sees.
  */
 import type { RecallQueryEngine } from "./session-query.ts";
+import { recordText } from "../shared/projection.ts";
 import {
   clampLimit,
   expandRecall,
@@ -148,6 +149,12 @@ export function renderSearch(
       : ` · ${result.unprojectable} match(es) outside the projected transcript`;
   const header = `recall "${query}" · scope=${scope} · ${result.hits.length} hit(s) · truncated=${result.truncated}${dropped}`;
   if (result.hits.length === 0) {
+    if (result.failed > 0) {
+      return `${header}\n${result.failed} match(es) could not be verified because reading the session history failed; this is an incomplete answer, not a negative one. Retry before concluding anything.\n`;
+    }
+    if (result.truncated) {
+      return `${header}\nNo verifiable fragment among the checked candidates; more matches exist than were checked. Narrow the query or raise limit.\n`;
+    }
     return `${header}\nNo fragment matched. Nothing in what the human or the assistant said contains those words; try broader nouns or identifiers.\n`;
   }
   const body = result.hits.map((hit, index) => renderHit(hit, index + 1)).join("\n");
@@ -163,26 +170,53 @@ export function renderExpansion(expansion: RecallExpansion): string {
   const turn = expansion.turn;
   const title = turn.turn === null ? "earlier turn (window starts mid-turn)" : `turn ${turn.turn}`;
   const head = `expand ${title} · session ${expansion.sessionId} · anchor seq ${expansion.anchorSeq} · window ${expansion.startSeq}..${expansion.endSeq}`;
-  const records = turn.records
-    .map((record) => {
-      if (record.kind === "presented") {
-        const files = record.files.map((file) => file.path).join(", ");
-        return `presented · seq ${record.seq}\n   ${files}`;
-      }
-      const speaker =
-        record.kind === "user"
+
+  const blocks = turn.records.map((record) => {
+    const label =
+      record.kind === "presented"
+        ? "presented"
+        : record.kind === "user"
           ? "user"
           : record.kind === "assistant-live"
             ? "assistant (streaming)"
             : "assistant";
-      const text = record.text
-        .split("\n")
-        .map((line) => `   ${line}`)
-        .join("\n");
-      return `${speaker} · seq ${record.seq}\n${text}`;
-    })
+    const body =
+      record.kind === "presented"
+        ? record.files.map((file) => file.path).join(", ")
+        : recordText(record);
+    const text = body
+      .split("\n")
+      .map((line) => `   ${line}`)
+      .join("\n");
+    return { seq: record.seq, text: `${label} · seq ${record.seq}\n${text}` };
+  });
+
+  // The anchor record must survive the byte budget even when earlier records in
+  // the same turn are long; allocate it first, then fill around it in order.
+  const anchor = blocks.find((block) => block.seq === expansion.anchorSeq);
+  const budget = RECALL_OUTPUT_MAX - utf8SizeOf(head) - 8;
+  const chosen = new Set<number>();
+  let used = 0;
+  const take = (block: { seq: number; text: string } | undefined): void => {
+    if (block === undefined || chosen.has(block.seq)) return;
+    const size = utf8SizeOf(block.text) + 1;
+    if (used + size > budget) return;
+    chosen.add(block.seq);
+    used += size;
+  };
+  take(anchor);
+  for (const block of blocks) take(block);
+
+  const rendered = blocks
+    .filter((block) => chosen.has(block.seq))
+    .map((block) => block.text)
     .join("\n");
-  return `${head}\n${records}\n`;
+  const omitted = blocks.filter((block) => !chosen.has(block.seq)).map((block) => block.seq);
+  const note =
+    omitted.length === 0
+      ? ""
+      : `\n[omitted seq ${omitted.join(", ")}: output budget; read them with a narrower anchor]`;
+  return `${head}\n${rendered}${note}\n`;
 }
 
 /**
@@ -329,17 +363,33 @@ function utf8Size(code: number): number {
  * @returns the text, truncated on a line boundary when oversized.
  */
 function clip(text: string): string {
+  const notice = "\n[truncated: narrow the query or lower limit]\n";
+  const budget = RECALL_OUTPUT_MAX - utf8SizeOf(notice);
   let bytes = 0;
   let end = 0;
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;
     const size = utf8Size(code);
-    if (bytes + size > RECALL_OUTPUT_MAX) break;
+    if (bytes + size > budget) break;
     bytes += size;
     end += char.length;
   }
   if (end === text.length) return text;
   const cut = text.slice(0, end);
   const lastBreak = cut.lastIndexOf("\n");
-  return `${lastBreak > 0 ? cut.slice(0, lastBreak) : cut}\n[truncated: narrow the query or lower limit]\n`;
+  // A single long line would lose everything to the line-boundary fallback;
+  // keep the code-point prefix in that case.
+  const body = lastBreak > 0 && lastBreak > cut.length / 2 ? cut.slice(0, lastBreak) : cut;
+  return `${body}${notice}`;
+}
+
+/**
+ * UTF-8 byte length of a string.
+ * @param text - the text to measure.
+ * @returns its encoded size.
+ */
+function utf8SizeOf(text: string): number {
+  let bytes = 0;
+  for (const char of text) bytes += utf8Size(char.codePointAt(0) ?? 0);
+  return bytes;
 }

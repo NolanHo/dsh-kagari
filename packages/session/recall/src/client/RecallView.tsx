@@ -22,6 +22,7 @@ import type {
 } from "./shell.ts";
 import {
   countReviewPairs,
+  recordText,
   projectRecall,
   type RecallFile,
   type RecallRecord,
@@ -279,14 +280,15 @@ function searchTurns(turns: readonly RecallTurn[], query: string): readonly Sear
   for (const [turnIndex, turn] of turns.entries()) {
     for (const record of turn.records) {
       if (record.kind === "presented") continue;
-      const at = record.text.toLowerCase().indexOf(needle);
+      const text = recordText(record);
+      const at = text.toLowerCase().indexOf(needle);
       if (at < 0) continue;
       rows.push({
         turnIndex,
         turn: turn.turn,
         seq: record.seq,
         speaker: record.kind === "user" ? "user" : "assistant",
-        snippet: excerpt(record.text, at, needle.length),
+        snippet: excerpt(text, at, needle.length),
       });
       if (rows.length >= SEARCH_RESULT_MAX) return rows;
     }

@@ -197,7 +197,7 @@ describe("searchRecall", () => {
   it("drops hits that are not a speaking side", async () => {
     const search = makeEngine([
       { sessionId: "s-1", seq: 1, type: "tool/result", text: "pool leak in a stack trace" },
-      assistantDoc(2, "answer"),
+      assistantDoc(2, "the pool leak answer"),
     ]);
     const result = await searchRecall(search, {
       query: "pool leak",
@@ -210,7 +210,7 @@ describe("searchRecall", () => {
   it("drops a match that never projects into the transcript, such as injected context", async () => {
     const search = makeEngine([
       userDoc(1, "project instructions that nobody typed", "s-1", { sourceKind: "context" }),
-      userDoc(2, "what the human actually asked"),
+      userDoc(2, "the instructions I actually typed out"),
     ]);
     const result = await searchRecall(search, {
       query: "instructions",
@@ -235,7 +235,7 @@ describe("searchRecall", () => {
   it("passes a cwd session filter and searches the ranked candidates", async () => {
     const search = makeEngine([userDoc(10, "from s-1", "s-1"), userDoc(11, "from s-2", "s-2")]);
     const result = await searchRecall(search, {
-      query: "q",
+      query: "from",
       scope: "workspace",
       cwd: "/work/a",
       limit: 2,
@@ -252,15 +252,15 @@ describe("searchRecall", () => {
     const search = makeEngine(docs, {
       searchEvents: vi.fn(async (_request: RecallEventSearchRequest) => ({ items: [] })),
     });
-    const result = await searchRecall(search, { query: "q", scope: "all" });
+    const result = await searchRecall(search, { query: "recovered", scope: "all" });
     expect(result.hits).toHaveLength(1);
     expect(result.hits[0]).toMatchObject({ sessionId: "s-1", seq: 42, cwd: "/work/a" });
   });
 
   it("reports truncation when the budget leaves matches behind", async () => {
-    const search = makeEngine([userDoc(1, "a"), userDoc(2, "b"), userDoc(3, "c")]);
+    const search = makeEngine([userDoc(1, "alpha"), userDoc(2, "beta"), userDoc(3, "gamma")]);
     const result = await searchRecall(search, {
-      query: "q",
+      query: "alpha",
       scope: "session",
       session: "s-1",
       limit: 1,
@@ -292,7 +292,11 @@ describe("searchRecall", () => {
         ],
       })),
     });
-    const result = await searchRecall(search, { query: "q", scope: "session", session: "s-1" });
+    const result = await searchRecall(search, {
+      query: "current",
+      scope: "session",
+      session: "s-1",
+    });
     expect(result.hits.map((item) => item.seq)).toEqual([2]);
   });
 
@@ -310,7 +314,7 @@ describe("searchRecall", () => {
 
   it("reports truncation when ranked candidates were left unexpanded", async () => {
     const docs = [1, 2, 3, 4].map((index) => userDoc(index, `text ${index}`, `s-${index}`));
-    const result = await searchRecall(makeEngine(docs), { query: "q", scope: "all", limit: 10 });
+    const result = await searchRecall(makeEngine(docs), { query: "text", scope: "all", limit: 10 });
     expect(result.truncated).toBe(true);
   });
 
@@ -330,14 +334,14 @@ describe("searchRecall", () => {
         nextCursor: "page-2",
       })),
     });
-    const result = await searchRecall(search, { query: "q", scope: "session", session: "s-1" });
+    const result = await searchRecall(search, { query: "x", scope: "session", session: "s-1" });
     expect(result.hits).toHaveLength(1);
     expect(result.truncated).toBe(true);
   });
 
   it("never repeats one event across the merged result", async () => {
     const search = makeEngine([userDoc(1, "same"), userDoc(1, "same")]);
-    const result = await searchRecall(search, { query: "q", scope: "all" });
+    const result = await searchRecall(search, { query: "same", scope: "all" });
     expect(result.hits).toHaveLength(1);
   });
 });
@@ -483,8 +487,8 @@ describe("locateTurn", () => {
     expect(locateTurn(turns, 10)?.turn).toBe(2);
   });
 
-  it("falls back to the last turn starting before the anchor", () => {
-    expect(locateTurn(turns, 11)?.turn).toBe(2);
-    expect(locateTurn(turns, 3)?.turn).toBe(1);
+  it("returns nothing when no record carries the anchor", () => {
+    expect(locateTurn(turns, 11)).toBeUndefined();
+    expect(locateTurn(turns, 3)).toBeUndefined();
   });
 });
