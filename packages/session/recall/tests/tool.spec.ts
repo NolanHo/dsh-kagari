@@ -109,6 +109,7 @@ describe("rendering", () => {
       ],
       truncated: false,
       unprojectable: 0,
+      failed: 0,
     });
     expect(text).toContain('recall "pool leak" · scope=all · 1 hit(s)');
     expect(text).toContain("seq 4 · user");
@@ -117,9 +118,44 @@ describe("rendering", () => {
     expect(text).toContain('{"session":"<sessionId>","seq":<seq>}');
   });
 
+  it("does not present a failed verification as a negative answer", () => {
+    const text = renderSearch("pool", "all", {
+      hits: [],
+      truncated: true,
+      unprojectable: 1,
+      failed: 2,
+    });
+    expect(text).toContain("could not be verified");
+    expect(text).not.toContain("Nothing in what the human or the assistant said");
+  });
+
+  it("keeps the anchor record when an earlier record is longer than the budget", () => {
+    const long = "x".repeat(9000);
+    const text = renderExpansion({
+      sessionId: "s-1",
+      turn: {
+        turn: 2,
+        records: [
+          { kind: "assistant", seq: 1, text: long },
+          { kind: "assistant", seq: 2, text: "ANCHOR_NEEDLE lives here" },
+        ],
+      },
+      startSeq: 1,
+      endSeq: 2,
+      anchorSeq: 2,
+    });
+    expect(text).toContain("ANCHOR_NEEDLE");
+    expect(text).toContain("omitted seq 1");
+  });
+
   it("explains an empty result instead of looking broken", () => {
     expect(
-      renderSearch("nothing", "session", { hits: [], truncated: false, unprojectable: 0 }),
+      renderSearch("nothing", "session", {
+        hits: [],
+        truncated: false,
+        unprojectable: 0,
+        failed: 0,
+      }),
     ).toContain("No fragment matched");
   });
 

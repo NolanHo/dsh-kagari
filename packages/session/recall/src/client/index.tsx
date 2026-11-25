@@ -30,9 +30,6 @@ const EMPTY_WINDOW: RecallWindow = { entries: [], hasMore: false, revision: 0 };
 /** Static tab label used when the locale seat itself throws. */
 const FALLBACK_LABEL = "Analysis";
 
-/** No-op unsubscribe returned when the window cannot be observed. */
-const NOOP_UNSUBSCRIBE = (): void => {};
-
 /**
  * Build the window source for one view occurrence. A missing binding is a
  * normal state (the generation is not retained yet): the source answers with
@@ -61,12 +58,48 @@ function createEventSource(ctx: Context, sessionId: string): RecallEventSource {
       }
     },
     subscribe: (listener) => {
-      try {
-        return resolve()?.eventSource.subscribe(listener) ?? NOOP_UNSUBSCRIBE;
-      } catch (error) {
-        console.warn("[dsh-session-recall] event window subscription failed:", error);
-        return NOOP_UNSUBSCRIBE;
+      let current: { source: unknown; unsubscribe: () => void } | undefined;
+      let poll: ReturnType<typeof setInterval> | undefined;
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      const attach = (): boolean => {
+        try {
+          const binding = resolve();
+          if (binding === undefined) return false;
+          if (current?.source === binding.eventSource) return true;
+          current?.unsubscribe();
+          current = {
+            source: binding.eventSource,
+            unsubscribe: binding.eventSource.subscribe(listener),
+          };
+          return true;
+        } catch (error) {
+          console.warn("[dsh-session-recall] event window subscription failed:", error);
+          return false;
+        }
+      };
+      // Timers are absent in a bare harness; the view then keeps its empty
+      // window instead of failing to subscribe at all.
+      const canPoll = typeof setInterval === "function" && typeof clearInterval === "function";
+      if (!attach() && canPoll) {
+        // The binding can arrive after the view mounts; a no-op subscription
+        // would then never deliver a single update.
+        poll = setInterval(() => {
+          if (!attach()) return;
+          if (poll !== undefined) clearInterval(poll);
+          poll = undefined;
+          if (giveUp !== undefined) clearTimeout(giveUp);
+          listener();
+        }, 250);
+        giveUp = setTimeout(() => {
+          if (poll !== undefined) clearInterval(poll);
+          poll = undefined;
+        }, 120_000);
       }
+      return () => {
+        if (poll !== undefined) clearInterval(poll);
+        if (giveUp !== undefined) clearTimeout(giveUp);
+        current?.unsubscribe();
+      };
     },
   };
 }

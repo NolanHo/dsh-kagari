@@ -432,6 +432,23 @@ export function projectRecall(
   return turns;
 }
 
+/**
+ * The text one record contributes to reading, searching, and verification.
+ *
+ * A structured `ask_user_question` reply keeps its pairs in `qa` and leaves
+ * `text` empty, so every consumer must read through this function instead of
+ * reaching for `record.text` directly.
+ * @param record - one projected record.
+ * @returns the record's visible text; empty for a file-only delivery.
+ */
+export function recordText(record: RecallRecord): string {
+  if (record.kind === "presented") return record.files.map((file) => file.path).join("\n");
+  if (record.kind === "user" && record.qa !== undefined) {
+    return record.qa.map((pair) => `${pair.question}\n${pair.answer}`).join("\n");
+  }
+  return record.text;
+}
+
 /** @param record - projected record. @returns whether it is assistant prose. */
 function isAssistantRecord(record: RecallRecord): boolean {
   return record.kind === "assistant" || record.kind === "assistant-live";

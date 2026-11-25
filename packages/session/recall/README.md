@@ -94,8 +94,10 @@ Semantics:
 - Search is two-step: `searchSessions` ranks candidate sessions (one strongest
   match each), then `searchEvents` reads event-level hits per candidate. The
   candidate limit is three times the delivery limit to absorb the filter.
-- Expansion runs the same projection over a bounded raw read (160 events before
-  the anchor, 60 after) and reports the window it used.
+- Expansion runs the same projection over a bounded raw read (35 events before
+  the anchor, 14 after; retried at 10/5 when a deployment's `readWindowMax` is
+  smaller) and reports the window it used. Over the 8KB budget the anchor record
+  is kept first and the rest is listed as `omitted seq …`.
 - The tool does **not** authorize the target session by `cwd`; that is this
   owner's single-user trade-off, not a general security model. Add
   `cwd`-equality authorization before installing it for anyone else.
@@ -108,8 +110,9 @@ dsh plugin --profile <profile> add link:<repo>/packages/session/recall
 
 The plugin is composed into the Web boot graph at startup; restart the
 `dsh web` process for the profile after installing (only the human owner
-restarts a running deployment). The host half is an empty cordis row — the
-whole product is the client bundle.
+restarts a running deployment). The host half registers the recall tool and
+keeps the client-modules row alive; the Analysis view lives in the client
+bundle.
 
 ## Develop and verify
 
@@ -172,7 +175,7 @@ assistant record, and `[data-recall-file]` on each delivered file row.
 
 ## Compatibility
 
-- dsh `>=0.2.1-rc.2` (`engines.dsh`), tested against the `0.2.1-rc.2` Web
+- dsh `>=0.2.2-rc.5 <0.2.3` (`engines.dsh`), tested against the `0.2.2-rc.5` Web
   deployment.
 - Node `>=20` for the build.
 

@@ -11,7 +11,11 @@
  * window, and the projection runs on the same pure rules as the browser view.
  */
 import type { RecallEntryLike } from "../shared/events.ts";
-import { projectRecall, type RecallTurn } from "../shared/projection.ts";
+import {
+  projectRecall,
+  recordText,
+  type RecallTurn,
+} from "../shared/projection.ts";
 import type { RecallEventFilter, RecallQueryEngine, RecallSessionFilter } from "./session-query.ts";
 
 /** Default fragments per search. */
@@ -92,6 +96,8 @@ export interface RecallSearchResult {
   readonly truncated: boolean;
   /** Matches whose event never projects into a visible record (injected context, replaced copies). */
   readonly unprojectable: number;
+  /** Matches whose verification could not run (a read failed); the answer is incomplete, not negative. */
+  readonly failed: number;
 }
 
 /** One expansion request. */
@@ -227,11 +233,12 @@ export async function searchRecall(
       .map((item) => toHit(item, {}))
       .filter((hit): hit is RecallHit => hit !== undefined);
     const budget = hits.slice(0, limit);
-    const verified = await verifyHits(engine, budget, signal);
+    const verified = await verifyHits(engine, budget, input.query, signal);
     return {
-      hits: budget.filter((_, index) => verified.kept[index] === true),
+      hits: verified.kept,
       truncated: hits.length > limit || page.nextCursor !== undefined || verified.dropped > 0,
       unprojectable: verified.dropped,
+      failed: verified.failed,
     };
   }
 
@@ -311,11 +318,12 @@ export async function searchRecall(
   // cut the merged list.
   const moreCandidates = page.nextCursor !== undefined || page.items.length > candidates.length;
   const budget = unique.slice(0, limit);
-  const verified = await verifyHits(engine, budget, signal);
+  const verified = await verifyHits(engine, budget, input.query, signal);
   return {
-    hits: budget.filter((_, index) => verified.kept[index] === true),
+    hits: verified.kept,
     truncated: unique.length > limit || moreCandidates || moreEvents || verified.dropped > 0,
     unprojectable: verified.dropped,
+    failed: verified.failed,
   };
 }
 
@@ -336,24 +344,73 @@ export async function searchRecall(
 async function verifyHits(
   engine: RecallQueryEngine,
   hits: readonly RecallHit[],
+  query: string,
   signal?: AbortSignal,
-): Promise<{ kept: boolean[]; dropped: number }> {
-  const kept = await Promise.all(
-    hits.map(async (hit) => {
-      try {
+): Promise<{ kept: RecallHit[]; dropped: number; failed: number }> {
+  const needle = query.trim().toLowerCase();
+  let dropped = 0;
+  let failed = 0;
+  const kept: RecallHit[] = [];
+  // Bound the concurrent reads: each one may load and clone a whole session log.
+  const CONCURRENCY = 4;
+  for (let offset = 0; offset < hits.length; offset += CONCURRENCY) {
+    const batch = hits.slice(offset, offset + CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map(async (hit) => {
         const expansion = await expandRecall(
           engine,
           { session: hit.sessionId, seq: hit.seq },
           signal,
-        );
-        return expansion.turn.records.some((record) => record.seq === hit.seq);
-      } catch (error) {
-        if (signal?.aborted === true) throw error;
-        return false;
+        ).catch((error: unknown) => {
+          // An anchor that projects to no record is a rejected fragment, not a
+          // failed read; only the latter makes the answer incomplete.
+          if (error instanceof RecallInputError && error.code === "RECALL_TURN_NOT_FOUND")
+            return undefined;
+          throw error;
+        });
+        if (expansion === undefined) return undefined;
+        const record = expansion.turn.records.find((entry) => entry.seq === hit.seq);
+        if (record === undefined) return undefined;
+        // The index also carries tool-call names and arguments inside an
+        // assistant message; a fragment must come from the projected text.
+        const text = recordText(record);
+        if (text.trim() === "") return undefined;
+        const at = text.toLowerCase().indexOf(needle);
+        if (needle !== "" && at < 0) return undefined;
+        return { ...hit, text: excerptAround(text, at, needle.length) };
+      }),
+    );
+    settled.forEach((outcome) => {
+      if (outcome.status === "rejected") {
+        if (signal?.aborted === true) return;
+        failed += 1;
+        console.warn("[dsh-session-recall] fragment verification failed", {
+          error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+        });
+        return;
       }
-    }),
-  );
-  return { kept, dropped: kept.filter((entry) => !entry).length };
+      if (outcome.value === undefined) dropped += 1;
+      else kept.push(outcome.value);
+    });
+  }
+  if (signal?.aborted === true)
+    throw new RecallInputError("RECALL_ABORTED", "verification was cancelled");
+  return { kept, dropped, failed };
+}
+
+/**
+ * Excerpt around a match, keeping one line of context.
+ * @param text - projected record text.
+ * @param at - match offset, or -1 when the query is empty.
+ * @param length - match length.
+ * @returns the bounded excerpt.
+ */
+function excerptAround(text: string, at: number, length: number): string {
+  if (at < 0) return clampText(text);
+  const start = Math.max(0, at - 400);
+  const end = Math.min(text.length, at + length + 400);
+  const body = text.slice(start, end);
+  return clampText(`${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`);
 }
 
 /**
@@ -377,6 +434,10 @@ export async function expandRecall(
   // refusal is not a reason to lose the anchor, so retry inside a smaller window.
   const window = await read(EXPAND_BEFORE, EXPAND_AFTER).catch((error: unknown) => {
     if (signal?.aborted === true) throw error;
+    // Only a window-size refusal is worth retrying; anything else (a missing
+    // anchor, a broken reader) must surface instead of being retried blindly.
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/window|readWindowMax/i.test(message)) throw error;
     return read(EXPAND_BEFORE_RETRY, EXPAND_AFTER_RETRY);
   });
   const entries: readonly RecallEntryLike[] = window.events.map((event) => ({
@@ -417,14 +478,10 @@ export async function expandRecall(
  * @returns the covering turn, or undefined when the window projected nothing.
  */
 export function locateTurn(turns: readonly RecallTurn[], seq: number): RecallTurn | undefined {
-  let fallback: RecallTurn | undefined;
-  for (const turn of turns) {
-    if (turn.records.some((record) => record.seq === seq)) return turn;
-    const sorted = [...turn.records].sort((left, right) => left.seq - right.seq);
-    const first = sorted[0];
-    if (first !== undefined && first.seq <= seq) fallback = turn;
-  }
-  return fallback ?? turns[0];
+  // Only an exact record match identifies the turn: inferring by position would
+  // hand back a neighbouring turn whenever the anchor never projects (a tool
+  // event, an injected message, a replaced copy).
+  return turns.find((turn) => turn.records.some((record) => record.seq === seq));
 }
 
 /** Input or state error carrying a stable machine-routable code. */
