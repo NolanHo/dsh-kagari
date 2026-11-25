@@ -342,13 +342,21 @@
 - 判据来自宿主而不是猜：`ToolRow` 只有在 `card === null` 时才用 `formatToolBody(variant, 原始参数)`；`card` 来自工具的 `presentCall`（或宿主的专类行）。宿主只把 `bash/pwsh/read/read_image/web_fetch/web_search/grep/glob/write/edit/apply_patch/run_code/cordis_*` 归到专类，其余落到 `others` —— 所以**没 `presentCall` 就是 JSON 倾倒**。
 - 审计结果（kagari 自己的 13 个工具）：
 
-  | 工具 | 调用卡 | 说明 |
-  | --- | --- | --- |
-  | `bash` | 宿主 `bash` 专类行 | 不需要 `presentCall` |
-  | `script` / `subagent` / `interrupt_agent` / `send_message` / `list_agents` / `job_bypass` / `job_wait` / `job_spawn` / `job_input` | 有 | 本次无需改动 |
-  | `wait_agent` | 上一轮补上（#89） | |
-  | `skill_index` | **缺** → 本次补 | 参数是空对象，卡片会打出 `输入 {}` |
+  | 工具                                                                                                                               | 调用卡             | 说明                               |
+  | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------ | ---------------------------------- |
+  | `bash`                                                                                                                             | 宿主 `bash` 专类行 | 不需要 `presentCall`               |
+  | `script` / `subagent` / `interrupt_agent` / `send_message` / `list_agents` / `job_bypass` / `job_wait` / `job_spawn` / `job_input` | 有                 | 本次无需改动                       |
+  | `wait_agent`                                                                                                                       | 上一轮补上（#89）  |                                    |
+  | `skill_index`                                                                                                                      | **缺** → 本次补    | 参数是空对象，卡片会打出 `输入 {}` |
 
 - 本次改动：`skill_index` 加 `presentCall`（标题 `Skill index`，不再露 `{}`）与 `presentResult`（正文即 `renderIndex` 的可读清单）。
 - 宿主那一侧顺带查了：`ask_user_question`、`present`、`team_task_*`、`todo_write` 的 `presentCall` 也不在定义里，但它们各自有 keyed toolview 或专类行（`ask-question-row`、`todo-row`、`ui-agent-team` 面板等），不属于我们能改的范围，也不构成缺陷。
 - 证据：339 pass / 0 fail（新增 1 条断言 skill_index 的两张卡）；`check-repo` 7 gates。同样需要重启 dsh-web 生效（`presentCall` 在宿主进程里跑）。
+
+## 2026-11-24 09:40 job_wait 的参数改成扁平，消掉一类必犯的 JSON 语法错（PR #92）
+
+- 现场：模型这样调用 —— `{"job_id": "...", "match": { pattern: "cases passed" }, ...}`，`pattern` 没加引号。宿主的工具参数按严格 JSON 解析，于是整个调用在**到达工具之前**就失败：`Expected property name or '}' in JSON at position 47`。
+- 责任不在模型"不小心"：schema 里 `match` 是 `anyOf: [string, { pattern }]`，**嵌套对象字面量本身就是陷阱**——手写嵌套 JSON 时会漏引号。只要还把对象形态写进 schema，这一类错误就会重复出现。
+- 改法：schema 只留两个扁平字段 `match: string` + `regex: boolean`；运行时仍接受 `{ pattern }`（旧 transcript 与在途调用不至于立刻断），但不再对外宣传。`compileMatch(match, regex)` 相应扩展，非法正则仍报 `job_wait: invalid pattern`。
+- 顺带审计：本预设其余工具的参数里没有"由模型手写嵌套对象"的形态（`wait_agent.agent` 是 string|string[]，`web_search.queries/channels` 是数组），所以这是唯一一处。
+- 证据：340 pass / 0 fail（新增 2 条：`regex: true` 走正则、schema 里 `match` 是 string 且 `regex` 是 boolean；旧的 `{pattern}` 形态仍工作）；`check-repo` 7 gates。

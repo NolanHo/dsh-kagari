@@ -123,13 +123,26 @@ test("a still-running job reports a timeout without claiming a match", async () 
   assert.ok(h.waits.length >= 1);
 });
 
-test("a pattern match uses a regular expression", async () => {
+test("regex: true turns the match into a regular expression", async () => {
   const h = harness({ chunks: ["listening on 8080\n"] });
   const out = await h.tool.execute(
-    { job_id: "job-1", match: { pattern: "listening on \\d+" } },
+    { job_id: "job-1", match: "listening on \\d+", regex: true },
     exec(),
   );
   assert.equal(out.state, "matched");
+});
+
+test("the old object form still works, but the schema no longer advertises it", async () => {
+  // A model that writes `{ pattern: "…" }` by hand tends to omit the quotes and
+  // the Host rejects the whole call before the tool is reached, so the flat pair
+  // is what the schema shows; the object form stays for transcripts already in
+  // flight.
+  const h = harness({ chunks: ["ready to serve\n"] });
+  const out = await h.tool.execute({ job_id: "job-1", match: { pattern: "ready" } }, exec());
+  assert.equal(out.state, "matched");
+  const schema = h.tool.parameters.properties.match;
+  assert.equal(schema.type, "string", "the advertised match is a plain string");
+  assert.equal(h.tool.parameters.properties.regex.type, "boolean");
 });
 
 test("match and timeout inputs are validated", () => {
