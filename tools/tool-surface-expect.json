@@ -192,9 +192,13 @@
         "job_id": {
           "type": "string",
           "description": "Held job id from the admission response."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release."
         }
       },
-      "required": ["job_id"]
+      "required": ["job_id", "reason"]
     },
     "outputSchema": {
       "type": "object",

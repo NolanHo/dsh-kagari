@@ -14,10 +14,12 @@
 function createdSessionId(response) {
   // The wire envelope is `{ type, rpcId, result: { ok, value: { sessionId } } }`.
   const body = response?.body;
-  return body?.result?.value?.sessionId
-    ?? body?.result?.sessionId
-    ?? body?.value?.sessionId
-    ?? body?.sessionId;
+  return (
+    body?.result?.value?.sessionId ??
+    body?.result?.sessionId ??
+    body?.value?.sessionId ??
+    body?.sessionId
+  );
 }
 
 /** Assistant text of one turn, joined. */
@@ -36,8 +38,15 @@ export const RECALL_CASES = [
     covers: ["session-recall"],
     ui: true,
     async run({ page, home, prompt }) {
-      const { createSession, newSession, promptRpc, toolCalls, toolResults, waitForTurn, workspaceIdOf } =
-        await import("./driver.mjs");
+      const {
+        createSession,
+        newSession,
+        promptRpc,
+        toolCalls,
+        toolResults,
+        waitForTurn,
+        workspaceIdOf,
+      } = await import("./driver.mjs");
       const seed = "SEED_RECALL_PHRASE_7731";
       const checks = [];
 
@@ -77,7 +86,9 @@ export const RECALL_CASES = [
       const askedSession = createdSessionId(await createSession(page, { workspaceId }));
       checks.push([
         "the recall turn runs in a different session",
-        typeof seededSession === "string" && typeof askedSession === "string" && seededSession !== askedSession,
+        typeof seededSession === "string" &&
+          typeof askedSession === "string" &&
+          seededSession !== askedSession,
         `${String(seededSession)} vs ${String(askedSession)}`,
       ]);
 
@@ -89,12 +100,21 @@ export const RECALL_CASES = [
           `{"query":"${seed}","scope":"session","session":"${seededSession}"}. ` +
           "Then paste the fragment it returned, including its seq number. Do not call any other tool.",
       });
-      checks.push(["the recall prompt was accepted", askPrompt?.status === 200, String(askPrompt?.status)]);
+      checks.push([
+        "the recall prompt was accepted",
+        askPrompt?.status === 200,
+        String(askPrompt?.status),
+      ]);
       const asked = await waitForTurn(home, { marker: askMarker });
 
       const calls = toolCalls(asked.records).filter((call) => call.name === "session_recall");
-      checks.push(["the model called session_recall", calls.length === 1, `${calls.length} call(s)`]);
-      const result = calls[0] === undefined ? "" : (toolResults(asked.records).get(calls[0].callId) ?? "");
+      checks.push([
+        "the model called session_recall",
+        calls.length === 1,
+        `${calls.length} call(s)`,
+      ]);
+      const result =
+        calls[0] === undefined ? "" : (toolResults(asked.records).get(calls[0].callId) ?? "");
       checks.push([
         "the tool reported at least one hit",
         /· [1-9]\d* hit\(s\)/.test(result),
@@ -107,7 +127,11 @@ export const RECALL_CASES = [
         typeof seededSession === "string" && result.includes(`session ${seededSession}`),
         result.slice(0, 240),
       ]);
-      checks.push(["the result carries a seq anchor", /seq \d+/.test(result), result.slice(0, 160)]);
+      checks.push([
+        "the result carries a seq anchor",
+        /seq \d+/.test(result),
+        result.slice(0, 160),
+      ]);
 
       return checks;
     },
