@@ -223,3 +223,14 @@ test("a parent with no calling agent is rejected", async () => {
     /requires a calling agent/,
   );
 });
+
+test("the call card lists refs instead of dumping the raw arguments", async () => {
+  const h = harness();
+  const card = h.tool.presentCall({ agent: ["id-1", "id-2"], timeout_ms: 600_000 });
+  assert.equal(card.card, "generic");
+  assert.equal(card.title, "Wait for 2 children (10m cap)");
+  assert.equal(card.content[0].text, "id-1\nid-2");
+
+  const single = h.tool.presentCall({ agent: "agent-4" });
+  assert.equal(single.title, "Wait for agent-4 (5m cap)", "below the floor reports the floor");
+});

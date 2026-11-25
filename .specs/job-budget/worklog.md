@@ -328,3 +328,11 @@
 - A（让承诺成真）：`subagent` 新增 `task_id`。建子会话**之前**校验「ready 且无 owner」，不满足就拒绝（不会先起一个无主 child）；建完立刻 `reassign` 给新 child（`owner: childId`）；结果带回 `taskId` + `taskRevision`；绑定失败不丢 child，返回 `childId` + `taskBindError` 让 Lead 用当前 revision 重试一次。
 - B（砍记账）：完成从「`team_task_get` → `team_task_update`」两次调用变成**一次**——revision 直接用 spawn 结果里的 `taskRevision`。纪律文本与 `docs/mechanisms/subagents.md` 同步改写，删掉「两步之间有一小段无主窗口」那段已经不存在的历史。
 - 证据：336 pass / 0 fail（新增 4 条：绑定成功带 revision、blocked/owned 在起 child 之前拒绝、无板子报错、绑定失败保留 childId 与原因）；`check-repo` 7 gates；工具面 13（含他人新增的 `skill_index`）与基线一致。
+
+## 2026-11-24 08:10 wait_agent 的卡片不再倾倒原始 JSON（PR #90）
+
+- 现象（owner 截图）：`wait_agent` 的卡片头部是本地化的「等待 2 个子会话 · 00:54 / 10:00」，展开体却是 `输入 {"agent": [...], "timeout_ms": 600000}`。
+- 根因：`plugins/agent-wait` 的工具定义里**没有 `presentCall`**。宿主的通用卡片在没有 presentation 时把参数原样当 JSON 打印（`ToolRow` 里 `inputRaw` 走 `formatToolBody`）。同预设的其它工具（`subagent`、`list_agents`、`job_wait`、`job_spawn`、`job_input`、`job_bypass`）都有 `presentCall`，所以只有它难看。
+- 修法：给 `wait_agent` 补 `presentCall`——`card: "generic"`、标题 `Wait for 2 children (10m cap)`（低于下限时按 5 分钟报，因为 `resolveTimeout` 会把 90 秒抬到 300 秒）、内容把引用逐行列出；顺带一个 `shortDuration` 让 600000 显示成 `10m` 而不是 `10m 0s`。
+- 与上一条不同：`presentCall` 在**宿主进程**里执行，所以这条要**重启 dsh-web** 才生效；客户端插件（#88）那条不用。
+- 证据：338 pass / 0 fail（新增 1 条断言标题与内容，含「低于下限报 5m」）；`check-repo` 7 gates。
