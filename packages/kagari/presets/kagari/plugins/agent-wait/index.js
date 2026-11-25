@@ -42,6 +42,18 @@ export const MIN_TIMEOUT_MS = 300_000;
  * (seventy-five minutes of a blocked turn) before the notice finally arrived.
  */
 export const MAX_TIMEOUT_MS = 600_000;
+
+/**
+ * Render a wait budget the way a reader says it: `10m`, not `10m 0s`.
+ * @param {number} ms - millisecond budget.
+ * @returns {string} compact duration.
+ */
+function shortDuration(ms) {
+  const total = Math.max(0, Math.round(ms / 1_000));
+  if (total >= 3_600 && total % 3_600 === 0) return `${total / 3_600}h`;
+  if (total >= 60 && total % 60 === 0) return `${total / 60}m`;
+  return `${total}s`;
+}
 /** Grace for a just-dispatched child that has not started running yet. */
 export const START_GRACE_MS = 30_000;
 
@@ -316,6 +328,18 @@ export function apply(ctx) {
           : "wait_agent: ready.";
         return [{ type: "text", text: [head, ...lines].join("\n") }];
       },
+    },
+    // 中文：卡片头部与展开体。没有 presentCall 时宿主把参数原样当 JSON 打印
+    // （截图里那块「输入 {...}」），有了它宿主改用通用卡片：一行标题 + 待等的引用列表。
+    presentCall(args) {
+      const refs = normalizeRefs(args?.agent);
+      const who =
+        refs.length === 0 ? "a child" : refs.length === 1 ? refs[0] : `${refs.length} children`;
+      return {
+        card: "generic",
+        title: `Wait for ${who} (${shortDuration(resolveTimeout(args?.timeout_ms))} cap)`,
+        ...(refs.length === 0 ? {} : { content: [{ type: "text", text: refs.join("\n") }] }),
+      };
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
