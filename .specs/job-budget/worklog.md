@@ -360,3 +360,14 @@
 - 改法：schema 只留两个扁平字段 `match: string` + `regex: boolean`；运行时仍接受 `{ pattern }`（旧 transcript 与在途调用不至于立刻断），但不再对外宣传。`compileMatch(match, regex)` 相应扩展，非法正则仍报 `job_wait: invalid pattern`。
 - 顺带审计：本预设其余工具的参数里没有"由模型手写嵌套对象"的形态（`wait_agent.agent` 是 string|string[]，`web_search.queries/channels` 是数组），所以这是唯一一处。
 - 证据：340 pass / 0 fail（新增 2 条：`regex: true` 走正则、schema 里 `match` 是 string 且 `regex` 是 boolean；旧的 `{pattern}` 形态仍工作）；`check-repo` 7 gates。
+
+## 2026-11-24 10:30 本地 detach 改禁跑，bypass 必须写理由（PR #94）
+
+- 起因（owner）：`detached-process` 一直是 held，而模型把 `job_bypass` 当反射用——held 规则的实际强度等于「模型愿不愿意多写一次调用」。owner 要求直接禁止。
+- 但不能一刀切禁：owner 那条被拦的命令是 **远端** 的（`pai.py … dlc job exec … -- sh -c '… nohup setsid … &'`）。DSH 的 job 只管理本机进程，远端容器里的守护进程只能靠 `setsid`/`nohup` 起来，`run_in_background` 在那里不是替代方案。禁掉等于删掉一项正当能力。
+- 三处改动：
+  1. 规则新增 `unless`（正则）——`detached-process` 改 `forbidden`，但对 `ssh|kubectl|oc|docker|podman|gcloud|pai.py|dlc*` 命中的命令豁免；
+  2. 匹配改到**命令位**（行首、`;` `&` `|` 之后、`then/do/else/exec` 之后），因为 forbidden 没有逃生门：`grep "nohup"`、heredoc 里引用这个词都不该被永久拦住。这一条是写的时候被自己的规则拦两次才发现的——旧模式匹配纯文本，连 grep 的模式串都算；
+  3. `job_bypass` 新增必填 `reason`（≥24 字符），写进结果与图示。反射式释放变成一次需要说明的判断；剩下的 held 规则（`recursive-rm` / `silent-wait` / `poll-loop` / `pipe-to-shell` / `unbounded-scan`）保留可释放，因为它们各自都有正当用法（`rm -r build`、长时间采集、管道安装）。
+- 证据：343 pass / 0 fail（新增 3 条：本地 detach 被拒、远端三种形态放行、提及该词不触发；原有 bypass 断言补理由；两条旧测试改用仍为 held 的规则）；`check-repo` 7 gates。
+- 生效需重启 dsh-web（规则与工具 schema 都在宿主进程）。

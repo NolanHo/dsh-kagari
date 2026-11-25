@@ -11,11 +11,7 @@
  * window, and the projection runs on the same pure rules as the browser view.
  */
 import type { RecallEntryLike } from "../shared/events.ts";
-import {
-  projectRecall,
-  recordText,
-  type RecallTurn,
-} from "../shared/projection.ts";
+import { projectRecall, recordText, type RecallTurn } from "../shared/projection.ts";
 import type { RecallEventFilter, RecallQueryEngine, RecallSessionFilter } from "./session-query.ts";
 
 /** Default fragments per search. */

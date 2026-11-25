@@ -32,6 +32,9 @@ export const name = "kagari-admission";
 
 export const inject = ["tools", "jobs", "shell", "shellEnv", "workingDirectory"];
 
+/** Shortest justification a held release accepts, in characters. */
+const MIN_BYPASS_REASON = 24;
+
 const DEFAULT_HELD_TTL_MS = 10 * 60 * 1000;
 /** Waiter horizon for a held job; the registry settles it long before this. */
 const HELD_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -83,12 +86,25 @@ const DEFAULT_RULES = [
   },
   {
     // Detaching leaves a process nothing observes; a managed job settles, streams
-    // and survives the turn. Held rather than forbidden: a deployment may have a
-    // legitimate reason and can release it with job_bypass.
+    // and survives the turn — so a local detach is refused outright instead of
+    // held. A held rule is only as strong as the model's willingness to release
+    // it, and the release had become a reflex.
+    //
+    // `unless` keeps the rule honest about what it can actually manage: a detach
+    // nested inside a remote invocation (ssh, a container exec, a scheduler CLI)
+    // starts a process on another machine, where no DSH job can reach it and
+    // run_in_background is not an alternative.
+    //
+    // The pattern only matches the word in COMMAND POSITION (start, after `;` `&`
+    // `|`, or after shell keywords), because a forbidden rule has no escape: a
+    // grep for the word, or a heredoc quoting it, must not be blocked forever.
     id: "detached-process",
-    pattern: "\\b(?:nohup|disown)\\b",
-    policy: "held",
-    reason: "detaching a background process; use run_in_background (a managed job) instead",
+    pattern:
+      "(?:^|[;&|]|\\bthen\\b|\\bdo\\b|\\belse\\b|\\bexec\\b)\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*\\b(?:nohup|disown)\\b",
+    unless: "\\b(?:ssh|kubectl|oc|docker|podman|gcloud|pai\\.py|dlc[0-9a-z]*)\\b",
+    policy: "forbidden",
+    reason:
+      "detaching a local background process; use run_in_background (a managed job) instead — a detach inside a remote command is exempt",
   },
   {
     // A long sleep prints nothing, so a live wait renders exactly like a dead
@@ -150,7 +166,13 @@ function statusOf(proc) {
 /** Test one compiled rule; a stateful `g`/`y` flag must not skip the next check. */
 function matches(rule, command) {
   rule.regex.lastIndex = 0;
-  return rule.regex.test(command);
+  if (!rule.regex.test(command)) return false;
+  // `unless` is the escape hatch the rule itself defines: a rule about local
+  // detachment must not fire on a command that detaches inside another machine,
+  // where the job registry cannot reach the process at all.
+  if (rule.unlessRegex === undefined) return true;
+  rule.unlessRegex.lastIndex = 0;
+  return !rule.unlessRegex.test(command);
 }
 
 async function hold(ctx, exec, command, rule, held, ttlMs) {
@@ -300,6 +322,9 @@ export function apply(ctx, config = {}) {
   const compiled = rules.map((rule) => ({
     ...rule,
     regex: new RegExp(rule.pattern, rule.flags ?? ""),
+    ...(typeof rule.unless === "string"
+      ? { unlessRegex: new RegExp(rule.unless, rule.flags ?? "") }
+      : {}),
   }));
   /** jobId -> held record. */
   const held = new Map();
@@ -408,8 +433,15 @@ export function apply(ctx, config = {}) {
       type: "object",
       properties: {
         job_id: { type: "string", description: "Held job id from the admission response." },
+        // 中文：bypass 必须带理由。规则被 held 时唯一的把关就是这一步，写成反射的
+        // 「放行一下」等于没有规则；理由会进结果与图示，成为可查的判断记录。
+        reason: {
+          type: "string",
+          description:
+            "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release.",
+        },
       },
-      required: ["job_id"],
+      required: ["job_id", "reason"],
     },
     output: {
       schema: {
@@ -426,7 +458,7 @@ export function apply(ctx, config = {}) {
         {
           type: "text",
           text: value.accepted
-            ? `job ${value.jobId} released`
+            ? `job ${value.jobId} released: ${value.justification ?? ""}`.trimEnd()
             : (value.reason ?? `no held job ${value.jobId}`),
         },
       ],
@@ -447,6 +479,14 @@ export function apply(ctx, config = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
+      // A release is a judgement, not a keystroke: require the judgement to be
+      // written down, and refuse the reflex that a one-word reason exposes.
+      const justification = typeof args.reason === "string" ? args.reason.trim() : "";
+      if (justification.length < MIN_BYPASS_REASON) {
+        throw new Error(
+          `job_bypass: "reason" must state why the held command must run (at least ${MIN_BYPASS_REASON} characters); a held rule exists so the release is a decision`,
+        );
+      }
       const record = held.get(args.job_id);
       if (record === undefined) {
         return { accepted: false, jobId: args.job_id, reason: `no held job ${args.job_id}` };
@@ -465,7 +505,7 @@ export function apply(ctx, config = {}) {
         }
       }
       record.gate.resolve("bypass");
-      return { accepted: true, jobId: args.job_id };
+      return { accepted: true, jobId: args.job_id, justification };
     },
   });
 }
