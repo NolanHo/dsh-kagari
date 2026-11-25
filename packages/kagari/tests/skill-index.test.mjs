@@ -219,3 +219,11 @@ test("the bundle ships skill-search, and it routes through the tool", async () =
   assert.match(search.body, /skill_index/);
   assert.match(search.body, /on-demand/);
 });
+
+test("the tool carries a card so the Host does not dump empty arguments", () => {
+  const tool = createTool(fakeContext([]));
+  assert.deepEqual(tool.presentCall(), { card: "generic", title: "Skill index" });
+  const result = tool.presentResult({}, { content: [{ type: "text", text: "row-one" }] });
+  assert.equal(result.title, "Skill index");
+  assert.equal(result.content[0].text, "row-one");
+});

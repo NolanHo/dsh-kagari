@@ -231,6 +231,15 @@ export function createTool(ctx) {
     description:
       "List every skill visible to this session, including the on-demand ones the catalog omits, with the file path to read. Call it when no catalog entry matches the task, before concluding that no skill applies.",
     parameters: { type: "object", properties: {} },
+    // 中文：没有 presentCall 时宿主会把空参数当 JSON 打出「输入 {}」。这张卡把
+    // 调用意图说清楚，正文由结果渲染（renderIndex）负责。
+    presentCall() {
+      return { card: "generic", title: "Skill index" };
+    },
+    presentResult(_args, result) {
+      const text = (result.content ?? []).map((block) => block.text ?? "").join("");
+      return { card: "generic", title: "Skill index", content: [{ type: "text", text }] };
+    },
     output: {
       schema: OUTPUT_SCHEMA,
       render: (_args, value) => [{ type: "text", text: renderIndex(value) }],

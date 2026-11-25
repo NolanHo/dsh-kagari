@@ -336,3 +336,19 @@
 - 修法：给 `wait_agent` 补 `presentCall`——`card: "generic"`、标题 `Wait for 2 children (10m cap)`（低于下限时按 5 分钟报，因为 `resolveTimeout` 会把 90 秒抬到 300 秒）、内容把引用逐行列出；顺带一个 `shortDuration` 让 600000 显示成 `10m` 而不是 `10m 0s`。
 - 与上一条不同：`presentCall` 在**宿主进程**里执行，所以这条要**重启 dsh-web** 才生效；客户端插件（#88）那条不用。
 - 证据：338 pass / 0 fail（新增 1 条断言标题与内容，含「低于下限报 5m」）；`check-repo` 7 gates。
+
+## 2026-11-24 09:00 渲染面审计：还有哪些工具在倾倒原始 JSON（PR #91）
+
+- 判据来自宿主而不是猜：`ToolRow` 只有在 `card === null` 时才用 `formatToolBody(variant, 原始参数)`；`card` 来自工具的 `presentCall`（或宿主的专类行）。宿主只把 `bash/pwsh/read/read_image/web_fetch/web_search/grep/glob/write/edit/apply_patch/run_code/cordis_*` 归到专类，其余落到 `others` —— 所以**没 `presentCall` 就是 JSON 倾倒**。
+- 审计结果（kagari 自己的 13 个工具）：
+
+  | 工具 | 调用卡 | 说明 |
+  | --- | --- | --- |
+  | `bash` | 宿主 `bash` 专类行 | 不需要 `presentCall` |
+  | `script` / `subagent` / `interrupt_agent` / `send_message` / `list_agents` / `job_bypass` / `job_wait` / `job_spawn` / `job_input` | 有 | 本次无需改动 |
+  | `wait_agent` | 上一轮补上（#89） | |
+  | `skill_index` | **缺** → 本次补 | 参数是空对象，卡片会打出 `输入 {}` |
+
+- 本次改动：`skill_index` 加 `presentCall`（标题 `Skill index`，不再露 `{}`）与 `presentResult`（正文即 `renderIndex` 的可读清单）。
+- 宿主那一侧顺带查了：`ask_user_question`、`present`、`team_task_*`、`todo_write` 的 `presentCall` 也不在定义里，但它们各自有 keyed toolview 或专类行（`ask-question-row`、`todo-row`、`ui-agent-team` 面板等），不属于我们能改的范围，也不构成缺陷。
+- 证据：339 pass / 0 fail（新增 1 条断言 skill_index 的两张卡）；`check-repo` 7 gates。同样需要重启 dsh-web 生效（`presentCall` 在宿主进程里跑）。
