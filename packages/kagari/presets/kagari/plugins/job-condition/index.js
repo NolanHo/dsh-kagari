@@ -60,10 +60,17 @@ export function resolveTimeout(requested) {
  * @param {unknown} match - optional literal, or `{ pattern }` for a regex.
  * @returns {{ test: (text: string) => boolean } | undefined} the predicate.
  */
-export function compileMatch(match) {
+export function compileMatch(match, regex = false) {
   if (match === undefined) return undefined;
   if (typeof match === "string" && match !== "") {
-    return { test: (text) => text.includes(match) };
+    if (!regex) return { test: (text) => text.includes(match) };
+    try {
+      const compiled = new RegExp(match, "u");
+      return { test: (text) => compiled.test(text) };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`job_wait: invalid pattern (${detail})`);
+    }
   }
   if (typeof match === "object" && match !== null && typeof match.pattern === "string") {
     let regex;
@@ -95,7 +102,7 @@ export function apply(ctx) {
     // 它结算了而没匹配上，这个调用立刻返回；shell 里的 `while … sleep` 永远
     // 不知道生产者已经死了，只会把自己的 timeout 睡满。
     description:
-      'Wait for a background job\'s output to match a literal or pattern, or for the job to finish. A job that settles without a match returns at once with state "settled" — the fail-fast a `timeout … while … sleep` loop cannot have, because a shell loop cannot see that the producer died. `timeout_ms` bounds the wait (default 120000, max 300000).',
+      'Wait for a background job\'s output to contain a string (or match a regular expression when `regex` is true), or for the job to finish. A job that settles without a match returns at once with state "settled" — the fail-fast a `timeout … while … sleep` loop cannot have, because a shell loop cannot see that the producer died. `timeout_ms` bounds the wait (default 120000, max 300000).',
     parameters: {
       type: "object",
       properties: {
@@ -103,18 +110,17 @@ export function apply(ctx) {
           type: "string",
           description: "Job id returned by the tool that started the background work.",
         },
+        // 中文：不要嵌套对象。模型写 `{ pattern: "…" }` 时会漏引号，宿主按严格 JSON
+        // 解析参数，于是整个调用在到达工具之前就失败（实测：`{ pattern: "cases passed" }`）。
+        // 扁平两个字段——字面量 + 是否当正则——把这一类语法错误从根上去掉。
         match: {
-          anyOf: [
-            { type: "string" },
-            {
-              type: "object",
-              additionalProperties: false,
-              required: ["pattern"],
-              properties: { pattern: { type: "string" } },
-            },
-          ],
+          type: "string",
           description:
-            "Literal substring, or { pattern } for a regular expression, to find in the job output. Omit to wait for the job to finish.",
+            "Text to find in the job output. Omit to wait for the job to finish. Set `regex: true` to treat it as a regular expression.",
+        },
+        regex: {
+          type: "boolean",
+          description: "Treat `match` as a regular expression instead of a literal substring.",
         },
         timeout_ms: {
           type: "integer",
@@ -163,7 +169,7 @@ export function apply(ctx) {
       if (owner === undefined) throw new Error("job_wait requires a calling agent");
       const jobId = typeof args.job_id === "string" ? args.job_id : "";
       if (jobId === "") throw new Error('job_wait: "job_id" must be a non-empty string');
-      const matcher = compileMatch(args.match);
+      const matcher = compileMatch(args.match, args.regex === true);
       const timeoutMs = resolveTimeout(args.timeout_ms);
       const startedAt = Date.now();
       const deadline = startedAt + timeoutMs;

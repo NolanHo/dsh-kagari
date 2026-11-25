@@ -300,22 +300,12 @@
           "description": "Job id returned by the tool that started the background work."
         },
         "match": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["pattern"],
-              "properties": {
-                "pattern": {
-                  "type": "string"
-                }
-              }
-            }
-          ],
-          "description": "Literal substring, or { pattern } for a regular expression, to find in the job output. Omit to wait for the job to finish."
+          "type": "string",
+          "description": "Text to find in the job output. Omit to wait for the job to finish. Set `regex: true` to treat it as a regular expression."
+        },
+        "regex": {
+          "type": "boolean",
+          "description": "Treat `match` as a regular expression instead of a literal substring."
         },
         "timeout_ms": {
           "type": "integer",
