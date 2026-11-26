@@ -115,11 +115,13 @@ test("registers the constitution ahead of the scheduler discipline", () => {
  * Digest of the persistence section as reviewed.
  *
  * The anchors and the mutation table show which rule a diff touches; the digest
- * makes an undiscussed edit to the section impossible to land, because a
- * weakened sentence has to pass a person who bumps this constant. Update it with
- * the new text in the same change that edits the wording.
+ * makes an undiscussed edit to this section's text fail, so a weakened sentence
+ * has to pass whoever bumps the constant. It covers the raw body — indentation
+ * and line breaks included — and it says nothing about the text around it: a
+ * neighbouring section can still re-explain this one, which is the review
+ * gate's job, not a digest's.
  */
-const PERSISTENCE_SHA256 = "a3754e12575156b57c0171c12d32a91f078c6823636a40299404bd6609ffdc00";
+const PERSISTENCE_SHA256 = "c5163bbcfbeaf18636b82a919fd5e680acb79b39dba41dee0e53b3ff6f5b60f2";
 
 /**
  * The load-bearing rule of each section.
@@ -220,9 +222,9 @@ function bodyOf(source, heading) {
   return blocks(source).get(heading).replace(/\s+/g, " ");
 }
 
-/** The sha256 of one section's reviewed text, over the single-line projection. */
+/** The sha256 of one section's reviewed text, raw body and all. */
 function sectionDigest(source, heading) {
-  return createHash("sha256").update(bodyOf(source, heading)).digest("hex");
+  return createHash("sha256").update(blocks(source).get(heading)).digest("hex");
 }
 
 test("every section carries its load-bearing rule", () => {
@@ -242,11 +244,11 @@ test("every section carries its load-bearing rule", () => {
   }
 });
 
-// The anchors are the only automated guard on the always-on prompt, so they have
-// to fail when a rule is weakened, not merely when it disappears. The table below
-// is the record of weakenings this gate has been shown to catch — a string match
-// cannot decide meaning, so a sentence that reads differently here needs a
-// reviewer, not another anchor.
+// The digest above is the tripwire for any edit; the anchors are the readable
+// map of what the section says. They have to fail when a rule is weakened, not
+// merely when it disappears, so the table below records the weakenings this gate
+// has been shown to catch — a string match cannot decide meaning, so a sentence
+// that reads differently here needs a reviewer, not another anchor.
 test("the persistence anchors fail on a weakened rule", () => {
   const section = "Persistence and budget";
   const body = bodyOf(text, section);
@@ -309,10 +311,22 @@ test("the persistence anchors fail on a weakened rule", () => {
 });
 
 test("the persistence section matches the digest it was reviewed at", () => {
+  const section = "Persistence and budget";
   assert.equal(
-    sectionDigest(text, "Persistence and budget"),
+    sectionDigest(text, section),
     PERSISTENCE_SHA256,
     "the section text changed; review the diff, then update PERSISTENCE_SHA256",
+  );
+
+  // Indenting the section turns its policy into a code block. A digest over a
+  // whitespace-collapsed copy would miss that, so the raw text is the input.
+  const raw = blocks(text).get(section);
+  const indented = raw.replace(/^(?=.)/gm, "    ");
+  assert.notEqual(indented, raw, "the probe must change the section");
+  assert.notEqual(
+    createHash("sha256").update(indented).digest("hex"),
+    PERSISTENCE_SHA256,
+    "a structure-only change must not keep the reviewed digest",
   );
 });
 

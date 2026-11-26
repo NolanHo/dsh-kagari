@@ -34,7 +34,7 @@
 - **停问写成动作**：`goes … for the decision` 只能靠推断，改成 `Stop … and ask`，并补一句「问一次比静默走错便宜」，说明它与 `## Working with the user` 的提问成本规则的关系。
 - **停问的触发是「清楚的分歧」，不是「不可逆」**：早期稿把门槛放在 `irreversible`，第三轮评审指出它比请求里的「明确分歧点」窄——两个都讲得通的可逆方向，只要证据定不下来，也该交上级。改成 `a clear divergence that evidence and a stated default cannot settle`：证据定不下来、也没有已说明的默认可循，才停；有最小可逆默认时按 `## Working with the user` 走。范围/契约变化仍不在列——那条规则已经拥有它。
 - **锚点解释改动动了哪条规则，摘要保证改动不会悄悄落地**：锚点表提升为模块级 `ANCHORS`，锚点从「片段」改成带关系与极性的子句（`Neither justifies trading …`、`and ask the superior to decide`、`completion is the only objective, bounded by …`），已知削弱写进 mutation 表（14 个变体：禁令软化、预算反转、停问降级与极性翻转与删除、分支坍缩、上级丢失、反馈限定词翻转、提问动作否定、触发次数、升级否定、边界脱钩、许可加限、主语替换）。每个变体都必须让至少一条锚点失配。
-- **摘要钉住正文本身**：字符串锚点永远可以被绕——第四轮评审把 `Completion is` 换成 `Saving effort is`、把 `cannot settle` 翻转成 `can settle`，锚点全绿。所以该节正文另有 `PERSISTENCE_SHA256`（空白归一后的 sha256）：改这节必须同时改常量，等于强制过一次人工 diff。其它小节暂不纳入，属独立改动。
+- **摘要钉住正文本身，但只钉这一节**：字符串锚点永远可以被绕——第四轮评审把 `Completion is` 换成 `Saving effort is`、把 `cannot settle` 翻转成 `can settle`，锚点全绿。所以该节正文另有 `PERSISTENCE_SHA256`（正文原样的 sha256，含缩进与换行；第五轮评审的缩进探针证明归一化版本会漏掉结构变化）：改这节必须同时改常量，没经过人的改动会先变红。它能证明的就是这件事——文字变了、要有人看；证明不了改得对，也管不了相邻小节写一句话重新解释它，那些是 review gate 的事。其它小节暂不纳入，属独立改动。
 - **预算抬到 21504，而不是压缩别的条款**：本改动之前正文 20277 字节、余量 203，本节净增 959，压不出来。要压就得改六处左右已由锚点表守住的规则，我也没有做出可复核的候选 diff——这是「没有做」，不是「做不了」；把它写成备选而不是结论。这个上限此前只动过一次：`5c4a619` 建立时为 13312，`7ba7905` 吸收远程执行与表达形态时抬到 20480，本次是第二次移动。
 - **预算的移动规则进包 README**：`.agents/README.md` 写明 package-local 事实留在包 README，`.agents/adrs/` 只收难以回滚的架构决定；因此不强塞 ADR，而是在 README 宪法层写「只在新增可移植政策时移动，且要写明原因」。
 
