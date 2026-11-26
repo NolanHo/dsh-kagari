@@ -221,7 +221,7 @@ function bodyOf(source, heading) {
   return blocks(source).get(heading).replace(/\s+/g, " ");
 }
 
-/** The sha256 of one section's reviewed text, raw body and all. */
+/** The sha256 of one section's reviewed text, after its outer whitespace is trimmed. */
 function sectionDigest(source, heading) {
   return createHash("sha256").update(blocks(source).get(heading)).digest("hex");
 }
@@ -243,8 +243,8 @@ test("every section carries its load-bearing rule", () => {
   }
 });
 
-// The digest above is the tripwire for any edit; the anchors are the readable
-// map of what the section says. They have to fail when a rule is weakened, not
+// The digest above is the tripwire for an edit to the section's text; the anchors
+// are the readable map of what it says. They have to fail when a rule is weakened, not
 // merely when it disappears, so the table below records the weakenings this gate
 // has been shown to catch — a string match cannot decide meaning, so a sentence
 // that reads differently here needs a reviewer, not another anchor.
@@ -317,13 +317,20 @@ test("the persistence section matches the digest it was reviewed at", () => {
     "the section text changed; review the diff, then update PERSISTENCE_SHA256",
   );
 
-  // Indenting the section turns its policy into a code block. A digest over a
-  // whitespace-collapsed copy would miss that, so the raw text is the input.
+  // Indenting the section turns its policy into a code block. The probe
+  // re-indents it inside the whole text, so a helper that collapsed whitespace
+  // would fail this assertion instead of hiding the change.
   const raw = blocks(text).get(section);
   const indented = raw.replace(/^(?=.)/gm, "    ");
-  assert.notEqual(indented, raw, "the probe must change the section");
+  const mutated = text.replace(raw, indented);
+  assert.notEqual(mutated, text, "the probe must change the section");
+  assert.equal(
+    bodyOf(mutated, section),
+    bodyOf(text, section),
+    "collapsing whitespace hides the change, which is why the digest cannot collapse",
+  );
   assert.notEqual(
-    createHash("sha256").update(indented).digest("hex"),
+    sectionDigest(mutated, section),
     PERSISTENCE_SHA256,
     "a structure-only change must not keep the reviewed digest",
   );
