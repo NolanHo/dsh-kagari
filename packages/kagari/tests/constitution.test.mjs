@@ -125,10 +125,11 @@ const PERSISTENCE_SHA256 = "c5163bbcfbeaf18636b82a919fd5e680acb79b39dba41dee0e53
 /**
  * The load-bearing rule of each section.
  *
- * An anchor is a tripwire, not a proof: it fails when the rule is deleted or
- * inverted, and it also rejects a harmless paraphrase. The mutation test below
- * pins the first half of that contract for the section whose rules a model
- * reads while under pressure.
+ * An anchor is a tripwire, not a proof: deleting a phrase a rule depends on
+ * fails the suite, but an edit that keeps the phrase and changes what it means
+ * does not — that needs a reviewer, and the same goes for a harmless paraphrase,
+ * which the anchors reject too. The mutation test below records the weakenings
+ * this table has been shown to catch.
  */
 const ANCHORS = {
   "kagari constitution": [/ships with the preset/i, /portable layer/i],
