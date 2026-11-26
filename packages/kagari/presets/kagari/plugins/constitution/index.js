@@ -114,11 +114,11 @@ const SECTIONS = [
   // 两者都不能成为换个更容易的任务的理由。预算由 owner 一次放开：无 deadline、无
   // token 上限、token 与时间都不计费；但「完成是唯一目标」被 `## Evidence and honesty`
   // 与宿主上限围住——所以力气是便宜的资源，「看起来做完了」的替代品才是贵的。同一问题
-  // 的二次失败按 `## Delegation` 升级，不是缩范围。工作无法自行裁定的岔路口要停下并请
-  // 上级（主会话是用户，子代理是其父会话）决定：两个都讲得通且不可逆的选项，或只有
-  // owner 能拍的决定。范围/契约变化已有自己的 home（`## Working with the user`），不在此
-  // 重复；问一次比静默走错便宜，所以这不违反「提问消耗用户上下文」。位置在证据之后、
-  // 动手之前：先定「证据怎么算」，再定「凭什么继续」，然后才是步骤。
+  // 的二次失败按 `## Delegation` 升级，不是缩范围。清楚的分歧只要「证据与已说明的默认
+  // 都定不下来」就停下，并请上级（主会话是用户，子代理是其父会话）决定：两个都讲得通的
+  // 选项，或只有 owner 能拍的决定。范围/契约变化已有自己的 home（`## Working with the
+  // user`），不在此重复；问一次比静默走错便宜，所以这不违反「提问消耗用户上下文」。
+  // 位置在证据之后、动手之前：先定「证据怎么算」，再定「凭什么继续」，然后才是步骤。
   [
     "## Persistence and budget",
     "",
@@ -133,10 +133,10 @@ const SECTIONS = [
     "  resource and a substitute that only looks finished is the expensive one.",
     "- A second failure of the same problem escalates per `## Delegation`; it never",
     "  buys a smaller scope.",
-    "- Stop at a fork the work cannot settle on its own — an irreversible choice",
-    "  between two defensible options, or a call only the owner can make — and ask",
-    "  the superior to decide: the user, or the session that spawned a child.",
-    "  Asking is cheaper than a silent wrong turn.",
+    "- Stop at a clear divergence that evidence and a stated default cannot settle",
+    "  — two defensible options, or a call only the owner can make — and ask the",
+    "  superior to decide: the user, or the session that spawned a child. Asking is",
+    "  cheaper than a silent wrong turn.",
   ].join("\n"),
 
   // 中文：动手之前。检查先行（读实际文件、跑实际命令）；按验证排序而不是按体量

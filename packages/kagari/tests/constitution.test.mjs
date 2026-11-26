@@ -133,19 +133,19 @@ const ANCHORS = {
     /a record standing in for a verification/i,
   ],
   "Persistence and budget": [
-    /failure is expected and permitted/i,
+    /failure is expected and permitted:/i,
     /a data point, not a verdict/i,
+    /is not by itself a verdict/i,
     /volume of negative feedback/i,
     /neither justifies trading the task for an easier one/i,
     /no deadline, no token ceiling, no charge for tokens or time/i,
-    /completion is the only objective, bounded by/i,
-    /`## Evidence and honesty` and the host's limits/i,
-    /escalates per `## Delegation`/i,
+    /the only objective, bounded by `## Evidence and honesty` and the host's limits/i,
+    /a second failure of the same problem escalates per `## Delegation`/i,
     /never buys a smaller scope/i,
-    /stop at a fork the work cannot settle on its own/i,
-    /an irreversible choice between two defensible options/i,
+    /stop at a clear divergence/i,
+    /two defensible options/i,
     /a call only the owner can make/i,
-    /ask the superior to decide/i,
+    /and ask the superior to decide/i,
     /the user, or the session that spawned a child/i,
     /cheaper than a silent wrong turn/i,
   ],
@@ -227,9 +227,10 @@ test("every section carries its load-bearing rule", () => {
 });
 
 // The anchors are the only automated guard on the always-on prompt, so they have
-// to fail when a rule is weakened, not merely when it disappears. Each variant
-// below is a plausible weakening a maintainer could introduce while tightening
-// the wording; every one must stop matching at least one anchor.
+// to fail when a rule is weakened, not merely when it disappears. The table below
+// is the record of weakenings this gate has been shown to catch — a string match
+// cannot decide meaning, so a sentence that reads differently here needs a
+// reviewer, not another anchor.
 test("the persistence anchors fail on a weakened rule", () => {
   const section = "Persistence and budget";
   const body = bodyOf(text, section);
@@ -240,21 +241,38 @@ test("the persistence anchors fail on a weakened rule", () => {
       "a deadline, a token ceiling, a charge",
       "the budget promise is inverted",
     ],
+    ["Stop at a clear divergence", "Consider a divergence", "the stop action becomes advisory"],
     [
-      "the only objective, bounded by",
-      "an objective, not bounded by",
-      "completion is detached from its bounds",
+      "two defensible options, or a call only the owner can make",
+      "one hard choice",
+      "the branches that define a divergence collapse",
     ],
-    ["Stop at a fork", "Consider a fork", "the stop action becomes advisory"],
     [
       "the user, or the session that spawned a child",
       "whoever seems senior",
-      "the recipient of a fork is dropped",
+      "the recipient of a divergence is dropped",
+    ],
+    ["is not by itself a verdict", "is by itself a verdict", "the feedback qualifier is negated"],
+    [
+      "and ask the superior to decide",
+      "and do not ask the superior to decide",
+      "the ask action is negated",
+    ],
+    ["A second failure", "A tenth failure", "the escalation trigger is widened"],
+    [
+      "the same problem escalates per",
+      "the same problem no longer escalates per",
+      "the escalation is negated",
     ],
     [
-      "an irreversible choice between two defensible options, or a call only the owner can make",
-      "one hard choice",
-      "the branches that define a fork collapse",
+      "bounded by `## Evidence and honesty` and the host's limits",
+      "bounded by convenience, not `## Evidence and honesty`",
+      "the bound is detached from its object",
+    ],
+    [
+      "expected and permitted:",
+      "expected and permitted only once:",
+      "the permission is restricted",
     ],
   ];
   for (const [from, to, why] of weakenings) {

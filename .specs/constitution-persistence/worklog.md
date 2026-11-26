@@ -10,3 +10,6 @@
 6. 第二轮评审（对 `7f7e82a`）：请求轴 pass-with-findings（2 should-fix：负面反馈越界、免费与排他性丢失），变更轴 fail（1 blocking：11 条短语锚点拦不住削弱，删分支 / 翻转 `no` / 插入 `not` 六个内存变体全绿；2 should-fix：记录里的岔路结构与预算算术失实）。
 7. 第二轮改稿：负面反馈只否「量」；预算写 `no charge for tokens or time` 并恢复 `the only objective`；范围/契约分支移出（`## Working with the user` 已拥有）；锚点表提升为模块级 `ANCHORS`、改成 15 条带极性的完整子句，新增 mutation 测试（六个削弱变体必须让锚点失配）。正文 21240 字节，净增 963，余量 264。spec 的「评审与处置」补第二轮行，算术统一到 21240 / 963 / 760 / 264。
 8. 更正：第 4 条把岔路口写成「四项交集」，实际（含 `7f7e82a`）一直是 `or` 并列的分支，`irreversible` 只修饰第二支；范围/契约一支在第二轮移出。
+9. 第三轮评审（对 `5990718`）：请求轴 pass-with-findings（1 should-fix：停问触发只收不可逆或 owner 专属，比请求的「明确分歧点」窄），变更轴 fail（1 blocking：又六种削弱让锚点全绿——翻转反馈限定词、否定提问动作、改触发次数、边界脱钩、否定升级、给许可加限；1 nit：`collaboration.md` 的常驻成本数字过期）。
+10. 第三轮改稿：停问改成 `a clear divergence that evidence and a stated default cannot settle`（可逆也能停，只要证据与已说明的默认都定不下来）；锚点改成带关系与极性的子句（15 条）；mutation 表扩到 11 个变体；测试注释与 spec 写明「字符串断言判不了语义，改错字面仍要靠评审」。正文 21236 字节，净增 959，余量 268。
+11. 顺手把 `collaboration.md` 里过期的常驻成本数字标成 2026-11-18 当日的数字，并指向字节预算守卫。
