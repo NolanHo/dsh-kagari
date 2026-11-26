@@ -75,6 +75,7 @@ window.__ModuleLoader__.load({
       input: "输入",
       output: "输出",
       failed: "失败",
+      running: "运行中",
     };
     const en = {
       wait: "Wait for",
@@ -85,6 +86,7 @@ window.__ModuleLoader__.load({
       input: "IN",
       output: "OUT",
       failed: "Failed",
+      running: "running",
     };
 
     function translated(t, key) {
@@ -537,6 +539,104 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Whether an external child is running right now, or `unknown`.
+     *
+     * The Host already computes this for every catalog row — `activity` reads
+     * `running` from the child Session's summary — and then discards it for
+     * `mode: "external"` at render time, so an AgentPort child at work looks
+     * exactly like one that finished. `byId` is that same summary map, read
+     * directly here.
+     *
+     * A child whose Session the client has not listed answers `unknown` and
+     * gets no badge: a wrong "running" is worse than a missing one. The
+     * lifecycle bus (`subagent/start`, `subagent/end`) is no help — it is
+     * in-process and never reaches the session log the client reads.
+     */
+    function externalChildRunning(context, childId) {
+      try {
+        const summary = (context.sessions?.list?.getSnapshot?.()?.byId ?? {})[childId];
+        if (summary === undefined) return "unknown";
+        return summary.running === true ? "running" : "idle";
+      } catch {
+        return "unknown";
+      }
+    }
+
+    /**
+     * Badge the running external children in the Host's subagent list.
+     *
+     * A MutationObserver, because the list is a portal the Host mounts and
+     * unmounts: there is no stable element to hook and no event to subscribe
+     * to. Rows are matched to catalog entries by `aria-label`, which the Host
+     * builds from the label and the child name, so the same row keeps its
+     * badge across re-renders and nothing else on the page is touched.
+     */
+    function installExternalChildStates(doc, context, t) {
+      if (typeof doc?.querySelectorAll !== "function") return () => {};
+      const painted = new WeakSet();
+      const reported = new Set();
+
+      function paint() {
+        const rows = doc.querySelectorAll('[data-subagent-panel] [role="treeitem"]');
+        for (const row of rows) {
+          if (painted.has(row)) continue;
+          const label = row.getAttribute("aria-label") ?? "";
+          if (label === "") continue;
+          const projections = context.sessions?.list?.getSnapshot?.()?.projectionsBySession ?? {};
+          for (const projection of Object.values(projections)) {
+            const entry = (projection?.values?.subagentCatalog ?? []).find(
+              (candidate) =>
+                candidate.mode === "external" &&
+                typeof candidate.label === "string" &&
+                label.includes(candidate.label) &&
+                (candidate.name === undefined || label.includes(candidate.name)),
+            );
+            if (entry === undefined) continue;
+            painted.add(row);
+            const state = externalChildRunning(context, entry.id);
+            if (state !== "running") {
+              // 中文：client 还没列到这个子会话时只留一条 debug，方便一次问清
+              // 「是没加载，还是宿主没给数据」，不污染控制台。
+              if (!reported.has(entry.id)) {
+                reported.add(entry.id);
+                console.debug(
+                  `kagari child state: ${entry.id} (${entry.label ?? ""}) is ${state}; no badge`,
+                );
+              }
+              return;
+            }
+            const badge = doc.createElement("span");
+            badge.setAttribute("data-kagari-child-state", "running");
+            badge.textContent = `● ${t("running")}`;
+            row.appendChild(badge);
+            return;
+          }
+        }
+      }
+
+      const scheduled = { pending: false };
+      const schedule = () => {
+        if (scheduled.pending) return;
+        scheduled.pending = true;
+        const run = () => {
+          scheduled.pending = false;
+          try {
+            paint();
+          } catch (error) {
+            console.warn(`kagari child state: ${String(error)}`);
+          }
+        };
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+        else setTimeout(run, 0);
+      };
+
+      const observer = new MutationObserver(schedule);
+      observer.observe(doc.body, { childList: true, subtree: true });
+      schedule();
+      return () => observer.disconnect();
+    }
+
+    /**
      * Open an external child's Session from the Host's subagent list.
      *
      * AgentPort children are recorded as `mode: "external"` in the parent's
@@ -860,6 +960,18 @@ window.__ModuleLoader__.load({
             () => installExternalChildLinks(document, ctx),
             "kagari: external child session link",
           );
+        }
+        // 中文：外部子会话在宿主列表里没有状态（宿主把 activity 对 external 丢掉），
+        // 这里按「本地 running 标志 → 父会话日志里的 start/end 事件」两级取值补一个徽标。
+        if (
+          typeof document !== "undefined" &&
+          typeof document.querySelectorAll === "function" &&
+          typeof MutationObserver === "function"
+        ) {
+          ctx.effect(() => {
+            const t = ctx.locale.bind(NS);
+            return installExternalChildStates(document, ctx, t);
+          }, "kagari: external child state badge");
         }
       },
     };

@@ -758,3 +758,129 @@ test("an external child row opens that child's Session", async () => {
   });
   assert.deepEqual(opened, ["child-ext"]);
 });
+
+/** Minimal fake document covering styles, the click decorator, and the badge pass. */
+function fakeDocument(rows) {
+  return {
+    body: {},
+    listeners: new Map(),
+    addEventListener(type, handler) {
+      this.listeners.set(type, handler);
+    },
+    removeEventListener(type) {
+      this.listeners.delete(type);
+    },
+    querySelectorAll: (selector) => (selector.includes("[data-subagent-panel]") ? rows : []),
+    querySelector: () => null,
+    getElementById: () => null,
+    createElement: () => ({ textContent: "", style: {}, setAttribute() {}, append() {} }),
+    head: { append() {} },
+    documentElement: { setAttribute() {} },
+  };
+}
+
+test("an external child that is running gets a badge", async () => {
+  const row = {
+    attrs: new Map([["aria-label", "hang-analyst agent-14 3m"]]),
+    children: [],
+    getAttribute(name) {
+      return this.attrs.has(name) ? this.attrs.get(name) : null;
+    },
+    appendChild(child) {
+      this.children.push(child);
+    },
+  };
+  const document = fakeDocument([row]);
+  const sessions = {
+    list: {
+      getSnapshot: () => ({
+        byId: { "child-ext": { running: true } },
+        projectionsBySession: {
+          "parent-1": {
+            values: {
+              subagentCatalog: [
+                { id: "child-ext", mode: "external", label: "hang-analyst", name: "agent-14" },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    binding: () => ({ eventSource: { getSnapshot: () => ({ entries: [] }) } }),
+  };
+  const { spec } = await loadClient({
+    document,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (run) => run(),
+  });
+  const { ctx } = fakeContext(sessions);
+  spec.factory(() => React).apply(ctx);
+  assert.equal(row.children.length, 1, "the row received one badge");
+  assert.equal(row.children[0].textContent, "● running");
+});
+
+test("an unknown child gets no badge instead of a guessed one", async () => {
+  const row = {
+    attrs: new Map([["aria-label", "split-capture-3 agent-17 12m"]]),
+    children: [],
+    getAttribute(name) {
+      return this.attrs.has(name) ? this.attrs.get(name) : null;
+    },
+    appendChild(child) {
+      this.children.push(child);
+    },
+  };
+  const document = fakeDocument([row]);
+  const sessions = {
+    list: {
+      getSnapshot: () => ({
+        // No summary for this child: the client never loaded its Session.
+        byId: {},
+        projectionsBySession: {
+          "parent-1": {
+            values: {
+              subagentCatalog: [
+                {
+                  id: "child-ext",
+                  mode: "external",
+                  label: "split-capture-3",
+                  name: "agent-17",
+                },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    binding: () => ({
+      eventSource: {
+        getSnapshot: () => ({
+          entries: [
+            { type: "subagent/start", data: { id: "child-ext" } },
+            { type: "subagent/end", data: { id: "other-child" } },
+          ],
+        }),
+      },
+    }),
+  };
+  const { spec } = await loadClient({
+    document,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (run) => run(),
+  });
+  const { ctx } = fakeContext(sessions);
+  spec.factory(() => React).apply(ctx);
+  // The lifecycle bus never reaches the session log, so a child the client has
+  // not listed stays unbadged rather than claiming to run on a guess.
+  assert.equal(row.children.length, 0);
+});

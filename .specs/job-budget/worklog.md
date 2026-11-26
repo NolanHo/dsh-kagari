@@ -371,3 +371,12 @@
   3. `job_bypass` 新增必填 `reason`（≥24 字符），写进结果与图示。反射式释放变成一次需要说明的判断；剩下的 held 规则（`recursive-rm` / `silent-wait` / `poll-loop` / `pipe-to-shell` / `unbounded-scan`）保留可释放，因为它们各自都有正当用法（`rm -r build`、长时间采集、管道安装）。
 - 证据：343 pass / 0 fail（新增 3 条：本地 detach 被拒、远端三种形态放行、提及该词不触发；原有 bypass 断言补理由；两条旧测试改用仍为 held 的规则）；`check-repo` 7 gates。
 - 生效需重启 dsh-web（规则与工具 schema 都在宿主进程）。
+
+## 2026-11-24 12:10 外部子会话的运行状态徽标（PR #96）
+
+- 现象（owner）：一个 21 个子代理的会话里，"正在跑的 subagent" 在列表里看不出来——灰点和已结束的一样。
+- 查明：宿主对每一行**都算**了 `activity`（`catalogs` memo 里 `statuses.get(id)?.running ?? summaries[id]?.running`），然后在渲染时对 `external` 直接丢弃（`const activity = external ? undefined : …`）。数据在，只是不画。
+- 改法（纯客户端，`packages/kagari/client.js`）：MutationObserver 盯住宿主的子代理面板，把 `aria-label` 匹配到 `mode: "external"` 的 catalog 行，再从 `sessions.list` 的 `byId[childId].running` 取状态，运行中的行尾插一个 `● 运行中` 徽标。未知则不画（宁可少一个，不要画错），并留一条 `console.debug` 说明是「没加载」还是「没数据」。
+- 计划里被砍掉的 A（服务端自己注册 projection）：kagari 没有 zod 依赖，而 projection 的 `stateSchema` 是 zod；更要紧的是**宿主已经在算这份数据**，再写一份是重复。真正缺的通道是「子会话在不在客户端的会话列表里」——这一条用 B 就够，A 只会在没有 B 数据时才有价值，而它需要新增依赖或宿主改动。
+- 同时否掉的一条 fallback：父会话日志里的 `subagent/start` / `subagent/end`。它们是进程内事件（`ctx.events.dispatch('emit', …)`），**不写 session log**，客户端永远读不到——写了就是死代码，已删除并把理由写进注释。
+- 证据：345 pass / 0 fail（新增 2 条：运行中的外部行拿到徽标；未知行不画徽标）；`check-repo` 7 gates。浏览器插件改动，刷新页面即可生效，不需要重启。
