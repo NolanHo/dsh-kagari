@@ -13,3 +13,5 @@
 9. 第三轮评审（对 `5990718`）：请求轴 pass-with-findings（1 should-fix：停问触发只收不可逆或 owner 专属，比请求的「明确分歧点」窄），变更轴 fail（1 blocking：又六种削弱让锚点全绿——翻转反馈限定词、否定提问动作、改触发次数、边界脱钩、否定升级、给许可加限；1 nit：`collaboration.md` 的常驻成本数字过期）。
 10. 第三轮改稿：停问改成 `a clear divergence that evidence and a stated default cannot settle`（可逆也能停，只要证据与已说明的默认都定不下来）；锚点改成带关系与极性的子句（15 条）；mutation 表扩到 11 个变体；测试注释与 spec 写明「字符串断言判不了语义，改错字面仍要靠评审」。正文 21236 字节，净增 959，余量 268。
 11. 顺手把 `collaboration.md` 里过期的常驻成本数字标成 2026-11-18 当日的数字，并指向字节预算守卫。
+12. 第四轮评审（对 `c6788c6`）：请求轴 pass、无 finding；变更轴 fail，2 条 should-fix——把 `Completion is` 换成 `Saving effort is`、把 `cannot settle` 翻转成 `can settle`，整套测试仍全绿（根因：逐句锚点永远追不上新写法）。
+13. 第四轮改稿：锚点带上主语与停问条件整句；mutation 表扩到 14 个变体（加主语替换、极性翻转、条件删除）；新增 `PERSISTENCE_SHA256` 摘要断言，钉住该节正文（空白归一后的 sha256），改正文必须同时改常量。探针：两种削弱现在各让 3 个测试变红。正文仍 21236 字节；README 宪法层补「摘要把正文钉住」一句。

@@ -9,7 +9,7 @@
 | 3   | 预算写成 owner 的授权：无 deadline、无 token 上限、token 与时间不计费，且不越过证据与宿主上限 | bullet 含 `no deadline, no token ceiling, no charge for tokens or time` 与 `Completion is the only objective, bounded by …`，两条关系与边界内容各有锚点                                 |
 | 4   | 二次失败升级但不缩范围                                                                        | `escalates per ## Delegation` + `never buys a smaller scope` 两条锚点；会诊阶梯仍只在 `## Delegation`                                                                                   |
 | 5   | 清楚的分歧就停下来问上级，而不是只有不可逆的大决定                                            | `Stop at a clear divergence that evidence and a stated default cannot settle … and ask the superior to decide: the user, or the session that spawned a child`；总条件与两个分支各有锚点 |
-| 6   | 锚点抓住已知的削弱写法，并如实说明抓不住什么                                                  | mutation 表 11 个已知削弱逐个让至少一条锚点失配；测试注释写明字符串断言判不了语义                                                                                                       |
+| 6   | 锚点抓住已知的削弱写法，摘要钉住正文本身                                                      | 15 条锚点带关系与极性；mutation 表 14 个已知削弱逐个让至少一条锚点失配；`PERSISTENCE_SHA256` 让该节任何未被讨论的改动直接变红                                                           |
 | 7   | 字节预算随政策移动并留原因                                                                    | 上限 20480 → 21504；正文 21236 字节（相对 main 净增 959，超出旧上限 756，余量 268）；测试注释与包 README 写清移动规则                                                                   |
 | 8   | 不破坏既有闸门                                                                                | `pnpm peers check`、`pnpm lint`、`pnpm fmt:check`、`pnpm test`、`pnpm build`、`node tools/check-repo.mjs`（7 门）、`pnpm typecheck` 全绿                                                |
 
@@ -33,7 +33,8 @@
 - **「完成是唯一目标」保留排他性，同时加边界**：`Completion is the only objective, bounded by ## Evidence and honesty and the host's limits`。去掉边界，它会压过证据规则；去掉 `only`，模型又会拿想象出来的费用或效率跟完成目标权衡。
 - **停问写成动作**：`goes … for the decision` 只能靠推断，改成 `Stop … and ask`，并补一句「问一次比静默走错便宜」，说明它与 `## Working with the user` 的提问成本规则的关系。
 - **停问的触发是「清楚的分歧」，不是「不可逆」**：早期稿把门槛放在 `irreversible`，第三轮评审指出它比请求里的「明确分歧点」窄——两个都讲得通的可逆方向，只要证据定不下来，也该交上级。改成 `a clear divergence that evidence and a stated default cannot settle`：证据定不下来、也没有已说明的默认可循，才停；有最小可逆默认时按 `## Working with the user` 走。范围/契约变化仍不在列——那条规则已经拥有它。
-- **锚点要能被削弱变体验证，但别夸大它能证明什么**：锚点表提升为模块级 `ANCHORS`；锚点从「片段」改成带关系与极性的子句（`Neither justifies trading …`、`and ask the superior to decide`、`bounded by ## Evidence and honesty and the host's limits`），已知削弱写进 mutation 表（11 个变体：禁令软化、预算反转、停问降级、分支坍缩、上级丢失、反馈限定词翻转、提问动作否定、触发次数、升级否定、边界脱钩、许可加限）。每个变体都必须让至少一条锚点失配。这不是证明任意削弱都会被抓住——字符串断言判不了语义，字面改坏仍要靠评审；测试注释与本节都按这个限度表述。
+- **锚点解释改动动了哪条规则，摘要保证改动不会悄悄落地**：锚点表提升为模块级 `ANCHORS`，锚点从「片段」改成带关系与极性的子句（`Neither justifies trading …`、`and ask the superior to decide`、`completion is the only objective, bounded by …`），已知削弱写进 mutation 表（14 个变体：禁令软化、预算反转、停问降级与极性翻转与删除、分支坍缩、上级丢失、反馈限定词翻转、提问动作否定、触发次数、升级否定、边界脱钩、许可加限、主语替换）。每个变体都必须让至少一条锚点失配。
+- **摘要钉住正文本身**：字符串锚点永远可以被绕——第四轮评审把 `Completion is` 换成 `Saving effort is`、把 `cannot settle` 翻转成 `can settle`，锚点全绿。所以该节正文另有 `PERSISTENCE_SHA256`（空白归一后的 sha256）：改这节必须同时改常量，等于强制过一次人工 diff。其它小节暂不纳入，属独立改动。
 - **预算抬到 21504，而不是压缩别的条款**：本改动之前正文 20277 字节、余量 203，本节净增 959，压不出来。要压就得改六处左右已由锚点表守住的规则，我也没有做出可复核的候选 diff——这是「没有做」，不是「做不了」；把它写成备选而不是结论。这个上限此前只动过一次：`5c4a619` 建立时为 13312，`7ba7905` 吸收远程执行与表达形态时抬到 20480，本次是第二次移动。
 - **预算的移动规则进包 README**：`.agents/README.md` 写明 package-local 事实留在包 README，`.agents/adrs/` 只收难以回滚的架构决定；因此不强塞 ADR，而是在 README 宪法层写「只在新增可移植政策时移动，且要写明原因」。
 
@@ -50,7 +51,7 @@
 
 ## 评审与处置
 
-两轴独立评审（`agentport:codex` / `gpt-6.1-sol`，`reviewer` + `consult` 各一座，互不可见），两轮：第一轮对 `f7d2d75`，第二轮对 `7f7e82a`。按合并规则取更严的一档，blocking 与 should-fix 逐条处置：
+两轴独立评审（`agentport:codex` / `gpt-6.1-sol`，`reviewer` + `consult` 各一座，互不可见），共四轮：对 `f7d2d75`、`7f7e82a`、`5990718`、`c6788c6`。按合并规则取更严的一档，blocking 与 should-fix 逐条处置：
 
 | 轮次 | 来源                       | 结论                                                                                                   | 处置                                                                                                          |
 | ---- | -------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
@@ -71,6 +72,9 @@
 | 3    | 请求轴 fix                 | 停问触发比请求的「明确分歧点」窄（只收不可逆或 owner 专属）                                            | 改成「证据与已说明的默认都定不下来」的清楚分歧；可逆但定不下来的也停                                          |
 | 3    | 变更轴 blocking            | 又找到六种让锚点全绿的削弱（翻转反馈限定词、否定提问动作、改触发次数、边界脱钩、否定升级、给许可加限） | 锚点带上关系与极性（15 条），mutation 表扩到 11 个变体，并写明字符串断言的限度                                |
 | 3    | 变更轴 nit                 | `collaboration.md` 的常驻成本数字是旧的（12 → 17.6 KB）                                                | 标成当日数字，并指向字节预算守卫                                                                              |
+| 4    | 变更轴 should-fix①         | `Completion is` 不在锚点内，换成 `Saving effort is` 全绿                                               | 锚点带主语；mutation 加主语替换                                                                               |
+| 4    | 变更轴 should-fix②         | 停问条件的极性与整句删除都不在锚点内，`cannot settle` → `can settle` 全绿                              | 锚点带条件整句；mutation 加极性翻转与条件删除                                                                 |
+| 4    | 变更轴（同轮根因）         | 逐句锚点永远追不上新的削弱写法                                                                         | 加 `PERSISTENCE_SHA256` 摘要断言，把这个小节的正文变成需要人工过 diff 的契约                                  |
 
 ## 失败时怎么退回
 

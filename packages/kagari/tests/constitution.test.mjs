@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -111,6 +112,16 @@ test("registers the constitution ahead of the scheduler discipline", () => {
 });
 
 /**
+ * Digest of the persistence section as reviewed.
+ *
+ * The anchors and the mutation table show which rule a diff touches; the digest
+ * makes an undiscussed edit to the section impossible to land, because a
+ * weakened sentence has to pass a person who bumps this constant. Update it with
+ * the new text in the same change that edits the wording.
+ */
+const PERSISTENCE_SHA256 = "a3754e12575156b57c0171c12d32a91f078c6823636a40299404bd6609ffdc00";
+
+/**
  * The load-bearing rule of each section.
  *
  * An anchor is a tripwire, not a proof: it fails when the rule is deleted or
@@ -139,10 +150,10 @@ const ANCHORS = {
     /volume of negative feedback/i,
     /neither justifies trading the task for an easier one/i,
     /no deadline, no token ceiling, no charge for tokens or time/i,
-    /the only objective, bounded by `## Evidence and honesty` and the host's limits/i,
+    /completion is the only objective, bounded by `## Evidence and honesty` and the host's limits/i,
     /a second failure of the same problem escalates per `## Delegation`/i,
     /never buys a smaller scope/i,
-    /stop at a clear divergence/i,
+    /stop at a clear divergence that evidence and a stated default cannot settle/i,
     /two defensible options/i,
     /a call only the owner can make/i,
     /and ask the superior to decide/i,
@@ -207,6 +218,11 @@ const ANCHORS = {
 /** One section's body as a single-line projection. */
 function bodyOf(source, heading) {
   return blocks(source).get(heading).replace(/\s+/g, " ");
+}
+
+/** The sha256 of one section's reviewed text, over the single-line projection. */
+function sectionDigest(source, heading) {
+  return createHash("sha256").update(bodyOf(source, heading)).digest("hex");
 }
 
 test("every section carries its load-bearing rule", () => {
@@ -274,6 +290,13 @@ test("the persistence anchors fail on a weakened rule", () => {
       "expected and permitted only once:",
       "the permission is restricted",
     ],
+    [
+      "Completion is the only objective",
+      "Saving effort is the only objective",
+      "the objective's subject is replaced",
+    ],
+    ["cannot settle", "can settle", "the stop condition's polarity is flipped"],
+    ["that evidence and a stated default cannot settle ", "", "the stop condition is deleted"],
   ];
   for (const [from, to, why] of weakenings) {
     assert.ok(body.includes(from), `the section no longer says "${from}"; revisit this table`);
@@ -283,6 +306,14 @@ test("the persistence anchors fail on a weakened rule", () => {
       `the anchors accept a weakened rule: ${why}`,
     );
   }
+});
+
+test("the persistence section matches the digest it was reviewed at", () => {
+  assert.equal(
+    sectionDigest(text, "Persistence and budget"),
+    PERSISTENCE_SHA256,
+    "the section text changed; review the diff, then update PERSISTENCE_SHA256",
+  );
 });
 
 test("keeps the hard gates enforceable", () => {
