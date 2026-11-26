@@ -126,6 +126,14 @@ test("every section carries its load-bearing rule", () => {
       /knowledge that outlives the task/i,
       /a record standing in for a verification/i,
     ],
+    "Persistence and budget": [
+      /a data point, not a verdict/i,
+      /trading the task for an easier one/i,
+      /no deadline, no token ceiling/i,
+      /escalates per `## Delegation`/i,
+      /real fork goes to the superior/i,
+      /Settling it silently is not persistence/i,
+    ],
     "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
     "Editing and artifacts": [
       /editing tools, not with a script/i,
@@ -324,9 +332,12 @@ test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
   }
 });
 
+// The budget tracks the portable policy set, not a ceiling to grow into: it
+// moves only when a rule belongs in the always-on layer, and 21504 covers the
+// persistence policy added after the record policy.
 test("keeps a byte budget so workspace rules cannot creep back in", () => {
   const bytes = Buffer.byteLength(text);
-  assert.ok(bytes <= 20480, `constitution grew to ${bytes} bytes; move detail into a skill`);
+  assert.ok(bytes <= 21504, `constitution grew to ${bytes} bytes; move detail into a skill`);
 });
 
 test("assembled preset sections name only references the deployment resolves", () => {
