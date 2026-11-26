@@ -110,101 +110,160 @@ test("registers the constitution ahead of the scheduler discipline", () => {
   );
 });
 
+/**
+ * The load-bearing rule of each section.
+ *
+ * An anchor is a tripwire, not a proof: it fails when the rule is deleted or
+ * inverted, and it also rejects a harmless paraphrase. The mutation test below
+ * pins the first half of that contract for the section whose rules a model
+ * reads while under pressure.
+ */
+const ANCHORS = {
+  "kagari constitution": [/ships with the preset/i, /portable layer/i],
+  "Scope and precedence": [/Host-enforced policy/i, /never repeal a rule/i],
+  "Evidence and honesty": [
+    /passing linter is not runtime behavior/i,
+    /token usage or context pressure/i,
+    /estimate human time/i,
+    // Records and reports: the portable half of what `secretary` used to carry.
+    /how a human reads the work/i,
+    /the difficulty and its resolution/i,
+    /the lessons that stay useful/i,
+    /knowledge that outlives the task/i,
+    /a record standing in for a verification/i,
+  ],
+  "Persistence and budget": [
+    /failure is expected and permitted/i,
+    /a data point, not a verdict/i,
+    /volume of negative feedback/i,
+    /neither justifies trading the task for an easier one/i,
+    /no deadline, no token ceiling, no charge for tokens or time/i,
+    /completion is the only objective, bounded by/i,
+    /`## Evidence and honesty` and the host's limits/i,
+    /escalates per `## Delegation`/i,
+    /never buys a smaller scope/i,
+    /stop at a fork the work cannot settle on its own/i,
+    /an irreversible choice between two defensible options/i,
+    /a call only the owner can make/i,
+    /ask the superior to decide/i,
+    /the user, or the session that spawned a child/i,
+    /cheaper than a silent wrong turn/i,
+  ],
+  "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
+  "Editing and artifacts": [
+    /editing tools, not with a script/i,
+    /`edit` with its diff hidden/i,
+    /parser, AST query, or language server/i,
+    /never dropped beside the source file/i,
+  ],
+  "Working with the user": [
+    /runs to completion or to a real blocker/i,
+    /Never close a turn by asking whether to continue/i,
+  ],
+  Collaboration: [
+    /enters collaboration mode/i,
+    /questions never reach the user verbatim/i,
+    /Choose the carrier before writing a prompt/i,
+    /Review is a separate carrier by construction/i,
+    // The review gate's criteria are the constitution's alone.
+    /touches more than one file/i,
+    /changes a test or a contract/i,
+    /cannot be undone by one command/i,
+    /below all three the author reviews alone/i,
+    /two axes, two corpora/i,
+    /union of blocking and should-fix findings/i,
+    /strictest verdict/i,
+    /single-model twin/i,
+    /never reported as the gate passed/i,
+  ],
+  "Language and expression": [
+    /Reply in Chinese by default/i,
+    /Reason in English whatever the reply language/i,
+    /Answer or act first/i,
+  ],
+  "Hard gates": [/explicit authorization/i, /`rm -rf \/`/i, /`killall`/i],
+  Expression: [/Understand the reader/i, /Question shape/i, /Before sending/i],
+  "Project scope": [/repository root, toolchain, package manager/i, /never overrides/i],
+  "Shell and processes": [
+    /non-interactive commands/i,
+    /never how a file gets edited/i,
+    /recursive\s+`find`/i,
+  ],
+  "Remote execution": [/`remote_host` names a configured alias/i, /remote host belong/i],
+  Currency: [/official documentation/i, /installed version/i],
+  "Deployment verification and test isolation": [
+    /read-only/i,
+    /isolated instance/i,
+    /belongs to the owner/i,
+  ],
+  Delegation: [
+    /one level deep/i,
+    /Heavy shared resources/i,
+    /persona and skill text are not loaded automatically/i,
+  ],
+  "Workflow routing": [/Load the skill before acting/i, /not a blocker/i],
+};
+
+/** One section's body as a single-line projection. */
+function bodyOf(source, heading) {
+  return blocks(source).get(heading).replace(/\s+/g, " ");
+}
+
 test("every section carries its load-bearing rule", () => {
   const bodies = blocks(text);
-  const anchors = {
-    "kagari constitution": [/ships with the preset/i, /portable layer/i],
-    "Scope and precedence": [/Host-enforced policy/i, /never repeal a rule/i],
-    "Evidence and honesty": [
-      /passing linter is not runtime behavior/i,
-      /token usage or context pressure/i,
-      /estimate human time/i,
-      // Records and reports: the portable half of what `secretary` used to carry.
-      /how a human reads the work/i,
-      /the difficulty and its resolution/i,
-      /the lessons that stay useful/i,
-      /knowledge that outlives the task/i,
-      /a record standing in for a verification/i,
-    ],
-    "Persistence and budget": [
-      /failure is expected and permitted/i,
-      /a data point, not a verdict/i,
-      /negative feedback is not evidence/i,
-      /trading the task for an easier one/i,
-      /no deadline, no token ceiling/i,
-      /bounded by `## Evidence and honesty` and the host's limits/i,
-      /escalates per `## Delegation`/i,
-      /never buys a smaller scope/i,
-      /stop at a fork the work cannot settle on its own/i,
-      /ask the superior to decide/i,
-      /cheaper than a silent wrong turn/i,
-    ],
-    "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
-    "Editing and artifacts": [
-      /editing tools, not with a script/i,
-      /`edit` with its diff hidden/i,
-      /parser, AST query, or language server/i,
-      /never dropped beside the source file/i,
-    ],
-    "Working with the user": [
-      /runs to completion or to a real blocker/i,
-      /Never close a turn by asking whether to continue/i,
-    ],
-    Collaboration: [
-      /enters collaboration mode/i,
-      /questions never reach the user verbatim/i,
-      /Choose the carrier before writing a prompt/i,
-      /Review is a separate carrier by construction/i,
-      // The review gate's criteria are the constitution's alone.
-      /touches more than one file/i,
-      /changes a test or a contract/i,
-      /cannot be undone by one command/i,
-      /below all three the author reviews alone/i,
-      /two axes, two corpora/i,
-      /union of blocking and should-fix findings/i,
-      /strictest verdict/i,
-      /single-model twin/i,
-      /never reported as the gate passed/i,
-    ],
-    "Language and expression": [
-      /Reply in Chinese by default/i,
-      /Reason in English whatever the reply language/i,
-      /Answer or act first/i,
-    ],
-    "Hard gates": [/explicit authorization/i, /`rm -rf \/`/i, /`killall`/i],
-    Expression: [/Understand the reader/i, /Question shape/i, /Before sending/i],
-    "Project scope": [/repository root, toolchain, package manager/i, /never overrides/i],
-    "Shell and processes": [
-      /non-interactive commands/i,
-      /never how a file gets edited/i,
-      /recursive\s+`find`/i,
-    ],
-    "Remote execution": [/`remote_host` names a configured alias/i, /remote host belong/i],
-    Currency: [/official documentation/i, /installed version/i],
-    "Deployment verification and test isolation": [
-      /read-only/i,
-      /isolated instance/i,
-      /belongs to the owner/i,
-    ],
-    Delegation: [
-      /one level deep/i,
-      /Heavy shared resources/i,
-      /persona and skill text are not loaded automatically/i,
-    ],
-    "Workflow routing": [/Load the skill before acting/i, /not a blocker/i],
-  };
 
   assert.deepEqual(
     [...bodies.keys()].sort(),
-    Object.keys(anchors).sort(),
+    Object.keys(ANCHORS).sort(),
     "every heading needs an anchor set, and every anchor set needs its heading",
   );
-  for (const [heading, patterns] of Object.entries(anchors)) {
+  for (const [heading, patterns] of Object.entries(ANCHORS)) {
     // Prompt lines are hard-wrapped, so match against a single-line projection.
-    const body = bodies.get(heading).replace(/\s+/g, " ");
+    const body = bodyOf(text, heading);
     for (const pattern of patterns) {
       assert.match(body, pattern, `section "${heading}" lost its rule: ${pattern}`);
     }
+  }
+});
+
+// The anchors are the only automated guard on the always-on prompt, so they have
+// to fail when a rule is weakened, not merely when it disappears. Each variant
+// below is a plausible weakening a maintainer could introduce while tightening
+// the wording; every one must stop matching at least one anchor.
+test("the persistence anchors fail on a weakened rule", () => {
+  const section = "Persistence and budget";
+  const body = bodyOf(text, section);
+  const weakenings = [
+    ["Neither justifies trading", "Consider", "the prohibition becomes a suggestion"],
+    [
+      "no deadline, no token ceiling, no charge",
+      "a deadline, a token ceiling, a charge",
+      "the budget promise is inverted",
+    ],
+    [
+      "the only objective, bounded by",
+      "an objective, not bounded by",
+      "completion is detached from its bounds",
+    ],
+    ["Stop at a fork", "Consider a fork", "the stop action becomes advisory"],
+    [
+      "the user, or the session that spawned a child",
+      "whoever seems senior",
+      "the recipient of a fork is dropped",
+    ],
+    [
+      "an irreversible choice between two defensible options, or a call only the owner can make",
+      "one hard choice",
+      "the branches that define a fork collapse",
+    ],
+  ];
+  for (const [from, to, why] of weakenings) {
+    assert.ok(body.includes(from), `the section no longer says "${from}"; revisit this table`);
+    const weakened = body.replace(from, to);
+    assert.ok(
+      !ANCHORS[section].every((pattern) => pattern.test(weakened)),
+      `the anchors accept a weakened rule: ${why}`,
+    );
   }
 });
 

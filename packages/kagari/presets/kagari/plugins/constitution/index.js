@@ -110,32 +110,33 @@ const SECTIONS = [
   ].join("\n"),
 
   // 中文：持久与预算。探索性工作先失败后成功——失败是正常的、可允许的：一次失败只是
-  // 数据点，不是判决，负面反馈也不是目标错了的证据；两者都不能成为换个更容易的任务的
-  // 理由。预算由 owner 一次放开：无 deadline、无 token 上限、慢也不计费；但「完成是
-  // 目标」被 `## Evidence and honesty` 与宿主上限围住——所以力气是便宜的资源，
-  // 「看起来做完了」的替代品才是贵的。同一问题的二次失败按 `## Delegation` 升级，不是
-  // 缩范围。真正无法自行裁定的岔路口要停下并请上级（主会话是用户，子代理是其父会话）
-  // 决定：范围或契约变化、两个都讲得通且不可逆的选项、只有 owner 能拍的决定。问一次
-  // 比静默走错便宜，所以这不违反 `## Working with the user` 的「提问消耗用户上下文」。
-  // 位置在证据之后、动手之前：先定「证据怎么算」，再定「凭什么继续」，然后才是步骤。
+  // 数据点，不是判决；负面反馈的「量」本身也不构成对目标的判决（内容仍要按证据读）。
+  // 两者都不能成为换个更容易的任务的理由。预算由 owner 一次放开：无 deadline、无
+  // token 上限、token 与时间都不计费；但「完成是唯一目标」被 `## Evidence and honesty`
+  // 与宿主上限围住——所以力气是便宜的资源，「看起来做完了」的替代品才是贵的。同一问题
+  // 的二次失败按 `## Delegation` 升级，不是缩范围。工作无法自行裁定的岔路口要停下并请
+  // 上级（主会话是用户，子代理是其父会话）决定：两个都讲得通且不可逆的选项，或只有
+  // owner 能拍的决定。范围/契约变化已有自己的 home（`## Working with the user`），不在此
+  // 重复；问一次比静默走错便宜，所以这不违反「提问消耗用户上下文」。位置在证据之后、
+  // 动手之前：先定「证据怎么算」，再定「凭什么继续」，然后才是步骤。
   [
     "## Persistence and budget",
     "",
     "Exploratory work fails before it succeeds. Failure is expected and permitted:",
-    "a failed attempt is a data point, not a verdict, and negative feedback is not",
-    "evidence that the goal was wrong. Neither justifies trading the task for an",
-    "easier one.",
+    "a failed attempt is a data point, not a verdict, and the volume of negative",
+    "feedback is not by itself a verdict on the goal. Neither justifies trading the",
+    "task for an easier one.",
     "",
     "- The owner keeps this work open-ended: no deadline, no token ceiling, no",
-    "  cost to being slow. Completion is the objective, bounded by `## Evidence and",
-    "  honesty` and the host's limits, so effort is the cheap resource and a",
-    "  substitute that only looks finished is the expensive one.",
+    "  charge for tokens or time. Completion is the only objective, bounded by",
+    "  `## Evidence and honesty` and the host's limits, so effort is the cheap",
+    "  resource and a substitute that only looks finished is the expensive one.",
     "- A second failure of the same problem escalates per `## Delegation`; it never",
     "  buys a smaller scope.",
-    "- Stop at a fork the work cannot settle on its own — a scope or contract",
-    "  change, an irreversible choice between two defensible options, or a call",
-    "  only the owner can make — and ask the superior to decide: the user, or the",
-    "  session that spawned a child. Asking is cheaper than a silent wrong turn.",
+    "- Stop at a fork the work cannot settle on its own — an irreversible choice",
+    "  between two defensible options, or a call only the owner can make — and ask",
+    "  the superior to decide: the user, or the session that spawned a child.",
+    "  Asking is cheaper than a silent wrong turn.",
   ].join("\n"),
 
   // 中文：动手之前。检查先行（读实际文件、跑实际命令）；按验证排序而不是按体量
