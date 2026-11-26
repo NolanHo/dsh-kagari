@@ -114,12 +114,11 @@ test("registers the constitution ahead of the scheduler discipline", () => {
 /**
  * Digest of the persistence section as reviewed.
  *
- * The anchors and the mutation table show which rule a diff touches; the digest
- * makes an undiscussed edit to this section's text fail, so a weakened sentence
- * has to pass whoever bumps the constant. It covers the raw body — indentation
- * and line breaks included — and it says nothing about the text around it: a
- * neighbouring section can still re-explain this one, which is the review
- * gate's job, not a digest's.
+ * The anchors and the mutation table show which rule a diff touches; this
+ * constant pins the text itself. The body is hashed after its outer whitespace
+ * is trimmed, so internal indentation and line breaks count. An edit that does
+ * not come with an updated constant fails the test; whether the edit is right is
+ * a reviewer's call, and text outside the section is outside this guard.
  */
 const PERSISTENCE_SHA256 = "c5163bbcfbeaf18636b82a919fd5e680acb79b39dba41dee0e53b3ff6f5b60f2";
 

@@ -127,7 +127,7 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 **它不装什么**：本机绝对路径、私有知识库、外部账号与服务、默认语言、包管理器与工具别名——这些属于 workspace 指令。`tests/constitution.test.mjs` 按形状守这条边界（路径、endpoint、端口、账号名、CJK、字节预算）。
 
-**字节预算**：上限由 `tests/constitution.test.mjs` 守。它只在常驻层新增可移植政策时移动，移动时要在该测试的注释与本次变更的记录里写明原因。以政策性为主的小节还可以用摘要钉住正文（目前是 `Persistence and budget` 的 `PERSISTENCE_SHA256`，正文原样、含缩进与换行）：改它的正文必须同步更新常量。
+**字节预算**：上限由 `tests/constitution.test.mjs` 守。它只在常驻层新增可移植政策时移动，移动时要在该测试的注释与本次变更的记录里写明原因。以政策性为主的小节还可以用摘要钉住正文（目前是 `Persistence and budget` 的 `PERSISTENCE_SHA256`；裁掉首尾空白后求 sha256，内部缩进与换行都算）：改它的正文必须同步更新常量，否则测试红。
 
 **跨引用单向**：常驻层可以指向 skill，skill 之间不互相指路；路由的唯一 home 是宪法里的 `Workflow routing` 表。
 
