@@ -1,0 +1,20 @@
+# kagari-ptc variant: the same preset with the program-based tool executor.
+#
+# Rows here are merged into the kagari plugin list by id: a row whose id already
+# exists replaces it, anything else is appended. The base preset lists no
+# executor at all, so it inherits the host's native one; naming the PTC row
+# here makes it the nearest executor in this preset's scope and the native one
+# drops out of reach, which is how the host's own `ptc` preset does it.
+# The runtime it needs (`ptc-runtime`, `@deepseek-ai/dsh-ptc-runtime-node`) is
+# mounted by the host bundle, which this preset already relies on for
+# `workflow-ptc`.
+#
+# This exists to compare "model calls tools directly" against "model writes one
+# program that calls tools" on the same tasks. It is an experiment scope, not a
+# recommended default.
+
+- id: tool-executor-ptc
+  name: "@deepseek-ai/dsh-tool-executor-ptc"
+  config:
+    maxSubCallsPerMinute: 1024
+    maxParallelSubCalls: 10

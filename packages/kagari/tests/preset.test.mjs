@@ -382,3 +382,26 @@ test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the PTC variant is the same preset with the executor swapped", async () => {
+  const { loadPresets } = await import("../src/preset.js");
+  const [base, variant] = loadPresets();
+  assert.equal(base.id, "kagari");
+  assert.equal(variant.id, "kagari-ptc");
+  assert.notEqual(variant.order, base.order, "the picker orders them deterministically");
+
+  const ids = (rows) => rows.map((row) => row.id);
+  // The nearest scoped executor wins, so naming PTC here is enough; a disabled
+  // native row would be noise in a list that never had one.
+  const ptcRow = variant.plugins.find((row) => row.id === "tool-executor-ptc");
+  assert.equal(ptcRow.name, "@deepseek-ai/dsh-tool-executor-ptc");
+  assert.equal(ptcRow.disabled, undefined);
+
+  // Everything else is shared, not duplicated: the variant adds exactly the two
+  // executor rows and keeps the base order for the rest.
+  const added = ids(variant.plugins).filter((id) => !ids(base.plugins).includes(id));
+  assert.deepEqual(added, ["tool-executor-ptc"]);
+  const shared = ids(base.plugins);
+  for (const id of shared) assert.ok(ids(variant.plugins).includes(id), `${id} survives`);
+  assert.ok(!ids(base.plugins).includes("tool-executor-ptc"), "the base preset stays native");
+});

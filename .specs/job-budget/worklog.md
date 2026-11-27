@@ -423,3 +423,13 @@
 - 提示词面同步（英文正文 + 中文注释）：`provider` 描述从「必填」改成「通常别写，每个模型自带默认后端，写它就是换人；只在默认失败或刻意 A/B 时才用」；`model` 描述补一句「省略 provider 用该模型默认后端，这是推荐调用」。
 - 校验：`modelRoutes` 条目的 provider/effort 必须是字符串；**原生家族（`deepseek-*`）在表里配 AgentPort 直接报配置错误**——那种组合永远跑不起来，等到 spawn 才失败会把问题推给调用方。
 - 证据：353 pass / 0 fail（新增 3 条：只写 model 命中表的 provider+effort、显式 provider 覆盖表、表里给原生家族配外部后端被拒）；`check-repo` 7 gates。
+
+## 2026-11-27 08:30 PTC 实验预设 kagari-ptc（PR #108）
+
+- 目标：比较「模型直接调工具」与「模型写一个程序调工具」。PTC 是 composition 级选择（一个 scope 只能一个 executor），所以做法是**同一份 composition 注册第二个 preset**，而不是加开关。
+- 实现：`presets/kagari/ptc.yml` 只写要改的行（`tool-executor-ptc`），`preset.js` 的 `mergeRows()` 按 id 合并进主列表——400 行的 composition 只有一份，变体不会漂移。`loadPresets()` 返回两个定义，`src/index.js` 依次注册。
+- 已验证：隔离 web 实例（独立 DSH_HOME + 端口）启动，`did not activate` 只剩 `better-sidebar`（与本次无关）；`check-repo` 7 gates；354 pass（新增 1 条断言变体只多出 `tool-executor-ptc` 一行、其余行完全一致）。
+- **A/B 没跑成，卡在 preset 选择**：用 CLI 造会话时，即使把 `agent-preset-registry` 的 `default` 改成本次变体，新会话仍然落在 standard 那份 composition（persona 是 "AI agent powered by DeepSeek Harness"，工具是 `bash`/`apply_patch`/`exa_*`）。两边的任务结果因此完全等价（都是 2 次 bash、同一答案），不能作为对比数据。要拿到真数据，需要在 GUI 里显式选 preset 建两个会话，或者先弄清 `session/create` 路径上 preset 是怎么解析的。
+- **两个踩过的坑**（都花钱买到）：
+  1. profile 里 `session-persistence-index.root` 硬编码 `/root/.dsh/sessions-jsonl`。隔离实例照抄 profile 后，我造的测试会话直接写进了 owner 的生产会话库。已把这两条会话从生产库删除，并把隔离 profile 的三个存储路径改成 `/tmp/ptc-ab/<home>/…`。
+  2. include 的 patch 行**整块替换 config**：先给 `agent-preset-registry` 写了一条只带 `selectedDefault` 的行，把必填的 `default` 抹掉，服务起不来，所有 preset 行跟着 pending——表现为「preset 明明注册了却不生效」。改配置时要么只留一条合并后的行，要么把必填字段一起写上。
