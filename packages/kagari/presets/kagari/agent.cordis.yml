@@ -185,7 +185,8 @@
     # 中文：无 role、也没有显式 provider/model 时的默认落点。不是别名表——
     # 只是两个（可加 effort 的）字符串，调用方仍可逐次覆盖 model。
     defaultProvider: pai-ds
-    defaultModel: deepseek-flash
+    # 中文：网关的模型 id 以 group/ 前缀分组（自动 fallback），DeepSeek 系走原生路由。
+    defaultModel: group/deepseek-flash
     defaultReasoningEffort: high
     # Provider policy. A provider in the AgentPort namespace pins the external
     # family; anything else is a host provider. This list gates the native

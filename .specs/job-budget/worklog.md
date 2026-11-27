@@ -397,3 +397,12 @@
 - 新增覆盖：默认路由被配成 `agentport:codex`、调用方只写 `model: deepseek-flash` → 仍然 `backend: internal`。harness 的 `defaultRoute` 支持传对象了（原来只支持 false/固定值）。
 - 证据：349 pass / 0 fail；`check-repo` 7 gates；工具面基线同步（`model` 参数描述改写）。生效需重启 dsh-web。
 - 环境：`/tmp`（tmpfs）仍是 100% 满，全程用 `TMPDIR=/data/user/nolanho/tmp/kagari-test` 跑测试；仍然没有删任何人的文件。
+
+## 2026-11-27 05:45 网关模型改 group/ 分组；DeepSeek 系一律原生（PR #101）
+
+- 网关（magpie）重新组织模型组：id 全部变成 `group/<name>`，语义是**自动 fallback** 的路由组。实测 `/v1/models` 只返回 15 个 id（14 个 group + 一个 `auto/deepseek-flash`），旧的裸 id 里 `gpt-6-sol`、`gpt-6-luna`、`glm-5.3-flash` 已经 404，`deepseek-v4-flash` 403 未开通。
+- profile 重写：8 个 provider 块的模型 id 全部加 `group/` 前缀；删掉 4 个已下线的条目；`agent-default-model`、压缩 `modelPolicies` 里的裸 id 一并改成 group 形式；contextWindow / maxTokens 按 `/v1/models` 回填。备份在 `cordis.patch.yml.bak-20261126-210155-group-models`。
+- **踩坑（重要）**：第一版脚本把 agentport 块里的 `providers.omp.model` 也改成了 `group/gpt-6.1-sol`，而 `allowedModels` 仍是裸 id，于是 agentport 行在启动时抛 `model-not-allowed` **整个不激活**——外部子会话全挂。agentport 的模型 id 是**转发给外部产品**（omp/codex）的，不走 magpie，必须保持裸 id。已修正。
+- 验证：隔离实例（`DSH_HOME=/tmp/dsh-verify3/home`，端口 3099）启动后 `dsh: warning: 1 entry did not activate`，唯一失败项是 `better-sidebar`（隔离环境用软链 node_modules 导致找不到 `@deepseek-ai/dsh-settings`，与本次改动无关），**agentport 正常激活**；HTTP 200；随后按 PID 停掉。
+- 网关实测：14 个 group id 里 13 个返回 200（`group/grok-4.6` 要 ~29s 首字，`group/claude-haiku-5-5` 此刻 502/超时——正是「组内无健康后端」时组的表现，属网关侧）。
+- kagari 侧：`NATIVE_ONLY_MODELS` 换成前缀判定 `isNativeOnlyModel()`（匹配 `deepseek-` 家族，先剥 `group/`），于是 `group/deepseek-flash`、`group/deepseek-v4-pro` 不写 provider 时都落原生路由；预设 `defaultModel` 改成 `group/deepseek-flash`。350 pass / 0 fail，7 gates。
