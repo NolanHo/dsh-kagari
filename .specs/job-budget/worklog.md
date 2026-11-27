@@ -406,3 +406,12 @@
 - 验证：隔离实例（`DSH_HOME=/tmp/dsh-verify3/home`，端口 3099）启动后 `dsh: warning: 1 entry did not activate`，唯一失败项是 `better-sidebar`（隔离环境用软链 node_modules 导致找不到 `@deepseek-ai/dsh-settings`，与本次改动无关），**agentport 正常激活**；HTTP 200；随后按 PID 停掉。
 - 网关实测：14 个 group id 里 13 个返回 200（`group/grok-4.6` 要 ~29s 首字，`group/claude-haiku-5-5` 此刻 502/超时——正是「组内无健康后端」时组的表现，属网关侧）。
 - kagari 侧：`NATIVE_ONLY_MODELS` 换成前缀判定 `isNativeOnlyModel()`（匹配 `deepseek-` 家族，先剥 `group/`），于是 `group/deepseek-flash`、`group/deepseek-v4-pro` 不写 provider 时都落原生路由；预设 `defaultModel` 改成 `group/deepseek-flash`。350 pass / 0 fail，7 gates。
+
+## 2026-11-27 06:20 provider 收敛到 magpie；预设默认跟着改名（PR #104）
+
+- owner 决定：删掉 `pai-*`、`pko-*`、`macaronai`、`glm-cn`、`gemini`、`mint-*` 这些 provider 行，全部换成网关 `magpie`（原生 openai-completions）+ `magpie-claude`（anthropic-messages）。它们本来就指向同一个 baseURL、同一个 key，只是拆成八个入口。
+- profile 改动：`llm-pi-ai.providers` 从 8 行变 2 行。11 个模型进 `magpie`，3 个 Claude 模型进 `magpie-claude`。每个模型的 `name`/`contextWindow`/`maxTokens`/`input`/`reasoningEfforts`/`compat` 原样保留；原先写在 provider 级的 `reasoning`/`compat`（glm-cn）挪到它自己的模型上，不丢 `thinkingFormat: zai`。所有引用点（`agent-default-model`、压缩 `modelPolicies` 12 条、`subagent-model-selection-settings.allowedModels`）同步改名，`pai-ds|pai-gpt|pko-codex|macaronai|glm-cn|mint-alpha` 在文件里已零出现。
+- **踩坑一**：PyYAML round-trip 把 `off: null` 写成了 `false: null`（YAML 1.1 把 `off` 当布尔），宿主按字符串键校验 `reasoningEfforts`，直接报 schema 错误、整行不激活。已把 6 个键改回 `off:`。
+- **踩坑二**：合并脚本第一版把 `providers` 段按 4 空格缩进重写，丢掉仓库既有的 6 空格风格；且第一次尝试时用了会压缩序列缩进的 dumper，产出无法解析。改用 `increase_indent(flow, False)` 的 dumper 后恢复原样式。
+- 验证：隔离实例（`DSH_HOME=/tmp/dsh-merge2/home`，端口 3099）启动日志 `dsh: warning: 1 entry did not activate`，唯一项是 `better-sidebar`（隔离环境软链 node_modules 导致，且生产本来就因版本不兼容跳过它）；`dsh web: http://127.0.0.1:3099`，HTTP 200；按 PID 停止、临时目录已清。
+- kagari 侧（本 PR）：`defaultProvider` 从 `pai-ds` 改成 `magpie`——预设的默认路由必须指向部署里真实存在的 provider，否则所有不带 provider 的子会话会解析失败。工具描述与 README 的示例名同步。350 pass / 0 fail，7 gates。

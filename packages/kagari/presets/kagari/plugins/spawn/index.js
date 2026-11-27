@@ -345,7 +345,7 @@ export function apply(ctx, config = {}) {
         provider: {
           type: "string",
           description:
-            "Host provider name: a native LLM provider (`pai-ds`, `glm-cn`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Required unless the role pins one; a role's provider cannot be overridden.",
+            "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Required unless the role pins one; a role's provider cannot be overridden.",
         },
         model: {
           type: "string",
