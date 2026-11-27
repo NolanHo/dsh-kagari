@@ -220,16 +220,21 @@ function resolveRoute(role, args, defaults = {}) {
     typeof args.reasoning_effort === "string" && args.reasoning_effort.trim() !== ""
       ? args.reasoning_effort.trim()
       : undefined;
-  const provider = callerProvider ?? defaults.provider;
-  if (provider === undefined) {
-    throw new Error('subagent: pass "provider", or configure defaultProvider');
-  }
   const model = callerModel ?? defaults.model;
   if (model === undefined) {
     throw new Error('subagent: pass "model" (product model id), or configure defaultModel');
   }
+  // 中文：原生模型 id 不写在外部后端上。调用方**没写** provider 时，这一类模型直接落
+  // 原生路由（provider 留空 = 宿主自己的默认路由），不再被默认配置或角色钉到 AgentPort
+  // 上去。写了外部 provider 还配原生模型是自相矛盾，仍然报错——那是在明确要求一件
+  // 办不到的事，静默改写会让调用方拿到一个不是它要的后端。
+  const nativeOnlyModel = NATIVE_ONLY_MODELS.has(model);
+  const provider = callerProvider ?? (nativeOnlyModel ? undefined : defaults.provider);
+  if (provider === undefined && !nativeOnlyModel) {
+    throw new Error('subagent: pass "provider", or configure defaultProvider');
+  }
   const reasoningEffort = callerEffort ?? defaults.reasoningEffort;
-  const external = provider.startsWith("agentport:");
+  const external = provider !== undefined && provider.startsWith("agentport:");
   return {
     provider,
     model,
@@ -332,7 +337,7 @@ export function apply(ctx, config = {}) {
         model: {
           type: "string",
           description:
-            "Product model id the provider accepts (`deepseek-flash`, `gpt-6.1-sol`, ...). Required unless the role pins one; an override stays inside the role's provider.",
+            "Product model id. A native-only id (`deepseek-flash`) routes native on its own when `provider` is omitted; an explicit external provider with such a model is refused.",
         },
         reasoning_effort: {
           type: "string",
@@ -472,12 +477,12 @@ export function apply(ctx, config = {}) {
         typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
       const route = resolveRoute(role, args, defaults);
       const external = route.external;
-      // 中文：deepseek-flash 是宿主侧的原生模型 id，AgentPort 后面是别人家的产品
-      // （codex / omp），没有这个模型。传到外部去只会在那边失败，或更糟——静默换一个
-      // 模型跑，回来的结果和调用方以为的不一致。这里直接在起子会话之前拒掉。
+      // 中文：写完 provider 之后仍然落在外部、且模型是原生 id —— 只剩「显式要求外部
+      // 后端 + 原生模型」这一种，自相矛盾，在起子会话之前拒掉。不写 provider 的情况
+      // 已经在 resolveRoute 里落到原生路由了。
       if (external && NATIVE_ONLY_MODELS.has(route.model)) {
         throw new Error(
-          `subagent: ${route.model} is a native model and cannot run on ${route.provider}; drop \`provider\` to use the native route, or name a model that the external product serves`,
+          `subagent: ${route.model} is a native model and cannot run on ${route.provider}; omit \`provider\` (it then defaults to the native route) or name a model the external product serves`,
         );
       }
       // Bind before creating the child: a task that is not ready must fail the

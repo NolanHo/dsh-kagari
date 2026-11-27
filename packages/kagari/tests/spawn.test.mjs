@@ -227,7 +227,13 @@ function harness(options = {}) {
     maxDepth: 3,
     ...(options.defaultRoute === false
       ? {}
-      : { defaultProvider: "provider-a", defaultModel: "model-a", defaultReasoningEffort: "high" }),
+      : typeof options.defaultRoute === "object"
+        ? options.defaultRoute
+        : {
+            defaultProvider: "provider-a",
+            defaultModel: "model-a",
+            defaultReasoningEffort: "high",
+          }),
     // The work-order gate has its own tests; the rest of this suite exercises
     // dispatch mechanics, so it opts out of the requirement.
     ...(options.maxDepth === undefined ? {} : { maxDepth: options.maxDepth }),
@@ -1045,7 +1051,7 @@ test("a failed bind keeps the child id and reports the reason", async () => {
   assert.match(out.taskBindError, /revision/);
 });
 
-test("a native-only model is refused on an external provider", async () => {
+test("a native-only model defaults to the native route, and only an explicit external provider fails", async () => {
   const h = harness();
   await assert.rejects(
     h.tools
@@ -1054,9 +1060,23 @@ test("a native-only model is refused on an external provider", async () => {
     /deepseek-flash is a native model and cannot run on agentport:codex/,
   );
   assert.equal(h.getActivation(), undefined, "no child is created for a bad route");
-  // The same model on the native route stays the default and must keep working.
+  // No provider written: the model decides, and it decides native.
   const out = await h.tools
     .get("subagent")
     .execute({ prompt: "task", model: "deepseek-flash" }, exec());
   assert.equal(out.backend, "internal");
+  assert.equal(out.provider, undefined, "the host's own default route, not a named one");
+});
+
+test("a native-only model ignores a default that points at the external family", async () => {
+  // The route default is AgentPort, and the caller names only the model: the
+  // model wins, because no backend was written.
+  const h = harness({
+    defaultRoute: { defaultProvider: "agentport:codex", defaultModel: "gpt-6.1-sol" },
+  });
+  const out = await h.tools
+    .get("subagent")
+    .execute({ prompt: "task", model: "deepseek-flash" }, exec());
+  assert.equal(out.backend, "internal");
+  assert.equal(out.external, false);
 });

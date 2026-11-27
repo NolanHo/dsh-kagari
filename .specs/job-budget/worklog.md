@@ -389,3 +389,11 @@
 - 覆盖面：调用点显式传 `provider: agentport:*` + `model: deepseek-flash`、角色钉了外部 provider 而调用点覆盖 model，两条路径都被这一处拦住。
 - 证据：348 pass / 0 fail（新增 1 条：外部+原生模型被拒且**没有起 child**，同一模型走原生路由照常工作）；`check-repo` 7 gates。生效需重启 dsh-web。
 - 环境事故（顺带记录）：跑测试时 `/tmp`（tmpfs 57G）已 **100% 满**，`ENOSPC` 让一条无关测试报错。成因是 157 个 `/tmp/pip-unpack-*` 残留（7.3G）等历史垃圾。本轮改用 `TMPDIR=/data/user/nolanho/tmp/kagari-test` 绕过，没有删任何别人的文件。
+
+## 2026-11-26 21:05 原生模型不写后端就落原生路由（PR #99）
+
+- 上一版（#96）做错了方向：把 `deepseek-flash` + AgentPort 写成**报错**。owner 的意思不是拒绝，而是**默认**——不写后端的时候，这个模型就该落到原生路由，别被默认配置或角色拽去 AgentPort。
+- 改法回到 `resolveRoute`：模型是原生 id 且调用方**没写** `provider` 时，`provider` 留空（= 宿主自己的默认路由），压过配置/角色的家族默认；显式写了 `agentport:*` 还配原生模型仍是自相矛盾，在起子会话之前拒掉，措辞改成「omit `provider`（then defaults to native）」。
+- 新增覆盖：默认路由被配成 `agentport:codex`、调用方只写 `model: deepseek-flash` → 仍然 `backend: internal`。harness 的 `defaultRoute` 支持传对象了（原来只支持 false/固定值）。
+- 证据：349 pass / 0 fail；`check-repo` 7 gates；工具面基线同步（`model` 参数描述改写）。生效需重启 dsh-web。
+- 环境：`/tmp`（tmpfs）仍是 100% 满，全程用 `TMPDIR=/data/user/nolanho/tmp/kagari-test` 跑测试；仍然没有删任何人的文件。
