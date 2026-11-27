@@ -1051,6 +1051,19 @@ test("a failed bind keeps the child id and reports the reason", async () => {
   assert.match(out.taskBindError, /revision/);
 });
 
+test("a group-namespaced deepseek id is native too", async () => {
+  // A gateway may namespace ids (`group/…` = routing group with fallback); the
+  // family prefix is what decides, not the spelling.
+  const h = harness({
+    defaultRoute: { defaultProvider: "agentport:codex", defaultModel: "gpt-6.1-sol" },
+  });
+  const out = await h.tools
+    .get("subagent")
+    .execute({ prompt: "task", model: "group/deepseek-flash" }, exec());
+  assert.equal(out.backend, "internal");
+  assert.equal(out.external, false);
+});
+
 test("a native-only model defaults to the native route, and only an explicit external provider fails", async () => {
   const h = harness();
   await assert.rejects(

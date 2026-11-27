@@ -39,13 +39,26 @@ export const inject = ["tools", "subagents", "agents", "sessionTitle"];
 const DEFAULT_MAX_DEPTH = 3;
 
 /**
- * Model ids that only the host's own providers serve.
+ * Model families that only the host's own providers serve.
  *
  * An AgentPort provider is a different product behind an adapter; it has its
- * own model lineup and no route to these ids. The list is data, not a rule:
- * adding an id here says "this one is host-only", nothing more.
+ * own model lineup and no route to these ids. The list is data, not a rule: a
+ * prefix here says "this family is host-only", nothing more.
+ *
+ * A gateway may namespace its ids (`group/deepseek-flash` names a routing group
+ * with automatic fallback), so the prefix is matched against the bare id.
  */
-const NATIVE_ONLY_MODELS = new Set(["deepseek-flash"]);
+const NATIVE_ONLY_PREFIXES = ["deepseek-"];
+
+/**
+ * Whether a model id names a family only the host serves.
+ * @param {string} model - the product model id, possibly group-namespaced.
+ * @returns {boolean} true when no external adapter can serve it.
+ */
+function isNativeOnlyModel(model) {
+  const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
+  return NATIVE_ONLY_PREFIXES.some((prefix) => bare.startsWith(prefix));
+}
 const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
 const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
 /**
@@ -228,7 +241,7 @@ function resolveRoute(role, args, defaults = {}) {
   // 原生路由（provider 留空 = 宿主自己的默认路由），不再被默认配置或角色钉到 AgentPort
   // 上去。写了外部 provider 还配原生模型是自相矛盾，仍然报错——那是在明确要求一件
   // 办不到的事，静默改写会让调用方拿到一个不是它要的后端。
-  const nativeOnlyModel = NATIVE_ONLY_MODELS.has(model);
+  const nativeOnlyModel = isNativeOnlyModel(model);
   const provider = callerProvider ?? (nativeOnlyModel ? undefined : defaults.provider);
   if (provider === undefined && !nativeOnlyModel) {
     throw new Error('subagent: pass "provider", or configure defaultProvider');
@@ -480,7 +493,7 @@ export function apply(ctx, config = {}) {
       // 中文：写完 provider 之后仍然落在外部、且模型是原生 id —— 只剩「显式要求外部
       // 后端 + 原生模型」这一种，自相矛盾，在起子会话之前拒掉。不写 provider 的情况
       // 已经在 resolveRoute 里落到原生路由了。
-      if (external && NATIVE_ONLY_MODELS.has(route.model)) {
+      if (external && isNativeOnlyModel(route.model)) {
         throw new Error(
           `subagent: ${route.model} is a native model and cannot run on ${route.provider}; omit \`provider\` (it then defaults to the native route) or name a model the external product serves`,
         );
