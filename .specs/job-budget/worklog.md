@@ -380,3 +380,12 @@
 - 计划里被砍掉的 A（服务端自己注册 projection）：kagari 没有 zod 依赖，而 projection 的 `stateSchema` 是 zod；更要紧的是**宿主已经在算这份数据**，再写一份是重复。真正缺的通道是「子会话在不在客户端的会话列表里」——这一条用 B 就够，A 只会在没有 B 数据时才有价值，而它需要新增依赖或宿主改动。
 - 同时否掉的一条 fallback：父会话日志里的 `subagent/start` / `subagent/end`。它们是进程内事件（`ctx.events.dispatch('emit', …)`），**不写 session log**，客户端永远读不到——写了就是死代码，已删除并把理由写进注释。
 - 证据：345 pass / 0 fail（新增 2 条：运行中的外部行拿到徽标；未知行不画徽标）；`check-repo` 7 gates。浏览器插件改动，刷新页面即可生效，不需要重启。
+
+## 2026-11-26 20:10 原生模型不许走 AgentPort（PR #98）
+
+- 需求（owner）：用 `deepseek-flash` 的时候不要用 agentport。
+- 理由在架构上就成立：`deepseek-flash` 是**宿主侧**的模型 id，`agentport:` 后面是另一套产品（codex / omp），它没有这个模型。把 id 传过去只有两种结局——那边报错，或者更糟：静默换成它自己的模型跑，回来的结果和调用方以为的不是同一个。
+- 改法：`plugins/spawn` 在 `resolveRoute` 之后、**起子会话之前**判断 `external && NATIVE_ONLY_MODELS.has(model)`，直接抛错并给出两条正确出路（不传 provider 走原生 / 换成外部产品自己的模型）。常量 `NATIVE_ONLY_MODELS` 只放 id，是数据不是规则。
+- 覆盖面：调用点显式传 `provider: agentport:*` + `model: deepseek-flash`、角色钉了外部 provider 而调用点覆盖 model，两条路径都被这一处拦住。
+- 证据：348 pass / 0 fail（新增 1 条：外部+原生模型被拒且**没有起 child**，同一模型走原生路由照常工作）；`check-repo` 7 gates。生效需重启 dsh-web。
+- 环境事故（顺带记录）：跑测试时 `/tmp`（tmpfs 57G）已 **100% 满**，`ENOSPC` 让一条无关测试报错。成因是 157 个 `/tmp/pip-unpack-*` 残留（7.3G）等历史垃圾。本轮改用 `TMPDIR=/data/user/nolanho/tmp/kagari-test` 绕过，没有删任何别人的文件。
