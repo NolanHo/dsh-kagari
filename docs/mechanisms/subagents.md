@@ -94,6 +94,8 @@ AgentPort 子会话在父会话的 catalog 里是 `mode: "external"`，宿主列
 
 Role 只提供 persona 文本、channel 与派发默认值（`cwd`、`preset`、`maxDepth`）——**它不钉 provider/model**。「谁回答」由调用点决定：`subagent` 的 `provider` / `model` 参数，缺省时落到组成里的默认路由（`defaultProvider` / `defaultModel` / `defaultReasoningEffort`）。`agentport:` 前缀表示外部子会话。
 
+两者不能混着点菜：`deepseek-flash` 是宿主侧的原生模型 id，AgentPort 后面是别人家的产品（codex / omp），没有这个模型。`subagent` 在**起子会话之前**就拒掉这种组合（`deepseek-flash is a native model and cannot run on agentport:…`），不指望外部那边报错，更不能静默换一个模型跑——否则回来的结果和调用方以为的不是一回事。原生模型走原生路由：不传 `provider` 即可。
+
 persona 正文来自 `rolesRoot` 下的 `<role>/PERSONA.md`——随包在 `presets/kagari/roles/`，在与路由同一处（`kagari-spawn.config.roles`）用 `source` 指向；`consult` 是唯一内联 `prompt:` 的 role。加载发生在插件 apply 时一次，改 persona 要重载预设。
 
 ### persona 的 frontmatter 归谁

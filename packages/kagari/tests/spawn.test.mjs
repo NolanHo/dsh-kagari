@@ -1044,3 +1044,19 @@ test("a failed bind keeps the child id and reports the reason", async () => {
   assert.equal(out.taskRevision, undefined);
   assert.match(out.taskBindError, /revision/);
 });
+
+test("a native-only model is refused on an external provider", async () => {
+  const h = harness();
+  await assert.rejects(
+    h.tools
+      .get("subagent")
+      .execute({ prompt: "task", provider: "agentport:codex", model: "deepseek-flash" }, exec()),
+    /deepseek-flash is a native model and cannot run on agentport:codex/,
+  );
+  assert.equal(h.getActivation(), undefined, "no child is created for a bad route");
+  // The same model on the native route stays the default and must keep working.
+  const out = await h.tools
+    .get("subagent")
+    .execute({ prompt: "task", model: "deepseek-flash" }, exec());
+  assert.equal(out.backend, "internal");
+});

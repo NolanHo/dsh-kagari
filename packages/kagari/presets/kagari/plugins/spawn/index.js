@@ -37,6 +37,15 @@ export const name = "kagari-spawn";
 export const inject = ["tools", "subagents", "agents", "sessionTitle"];
 
 const DEFAULT_MAX_DEPTH = 3;
+
+/**
+ * Model ids that only the host's own providers serve.
+ *
+ * An AgentPort provider is a different product behind an adapter; it has its
+ * own model lineup and no route to these ids. The list is data, not a rule:
+ * adding an id here says "this one is host-only", nothing more.
+ */
+const NATIVE_ONLY_MODELS = new Set(["deepseek-flash"]);
 const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
 const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
 /**
@@ -463,6 +472,14 @@ export function apply(ctx, config = {}) {
         typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
       const route = resolveRoute(role, args, defaults);
       const external = route.external;
+      // 中文：deepseek-flash 是宿主侧的原生模型 id，AgentPort 后面是别人家的产品
+      // （codex / omp），没有这个模型。传到外部去只会在那边失败，或更糟——静默换一个
+      // 模型跑，回来的结果和调用方以为的不一致。这里直接在起子会话之前拒掉。
+      if (external && NATIVE_ONLY_MODELS.has(route.model)) {
+        throw new Error(
+          `subagent: ${route.model} is a native model and cannot run on ${route.provider}; drop \`provider\` to use the native route, or name a model that the external product serves`,
+        );
+      }
       // Bind before creating the child: a task that is not ready must fail the
       // call, not leave a running child holding work someone else owns.
       let task;
