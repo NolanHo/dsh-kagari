@@ -41,6 +41,28 @@ function resolveLocalNames(rows) {
 }
 
 /**
+ * Merge variant rows into a preset's plugin list.
+ *
+ * A row whose `id` already exists replaces it; anything else is appended. That
+ * keeps one source of truth for the composition — a variant names only what it
+ * changes, so the two presets cannot drift apart on the other four hundred
+ * lines.
+ * @param {ReadonlyArray<object>} rows - the base plugin list.
+ * @param {ReadonlyArray<object>} overrides - rows to replace or append.
+ * @returns {Array<object>} the merged list.
+ */
+export function mergeRows(rows, overrides) {
+  const merged = rows.map((row) => ({ ...row }));
+  for (const override of overrides) {
+    const index = merged.findIndex((row) => row?.id === override?.id);
+    if (override?.id === undefined) throw new Error("kagari: a variant row has no id");
+    if (index >= 0) merged[index] = { ...override };
+    else merged.push({ ...override });
+  }
+  return merged;
+}
+
+/**
  * Load the kagari preset definition from its YAML sources.
  * @returns the definition registered with the host `agentPresets` service.
  */
@@ -55,4 +77,33 @@ export function loadPreset() {
     order: Number.isSafeInteger(meta?.order) ? meta.order : 12,
     plugins: resolveLocalNames(plugins),
   };
+}
+
+/**
+ * Load the kagari preset plus its PTC experiment variant.
+ *
+ * The variant runs the same scheduler surface with the program-based executor,
+ * which is the only way to compare "one tool call per action" against "one
+ * program per action" without maintaining a second copy of the composition.
+ * It is registered alongside — never instead — so a session opts in per preset.
+ * @returns {Array<object>} every definition this bundle registers.
+ */
+export function loadPresets() {
+  const base = loadPreset();
+  const overrides = readYaml("ptc.yml");
+  if (!Array.isArray(overrides)) throw new Error("kagari: ptc.yml must be a plugin list");
+  const variantMeta = readYaml("ptc-preset.yml");
+  return [
+    base,
+    {
+      id: "kagari-ptc",
+      name: typeof variantMeta?.name === "string" ? variantMeta.name : "篝火模式（PTC）",
+      description:
+        typeof variantMeta?.description === "string"
+          ? variantMeta.description
+          : "kagari 的 PTC 变体：模型通过一个程序调用工具，用于与直接调用对比。",
+      order: Number.isSafeInteger(variantMeta?.order) ? variantMeta.order : 13,
+      plugins: resolveLocalNames(mergeRows(base.plugins, overrides)),
+    },
+  ];
 }
