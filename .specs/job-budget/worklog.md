@@ -415,3 +415,11 @@
 - **踩坑二**：合并脚本第一版把 `providers` 段按 4 空格缩进重写，丢掉仓库既有的 6 空格风格；且第一次尝试时用了会压缩序列缩进的 dumper，产出无法解析。改用 `increase_indent(flow, False)` 的 dumper 后恢复原样式。
 - 验证：隔离实例（`DSH_HOME=/tmp/dsh-merge2/home`，端口 3099）启动日志 `dsh: warning: 1 entry did not activate`，唯一项是 `better-sidebar`（隔离环境软链 node_modules 导致，且生产本来就因版本不兼容跳过它）；`dsh web: http://127.0.0.1:3099`，HTTP 200；按 PID 停止、临时目录已清。
 - kagari 侧（本 PR）：`defaultProvider` 从 `pai-ds` 改成 `magpie`——预设的默认路由必须指向部署里真实存在的 provider，否则所有不带 provider 的子会话会解析失败。工具描述与 README 的示例名同步。350 pass / 0 fail，7 gates。
+
+## 2026-11-27 07:10 每个模型自带默认后端，写 provider 仍可覆盖（PR #106）
+
+- owner 的取舍：允许调用方覆盖后端，但**提示词要说清默认就是最好的**，除非默认那条路出故障，否则不要替换。
+- 实现：`kagari-spawn` 新增 `modelRoutes`（model id → `{ provider, reasoningEffort }`）。`resolveRoute` 里优先级是 `callerProvider` > `modelRoutes[model].provider` > `defaultProvider`；effort 同理。于是「只写 model」就直接落到该模型调过的后端（例如 Claude 三兄弟 → `magpie-claude`，其余 → `magpie`）。
+- 提示词面同步（英文正文 + 中文注释）：`provider` 描述从「必填」改成「通常别写，每个模型自带默认后端，写它就是换人；只在默认失败或刻意 A/B 时才用」；`model` 描述补一句「省略 provider 用该模型默认后端，这是推荐调用」。
+- 校验：`modelRoutes` 条目的 provider/effort 必须是字符串；**原生家族（`deepseek-*`）在表里配 AgentPort 直接报配置错误**——那种组合永远跑不起来，等到 spawn 才失败会把问题推给调用方。
+- 证据：353 pass / 0 fail（新增 3 条：只写 model 命中表的 provider+effort、显式 provider 覆盖表、表里给原生家族配外部后端被拒）；`check-repo` 7 gates。

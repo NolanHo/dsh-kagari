@@ -825,11 +825,11 @@
         },
         "provider": {
           "type": "string",
-          "description": "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Required unless the role pins one; a role's provider cannot be overridden."
+          "description": "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends. Required unless the role pins one; a role's provider cannot be overridden."
         },
         "model": {
           "type": "string",
-          "description": "Product model id. A native-only id (`deepseek-flash`) routes native on its own when `provider` is omitted; an explicit external provider with such a model is refused."
+          "description": "Product model id. Omitting `provider` uses this model's own default backend, which is the recommended call. A native-only family (`deepseek-*`) always routes native; an explicit external provider with such a model is refused."
         },
         "reasoning_effort": {
           "type": "string",

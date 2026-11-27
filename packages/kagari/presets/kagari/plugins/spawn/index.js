@@ -212,6 +212,59 @@ function splitExternalProvider(provider) {
 }
 
 /**
+ * Read the per-model default route table.
+ *
+ * A model can be served by more than one backend, and the backend it is tuned
+ * for differs per model, so the table answers "which backend does this model
+ * belong to" once instead of leaving every caller to guess. A caller may still
+ * name `provider` and override it; the table is the default, not a lock.
+ * @param {unknown} raw - the configured `modelRoutes` map.
+ * @returns {Readonly<Record<string, {provider?: string, reasoningEffort?: string}>>}
+ */
+function loadModelRoutes(raw) {
+  if (raw === undefined) return Object.freeze({});
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error('kagari-spawn: "modelRoutes" must be a map of model id to route');
+  }
+  const routes = {};
+  for (const [model, value] of Object.entries(raw)) {
+    if (model.trim() === "") throw new Error('kagari-spawn: "modelRoutes" has an empty model id');
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`kagari-spawn: "modelRoutes.${model}" must be a map`);
+    }
+    const provider = value.provider;
+    const reasoningEffort = value.reasoningEffort;
+    if (provider !== undefined && (typeof provider !== "string" || provider.trim() === "")) {
+      throw new Error(`kagari-spawn: "modelRoutes.${model}.provider" must be a non-empty string`);
+    }
+    if (
+      reasoningEffort !== undefined &&
+      (typeof reasoningEffort !== "string" || reasoningEffort.trim() === "")
+    ) {
+      throw new Error(
+        `kagari-spawn: "modelRoutes.${model}.reasoningEffort" must be a non-empty string`,
+      );
+    }
+    // A native-only family never gets an external backend, not even by default:
+    // accepting it here would put every spawn through a route that cannot serve.
+    if (
+      typeof provider === "string" &&
+      provider.startsWith("agentport:") &&
+      isNativeOnlyModel(model)
+    ) {
+      throw new Error(
+        `kagari-spawn: "modelRoutes.${model}" names an AgentPort provider, but that model family is native-only`,
+      );
+    }
+    routes[model] = Object.freeze({
+      ...(provider === undefined ? {} : { provider: provider.trim() }),
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort: reasoningEffort.trim() }),
+    });
+  }
+  return Object.freeze(routes);
+}
+
+/**
  * Resolve one spawn request into the provider and model it dispatches through.
  *
  * A role pins its provider; a caller may override the product model but never
@@ -237,16 +290,24 @@ function resolveRoute(role, args, defaults = {}) {
   if (model === undefined) {
     throw new Error('subagent: pass "model" (product model id), or configure defaultModel');
   }
+  // 中文：模型自己的默认后端。同一个模型可能在不同 harness 上都有，默认值按模型挑过，
+  // 所以「只写 model」就已经是最优组合；调用方写 provider 仍然可以覆盖。
+  const route = defaults.modelRoutes?.[model];
   // 中文：原生模型 id 不写在外部后端上。调用方**没写** provider 时，这一类模型直接落
   // 原生路由（provider 留空 = 宿主自己的默认路由），不再被默认配置或角色钉到 AgentPort
   // 上去。写了外部 provider 还配原生模型是自相矛盾，仍然报错——那是在明确要求一件
   // 办不到的事，静默改写会让调用方拿到一个不是它要的后端。
   const nativeOnlyModel = isNativeOnlyModel(model);
-  const provider = callerProvider ?? (nativeOnlyModel ? undefined : defaults.provider);
+  const routeProvider = route?.provider;
+  // A native-only family keeps a native provider even when the default route
+  // points at AgentPort; `loadModelRoutes` already refused an external entry for
+  // such a model, so anything reaching here is native.
+  const provider =
+    callerProvider ?? routeProvider ?? (nativeOnlyModel ? undefined : defaults.provider);
   if (provider === undefined && !nativeOnlyModel) {
     throw new Error('subagent: pass "provider", or configure defaultProvider');
   }
-  const reasoningEffort = callerEffort ?? defaults.reasoningEffort;
+  const reasoningEffort = callerEffort ?? route?.reasoningEffort ?? defaults.reasoningEffort;
   const external = provider !== undefined && provider.startsWith("agentport:");
   return {
     provider,
@@ -277,6 +338,7 @@ export function apply(ctx, config = {}) {
     provider: defaultFor("defaultProvider"),
     model: defaultFor("defaultModel"),
     reasoningEffort: defaultFor("defaultReasoningEffort"),
+    modelRoutes: loadModelRoutes(config.modelRoutes),
   };
   if ((defaults.provider === undefined) !== (defaults.model === undefined)) {
     throw new Error('kagari-spawn: "defaultProvider" and "defaultModel" must be set together');
@@ -345,12 +407,17 @@ export function apply(ctx, config = {}) {
         provider: {
           type: "string",
           description:
-            "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Required unless the role pins one; a role's provider cannot be overridden.",
+            // 中文：provider 是覆盖手段而不是必填项。默认后端按模型选过，写它等于换人，
+            // 只有在默认那条路出故障、或要做 A/B 时才该用；描述里必须把这句话说清楚，
+            // 否则模型会习惯性显式指定，默认值就白调了。
+            "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends. Required unless the role pins one; a role's provider cannot be overridden.",
         },
         model: {
           type: "string",
           description:
-            "Product model id. A native-only id (`deepseek-flash`) routes native on its own when `provider` is omitted; an explicit external provider with such a model is refused.",
+            // 中文：只写 model 就用该模型的默认后端——推荐用法。原生家族（deepseek-*）
+            // 自带原生路由；写外部 provider 配原生模型是自相矛盾，会被拒。
+            "Product model id. Omitting `provider` uses this model's own default backend, which is the recommended call. A native-only family (`deepseek-*`) always routes native; an explicit external provider with such a model is refused.",
         },
         reasoning_effort: {
           type: "string",

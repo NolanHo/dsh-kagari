@@ -1093,3 +1093,57 @@ test("a native-only model ignores a default that points at the external family",
   assert.equal(out.backend, "internal");
   assert.equal(out.external, false);
 });
+
+test("a model's own default backend applies when the caller writes only the model", async () => {
+  const h = harness({
+    defaultRoute: {
+      defaultProvider: "magpie",
+      defaultModel: "group/deepseek-flash",
+      modelRoutes: {
+        "group/claude-opus-5-5": { provider: "magpie-claude", reasoningEffort: "max" },
+      },
+    },
+  });
+  const out = await h.tools
+    .get("subagent")
+    .execute({ prompt: "task", model: "group/claude-opus-5-5" }, exec());
+  assert.equal(out.provider, "magpie-claude");
+  assert.equal(out.reasoningEffort, "max");
+});
+
+test("an explicit provider still overrides the model's default", async () => {
+  // Overriding is allowed on purpose: it is how a failing default gets compared
+  // against another backend. The default still wins when nothing is written.
+  const h = harness({
+    defaultRoute: {
+      defaultProvider: "magpie",
+      defaultModel: "group/gpt-6.1-sol",
+      modelRoutes: { "group/gpt-6.1-sol": { provider: "magpie" } },
+    },
+  });
+  const out = await h.tools.get("subagent").execute(
+    {
+      prompt: "task",
+      model: "group/gpt-6.1-sol",
+      provider: "agentport:codex",
+      reasoning_effort: "low",
+    },
+    exec(),
+  );
+  assert.equal(out.external, true);
+  assert.equal(out.reasoningEffort, "low");
+});
+
+test("modelRoutes refuses an external backend for a native-only family", async () => {
+  assert.throws(
+    () =>
+      harness({
+        defaultRoute: {
+          defaultProvider: "magpie",
+          defaultModel: "group/deepseek-flash",
+          modelRoutes: { "group/deepseek-flash": { provider: "agentport:omp" } },
+        },
+      }),
+    /native-only/,
+  );
+});
