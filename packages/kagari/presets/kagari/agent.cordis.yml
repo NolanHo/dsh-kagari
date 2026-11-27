@@ -189,6 +189,25 @@
     # 中文：网关的模型 id 以 group/ 前缀分组（自动 fallback），DeepSeek 系走原生路由。
     defaultModel: group/deepseek-flash
     defaultReasoningEffort: high
+    # 中文：每个模型自己的默认后端。同一个模型可能几家都能跑，但默认值是按模型挑的，
+    # 所以「只写 model」就是推荐用法；调用方写 provider 仍可覆盖（允许，但那是例外）。
+    # 只列需要区分的：Claude 走 anthropic 协议的 magpie-claude，其余走 magpie。
+    modelRoutes:
+      group/claude-opus-5-5:
+        provider: magpie-claude
+        reasoningEffort: high
+      group/claude-sonnet-5-5:
+        provider: magpie-claude
+        reasoningEffort: high
+      group/claude-haiku-5-5:
+        provider: magpie-claude
+        reasoningEffort: high
+      group/grok-4.6:
+        provider: magpie
+        reasoningEffort: medium
+      group/gpt-6.1-sol:
+        provider: magpie
+        reasoningEffort: high
     # Provider policy. A provider in the AgentPort namespace pins the external
     # family; anything else is a host provider. This list gates the native
     # family and never overrides an explicit external provider;
