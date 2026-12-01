@@ -61,6 +61,17 @@ const afterTurnStart = (threadId) => {
     send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: "turn-1" } } });
     return;
   }
+  if (mode === "usage-stream") {
+    // Only the streaming notification carries counts; the turn itself ends bare.
+    send({ jsonrpc: "2.0", method: "thread/tokenUsage/updated", params: {
+      threadId,
+      tokenUsage: { total: { input_tokens: 500, output_tokens: 12 }, lastTurn: { input_tokens: 500, output_tokens: 12 } },
+    } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
+      id: "turn-1", status: "completed",
+    } } });
+    return;
+  }
   if (mode === "retry") {
     let attempt = 0;
     const timer = setInterval(() => {
@@ -107,6 +118,9 @@ const afterTurnStart = (threadId) => {
   }
   send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
     id: "turn-1", status: "completed",
+    // Codex reports the prompt whole, cached part included; the adapter is the
+    // one that splits it into uncached input plus cache reads.
+    usage: { input_tokens: 1200, cached_input_tokens: 1000, output_tokens: 34 },
   } } });
 };
 
@@ -483,6 +497,52 @@ describe("Codex lifecycle failures", () => {
         details: { exitCode: 3, stderrTail: "fake app-server: transport broke" },
       });
       expect(result.error?.message).not.toContain("transport broke");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("falls back to the streaming token-usage notification", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "usage-stream");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      // The turn ends without its own counts, so the last streamed report is the
+      // only measurement available — and it must still reach the session.
+      expect(result.events).toContainEqual({
+        kind: "usage",
+        inputTokens: 500,
+        outputTokens: 12,
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("records the turn's token counts, splitting cached input out", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "completed");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      // Codex reports 1200 input tokens of which 1000 were cache reads; the
+      // session's buckets keep those apart, so the recorded input is the 200
+      // that were actually uncached.
+      expect(result.events).toContainEqual({
+        kind: "usage",
+        inputTokens: 200,
+        outputTokens: 34,
+        cacheReadTokens: 1000,
+      });
       await adapter.dispose(session);
     } finally {
       await h.cleanup();
