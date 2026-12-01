@@ -76,7 +76,7 @@ const TEXT = [
   "  end your turn; do not silently guess and do not widen the scope yourself.",
   "- **Wait limits:** `job_output(wait: true)` caps at 60000ms;",
   "  `wait_agent` defaults to 300000ms, raises anything shorter to that floor, and",
-  "  caps at 600000ms; `job_wait` caps at 300000ms. Do not exceed any cap:",
+  "  caps at 600000ms; `job_wait` refuses anything outside 1000-180000ms. Do not exceed any cap:",
   "  if the work can take longer, end the turn and let the notice open your next one.",
   // 中文：等条件用工具，不要用 shell 循环。这是被真实事故逼出来的：模型起一个
   // 生产者写日志，再用 timeout 3600 包一个 grep 轮询；生产者早死了，循环照样睡满

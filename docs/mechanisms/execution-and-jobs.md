@@ -85,6 +85,8 @@ job_wait({ job_id, match: "ready", timeout_ms: 120000 })
   └─ 还在跑且超时     ──> state: "timeout"（job 继续跑，可再等一次）
 ```
 
+`timeout_ms` 的窗口是 **1000–180000ms**（默认 120000）。越界不再被静默压到边界，而是直接报错并点名越了哪条线——压值会让调用方以为自己等了五分钟，实际只等了三分钟。想等更久就再调一次 `job_wait`：job 一直在跑，等待只是会合。
+
 `job_output`、`job_list`、`job_kill` 属于宿主 job 工具；`job_bypass` 是 kagari 唯一自带的 job 工具，因为它服务于自己的 admission。job record 是权威 handle，模型不需要第二套 registry。
 
 ## kagari 增加的部分
