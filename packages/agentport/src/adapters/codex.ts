@@ -326,6 +326,30 @@ export class CodexAdapter implements ExternalAdapter {
     peer.onRequest("mcpServer/elicitation/request", () =>
       Promise.resolve({ action: "decline", content: null, _meta: null }),
     );
+    // A dynamic tool is one the product expects its client to execute. AgentPort
+    // runs no model-facing tools, so the honest answer is a failed call with a
+    // reason — not `-32601`, which the product reports as a protocol fault.
+    peer.onRequest("item/tool/call", () =>
+      Promise.resolve({
+        contentItems: [
+          {
+            type: "inputText",
+            text: "AgentPort does not execute dynamic tools; this call was declined.",
+          },
+        ],
+        success: false,
+      }),
+    );
+    // Older app-servers ask for approval through the v1 methods instead of the
+    // per-item ones above. Their decision vocabulary is the v1 `ReviewDecision`
+    // (`approved` / `denied`), not the v2 `accept` / `decline`, so the answer is
+    // translated rather than reused. Answering both keeps a version skew from
+    // turning a permission prompt into a protocol error.
+    const legacyApproval = (): { decision: "approved" | "denied" } => ({
+      decision: this.#approvalDecision(undefined).decision === "accept" ? "approved" : "denied",
+    });
+    peer.onRequest("execCommandApproval", () => Promise.resolve(legacyApproval()));
+    peer.onRequest("applyPatchApproval", () => Promise.resolve(legacyApproval()));
     try {
       await peer.request(
         "initialize",
@@ -412,6 +436,10 @@ export class CodexAdapter implements ExternalAdapter {
       case "item/reasoning/textDelta":
       case "item/reasoning/summaryTextDelta": {
         const delta = readString(params, "delta");
+        const itemId = readString(params, "itemId");
+        // Marking the item streamed is what stops `item/completed` from adding
+        // the same reasoning a second time.
+        if (itemId !== undefined) sink.streamed.add(itemId);
         if (delta !== undefined) sink.queue.push({ kind: "thinking_delta", text: delta });
         return;
       }
@@ -444,7 +472,54 @@ export class CodexAdapter implements ExternalAdapter {
           if (text !== undefined && (itemId === undefined || !sink.streamed.has(itemId))) {
             sink.queue.push({ kind: "text_delta", text });
           }
+          return;
         }
+        if (readString(item, "type") === "reasoning") {
+          // Reasoning arrives as deltas only when the product streams it. When
+          // it does not, the completed item is the sole copy — dropping it
+          // leaves the child's thinking invisible in the session.
+          const itemId = readString(item, "id");
+          if (itemId !== undefined && sink.streamed.has(itemId)) return;
+          const summary = Array.isArray(item.summary)
+            ? item.summary
+                .map((part) => (isObject(part) ? readString(part, "text") : undefined))
+                .filter((part): part is string => part !== undefined)
+                .join("")
+            : "";
+          const content = Array.isArray(item.content)
+            ? item.content
+                .map((part) => (isObject(part) ? readString(part, "text") : undefined))
+                .filter((part): part is string => part !== undefined)
+                .join("")
+            : "";
+          const text = `${summary}${content}`;
+          if (text !== "") sink.queue.push({ kind: "thinking_delta", text });
+        }
+        return;
+      }
+      // Diagnostics the product reports about the run itself. They cannot be
+      // written into the child session — the event surface has no notice kind —
+      // but dropping them silently is how a child ends up "fine" in the UI while
+      // the product rerouted its model or refused a config key. The host log is
+      // the honest place for them.
+      case "model/rerouted": {
+        this.#ctx.logger?.warn?.(
+          `agentport/codex: model rerouted from ${readString(params, "fromModel") ?? "?"} to ${readString(params, "toModel") ?? "?"} (${readString(params, "reason") ?? "no reason given"}); the child session still records the model it started with`,
+        );
+        return;
+      }
+      case "warning":
+      case "configWarning":
+      case "deprecationNotice": {
+        const message =
+          readString(params, "message") ?? readString(params, "text") ?? JSON.stringify(params);
+        this.#ctx.logger?.warn?.(`agentport/codex: ${method}: ${message}`);
+        return;
+      }
+      case "account/rateLimits/updated": {
+        this.#ctx.logger?.warn?.(
+          `agentport/codex: rate limits updated: ${JSON.stringify(params.rateLimits ?? params)}`,
+        );
         return;
       }
       case "error": {
@@ -937,6 +1012,22 @@ export function codexToolEnd(item: JsonObject): ExternalEvent | undefined {
       isError: status === "failed",
     };
   }
+  if (type === "dynamicToolCall") {
+    // A dynamic tool call starts in `codexToolStart`; without this branch it
+    // never ends, and the session closes it as a synthetic error at turn end —
+    // reporting a tool that succeeded as failed.
+    const status = readString(item, "status") ?? "completed";
+    const output =
+      typeof item.output === "string"
+        ? item.output
+        : JSON.stringify(item.result ?? item.error ?? {});
+    return {
+      kind: "tool_end",
+      id,
+      output,
+      isError: status === "failed" || item.success === false,
+    };
+  }
   return undefined;
 }
 
@@ -993,11 +1084,12 @@ function readUsage(
   value: unknown,
 ): { inputTokens: number; outputTokens: number; cacheReadTokens?: number } | undefined {
   if (!isObject(value)) return undefined;
-  // `thread/tokenUsage/updated` nests the counts (`lastTurn`, `total`); a turn's
-  // own payload carries them flat. Prefer the last turn so a streamed report and
-  // a turn report describe the same span.
-  const nested = isObject(value.lastTurn)
-    ? value.lastTurn
+  // `thread/tokenUsage/updated` nests the counts as `last` (this turn) and
+  // `total` (the whole thread); a turn's own payload carries them flat. Only
+  // `last` describes one turn — reading `total` would count every earlier turn
+  // again on each report.
+  const nested = isObject(value.last)
+    ? value.last
     : isObject(value.total)
       ? value.total
       : undefined;
@@ -1007,11 +1099,16 @@ function readUsage(
   if (totalInput === undefined || output === undefined) return undefined;
   const cached =
     readNumber(value, "cached_input_tokens") ?? readNumber(value, "cachedInputTokens") ?? 0;
+  const cacheWrite =
+    readNumber(value, "cache_write_input_tokens") ??
+    readNumber(value, "cacheWriteInputTokens") ??
+    0;
   const cacheRead = Math.min(Math.max(cached, 0), Math.max(totalInput, 0));
   return {
     inputTokens: Math.max(totalInput - cacheRead, 0),
     outputTokens: output,
     ...(cacheRead === 0 ? {} : { cacheReadTokens: cacheRead }),
+    ...(cacheWrite === 0 ? {} : { cacheWriteTokens: cacheWrite }),
   };
 }
 

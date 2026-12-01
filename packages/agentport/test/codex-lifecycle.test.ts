@@ -61,11 +61,27 @@ const afterTurnStart = (threadId) => {
     send({ jsonrpc: "2.0", method: "turn/started", params: { threadId, turn: { id: "turn-1" } } });
     return;
   }
+  if (mode === "reasoning-item") {
+    send({ jsonrpc: "2.0", method: "item/completed", params: {
+      threadId,
+      item: { id: "r-1", type: "reasoning", summary: [{ text: "checked the config" }], content: [] },
+    } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
+      id: "turn-1", status: "completed",
+    } } });
+    return;
+  }
   if (mode === "usage-stream") {
     // Only the streaming notification carries counts; the turn itself ends bare.
+    // last is this turn, total is the whole thread — the adapter must read
+    // last, or every report would re-count the earlier turns.
     send({ jsonrpc: "2.0", method: "thread/tokenUsage/updated", params: {
       threadId,
-      tokenUsage: { total: { input_tokens: 500, output_tokens: 12 }, lastTurn: { input_tokens: 500, output_tokens: 12 } },
+      turnId: "turn-1",
+      tokenUsage: {
+        total: { total_tokens: 9000, input_tokens: 8000, cached_input_tokens: 0, output_tokens: 1000 },
+        last: { total_tokens: 512, input_tokens: 500, cached_input_tokens: 0, output_tokens: 12 },
+      },
     } });
     send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
       id: "turn-1", status: "completed",
@@ -108,6 +124,14 @@ const afterTurnStart = (threadId) => {
     } });
     return;
   }
+  if (mode === "legacy-approval") {
+    const id = "srv_" + (++serverCounter);
+    serverRequests.set(id, { threadId, label, mode });
+    send({ jsonrpc: "2.0", id, method: "execCommandApproval", params: {
+      conversationId: threadId, callId: "call-1", command: ["ls"], cwd: "/tmp",
+    } });
+    return;
+  }
   if (mode === "permission") {
     const id = "srv_" + (++serverCounter);
     serverRequests.set(id, { threadId, label, mode });
@@ -134,6 +158,11 @@ rl.on("line", (line) => {
     const info = serverRequests.get(frame.id);
     serverRequests.delete(frame.id);
     log("decision " + info.threadId + " " + info.label + " " + JSON.stringify(frame.result));
+    if (info.mode === "legacy-approval") {
+      send({ jsonrpc: "2.0", method: "turn/completed", params: {
+        threadId: info.threadId, turn: { id: "turn-1", status: "completed" },
+      } });
+    }
     if (info.mode === "permission") {
       send({ jsonrpc: "2.0", method: "turn/completed", params: {
         threadId: info.threadId, turn: { id: "turn-1", status: "completed" },
@@ -503,6 +532,27 @@ describe("Codex lifecycle failures", () => {
     }
   });
 
+  it("keeps reasoning that arrived only as a completed item", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "reasoning-item");
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      // No deltas were streamed for this item, so the completed payload is the
+      // only copy of the model's reasoning; dropping it hides the thinking.
+      expect(result.events).toContainEqual({
+        kind: "thinking_delta",
+        text: "checked the config",
+      });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it("falls back to the streaming token-usage notification", async () => {
     const h = await harness();
     try {
@@ -512,13 +562,17 @@ describe("Codex lifecycle failures", () => {
       const result = await collect(
         adapter.prompt(session, PROMPT, new AbortController().signal, options),
       );
-      // The turn ends without its own counts, so the last streamed report is the
-      // only measurement available — and it must still reach the session.
+      // The turn ends without its own counts, so the streamed report is the only
+      // measurement available. It must be the per-turn `last` block: the thread
+      // total in the same payload would report 8000 input for one small turn.
       expect(result.events).toContainEqual({
         kind: "usage",
         inputTokens: 500,
         outputTokens: 12,
       });
+      expect(result.events).not.toContainEqual(
+        expect.objectContaining({ kind: "usage", inputTokens: 8000 }),
+      );
       await adapter.dispose(session);
     } finally {
       await h.cleanup();
@@ -865,6 +919,26 @@ describe("Codex lifecycle failures", () => {
       );
       expect(second.error).toBeUndefined();
       expect(second.events).toContainEqual({ kind: "turn_end", stopReason: "completed" });
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("answers the v1 approval methods with the v1 decision vocabulary", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "legacy-approval", {
+        permissionMode: "allow",
+        env: { FAKE_CODEX_MODE: "legacy-approval", FAKE_CODEX_LABEL: "legacy" },
+      });
+      const session = await adapter.start(options, h.dir);
+      await collect(adapter.prompt(session, PROMPT, new AbortController().signal, options));
+      const log = await readLog(h);
+      // The v1 methods take `approved` / `denied`; the v2 `accept` / `decline`
+      // would be an invalid decision there and the prompt would never resolve.
+      expect(log).toContain(' legacy {"decision":"approved"}');
       await adapter.dispose(session);
     } finally {
       await h.cleanup();

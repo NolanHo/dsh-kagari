@@ -451,3 +451,17 @@
 - 改法：`turn/completed` 里读 `turn.usage`（codex 把整段 prompt 记成 `input_tokens`，缓存部分在 `cached_input_tokens`），拆成 `uncachedInputTokens = input - cached` 与 `cacheReadTokens`，与其它 adapter 的语义对齐；另外接住新版 app-server 的 `thread/tokenUsage/updated`（优先 `lastTurn`，退回 `total`），存在 sink 上，`turn/completed` 自带 usage 时以它为准，避免同一回合记两遍。
 - 证据：agentport 118 pass / 0 fail（新增 2 条：`turn/completed` 带 usage 时拆出 200 uncached + 1000 cache read；只有流式通知时回落到 500/12）；`tsc --noEmit` 干净。
 - 说明：已经跑完的历史子会话不会追溯补数——它们的日志里本来就没有 usage。重启后新起的 codex 子会话才有真实数字。
+
+## 2026-11-27 11:10 codex adapter 全量审计（PR #114）
+
+- 起因（owner）：`0 tok` 那类问题太蠢，要求彻底查一遍 codex adapter。
+- 方法：拿 codex 官方 app-server 协议源码（`codex-rs/app-server-protocol/src/protocol/{common,v2/*}.rs`）当权威清单，逐条比对 adapter 实际处理的通知与请求。
+- 修掉的（按严重度）：
+  1. **`thread/tokenUsage/updated` 读错字段**（上一版我自己引入的）：协议里是 `tokenUsage.last`（本回合）与 `total`（整条 thread），我写成了 `lastTurn`，于是回落到 `total`——每报一次就把之前所有回合重算一遍。改成 `last` 优先，并补上 `cache_write_input_tokens`。
+  2. **`dynamicToolCall` 有 start 没有 end**：`codexToolStart` 认这个类型，`codexToolEnd` 不认，于是每次动态工具调用都被回合结束时的兜底逻辑写成「失败」——把成功报成失败。
+  3. **`item/tool/call` 请求没接**：产品要求客户端执行动态工具，原来回 `-32601`（协议错误）。改成回一个明确的失败结果（`success: false` + 原因），产品侧读得懂。
+  4. **v1 审批方法没接**：老版本 app-server 走 `execCommandApproval` / `applyPatchApproval`，且决策词表是 v1 的 `approved`/`denied`（不是 v2 的 `accept`/`decline`）。补上并做词表翻译，版本错位不再变成协议错误。
+  5. **reasoning 只在没有 delta 时丢**：`item/completed` 的 `reasoning` 项在没收到 delta 的情况下被丢弃，思考内容整段消失。现在回落到 summary+content，并把 reasoning 的 itemId 也记进 `streamed`，避免重复。
+  6. **诊断类通知静默丢弃**：`model/rerouted`（产品把模型换了，子会话仍记着旧模型）、`warning`/`configWarning`/`deprecationNotice`、`account/rateLimits/updated` 现在都写进宿主日志。事件面没有 notice 类型，所以进不了子会话正文——这一点在注释里写明。
+- 明确不修的（记录理由）：`turn/plan/updated`、`turn/diff/updated`、`thread/compacted`、`webSearch`/`plan`/`contextCompaction` 等 item、`item/commandExecution/terminalInteraction`、`serverRequest/resolved`。它们要么需要 DSH 侧新的投影/事件类型（不是 adapter 能单独完成的），要么只是展示增强；adapter 静默忽略不会产生错误数据。
+- 证据：agentport 120 pass / 0 fail（新增 4 条：`last` 优先于 `total`、动态工具结束、reasoning 回落、v1 审批词表）；`tsc --noEmit` 干净。
