@@ -245,17 +245,6 @@ function loadModelRoutes(raw) {
         `kagari-spawn: "modelRoutes.${model}.reasoningEffort" must be a non-empty string`,
       );
     }
-    // A native-only family never gets an external backend, not even by default:
-    // accepting it here would put every spawn through a route that cannot serve.
-    if (
-      typeof provider === "string" &&
-      provider.startsWith("agentport:") &&
-      isNativeOnlyModel(model)
-    ) {
-      throw new Error(
-        `kagari-spawn: "modelRoutes.${model}" names an AgentPort provider, but that model family is native-only`,
-      );
-    }
     routes[model] = Object.freeze({
       ...(provider === undefined ? {} : { provider: provider.trim() }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort: reasoningEffort.trim() }),
@@ -293,19 +282,25 @@ function resolveRoute(role, args, defaults = {}) {
   // 中文：模型自己的默认后端。同一个模型可能在不同 harness 上都有，默认值按模型挑过，
   // 所以「只写 model」就已经是最优组合；调用方写 provider 仍然可以覆盖。
   const route = defaults.modelRoutes?.[model];
-  // 中文：原生模型 id 不写在外部后端上。调用方**没写** provider 时，这一类模型直接落
-  // 原生路由（provider 留空 = 宿主自己的默认路由），不再被默认配置或角色钉到 AgentPort
-  // 上去。写了外部 provider 还配原生模型是自相矛盾，仍然报错——那是在明确要求一件
-  // 办不到的事，静默改写会让调用方拿到一个不是它要的后端。
+  // 中文：原生模型族（deepseek-*）不写 provider 时**默认**落原生路由，不被表或配置
+  // 拽去 AgentPort；但调用方显式写了 provider 就照办——「默认最好」不等于「不许改」，
+  // 部署里 omp 确实服务 deepseek-flash。provider 必须始终有值：宿主对原生子会话要求
+  // 明确的 provider，留空会让会话在第一步就报 no provider/model。
   const nativeOnlyModel = isNativeOnlyModel(model);
-  const routeProvider = route?.provider;
-  // A native-only family keeps a native provider even when the default route
-  // points at AgentPort; `loadModelRoutes` already refused an external entry for
-  // such a model, so anything reaching here is native.
-  const provider =
-    callerProvider ?? routeProvider ?? (nativeOnlyModel ? undefined : defaults.provider);
-  if (provider === undefined && !nativeOnlyModel) {
+  // A caller's provider and the table's entry are both explicit statements; only
+  // the ambient default is "nobody said anything".
+  const declared = callerProvider ?? route?.provider;
+  const provider = declared ?? defaults.provider;
+  if (provider === undefined) {
     throw new Error('subagent: pass "provider", or configure defaultProvider');
+  }
+  // 中文：原生族靠默认值落原生；如果默认值是外部家族，那说明没人给这条模型配过
+  // 原生后端。悄悄用外部后端跑等于把「默认原生」反着实现，留空又会让宿主在第一步
+  // 报 no provider/model —— 所以直接要一个明确的 provider。
+  if (nativeOnlyModel && declared === undefined && provider.startsWith("agentport:")) {
+    throw new Error(
+      `subagent: ${model} belongs to a native model family, but the default route is ${provider}; pass a native "provider" (or fix defaultProvider)`,
+    );
   }
   const reasoningEffort = callerEffort ?? route?.reasoningEffort ?? defaults.reasoningEffort;
   const external = provider !== undefined && provider.startsWith("agentport:");
@@ -557,14 +552,9 @@ export function apply(ctx, config = {}) {
         typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
       const route = resolveRoute(role, args, defaults);
       const external = route.external;
-      // 中文：写完 provider 之后仍然落在外部、且模型是原生 id —— 只剩「显式要求外部
-      // 后端 + 原生模型」这一种，自相矛盾，在起子会话之前拒掉。不写 provider 的情况
-      // 已经在 resolveRoute 里落到原生路由了。
-      if (external && isNativeOnlyModel(route.model)) {
-        throw new Error(
-          `subagent: ${route.model} is a native model and cannot run on ${route.provider}; omit \`provider\` (it then defaults to the native route) or name a model the external product serves`,
-        );
-      }
+      // 中文：不写 provider 时原生族走原生路由（见 resolveRoute）；写了就照办——
+      // 拒绝会把「部署里 omp 确实服务 deepseek-flash」这种合法组合也挡掉。真跑不动的
+      // 组合由 provider 自己的 model 白名单报错，那是它该说的话。
       // Bind before creating the child: a task that is not ready must fail the
       // call, not leave a running child holding work someone else owns.
       let task;
