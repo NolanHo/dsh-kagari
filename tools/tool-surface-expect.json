@@ -31,11 +31,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "kind",
-            "jobId",
-            "cwd"
-          ],
+          "required": ["kind", "jobId", "cwd"],
           "properties": {
             "kind": {
               "type": "string",
@@ -52,13 +48,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "kind",
-            "cwd",
-            "jobId",
-            "timeoutMs",
-            "output"
-          ],
+          "required": ["kind", "cwd", "jobId", "timeoutMs", "output"],
           "properties": {
             "kind": {
               "type": "string",
@@ -132,10 +122,7 @@
             "stdout": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -151,10 +138,7 @@
             "stderr": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -183,17 +167,12 @@
           "description": "A direct child's name or durable session id."
         }
       },
-      "required": [
-        "agent"
-      ]
+      "required": ["agent"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "interrupted",
-        "childId"
-      ],
+      "required": ["interrupted", "childId"],
       "properties": {
         "interrupted": {
           "type": "boolean"
@@ -219,18 +198,12 @@
           "description": "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release."
         }
       },
-      "required": [
-        "job_id",
-        "reason"
-      ]
+      "required": ["job_id", "reason"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "accepted",
-        "jobId"
-      ],
+      "required": ["accepted", "jobId"],
       "properties": {
         "accepted": {
           "type": "boolean"
@@ -263,18 +236,12 @@
           "description": "Close stdin after writing, sending EOF."
         }
       },
-      "required": [
-        "job_id"
-      ]
+      "required": ["job_id"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "jobId",
-        "written",
-        "closed"
-      ],
+      "required": ["jobId", "written", "closed"],
       "properties": {
         "jobId": {
           "type": "string"
@@ -307,17 +274,12 @@
           "description": "Short label for the job."
         }
       },
-      "required": [
-        "command"
-      ]
+      "required": ["command"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "jobId",
-        "cwd"
-      ],
+      "required": ["jobId", "cwd"],
       "properties": {
         "jobId": {
           "type": "string"
@@ -354,18 +316,12 @@
           "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default. The window is 1000 to 180000 (three minutes); a value outside it is refused, so wait again rather than waiting longer."
         }
       },
-      "required": [
-        "job_id"
-      ]
+      "required": ["job_id"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "state",
-        "jobId",
-        "status"
-      ],
+      "required": ["state", "jobId", "status"],
       "properties": {
         "state": {
           "type": "string"
@@ -393,20 +349,12 @@
       "properties": {
         "scope": {
           "type": "string",
-          "enum": [
-            "children",
-            "descendants"
-          ],
+          "enum": ["children", "descendants"],
           "description": "children (default) or descendants."
         },
         "status": {
           "type": "string",
-          "enum": [
-            "running",
-            "inactive",
-            "dormant",
-            "settled"
-          ],
+          "enum": ["running", "inactive", "dormant", "settled"],
           "description": "Optional status filter; dormant/settled are aliases for inactive."
         }
       },
@@ -417,10 +365,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "kind",
-          "id"
-        ],
+        "required": ["kind", "id"],
         "properties": {
           "kind": {
             "type": "string"
@@ -503,10 +448,7 @@
       "properties": {
         "language": {
           "type": "string",
-          "enum": [
-            "node",
-            "python"
-          ],
+          "enum": ["node", "python"],
           "description": "Interpreter to run the script with. It also fixes the scratch extension for inline code (.mjs for node, .py for python); a script or file source must already be written in that language."
         },
         "code": {
@@ -542,9 +484,7 @@
           "description": "Route the process through the jobs registry and return a job id."
         }
       },
-      "required": [
-        "language"
-      ]
+      "required": ["language"]
     },
     "outputSchema": {
       "oneOf": [
@@ -606,10 +546,7 @@
             "stdout": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -625,10 +562,7 @@
             "stderr": {
               "type": "object",
               "additionalProperties": false,
-              "required": [
-                "text",
-                "truncated"
-              ],
+              "required": ["text", "truncated"],
               "properties": {
                 "text": {
                   "type": "string"
@@ -646,12 +580,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "kind",
-            "path",
-            "cwd",
-            "jobId"
-          ],
+          "required": ["kind", "path", "cwd", "jobId"],
           "properties": {
             "kind": {
               "type": "string",
@@ -686,17 +615,12 @@
           "description": "Message to deliver."
         }
       },
-      "required": [
-        "agent",
-        "message"
-      ]
+      "required": ["agent", "message"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "messageId"
-      ],
+      "required": ["messageId"],
       "properties": {
         "messageId": {
           "type": "string"
@@ -715,10 +639,7 @@
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "skills",
-        "complete"
-      ],
+      "required": ["skills", "complete"],
       "properties": {
         "complete": {
           "type": "boolean"
@@ -728,13 +649,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "name",
-              "description",
-              "state",
-              "source",
-              "provider"
-            ],
+            "required": ["name", "description", "state", "source", "provider"],
             "properties": {
               "name": {
                 "type": "string"
@@ -744,10 +659,7 @@
               },
               "state": {
                 "type": "string",
-                "enum": [
-                  "resident",
-                  "on-demand"
-                ]
+                "enum": ["resident", "on-demand"]
               },
               "source": {
                 "type": "string"
@@ -764,17 +676,11 @@
               "resourceBase": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                  "kind"
-                ],
+                "required": ["kind"],
                 "properties": {
                   "kind": {
                     "type": "string",
-                    "enum": [
-                      "directory",
-                      "url",
-                      "opaque"
-                    ]
+                    "enum": ["directory", "url", "opaque"]
                   },
                   "path": {
                     "type": "string"
@@ -841,10 +747,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": [
-            "spawn",
-            "fork"
-          ],
+          "enum": ["spawn", "fork"],
           "description": "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it."
         }
       },
@@ -853,9 +756,7 @@
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "childId"
-      ],
+      "required": ["childId"],
       "properties": {
         "childId": {
           "type": "string"
@@ -940,16 +841,12 @@
           "description": "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 600000 (ten minutes). A child that needs longer does not need a longer wait — end the turn, and its settlement notice opens your next one. Omit for the default."
         }
       },
-      "required": [
-        "agent"
-      ]
+      "required": ["agent"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "timedOut"
-      ],
+      "required": ["timedOut"],
       "properties": {
         "timedOut": {
           "type": "boolean"
@@ -999,17 +896,12 @@
           "description": "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default."
         }
       },
-      "required": [
-        "queries"
-      ]
+      "required": ["queries"]
     },
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "sources",
-        "truncated"
-      ],
+      "required": ["sources", "truncated"],
       "properties": {
         "content": {
           "type": "string"
@@ -1019,9 +911,7 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "url"
-            ],
+            "required": ["url"],
             "properties": {
               "url": {
                 "type": "string"

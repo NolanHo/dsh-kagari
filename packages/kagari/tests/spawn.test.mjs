@@ -1051,47 +1051,43 @@ test("a failed bind keeps the child id and reports the reason", async () => {
   assert.match(out.taskBindError, /revision/);
 });
 
-test("a group-namespaced deepseek id is native too", async () => {
-  // A gateway may namespace ids (`group/…` = routing group with fallback); the
-  // family prefix is what decides, not the spelling.
+test("a group-namespaced deepseek id defaults to the native family", async () => {
+  // A gateway may namespace ids (`group/…` = routing group with fallback). The
+  // family prefix decides the default route, not the spelling.
   const h = harness({
-    defaultRoute: { defaultProvider: "agentport:codex", defaultModel: "gpt-6.1-sol" },
+    defaultRoute: { defaultProvider: "magpie", defaultModel: "group/deepseek-flash" },
   });
   const out = await h.tools
     .get("subagent")
     .execute({ prompt: "task", model: "group/deepseek-flash" }, exec());
   assert.equal(out.backend, "internal");
-  assert.equal(out.external, false);
+  assert.equal(out.provider, "magpie");
 });
 
-test("a native-only model defaults to the native route, and only an explicit external provider fails", async () => {
-  const h = harness();
-  await assert.rejects(
-    h.tools
-      .get("subagent")
-      .execute({ prompt: "task", provider: "agentport:codex", model: "deepseek-flash" }, exec()),
-    /deepseek-flash is a native model and cannot run on agentport:codex/,
-  );
-  assert.equal(h.getActivation(), undefined, "no child is created for a bad route");
-  // No provider written: the model decides, and it decides native.
-  const out = await h.tools
-    .get("subagent")
-    .execute({ prompt: "task", model: "deepseek-flash" }, exec());
-  assert.equal(out.backend, "internal");
-  assert.equal(out.provider, undefined, "the host's own default route, not a named one");
-});
-
-test("a native-only model ignores a default that points at the external family", async () => {
-  // The route default is AgentPort, and the caller names only the model: the
-  // model wins, because no backend was written.
+test("a native family refuses to inherit an external default route", async () => {
+  // Leaving the provider empty is not an option — the host rejects a live child
+  // with neither provider nor selection — and silently taking an AgentPort
+  // default is the opposite of "native by default". Say so instead.
   const h = harness({
     defaultRoute: { defaultProvider: "agentport:codex", defaultModel: "gpt-6.1-sol" },
   });
+  await assert.rejects(
+    h.tools.get("subagent").execute({ prompt: "task", model: "deepseek-flash" }, exec()),
+    /native "provider"/,
+  );
+  assert.equal(h.getActivation(), undefined);
+});
+
+test("an explicit external provider wins even for a native model family", async () => {
+  // "Default native" is a default, not a lock: a deployment whose omp serves
+  // deepseek-flash must be able to say so. The far side's own model allowlist
+  // is the right place to reject a model it cannot serve.
+  const h = harness();
   const out = await h.tools
     .get("subagent")
-    .execute({ prompt: "task", model: "deepseek-flash" }, exec());
-  assert.equal(out.backend, "internal");
-  assert.equal(out.external, false);
+    .execute({ prompt: "task", provider: "agentport:codex", model: "deepseek-flash" }, exec());
+  assert.equal(out.external, true);
+  assert.equal(out.backend, "agentport:codex");
 });
 
 test("a model's own default backend applies when the caller writes only the model", async () => {
@@ -1112,8 +1108,6 @@ test("a model's own default backend applies when the caller writes only the mode
 });
 
 test("an explicit provider still overrides the model's default", async () => {
-  // Overriding is allowed on purpose: it is how a failing default gets compared
-  // against another backend. The default still wins when nothing is written.
   const h = harness({
     defaultRoute: {
       defaultProvider: "magpie",
@@ -1121,29 +1115,31 @@ test("an explicit provider still overrides the model's default", async () => {
       modelRoutes: { "group/gpt-6.1-sol": { provider: "magpie" } },
     },
   });
-  const out = await h.tools.get("subagent").execute(
-    {
-      prompt: "task",
-      model: "group/gpt-6.1-sol",
-      provider: "agentport:codex",
-      reasoning_effort: "low",
-    },
-    exec(),
-  );
+  const out = await h.tools
+    .get("subagent")
+    .execute(
+      {
+        prompt: "task",
+        model: "group/gpt-6.1-sol",
+        provider: "agentport:codex",
+        reasoning_effort: "low",
+      },
+      exec(),
+    );
   assert.equal(out.external, true);
   assert.equal(out.reasoningEffort, "low");
 });
 
-test("modelRoutes refuses an external backend for a native-only family", async () => {
-  assert.throws(
-    () =>
-      harness({
-        defaultRoute: {
-          defaultProvider: "magpie",
-          defaultModel: "group/deepseek-flash",
-          modelRoutes: { "group/deepseek-flash": { provider: "agentport:omp" } },
-        },
-      }),
-    /native-only/,
-  );
+test("a modelRoutes entry may point a model at another backend", async () => {
+  const h = harness({
+    defaultRoute: {
+      defaultProvider: "magpie",
+      defaultModel: "group/deepseek-flash",
+      modelRoutes: { "group/deepseek-flash": { provider: "agentport:codex" } },
+    },
+  });
+  const out = await h.tools
+    .get("subagent")
+    .execute({ prompt: "task", model: "group/deepseek-flash" }, exec());
+  assert.equal(out.external, true, "the table is an explicit statement of intent");
 });

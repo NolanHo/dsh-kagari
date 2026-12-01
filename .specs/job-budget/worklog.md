@@ -465,3 +465,12 @@
   6. **诊断类通知静默丢弃**：`model/rerouted`（产品把模型换了，子会话仍记着旧模型）、`warning`/`configWarning`/`deprecationNotice`、`account/rateLimits/updated` 现在都写进宿主日志。事件面没有 notice 类型，所以进不了子会话正文——这一点在注释里写明。
 - 明确不修的（记录理由）：`turn/plan/updated`、`turn/diff/updated`、`thread/compacted`、`webSearch`/`plan`/`contextCompaction` 等 item、`item/commandExecution/terminalInteraction`、`serverRequest/resolved`。它们要么需要 DSH 侧新的投影/事件类型（不是 adapter 能单独完成的），要么只是展示增强；adapter 静默忽略不会产生错误数据。
 - 证据：agentport 120 pass / 0 fail（新增 4 条：`last` 优先于 `total`、动态工具结束、reasoning 回落、v1 审批词表）；`tsc --noEmit` 干净。
+
+## 2026-12-01 05:20 原生子会话「no provider/model」回归，以及解开原生族的硬拒绝（PR #116）
+
+- 怎么发现的：按 owner 要求在隔离实例上跑三后端冒烟（native / omp / codex）。三个里**只有 codex 通过**；native 子会话第一步就 `turn/end error: agent "…" has no provider/model`，omp 被 kagari 自己拒绝。
+- 根因一（我引入的回归，#97）：`resolveRoute` 对原生族把 `provider` 留空，我以为「留空 = 宿主默认」，但宿主对**活的原生子会话**要求显式 provider/model，留空直接失败。修法：原生族也必须有 provider，取 `defaultProvider`；只有当**没人声明**且默认值恰好是 `agentport:*` 时才报错（要一个明确的 provider），而不是悄悄用外部后端或干脆留空。
+- 根因二（我引入的过度约束）：#96/#97 把「原生族 + 显式外部 provider」做成硬拒绝。但部署里 `providers.omp.allowedModels` **确实包含 deepseek-flash**——那是合法的组合。owner 后来的口径也是「默认最好，但允许覆盖」。修法：删掉 `job_wait` 式硬拒绝（两处：调用点与 modelRoutes 加载期），保留「默认落原生」的默认行为；真跑不动的组合由 provider 自己的 model 白名单报错。
+- 同时修正测试：原先断言 `out.provider === undefined`（「宿主自己的默认路由」）是错的假设，改成断言 provider 落到默认值；新增两条覆盖「显式外部 provider 对原生族仍生效」「modelRoutes 可以把模型指到别的后端」。
+- 证据：354 pass / 0 fail；`check-repo` 7 gates。重建 `packages/agentport/lib` 后，隔离实例上 codex 子会话已能记到 usage（16676 in / 5 out / 5504 cache read）。
+- 教训（也写进记忆）：**改了 `packages/*` 的 src 一定要重建 lib**——profile 链接的是 `lib/`，我前面几轮的「测试通过」只覆盖了 src，隔离实例跑的还是旧构建。
