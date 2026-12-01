@@ -62,12 +62,12 @@ test("an interrupted turn stops waiting at the next tick, not at the deadline", 
   const controller = new AbortController();
   const h = harness({ onWait: () => controller.abort() });
   const out = await h.tool.execute(
-    { job_id: "job-1", timeout_ms: 300_000 },
+    { job_id: "job-1", timeout_ms: 180_000 },
     { agent, signal: controller.signal },
   );
   assert.equal(out.state, "cancelled");
   assert.equal(h.waits.length, 1, "one tick is enough to observe the abort");
-  assert.ok(out.elapsedMs < 300_000, "it did not wait for the deadline");
+  assert.ok(out.elapsedMs < 180_000, "it did not wait for the deadline");
 });
 
 test("passes the turn signal into the host wait, so cancellation needs no tick", async () => {
@@ -95,7 +95,7 @@ test("a job that settled without a match answers at once, not at the deadline", 
   const h = harness({ chunks: ["error: cannot bind port\n"], status: "failed" });
   const started = Date.now();
   const out = await h.tool.execute(
-    { job_id: "job-1", match: "ready", timeout_ms: 600_000 },
+    { job_id: "job-1", match: "ready", timeout_ms: 180_000 },
     exec(),
   );
   assert.equal(out.state, "settled");
@@ -150,9 +150,15 @@ test("match and timeout inputs are validated", () => {
   assert.throws(() => compileMatch(""), /non-empty string/);
   assert.throws(() => compileMatch({ pattern: "(" }), /invalid pattern/);
   assert.equal(resolveTimeout(undefined), 120_000);
-  assert.equal(resolveTimeout(10), 1_000);
-  assert.equal(resolveTimeout(9_999_999), 300_000);
-  assert.equal(resolveTimeout(Number.NaN), 120_000);
+  assert.equal(resolveTimeout(180_000), 180_000, "the cap itself is allowed");
+  assert.equal(resolveTimeout(1_000), 1_000);
+  // A wrong number is named, not silently rewritten: the caller has to learn
+  // that it asked for something the tool will not do.
+  assert.throws(() => resolveTimeout(180_001), /exceeds the 180000ms cap/);
+  assert.throws(() => resolveTimeout(9_999_999), /exceeds the 180000ms cap/);
+  assert.throws(() => resolveTimeout(10), /below the 1000ms floor/);
+  assert.throws(() => resolveTimeout(Number.NaN), /must be a number/);
+  assert.throws(() => resolveTimeout("120000"), /must be a number/);
 });
 
 test("a rejected call names the tool", async () => {

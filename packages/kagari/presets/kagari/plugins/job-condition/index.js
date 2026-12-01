@@ -27,11 +27,11 @@ export const inject = ["jobs", "tools"];
 /**
  * Longest single wait.
  *
- * Five minutes: a conditional wait is a rendezvous with a producer, not an
+ * Three minutes: a conditional wait is a rendezvous with a producer, not an
  * observation window, and the job keeps running either way — the caller can
  * wait again. A longer single wait only hides a producer that is never coming.
  */
-const MAX_TIMEOUT_MS = 300_000;
+const MAX_TIMEOUT_MS = 180_000;
 /** Floor keeps a typo from becoming a busy loop against the ring. */
 const MIN_TIMEOUT_MS = 1_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -43,13 +43,34 @@ const TAIL_CHARS = 2_000;
 const SCAN_CHARS = 64_000;
 
 /**
- * Resolve the caller's timeout into the supported window.
+ * Resolve the caller's timeout, refusing a value outside the supported window.
+ *
+ * Clamping used to be silent, which let a caller believe it had waited five
+ * minutes when the tool had quietly waited three. A wrong number is a mistake
+ * worth naming: the answer says which bound was crossed and what the window is,
+ * so the next call is right instead of merely harmless.
  * @param {unknown} requested - `timeout_ms` from the call.
  * @returns {number} milliseconds within [MIN_TIMEOUT_MS, MAX_TIMEOUT_MS].
  */
 export function resolveTimeout(requested) {
-  if (typeof requested !== "number" || !Number.isFinite(requested)) return DEFAULT_TIMEOUT_MS;
-  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.trunc(requested)));
+  if (requested === undefined) return DEFAULT_TIMEOUT_MS;
+  if (typeof requested !== "number" || !Number.isFinite(requested)) {
+    throw new Error(
+      `job_wait: "timeout_ms" must be a number of milliseconds, got ${String(requested)}`,
+    );
+  }
+  const value = Math.trunc(requested);
+  if (value < MIN_TIMEOUT_MS) {
+    throw new Error(
+      `job_wait: "timeout_ms" ${value} is below the ${MIN_TIMEOUT_MS}ms floor; pass at least ${MIN_TIMEOUT_MS}`,
+    );
+  }
+  if (value > MAX_TIMEOUT_MS) {
+    throw new Error(
+      `job_wait: "timeout_ms" ${value} exceeds the ${MAX_TIMEOUT_MS}ms cap (three minutes); wait again instead of waiting longer`,
+    );
+  }
+  return value;
 }
 
 /**
@@ -102,7 +123,7 @@ export function apply(ctx) {
     // 它结算了而没匹配上，这个调用立刻返回；shell 里的 `while … sleep` 永远
     // 不知道生产者已经死了，只会把自己的 timeout 睡满。
     description:
-      'Wait for a background job\'s output to contain a string (or match a regular expression when `regex` is true), or for the job to finish. A job that settles without a match returns at once with state "settled" — the fail-fast a `timeout … while … sleep` loop cannot have, because a shell loop cannot see that the producer died. `timeout_ms` bounds the wait (default 120000, max 300000).',
+      'Wait for a background job\'s output to contain a string (or match a regular expression when `regex` is true), or for the job to finish. A job that settles without a match returns at once with state "settled" — the fail-fast a `timeout … while … sleep` loop cannot have, because a shell loop cannot see that the producer died. `timeout_ms` bounds the wait (default 120000, max 180000); a value outside that window is refused rather than clamped.',
     parameters: {
       type: "object",
       properties: {
@@ -125,7 +146,7 @@ export function apply(ctx) {
         timeout_ms: {
           type: "integer",
           description:
-            "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 300000 (five minutes).",
+            "Bound on the wait in milliseconds: 120000 is two minutes and the default. The window is 1000 to 180000 (three minutes); a value outside it is refused, so wait again rather than waiting longer.",
         },
       },
       required: ["job_id"],

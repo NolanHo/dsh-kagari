@@ -351,7 +351,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default, raised to 1000 at the floor, capped at 300000 (five minutes)."
+          "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default. The window is 1000 to 180000 (three minutes); a value outside it is refused, so wait again rather than waiting longer."
         }
       },
       "required": [

@@ -433,3 +433,13 @@
 - **两个踩过的坑**（都花钱买到）：
   1. profile 里 `session-persistence-index.root` 硬编码 `/root/.dsh/sessions-jsonl`。隔离实例照抄 profile 后，我造的测试会话直接写进了 owner 的生产会话库。已把这两条会话从生产库删除，并把隔离 profile 的三个存储路径改成 `/tmp/ptc-ab/<home>/…`。
   2. include 的 patch 行**整块替换 config**：先给 `agent-preset-registry` 写了一条只带 `selectedDefault` 的行，把必填的 `default` 抹掉，服务起不来，所有 preset 行跟着 pending——表现为「preset 明明注册了却不生效」。改配置时要么只留一条合并后的行，要么把必填字段一起写上。
+
+## 2026-11-27 09:20 job_wait 上限降到 3 分钟，越界直接拒绝（PR #110）
+
+- 起因（owner）：看到 `job_wait({ timeout_ms: 300000 })` 没被拦。查下来 300000 正是当时的上限（5 分钟），所以不是漏拦；但 owner 要的是 3 分钟，并且要求写错时**报错而不是静默压值**。
+- 改动：
+  1. `MAX_TIMEOUT_MS` 300_000 → **180_000**（3 分钟），默认仍是 120_000。
+  2. `resolveTimeout` 不再 `Math.min/Math.max` 静默夹取：非数字、低于 1000、高于 180000 各自抛错，消息里点名越了哪条线并给出窗口。静默压值的代价是调用方以为自己等了 5 分钟，实际只等了 3 分钟。
+  3. 提示词面同步：工具描述与 `timeout_ms` 参数说明改成「窗口 1000–180000，越界拒绝」；纪律文本 `job_wait caps at 300000ms` → `refuses anything outside 1000-180000ms`；机制文档补一段说明「想等更久就再调一次」。
+- 证据：354 pass / 0 fail（`resolveTimeout` 的用例改成边界断言：180000 允许、180001 与 9999999 拒绝、10 拒绝、NaN 与字符串拒绝；两条原本用 300000/600000 的用例改到新窗口内）；`check-repo` 7 gates；工具面基线同步（只有参数描述变化）。
+- 生效需重启 dsh-web。
