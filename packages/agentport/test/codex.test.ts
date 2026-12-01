@@ -97,6 +97,14 @@ describe("Codex item projection", () => {
     expect(
       codexToolEnd({ id: "m-2", type: "mcpToolCall", status: "failed", error: { code: "boom" } }),
     ).toMatchObject({ isError: true });
+    // A dynamic tool call starts like any other; without an end it would be
+    // closed as a synthetic error at turn end, reporting success as failure.
+    expect(
+      codexToolEnd({ id: "d-1", type: "dynamicToolCall", output: "done", success: true }),
+    ).toEqual({ kind: "tool_end", id: "d-1", output: "done", isError: false });
+    expect(
+      codexToolEnd({ id: "d-2", type: "dynamicToolCall", status: "failed", error: { code: "no" } }),
+    ).toMatchObject({ isError: true });
     expect(codexToolEnd({ id: "x", type: "agentMessage", text: "hi" })).toBeUndefined();
     expect(codexToolEnd({ type: "commandExecution", aggregatedOutput: "no id" })).toBeUndefined();
   });
