@@ -46,6 +46,8 @@ interface CodexSink {
   acknowledged: boolean;
   interruptSent?: string;
   idleTimer?: NodeJS.Timeout;
+  /** Latest counts from a `thread/tokenUsage/updated` notification, if any. */
+  reportedUsage?: { inputTokens: number; outputTokens: number; cacheReadTokens?: number };
 }
 
 interface LaunchedCodex {
@@ -456,8 +458,22 @@ export class CodexAdapter implements ExternalAdapter {
         this.#failTurn(sink, "failed", error, "error", { willRetry: false });
         return;
       }
+      case "thread/tokenUsage/updated": {
+        // Newer app-servers report counts as they change instead of only at the
+        // end of a turn. Keep the last one; `turn/completed` still wins when it
+        // carries its own, so a turn is never counted twice.
+        const reported = readUsage(params.tokenUsage ?? params.usage);
+        if (reported !== undefined) sink.reportedUsage = reported;
+        return;
+      }
       case "turn/completed": {
         const turn = isObject(params.turn) ? params.turn : undefined;
+        // Codex reports the turn's token counts on the same payload that ends
+        // it. Without this the child's session records no usage at all, and
+        // every codex-backed subagent shows "0 tok" in the list — a number that
+        // reads as "it did nothing" rather than "nobody measured".
+        const usage = readUsage(turn?.usage ?? params.usage) ?? sink.reportedUsage;
+        if (usage !== undefined) sink.queue.push({ kind: "usage", ...usage });
         const status =
           turn === undefined ? "completed" : (readString(turn, "status") ?? "completed");
         const turnError = turn === undefined ? undefined : turn.error;
@@ -961,6 +977,42 @@ function readString(value: JsonObject, key: string): string | undefined {
 function readNumber(value: JsonObject, key: string): number | undefined {
   const field = value[key];
   return typeof field === "number" && Number.isFinite(field) ? field : undefined;
+}
+
+/**
+ * Read a turn's token counts from Codex's `usage` payload.
+ *
+ * Codex reports `input_tokens` as the whole prompt, cached part included, while
+ * the session's usage buckets keep uncached input separate from cache reads. The
+ * subtraction happens here so the recorded number means the same thing it means
+ * for every other adapter.
+ * @param value - the `usage` object from `turn/completed`, if any.
+ * @returns normalized counts, or undefined when the payload carries none.
+ */
+function readUsage(
+  value: unknown,
+): { inputTokens: number; outputTokens: number; cacheReadTokens?: number } | undefined {
+  if (!isObject(value)) return undefined;
+  // `thread/tokenUsage/updated` nests the counts (`lastTurn`, `total`); a turn's
+  // own payload carries them flat. Prefer the last turn so a streamed report and
+  // a turn report describe the same span.
+  const nested = isObject(value.lastTurn)
+    ? value.lastTurn
+    : isObject(value.total)
+      ? value.total
+      : undefined;
+  if (nested !== undefined) return readUsage(nested);
+  const totalInput = readNumber(value, "input_tokens") ?? readNumber(value, "inputTokens");
+  const output = readNumber(value, "output_tokens") ?? readNumber(value, "outputTokens");
+  if (totalInput === undefined || output === undefined) return undefined;
+  const cached =
+    readNumber(value, "cached_input_tokens") ?? readNumber(value, "cachedInputTokens") ?? 0;
+  const cacheRead = Math.min(Math.max(cached, 0), Math.max(totalInput, 0));
+  return {
+    inputTokens: Math.max(totalInput - cacheRead, 0),
+    outputTokens: output,
+    ...(cacheRead === 0 ? {} : { cacheReadTokens: cacheRead }),
+  };
 }
 
 function readPermission(value: string | undefined): "allow" | "reject" {

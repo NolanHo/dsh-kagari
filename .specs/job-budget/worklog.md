@@ -443,3 +443,11 @@
   3. 提示词面同步：工具描述与 `timeout_ms` 参数说明改成「窗口 1000–180000，越界拒绝」；纪律文本 `job_wait caps at 300000ms` → `refuses anything outside 1000-180000ms`；机制文档补一段说明「想等更久就再调一次」。
 - 证据：354 pass / 0 fail（`resolveTimeout` 的用例改成边界断言：180000 允许、180001 与 9999999 拒绝、10 拒绝、NaN 与字符串拒绝；两条原本用 300000/600000 的用例改到新窗口内）；`check-repo` 7 gates；工具面基线同步（只有参数描述变化）。
 - 生效需重启 dsh-web。
+
+## 2026-11-27 10:05 codex 子会话不记 token 用量，列表里恒显示 0 tok（PR #112）
+
+- 现象（owner 截图）：子代理列表里 `review-2639-a2`/`agent-42` 显示 `0 tok`，`review-2639-b2`/`agent-43` 连时长都没有。
+- 定位：这两条 catalog 行是 `mode: "external"`，子会话日志里 `usage` 出现 **0 次**；查 adapter 发现 `omp.ts` 与 `claude.ts` 都会把产品的 usage 事件转成 `{kind:"usage"}`，**`codex.ts` 完全没有**——codex 子会话因此一个 token 都不记，客户端按 `tokenUsage` 投影渲染出 `0 tok`（0 读起来像「什么都没干」，其实是「没人测」）。
+- 改法：`turn/completed` 里读 `turn.usage`（codex 把整段 prompt 记成 `input_tokens`，缓存部分在 `cached_input_tokens`），拆成 `uncachedInputTokens = input - cached` 与 `cacheReadTokens`，与其它 adapter 的语义对齐；另外接住新版 app-server 的 `thread/tokenUsage/updated`（优先 `lastTurn`，退回 `total`），存在 sink 上，`turn/completed` 自带 usage 时以它为准，避免同一回合记两遍。
+- 证据：agentport 118 pass / 0 fail（新增 2 条：`turn/completed` 带 usage 时拆出 200 uncached + 1000 cache read；只有流式通知时回落到 500/12）；`tsc --noEmit` 干净。
+- 说明：已经跑完的历史子会话不会追溯补数——它们的日志里本来就没有 usage。重启后新起的 codex 子会话才有真实数字。
