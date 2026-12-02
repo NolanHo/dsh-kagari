@@ -462,17 +462,23 @@ test("list renders the adapter and the AgentPort activity kind", async () => {
   );
 });
 
-test("the list item schema carries the adapter and the activity kind", () => {
+test("the list item schema carries the adapter, phase, and activity kind", () => {
   const schema = harness().tools.get("list_agents").output.schema;
+  const listVariant = schema.oneOf.find((variant) => variant.type === "array");
   assert.equal(
-    schema.items.properties.adapter?.type,
+    listVariant.items.properties.adapter?.type,
     "string",
     "the item schema must accept an adapter",
   );
   assert.equal(
-    schema.items.properties.lastActivityKind?.type,
+    listVariant.items.properties.lastActivityKind?.type,
     "string",
     "the item schema must accept an activity kind",
+  );
+  assert.equal(
+    listVariant.items.properties.phase?.type,
+    "string",
+    "the item schema must accept a live phase",
   );
 });
 
@@ -656,4 +662,130 @@ test("list filters by status and carries the brief audit", async () => {
     running.map((entry) => entry.id),
     ["child-1"],
   );
+});
+
+test("list_agents({ agent }) returns live incremental progress deltas across checks", async () => {
+  const startedAt = Date.now() - 60_000;
+  let snap = {
+    turn: 1,
+    turnStartedAt: startedAt,
+    phase: "llm-wait",
+    phaseStartedAt: startedAt,
+    lastActivityAt: startedAt + 30_000,
+    lastActivityKind: "thinking",
+    textChars: 120,
+    reasoningChars: 400,
+    toolCallCount: 2,
+    toolErrorCount: 0,
+    eventCount: 5,
+    recentTools: [
+      {
+        id: "t1",
+        name: "read",
+        status: "ok",
+        startedAt: startedAt + 1_000,
+        finishedAt: startedAt + 2_000,
+      },
+      {
+        id: "t2",
+        name: "bash",
+        status: "ok",
+        startedAt: startedAt + 3_000,
+        finishedAt: startedAt + 4_000,
+      },
+    ],
+    textTail: "first chunk of analysis",
+    reasoningTail: "checking imports",
+    lastNote: { message: "Reconnecting... 1/10", at: startedAt + 25_000 },
+  };
+  const liveAgent = {
+    id: "child-codex",
+    status: "running",
+    options: { provider: "agentport", model: "gpt-6.1-sol" },
+    adapter: { id: "codex" },
+    liveProgress: () => snap,
+  };
+  const h = harness({
+    children: [
+      {
+        id: "child-codex",
+        name: "reviewer-1",
+        mode: "external",
+        source: "external",
+        adapter: "codex",
+        label: "reviewer",
+      },
+    ],
+    agents: {
+      get: (id) => (id === "child-codex" ? liveAgent : undefined),
+    },
+  });
+  const list = h.tools.get("list_agents");
+
+  // First check by child name
+  const first = await list.execute({ agent: "reviewer-1" }, exec());
+  assert.equal(first.kind, "inspection");
+  assert.equal(first.id, "child-codex");
+  assert.equal(first.carrier, "agentport:codex");
+  assert.equal(first.phase, "llm-wait");
+  assert.equal(first.firstCheck, true);
+  assert.equal(first.delta.textChars, 120);
+  assert.equal(first.delta.toolCalls, 2);
+  assert.equal(first.lastNote.message, "Reconnecting... 1/10");
+  const rendered1 = list.output.render({ agent: "reviewer-1" }, first)[0].text;
+  assert.match(
+    rendered1,
+    /totals since turn start: \+120 text chars, \+400 reasoning chars, \+2 tool calls/,
+  );
+  assert.match(rendered1, /Reconnecting\.\.\. 1\/10/);
+
+  // Second check after more work -> exact incremental delta
+  snap = {
+    ...snap,
+    phase: "tool:edit",
+    textChars: 145,
+    reasoningChars: 450,
+    toolCallCount: 3,
+    eventCount: 8,
+    textTail: "first chunk of analysis\npatched line 42",
+    recentTools: [
+      ...snap.recentTools,
+      { id: "t3", name: "edit", status: "running", startedAt: Date.now() - 1_000 },
+    ],
+  };
+  const second = await list.execute({ agent: "reviewer-1" }, exec());
+  assert.equal(second.firstCheck, false);
+  assert.equal(second.phase, "tool:edit");
+  assert.equal(second.delta.textChars, 25);
+  assert.equal(second.delta.reasoningChars, 50);
+  assert.equal(second.delta.toolCalls, 1);
+  assert.match(second.newText, /patched line 42/);
+  const rendered2 = list.output.render({ agent: "reviewer-1" }, second)[0].text;
+  assert.match(rendered2, /delta since last check/);
+  assert.match(rendered2, /\+25 text chars, \+50 reasoning chars, \+1 tool calls/);
+
+  // Third check with zero new progress -> delta = 0
+  const third = await list.execute({ agent: "reviewer-1" }, exec());
+  assert.equal(third.delta.textChars, 0);
+  assert.equal(third.delta.toolCalls, 0);
+});
+
+test("list_agents({ agent }) falls back to durable session tail for settled children", async () => {
+  const h = harness({
+    children: [{ id: "child-done", mode: "continuable", label: "scout" }],
+    agents: { get: () => undefined },
+    events: [
+      {
+        type: "assistant/message",
+        data: { message: { content: [{ type: "text", text: "final findings summary" }] } },
+      },
+    ],
+  });
+  const list = h.tools.get("list_agents");
+  const info = await list.execute({ agent: "child-done" }, exec());
+  assert.equal(info.kind, "inspection");
+  assert.equal(info.status, "inactive");
+  assert.equal(info.settled, true);
+  assert.equal(info.textTail, "final findings summary");
+  assert.match(list.output.render({ agent: "child-done" }, info)[0].text, /final findings summary/);
 });

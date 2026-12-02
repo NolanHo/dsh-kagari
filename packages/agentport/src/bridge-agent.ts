@@ -31,6 +31,8 @@ import { DEFAULT_TURN_WATCHDOG_MS } from "./config.ts";
 import { isAgentPortError } from "./error.ts";
 import { AgentPortInbox } from "./inbox.ts";
 import type {
+  AgentPortLiveProgress,
+  AgentPortLiveToolEntry,
   AgentPortTerminalFact,
   ExternalAdapter,
   ExternalEvent,
@@ -90,6 +92,28 @@ const UNSETTLED_TOOL_OUTPUT = "The tool call reported no result before the turn 
  */
 const ACTIVITY_INTERVAL_MS = 10_000;
 
+interface MutableLiveProgress {
+  turn: number;
+  turnStartedAt: number;
+  phase: string;
+  phaseStartedAt: number;
+  lastActivityAt: number;
+  lastActivityKind?: "text" | "thinking" | "tool";
+  textChars: number;
+  reasoningChars: number;
+  toolCallCount: number;
+  toolErrorCount: number;
+  eventCount: number;
+  activeTools: Map<string, AgentPortLiveToolEntry>;
+  recentTools: AgentPortLiveToolEntry[];
+  textTail: string;
+  reasoningTail: string;
+  lastNote?: { readonly message: string; readonly at: number };
+}
+
+const LIVE_TAIL_CHARS = 4_000;
+const LIVE_RECENT_TOOLS = 10;
+
 /** Turn-end statuses that mean the product finished the turn successfully. */
 const COMPLETED_TURN_END: Record<string, true> = { completed: true, end_turn: true };
 
@@ -117,6 +141,7 @@ export class BridgeAgent implements Agent {
   #activity: Promise<void> = Promise.resolve();
   #lastActivityAt: number | undefined;
   #lastActivityKind: "text" | "thinking" | "tool" | undefined;
+  #liveProgress: MutableLiveProgress | undefined;
   #active: AbortController | undefined;
   #maintenance: Maintenance | undefined;
   #driver: Driver | undefined;
@@ -258,6 +283,33 @@ export class BridgeAgent implements Agent {
    */
   lastActivityKind(): "text" | "thinking" | "tool" | undefined {
     return this.#lastActivityKind;
+  }
+
+  /**
+   * Snapshot of in-flight progress for the currently open turn, or `undefined`
+   * when idle. Lets parents and watchdogs inspect live phase, counters, tool
+   * timeline, and recent output before turn settlement flushes the session log.
+   */
+  liveProgress(): AgentPortLiveProgress | undefined {
+    const p = this.#liveProgress;
+    if (p === undefined) return undefined;
+    return {
+      turn: p.turn,
+      turnStartedAt: p.turnStartedAt,
+      phase: p.phase,
+      phaseStartedAt: p.phaseStartedAt,
+      lastActivityAt: p.lastActivityAt,
+      ...(p.lastActivityKind === undefined ? {} : { lastActivityKind: p.lastActivityKind }),
+      textChars: p.textChars,
+      reasoningChars: p.reasoningChars,
+      toolCallCount: p.toolCallCount,
+      toolErrorCount: p.toolErrorCount,
+      eventCount: p.eventCount,
+      recentTools: p.recentTools.map((tool) => ({ ...tool })),
+      textTail: p.textTail,
+      reasoningTail: p.reasoningTail,
+      ...(p.lastNote === undefined ? {} : { lastNote: p.lastNote }),
+    };
   }
 
   terminalFact(): AgentPortTerminalFact | undefined {
@@ -431,6 +483,30 @@ export class BridgeAgent implements Agent {
     let failure: LlmFailure | undefined;
     let thrown: unknown;
 
+    const turnStartedAt = Date.now();
+    const progress: MutableLiveProgress = {
+      turn,
+      turnStartedAt,
+      phase: "llm-wait",
+      phaseStartedAt: turnStartedAt,
+      lastActivityAt: turnStartedAt,
+      textChars: 0,
+      reasoningChars: 0,
+      toolCallCount: 0,
+      toolErrorCount: 0,
+      eventCount: 0,
+      activeTools: new Map(),
+      recentTools: [],
+      textTail: "",
+      reasoningTail: "",
+    };
+    this.#liveProgress = progress;
+    const setPhase = (nextPhase: string, at: number): void => {
+      if (progress.phase === nextPhase) return;
+      progress.phase = nextPhase;
+      progress.phaseStartedAt = at;
+    };
+
     const watchdog = armTurnWatchdog(this.#turnWatchdogMs);
     this.#turnWatchdog = watchdog;
 
@@ -448,11 +524,18 @@ export class BridgeAgent implements Agent {
         watchdog,
       )) {
         if (controller.signal.aborted) break;
+        const now = Date.now();
         switch (event.kind) {
           case "text_delta": {
             text += event.text;
             const index = ensureBlock("text", "text");
             stream.chunk({ type: "text-delta", index, text: event.text });
+            progress.textChars += event.text.length;
+            progress.textTail = (progress.textTail + event.text).slice(-LIVE_TAIL_CHARS);
+            progress.eventCount += 1;
+            progress.lastActivityAt = now;
+            progress.lastActivityKind = "text";
+            setPhase("llm-stream", now);
             this.#recordActivity(active, "text");
             break;
           }
@@ -460,6 +543,12 @@ export class BridgeAgent implements Agent {
             reasoning += event.text;
             const index = ensureBlock("reasoning", "reasoning");
             stream.chunk({ type: "reasoning-delta", index, text: event.text });
+            progress.reasoningChars += event.text.length;
+            progress.reasoningTail = (progress.reasoningTail + event.text).slice(-LIVE_TAIL_CHARS);
+            progress.eventCount += 1;
+            progress.lastActivityAt = now;
+            progress.lastActivityKind = "thinking";
+            setPhase("llm-stream", now);
             this.#recordActivity(active, "thinking");
             break;
           }
@@ -478,17 +567,56 @@ export class BridgeAgent implements Agent {
               name: event.name,
               argumentsDelta: args,
             });
+            const entry: AgentPortLiveToolEntry = {
+              id: event.id,
+              name: event.name,
+              status: "running",
+              startedAt: now,
+            };
+            progress.activeTools.set(event.id, entry);
+            progress.recentTools.push(entry);
+            if (progress.recentTools.length > LIVE_RECENT_TOOLS) {
+              progress.recentTools.splice(0, progress.recentTools.length - LIVE_RECENT_TOOLS);
+            }
+            progress.toolCallCount += 1;
+            progress.eventCount += 1;
+            progress.lastActivityAt = now;
+            progress.lastActivityKind = "tool";
+            setPhase(`tool:${event.name}`, now);
             this.#recordActivity(active, "tool");
             break;
           }
           case "tool_update":
+            progress.eventCount += 1;
+            progress.lastActivityAt = now;
+            progress.lastActivityKind = "tool";
             this.#recordActivity(active, "tool");
             break;
           case "tool_end": {
             toolResults.set(event.id, { output: event.output, isError: event.isError });
+            progress.activeTools.delete(event.id);
+            if (event.isError) progress.toolErrorCount += 1;
+            const idx = progress.recentTools.findIndex((item) => item.id === event.id);
+            if (idx >= 0) {
+              const prev = progress.recentTools[idx]!;
+              progress.recentTools[idx] = {
+                ...prev,
+                status: event.isError ? "error" : "ok",
+                finishedAt: now,
+              };
+            }
+            progress.eventCount += 1;
+            progress.lastActivityAt = now;
+            progress.lastActivityKind = "tool";
+            const remaining = [...progress.activeTools.values()].at(-1);
+            setPhase(remaining === undefined ? "llm-wait" : `tool:${remaining.name}`, now);
             this.#recordActivity(active, "tool");
             break;
           }
+          case "status_note":
+            progress.lastNote = { message: event.message, at: now };
+            progress.eventCount += 1;
+            break;
           case "usage":
             usage = {
               inputTokens: event.inputTokens,
@@ -539,6 +667,7 @@ export class BridgeAgent implements Agent {
     } finally {
       watchdog.disarm();
       if (this.#turnWatchdog === watchdog) this.#turnWatchdog = undefined;
+      if (this.#liveProgress === progress) this.#liveProgress = undefined;
       const wasAborted = controller.signal.aborted;
       if (this.#active === controller) this.#active = undefined;
       if (!wasAborted && (thrown !== undefined || failure !== undefined)) {

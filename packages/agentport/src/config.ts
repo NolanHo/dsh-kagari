@@ -50,12 +50,14 @@ export interface Config {
 }
 
 /**
- * Default silence a child turn tolerates before it ends itself. It matches the
- * Codex adapter's inactivity default so a healthy Codex turn keeps its existing
- * deadline; unlike that adapter-side timer, this one sits in `BridgeAgent` and
- * needs no adapter cooperation to fire.
+ * Default silence a child turn tolerates before `BridgeAgent` ends it itself.
+ * Disabled (`0`) by default: external runtimes such as Codex can spend long
+ * intervals silently reasoning without emitting chunks, and real failures are
+ * surfaced by the adapter's own error/exit events while KAGARI's phase-aware
+ * monitor handles `llm-stream` freezes and 10m parent check-in reminders.
+ * Operators may still opt in to a hard turn ceiling via `turnWatchdogMs > 0`.
  */
-export const DEFAULT_TURN_WATCHDOG_MS = 900_000;
+export const DEFAULT_TURN_WATCHDOG_MS = 0;
 
 export const Config: z<Config> = z.object({
   idleTimeoutMs: z.number().default(600_000),

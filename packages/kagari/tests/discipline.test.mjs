@@ -158,12 +158,15 @@ test("states the wait caps before the model asks", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
   assert.match(text, /Wait limits:/i);
-  assert.match(text, /`job_output\(wait: true\)` caps at 60000ms/i);
+  assert.match(text, /`job_output` waits \(`wait: true` or `match`\) default to 120000ms/i);
+  assert.match(text, /refuse anything outside 1000-180000ms/i);
   assert.match(text, /`wait_agent` defaults to 300000ms/i);
   assert.match(text, /caps at 600000ms/i);
   assert.match(text, /end the turn and let the notice open your next one/i);
-  assert.match(text, /`job_wait` refuses anything outside 1000-180000ms/i);
-  assert.match(text, /Wait on a condition with `job_wait`, never with a shell loop/i);
+  assert.match(
+    text,
+    /Wait on a condition with `job_output\(\{ job_id, match \}\)`, never with a shell loop/i,
+  );
   assert.doesNotMatch(text, /10-minute timeout/i);
 });
 
@@ -192,4 +195,35 @@ test("states the fixed foreground budget and its two consequences", () => {
   assert.match(text, /Do not wrap commands in `timeout`/);
   assert.doesNotMatch(text, /promotion warning is a fallback/);
   assert.doesNotMatch(text, /Raise the limit on purpose/);
+});
+
+test("tiers discipline output for root, coordinator, and worker sessions", () => {
+  resetWaitByDefault();
+  const worker = disciplineText(true, true, { tier: "worker" });
+  const coordinator = disciplineText(true, true, { tier: "coordinator" });
+  const root = disciplineText(true, true, { tier: "root" });
+
+  assert.match(worker, /## Work discipline/);
+  assert.match(worker, /## Background work/);
+  assert.match(worker, /## Tool use/);
+  assert.match(worker, /Escalate before guessing/);
+  for (const leadOnly of [
+    /## Delegation brief/,
+    /## Complex review/,
+    /## Session reuse/,
+    /## Parallelism/,
+    /## Team coordination/,
+  ]) {
+    assert.doesNotMatch(worker, leadOnly);
+    assert.match(coordinator, leadOnly);
+    assert.match(root, leadOnly);
+  }
+
+  const enabled = teamSection(true);
+  const workerContext = {
+    agent: { id: "child-1", session: { header: { parentSession: "root-1", delegationDepth: 1 } } },
+    toolSet: { view: () => new Map([["bash", {}]]) },
+  };
+  assert.doesNotMatch(enabled.text(workerContext), /## Team coordination/);
+  assert.doesNotMatch(enabled.text(workerContext), /## Parallelism/);
 });

@@ -128,7 +128,7 @@ const DEFAULT_RULES = [
     policy: "held",
     reason:
       "a long timeout wrapper around a poll loop cannot see its producer die; " +
-      "start the work as a background job and wait on it with job_wait",
+      "start the work as a background job and wait on it with job_output({ job_id, match })",
   },
   {
     id: "pipe-to-shell",
@@ -357,7 +357,11 @@ export function apply(ctx, config = {}) {
           if (exec.name !== "bash" && exec.name !== "pwsh") return next();
           const command = exec.arguments?.command;
           if (typeof command !== "string" || command === "") return next();
-          const rule = compiled.find((candidate) => matches(candidate, command));
+          const remoteHost = typeof exec.arguments?.host === "string" && exec.arguments.host !== "";
+          const rule = compiled.find((candidate) => {
+            if (remoteHost && candidate.id === "detached-process") return false;
+            return matches(candidate, command);
+          });
           if (rule === undefined) return next();
 
           if (rule.policy === "forbidden") {

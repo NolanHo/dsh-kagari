@@ -634,7 +634,7 @@ test("injects the compact mobile goal strip", async () => {
   assert.match(style.textContent, /data-expanded="false"\] \.dbg-objectiveText\{display:none\}/);
 });
 
-test("decorates job_output with the default one-minute limit", async () => {
+test("decorates job_output with the default two-minute limit", async () => {
   const { document, sessions, tool } = fakeJobRow({ timeout: undefined });
   const { spec } = await loadClient({
     document,
@@ -653,7 +653,7 @@ test("decorates job_output with the default one-minute limit", async () => {
   const timer = header.children.find(
     (child) => child.getAttribute("data-kagari-wait-timer") !== null,
   );
-  assert.match(timer.textContent, /^00:42 \/ 01:00$/);
+  assert.match(timer.textContent, /^00:42 \/ 02:00$/);
 });
 test("decorates job_output with elapsed and the explicit limit", async () => {
   const { document, sessions, tool } = fakeJobRow({ timeout: 60_000 });

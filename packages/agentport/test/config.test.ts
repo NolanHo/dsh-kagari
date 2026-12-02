@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { Config, adapterEnabled, resolveProviderOptions } from "../src/config.ts";
+import {
+  Config,
+  DEFAULT_TURN_WATCHDOG_MS,
+  adapterEnabled,
+  resolveProviderOptions,
+} from "../src/config.ts";
 
 describe("adapter enablement", () => {
   it("enables OMP by default and keeps Codex/Claude opt-in", () => {
@@ -37,5 +42,11 @@ describe("adapter enablement", () => {
     expect(adapterEnabled("codex", config)).toBe(true);
     expect(adapterEnabled("claude", config)).toBe(false);
     expect(config.defaultAdapter).toBe("codex");
+  });
+
+  it("disables silence-based turn watchdog by default while allowing explicit opt-in", () => {
+    expect(DEFAULT_TURN_WATCHDOG_MS).toBe(0);
+    expect(Config({} as never).turnWatchdogMs).toBe(0);
+    expect(Config({ turnWatchdogMs: 120_000 } as never).turnWatchdogMs).toBe(120_000);
   });
 });

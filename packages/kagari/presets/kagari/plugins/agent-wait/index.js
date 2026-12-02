@@ -18,6 +18,7 @@
  * `unconfirmed` state. Apache-2.0; see NOTICE.
  */
 
+import { markChildChecked } from "../lib/child-progress.js";
 import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.js";
 import {
   clearChildStarted,
@@ -560,22 +561,25 @@ export function apply(ctx) {
         return outcomes.size > 0;
       };
 
-      const build = (timedOut, inboxArrived = false) => ({
-        timedOut,
-        ...(inboxArrived ? { inboxArrived: true } : {}),
-        results: targets
-          .filter((target) => outcomes.has(target.id))
-          .map((target) => {
-            const fact = outcomes.get(target.id);
-            return {
-              id: target.id,
-              ref: target.ref,
-              state: fact.state,
-              ...(fact.stopReason === undefined ? {} : { stopReason: fact.stopReason }),
-              ...(fact.detail === undefined ? {} : { detail: fact.detail }),
-            };
-          }),
-      });
+      const build = (timedOut, inboxArrived = false) => {
+        for (const target of targets) markChildChecked(ctx, caller.id, target.id);
+        return {
+          timedOut,
+          ...(inboxArrived ? { inboxArrived: true } : {}),
+          results: targets
+            .filter((target) => outcomes.has(target.id))
+            .map((target) => {
+              const fact = outcomes.get(target.id);
+              return {
+                id: target.id,
+                ref: target.ref,
+                state: fact.state,
+                ...(fact.stopReason === undefined ? {} : { stopReason: fact.stopReason }),
+                ...(fact.detail === undefined ? {} : { detail: fact.detail }),
+              };
+            }),
+        };
+      };
 
       if (await decide()) return build(false);
       // If new next-step input arrived while we were scanning, surface it now.
