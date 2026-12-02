@@ -60,6 +60,9 @@ export const START_GRACE_MS = 30_000;
 /** Re-evaluation period while waiting; lifecycle events usually wake it sooner. */
 const POLL_MS = 500;
 
+/** Longest reason a status line carries before it is cut; a log line, not a report. */
+const DETAIL_CHARS = 240;
+
 /** Status words the tool reports, plus two internal "keep waiting" states. */
 const DONE = "done";
 const NOT_STARTED = "not_started";
@@ -113,11 +116,13 @@ export async function foldTurns(handle) {
   const own = events.slice(inherited);
   const queue = { "next-turn": 0, "next-step": 0 };
   let lastTurnEnd = -1;
+  let lastReason;
   for (let index = 0; index < own.length; index += 1) {
     const event = own[index];
     const seq = typeof event?.seq === "number" ? event.seq : index;
     if (event?.type === "turn/end") {
       lastTurnEnd = seq;
+      lastReason = event.data?.reason;
       continue;
     }
     if (event?.type !== "agent/inbox/spliced") continue;
@@ -128,7 +133,45 @@ export async function foldTurns(handle) {
     if (inserted > 0) queue[target] += inserted;
     if (removed > 0) queue[target] = Math.max(0, queue[target] - removed);
   }
-  return { pending: queue["next-turn"] + queue["next-step"] > 0, lastTurnEnd };
+  return { pending: queue["next-turn"] + queue["next-step"] > 0, lastTurnEnd, lastReason };
+}
+
+/**
+ * Say why a child's last turn ended, in one short line.
+ *
+ * The settlement notice only ever says "failed before it finished": the reason
+ * lives in the child's own log. A parent deciding whether to retry, escalate, or
+ * fix something needs that reason, so it travels on the status line instead.
+ * @param {unknown} reason - the `turn/end` reason object.
+ * @returns {string | undefined} one line, or undefined when there is nothing to add.
+ */
+export function describeReason(reason) {
+  if (reason === null || typeof reason !== "object") return undefined;
+  const kind = typeof reason.kind === "string" ? reason.kind : undefined;
+  if (kind === "error") {
+    const message = reason.error?.message;
+    if (typeof message !== "string" || message.trim() === "") return "failed with no message";
+    return firstLine(message);
+  }
+  if (kind === "aborted") {
+    const why = reason.reason?.kind;
+    return typeof why === "string" ? `aborted: ${why}` : "aborted";
+  }
+  return undefined;
+}
+
+/**
+ * Collapse a multi-line error into the one line a status row can carry.
+ * @param {string} text - the raw message.
+ * @returns {string} first non-empty line, capped at {@link DETAIL_CHARS}.
+ */
+function firstLine(text) {
+  const line =
+    text
+      .split("\n")
+      .map((part) => part.trim())
+      .find((part) => part !== "") ?? text.trim();
+  return line.length > DETAIL_CHARS ? `${line.slice(0, DETAIL_CHARS - 1)}…` : line;
 }
 
 /**
@@ -248,6 +291,16 @@ export function apply(ctx) {
    * @returns {Promise<{state: string, stopReason?: string}>} `running`, `pending`
    *   and `awaiting` mean "keep waiting".
    */
+  /**
+   * The one-line reason a child's last turn ended, when it did not simply finish.
+   * @param {{lastReason?: unknown}} turns - folded turn account.
+   * @returns {{detail?: string}} a spreadable fragment so callers stay terse.
+   */
+  const detailOf = (turns) => {
+    const line = describeReason(turns?.lastReason);
+    return line === undefined ? {} : { detail: line };
+  };
+
   async function evaluate(id, signal, entries) {
     if (statusOf(id, entries) === "running") return { state: "running" };
     const end = settled.get(id);
@@ -261,7 +314,11 @@ export function apply(ctx) {
       if (turns !== undefined) {
         return turns.pending
           ? { state: "pending" }
-          : { state: DONE, stopReason: end.stopReason ?? "completed" };
+          : {
+              state: DONE,
+              stopReason: end.stopReason ?? "completed",
+              ...detailOf(turns),
+            };
       }
       // An external child may have no readable local Session; a native one must.
       return end.local === false
@@ -312,17 +369,22 @@ export function apply(ctx) {
                 ref: { type: "string" },
                 state: { type: "string" },
                 stopReason: { type: "string" },
+                detail: { type: "string" },
               },
             },
           },
         },
       },
       render: (_args, value) => {
-        const lines = (value.results ?? []).map((entry) =>
-          entry.stopReason === undefined
-            ? `- ${entry.ref}: ${entry.state}`
-            : `- ${entry.ref}: ${entry.state} (${entry.stopReason})`,
-        );
+        const lines = (value.results ?? []).map((entry) => {
+          const status =
+            entry.stopReason === undefined
+              ? `- ${entry.ref}: ${entry.state}`
+              : `- ${entry.ref}: ${entry.state} (${entry.stopReason})`;
+          // 中文：失败原因放在状态行里。结算通知只说「failed before it finished」，
+          // 原因只存在子会话自己的日志里 —— 父会话要据此决定重试还是升级。
+          return entry.detail === undefined ? status : `${status} — ${entry.detail}`;
+        });
         const head = value.timedOut
           ? "wait_agent: timed out; these children are still running."
           : "wait_agent: ready.";
@@ -419,6 +481,7 @@ export function apply(ctx) {
               ref: target.ref,
               state: fact.state,
               ...(fact.stopReason === undefined ? {} : { stopReason: fact.stopReason }),
+              ...(fact.detail === undefined ? {} : { detail: fact.detail }),
             };
           }),
       });

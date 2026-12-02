@@ -1115,17 +1115,15 @@ test("an explicit provider still overrides the model's default", async () => {
       modelRoutes: { "group/gpt-6.1-sol": { provider: "magpie" } },
     },
   });
-  const out = await h.tools
-    .get("subagent")
-    .execute(
-      {
-        prompt: "task",
-        model: "group/gpt-6.1-sol",
-        provider: "agentport:codex",
-        reasoning_effort: "low",
-      },
-      exec(),
-    );
+  const out = await h.tools.get("subagent").execute(
+    {
+      prompt: "task",
+      model: "group/gpt-6.1-sol",
+      provider: "agentport:codex",
+      reasoning_effort: "low",
+    },
+    exec(),
+  );
   assert.equal(out.external, true);
   assert.equal(out.reasoningEffort, "low");
 });

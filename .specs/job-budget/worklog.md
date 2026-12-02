@@ -474,3 +474,13 @@
 - 同时修正测试：原先断言 `out.provider === undefined`（「宿主自己的默认路由」）是错的假设，改成断言 provider 落到默认值；新增两条覆盖「显式外部 provider 对原生族仍生效」「modelRoutes 可以把模型指到别的后端」。
 - 证据：354 pass / 0 fail；`check-repo` 7 gates。重建 `packages/agentport/lib` 后，隔离实例上 codex 子会话已能记到 usage（16676 in / 5 out / 5504 cache read）。
 - 教训（也写进记忆）：**改了 `packages/*` 的 src 一定要重建 lib**——profile 链接的是 `lib/`，我前面几轮的「测试通过」只覆盖了 src，隔离实例跑的还是旧构建。
+
+## 2026-12-01 13:40 审查默认改用 gpt-6-astra；wait_agent 状态行带失败原因（PR #118）
+
+- 背景：gpt-6.1-sol 的网关上游（mint-alpha）连续三次拒绝/挂死，两次会诊都只在结算通知里拿到「failed before it finished」，原因（502 / 401）留在子会话自己的 `turn/end` 里，父会话拿不到。
+- A（默认模型）：`agent.cordis.yml` 的 persona 行、reviewer/consult 两个角色描述、`modelRoutes` 都改成 `group/gpt-6-astra`（网关实测 2–4s 可用；`gpt-6.1-sol` 在 owner 修复上游后已恢复，届时改回只需一行）。纪律与 plan 插件里出现的示例模型名同步。
+- B（失败可诊断）：`wait_agent` 现在读子会话日志里最后一条 `turn/end` 的 reason，失败/中断时在状态行尾追加一行原因：
+  `- child-1: done (error) — agentport: mint-alpha: Upstream access forbidden (502)`。
+  实现：`foldTurns` 多返回 `lastReason`，新增 `describeReason()`（error → 首行，截 240 字符；aborted → `aborted: user`；completed → 不带），结果新增可选 `detail` 字段，渲染与卡片一致。
+- 边界：外部子会话若没有可读本地日志（`end.local === false`），仍然只有 stopReason，没有 detail——这一点没有假装。
+- 证据：357 pass / 0 fail（新增 3 条：error 带原因、completed 不带、aborted 说明是谁停的）；`check-repo` 7 gates；工具面基线只加 `detail` 一个字段。生效需重启 dsh-web。
