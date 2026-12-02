@@ -608,7 +608,7 @@
       "properties": {
         "agent": {
           "type": "string",
-          "description": "Direct child session id, or the literal \"parent\" to address this session's own parent (a running child may message its parent)."
+          "description": "Direct child name from `list_agents`, durable session id, or the literal \"parent\" to address this session's own parent (a running child may message its parent)."
         },
         "message": {
           "type": "string",
@@ -731,7 +731,7 @@
         },
         "provider": {
           "type": "string",
-          "description": "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends. Required unless the role pins one; a role's provider cannot be overridden."
+          "description": "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends."
         },
         "model": {
           "type": "string",
@@ -838,7 +838,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 600000 (ten minutes). A child that needs longer does not need a longer wait — end the turn, and its settlement notice opens your next one. Omit for the default."
+          "description": "Shared wait window in milliseconds: default 300000 (5m), accepted range 10000–600000 (10s–10m). Values outside this range are refused rather than clamped. Omit for the default."
         }
       },
       "required": ["agent"]
@@ -849,6 +849,9 @@
       "required": ["timedOut"],
       "properties": {
         "timedOut": {
+          "type": "boolean"
+        },
+        "inboxArrived": {
           "type": "boolean"
         },
         "results": {

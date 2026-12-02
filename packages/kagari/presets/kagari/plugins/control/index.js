@@ -9,7 +9,7 @@
 import { peekActivity, rowActivity, usageBrief } from "../lib/activity.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
 import { readChildName } from "../lib/name.js";
-import { childStatus, directChildren } from "../lib/subagents.js";
+import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.js";
 
 export const name = "kagari-control";
 
@@ -160,14 +160,16 @@ export function apply(ctx) {
     withAdjacentMarker({
       name: "send_message",
       description:
-        "Send a message to a session by id. A working session receives it at its next step; an idle session starts a new turn. Returns delivery confirmation, not the answer.",
+        // 中文：支持按直接子代理名称（list_agents 的 name）、durable session id
+        // 或字面量 "parent" 发消息；运行中目标在下一步消费，空闲目标开新一轮。
+        "Send a message to a session by name or id. A working session receives it at its next step; an idle session starts a new turn. Returns delivery confirmation, not the answer.",
       parameters: {
         type: "object",
         properties: {
           agent: {
             type: "string",
             description:
-              'Direct child session id, or the literal "parent" to address this session\'s own parent (a running child may message its parent).',
+              'Direct child name from `list_agents`, durable session id, or the literal "parent" to address this session\'s own parent (a running child may message its parent).',
           },
           message: { type: "string", description: "Message to deliver." },
         },
@@ -203,6 +205,17 @@ export function apply(ctx) {
             throw new Error("send_message: this session has no parent to address");
           }
           targetId = parentId;
+        } else {
+          // Resolve direct-child names consistently with `wait_agent` and
+          // `interrupt_agent`; fall back to the raw value for non-direct tree
+          // targets or raw session ids that `ctx.subagents.sendMessage` authorizes.
+          try {
+            const entries = await directChildren(ctx, sender.id, exec.signal);
+            const resolved = await resolveChildRef(ctx, sender, targetId, entries, exec.signal);
+            if (resolved !== undefined) targetId = resolved;
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("ambiguous child")) throw error;
+          }
         }
         const messageId = await ctx.subagents.sendMessage(
           sender,

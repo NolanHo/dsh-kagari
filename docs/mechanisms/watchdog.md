@@ -16,24 +16,22 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 
 ## Policy
 
-| Policy     | 触发                                   | 默认                                           |
-| ---------- | -------------------------------------- | ---------------------------------------------- |
-| `job`      | job 输出/静默/超时/未关注              | 180 秒静默、10 分钟 overdue、10 分钟 attention |
-| `subagent` | parent turn end + direct child running | 60 秒 grace，每个 idle epoch 一条提醒          |
-| `progress` | 长时间 child                           | first/interval/quiet 都不超过 10 分钟          |
-| `stalled`  | 同一 open turn 长时间无 session record | 15 分钟静默，cancel 后 60 秒未结束再报一次     |
-| `monitor`  | 显式 scheduler 请求                    | 最小 60 秒，可超过 10 分钟                     |
+| Policy    | 触发                                                             | 默认                                       |
+| --------- | ---------------------------------------------------------------- | ------------------------------------------ |
+| `job`     | job 静默 / 超期（仅真实输出与 `job_output`/`job_wait` 重置静默） | 180 秒静默、10 分钟 deadline               |
+| `stalled` | 同一 open turn 长时间无 session record                           | 15 分钟静默，cancel 后 60 秒未结束再报一次 |
+| `monitor` | 显式 scheduler 请求                                              | 最小 60 秒，可超过 10 分钟                 |
 
-`job` 与 `stalled` 挂在 `kagari-watchdog` preset row 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`subagent` 提醒与 `progress` 心跳已于 2026-11-19 删除：回合守卫让父会话带着在途子代理收不了工，结算 notice 又是唯一的内容通道，第二套观察器只会重复宿主已交付的东西。`monitor` 仍是显式 scheduler-backed 路径；模型没有独立 watchdog 工具，需要声明 job 预期时用 `bash expect`，需要显式周期 push 时用 `schedule_*`。
+`job` 与 `stalled` 挂在 `kagari-watchdog` preset row 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`subagent` 提醒与 `progress` 心跳已删除；模型没有独立 watchdog 工具，需要显式周期 push 时用 `schedule_*`。
 
 ## job 的两个事实
 
 每个 job 在注册时就拿到 policy（模型不用 opt-in），观察器 15 秒一跳，**只报两种事实，各一次**，直到条件变化：
 
-| 触发       | 条件                              | 默认                           | 说明                       |
-| ---------- | --------------------------------- | ------------------------------ | -------------------------- |
-| `deadline` | `now - startedAt >= durationMs`   | 600 秒（`bash expect` 可声明） | 超出预期时长：去读或去杀   |
-| `silent`   | `now - lastActivityAt >= quietMs` | 180 秒                         | 生产者不再说话：去读或去杀 |
+| 触发       | 条件                              | 默认   | 说明                       |
+| ---------- | --------------------------------- | ------ | -------------------------- |
+| `deadline` | `now - startedAt >= durationMs`   | 600 秒 | 超出预期时长：去读或去杀   |
+| `silent`   | `now - lastActivityAt >= quietMs` | 180 秒 | 生产者不再说话：去读或去杀 |
 
 没有周期性提醒，也**不报结果**。理由来自两个外部产品的做法：
 
@@ -68,8 +66,7 @@ wake budget（默认 5）用完之后的处理值得单独说：**不排队，�
 
 Job 和 subagent 的通知间隔不能超过 10 分钟。这是对“忘记后台任务”的明确边界，只约束这两个 policy 的短窗口提醒：
 
-- job：90 秒 stalled、10 分钟 overdue、10 分钟 attention；
-- subagent：60 秒 turn-end 提醒、progress 最长 10 分钟；
+- job：180 秒 silent、10 分钟 deadline；
 - monitor：显式 scheduler 请求的长观察，最小 60 秒，不受 10 分钟限制。
 
 `stalled` 是这个上限的唯一例外，因为它观察的正是“长时间没有动静”的 turn：默认 15 分钟静默才触发，`stallMs` 可配置，`stallMs: 0` 关闭该 policy。它只做三件事——发现停滞、发出与合作式 cancel 相同的那次尝试、把事实如实讲给 parent 一次；turn 是否真的结束取决于 host 是否响应取消，它也从不代写 `turn/end`。策略本体见 [`packages/kagari/presets/kagari/plugins/watchdog/stalled.js`](../../packages/kagari/presets/kagari/plugins/watchdog/stalled.js)。

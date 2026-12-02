@@ -242,5 +242,40 @@ test("an adopted run is addressable from job_input by its job id", async () => {
   const h = harness({ service, registry });
   await h.step({ id: "agent-1" });
   const { runOf } = await import("../presets/kagari/plugins/lib/pty-runs.js");
-  assert.deepEqual(runOf("job-1"), { runId: "run-pty-1", host: "mint" });
+  assert.deepEqual(runOf("job-1", registry), { runId: "run-pty-1", host: "mint" });
+});
+
+test("adopted live run polls stdout and stderr concurrently", async () => {
+  const registry = jobs();
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const service = {
+    async listRuns() {
+      return [row({ id: "run-par", state: "running" })];
+    },
+    async readRun(req) {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      inFlight -= 1;
+      return {
+        nextOffset: req.offset,
+        dataBase64: "",
+        settled: true,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      };
+    },
+    async claimRun() {
+      return true;
+    },
+    async killRun() {
+      return true;
+    },
+  };
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+  await registry.started[0].hooks.done;
+  assert.equal(maxConcurrent, 2, "stdout and stderr reads should overlap");
 });

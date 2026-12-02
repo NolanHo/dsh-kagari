@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -63,6 +63,63 @@ test("the provider lists a candidate without the body and loads it on demand", a
   const loaded = await provider.get(devSop, { cwd: "/tmp" });
   assert.ok(loaded.content.includes("Dev SOP"));
   assert.ok(!loaded.content.startsWith("---"), "frontmatter is not part of the body");
+});
+
+test("the bundle ships all portable workflow skills within byte budgets", async () => {
+  const skills = await listSkills();
+  const byName = new Map(skills.map((skill) => [skill.name, skill]));
+  const expected = {
+    delivery: 4608,
+    "code-search": 4096,
+    "git-workflow": 2560,
+    "search-sop": 4300,
+    "dev-sop": 8192,
+    "skill-search": 2048,
+  };
+  for (const [skillName, maxEntryBytes] of Object.entries(expected)) {
+    const skill = byName.get(skillName);
+    assert.ok(skill, `${skillName} is missing from ${skillsDir}`);
+    assert.equal(skill.rank, 600);
+    assert.equal(skill.source, "bundled");
+    assert.equal(skill.provider, "kagari");
+    const entryBytes = Buffer.byteLength(skill.body, "utf8");
+    assert.ok(
+      entryBytes <= maxEntryBytes,
+      `${skillName} SKILL.md is ${entryBytes} bytes; budget is <= ${maxEntryBytes}`,
+    );
+  }
+
+  let totalNewBytes = 0;
+  let totalNewFiles = 0;
+  for (const dirName of ["delivery", "code-search", "git-workflow", "search-sop"]) {
+    const entries = await readdir(join(skillsDir, dirName), { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      totalNewFiles += 1;
+      const content = await readFile(join(skillsDir, dirName, entry.name), "utf8");
+      totalNewBytes += Buffer.byteLength(content, "utf8");
+      assert.doesNotMatch(
+        content,
+        /\b(?:subagent_read|wait_for|secretary)\b/,
+        `${dirName}/${entry.name} references a retired tool or skill`,
+      );
+      assert.doesNotMatch(
+        content,
+        /nolanho-harness|~\/\.dsh/,
+        `${dirName}/${entry.name} names a deployment instead of the bundle`,
+      );
+      assert.doesNotMatch(
+        content,
+        /(?:^|[\s`(])\/(?:root|home|data)\//m,
+        `${dirName}/${entry.name} carries an absolute host path`,
+      );
+    }
+  }
+  assert.ok(totalNewFiles <= 9, `4 bundled skills have ${totalNewFiles} files; budget is <= 9`);
+  assert.ok(
+    totalNewBytes <= 28672,
+    `4 bundled skills total ${totalNewBytes} bytes; budget is <= 28672`,
+  );
 });
 
 test("a bundled skill is portable: no owner repository or host path", async () => {

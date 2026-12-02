@@ -1,7 +1,6 @@
-# dsh-kagari bundle patch: one host row registers the kagari (篝火) agent
-# preset, and one host row resumes a dormant parent whose child settled while
-# the parent was not materialized. The preset composition and its local plugins
-# live under presets/.
+# dsh-kagari bundle patch: registers the kagari (篝火) agent preset along with
+# the companion compaction engine and goal domain rows. The preset composition
+# and its local plugins live under presets/.
 #
 # Compaction belongs to dsh-better-compact: its goal mode feeds the durable
 # goal, todos, open questions, running jobs and children into the summary, which

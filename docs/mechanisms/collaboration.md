@@ -10,7 +10,7 @@
 | ------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | -------------------------------- |
 | **常驻** · 宪法     | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、持久与预算、硬 Gate、协作与委派政策、载体判据、审查义务、记录与汇报政策、路由表 | 具体工具参数、具体交付形态       |
 | **常驻** · 纪律     | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度机制：异步优先、不轮询、等待上限、任务板驱动、会话复用                            | 政策判断（它只服从宪法）         |
-| **按需** · delivery | `nolanho-harness` 的 `skills/delivery/`                                                 | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊               | 代码怎么写、git 怎么操作         |
+| **按需** · delivery | 随包：[delivery](../../packages/kagari/presets/kagari/skills/delivery/SKILL.md)         | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊               | 代码怎么写、git 怎么操作         |
 | **按需** · dev-sop  | 随包：[dev-sop](../../packages/kagari/presets/kagari/skills/dev-sop/SKILL.md)           | 问题分类、路由、领域细则、TDD 与执行纪律                                              | 判据（宪法）、形态（`delivery`） |
 
 宪法与纪律是同一个概念层的两段，不是一个新层：政策可移植，机制不可移植——「什么时候该用任务板」对任何装了 kagari 的人都成立，「`wait_agent` 下限 300000ms、上限 3600000ms」是这套工具面的事实。分成两个 section 只是为了让换工具时不必动政策文。
@@ -19,7 +19,7 @@
 | -------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------ |
 | 宪法     | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、持久与预算、硬 Gate、协作与委派政策、载体判据、审查义务、记录与汇报政策、路由表 | 具体工具参数、具体交付形态           |
 | 调度纪律 | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度机制：异步优先、不轮询、等待上限、任务板驱动、会话复用                            | 政策判断（它只服从宪法）             |
-| 交付形态 | `delivery` 技能（另一仓库 `nolanho-harness` 的 `skills/delivery/`）                     | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊               | 代码怎么写、git 怎么操作             |
+| 交付形态 | `delivery` 技能（随包）                                                                 | 载体怎么定、brief 怎么写、怎么观测与回收、双塔怎么跑、spec 与波次、会诊               | 代码怎么写、git 怎么操作             |
 | 开发流程 | `dev-sop` 技能（随包）                                                                  | 问题分类、路由（直接/设计-执行/完整）、领域细则、TDD 与执行纪律                       | 判据（宪法）、派发形态（`delivery`） |
 
 **为什么宪法与纪律要分开**：政策会被不同部署接受，机制不会。宪法里的「什么时候该用任务板」对任何装了 kagari 的人都成立；纪律里的「`wait_agent` 下限 300000ms、上限 3600000ms」是这套工具面的事实。两者混在一起，改工具参数就得动政策文。
@@ -98,13 +98,13 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 
 ## 改哪一层、跑什么门禁
 
-| 想改的东西                                      | 改这里                                                                      | 门禁                                                                |
-| ----------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| 原则、硬 Gate、载体判据、审查 gate 判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
-| 调度机制、等待姿态、任务板驱动                  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                | 同上                                                                |
-| 交付形态、brief、波次、会诊                     | `nolanho-harness` 的 `skills/delivery/`                                     | `check-skills.py`、`pytest tests`、`workbench.py sync --target dsh` |
-| 等待状态、回合守卫                              | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
-| 开发流程与领域细则                              | `packages/kagari/presets/kagari/skills/dev-sop/`                            | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs`        |
+| 想改的东西                                      | 改这里                                                                      | 门禁                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 原则、硬 Gate、载体判据、审查 gate 判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 调度机制、等待姿态、任务板驱动                  | `packages/kagari/presets/kagari/plugins/discipline/index.js`                | 同上                                                         |
+| 交付形态、brief、波次、会诊                     | `packages/kagari/presets/kagari/skills/delivery/`                           | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 等待状态、回合守卫                              | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 开发流程与领域细则                              | `packages/kagari/presets/kagari/skills/dev-sop/`                            | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
 
 宪法与技能正文都有测试锚点：改条款要同步改锚点，否则测试会红——这是刻意的，锚点表本身就是「这条规则还在」的台账。
 

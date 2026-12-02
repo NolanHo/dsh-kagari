@@ -161,7 +161,7 @@ function adopt(ctx, hosts, owner, row) {
         return { cancel: () => {}, done };
       },
     });
-    rememberRun(jobId, row.id, row.host === "local" ? undefined : row.host);
+    rememberRun(jobId, row.id, row.host === "local" ? undefined : row.host, ctx.jobs);
     return jobId;
   }
 
@@ -187,18 +187,20 @@ function adopt(ctx, hosts, owner, row) {
           let out;
           let err;
           try {
-            out = await hosts.readRun({
-              runId: row.id,
-              stream: "stdout",
-              offset: sinceOut,
-              maxMs: POLL_WAIT_MS,
-            });
-            err = await hosts.readRun({
-              runId: row.id,
-              stream: "stderr",
-              offset: sinceErr,
-              maxMs: POLL_WAIT_MS,
-            });
+            [out, err] = await Promise.all([
+              hosts.readRun({
+                runId: row.id,
+                stream: "stdout",
+                offset: sinceOut,
+                maxMs: POLL_WAIT_MS,
+              }),
+              hosts.readRun({
+                runId: row.id,
+                stream: "stderr",
+                offset: sinceErr,
+                maxMs: POLL_WAIT_MS,
+              }),
+            ]);
           } catch {
             await new Promise((resolve) => setTimeout(resolve, 2_000));
             continue;
@@ -226,7 +228,7 @@ function adopt(ctx, hosts, owner, row) {
       };
     },
   });
-  rememberRun(liveJobId, row.id, row.host === "local" ? undefined : row.host);
+  rememberRun(liveJobId, row.id, row.host === "local" ? undefined : row.host, ctx.jobs);
   return liveJobId;
 }
 

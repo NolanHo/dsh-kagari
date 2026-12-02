@@ -104,11 +104,10 @@ job_wait({ job_id, match: "ready", timeout_ms: 120000 })
 
 `kagari-watchdog` 对 job 通知间隔设置 10 分钟上限：
 
-- 90 秒无输出 → stalled；
-- 运行 10 分钟 → overdue；
-- 10 分钟未被关注 → attention floor。
+- 180 秒无输出 → `silent`；
+- 运行 10 分钟 → `deadline`。
 
-真正需要小时级观察时，不要放大这些值；使用显式 scheduled monitor（`monitor` policy / `schedule_*`）。有限长 job 可以用 bash 的 `expect` 声明预期时长。
+真正需要小时级观察时，不要放大这些值；使用显式 scheduled monitor（`schedule_*`）。
 
 ## 相关文档
 

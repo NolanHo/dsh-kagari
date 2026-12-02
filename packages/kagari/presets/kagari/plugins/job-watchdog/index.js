@@ -4,9 +4,9 @@
  * Every job owned by this composition gets a policy when it is registered, so
  * the model does not have to opt in: a job it forgets is still observed. The
  * policy carries the expected lifetime (`durationMs`) and longest silence
- * (`quietMs`); both use the deployment defaults. A caller may declare the
- * lifetime on the `bash` call itself, but there is no separate model-facing
- * watchdog override: explicit external pushes belong to the scheduler.
+ * (`quietMs`); both use the deployment defaults. There is no separate
+ * model-facing watchdog override: explicit external pushes belong to the
+ * scheduler.
  *
  * Two facts, each once per job until its condition changes:
  * - `silent`: `now - lastActivityAt >= quietMs` — the producer went quiet;
@@ -20,12 +20,13 @@
  * is noise in both designs, so it is not here either.
  *
  * Each alert type is one-shot per job until its condition changes (W14): new
- * output, a read, or an extended duration re-arms it. There is no cooldown.
- * After `wakeBudget` notices without a read, delivery degrades to injection.
+ * output or a read (`job_output` / `job_wait`) re-arms it. There is no
+ * cooldown. After `wakeBudget` notices without a read, delivery degrades to
+ * step-boundary re-derivation.
  *
- * The output threshold counters are advisory: a read through `job_output`
- * clears them and resets the stall timer, even though the host owns the
- * model's consuming cursor.
+ * The output threshold counters are advisory: a read through `job_output` or
+ * `job_wait` clears them and resets the stall timer, even though the host owns
+ * the model's consuming cursor.
  */
 
 export const name = "kagari-watchdog:job";
@@ -39,8 +40,6 @@ const TICK_MS = 15_000;
 const MIN_QUIET_MS = TICK_MS;
 const MAX_QUIET_MS = WATCHDOG_MAX_GAP_MS;
 const MIN_DURATION_MS = 10_000;
-/** First look is never later than this, whatever the declared expectation. */
-const INITIAL_DURATION_MAX_MS = WATCHDOG_MAX_GAP_MS;
 const MAX_DURATION_MS = WATCHDOG_MAX_GAP_MS;
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
 
@@ -65,82 +64,6 @@ function formatDuration(ms) {
   if (ms !== 0 && ms % UNIT_MS.m === 0) return `${ms / UNIT_MS.m}m`;
   if (ms !== 0 && ms % UNIT_MS.s === 0) return `${ms / UNIT_MS.s}s`;
   return `${ms}ms`;
-}
-
-/** Parse `"90s"`, `"5m"`, `"2h"`, or a number of milliseconds. */
-function parseDuration(value, field) {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || value <= 0) {
-      throw new Error(
-        `invalid expect.${field}: expected a positive duration, got ${JSON.stringify(value)}`,
-      );
-    }
-    return Math.round(value);
-  }
-  if (typeof value !== "string") {
-    throw new Error(
-      `invalid expect.${field}: expected a duration string or milliseconds, got ${JSON.stringify(value)}`,
-    );
-  }
-  const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h)?\s*$/i.exec(value);
-  if (match === null) {
-    throw new Error(
-      `invalid expect.${field}: expected a duration like "90s", "5m", or "10m", got ${JSON.stringify(value)}`,
-    );
-  }
-  const unit = (match[2] ?? "ms").toLowerCase();
-  return Math.round(Number(match[1]) * UNIT_MS[unit]);
-}
-
-/** Clamp a declared lifetime and apply the 2x change step on extensions. */
-function resolveDuration(value, previousMs, initial) {
-  const requested = parseDuration(value, "duration");
-  let effective = clamp(requested, MIN_DURATION_MS, MAX_DURATION_MS);
-  let reason =
-    requested > MAX_DURATION_MS
-      ? "10m ceiling"
-      : requested < MIN_DURATION_MS
-        ? "10s floor"
-        : undefined;
-  if (initial) {
-    const capped = Math.min(effective, INITIAL_DURATION_MAX_MS);
-    if (capped !== effective) reason = "10min first look";
-    effective = capped;
-  } else if (previousMs !== undefined && effective > previousMs) {
-    const capped = Math.min(effective, previousMs * 2);
-    if (capped !== effective) reason = "2x extension step";
-    effective = capped;
-  }
-  return {
-    value: effective,
-    notes:
-      effective === requested
-        ? []
-        : [
-            `duration clamped from ${formatDuration(requested)} to ${formatDuration(effective)}${reason === undefined ? "" : ` (${reason})`}`,
-          ],
-  };
-}
-
-/** Clamp a declared silence tolerance; it may never exceed the lifetime. */
-function resolveQuiet(value, durationMs) {
-  const requested = parseDuration(value, "quiet");
-  let effective = clamp(requested, MIN_QUIET_MS, MAX_QUIET_MS);
-  let reason =
-    requested > MAX_QUIET_MS ? "10m ceiling" : requested < MIN_QUIET_MS ? "15s floor" : undefined;
-  if (durationMs !== undefined && effective > durationMs) {
-    effective = durationMs;
-    reason = "job duration";
-  }
-  return {
-    value: effective,
-    notes:
-      effective === requested
-        ? []
-        : [
-            `quiet clamped from ${formatDuration(requested)} to ${formatDuration(effective)}${reason === undefined ? "" : ` (${reason})`}`,
-          ],
-  };
 }
 
 function settingMs(value, fallback, min, max) {
@@ -333,75 +256,12 @@ export function apply(ctx, config = {}) {
     }
   };
 
-  /** Append an observer-side clamp note to the final tool decision. */
-  const appendExpectNote = (decision, result, note) => {
-    if (note === undefined || decision.kind !== "accept") return decision;
-    // A value decision cannot also carry content; bash results use content.
-    if (decision.value !== undefined) return decision;
-    const content = decision.content ?? result.content;
-    return { ...decision, content: [...content, { type: "text", text: `\n${note}` }] };
-  };
-
-  /** Apply the normalized `expect` a bash result carries; return a visible clamp note. */
-  const applyExpectResult = (policy, expect) => {
-    const previousQuiet = policy.quietMs;
-    if (typeof expect.durationMs === "number") {
-      policy.durationMs = clamp(expect.durationMs, MIN_DURATION_MS, MAX_DURATION_MS);
-      policy.announced.deadline = false;
-    }
-    let note;
-    if (typeof expect.quietMs === "number") {
-      const resolved = resolveQuiet(expect.quietMs, policy.durationMs);
-      policy.quietMs = resolved.value;
-      if (resolved.notes.length > 0) note = `[expect] ${resolved.notes.join("; ")}`;
-    }
-    if (policy.quietMs > policy.durationMs) {
-      policy.quietMs = policy.durationMs;
-      note ??= `[expect] quiet clamped from ${formatDuration(previousQuiet)} to ${formatDuration(policy.quietMs)} (job duration)`;
-    }
-    return note;
-  };
-
-  /**
-   * A held decision is a successful policy result, not a started job: the
-   * tool body never ran, so normalize its `expect` here without arming. The
-   * release (`job_bypass`) starts the clock.
-   */
-  const applyHeldExpect = (jobId, expect) => {
-    const policy = policies.get(jobId);
-    if (policy === undefined || expect === null || typeof expect !== "object") return undefined;
-    const previousQuiet = policy.quietMs;
-    let note;
-    try {
-      if (expect.duration !== undefined) {
-        policy.durationMs = resolveDuration(expect.duration, undefined, true).value;
-      }
-      if (expect.quiet !== undefined) {
-        const resolved = resolveQuiet(expect.quiet, policy.durationMs);
-        policy.quietMs = resolved.value;
-        if (resolved.notes.length > 0) note = `[expect] ${resolved.notes.join("; ")}`;
-      }
-    } catch {
-      // The held result was already answered; an invalid declaration leaves
-      // the deployment defaults instead of turning the held result into an error.
-      return undefined;
-    }
-    if (policy.quietMs > policy.durationMs) {
-      policy.quietMs = policy.durationMs;
-      if (note === undefined) {
-        note = `[expect] quiet clamped from ${formatDuration(previousQuiet)} to ${formatDuration(policy.quietMs)} (job duration)`;
-      }
-    }
-    return note;
-  };
-
   /** Arm a policy whose creating call has returned the job id. */
-  const onBashResult = (value, args) => {
-    if (value === null || typeof value !== "object" || typeof value.jobId !== "string")
-      return undefined;
+  const onBashResult = (value) => {
+    if (value === null || typeof value !== "object" || typeof value.jobId !== "string") return;
     const policy = policies.get(value.jobId);
-    if (policy === undefined) return undefined;
-    if (value.kind === "held") return applyHeldExpect(value.jobId, args?.expect);
+    if (policy === undefined) return;
+    if (value.kind === "held") return;
     policy.armed = true;
     if (value.kind === "promoted") {
       // The promoted result already carried the output so far.
@@ -412,17 +272,12 @@ export function apply(ctx, config = {}) {
       policy.unreadLines = 0;
       policy.tail = "";
     }
-    if (value.expect !== null && typeof value.expect === "object")
-      return applyExpectResult(policy, value.expect);
-    return undefined;
   };
 
-  /** A read through `job_output` is attention: reset both clocks. */
-  const onRead = (value) => {
-    if (value === null || typeof value !== "object") return;
-    const job = value.job;
-    if (job === null || typeof job !== "object" || typeof job.id !== "string") return;
-    const policy = policies.get(job.id);
+  /** Reset attention clocks for a job the model explicitly read or waited on. */
+  const resetAttention = (jobId) => {
+    if (typeof jobId !== "string" || jobId === "") return;
+    const policy = policies.get(jobId);
     if (policy === undefined) return;
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
@@ -434,6 +289,26 @@ export function apply(ctx, config = {}) {
     policy.wakes = 0;
     policy.pendingNoticeId = undefined;
     policy.pendingNoticeTarget = undefined;
+    policy.refreshOnStep = false;
+  };
+
+  /** A read through `job_output` is attention: reset both clocks. */
+  const onRead = (value) => {
+    if (value === null || typeof value !== "object") return;
+    const job = value.job;
+    if (job === null || typeof job !== "object") return;
+    resetAttention(job.id);
+  };
+
+  /** A `job_wait` call inspects the job's output stream and counts as attention. */
+  const onJobWait = (value, args) => {
+    const jobId =
+      value !== null && typeof value === "object" && typeof value.jobId === "string"
+        ? value.jobId
+        : args !== null && typeof args === "object" && typeof args.job_id === "string"
+          ? args.job_id
+          : undefined;
+    resetAttention(jobId);
   };
 
   /** A released held job starts its command now, not when it was registered. */
@@ -469,12 +344,10 @@ export function apply(ctx, config = {}) {
           return;
         }
         if (event.type === "progress") {
-          // A producer that only narrates progress is still alive and working.
-          const policy = policies.get(event.job.id);
-          if (policy !== undefined) {
-            policy.lastActivityAt = Date.now();
-            policy.announced.silent = false;
-          }
+          // Periodic progress lines (for example `kagari-bash`'s 10s elapsed
+          // ticker) only confirm the process handle still exists, not that the
+          // producer emitted output; refreshing `lastActivityAt` here would
+          // defeat `silent` detection for hung jobs.
           return;
         }
         if (event.type === "settled") {
@@ -503,17 +376,13 @@ export function apply(ctx, config = {}) {
       ctx.on(
         "tools/post-execute",
         async (exec, result, next) => {
-          let note;
           if (result.isError !== true) {
             if (exec.name === "job_output") onRead(result.value);
-            else if (exec.name === "bash") note = onBashResult(result.value, exec.arguments);
+            else if (exec.name === "job_wait") onJobWait(result.value, exec.arguments);
+            else if (exec.name === "bash") onBashResult(result.value);
             else if (exec.name === "job_bypass") onBypass(result.value);
           }
-          // Prepending makes this hook the outermost policy: every inner content
-          // replacement (notably admission's promoted text) runs first, then the
-          // observer-side clamp note is appended to the final decision.
-          const decision = await next();
-          return appendExpectNote(decision, result, note);
+          return next();
         },
         { prepend: true },
       ),

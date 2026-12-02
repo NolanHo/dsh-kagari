@@ -238,20 +238,6 @@ test("a held job stays unobserved until job_bypass releases it", async (t) => {
   assert.match(h.notices[0].text, /quiet 15s/);
 });
 
-test("progress events count as activity for the stall clock", async (t) => {
-  enableClock(t);
-  const h = harness({ quietMs: 30_000, durationMs: 10 * 60_000 });
-  await running(h);
-  mock.timers.tick(15_000);
-  assert.equal(h.notices.length, 0);
-  h.fire({ type: "progress", job: { id: "bash-1" } });
-  mock.timers.tick(15_000);
-  assert.equal(h.notices.length, 0);
-  mock.timers.tick(15_000);
-  assert.equal(h.notices.length, 1);
-  assert.match(h.notices[0].text, /trigger: silent/);
-});
-
 test("the 15s tick is the quiet floor", async (t) => {
   enableClock(t);
   const h = harness({ quietMs: 15_000 });
@@ -313,43 +299,46 @@ test("default policies leave the settlement notice to the host", async (t) => {
   assert.equal(h.notices.length, 0);
 });
 
-test("a quiet-only declaration above the policy duration is reported in the result", async (t) => {
+test("periodic progress heartbeats without output do not defeat silent detection", async (t) => {
   enableClock(t);
-  const h = harness();
-  h.register(h.addJob("bash-1"));
-  const decision = await h.post(
-    "bash",
-    { command: "sleep 60", description: "x", run_in_background: true, expect: { quiet: "1h" } },
-    { kind: "background", jobId: "bash-1", cwd: "/w", expect: { quietMs: 60 * 60_000 } },
-  );
-  const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 1h to 10m \(10m ceiling\)/);
+  const h = harness({ quietMs: 60_000 });
+  const job = await running(h);
+  // Simulate kagari-bash's 10s elapsed progress ticks while the process hangs
+  // with zero output.
+  for (let tick = 0; tick < 6; tick += 1) {
+    h.fire({ type: "progress", job });
+    mock.timers.tick(10_000);
+  }
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /trigger: silent/);
 });
 
-test("a duration-only change reports the quiet it pulls down", async (t) => {
+test("job_wait counts as attention and resets the silent clock", async (t) => {
   enableClock(t);
-  const h = harness();
-  h.register(h.addJob("bash-1"));
-  const decision = await h.post(
-    "bash",
-    { command: "sleep 60", description: "x", run_in_background: true, expect: { duration: "1m" } },
-    { kind: "background", jobId: "bash-1", cwd: "/w", expect: { durationMs: 60_000 } },
+  const h = harness({ quietMs: 30_000 });
+  await running(h);
+  mock.timers.tick(15_000);
+  await h.post(
+    "job_wait",
+    { job_id: "bash-1", match: "ready" },
+    { state: "timeout", jobId: "bash-1", status: "running" },
   );
-  const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 3m to 1m \(job duration\)/);
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 0, "silent window restarted when job_wait inspected the job");
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /trigger: silent/);
 });
 
-test("a held decision reports the quiet clamp and stays unarmed", async (t) => {
+test("a held decision stays unarmed until job_bypass", async (t) => {
   enableClock(t);
   const h = harness();
   h.register(h.addJob("bash-1"));
-  const decision = await h.post(
+  await h.post(
     "bash",
-    { command: "rm -r /tmp/x", description: "x", expect: { quiet: "1h" } },
+    { command: "rm -r /tmp/x", description: "x" },
     { kind: "held", jobId: "bash-1" },
   );
-  const text = decision.content.map((block) => block.text).join("\n");
-  assert.match(text, /\[expect\] quiet clamped from 1h to 10m \(10m ceiling\)/);
   mock.timers.tick(60_000);
   assert.equal(h.notices.length, 0);
 });

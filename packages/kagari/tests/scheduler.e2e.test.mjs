@@ -10,7 +10,7 @@ const exec = () => ({ agent: parent, signal: new AbortController().signal });
 
 function harness() {
   const tools = new Map();
-  let listener;
+  const listeners = new Map();
   let status = "running";
   let events = [];
   const ctx = {
@@ -19,11 +19,11 @@ function harness() {
         tools.set(definition.name, definition);
       },
     },
-    on(_name, handler) {
-      listener = handler;
-      return () => {
-        if (listener === handler) listener = undefined;
-      };
+    on(name, handler) {
+      const set = listeners.get(name) ?? new Set();
+      set.add(handler);
+      listeners.set(name, set);
+      return () => set.delete(handler);
     },
     effect(run) {
       run();
@@ -85,7 +85,7 @@ function harness() {
     fire: (info) => {
       // A published settlement means the child is no longer running.
       status = "idle";
-      listener?.(info);
+      for (const handler of listeners.get("subagent/end") ?? []) handler(info);
     },
     send: () => {
       status = "running";
