@@ -539,7 +539,12 @@ async fn dispatch(
             if run_id.is_empty() {
                 return error_reply(id, "sup", "bad supWrite: runId is required");
             }
-            let Some(data) = envelope.payload.get("data").and_then(Value::as_str) else {
+            let Some(data) = envelope
+                .payload
+                .get("data")
+                .or_else(|| envelope.payload.get("dataBase64"))
+                .and_then(Value::as_str)
+            else {
                 return error_reply(id, "sup", "bad supWrite: data is required");
             };
             let bytes = match BASE64.decode(data) {

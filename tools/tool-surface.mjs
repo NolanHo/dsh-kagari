@@ -19,9 +19,8 @@ import { apply as applySpawn } from "../packages/kagari/presets/kagari/plugins/s
 import { apply as applyControl } from "../packages/kagari/presets/kagari/plugins/control/index.js";
 import { apply as applyAgentWait } from "../packages/kagari/presets/kagari/plugins/agent-wait/index.js";
 import { apply as applyBash } from "../packages/kagari/presets/kagari/plugins/bash/index.js";
-import { apply as applyRunner } from "../packages/kagari/presets/kagari/plugins/runner/index.js";
+import { apply as applyJobs } from "../packages/kagari/presets/kagari/plugins/jobs/index.js";
 import { apply as applyAdmission } from "../packages/kagari/presets/kagari/plugins/admission/index.js";
-import { apply as applyJobCondition } from "../packages/kagari/presets/kagari/plugins/job-condition/index.js";
 import { apply as applyInteractive } from "../packages/kagari/presets/kagari/plugins/interactive/index.js";
 import { apply as applyWebSearch } from "../packages/kagari/presets/kagari/plugins/web-search/index.js";
 import { apply as applySkillIndex } from "../packages/kagari/presets/kagari/plugins/skill-index/index.js";
@@ -37,9 +36,8 @@ const PLUGINS = [
   { plugin: "kagari-control", apply: applyControl, config: undefined },
   { plugin: "kagari-agent-wait", apply: applyAgentWait, config: undefined },
   { plugin: "kagari-bash", apply: applyBash, config: undefined },
-  { plugin: "kagari-runner", apply: applyRunner, config: undefined },
+  { plugin: "kagari-jobs", apply: applyJobs, config: undefined },
   { plugin: "kagari-admission", apply: applyAdmission, config: undefined },
-  { plugin: "kagari-job-condition", apply: applyJobCondition, config: undefined },
   { plugin: "kagari-interactive", apply: applyInteractive, config: undefined },
   { plugin: "kagari-web-search", apply: applyWebSearch, config: undefined },
   { plugin: "kagari-skill-index", apply: applySkillIndex, config: undefined },
@@ -106,7 +104,12 @@ function makeContext(collect) {
         return { skills: [], complete: true };
       },
     },
-    jobs: { start: async () => "stub-job", list: () => [] },
+    jobs: {
+      start: async () => "stub-job",
+      list: () => [],
+      attachController: () => () => {},
+      events: { subscribe: () => () => {} },
+    },
     systemPrompt: {
       section: () => () => {},
       getSectionOrder: () => undefined,

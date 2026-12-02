@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { ShelloutHosts } from "../src/dsh/host-service.ts";
 import {
   resolveHost,
   splitTarget,
@@ -12,6 +13,7 @@ import {
   suggestAliases,
   type Hosts,
 } from "../src/dsh/hosts.ts";
+import { resolveConfig } from "../src/dsh/provider.ts";
 
 const hosts: Hosts = {
   "gpu-a": {
@@ -82,5 +84,60 @@ describe("host registry", () => {
       "-p",
       "2222",
     ]);
+  });
+});
+
+describe("ShelloutHosts local execution & registerTool option", () => {
+  it("defaults registerTool to true and allows suppressing the standalone shell tool", () => {
+    expect(resolveConfig({}).registerTool).toBe(true);
+    expect(resolveConfig({ registerTool: false }).registerTool).toBe(false);
+  });
+
+  it("tracks connection liveness and omits host on wire for startLocal/runLocal", async () => {
+    const calls: { method: string; payload: unknown }[] = [];
+    const hosts = new ShelloutHosts({
+      hosts: {},
+      autoAliases: false,
+      config: resolveConfig({}),
+    });
+    expect(hosts.isConnected()).toBe(false);
+
+    hosts.setServiceClient({
+      request: async (method: string, payload: unknown) => {
+        calls.push({ method, payload });
+        return {
+          runId: "local-1",
+          state: "running",
+          carrier: "sup",
+          tmux: false,
+          timeoutMs: 600_000,
+        };
+      },
+      close() {},
+    } as never);
+    expect(hosts.isConnected()).toBe(true);
+
+    await hosts.startLocal(
+      { runId: "local-1", command: "bash -i", cwd: "/work", timeoutMs: 600_000, pty: true },
+      { owner: "session-1", jobRef: "job-1" },
+    );
+    expect(calls[0]!.method).toBe("supStart");
+    expect((calls[0]!.payload as Record<string, unknown>).host).toBeUndefined();
+    expect((calls[0]!.payload as Record<string, unknown>).pty).toBe(true);
+    expect((calls[0]!.payload as Record<string, unknown>).owner).toBe("session-1");
+
+    const written = await hosts.writeRun({
+      runId: "local-1",
+      dataBase64: Buffer.from("hi\n").toString("base64"),
+    });
+    expect(calls[1]!.method).toBe("supWrite");
+    expect(calls[1]!.payload).toEqual({
+      runId: "local-1",
+      data: Buffer.from("hi\n").toString("base64"),
+    });
+    expect(written).toBeUndefined();
+
+    hosts.close();
+    expect(hosts.isConnected()).toBe(false);
   });
 });

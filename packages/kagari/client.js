@@ -49,7 +49,8 @@ window.__ModuleLoader__.load({
     const primitives = hostPrimitives();
 
     const NS = "kagari.wait";
-    const WAIT_LIMIT_MS = 60_000;
+    const WAIT_DEFAULT_MS = 120_000;
+    const WAIT_LIMIT_MS = 180_000;
     /**
      * `wait_agent`'s window, mirrored from this preset's agent-wait plugin
      * (`presets/kagari/plugins/agent-wait/index.js`): 300000 ms when the caller
@@ -168,7 +169,7 @@ window.__ModuleLoader__.load({
      * inside the Host's shimmer, whose decorative copy repeats its children and
      * therefore may hold no effects of its own.
      */
-    function WaitTimer({ startedAt, endedAt, limit, now, t }) {
+    function WaitTimer({ startedAt, endedAt, limit, now }) {
       const active = endedAt === undefined;
       const elapsed = (active ? now : endedAt) - startedAt;
       return React.createElement(
@@ -180,15 +181,6 @@ window.__ModuleLoader__.load({
         },
         active ? formatElapsed(elapsed, limit) : formatClock(elapsed),
       );
-    }
-
-    function conditionDetail(condition) {
-      if (condition === null || typeof condition !== "object") return "";
-      if (typeof condition.path === "string") return condition.path;
-      if (typeof condition.command === "string") return condition.command;
-      if (typeof condition.pid === "number") return `pid ${condition.pid}`;
-      if (typeof condition.ms === "number") return `${condition.ms}ms`;
-      return "";
     }
 
     function toolTitle(toolName, args, t) {
@@ -711,12 +703,14 @@ window.__ModuleLoader__.load({
     }
 
     function jobTimeout(args) {
-      if (args?.wait !== true) return null;
+      const waiting =
+        args?.wait === true || (typeof args?.match === "string" && args.match.length > 0);
+      if (!waiting) return null;
       return typeof args.timeout_ms === "number" &&
         Number.isFinite(args.timeout_ms) &&
         args.timeout_ms > 0
         ? Math.min(args.timeout_ms, WAIT_LIMIT_MS)
-        : WAIT_LIMIT_MS;
+        : WAIT_DEFAULT_MS;
     }
 
     /**

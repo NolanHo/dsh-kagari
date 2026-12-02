@@ -174,10 +174,9 @@ test("resolves the local constitution, discipline, and scheduler plugins to exis
   assert.ok(local.some((url) => url.endsWith("/plugins/discipline/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/team-compaction/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-review/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/job-wait/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/plugins/jobs/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/web-search/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/agent-wait/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/runner/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/bash/index.js")));
   // The watchdog is a preset row again (job + stalled policies). The subagent
@@ -261,7 +260,8 @@ test("repository text carries no derived-package references", () => {
     "presets/kagari/preset.yml",
     "presets/kagari/plugins/discipline/index.js",
     "presets/kagari/plugins/agent-wait/index.js",
-    "presets/kagari/plugins/runner/index.js",
+    "presets/kagari/plugins/bash/index.js",
+    "presets/kagari/plugins/jobs/index.js",
     "presets/kagari/plugins/admission/index.js",
     "presets/kagari/plugins/job-watchdog/index.js",
     "presets/kagari/plugins/watchdog/index.js",

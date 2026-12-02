@@ -240,6 +240,11 @@ export class ShelloutHosts {
     return this.options.config.maxTimeoutMs;
   }
 
+  /** Whether the control-plane connection to the runner is currently live. */
+  isConnected(): boolean {
+    return !this.closed && this.supClient !== undefined;
+  }
+
   /**
    * Resolve an alias, refreshing the ssh-config fallback once when a name was
    * added while this host was running.
@@ -364,6 +369,71 @@ export class ShelloutHosts {
   }
 
   /**
+   * Execute one command locally through the controller's `sup` supervisor.
+   * Omitting `host` on the wire runs `dsh-runner-sup` directly on this machine
+   * without SSH, supporting local PTY and tmux runs.
+   * @param request - command or script, args, cwd, env, deadline and carrier.
+   * @returns the settled result.
+   */
+  async runLocal(
+    request: Omit<SupRunRequest, "host" | "cwd"> & { readonly cwd?: string },
+  ): Promise<SupRunResponse> {
+    if (this.closed) throw new Error("shellout: host service is closed");
+    const client = this.supClient;
+    if (client === undefined) {
+      throw new Error("shellout: the host execution service is not connected");
+    }
+    const runId = request.runId ?? randomUUID();
+    const payload: SupRunRequest = {
+      runId,
+      ...(request.command === undefined ? {} : { command: request.command }),
+      ...(request.script === undefined ? {} : { script: request.script }),
+      ...(request.args === undefined ? {} : { args: request.args }),
+      ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+      ...(request.env === undefined ? {} : { env: request.env }),
+      timeoutMs: request.timeoutMs,
+      ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
+      ...(request.pty === undefined ? {} : { pty: request.pty }),
+    };
+    return await this.control(() => client.request<SupRunResponse>("supRun", payload));
+  }
+
+  /**
+   * Start one local command without waiting for it (e.g. a local PTY run).
+   * @param request - command or script, args, cwd, env, deadline and carrier.
+   * @param meta - owner session id and claiming job id.
+   * @returns the run id and carrier facts.
+   */
+  async startLocal(
+    request: Omit<SupRunRequest, "host" | "cwd"> & { readonly cwd?: string },
+    meta: { readonly owner?: string; readonly jobRef?: string } = {},
+  ): Promise<SupStartResponse> {
+    if (this.closed) throw new Error("shellout: host service is closed");
+    const client = this.supClient;
+    if (client === undefined) {
+      throw new Error("shellout: the host execution service is not connected");
+    }
+    const payload: SupStartRequest = {
+      runId: request.runId ?? randomUUID(),
+      ...(request.command === undefined ? {} : { command: request.command }),
+      ...(request.script === undefined ? {} : { script: request.script }),
+      ...(request.args === undefined ? {} : { args: request.args }),
+      ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
+      ...(request.env === undefined ? {} : { env: request.env }),
+      timeoutMs: request.timeoutMs,
+      ...(request.tmux === undefined ? {} : { tmux: request.tmux }),
+      ...(request.pty === undefined ? {} : { pty: request.pty }),
+      ...(meta.owner === undefined ? {} : { owner: meta.owner }),
+      ...(meta.jobRef === undefined ? {} : { jobRef: meta.jobRef }),
+    };
+    return await this.control(() =>
+      client.request<SupStartResponse>("supStart", payload, {
+        deadlineMs: START_DEADLINE_MS,
+      }),
+    );
+  }
+
+  /**
    * Read one run's new output from a caller-held cursor.
    * @param request - run id, cursors, byte budget and how long to wait for bytes.
    * @param options - optional local deadline.
@@ -472,8 +542,13 @@ export class ShelloutHosts {
     if (client === undefined) {
       throw new Error("shellout: the host execution service is not connected");
     }
+    // The controller's `supWrite` handler reads the base64 payload from `data`.
     const reply = await this.control(() =>
-      client.request<SupWriteResponse>("supWrite", request, { deadlineMs: CONTROL_DEADLINE_MS }),
+      client.request<SupWriteResponse>(
+        "supWrite",
+        { runId: request.runId, data: request.dataBase64 },
+        { deadlineMs: CONTROL_DEADLINE_MS },
+      ),
     );
     return reply.written;
   }

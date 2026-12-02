@@ -276,3 +276,93 @@ test("pty run reads multibyte UTF-8 chunks by byte offset without corruption", a
   assert.equal(read.text, "你好世界\n第二行\n");
   assert.equal(read.lossy, false);
 });
+
+test("local job_spawn uses shelloutHosts.startLocal with pty: true when connected", async () => {
+  const localStarts = [];
+  const resizes = [];
+  const writes = [];
+  const tools = new Map();
+  const ctx = {
+    effect: () => {},
+    get(key) {
+      return this[key];
+    },
+    shelloutHosts: {
+      maxTimeoutMs: 600_000,
+      isConnected: () => true,
+      async startLocal(req, meta) {
+        localStarts.push({ ...req, owner: meta?.owner });
+        return {
+          runId: "local-pty-1",
+          state: "running",
+          carrier: "sup",
+          tmux: false,
+          timeoutMs: req.timeoutMs,
+        };
+      },
+      async resizeRun(req) {
+        resizes.push(req);
+        return req;
+      },
+      async *watchRun() {
+        yield {
+          stream: "stdout",
+          nextOffset: 3,
+          dataBase64: Buffer.from("pts").toString("base64"),
+          settled: true,
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+        };
+        yield {
+          stream: "stderr",
+          nextOffset: 0,
+          dataBase64: "",
+          settled: true,
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+        };
+      },
+      async writeRun(req) {
+        writes.push(req);
+        return Buffer.from(req.dataBase64, "base64").length;
+      },
+      async killRun() {
+        return true;
+      },
+    },
+    tools: { register: (def) => tools.set(def.name, def) },
+    workingDirectory: { ensure: async () => "/work" },
+    subprocess: { spawn: () => assert.fail("should use local PTY, not pipe subprocess") },
+    jobs: {
+      start(spec) {
+        spec.run({ id: "job-local-pty" });
+        return "job-local-pty";
+      },
+    },
+  };
+  apply(ctx);
+  const out = await tools
+    .get("job_spawn")
+    .execute({ command: "bash -i", cols: 120, rows: 36 }, exec());
+  assert.equal(out.jobId, "job-local-pty");
+  assert.equal(out.pty, true);
+  assert.equal(localStarts.length, 1);
+  assert.equal(localStarts[0].pty, true);
+  assert.equal(localStarts[0].command, "bash -i");
+  assert.deepEqual(resizes, [{ runId: "local-pty-1", cols: 120, rows: 36 }]);
+  assert.match(tools.get("job_spawn").output.render({}, out)[0].text, /\(pty\)/);
+
+  await tools.get("job_input").execute({ job_id: "job-local-pty", text: "\u0003" }, exec());
+  assert.equal(Buffer.from(writes[0].dataBase64, "base64").toString("utf8"), "\u0003");
+});
+
+test("local pipe fallback explicitly reports pty: false and sends control chars without newline", async () => {
+  const h = harness();
+  const out = await h.tools.get("job_spawn").execute({ command: "cat" }, exec());
+  assert.equal(out.pty, false);
+  assert.match(h.tools.get("job_spawn").output.render({}, out)[0].text, /pipe fallback: no PTY/);
+  await h.tools.get("job_input").execute({ job_id: "job-1", text: "\u0003" }, exec());
+  assert.deepEqual(h.written, ["\u0003"]);
+});

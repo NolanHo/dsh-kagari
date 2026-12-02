@@ -57,21 +57,21 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ## 能力地图
 
-| 能力             | 做什么                                                                                                                                                |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 命令准入         | forbidden 直接拒跑；held 注册成 job 等释放（释放必须写理由）；规则可带 `unless` 豁免远端命令；判定同时供等待探针复用                                  |
-| Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                    |
-| 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                           |
-| 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                         |
-| 可交互 job       | `job_spawn` 起一个 stdin 常开的进程（REPL / ssh / 有提示符的服务），`job_input` 往里写字或送 EOF；输出与终止仍用 `job_output` / `job_kill`            |
-| 等条件           | `job_wait` 等 job 的输出匹配或结束；job 已结算而没匹配上则**立刻返回**，替代 `timeout … while … sleep` 轮询                                           |
-| 脚本执行         | 本地前台走 direct local，不落 shellout state；后台进 runner/jobs；`script` 的 inline code 仍落 scratch（`language: node / python`）                   |
-| 远程执行         | `shell` / `script` 的 `host` 参数；单脚本自动上传，目录/工作区由 agent 显式同步；长跑可进 jobs                                                        |
-| Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计） |
-| 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文            |
-| Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                     |
-| 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                    |
-| 技能             | 目录与按需加载；6 个通用工作流技能随包自带，宿主环境按需补充私有技能                                                                                  |
+| 能力             | 做什么                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 命令准入         | forbidden 直接拒跑；held 注册成 job 等释放（释放必须写理由）；规则可带 `unless` 豁免远端命令；判定同时供等待探针复用                                                                  |
+| Job 观测         | 每个 job 注册即有策略：内容、停滞、超期；模型可通过 `bash expect` 声明预期，没有独立 watchdog 工具                                                                                    |
+| 子代理结算       | 结算 notice 是唯一内容通道；`wait_agent` 只回状态；回合守卫让父会话带着在途子代理时收不了工                                                                                           |
+| 定时任务         | `schedule_create` / `schedule_edit` / `schedule_list` / `schedule_view`：到点由宿主恢复会话并投递；一次性与周期任务都持久保存                                                         |
+| 可交互 job       | `job_spawn` 起一个本地 PTY（runner 连接时）或远程 PTY / 管道进程，`job_input` 支持普通文本、原始控制字节与 EOF；输出与终止仍用 `job_output` / `job_kill`                              |
+| 作业输出与等待   | `kagari-jobs` 提供 `job_output` / `job_list` / `job_kill`：`job_output` 兼具增量读取与事件驱动的 `wait`/`match` 等待（1s–3m），已结算未匹配立刻返回                                   |
+| 统一 `bash`      | 收敛本地命令、inline Python/Node（`language` + `code`，落自动清理 scratch 文件并走预装解释器）、单脚本（`script` + `args`）与远程主机（`host` / `tmux`），统一 60s 前台转后台生命周期 |
+| 三阶段卡死监护   | 统一监护 Native 与 AgentPort 子代理的 `llm-wait` / `llm-stream` / `tool:<name>` 三阶段：等待与工具阶段每 10m 提醒父代理不强杀，仅 `llm-stream` 冻结 3m 自动取消                       |
+| Plan 模式        | 模型不能退出；owner 的 `/go` 退出并授权执行；goal 的 objective 带 spec 路径，不确定时回读契约而非相信记忆；worklog 为 append-only（owner 回溯与审计）                                 |
+| 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文                                            |
+| Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                                                     |
+| 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                                                    |
+| 技能             | 目录与按需加载；6 个通用工作流技能随包自带，宿主环境按需补充私有技能                                                                                                                  |
 
 ### 同源：dsh-apollo
 
@@ -101,13 +101,13 @@ flowchart TB
 
 ## 模型面
 
-| 操作              | 一句话                                                                                                                      |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `subagent`        | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                                   |
-| `send_message`    | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                              |
-| `wait_agent`      | 阻塞到任一目标结束，每个 child 一行状态（`done` / `timed_out` / `not_started` / `ended_earlier` / `unconfirmed`）；不回原文 |
-| `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                                        |
-| `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话），也列出未收割的结算                                                               |
+| 操作              | 一句话                                                                                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subagent`        | 创建子会话并投递首条消息；进入 final 状态时推一条结算通知                                                                                                        |
+| `send_message`    | 按 id 投递；运行中的子会话可以用 `parent` 回话                                                                                                                   |
+| `wait_agent`      | 阻塞到任一目标结束，每个 child 一行状态（`done` / `timed_out` / `not_started` / `ended_earlier` / `unconfirmed`）；不回原文                                      |
+| `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                                                                             |
+| `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话）并展示实时阶段；传入 `agent` 时返回自上次检查以来的只读增量进度摘要（文本/思考/工具增量、近期工具、状态注记与输出尾片） |
 
 子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
 
@@ -121,6 +121,8 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 | 调度纪律 | `kagari:discipline`   | 调度机制：异步优先、等待上限、后台任务观测、工具面                                                                                                      |
 
 每一节内部的小节清单以插件正文为准，`tests/constitution.test.mjs` 的锚点表逐个守住它们。
+
+宪法与调度纪律均随运行时层级自动裁剪（Root `L0` / 中层调度 `L1` / 纯执行 `L2`），按会话是否拥有父会话与 `subagent` 工具动态推导，不依赖静态角色名。
 
 宪法随包发布，所以每个 kagari 会话（主会话与子代理、任意 workspace）都常驻持有，不依赖本机是否部署了全局 `AGENTS.md`。
 
@@ -146,7 +148,7 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter 发送；两者不再分别对应 steer 和 follow，发送按钮与 Cmd/Ctrl+Enter 走同一条默认 follow（排队）路径。需要 steer 时在排队消息行上手动点插话发送。移动端的 GoalBar 收起时只保留阶段、轮次和动作，目标正文通过现有 chevron 展开，不再把操作挤到第二行。
 
-`job_output` 的 `timeout_ms` 超过 `maxWaitTimeoutMs`（默认 60000）时，kagari 在调用开始前拒绝并给出上限，不再让宿主静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
+`job_output` 的 `timeout_ms` 合法区间为 `1000..180000`（默认 `120000`），越界在调用开始前直接拒绝，不再静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
 

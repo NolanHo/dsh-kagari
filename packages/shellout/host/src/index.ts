@@ -143,7 +143,7 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
   // is a condition of one call, not a reason to remove the tool from every
   // session of this process for its whole lifetime. Until the connection lands,
   // a call answers with `shellout: the host execution service is not connected`.
-  const exposesTool = Object.keys(resolved.hosts).length > 0;
+  const exposesTool = resolved.registerTool && Object.keys(resolved.hosts).length > 0;
   if (exposesTool) {
     await registerShellTool(ctx, {
       hosts,

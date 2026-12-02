@@ -20,7 +20,12 @@ import type {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
 const DEFAULT_TURN_START_TIMEOUT_MS = 60_000;
-const DEFAULT_TURN_IDLE_TIMEOUT_MS = 900_000;
+// Disabled by default: Codex may spend long intervals silently reasoning with
+// zero notifications; real LLM/transport failures arrive via `error`
+// (`willRetry: false`), `turn/completed`, `turn/start` ack timeout, or process
+// exit, while KAGARI's monitor owns 10m parent check-ins and 3m stream-freeze
+// cancellation.
+const DEFAULT_TURN_IDLE_TIMEOUT_MS = 0;
 
 interface LiveCodex {
   readonly peer: JsonRpcPeer;
@@ -514,12 +519,17 @@ export class CodexAdapter implements ExternalAdapter {
         const message =
           readString(params, "message") ?? readString(params, "text") ?? JSON.stringify(params);
         this.#ctx.logger?.warn?.(`agentport/codex: ${method}: ${message}`);
+        sink.queue.push({ kind: "status_note", message: `${method}: ${message}`, level: "warn" });
         return;
       }
       case "account/rateLimits/updated": {
-        this.#ctx.logger?.warn?.(
-          `agentport/codex: rate limits updated: ${JSON.stringify(params.rateLimits ?? params)}`,
-        );
+        const summary = JSON.stringify(params.rateLimits ?? params);
+        this.#ctx.logger?.warn?.(`agentport/codex: rate limits updated: ${summary}`);
+        sink.queue.push({
+          kind: "status_note",
+          message: `rate limits updated: ${summary.slice(0, 200)}`,
+          level: "warn",
+        });
         return;
       }
       case "error": {
@@ -527,7 +537,14 @@ export class CodexAdapter implements ExternalAdapter {
         // `Reconnecting... n/10` with `willRetry: true` and settles the turn
         // later. Only `willRetry: false` is terminal; a notification without
         // the flag is not enough to close a live turn.
-        if (params.willRetry !== false) return;
+        if (params.willRetry !== false) {
+          const retryMsg =
+            (isObject(params.error) ? readString(params.error, "message") : undefined) ??
+            readString(params, "message") ??
+            "reconnecting";
+          sink.queue.push({ kind: "status_note", message: retryMsg, level: "warn" });
+          return;
+        }
         sink.turnId = readString(params, "turnId") ?? sink.turnId;
         const error = isObject(params.error) ? params.error : params;
         this.#failTurn(sink, "failed", error, "error", { willRetry: false });

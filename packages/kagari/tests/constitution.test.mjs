@@ -201,7 +201,7 @@ const ANCHORS = {
     /never how a file gets edited/i,
     /recursive\s+`find`/i,
   ],
-  "Remote execution": [/`remote_host` names a configured alias/i, /remote host belong/i],
+  "Remote execution": [/`host` naming a configured alias/i, /remote host belong/i],
   Currency: [/official documentation/i, /installed version/i],
   "Deployment verification and test isolation": [
     /read-only/i,
@@ -507,4 +507,79 @@ test("assembled preset sections name only references the deployment resolves", (
     // skill tree, so a bare `subagents/...` path cannot be opened at runtime.
     assert.doesNotMatch(body, /subagents\/README\.md/, `${label} points at an unreadable path`);
   }
+});
+
+test("runtime-derived prompt tiering filters root, coordinator, and worker views", async () => {
+  const rootText = constitutionText({ tier: "root" });
+  const coordText = constitutionText({ tier: "coordinator" });
+  const workerText = constitutionText({ tier: "worker" });
+
+  // Root matches default byte-for-byte.
+  assert.equal(rootText, text);
+
+  // Worker keeps core invariants (including verbatim Persistence and budget)
+  // and drops root/lead-only sections.
+  const workerBlocks = blocks(workerText);
+  assert.equal(sectionDigest(workerText, "Persistence and budget"), PERSISTENCE_SHA256);
+  for (const kept of [
+    "Scope and precedence",
+    "Evidence and honesty",
+    "Persistence and budget",
+    "Before you act",
+    "Editing and artifacts",
+    "Hard gates",
+    "Project scope",
+    "Shell and processes",
+    "Remote execution",
+    "Currency",
+    "Language and expression",
+    "Workflow routing",
+  ]) {
+    assert.ok(workerBlocks.has(kept), `worker must keep "${kept}"`);
+  }
+  for (const dropped of [
+    "Working with the user",
+    "Collaboration",
+    "Expression",
+    "Deployment verification and test isolation",
+    "Delegation",
+  ]) {
+    assert.equal(workerBlocks.has(dropped), false, `worker must omit "${dropped}"`);
+  }
+  assert.equal(
+    routes(workerText).has("Dispatching, delivery chains, or staged collaboration"),
+    false,
+  );
+  assert.ok(
+    Buffer.byteLength(workerText) < Buffer.byteLength(rootText) * 0.65,
+    "worker constitution should save substantial prompt bytes",
+  );
+
+  // Coordinator keeps Collaboration/Delegation while omitting root-only sections.
+  const coordBlocks = blocks(coordText);
+  assert.ok(coordBlocks.has("Collaboration"));
+  assert.ok(coordBlocks.has("Delegation"));
+  assert.equal(coordBlocks.has("Working with the user"), false);
+  assert.equal(coordBlocks.has("Expression"), false);
+  assert.equal(coordBlocks.has("Deployment verification and test isolation"), false);
+
+  // Live section registration derives tier from agent header + toolSet.
+  const registered = section(apply);
+  const workerContext = {
+    agent: { session: { header: { parentSession: "root-1", delegationDepth: 1 } } },
+    toolSet: { view: () => new Map([["bash", {}]]) },
+  };
+  const coordContext = {
+    agent: { session: { header: { parentSession: "root-1", delegationDepth: 1 } } },
+    toolSet: {
+      view: () =>
+        new Map([
+          ["bash", {}],
+          ["subagent", {}],
+        ]),
+    },
+  };
+  assert.equal(registered.text(workerContext), workerText);
+  assert.equal(registered.text(coordContext), coordText);
+  assert.equal(registered.text({ agent: { session: { header: {} } } }), rootText);
 });

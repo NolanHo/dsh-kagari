@@ -39,6 +39,12 @@ export interface ShelloutConfig {
    * true; `false` restricts the tool to configured entries.
    */
   autoAliases?: boolean;
+  /**
+   * Register the standalone `shell` tool when `hosts` is non-empty. Defaults to
+   * true; set to `false` when another tool (such as unified `bash`) owns the
+   * model-facing surface over `shelloutHosts`.
+   */
+  registerTool?: boolean;
 }
 
 /** Configuration after defaulting. */
@@ -56,6 +62,8 @@ export interface ResolvedShelloutConfig {
   readonly hosts: Hosts;
   /** Whether ssh config aliases are accepted as hosts; defaults to true. */
   readonly autoAliases: boolean;
+  /** Whether this plugin registers its own `shell` tool; defaults to true. */
+  readonly registerTool: boolean;
 }
 
 /**
@@ -80,5 +88,6 @@ export function resolveConfig(
     maxTimeoutMs: config.maxTimeoutMs ?? 600_000,
     hosts: config.hosts ?? {},
     autoAliases: config.autoAliases ?? true,
+    registerTool: config.registerTool ?? true,
   };
 }

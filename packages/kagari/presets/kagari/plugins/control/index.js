@@ -1,13 +1,18 @@
 /**
- * `kagari-control` — model-facing send_message and list operations.
+ * `kagari-control` — model-facing send_message and list_agents operations.
  *
- * send_message is a thin adapter over the native continuation manager; list
- * projects the direct-child or descendant catalog. One-shot native entries are
- * hidden; external AgentPort rows stay listable with their AgentPort label.
+ * send_message is a thin adapter over the native continuation manager;
+ * list_agents projects the direct-child or descendant catalog, and when called
+ * with `agent` returns live incremental progress deltas since the parent's last
+ * check (phase, duration, +Δ text/reasoning/tool calls, recent tools, adapter
+ * warnings, and output tail), advancing the parent's inspection watermark and
+ * resetting the 10-minute child monitor reminder.
  */
 
 import { peekActivity, rowActivity, usageBrief } from "../lib/activity.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
+import { attachChildProgress, inspectLiveChild, liveChildProgress } from "../lib/child-progress.js";
+import { formatDuration } from "../lib/duration.js";
 import { readChildName } from "../lib/name.js";
 import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.js";
 
@@ -15,31 +20,41 @@ export const name = "kagari-control";
 
 export const inject = ["tools", "subagents", "agents", "sessionPersistence"];
 
-/**
- * An external entry is a host-cataloged AgentPort child. `mode` is the host's
- * durable statement; `source` only covers a bridge row whose mode the host did
- * not record. Both observed bridge shapes (`source: "native"` and
- * `source: "external"`) are external children.
- */
 function isExternal(entry) {
   return entry.mode === "external" || entry.source === "external";
 }
 
-/**
- * A live Agent's status is turn-level; the host's durable `activity` only says
- * a resident Session exists, so an external child between turns still reads
- * running. `activity` is only a fallback for an external row: a native row
- * keeps the baseline rule that no live Agent means inactive.
- */
-/**
- * Status through the shared child rule, so the roster and the turn guard cannot
- * disagree about the same child.
- * @param ctx - preset context.
- * @param entry - one catalog entry.
- * @returns "running" or "inactive".
- */
 function statusOf(ctx, entry) {
   return childStatus(ctx, entry);
+}
+
+/** Extract tail text of the last assistant message from a persisted session log. */
+async function readSettledTail(ctx, childId, tailChars, signal) {
+  if (typeof ctx.sessionPersistence?.open !== "function") return undefined;
+  let handle;
+  try {
+    handle = await ctx.sessionPersistence.open(childId, "read", { signal });
+    const { events } = await handle.read(0, undefined, { signal });
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i];
+      if (event?.type !== "assistant/message") continue;
+      const parts = [];
+      for (const block of event.data?.message?.content ?? []) {
+        if (block?.type === "text" && typeof block.text === "string" && block.text !== "") {
+          parts.push(block.text);
+        }
+      }
+      if (parts.length > 0) {
+        const joined = parts.join("\n");
+        return joined.length <= tailChars ? joined : joined.slice(joined.length - tailChars);
+      }
+    }
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close?.().catch(() => undefined);
+  }
+  return undefined;
 }
 
 async function project(ctx, entry, position, signal) {
@@ -53,13 +68,8 @@ async function project(ctx, entry, position, signal) {
   }
   const external = isExternal(entry);
   if (!external && entry.mode !== "continuable") return undefined;
-  // An external child has no `session/title` log of its own; its catalog `name`
-  // or AgentPort label is the whole durable name. A continuable child keeps its
-  // own durable title: the catalog `name` is only a reserved sibling name.
   const name = external ? (entry.name ?? entry.label) : await readChildName(ctx, entry.id, signal);
   const activity = await peekActivity(ctx, entry.id, signal);
-  // A live external child's catalog row is fresher than its session log, which
-  // AgentPort flushes only at settlement; the log fold covers everything else.
   const row = rowActivity(entry);
   const lastActivityAt = row.lastActivityAt ?? activity?.lastActivityAt;
   const lastActivityKind = row.lastActivityKind ?? activity?.lastActivityKind;
@@ -68,6 +78,13 @@ async function project(ctx, entry, position, signal) {
     getBrief(entry.id);
   const briefText = usageBrief(activity);
   const status = statusOf(ctx, entry);
+  let phase = typeof entry.phase === "string" ? entry.phase : undefined;
+  if (phase === undefined && status === "running") {
+    const live = liveChildProgress(ctx, entry.id);
+    if (live !== undefined && (live.eventCount > 0 || live.phase !== "llm-wait")) {
+      phase = live.phase;
+    }
+  }
   return {
     kind: "child",
     id: entry.id,
@@ -75,6 +92,7 @@ async function project(ctx, entry, position, signal) {
     ...(name === undefined ? {} : { name }),
     status,
     settled: status !== "running",
+    ...(phase === undefined ? {} : { phase }),
     ...(brief === undefined ? {} : { briefComplete: brief }),
     ...(lastActivityAt === undefined ? {} : { lastActivityAt }),
     ...(lastActivityKind === undefined ? {} : { lastActivityKind }),
@@ -84,7 +102,7 @@ async function project(ctx, entry, position, signal) {
   };
 }
 
-function render(entries) {
+function renderRoster(entries) {
   if (entries.length === 0) return "(no sessions)";
   return entries
     .map((entry) => {
@@ -93,13 +111,72 @@ function render(entries) {
       const adapter = entry.adapter === undefined ? "" : ` adapter=${entry.adapter}`;
       const brief = entry.usageBrief === undefined ? "" : ` · ${entry.usageBrief}`;
       const kind = entry.lastActivityKind === undefined ? "" : ` (${entry.lastActivityKind})`;
+      const phaseTag =
+        entry.status === "running" && typeof entry.phase === "string" ? ` · ${entry.phase}` : "";
       const active =
         entry.lastActivityAt === undefined
           ? ""
           : ` · active ${Math.round((Date.now() - entry.lastActivityAt) / 1000)}s ago${kind}`;
-      return `${entry.id} [${entry.status}]${adapter}${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}${brief}${active}`;
+      return `${entry.id} [${entry.status}${phaseTag}]${adapter}${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}${brief}${active}`;
     })
     .join("\n");
+}
+
+function renderInspection(info) {
+  const title =
+    info.name === undefined || info.name === info.label
+      ? `${info.id} (${info.label ?? "child"})`
+      : `${info.name} (${info.id}, ${info.label})`;
+  if (info.status !== "running") {
+    const lines = [
+      `${title} [${info.status}${info.adapter ? ` · ${info.adapter}` : ""}]`,
+      ...(info.usageBrief ? [`- usage: ${info.usageBrief}`] : []),
+      ...(info.textTail
+        ? ["", "last output tail:", info.textTail]
+        : ["", "(no recorded assistant output)"]),
+    ];
+    return lines.join("\n");
+  }
+  const d = info.delta;
+  const windowLabel = info.firstCheck
+    ? "totals since turn start"
+    : `delta since last check (${formatDuration(info.sinceLastCheckMs ?? 0)} ago)`;
+  const deltaParts = [
+    `+${d.textChars} text chars`,
+    ...(d.reasoningChars > 0 ? [`+${d.reasoningChars} reasoning chars`] : []),
+    `+${d.toolCalls} tool calls`,
+    ...(d.toolErrors > 0 ? [`${d.toolErrors} errors`] : []),
+  ];
+  const lines = [
+    `${title} [running · ${info.carrier}]`,
+    `- turn: ${formatDuration(info.turnElapsedMs)} · phase: ${info.phase} (${formatDuration(info.phaseElapsedMs)}) · last activity: ${formatDuration(info.silentMs)} ago`,
+    `- ${windowLabel}: ${deltaParts.join(", ")} (total: ${info.totals.textChars} text, ${info.totals.reasoningChars} reasoning, ${info.totals.toolCallCount} tools)`,
+  ];
+  if (info.lastNote !== undefined) {
+    lines.push(`- adapter note: ${info.lastNote.message}`);
+  }
+  if (Array.isArray(info.recentTools) && info.recentTools.length > 0) {
+    const toolsSummary = info.recentTools
+      .slice(-8)
+      .map((t) => `${t.name}[${t.status}]`)
+      .join(" → ");
+    lines.push(`- recent tools: ${toolsSummary}`);
+  }
+  if (typeof info.newText === "string" && info.newText !== "") {
+    lines.push("", "new output since last check:", info.newText);
+  } else if (typeof info.textTail === "string" && info.textTail !== "") {
+    lines.push("", "recent output tail (unchanged since last check):", info.textTail);
+  } else if (typeof info.reasoningTail === "string" && info.reasoningTail !== "") {
+    lines.push("", "recent reasoning tail:", info.reasoningTail);
+  } else {
+    lines.push("", "(no streamed text output yet)");
+  }
+  return lines.join("\n");
+}
+
+function renderOutput(value) {
+  if (Array.isArray(value)) return renderRoster(value);
+  return renderInspection(value);
 }
 
 const itemSchema = {
@@ -113,6 +190,7 @@ const itemSchema = {
     name: { type: "string" },
     status: { type: "string" },
     settled: { type: "boolean" },
+    phase: { type: "string" },
     lastActivityAt: { type: "number" },
     lastActivityKind: { type: "string" },
     adapter: { type: "string" },
@@ -137,25 +215,94 @@ const itemSchema = {
   },
 };
 
+const toolEntrySchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "name", "status", "startedAt"],
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    status: { type: "string" },
+    startedAt: { type: "number" },
+    finishedAt: { type: "number" },
+  },
+};
+
+const inspectionSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["kind", "id", "status", "settled"],
+  properties: {
+    kind: { type: "string", const: "inspection" },
+    id: { type: "string" },
+    name: { type: "string" },
+    label: { type: "string" },
+    adapter: { type: "string" },
+    status: { type: "string" },
+    settled: { type: "boolean" },
+    carrier: { type: "string" },
+    phase: { type: "string" },
+    turnElapsedMs: { type: "number" },
+    phaseElapsedMs: { type: "number" },
+    silentMs: { type: "number" },
+    lastActivityKind: { type: "string" },
+    firstCheck: { type: "boolean" },
+    sinceLastCheckMs: { type: "number" },
+    totals: {
+      type: "object",
+      additionalProperties: false,
+      required: ["textChars", "reasoningChars", "toolCallCount", "toolErrorCount", "eventCount"],
+      properties: {
+        textChars: { type: "number" },
+        reasoningChars: { type: "number" },
+        toolCallCount: { type: "number" },
+        toolErrorCount: { type: "number" },
+        eventCount: { type: "number" },
+      },
+    },
+    delta: {
+      type: "object",
+      additionalProperties: false,
+      required: ["textChars", "reasoningChars", "toolCalls", "toolErrors", "events"],
+      properties: {
+        textChars: { type: "number" },
+        reasoningChars: { type: "number" },
+        toolCalls: { type: "number" },
+        toolErrors: { type: "number" },
+        events: { type: "number" },
+      },
+    },
+    recentTools: { type: "array", items: toolEntrySchema },
+    newText: { type: "string" },
+    textTail: { type: "string" },
+    reasoningTail: { type: "string" },
+    usageBrief: { type: "string" },
+    lastNote: {
+      type: "object",
+      additionalProperties: false,
+      required: ["message", "at"],
+      properties: {
+        message: { type: "string" },
+        at: { type: "number" },
+      },
+    },
+  },
+};
+
 function resultCard(title, text) {
   return { card: "generic", title, content: [{ type: "text", text }] };
 }
 
-/**
- * dsh injects the child-side parent guidance ("Your parent agent id is …") only
- * when the child's own send_message carries this marker. A composition that
- * registers its own send_message without it leaves every child unable to learn
- * its parent's id. Same world-readable symbol dsh looks for.
- */
 const ADJACENT_SEND_MESSAGE = Symbol.for("dsh.subagent.adjacentAgentSendMessageTool");
 
-/** @param {object} definition - the tool definition to mark. @returns {object} the same definition. */
 function withAdjacentMarker(definition) {
   Object.defineProperty(definition, ADJACENT_SEND_MESSAGE, { value: true });
   return definition;
 }
 
 export function apply(ctx) {
+  attachChildProgress(ctx);
+
   ctx.tools.register(
     withAdjacentMarker({
       name: "send_message",
@@ -196,8 +343,6 @@ export function apply(ctx) {
       async execute(args, exec) {
         const sender = exec.agent;
         if (sender === undefined) throw new Error("send_message requires a calling agent");
-        // A running child addresses its parent by symbol: the exact id format a
-        // child can see in its own prompt is not the id this tool accepts.
         let targetId = args.agent;
         if (targetId === "parent") {
           const parentId = sender.session?.header?.parentSession;
@@ -206,9 +351,6 @@ export function apply(ctx) {
           }
           targetId = parentId;
         } else {
-          // Resolve direct-child names consistently with `wait_agent` and
-          // `interrupt_agent`; fall back to the raw value for non-direct tree
-          // targets or raw session ids that `ctx.subagents.sendMessage` authorizes.
           try {
             const entries = await directChildren(ctx, sender.id, exec.signal);
             const resolved = await resolveChildRef(ctx, sender, targetId, entries, exec.signal);
@@ -230,18 +372,29 @@ export function apply(ctx) {
 
   ctx.tools.register({
     name: "list_agents",
-    // 中文：list 返回自己启动的会话——id、持久名、label 与 running/inactive 状态；
-    // 外部 AgentPort 行额外带 adapter 与最新活动类型。children（默认）列直接子会话，
-    // descendants 列整棵树并带 parent/depth。
+    // 中文：不传 agent 时列出自己启动的子会话清单（id、持久名、label、running/inactive、
+    // 实时 phase 与外部 adapter）；传入 agent（子会话名或 id）时做只读增量进度诊断，
+    // 返回当前 phase、相比上次检查新增的字符/reasoning/工具调用数、最近工具时间线与
+    // 输出尾，并重置 10 分钟提醒计时器——仅供长跑检查与决定是否 interrupt_agent，不要轮询。
     description:
-      "List the sessions you started: ids, durable names, labels, and running/inactive status. An external AgentPort row also carries its adapter and its newest activity kind. children (default) lists direct children; descendants lists the whole tree with parent and depth.",
+      "List the sessions you started (ids, durable names, labels, status, live phase, and external adapter), OR pass `agent` (child name or id) to inspect that child's live incremental progress since your last check (+delta text/reasoning/tool calls, current phase, recent tools, adapter notes, and recent output tail). Use `agent` inspection when a 10-minute check-in notice arrives to decide whether to continue or call `interrupt_agent` — do not poll in a loop (use `wait_agent` to block).",
     parameters: {
       type: "object",
       properties: {
+        agent: {
+          type: "string",
+          description:
+            "Optional direct child name or durable session id to inspect in detail (returns incremental progress delta since your last check and resets the reminder timer).",
+        },
+        tail_chars: {
+          type: "integer",
+          description:
+            "Optional maximum tail characters when inspecting `agent` (default 1500, max 8000).",
+        },
         scope: {
           type: "string",
           enum: ["children", "descendants"],
-          description: "children (default) or descendants.",
+          description: "children (default) or descendants (ignored when `agent` is set).",
         },
         status: {
           type: "string",
@@ -252,21 +405,80 @@ export function apply(ctx) {
     },
     output: {
       schema: {
-        type: "array",
-        items: itemSchema,
+        oneOf: [{ type: "array", items: itemSchema }, inspectionSchema],
       },
-      render: (_args, entries) => [{ type: "text", text: render(entries) }],
+      render: (_args, value) => [{ type: "text", text: renderOutput(value) }],
     },
-    presentCall() {
-      return { card: "generic", title: "List sessions" };
+    presentCall(args) {
+      return {
+        card: "generic",
+        title:
+          typeof args?.agent === "string" && args.agent !== ""
+            ? `Inspect ${args.agent}`
+            : "List sessions",
+      };
     },
-    presentResult(_args, entries) {
-      return resultCard("Sessions", render(entries));
+    presentResult(args, value) {
+      return resultCard(
+        typeof args?.agent === "string" && args.agent !== ""
+          ? `Progress: ${args.agent}`
+          : "Sessions",
+        renderOutput(value),
+      );
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const parent = exec.agent;
       if (parent === undefined) throw new Error("list_agents requires a calling agent");
+
+      if (typeof args?.agent === "string" && args.agent.trim() !== "") {
+        const ref = args.agent.trim();
+        const entries = await directChildren(ctx, parent.id, exec.signal);
+        const resolvedId = (await resolveChildRef(ctx, parent, ref, entries, exec.signal)) ?? ref;
+        const entry = entries.find((candidate) => candidate.id === resolvedId);
+        const external = entry !== undefined && isExternal(entry);
+        const childName =
+          entry === undefined
+            ? undefined
+            : external
+              ? (entry.name ?? entry.label)
+              : await readChildName(ctx, entry.id, exec.signal);
+        const tailChars =
+          typeof args.tail_chars === "number" && Number.isFinite(args.tail_chars)
+            ? args.tail_chars
+            : 1_500;
+        const live = inspectLiveChild(ctx, parent.id, resolvedId, {
+          tailChars,
+          advanceWatermark: true,
+        });
+        if (live !== undefined) {
+          return {
+            kind: "inspection",
+            id: resolvedId,
+            ...(childName === undefined ? {} : { name: childName }),
+            ...(entry?.label === undefined ? {} : { label: entry.label }),
+            ...(entry?.adapter === undefined ? {} : { adapter: entry.adapter }),
+            status: "running",
+            settled: false,
+            ...live,
+          };
+        }
+        const activity = await peekActivity(ctx, resolvedId, exec.signal);
+        const briefText = usageBrief(activity);
+        const textTail = await readSettledTail(ctx, resolvedId, tailChars, exec.signal);
+        return {
+          kind: "inspection",
+          id: resolvedId,
+          ...(childName === undefined ? {} : { name: childName }),
+          ...(entry?.label === undefined ? {} : { label: entry.label }),
+          ...(entry?.adapter === undefined ? {} : { adapter: entry.adapter }),
+          status: "inactive",
+          settled: true,
+          ...(briefText === undefined ? {} : { usageBrief: briefText }),
+          ...(textTail === undefined ? {} : { textTail }),
+        };
+      }
+
       if (args.scope === "descendants") {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal);
         return (await Promise.all(entries.map((entry) => project(ctx, entry, entry, exec.signal))))

@@ -127,7 +127,7 @@ test("publishes the compiled rules as the kagariAdmission service", () => {
   });
 });
 
-test("a long timeout wrapper around a poll loop is held with the job_wait advice", () => {
+test("a long timeout wrapper around a poll loop is held with the job_output match advice", () => {
   const { getAdmission } = harness();
   const admission = getAdmission();
   const verdict = admission.judge(
@@ -135,7 +135,7 @@ test("a long timeout wrapper around a poll loop is held with the job_wait advice
   );
   assert.equal(verdict?.policy, "held");
   assert.equal(verdict?.id, "poll-loop");
-  assert.match(verdict?.reason ?? "", /job_wait/);
+  assert.match(verdict?.reason ?? "", /job_output\(\{ job_id, match \}\)/);
   // A short wait, or a loop without a wrapper, is not this rule's business.
   assert.equal(admission.judge("timeout 5 bash -c 'sleep 1'"), undefined);
   assert.equal(admission.judge("bash -c 'while read -r l; do echo $l; done'"), undefined);
@@ -231,6 +231,18 @@ test("a detach inside a remote invocation is left alone", async () => {
     }));
     assert.deepEqual(decision, { kind: "allow" }, command);
   }
+});
+
+test("a detach on a remote host via bash({ host }) is exempt from detached-process", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    {
+      ...execution("nohup ./serve > /tmp/out.log 2>&1 &"),
+      arguments: { command: "nohup ./serve > /tmp/out.log 2>&1 &", host: "gpu-1" },
+    },
+    async () => ({ kind: "allow" }),
+  );
+  assert.deepEqual(decision, { kind: "allow" });
 });
 
 test("mentioning the word is not detaching it", async () => {

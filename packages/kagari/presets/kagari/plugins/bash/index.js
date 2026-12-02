@@ -1,20 +1,24 @@
 /**
- * `kagari-bash` — the one command tool.
+ * `kagari-bash` — the single unified command and script execution tool.
  *
- * The host's `tool-bash` owns its own deadline and never narrates progress, so
- * a caller could raise the deadline per call and a silent job stayed silent.
- * This tool keeps the same name, parameters, and result shapes (the client's
- * terminal card and `job_output` read them), but owns the producer side: every
- * call registers a job, writes a progress line, and settles with the real exit
- * facts.
- *
- * Foreground budget is fixed at 60s and cannot be raised. The parameter that
- * used to raise it is gone rather than accepted-and-ignored: a call that names
- * a deadline and silently gets another one teaches the wrong model. A command
- * still running at the budget is promoted to the same job it already
- * registered — never killed — and the promoted result carries the output
- * produced so far so `job_output` continues exactly where it stops.
+ * 中文说明：把原本分裂的 `bash`、`shell`（远端）、`script`（python/node）收敛成
+ * 唯一入口 `bash`：
+ * - 三种互斥输入：`command`（shell 命令）、`code` + `language`（python/node 内联
+ *   脚本，本机落 `<DSH_HOME>/scratch/<session>/<call>.{py,mjs}` 并按小时 GC，使用
+ *   可配置的预装解释器）、`script`（本地单脚本，远端调用自动上传）+ 可选 `args`；
+ * - 可选 `host`（已配置或 `~/.ssh/config` 别名）与 `tmux: true`，委托 `shelloutHosts`
+ *   的 per-command supervisor 执行，支持跨连接/跨重启存活；
+ * - 所有模式共享同一套 60 秒固定前景预算（不可按次抬高）：超时不杀进程，而是原地
+ *   promoted 成已登记的后台 job；长任务提前传 `run_in_background: true`。
  */
+
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { collectScratch, fingerprint, recordScratch, settleScratch } from "./scratch-ledger.js";
 
 export const name = "kagari-bash";
 
@@ -24,6 +28,10 @@ export const inject = ["tools", "shell", "shellEnv", "jobs", "workingDirectory"]
 const FOREGROUND_BUDGET_MS = 60_000;
 /** Progress line cadence while a job runs. */
 const PROGRESS_INTERVAL_MS = 10_000;
+/** Default remote supervisor ceiling when `shelloutHosts.maxTimeoutMs` is absent. */
+const DEFAULT_SUP_TIMEOUT_MS = 600_000;
+/** Maximum script file upload size (16 MiB, matching shellout). */
+const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
 
 /** 中文：结果三态与宿主 `tool-bash` 逐字对齐——客户端终端卡片按 `kind` 选形态。
  * 输出 schema 走 `dsh-tools` 的 JSON Schema 子集，对象必填项用 `required` 数组，
@@ -32,6 +40,8 @@ const BACKGROUND_PROPERTIES = {
   kind: { type: "string", const: "background" },
   jobId: { type: "string" },
   cwd: { type: "string" },
+  host: { type: "string" },
+  path: { type: "string" },
 };
 
 const PROMOTED_PROPERTIES = {
@@ -40,6 +50,8 @@ const PROMOTED_PROPERTIES = {
   jobId: { type: "string" },
   timeoutMs: { type: "number" },
   output: { type: "string" },
+  host: { type: "string" },
+  path: { type: "string" },
 };
 
 const COLLECTED = {
@@ -63,7 +75,69 @@ const FOREGROUND_PROPERTIES = {
   timeoutMs: { type: "number" },
   stdout: COLLECTED,
   stderr: COLLECTED,
+  host: { type: "string" },
+  path: { type: "string" },
 };
+
+/** Root for durable local scratch scripts: never inside a working directory. */
+function scratchRoot() {
+  const home =
+    typeof process.env.DSH_HOME === "string" && process.env.DSH_HOME !== ""
+      ? process.env.DSH_HOME
+      : join(homedir(), ".dsh");
+  return join(home, "scratch");
+}
+
+/** Quote one word for a POSIX shell. */
+function quote(word) {
+  return `'${String(word).replaceAll("'", "'\\''")}'`;
+}
+
+/** Sanitize a session or call id for use as a filename segment. */
+function safeSegment(value) {
+  return String(value).replaceAll(/[^A-Za-z0-9._-]/g, "_");
+}
+
+/**
+ * Resolve the configured interpreter argv for `python` or `node`.
+ * Precedence: plugin `config.interpreters[language]` > `KAGARI_PYTHON_BIN` /
+ * `KAGARI_NODE_BIN` > `"python3"` / `"node"`.
+ * @param {"python" | "node"} language
+ * @param {{ interpreters?: { python?: string | string[], node?: string | string[] } }} [config]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string[]}
+ */
+export function resolveInterpreter(language, config = {}, env = process.env) {
+  const configured = config?.interpreters?.[language];
+  if (Array.isArray(configured) && configured.length > 0) {
+    const words = configured.filter((word) => typeof word === "string" && word.trim() !== "");
+    if (words.length > 0) return words;
+  }
+  if (typeof configured === "string" && configured.trim() !== "") {
+    return [configured.trim()];
+  }
+  const envKey = language === "python" ? "KAGARI_PYTHON_BIN" : "KAGARI_NODE_BIN";
+  const fromEnv = env?.[envKey];
+  if (typeof fromEnv === "string" && fromEnv.trim() !== "") {
+    return [fromEnv.trim()];
+  }
+  return [language === "python" ? "python3" : "node"];
+}
+
+/** Format an interpreter argv prefix plus target path and optional script args. */
+function buildInterpreterCommand(interpreterWords, targetPath, scriptArgs) {
+  const parts = [...interpreterWords.map(quote), quote(targetPath)];
+  for (const arg of scriptArgs ?? []) parts.push(quote(arg));
+  return parts.join(" ");
+}
+
+/** Ensure a script body sent to `sup` carries a shebang for the requested language. */
+function withShebang(body, language) {
+  if (body.startsWith("#!")) return body;
+  if (language === "python") return `#!/usr/bin/env python3\n${body}`;
+  if (language === "node") return `#!/usr/bin/env node\n${body}`;
+  return body;
+}
 
 /** Human byte size for the progress line. */
 function bytes(value) {
@@ -81,7 +155,7 @@ function elapsed(ms) {
 }
 
 /**
- * The progress line shown for a running job.
+ * The progress line shown for a running local job.
  *
  * 中文：这行是「进程还活着且在产出」的唯一可见事实——它由我们自己按 10 秒打点，
  * 不依赖输出增长，也不依赖宿主的 `updateProgress` 调用方（宿主从不调用）。
@@ -116,32 +190,453 @@ function resolveWorkdir(workdir, sessionCwd) {
 
 /** One-line label for the job roster. */
 function labelOf(args) {
+  const prefix = typeof args?.host === "string" && args.host !== "" ? `${args.host}: ` : "";
   const description = typeof args?.description === "string" ? args.description.trim() : "";
-  if (description !== "") return description.slice(0, 80);
-  const command =
-    typeof args?.command === "string" ? args.command.replace(/\s+/g, " ").trim() : "command";
-  return command.slice(0, 80);
+  if (description !== "") return `${prefix}${description}`.slice(0, 80);
+  const raw =
+    typeof args?.command === "string"
+      ? args.command.replace(/\s+/g, " ").trim()
+      : typeof args?.script === "string"
+        ? args.script
+        : typeof args?.language === "string"
+          ? `${args.language} script`
+          : "command";
+  return `${prefix}${raw}`.slice(0, 80);
 }
 
-export function apply(ctx) {
+/** Validate the mutually exclusive source parameters. */
+function validateSource(args) {
+  const present = ["command", "code", "script"].filter((key) => args?.[key] !== undefined);
+  if (present.length !== 1) {
+    throw new Error('bash: provide exactly one of "command", "code", or "script"');
+  }
+  if (
+    args.command !== undefined &&
+    (typeof args.command !== "string" || args.command.trim() === "")
+  ) {
+    throw new Error('bash: "command" must be a non-empty string');
+  }
+  if (args.code !== undefined) {
+    if (typeof args.code !== "string" || args.code.trim() === "") {
+      throw new Error('bash: "code" must be a non-empty string');
+    }
+    if (args.language !== "python" && args.language !== "node") {
+      throw new Error('bash: "code" requires "language" set to "python" or "node"');
+    }
+  }
+  if (args.script !== undefined && (typeof args.script !== "string" || args.script.trim() === "")) {
+    throw new Error('bash: "script" must be a non-empty string');
+  }
+  if (args.language !== undefined && args.language !== "python" && args.language !== "node") {
+    throw new Error('bash: "language" must be "python" or "node"');
+  }
+  if (args.args !== undefined) {
+    if (args.command !== undefined) {
+      throw new Error('bash: "args" requires "script" or "code", not "command"');
+    }
+    if (!Array.isArray(args.args) || !args.args.every((item) => typeof item === "string")) {
+      throw new Error('bash: "args" must be an array of strings');
+    }
+  }
+}
+
+/** Read a local script file through `ctx.get("fs")` when mounted, else `node:fs/promises`. */
+async function readLocalScript(ctx, scriptPath, sessionCwd, exec) {
+  const fsService = typeof ctx.get === "function" ? ctx.get("fs") : undefined;
+  if (
+    fsService !== undefined &&
+    typeof fsService.resolve === "function" &&
+    typeof fsService.readBytes === "function"
+  ) {
+    const target = await fsService.resolve(scriptPath, {
+      cwd: sessionCwd,
+      signal: exec.signal,
+    });
+    const raw = await fsService.readBytes(target, exec.signal, MAX_SCRIPT_BYTES);
+    return {
+      path: fsService.processPath(target),
+      text: new TextDecoder("utf-8", { fatal: true }).decode(raw),
+    };
+  }
+  const resolved = resolveWorkdir(scriptPath, sessionCwd) ?? scriptPath;
+  const raw = await readFile(resolved);
+  return { path: resolved, text: new TextDecoder("utf-8", { fatal: true }).decode(raw) };
+}
+
+/** Write inline code to `<DSH_HOME>/scratch/<session>/<call>.<ext>` and record it. */
+async function materializeScratch(ctx, args, cwd, exec) {
+  const ext = args.language === "python" ? "py" : "mjs";
+  const sessionId = exec.agent?.session?.header?.id ?? exec.agent?.id ?? "default";
+  const callId = exec.callId ?? randomUUID();
+  const root = scratchRoot();
+  const dir = join(root, safeSegment(sessionId));
+  await mkdir(dir, { recursive: true });
+  const filename = `${safeSegment(callId)}.${ext}`;
+  const fullPath = join(dir, filename);
+  const fsService = typeof ctx.get === "function" ? ctx.get("fs") : undefined;
+  let writtenPath = fullPath;
+  if (
+    fsService !== undefined &&
+    typeof fsService.resolve === "function" &&
+    typeof fsService.writeText === "function"
+  ) {
+    const target = await fsService.resolve(fullPath, { cwd, signal: exec.signal });
+    const sandboxPolicy =
+      typeof ctx.get === "function"
+        ? ctx.get("sandboxPolicy")?.resolve({ session: exec.agent?.session })
+        : undefined;
+    await fsService.writeText(target, args.code, undefined, exec.signal, sandboxPolicy);
+    writtenPath = fsService.processPath(target);
+  } else {
+    await writeFile(fullPath, args.code, "utf8");
+  }
+  const executionId = `${sessionId}:${callId}`;
+  if (existsSync(writtenPath)) {
+    const facts = fingerprint(args.code);
+    recordScratch(root, {
+      executionId,
+      ownerSession: sessionId,
+      language: args.language,
+      path: writtenPath,
+      bytes: facts.bytes,
+      digest: facts.digest,
+      now: Date.now(),
+    });
+  }
+  return {
+    path: writtenPath,
+    settle: () => settleScratch(root, executionId),
+  };
+}
+
+/**
+ * Execute via `shelloutHosts` (remote `host` or local `tmux: true`), registered
+ * as a `ctx.jobs` job with the exact same 60s foreground -> promoted discipline.
+ */
+async function executeViaShellout(ctx, args, exec, sessionCwd) {
+  const hosts = typeof ctx.get === "function" ? ctx.get("shelloutHosts") : undefined;
+  const host = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
+  const tmux = args.tmux === true;
+  if (hosts === undefined) {
+    throw new Error(
+      `bash: ${host !== undefined ? `host ${host}` : "tmux"} needs the shellout host service (mount dsh-shellout)`,
+    );
+  }
+
+  let supCommand;
+  let supScript;
+  let scriptPath;
+  if (args.command !== undefined) {
+    supCommand = args.command;
+  } else if (args.code !== undefined) {
+    supScript = withShebang(args.code, args.language);
+  } else if (args.script !== undefined) {
+    const loaded = await readLocalScript(ctx, args.script, sessionCwd, exec);
+    scriptPath = loaded.path;
+    supScript = withShebang(loaded.text, args.language);
+  }
+
+  const cwd =
+    typeof args.workdir === "string" && args.workdir !== ""
+      ? host === undefined
+        ? resolveWorkdir(args.workdir, sessionCwd)
+        : args.workdir
+      : host === undefined
+        ? sessionCwd
+        : hosts.entryFor?.(host)?.cwd;
+  const displayCwd = cwd ?? (host === undefined ? (sessionCwd ?? ".") : "(remote default)");
+  const owner = exec.agent?.id;
+  const runId = randomUUID();
+  const timeoutMs =
+    typeof hosts.maxTimeoutMs === "number" && hosts.maxTimeoutMs > 0
+      ? hosts.maxTimeoutMs
+      : DEFAULT_SUP_TIMEOUT_MS;
+
+  const requestPayload = {
+    runId,
+    ...(supCommand === undefined ? {} : { command: supCommand }),
+    ...(supScript === undefined ? {} : { script: supScript }),
+    ...(args.args === undefined ? {} : { args: args.args }),
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(host === undefined ? { env: ctx.shellEnv.collect(exec) } : {}),
+    timeoutMs,
+    ...(tmux ? { tmux: true } : {}),
+  };
+
+  const streams = { stdout: "", stderr: "" };
+  const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+  let cancelled = false;
+  let started = false;
+  let finalFacts;
+  const startedAt = Date.now();
+
+  const readJobStream = (from, channel) => ({
+    text: streams[channel].slice(from),
+    nextOffset: streams[channel].length,
+    lossy: false,
+  });
+
+  const decodeChunk = (stream, part) => {
+    const raw = Buffer.from(part.dataBase64 ?? "", "base64");
+    let text = decoders[stream].decode(raw, { stream: !part.settled });
+    if (part.settled) text += decoders[stream].decode();
+    return text;
+  };
+
+  const watchAbort = new AbortController();
+  const jobId = ctx.jobs.start({
+    kind: "bash",
+    label: labelOf(args),
+    ...(owner === undefined ? {} : { owner }),
+    toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+    output: [
+      { channel: "stdout", read: (from) => readJobStream(from, "stdout") },
+      { channel: "stderr", read: (from) => readJobStream(from, "stderr") },
+    ],
+    run: (job) => {
+      const done = (async () => {
+        try {
+          if (host !== undefined) {
+            await hosts.startOn(host, requestPayload, {
+              ...(owner === undefined ? {} : { owner }),
+              jobRef: job.id,
+            });
+          } else if (typeof hosts.startLocal === "function") {
+            await hosts.startLocal(requestPayload, {
+              ...(owner === undefined ? {} : { owner }),
+              jobRef: job.id,
+            });
+          } else {
+            throw new Error("bash: shellout host service does not support local tmux runs");
+          }
+          started = true;
+        } catch (error) {
+          return {
+            status: "failed",
+            detail: error instanceof Error ? error.message : String(error),
+          };
+        }
+
+        const offsets = { stdout: 0, stderr: 0 };
+        const settled = new Set();
+        let failures = 0;
+
+        for (;;) {
+          if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+          try {
+            if (typeof hosts.watchRun === "function") {
+              for await (const event of hosts.watchRun({
+                runId,
+                streams: ["stdout", "stderr"].filter((stream) => !settled.has(stream)),
+                offsets,
+                maxWaitMs: 15_000,
+                signal: watchAbort.signal,
+              })) {
+                if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+                streams[event.stream] += decodeChunk(event.stream, event);
+                offsets[event.stream] = event.nextOffset;
+                if (event.settled) {
+                  settled.add(event.stream);
+                  finalFacts ??= event;
+                }
+                const total = streams.stdout.length + streams.stderr.length;
+                job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
+                if (settled.size === 2) break;
+              }
+            } else {
+              const [out, err] = await Promise.all([
+                settled.has("stdout")
+                  ? Promise.resolve(undefined)
+                  : hosts.readRun({
+                      runId,
+                      stream: "stdout",
+                      offset: offsets.stdout,
+                      maxMs: 5_000,
+                    }),
+                settled.has("stderr")
+                  ? Promise.resolve(undefined)
+                  : hosts.readRun({
+                      runId,
+                      stream: "stderr",
+                      offset: offsets.stderr,
+                      maxMs: 5_000,
+                    }),
+              ]);
+              for (const [name, part] of [
+                ["stdout", out],
+                ["stderr", err],
+              ]) {
+                if (part === undefined) continue;
+                streams[name] += decodeChunk(name, part);
+                offsets[name] = part.nextOffset;
+                if (part.settled) {
+                  settled.add(name);
+                  finalFacts ??= part;
+                }
+              }
+            }
+            failures = 0;
+          } catch (error) {
+            if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+            failures += 1;
+            if (failures > 20) {
+              return {
+                status: "failed",
+                detail: error instanceof Error ? error.message : String(error),
+              };
+            }
+            const waitMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            continue;
+          }
+          if (settled.size !== 2) continue;
+          if (finalFacts === undefined) {
+            return { status: "completed", detail: "exit facts unavailable" };
+          }
+          if (finalFacts.timedOut) return { status: "completed", detail: "timed out on the host" };
+          if (finalFacts.signal !== null && finalFacts.signal !== undefined) {
+            return { status: "killed", detail: `signal ${finalFacts.signal}` };
+          }
+          if (finalFacts.exitCode === null || finalFacts.exitCode === undefined) {
+            return { status: "failed", detail: "run settled without exit facts" };
+          }
+          return { status: "completed", detail: `exit code: ${finalFacts.exitCode}` };
+        }
+      })();
+      return {
+        cancel: () => {
+          cancelled = true;
+          watchAbort.abort();
+          void hosts.killRun?.(runId);
+        },
+        done,
+      };
+    },
+  });
+
+  const extraMeta = {
+    ...(host === undefined ? {} : { host }),
+    ...(scriptPath === undefined ? {} : { path: scriptPath }),
+  };
+
+  if (args.run_in_background === true) {
+    return { kind: "background", jobId, cwd: displayCwd, ...extraMeta };
+  }
+
+  let view;
+  try {
+    view = await ctx.jobs.wait(jobId, FOREGROUND_BUDGET_MS, owner, exec.signal);
+  } catch {
+    cancelled = true;
+    watchAbort.abort();
+    void hosts.killRun?.(runId);
+    throw new Error("bash: the call was aborted; the command was stopped");
+  }
+
+  if (view.status === "running" || view.status === "stopping") {
+    if (!started) {
+      cancelled = true;
+      watchAbort.abort();
+      void hosts.killRun?.(runId);
+      await ctx.jobs.wait(jobId, 1_000, owner).catch(() => undefined);
+      return {
+        kind: "foreground",
+        cwd: displayCwd,
+        exitCode: null,
+        signal: null,
+        timedOut: true,
+        aborted: false,
+        timeoutMs: FOREGROUND_BUDGET_MS,
+        stdout: { text: "", truncated: false },
+        stderr: { text: "", truncated: false },
+        ...extraMeta,
+      };
+    }
+    const read = ctx.jobs.read(jobId, owner);
+    return {
+      kind: "promoted",
+      cwd: displayCwd,
+      jobId,
+      timeoutMs: FOREGROUND_BUDGET_MS,
+      output: deltaText(read.chunks),
+      ...extraMeta,
+    };
+  }
+
+  ctx.jobs.remove(jobId, owner);
+  if (view.status === "failed" && finalFacts === undefined) {
+    throw new Error(`bash: ${view.detail ?? "remote execution failed"}`);
+  }
+  return {
+    kind: "foreground",
+    cwd: displayCwd,
+    exitCode: finalFacts?.exitCode ?? null,
+    signal: finalFacts?.signal ?? null,
+    timedOut: finalFacts?.timedOut === true,
+    aborted: false,
+    timeoutMs: FOREGROUND_BUDGET_MS,
+    stdout: { text: streams.stdout, truncated: false },
+    stderr: { text: streams.stderr, truncated: false },
+    ...extraMeta,
+  };
+}
+
+export function apply(ctx, config = {}) {
+  // Periodic GC for local python/node scratch files written by `bash({ language, code })`.
+  collectScratch(scratchRoot());
+  if (typeof ctx.effect === "function") {
+    const gcTimer = setInterval(() => collectScratch(scratchRoot()), 60 * 60 * 1000);
+    gcTimer.unref?.();
+    ctx.effect(
+      () => () => {
+        clearInterval(gcTimer);
+      },
+      "kagari-bash.scratch-gc",
+    );
+  }
+
   ctx.tools.register({
     name: "bash",
     description:
-      // 中文：工具说明压缩到三句——跑什么、60 秒硬预算、长跑怎么办。被转后台（promoted）
-      // 是调用方的失误，必须立刻收割或杀；不需要再解释参数面（已经没有任何超时参数）。
-      // 需要跨会话/目标机存活时改用 shell 工具。
-      "Run one shell command. The foreground budget is 60 seconds and cannot be raised: " +
-      "anything longer must pass `run_in_background: true` up front and returns a job id " +
-      "immediately (`job_output` to read, `job_kill` to stop; the job reports its own progress). " +
-      'A command still running at the budget is kept as that same job and returns `kind: "promoted"` ' +
-      "with the output so far — collect or kill it at once. " +
-      "Use the `shell` tool when the command must run on a configured host or outlive this session. " +
+      // 中文：唯一的命令与脚本执行入口——覆盖本机命令、本机/远端 Python/Node 脚本与
+      // 远端主机执行。前景预算写死 60 秒且不可按次抬高；长任务提前 run_in_background: true，
+      // 超过 60 秒会原地 promoted 成后台 job。写多行逻辑或 Python/Node 代码时用 language+code，
+      // 走配置的预装解释器并在 scratch 留痕；远端执行传 host（单脚本自动上传，目录仍需 rsync）。
+      "Run one shell command, inline Python/Node script, or local script file — locally or on a configured remote `host`. " +
+      'Provide exactly one of `command`, `code` (with `language: "python" | "node"`, using the configured runtime and writing an auditable local scratch file), or `script` (local file path; auto-uploaded when `host` is set, with optional `args`). ' +
+      "The foreground budget is 60 seconds and cannot be raised: anything longer must pass `run_in_background: true` up front and returns a job id immediately (`job_output` to read/wait, `job_kill` to stop). " +
+      'A command still running at the budget is kept as that same job and returns `kind: "promoted"` with the output so far — collect or kill it at once. ' +
+      "Set `tmux: true` to run inside a persistent tmux session via the host execution service. " +
       "Never wrap commands in `timeout`: it competes with the budget and a pipe hides its exit code.",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
-        command: { type: "string", required: true, description: "The shell command to run." },
+        command: {
+          type: "string",
+          description: "Shell command line to run (mutually exclusive with `code` and `script`).",
+        },
+        code: {
+          type: "string",
+          description:
+            "Complete inline Python or Node script source (requires `language`; mutually exclusive with `command` and `script`). Local calls keep a scratch copy under `$DSH_HOME/scratch`.",
+        },
+        language: {
+          type: "string",
+          enum: ["python", "node"],
+          description:
+            "Configured interpreter for `code` (required with `code`) or to force the interpreter for `script`.",
+        },
+        script: {
+          type: "string",
+          description:
+            "Local single script file to run (mutually exclusive with `command` and `code`). Uploaded automatically when `host` is set; multi-file workspaces must be synced explicitly.",
+        },
+        args: {
+          type: "array",
+          items: { type: "string" },
+          description: "Arguments appended to `script` or `code` (not valid with `command`).",
+        },
         description: {
           type: "string",
           required: true,
@@ -150,7 +645,17 @@ export function apply(ctx) {
         workdir: {
           type: "string",
           description:
-            "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it.",
+            "Working directory for this command. Local: defaults to the session workspace (relative paths resolve against it). Remote: existing path on the host.",
+        },
+        host: {
+          type: "string",
+          description:
+            "Configured host alias (or `~/.ssh/config` alias) to execute on via the remote supervisor. Omit to run locally.",
+        },
+        tmux: {
+          type: "boolean",
+          description:
+            "Run inside a persistent tmux session for programs that need a terminal. Defaults to false.",
         },
         run_in_background: {
           type: "boolean",
@@ -196,36 +701,75 @@ export function apply(ctx) {
           type: "text",
           text:
             value.kind === "background"
-              ? `started background job ${value.jobId}`
+              ? `started background job ${value.jobId}${value.host ? ` on ${value.host}` : ""}${value.path ? `\nscript: ${value.path}` : ""}`
               : value.kind === "promoted"
                 ? `${value.output}${
                     value.output.endsWith("\n") || value.output === "" ? "" : "\n"
-                  }[still running after ${value.timeoutMs}ms; kept as job ${value.jobId}]`
+                  }[still running after ${value.timeoutMs}ms; kept as job ${value.jobId}${value.host ? ` on ${value.host}` : ""}]`
                 : value.kind === "foreground"
                   ? renderForeground(value)
                   : `finished ${String(value.kind)}`,
         },
       ],
-      presentationMeta: (_args, value) => ({ cwd: value.cwd }),
+      presentationMeta: (_args, value) => ({
+        cwd: value.cwd,
+        ...(value.host === undefined ? {} : { host: value.host }),
+        ...(value.path === undefined ? {} : { path: value.path }),
+      }),
     },
     async execute(args, exec) {
-      if (typeof args?.command !== "string" || args.command.trim() === "") {
-        throw new Error('bash: "command" must be a non-empty string');
-      }
+      validateSource(args);
       const sessionCwd =
         exec.agent === undefined
           ? undefined
           : await ctx.workingDirectory.ensure(exec.agent, exec.signal);
+
+      const hasHost = typeof args.host === "string" && args.host !== "";
+      if (hasHost || args.tmux === true) {
+        return await executeViaShellout(ctx, args, exec, sessionCwd);
+      }
+
       const workdir = resolveWorkdir(args.workdir, sessionCwd);
       const owner = exec.agent?.id;
       const controller = new AbortController();
       const dshEnv = ctx.shellEnv.collect(exec);
       const startedAt = Date.now();
 
+      let commandLine;
+      let scriptPath;
+      let settleScratchFile;
+      if (args.command !== undefined) {
+        commandLine = args.command;
+      } else if (args.code !== undefined) {
+        const scratch = await materializeScratch(ctx, args, workdir ?? sessionCwd, exec);
+        scriptPath = scratch.path;
+        settleScratchFile = scratch.settle;
+        const interpreter = resolveInterpreter(args.language, config);
+        commandLine = buildInterpreterCommand(interpreter, scriptPath, args.args);
+      } else {
+        const fsService = typeof ctx.get === "function" ? ctx.get("fs") : undefined;
+        if (fsService !== undefined && typeof fsService.resolve === "function") {
+          const target = await fsService.resolve(args.script, {
+            cwd: workdir ?? sessionCwd,
+            signal: exec.signal,
+          });
+          scriptPath = fsService.processPath(target);
+        } else {
+          scriptPath = resolveWorkdir(args.script, workdir ?? sessionCwd) ?? args.script;
+        }
+        if (args.language !== undefined) {
+          const interpreter = resolveInterpreter(args.language, config);
+          commandLine = buildInterpreterCommand(interpreter, scriptPath, args.args);
+        } else {
+          const parts = [quote(scriptPath), ...(args.args ?? []).map(quote)];
+          commandLine = parts.join(" ");
+        }
+      }
+
       // Resolve before registering so the spec's absolute workdir is known even
       // when the process never starts (preparation timeout).
       const spec = ctx.shell.resolve({
-        command: args.command,
+        command: commandLine,
         ...(workdir === undefined ? {} : { workdir }),
         dshEnv,
         timeoutMs: FOREGROUND_BUDGET_MS,
@@ -279,6 +823,7 @@ export function apply(ctx) {
               };
             } finally {
               if (tick !== undefined) clearInterval(tick);
+              settleScratchFile?.();
             }
           })();
           return {
@@ -291,8 +836,10 @@ export function apply(ctx) {
         },
       });
 
+      const extraMeta = scriptPath === undefined ? {} : { path: scriptPath };
+
       if (args.run_in_background === true) {
-        return { kind: "background", jobId, cwd: spec.workdir };
+        return { kind: "background", jobId, cwd: spec.workdir, ...extraMeta };
       }
 
       let view;
@@ -321,6 +868,7 @@ export function apply(ctx) {
             timeoutMs: FOREGROUND_BUDGET_MS,
             stdout: { text: "", truncated: false },
             stderr: { text: "", truncated: false },
+            ...extraMeta,
           };
         }
         const read = ctx.jobs.read(jobId, owner);
@@ -330,6 +878,7 @@ export function apply(ctx) {
           jobId,
           timeoutMs: FOREGROUND_BUDGET_MS,
           output: deltaText(read.chunks),
+          ...extraMeta,
         };
       }
 
@@ -347,6 +896,7 @@ export function apply(ctx) {
         timeoutMs: result.timeoutMs,
         stdout: collected(result.stdout),
         stderr: collected(result.stderr),
+        ...extraMeta,
       };
     },
   });
@@ -361,9 +911,10 @@ function collected(stream) {
   };
 }
 
-/** Foreground text: stdout, then a marked stderr section, then the exit fact. */
+/** Foreground text: optional host header, stdout, stderr, then the exit fact. */
 function renderForeground(value) {
   const parts = [];
+  if (typeof value.host === "string" && value.host !== "") parts.push(`host: ${value.host}`);
   if (value.stdout.text !== "") parts.push(value.stdout.text.replace(/\n$/, ""));
   if (value.stderr.text !== "") parts.push(`[stderr]\n${value.stderr.text.replace(/\n$/, "")}`);
   if (value.stdout.truncated) parts.push("[stdout truncated; full stream in the spill file]");

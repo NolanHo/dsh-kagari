@@ -7,8 +7,27 @@
       "properties": {
         "command": {
           "type": "string",
-          "required": true,
-          "description": "The shell command to run."
+          "description": "Shell command line to run (mutually exclusive with `code` and `script`)."
+        },
+        "code": {
+          "type": "string",
+          "description": "Complete inline Python or Node script source (requires `language`; mutually exclusive with `command` and `script`). Local calls keep a scratch copy under `$DSH_HOME/scratch`."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["python", "node"],
+          "description": "Configured interpreter for `code` (required with `code`) or to force the interpreter for `script`."
+        },
+        "script": {
+          "type": "string",
+          "description": "Local single script file to run (mutually exclusive with `command` and `code`). Uploaded automatically when `host` is set; multi-file workspaces must be synced explicitly."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments appended to `script` or `code` (not valid with `command`)."
         },
         "description": {
           "type": "string",
@@ -17,7 +36,15 @@
         },
         "workdir": {
           "type": "string",
-          "description": "Working directory for this command. Defaults to the session workspace; a relative path is resolved against it."
+          "description": "Working directory for this command. Local: defaults to the session workspace (relative paths resolve against it). Remote: existing path on the host."
+        },
+        "host": {
+          "type": "string",
+          "description": "Configured host alias (or `~/.ssh/config` alias) to execute on via the remote supervisor. Omit to run locally."
+        },
+        "tmux": {
+          "type": "boolean",
+          "description": "Run inside a persistent tmux session for programs that need a terminal. Defaults to false."
         },
         "run_in_background": {
           "type": "boolean",
@@ -42,6 +69,12 @@
             },
             "cwd": {
               "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
             }
           }
         },
@@ -64,6 +97,12 @@
               "type": "number"
             },
             "output": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "path": {
               "type": "string"
             }
           }
@@ -150,6 +189,12 @@
                   "type": "string"
                 }
               }
+            },
+            "host": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
             }
           }
         }
@@ -229,11 +274,15 @@
         },
         "text": {
           "type": "string",
-          "description": "Text to write. A newline is added unless it ends with one."
+          "description": "Text or keystrokes to write."
         },
         "close": {
           "type": "boolean",
-          "description": "Close stdin after writing, sending EOF."
+          "description": "Close stdin / send Ctrl-D after writing."
+        },
+        "raw": {
+          "type": "boolean",
+          "description": "Send `text` verbatim without appending a trailing newline."
         }
       },
       "required": ["job_id"]
@@ -256,6 +305,181 @@
     }
   },
   {
+    "plugin": "kagari-jobs",
+    "name": "job_kill",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by the tool that started the background work."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional short reason, recorded in the log and forwarded to the job."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "job"],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": ["cancellation-requested", "already-finished"]
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "label", "status", "startedAt"],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": ["running", "stopping", "completed", "killed", "failed"]
+            },
+            "detail": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "integer"
+            },
+            "finishedAt": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-jobs",
+    "name": "job_list",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "label", "status", "startedAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "stopping", "completed", "killed", "failed"]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "integer"
+          },
+          "finishedAt": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-jobs",
+    "name": "job_output",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by the tool that started the background work."
+        },
+        "wait": {
+          "type": "boolean",
+          "description": "Block until the job finishes or `timeout_ms` expires; a timed-out wait leaves the job running. Defaults to false (implied when `match` is set)."
+        },
+        "match": {
+          "type": "string",
+          "description": "Text to wait for in the job's output (implies waiting). Returns as soon as found, or at once if the job settles without matching."
+        },
+        "regex": {
+          "type": "boolean",
+          "description": "Treat `match` as a regular expression instead of a literal substring."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Max wait in milliseconds with `wait: true` or `match`: defaults to 120000ms; must be within 1000-180000ms."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "job"],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "label", "status", "startedAt"],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": ["running", "stopping", "completed", "killed", "failed"]
+            },
+            "detail": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "integer"
+            },
+            "finishedAt": {
+              "type": "integer"
+            }
+          }
+        },
+        "waitState": {
+          "type": "string",
+          "enum": ["matched", "settled", "timeout", "steered"]
+        },
+        "elapsedMs": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-interactive",
     "name": "job_spawn",
     "parameters": {
@@ -263,15 +487,27 @@
       "properties": {
         "command": {
           "type": "string",
-          "description": "Shell command to run; it is started as `bash -lc <command>`."
+          "description": "Shell command to run."
         },
         "workdir": {
           "type": "string",
           "description": "Working directory. Defaults to the session workspace."
         },
+        "host": {
+          "type": "string",
+          "description": "Optional configured host alias. Omit to start a local PTY job."
+        },
         "description": {
           "type": "string",
           "description": "Short label for the job."
+        },
+        "cols": {
+          "type": "integer",
+          "description": "Optional terminal width in columns for a PTY run."
+        },
+        "rows": {
+          "type": "integer",
+          "description": "Optional terminal height in rows for a PTY run."
         }
       },
       "required": ["command"]
@@ -279,7 +515,7 @@
     "outputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["jobId", "cwd"],
+      "required": ["jobId", "cwd", "pty"],
       "properties": {
         "jobId": {
           "type": "string"
@@ -289,53 +525,11 @@
         },
         "label": {
           "type": "string"
-        }
-      }
-    }
-  },
-  {
-    "plugin": "kagari-job-condition",
-    "name": "job_wait",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "job_id": {
-          "type": "string",
-          "description": "Job id returned by the tool that started the background work."
         },
-        "match": {
-          "type": "string",
-          "description": "Text to find in the job output. Omit to wait for the job to finish. Set `regex: true` to treat it as a regular expression."
+        "pty": {
+          "type": "boolean"
         },
-        "regex": {
-          "type": "boolean",
-          "description": "Treat `match` as a regular expression instead of a literal substring."
-        },
-        "timeout_ms": {
-          "type": "integer",
-          "description": "Bound on the wait in milliseconds: 120000 is two minutes and the default. The window is 1000 to 180000 (three minutes); a value outside it is refused, so wait again rather than waiting longer."
-        }
-      },
-      "required": ["job_id"]
-    },
-    "outputSchema": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["state", "jobId", "status"],
-      "properties": {
-        "state": {
-          "type": "string"
-        },
-        "jobId": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string"
-        },
-        "elapsedMs": {
-          "type": "number"
-        },
-        "output": {
+        "host": {
           "type": "string"
         }
       }
@@ -347,10 +541,18 @@
     "parameters": {
       "type": "object",
       "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Optional direct child name or durable session id to inspect in detail (returns incremental progress delta since your last check and resets the reminder timer)."
+        },
+        "tail_chars": {
+          "type": "integer",
+          "description": "Optional maximum tail characters when inspecting `agent` (default 1500, max 8000)."
+        },
         "scope": {
           "type": "string",
           "enum": ["children", "descendants"],
-          "description": "children (default) or descendants."
+          "description": "children (default) or descendants (ignored when `agent` is set)."
         },
         "status": {
           "type": "string",
@@ -361,218 +563,85 @@
       "required": []
     },
     "outputSchema": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["kind", "id"],
-        "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          },
-          "settled": {
-            "type": "boolean"
-          },
-          "lastActivityAt": {
-            "type": "number"
-          },
-          "lastActivityKind": {
-            "type": "string"
-          },
-          "adapter": {
-            "type": "string"
-          },
-          "usageBrief": {
-            "type": "string"
-          },
-          "briefComplete": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "goal": {
-                "type": "boolean"
-              },
-              "acceptance": {
-                "type": "boolean"
-              },
-              "constraints": {
-                "type": "boolean"
-              },
-              "scope": {
-                "type": "boolean"
-              },
-              "interaction": {
-                "type": "boolean"
-              }
-            }
-          },
-          "parent": {
-            "type": "string"
-          },
-          "depth": {
-            "type": "number"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "childId": {
-            "type": "string"
-          },
-          "settledAt": {
-            "type": "number"
-          },
-          "attempts": {
-            "type": "number"
-          }
-        }
-      }
-    }
-  },
-  {
-    "plugin": "kagari-runner",
-    "name": "script",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "language": {
-          "type": "string",
-          "enum": ["node", "python"],
-          "description": "Interpreter to run the script with. It also fixes the scratch extension for inline code (.mjs for node, .py for python); a script or file source must already be written in that language."
-        },
-        "code": {
-          "type": "string",
-          "description": "Complete script source (exactly one of code, script, or file). Local calls write it to scratch; remote calls send it as stdin."
-        },
-        "script": {
-          "type": "string",
-          "description": "Local single script file. A remote call uploads only this file; dependencies and workspaces are the caller's sync responsibility."
-        },
-        "file": {
-          "type": "string",
-          "description": "Existing script path on the target. Local: a local path. Remote: a path already present on the host; it is not uploaded."
-        },
-        "host": {
-          "type": "string",
-          "description": "Configured remote host alias. Omit to run locally. Remote calls need the shellout host service."
-        },
-        "description": {
-          "type": "string",
-          "description": "Short label for the job and the scratch filename."
-        },
-        "cwd": {
-          "type": "string",
-          "description": "Working directory. Local: relative paths resolve from the session workspace. Remote: an existing path on the host."
-        },
-        "timeout_ms": {
-          "type": "integer",
-          "description": "Foreground deadline in milliseconds (60000 is one minute and the default; capped at 600000, ten minutes)."
-        },
-        "background": {
-          "type": "boolean",
-          "description": "Route the process through the jobs registry and return a job id."
-        }
-      },
-      "required": ["language"]
-    },
-    "outputSchema": {
       "oneOf": [
         {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "path",
-            "cwd",
-            "exitCode",
-            "signal",
-            "timedOut",
-            "aborted",
-            "timeoutMs",
-            "stdout",
-            "stderr"
-          ],
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "foreground"
-            },
-            "path": {
-              "type": "string"
-            },
-            "cwd": {
-              "type": "string"
-            },
-            "exitCode": {
-              "oneOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id"],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "settled": {
+                "type": "boolean"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "lastActivityAt": {
+                "type": "number"
+              },
+              "lastActivityKind": {
+                "type": "string"
+              },
+              "adapter": {
+                "type": "string"
+              },
+              "usageBrief": {
+                "type": "string"
+              },
+              "briefComplete": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "goal": {
+                    "type": "boolean"
+                  },
+                  "acceptance": {
+                    "type": "boolean"
+                  },
+                  "constraints": {
+                    "type": "boolean"
+                  },
+                  "scope": {
+                    "type": "boolean"
+                  },
+                  "interaction": {
+                    "type": "boolean"
+                  }
                 }
-              ]
-            },
-            "signal": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "timedOut": {
-              "type": "boolean"
-            },
-            "aborted": {
-              "type": "boolean"
-            },
-            "timeoutMs": {
-              "type": "integer"
-            },
-            "stdout": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["text", "truncated"],
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "truncated": {
-                  "type": "boolean"
-                },
-                "spillPath": {
-                  "type": "string"
-                }
-              }
-            },
-            "stderr": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["text", "truncated"],
-              "properties": {
-                "text": {
-                  "type": "string"
-                },
-                "truncated": {
-                  "type": "boolean"
-                },
-                "spillPath": {
-                  "type": "string"
-                }
+              },
+              "parent": {
+                "type": "string"
+              },
+              "depth": {
+                "type": "number"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "childId": {
+                "type": "string"
+              },
+              "settledAt": {
+                "type": "number"
+              },
+              "attempts": {
+                "type": "number"
               }
             }
           }
@@ -580,20 +649,153 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "path", "cwd", "jobId"],
+          "required": ["kind", "id", "status", "settled"],
           "properties": {
             "kind": {
               "type": "string",
-              "const": "background"
+              "const": "inspection"
             },
-            "path": {
+            "id": {
               "type": "string"
             },
-            "cwd": {
+            "name": {
               "type": "string"
             },
-            "jobId": {
+            "label": {
               "type": "string"
+            },
+            "adapter": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "carrier": {
+              "type": "string"
+            },
+            "phase": {
+              "type": "string"
+            },
+            "turnElapsedMs": {
+              "type": "number"
+            },
+            "phaseElapsedMs": {
+              "type": "number"
+            },
+            "silentMs": {
+              "type": "number"
+            },
+            "lastActivityKind": {
+              "type": "string"
+            },
+            "firstCheck": {
+              "type": "boolean"
+            },
+            "sinceLastCheckMs": {
+              "type": "number"
+            },
+            "totals": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "textChars",
+                "reasoningChars",
+                "toolCallCount",
+                "toolErrorCount",
+                "eventCount"
+              ],
+              "properties": {
+                "textChars": {
+                  "type": "number"
+                },
+                "reasoningChars": {
+                  "type": "number"
+                },
+                "toolCallCount": {
+                  "type": "number"
+                },
+                "toolErrorCount": {
+                  "type": "number"
+                },
+                "eventCount": {
+                  "type": "number"
+                }
+              }
+            },
+            "delta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["textChars", "reasoningChars", "toolCalls", "toolErrors", "events"],
+              "properties": {
+                "textChars": {
+                  "type": "number"
+                },
+                "reasoningChars": {
+                  "type": "number"
+                },
+                "toolCalls": {
+                  "type": "number"
+                },
+                "toolErrors": {
+                  "type": "number"
+                },
+                "events": {
+                  "type": "number"
+                }
+              }
+            },
+            "recentTools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "name", "status", "startedAt"],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "type": "number"
+                  },
+                  "finishedAt": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "newText": {
+              "type": "string"
+            },
+            "textTail": {
+              "type": "string"
+            },
+            "reasoningTail": {
+              "type": "string"
+            },
+            "usageBrief": {
+              "type": "string"
+            },
+            "lastNote": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["message", "at"],
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "number"
+                }
+              }
             }
           }
         }

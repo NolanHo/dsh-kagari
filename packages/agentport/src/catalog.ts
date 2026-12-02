@@ -10,6 +10,8 @@ type BridgedRow = SubagentDescendantListEntry & {
   readonly terminal?: unknown;
   readonly lastActivityAt?: number;
   readonly lastActivityKind?: "text" | "thinking" | "tool";
+  readonly phase?: string;
+  readonly phaseStartedAt?: number;
 };
 
 /**
@@ -63,9 +65,13 @@ export function installCatalogBridge(ctx: Context, service: AgentPortService): v
         // sign of work, so it is never read here.
         const liveActivityAt = live?.agent.lastActivityAt();
         const liveActivityKind = live?.agent.lastActivityKind();
+        const liveProgress = live?.agent.liveProgress?.();
         const liveFacts = {
           ...(liveActivityAt === undefined ? {} : { lastActivityAt: liveActivityAt }),
           ...(liveActivityKind === undefined ? {} : { lastActivityKind: liveActivityKind }),
+          ...(liveProgress === undefined
+            ? {}
+            : { phase: liveProgress.phase, phaseStartedAt: liveProgress.phaseStartedAt }),
         };
         const index = merged.findIndex((row) => row.kind === "child" && row.id === childId);
         if (index >= 0) {

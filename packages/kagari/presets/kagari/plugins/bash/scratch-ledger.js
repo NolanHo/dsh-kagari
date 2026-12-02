@@ -1,5 +1,5 @@
 /**
- * Scratch ledger for local python/node scripts.
+ * Scratch ledger for local python/node scripts executed through `bash`.
  *
  * The ledger owns metadata only: a file's bytes, owner, language and last use.
  * Script text stays in the scratch file. A failed ledger must not hide a

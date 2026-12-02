@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/bash/index.js";
+import { apply, resolveInterpreter } from "../presets/kagari/plugins/bash/index.js";
 
 const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
 const exec = (overrides = {}) => ({
@@ -106,10 +109,13 @@ function jobs({
   };
 }
 
-function harness({ job, process, ensure } = {}) {
+function harness({ job, process, ensure, config, services } = {}) {
   const tools = new Map();
   const specs = [];
   const ctx = {
+    get(key) {
+      return services?.[key];
+    },
     tools: {
       register(definition) {
         tools.set(definition.name, definition);
@@ -134,21 +140,29 @@ function harness({ job, process, ensure } = {}) {
       },
     },
   };
-  apply(ctx);
+  apply(ctx, config);
   return { tool: tools.get("bash"), specs, ctx };
 }
 
-test("registers one bash tool with the host's argument names", () => {
+test("registers one unified bash tool covering shell, remote host, and python/node code", () => {
   const { tool } = harness();
   assert.equal(tool.name, "bash");
   assert.deepEqual(Object.keys(tool.parameters.properties).sort(), [
+    "args",
+    "code",
     "command",
     "description",
+    "host",
+    "language",
     "run_in_background",
+    "script",
+    "tmux",
     "workdir",
   ]);
   assert.match(tool.description, /60 seconds/);
   assert.match(tool.description, /run_in_background/);
+  assert.match(tool.description, /host/);
+  assert.match(tool.description, /language/);
 });
 
 test("output schema stays inside the enforced JSON Schema subset", () => {
@@ -295,4 +309,159 @@ test("an aborted call stops the command", async () => {
   );
   assert.equal(killed, true);
   running.finish();
+});
+
+test("resolves configured and env-overridden python/node interpreters", () => {
+  assert.deepEqual(resolveInterpreter("python", {}, {}), ["python3"]);
+  assert.deepEqual(resolveInterpreter("node", {}, {}), ["node"]);
+  assert.deepEqual(
+    resolveInterpreter("python", {}, { KAGARI_PYTHON_BIN: "/opt/venv/bin/python" }),
+    ["/opt/venv/bin/python"],
+  );
+  assert.deepEqual(
+    resolveInterpreter(
+      "python",
+      { interpreters: { python: ["uv", "run", "--python", "3.12", "python"] } },
+      { KAGARI_PYTHON_BIN: "/ignored" },
+    ),
+    ["uv", "run", "--python", "3.12", "python"],
+  );
+});
+
+test("inline code writes a scratch file and runs with the configured interpreter", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kagari-bash-scratch-"));
+  const savedHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dir;
+  try {
+    const job = jobs({ wait: async () => ({ status: "completed" }) });
+    const { tool, specs } = harness({
+      job,
+      config: { interpreters: { python: "/opt/kagari-py/bin/python" } },
+    });
+    const out = await tool.execute(
+      {
+        language: "python",
+        code: "print('from scratch')\n",
+        args: ["--flag", "1"],
+        description: "run inline python",
+      },
+      exec(),
+    );
+    assert.equal(out.kind, "foreground");
+    assert.ok(out.path.endsWith(".py"));
+    assert.equal(readFileSync(out.path, "utf8"), "print('from scratch')\n");
+    assert.match(specs[0].command, /^'\/opt\/kagari-py\/bin\/python' '.*\.py' '--flag' '1'$/);
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = savedHome;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("validates mutually exclusive sources and rejects invalid combinations", async () => {
+  const { tool } = harness();
+  await assert.rejects(
+    () => tool.execute({ description: "empty" }, exec()),
+    /exactly one of "command", "code", or "script"/,
+  );
+  await assert.rejects(
+    () =>
+      tool.execute({ command: "ls", code: "1+1", language: "python", description: "both" }, exec()),
+    /exactly one of "command", "code", or "script"/,
+  );
+  await assert.rejects(
+    () => tool.execute({ code: "print(1)", description: "missing lang" }, exec()),
+    /"code" requires "language"/,
+  );
+  await assert.rejects(
+    () => tool.execute({ command: "ls", args: ["-la"], description: "bad args" }, exec()),
+    /"args" requires "script" or "code"/,
+  );
+});
+
+test("remote host executes through shelloutHosts with unified foreground and promoted lifecycle", async () => {
+  const startedCalls = [];
+  const hosts = {
+    maxTimeoutMs: 600_000,
+    entryFor: () => ({ cwd: "/srv/app" }),
+    async startOn(host, req, meta) {
+      startedCalls.push({ host, req, meta });
+      return {
+        runId: req.runId,
+        state: "running",
+        carrier: "sup",
+        tmux: false,
+        timeoutMs: req.timeoutMs,
+      };
+    },
+    async *watchRun() {
+      yield {
+        stream: "stdout",
+        nextOffset: 6,
+        dataBase64: Buffer.from("ok-rem").toString("base64"),
+        settled: true,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      };
+      yield {
+        stream: "stderr",
+        nextOffset: 0,
+        dataBase64: "",
+        settled: true,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      };
+    },
+    async killRun() {
+      return true;
+    },
+  };
+
+  // Remote inline python code
+  const job = jobs({ wait: async () => ({ status: "completed" }) });
+  const { tool } = harness({ job, services: { shelloutHosts: hosts } });
+  const out = await tool.execute(
+    {
+      host: "gpu-1",
+      language: "python",
+      code: "print('hi')\n",
+      description: "remote python",
+    },
+    exec(),
+  );
+  assert.equal(out.kind, "foreground");
+  assert.equal(out.host, "gpu-1");
+  assert.equal(out.cwd, "/srv/app");
+  assert.equal(out.exitCode, 0);
+  assert.equal(out.stdout.text, "ok-rem");
+  assert.equal(startedCalls[0].host, "gpu-1");
+  assert.match(startedCalls[0].req.script, /^#!\/usr\/bin\/env python3\nprint\('hi'\)/);
+  assert.match(tool.output.render({}, out)[0].text, /host: gpu-1/);
+
+  // Remote single local script upload + background
+  const dir = mkdtempSync(join(tmpdir(), "kagari-bash-script-"));
+  try {
+    const file = join(dir, "check.sh");
+    writeFileSync(file, "#!/bin/bash\necho uploaded\n");
+    const bgJob = jobs();
+    const { tool: bgTool } = harness({ job: bgJob, services: { shelloutHosts: hosts } });
+    const bg = await bgTool.execute(
+      {
+        host: "gpu-1",
+        script: file,
+        args: ["--verbose"],
+        run_in_background: true,
+        description: "remote script",
+      },
+      exec(),
+    );
+    assert.equal(bg.kind, "background");
+    assert.equal(bg.host, "gpu-1");
+    assert.equal(startedCalls[1].req.script, "#!/bin/bash\necho uploaded\n");
+    assert.deepEqual(startedCalls[1].req.args, ["--verbose"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

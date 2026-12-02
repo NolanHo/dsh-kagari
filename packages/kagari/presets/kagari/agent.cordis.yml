@@ -75,11 +75,19 @@
   config:
     sampleOverCapGlobResults: false
 
+# 中文：统一的后台作业面（job_output / job_list / job_kill + 完成通知），取代宿主
+# tool-jobs、kagari-job-wait 与 kagari-job-condition：job_output 同时承担增量读与事件
+# 驱动 wait/match，原子推进游标，等待窗口 1000-180000ms 越界显式拒绝。
 - id: tool-jobs
   name: "@deepseek-ai/dsh-tool-jobs"
-  config: &jobWait
-    waitTimeoutMs: 60000
-    maxWaitTimeoutMs: 60000
+  disabled: true
+
+- id: kagari-jobs
+  name: ./plugins/jobs/index.js
+  config:
+    waitTimeoutMs: 120000
+    minWaitTimeoutMs: 1000
+    maxWaitTimeoutMs: 180000
 
 # Scheduled follow-ups: the host `schedule` service is mounted by the Web bundle;
 # this row is the model-facing surface (schedule_create/edit/list/view).
@@ -169,12 +177,6 @@
 # The worklog is an audit trail: refuse any write that would drop existing text.
 - id: kagari-worklog-guard
   name: ./plugins/worklog-guard/index.js
-
-# job_output: refuse a wait the host would silently clamp; after a wait, report
-# the job's own runtime once it is long enough to matter.
-- id: kagari-job-wait
-  name: ./plugins/job-wait/index.js
-  config: *jobWait
 
 # ── scheduler operations ────────────────────────────────────────────────────
 
@@ -303,10 +305,7 @@
     graceMs: 10000
     longRunningMs: 600000
 
-- id: kagari-runner
-  name: ./plugins/runner/index.js
-
-# 中文：远端 run 的收养。后台 shell 作业属于发起它的会话，而 run 活在目标机上；
+# 中文：远端 run 的收养。后台 bash/interactive 作业属于发起它的会话，而 run 活在目标机或本机 supervisor 上；
 # 新会话开始时把属于自己的 run 重新登记成作业，已结束但没送达的直接结算。
 - id: kagari-shell-adopt
   name: ./plugins/shell-adopt/index.js
@@ -328,25 +327,19 @@
     - id: kagari-interactive
       name: ./plugins/interactive/index.js
 
-# 中文：等条件的工具。它替代「timeout 3600 bash -c 'while ! grep …; do sleep 10; done'」
-# 这种写法：shell 循环不知道生产者已经死了，而这个工具知道——它等的是 job 的结算。
-# 注意与上面的 kagari-job-wait 区分：那个管 job_output 的等待上限，这个提供等待本身。
-- id: kagari-job-condition
-  name: ./plugins/job-condition/index.js
-
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
   config:
-    # 中文：观察宿主不叙述的那部分。subagent 提醒与 progress 心跳已删除（回合守卫与
-    # 结算 notice 接替）；stalled 策略保留——它管的是一个永远结束不了的 turn，
-    # 那正是守卫管不到的一类（守卫只管「还有 child 在跑时不许收工」）。
+    # 中文：观察宿主不叙述的那部分。job 监控静默与超期；stalled 采用三阶段策略：
+    # llm-wait / tool 满 10 分钟只提醒父会话检查进度而不强杀，llm-stream 流式冻结
+    # 超过 3 分钟才触发 cancel（Native 与 AgentPort 一致）。
     job:
-      # 中文：只报两种事实——静默与超期，各一次。结果由宿主 completion notice 投递，
-      # 周期性「还在跑」的提醒按 omp/codex 的做法不该存在（见 docs/mechanisms/watchdog.md）。
+      # 中文：只报两种事实——静默与超期，各一次。结果由 kagari-jobs completion notice 投递。
       quietMs: 180000
       deadlineMs: 600000
     stalled:
-      stallMs: 900000
+      remindEveryMs: 600000
+      streamStallMs: 180000
       escalateMs: 60000
 # ── workflows and ralph ─────────────────────────────────────────────────────
 

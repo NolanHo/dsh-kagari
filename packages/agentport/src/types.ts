@@ -124,6 +124,33 @@ export interface AgentPortTurnError {
   readonly httpStatusCode?: number;
 }
 
+/** Live in-flight progress snapshot exposed by {@link BridgeAgent} while a turn runs. */
+export interface AgentPortLiveToolEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly status: "running" | "ok" | "error";
+  readonly startedAt: number;
+  readonly finishedAt?: number;
+}
+
+export interface AgentPortLiveProgress {
+  readonly turn: number;
+  readonly turnStartedAt: number;
+  readonly phase: string;
+  readonly phaseStartedAt: number;
+  readonly lastActivityAt: number;
+  readonly lastActivityKind?: "text" | "thinking" | "tool";
+  readonly textChars: number;
+  readonly reasoningChars: number;
+  readonly toolCallCount: number;
+  readonly toolErrorCount: number;
+  readonly eventCount: number;
+  readonly recentTools: readonly AgentPortLiveToolEntry[];
+  readonly textTail: string;
+  readonly reasoningTail: string;
+  readonly lastNote?: { readonly message: string; readonly at: number };
+}
+
 /** One normalized event emitted by an external agent adapter. */
 export type ExternalEvent =
   | { readonly kind: "text_delta"; readonly text: string }
@@ -140,6 +167,11 @@ export type ExternalEvent =
       readonly id: string;
       readonly output: string;
       readonly isError: boolean;
+    }
+  | {
+      readonly kind: "status_note";
+      readonly message: string;
+      readonly level?: "info" | "warn";
     }
   | {
       readonly kind: "usage";
