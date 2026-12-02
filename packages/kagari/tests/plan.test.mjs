@@ -156,7 +156,7 @@ test("/goplus authorizes execution and puts the session on codex as the implemen
   assert.deepEqual(h.setCalls[0].options, { narrate: false });
   const text = h.steered[0].content[0].text;
   assert.match(text, /owner ran \/goplus/);
-  assert.match(text, /gpt-6-astra/);
+  assert.match(text, /gpt-6.1-sol/);
   // The delegation boundary is stated, not implied.
   assert.match(text, /Implementation goes to codex/);
   assert.equal(h.steered[0].source.kind, "user");
