@@ -103,12 +103,12 @@ persona 正文来自 `rolesRoot` 下的 `<role>/PERSONA.md`——随包在 `pres
 
 ### persona 的 frontmatter 归谁
 
-随包正文**不带 frontmatter**：搬进来时已经剥掉，`roles.js` 运行时本来也会剥。所以 `models:`（pi 侧优先级）与 `dsh_models:`（`nolanho-harness` 的 `persona-models` 检查项）这两个字段在本仓库不再存在，dsh 侧唯一的绑定就是组成里的 `provider` / `model`。这两行仍留在 harness 的源文件里，只服务 pi / codex；它们与 kagari 的路由不一致也不再是漂移，因为 kagari 不读它们。
+随包正文**不带 frontmatter**：搬进来时已经剥掉，`roles.js` 运行时本来也会剥。dsh 侧唯一的路由绑定是组成里的 `provider` / `model`，不从角色文件读取模型优先级字段。
 
 ## 观察与收工
 
 - completion notice：宿主 settlement 路径，terminal fact，也是子会话原文的唯一通道；
-- **周转守卫**（`kagari-turn-guard`，preset 行）：接宿主 `agent/turn-stopping`——父会话还有直属子代理在跑时，`agent.steer()` 一条通知点名这些 child 并指向 `wait_agent` / `interrupt_agent`，这一轮因此收不了工。**同一 turn 只推一次**，第二次仍然有 running 子代理就放行，避免卡死的子进程把父会话锁住；查询或注入失败一律 fail-open；
+- **周转守卫**（`kagari-turn-guard`，preset 行）：接宿主 `agent/turn-stopping`——父会话还有直属子代理在跑时，先做短宽限等待（默认 `graceMs: 10000`），若宽限期内子代理结算或父会话 next-step inbox 收到新消息就直接继续、零多余 `steer`；若父会话本轮已在 `wait_agent` 超时过或所有在途子代理均超过 `longRunningMs`（10 分钟）则直接放行交由宿主 settlement notice 异步唤醒；否则注入一条带子代理名称/ID/已运行时长且无矛盾的 `steer` 通知（每 turn 至多一次，查询失败 fail-open）；
 - 判定「还在跑」两层：live Agent 的 `status`，以及目录行的 `activity`（AgentPort 外部子会话在轮次之间没有常驻 Agent，只能靠 activity）；
 - `watchdog:progress`：长 child 的低频事实通知，最长 10 分钟一次；
 - 提醒不会创建 scheduler。

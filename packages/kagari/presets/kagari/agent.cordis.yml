@@ -300,6 +300,8 @@
   config:
     enabled: true
     maxChildrenInNotice: 8
+    graceMs: 10000
+    longRunningMs: 600000
 
 - id: kagari-runner
   name: ./plugins/runner/index.js

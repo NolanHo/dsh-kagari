@@ -184,6 +184,7 @@ function harness(options = {}) {
         };
       },
       async listChildren() {
+        if (options.children !== undefined) return options.children;
         return [
           {
             id: childId,
@@ -1032,6 +1033,30 @@ test("a blocked or owned task refuses the call before any child exists", async (
     /already owned/,
   );
   assert.equal(owned.getActivation(), undefined);
+});
+
+test("a non-Lead child calling subagent(task_id) is refused before any child exists", async () => {
+  const h = harness({ teamTask: { id: "task-1", revision: 3 } });
+  const nestedChild = { id: "child-caller", session: { header: { parentSession: "root-1" } } };
+  await assert.rejects(
+    h.tools
+      .get("subagent")
+      .execute(
+        { prompt: "task", task_id: "task-1" },
+        { agent: nestedChild, signal: new AbortController().signal },
+      ),
+    /only the Team Lead/,
+  );
+  assert.equal(h.getActivation(), undefined, "no orphan child created for non-Lead caller");
+});
+
+test("interrupt_agent resolves a direct child by name", async () => {
+  const h = harness({
+    children: [{ id: "child-1", name: "worker-a", parentId: "parent-1", depth: 1 }],
+    childStatus: "running",
+  });
+  const out = await h.tools.get("interrupt_agent").execute({ agent: "worker-a" }, exec());
+  assert.deepEqual(out, { interrupted: true, childId: "child-1" });
 });
 
 test("task_id without the board names the missing mount", async () => {

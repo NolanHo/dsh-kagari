@@ -131,6 +131,7 @@
     "session/event",
     "subagent/end",
     "subagent/start",
+    "system-prompt/assemble",
     "tools/post-execute",
     "tools/pre-execute",
     "webserver/index-inject"

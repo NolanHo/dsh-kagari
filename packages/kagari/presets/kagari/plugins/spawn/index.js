@@ -29,8 +29,9 @@ import { briefAudit, setBrief } from "../lib/brief.js";
 import { setWaitByDefault } from "../lib/delegation.js";
 import { appendChildName } from "../lib/name.js";
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
-import { childStatus, directChildren, startActivation } from "../lib/subagents.js";
+import { childStatus, directChildren, resolveChildRef, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
+import { recordChildStarted } from "../lib/turn-wait-state.js";
 
 export const name = "kagari-spawn";
 
@@ -361,12 +362,10 @@ export function apply(ctx, config = {}) {
     description:
       // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
       // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
-      // 这里只写怎么派：当 gate 适用时两席并行、两套模型、等齐、按 gate 合并，
-      // 不复述合并规则本身。
-      // 删掉的是重复解释（role 不带路由、AgentPort 前缀语义在 parameters 里已写）。
+      // 绑定 Team 任务直接传 `task_id` 一步完成，不再引导手动 reassign。
       "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
       "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
-      "With a Team task, create it first, reassign it to the returned name (only the Lead may reassign), and complete it after collecting the settlement. " +
+      "With a Team task, create it first and pass `task_id` to bind it in one call (only the Lead may reassign), then complete it after collecting the settlement. " +
       "When the review gate applies, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge the two results per the review gate. " +
       describeRoles(roles),
     parameters: {
@@ -403,9 +402,8 @@ export function apply(ctx, config = {}) {
           type: "string",
           description:
             // 中文：provider 是覆盖手段而不是必填项。默认后端按模型选过，写它等于换人，
-            // 只有在默认那条路出故障、或要做 A/B 时才该用；描述里必须把这句话说清楚，
-            // 否则模型会习惯性显式指定，默认值就白调了。
-            "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends. Required unless the role pins one; a role's provider cannot be overridden.",
+            // 只有在默认那条路出故障、或要做 A/B 时才该用；role 不再锁定 provider。
+            "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends.",
         },
         model: {
           type: "string",
@@ -565,6 +563,12 @@ export function apply(ctx, config = {}) {
             'subagent: "task_id" needs the Agent Teams board (agent-team is not mounted in this composition)',
           );
         }
+        const parentOfCaller = parent.session?.header?.parentSession;
+        if (typeof parentOfCaller === "string" && parentOfCaller !== "") {
+          throw new Error(
+            "subagent: only the Team Lead (root session) may bind a Team task to a new child",
+          );
+        }
         task = team.getTask(parent, args.task_id);
         if (task.ownerId !== undefined || task.status !== "pending") {
           throw new Error(
@@ -663,14 +667,23 @@ export function apply(ctx, config = {}) {
             : { appendSystemPrompt: rendered.appendSystemPrompt }),
           ...(external ? {} : { maxDepth: selectedMaxDepth }),
         };
+        const hostValidName =
+          !external &&
+          childName !== undefined &&
+          childName !== "lead" &&
+          /^[a-z][a-z0-9-]{0,31}$/.test(childName)
+            ? childName
+            : undefined;
         started = await startActivation(ctx, {
           provider: providerName,
           label,
+          ...(hostValidName === undefined ? {} : { name: hostValidName }),
           request,
           signal: exec.signal,
           delivery: "parent",
         });
       }
+      recordChildStarted(ctx.agents, parent.id, started.childId);
       // The manager owns settlement notification through parent delivery; the
       // activation result must not surface as an unhandled rejection. A host that
       // reports settlement only through the watch ledger returns no result promise.
@@ -773,10 +786,11 @@ export function apply(ctx, config = {}) {
       const parent = exec.agent;
       if (parent === undefined) throw new Error("interrupt_agent requires a calling agent");
       const children = await directChildren(ctx, parent.id, exec.signal);
-      if (!children.some((child) => child.id === args.agent)) {
+      const targetId = await resolveChildRef(ctx, parent, args.agent, children, exec.signal);
+      if (targetId === undefined) {
         throw new Error(`interrupt_agent: "${args.agent}" is not a direct child of this agent`);
       }
-      const entry = children.find((candidate) => candidate.id === args.agent);
+      const entry = children.find((candidate) => candidate.id === targetId);
       const running = entry !== undefined && childStatus(ctx, entry) === "running";
       // The manager owns the signal, so it reaches an external child that has no
       // resident Agent at all — the same rule the guard and the roster use to
@@ -784,26 +798,26 @@ export function apply(ctx, config = {}) {
       const service = ctx.subagents;
       if (typeof service?.interrupt === "function") {
         try {
-          service.interrupt(args.agent, { kind: "ancestor", agent: parent });
+          service.interrupt(targetId, { kind: "ancestor", agent: parent });
         } catch {
           // A child that settled between the check and the signal, or one this
           // caller does not own, is not an interrupted turn.
-          return { interrupted: false, childId: args.agent };
+          return { interrupted: false, childId: targetId };
         }
-        return { interrupted: running, childId: args.agent };
+        return { interrupted: running, childId: targetId };
       }
-      const child = ctx.agents.get(args.agent);
+      const child = ctx.agents.get(targetId);
       if (child === undefined || child.status !== "running") {
-        return { interrupted: false, childId: args.agent };
+        return { interrupted: false, childId: targetId };
       }
       try {
         child.cancel({ kind: "user" }, { keepInbox: true });
       } catch {
         // The child may stop between the status check and the cancel; that is
         // not an interrupted turn.
-        return { interrupted: false, childId: args.agent };
+        return { interrupted: false, childId: targetId };
       }
-      return { interrupted: child.status !== "idle", childId: args.agent };
+      return { interrupted: child.status !== "idle", childId: targetId };
     },
   });
 }

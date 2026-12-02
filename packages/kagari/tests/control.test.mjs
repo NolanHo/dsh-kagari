@@ -90,6 +90,17 @@ test("send_message delegates to the continuation manager", async () => {
   assert.equal(h.getSent().id, "child-1");
 });
 
+test("send_message resolves a direct child by catalog name", async () => {
+  const h = harness({
+    children: [{ id: "child-1", name: "worker-a", mode: "continuable", label: "worker" }],
+  });
+  const out = await h.tools
+    .get("send_message")
+    .execute({ agent: "worker-a", message: "ping" }, exec());
+  assert.deepEqual(out, { messageId: "message-1" });
+  assert.equal(h.getSent().id, "child-1");
+});
+
 test("send_message carries the marker dsh needs to inject parent guidance", () => {
   const h = harness();
   // Without this symbol dsh skips withContinuableReturnGuidance, so a child

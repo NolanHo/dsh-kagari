@@ -1,45 +1,43 @@
 /**
  * `kagari-agent-wait` — the scheduler's wait operation.
  *
- * `wait_agent` blocks until one of the caller's direct children reaches a
- * state worth reporting, then reports one status line per child. It never
- * returns the child's text: the closing message belongs to the framework
- * settlement notice, which is the only content channel. Keeping one channel is
- * what removes the duplicate-notice bookkeeping the previous `subagent_read`
- * needed.
+ * `wait_agent` blocks until one or more of the caller's direct children reach a
+ * state worth reporting — OR new next-step input arrives in the caller's own
+ * inbox (for example a child's `send_message("parent", "QUESTION: ...")`, a
+ * settlement notice, or user steering) — then reports one status line per ready
+ * child. It never returns the child's text: the closing message belongs to the
+ * framework settlement notice, which is the only content channel.
  *
- * Two kinds of fact decide "this child is done for the turn I care about": the
- * host lifecycle pair (`subagent/start` → `subagent/end` with a matching
- * `runId`) and the child's own durable log (queued input after the last
- * `turn/end` means a turn is still owed). A child whose log cannot be read
- * reports `unconfirmed` instead of claiming success.
+ * Event-driven by default: `subagent/start`, `subagent/end`, `agent/status`,
+ * and `agent/inbox/inserted` wake waiters immediately without repeatedly opening
+ * child logs on disk. A low-frequency fallback tick exists only for the initial
+ * start-grace timeout and external children without a live local Agent.
  *
  * Derived from omdsh-dev/dsh-better-dsh `packages/dsh-better-subagent`
  * (`wait_subagent`): status lines, runId pairing, durable-log fold, the
- * `unconfirmed` state. Changed here: the argument is `agent` (name or id), a
- * 5-minute floor instead of 15, a structured result, and the log read through
- * `ctx.sessionPersistence` so the tool can live in a preset. Apache-2.0; see
- * NOTICE.
+ * `unconfirmed` state. Apache-2.0; see NOTICE.
  */
 
-import { childStatus, directChildren } from "../lib/subagents.js";
+import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.js";
+import {
+  clearChildStarted,
+  recordChildStarted,
+  recordWaitTimedOut,
+} from "../lib/turn-wait-state.js";
 
 export const name = "kagari-agent-wait";
 
 export const inject = ["tools", "subagents", "agents", "sessionPersistence"];
 
-/** Default wait window when the caller omits one. */
+/** Default wait window when the caller omits one (5 minutes). */
 export const DEFAULT_TIMEOUT_MS = 300_000;
-/** Floor for a caller-supplied window: a shorter wait is raised to this. */
-export const MIN_TIMEOUT_MS = 300_000;
-/** Ceiling for a caller-supplied window. */
+/** Floor for a caller-supplied window (10 seconds); smaller values are refused. */
+export const MIN_TIMEOUT_MS = 10_000;
 /**
- * Longest blocking window.
+ * Longest blocking window (10 minutes).
  *
  * Ten minutes, not an hour: a longer wait is a turn spent doing nothing, while
- * the settlement notice already starts the parent's next turn on its own. A
- * recorded session burned five consecutive fifteen-minute waits on one child
- * (seventy-five minutes of a blocked turn) before the notice finally arrived.
+ * the settlement notice already starts the parent's next turn on its own.
  */
 export const MAX_TIMEOUT_MS = 600_000;
 
@@ -54,34 +52,51 @@ function shortDuration(ms) {
   if (total >= 60 && total % 60 === 0) return `${total / 60}m`;
   return `${total}s`;
 }
+
 /** Grace for a just-dispatched child that has not started running yet. */
 export const START_GRACE_MS = 30_000;
 
-/** Re-evaluation period while waiting; lifecycle events usually wake it sooner. */
-const POLL_MS = 500;
+/** Low-frequency fallback tick; lifecycle and inbox events wake waiters immediately. */
+const FALLBACK_POLL_MS = 5_000;
 
 /** Longest reason a status line carries before it is cut; a log line, not a report. */
 const DETAIL_CHARS = 240;
 
-/** Status words the tool reports, plus two internal "keep waiting" states. */
+/** Status words the tool reports, plus internal "keep waiting" states. */
 const DONE = "done";
 const NOT_STARTED = "not_started";
 const ENDED_EARLIER = "ended_earlier";
 const UNCONFIRMED = "unconfirmed";
 
 /**
- * Raise a caller's window into the accepted range.
+ * Validate and resolve the caller's wait window, refusing out-of-range values
+ * instead of silently clamping them.
  * @param {unknown} requested - `timeout_ms` from the tool call.
  * @returns {number}
  */
 export function resolveTimeout(requested) {
-  if (typeof requested !== "number" || !Number.isFinite(requested)) return DEFAULT_TIMEOUT_MS;
-  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.trunc(requested)));
+  if (requested === undefined) return DEFAULT_TIMEOUT_MS;
+  if (typeof requested !== "number" || !Number.isFinite(requested)) {
+    throw new Error(
+      `wait_agent: "timeout_ms" must be an integer in [${MIN_TIMEOUT_MS}, ${MAX_TIMEOUT_MS}], got ${String(requested)}`,
+    );
+  }
+  const value = Math.trunc(requested);
+  if (value < MIN_TIMEOUT_MS) {
+    throw new Error(
+      `wait_agent: "timeout_ms" ${value} is below the ${MIN_TIMEOUT_MS}ms floor; pass at least ${MIN_TIMEOUT_MS}`,
+    );
+  }
+  if (value > MAX_TIMEOUT_MS) {
+    throw new Error(
+      `wait_agent: "timeout_ms" ${value} exceeds the ${MAX_TIMEOUT_MS}ms cap (ten minutes); pass at most ${MAX_TIMEOUT_MS} or end the turn to let the settlement notice wake you`,
+    );
+  }
+  return value;
 }
 
 /**
- * Normalize the `agent` argument into an ordered, de-duplicated reference
- * list.
+ * Normalize the `agent` argument into an ordered, de-duplicated reference list.
  * @param {unknown} raw - a string, or an array of strings.
  * @returns {string[]}
  */
@@ -104,7 +119,7 @@ export function normalizeRefs(raw) {
  * lengths per target clears claimed or canceled input instead of leaving a
  * stale "queued after the last turn end" forever.
  * @param {object} handle - opaque session handle from `sessionPersistence`.
- * @returns {Promise<{pending: boolean, lastTurnEnd: number} | undefined>}
+ * @returns {Promise<{pending: boolean, lastTurnEnd: number, lastReason?: unknown} | undefined>}
  */
 export async function foldTurns(handle) {
   const { events } = await handle.read(0, undefined, {});
@@ -138,12 +153,8 @@ export async function foldTurns(handle) {
 
 /**
  * Say why a child's last turn ended, in one short line.
- *
- * The settlement notice only ever says "failed before it finished": the reason
- * lives in the child's own log. A parent deciding whether to retry, escalate, or
- * fix something needs that reason, so it travels on the status line instead.
  * @param {unknown} reason - the `turn/end` reason object.
- * @returns {string | undefined} one line, or undefined when there is nothing to add.
+ * @returns {string | undefined}
  */
 export function describeReason(reason) {
   if (reason === null || typeof reason !== "object") return undefined;
@@ -163,7 +174,7 @@ export function describeReason(reason) {
 /**
  * Collapse a multi-line error into the one line a status row can carry.
  * @param {string} text - the raw message.
- * @returns {string} first non-empty line, capped at {@link DETAIL_CHARS}.
+ * @returns {string}
  */
 function firstLine(text) {
   const line =
@@ -195,16 +206,64 @@ async function readTurns(ctx, id, signal) {
 }
 
 /**
- * Wait until `decide` reports readiness, the deadline passes, or the caller
- * aborts.
- * @returns {Promise<"ready" | "timeout">}
+ * Find any `in_progress` Team task currently owned by one failed/aborted child,
+ * so the Lead does not leave downstream `blockedBy` tasks stuck forever.
+ * @param {object} ctx
+ * @param {object} caller
+ * @param {string} childId
+ * @returns {string | undefined}
  */
-function waitUntil(decide, wakeups, deadline, signal) {
+function openTeamTaskHint(ctx, caller, childId) {
+  const teams = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
+  if (teams === undefined || typeof teams.listTasks !== "function") return undefined;
+  try {
+    if (typeof teams.isEnabled === "function" && teams.isEnabled(caller) !== true) return undefined;
+    const tasks = teams.listTasks(caller);
+    if (!Array.isArray(tasks)) return undefined;
+    const owned = tasks.filter(
+      (task) => task?.ownerId === childId && task?.status === "in_progress",
+    );
+    if (owned.length === 0) return undefined;
+    const ids = owned.map((task) => String(task.id)).join(", ");
+    return `Team task ${ids} still in_progress — release or retry`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Snapshot message ids currently queued in `caller.inbox.nextStep`.
+ * @param {any} caller
+ * @returns {Set<string>}
+ */
+function nextStepIds(caller) {
+  const pending = caller?.inbox?.nextStep;
+  const ids = new Set();
+  if (!Array.isArray(pending)) return ids;
+  for (const item of pending) {
+    if (typeof item?.id === "string") ids.add(item.id);
+  }
+  return ids;
+}
+
+/**
+ * Wait until `decide` reports readiness, a new next-step inbox message arrives
+ * for the caller, the deadline passes, or the caller aborts.
+ * @returns {Promise<"ready" | "inbox" | "timeout">}
+ */
+function waitUntil(decide, wakeups, inboxWakeups, callerId, deadline, signal) {
   return new Promise((resolve, reject) => {
     let done = false;
+    let checking = false;
+    let queued = false;
     const cleanup = () => {
       done = true;
       wakeups.delete(check);
+      const set = inboxWakeups.get(callerId);
+      if (set !== undefined) {
+        set.delete(onInbox);
+        if (set.size === 0) inboxWakeups.delete(callerId);
+      }
       clearInterval(poll);
       clearTimeout(timer);
       signal?.removeEventListener?.("abort", onAbort);
@@ -219,17 +278,39 @@ function waitUntil(decide, wakeups, deadline, signal) {
       cleanup();
       reject(signal.reason ?? new Error("wait_agent aborted"));
     };
-    // `check` re-evaluates; it is registered as a wakeup so a lifecycle event
-    // can short-circuit the poll interval.
-    const check = () => {
+    const onInbox = () => {
+      if (done) return;
+      // Re-evaluate once so any child that settled alongside this message is
+      // reported in the same result.
       void Promise.resolve(decide()).then(
-        (ready) => {
-          if (ready) settle("ready");
-        },
-        () => undefined,
+        () => settle("inbox"),
+        () => settle("inbox"),
       );
     };
-    const poll = setInterval(check, POLL_MS);
+    const check = () => {
+      if (done) return;
+      if (checking) {
+        queued = true;
+        return;
+      }
+      checking = true;
+      void Promise.resolve(decide())
+        .then(
+          (ready) => {
+            if (ready) settle("ready");
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          checking = false;
+          if (!done && queued) {
+            queued = false;
+            check();
+          }
+        });
+    };
+    const poll = setInterval(check, FALLBACK_POLL_MS);
+    poll.unref?.();
     const timer = setTimeout(() => settle("timeout"), Math.max(0, deadline - Date.now()));
     if (signal?.aborted) {
       onAbort();
@@ -237,6 +318,9 @@ function waitUntil(decide, wakeups, deadline, signal) {
     }
     signal?.addEventListener?.("abort", onAbort, { once: true });
     wakeups.add(check);
+    const set = inboxWakeups.get(callerId) ?? new Set();
+    set.add(onInbox);
+    inboxWakeups.set(callerId, set);
     check();
   });
 }
@@ -246,14 +330,17 @@ export function apply(ctx) {
   const started = new Map();
   /** childId -> { runId, stopReason, local } of the most recent activation end. */
   const settled = new Map();
-  /** Live waiters, so a lifecycle event re-evaluates them without waiting for the poll. */
+  /** Live waiters woken on lifecycle events. */
   const wakeups = new Set();
+  /** callerId -> Set<() => void> woken when new next-step input hits the caller's inbox. */
+  const inboxWakeups = new Map();
 
   ctx.effect(() => {
     const offStart = ctx.on("subagent/start", (info) => {
       if (typeof info?.id !== "string") return;
       started.set(info.id, { runId: info.runId });
-      for (const wake of [...wakeups]) wake();
+      recordChildStarted(ctx.agents, info.parentId, info.id);
+      for (const wake of Array.from(wakeups)) wake();
     });
     const offEnd = ctx.on("subagent/end", (info) => {
       if (typeof info?.id !== "string") return;
@@ -262,23 +349,32 @@ export function apply(ctx) {
         stopReason: info.stopReason,
         local: info.local,
       });
-      for (const wake of [...wakeups]) wake();
+      clearChildStarted(ctx.agents, info.id);
+      for (const wake of Array.from(wakeups)) wake();
+    });
+    const offStatus = ctx.on("agent/status", ({ agent, status } = {}) => {
+      if (agent === undefined || typeof agent.id !== "string") return;
+      if (status !== "running") {
+        for (const wake of Array.from(wakeups)) wake();
+      }
+    });
+    const offInbox = ctx.on("agent/inbox/inserted", ({ agent: recipient, target } = {}) => {
+      if (recipient === undefined || typeof recipient.id !== "string") return;
+      // Only next-step input (steer / child send_message / settlement inject)
+      // interrupts an active wait; next-turn input waits for a later turn.
+      if (target !== undefined && target !== "next-step") return;
+      const listeners = inboxWakeups.get(recipient.id);
+      if (listeners === undefined) return;
+      for (const notify of Array.from(listeners)) notify();
     });
     return () => {
       offStart?.();
       offEnd?.();
+      offStatus?.();
+      offInbox?.();
     };
   }, "kagari-agent-wait.lifecycle");
 
-  /**
-   * Status through the shared child rule.
-   *
-   * The entry comes from the caller's direct-child list, which is also what
-   * `list_agents` and the turn guard read; an id that list does not know (an
-   * already-settled child) falls back to the live Agent.
-   * @param id - child Session id.
-   * @returns "running" or "ready".
-   */
   const statusOf = (id, entries) => {
     const entry = entries?.find((candidate) => candidate.id === id);
     if (entry !== undefined) return childStatus(ctx, entry) === "running" ? "running" : "ready";
@@ -286,43 +382,38 @@ export function apply(ctx) {
     return agent === undefined ? "ready" : agent.status === "running" ? "running" : "ready";
   };
 
-  /**
-   * Decide one child's state from host-provable facts only.
-   * @returns {Promise<{state: string, stopReason?: string}>} `running`, `pending`
-   *   and `awaiting` mean "keep waiting".
-   */
-  /**
-   * The one-line reason a child's last turn ended, when it did not simply finish.
-   * @param {{lastReason?: unknown}} turns - folded turn account.
-   * @returns {{detail?: string}} a spreadable fragment so callers stay terse.
-   */
-  const detailOf = (turns) => {
+  const detailOf = (turns, caller, id, stopReason) => {
+    const parts = [];
     const line = describeReason(turns?.lastReason);
-    return line === undefined ? {} : { detail: line };
+    if (line !== undefined) parts.push(line);
+    if (stopReason === "error" || stopReason === "aborted") {
+      const hint = openTeamTaskHint(ctx, caller, id);
+      if (hint !== undefined) parts.push(hint);
+    }
+    return parts.length === 0 ? {} : { detail: parts.join("; ") };
   };
 
-  async function evaluate(id, signal, entries) {
+  async function evaluate(id, signal, entries, caller) {
+    // Fast path: a live running child needs zero disk reads.
     if (statusOf(id, entries) === "running") return { state: "running" };
     const end = settled.get(id);
     const start = started.get(id);
     const turns = await readTurns(ctx, id, signal);
     if (statusOf(id, entries) === "running") return { state: "running" };
-    // No observed start is the same case as a matching one: nothing newer has
-    // begun, so this end is the terminal edge of the run being awaited.
     const endMatchesStart = end !== undefined && (start === undefined || end.runId === start.runId);
     if (end !== undefined && endMatchesStart) {
+      const stopReason = end.stopReason ?? "completed";
       if (turns !== undefined) {
         return turns.pending
           ? { state: "pending" }
           : {
               state: DONE,
-              stopReason: end.stopReason ?? "completed",
-              ...detailOf(turns),
+              stopReason,
+              ...detailOf(turns, caller, id, stopReason),
             };
       }
-      // An external child may have no readable local Session; a native one must.
       return end.local === false
-        ? { state: DONE, stopReason: end.stopReason ?? "completed" }
+        ? { state: DONE, stopReason, ...detailOf(undefined, caller, id, stopReason) }
         : { state: UNCONFIRMED };
     }
     if (end !== undefined) return { state: "running" };
@@ -334,8 +425,12 @@ export function apply(ctx) {
 
   ctx.tools.register({
     name: "wait_agent",
+    // 中文：事件驱动等待直属子代理结束，或在父会话 next-step inbox 收到新消息
+    // （如子代理的 QUESTION:/CONFLICT:、结算通知或用户插话）时立刻返回，防止死锁。
+    // 只回状态，不回子代理原文；多目标同时就绪时一次全部返回；超时窗口 10s–10m，
+    // 越界直接报错不静默篡改。
     description:
-      "Block until one of your direct children finishes its current turn, then report one status line per child. Pass every id or name in `agent` (a string or an array); all are awaited together and the call returns as soon as anything you asked about is ready. This tool never returns the child's text: the closing message arrives as the settlement notice right after. Use it when your next step needs the result; a child that already finished earlier reports `ended_earlier`, and its notice was delivered before. Not for background jobs (use `job_output`).",
+      "Block until one or more direct children finish their current turn — or new next-step input arrives in your inbox (such as a child's `QUESTION:` / `CONFLICT:` via `send_message`, a settlement notice, or user steering) — then report one status line per ready child. Pass every id or name in `agent` (a string or an array); all targets ready at that moment are returned together. This tool never returns the child's text: the closing message arrives as the settlement notice. `timeout_ms` defaults to 300000 (5m), accepts 10000–600000 (10s–10m), and refuses values outside that range. Not for background jobs (use `job_output` or `job_wait`).",
     parameters: {
       type: "object",
       properties: {
@@ -347,7 +442,7 @@ export function apply(ctx) {
         timeout_ms: {
           type: "integer",
           description:
-            "Shared wait window in milliseconds: 300000 is five minutes and the default, anything below it is raised to five minutes, and the ceiling is 600000 (ten minutes). A child that needs longer does not need a longer wait — end the turn, and its settlement notice opens your next one. Omit for the default.",
+            "Shared wait window in milliseconds: default 300000 (5m), accepted range 10000–600000 (10s–10m). Values outside this range are refused rather than clamped. Omit for the default.",
         },
       },
       required: ["agent"],
@@ -359,6 +454,7 @@ export function apply(ctx) {
         required: ["timedOut"],
         properties: {
           timedOut: { type: "boolean" },
+          inboxArrived: { type: "boolean" },
           results: {
             type: "array",
             items: {
@@ -381,25 +477,31 @@ export function apply(ctx) {
             entry.stopReason === undefined
               ? `- ${entry.ref}: ${entry.state}`
               : `- ${entry.ref}: ${entry.state} (${entry.stopReason})`;
-          // 中文：失败原因放在状态行里。结算通知只说「failed before it finished」，
-          // 原因只存在子会话自己的日志里 —— 父会话要据此决定重试还是升级。
+          // 中文：失败原因与残留 Team 任务提示放在状态行里，便于父会话决定重试、释放还是升级。
           return entry.detail === undefined ? status : `${status} — ${entry.detail}`;
         });
-        const head = value.timedOut
-          ? "wait_agent: timed out; these children are still running."
-          : "wait_agent: ready.";
+        const head = value.inboxArrived
+          ? "wait_agent: new inbox message arrived (child message, notice, or user steer); handle it on the next step."
+          : value.timedOut
+            ? "wait_agent: timed out; these children are still running."
+            : "wait_agent: ready.";
         return [{ type: "text", text: [head, ...lines].join("\n") }];
       },
     },
-    // 中文：卡片头部与展开体。没有 presentCall 时宿主把参数原样当 JSON 打印
-    // （截图里那块「输入 {...}」），有了它宿主改用通用卡片：一行标题 + 待等的引用列表。
+    // 中文：卡片头部与展开体，避免把参数原样当 JSON 打印。
     presentCall(args) {
       const refs = normalizeRefs(args?.agent);
       const who =
         refs.length === 0 ? "a child" : refs.length === 1 ? refs[0] : `${refs.length} children`;
+      let budget = DEFAULT_TIMEOUT_MS;
+      try {
+        budget = resolveTimeout(args?.timeout_ms);
+      } catch {
+        // Card rendering must not throw on invalid args; execute() reports the error.
+      }
       return {
         card: "generic",
-        title: `Wait for ${who} (${shortDuration(resolveTimeout(args?.timeout_ms))} cap)`,
+        title: `Wait for ${who} (${shortDuration(budget)} cap)`,
         ...(refs.length === 0 ? {} : { content: [{ type: "text", text: refs.join("\n") }] }),
       };
     },
@@ -411,22 +513,13 @@ export function apply(ctx) {
       if (refs.length === 0) {
         throw new Error('wait_agent: "agent" must be a non-empty string or an array of strings');
       }
+      const timeoutMs = resolveTimeout(args.timeout_ms);
       const entries = await directChildren(ctx, caller.id, exec.signal);
-      const known = new Set(entries.map((entry) => entry.id));
       const targets = [];
       const unknown = [];
       for (const ref of refs) {
-        if (known.has(ref)) {
-          targets.push({ ref, id: ref });
-          continue;
-        }
-        let id;
-        try {
-          id = await ctx.subagents.resolveName(caller, ref, exec.signal);
-        } catch {
-          id = undefined;
-        }
-        if (id === undefined || !known.has(id)) {
+        const id = await resolveChildRef(ctx, caller, ref, entries, exec.signal);
+        if (id === undefined) {
           unknown.push(ref);
           continue;
         }
@@ -439,20 +532,19 @@ export function apply(ctx) {
         );
       }
 
-      const deadline = Date.now() + resolveTimeout(args.timeout_ms);
       const startedAt = Date.now();
+      const deadline = startedAt + timeoutMs;
+      const initialInbox = nextStepIds(caller);
       /** Terminal outcomes decided so far, keyed by child id. */
       const outcomes = new Map();
 
-      // One shared window: as soon as anything the caller asked about is ready,
-      // the call returns with every target that is ready at that moment; the
-      // others keep running and a later wait can pick them up.
+      // Scan every requested target in one pass so all children that are ready
+      // at the same moment are reported together rather than one by one.
       const decide = async () => {
         for (const target of targets) {
           if (outcomes.has(target.id)) continue;
-          const fact = await evaluate(target.id, exec.signal, entries);
+          const fact = await evaluate(target.id, exec.signal, entries, caller);
           if (fact.state === "running" || fact.state === "pending" || fact.state === "awaiting") {
-            // A child that never started gets a grace, then reports not_started.
             if (
               fact.state === "awaiting" &&
               Date.now() - startedAt >= START_GRACE_MS &&
@@ -460,18 +552,17 @@ export function apply(ctx) {
               !settled.has(target.id)
             ) {
               outcomes.set(target.id, { state: NOT_STARTED });
-              return true;
             }
             continue;
           }
           outcomes.set(target.id, fact);
-          return true;
         }
-        return false;
+        return outcomes.size > 0;
       };
 
-      const build = (timedOut) => ({
+      const build = (timedOut, inboxArrived = false) => ({
         timedOut,
+        ...(inboxArrived ? { inboxArrived: true } : {}),
         results: targets
           .filter((target) => outcomes.has(target.id))
           .map((target) => {
@@ -487,8 +578,23 @@ export function apply(ctx) {
       });
 
       if (await decide()) return build(false);
-      const outcome = await waitUntil(decide, wakeups, deadline, exec.signal);
-      return build(outcome === "timeout");
+      // If new next-step input arrived while we were scanning, surface it now.
+      for (const id of nextStepIds(caller)) {
+        if (!initialInbox.has(id)) return build(false, true);
+      }
+      const outcome = await waitUntil(
+        decide,
+        wakeups,
+        inboxWakeups,
+        caller.id,
+        deadline,
+        exec.signal,
+      );
+      if (outcome === "timeout") {
+        recordWaitTimedOut(ctx.agents, caller.id);
+        return build(true);
+      }
+      return build(false, outcome === "inbox");
     },
   });
 }

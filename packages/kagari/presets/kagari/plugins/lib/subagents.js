@@ -23,6 +23,8 @@
  * @property {string} [source]
  * @property {string} [activity]
  * @property {string} [label]
+ * @property {string} [name]
+ * @property {string} [path]
  */
 
 /**
@@ -112,4 +114,43 @@ export async function directChildren(ctx, parentId, signal) {
     )
   }
   return ctx.subagents.listChildren(parentId, signal)
+}
+
+/**
+ * Resolve one caller-supplied child reference (durable session id, host agent
+ * name, or unique catalog name/label) against a parent's direct children.
+ *
+ * Shared by `wait_agent`, `interrupt_agent`, and `send_message` so every
+ * scheduler operation speaks the exact same addressing rules.
+ * @param {any} ctx - context carrying `subagents`.
+ * @param {any} caller - calling Agent.
+ * @param {string} ref - session id or name.
+ * @param {SubagentEntry[]} entries - caller's direct children.
+ * @param {Cancellation} [signal] - optional cancellation.
+ * @returns {Promise<string | undefined>} matched child session id, or undefined.
+ */
+export async function resolveChildRef(ctx, caller, ref, entries, signal) {
+  const trimmed = typeof ref === 'string' ? ref.trim() : ''
+  if (trimmed === '') return undefined
+  const known = new Set(entries.map((entry) => entry.id))
+  if (known.has(trimmed)) return trimmed
+  if (typeof ctx.subagents?.resolveName === 'function') {
+    try {
+      const resolved = await ctx.subagents.resolveName(caller, trimmed, signal)
+      if (typeof resolved === 'string' && known.has(resolved)) return resolved
+    } catch {
+      // Fall back to catalog name/label matching below.
+    }
+  }
+  const byName = entries.filter((entry) => entry.name === trimmed || entry.path === trimmed)
+  if (byName.length === 1) return byName[0].id
+  if (byName.length > 1) {
+    throw new Error(`ambiguous child name "${trimmed}" matches multiple direct children`)
+  }
+  const byLabel = entries.filter((entry) => entry.label === trimmed)
+  if (byLabel.length === 1) return byLabel[0].id
+  if (byLabel.length > 1) {
+    throw new Error(`ambiguous child label "${trimmed}" matches multiple direct children`)
+  }
+  return undefined
 }

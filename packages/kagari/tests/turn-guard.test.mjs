@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { apply, buildGuardNotice, isRunning } from "../presets/kagari/plugins/turn-guard/index.js";
+import {
+  recordChildStarted,
+  recordWaitTimedOut,
+} from "../presets/kagari/plugins/lib/turn-wait-state.js";
 
 const parent = { id: "parent-1" };
 
 /**
- * Context stub with one turn-stopping listener, a child catalog, and an
- * optional live-Agent table.
+ * Context stub with event listeners, a child catalog, and an optional
+ * live-Agent table. Defaults `graceMs` to 0 so unit tests stay instant unless
+ * they explicitly exercise the grace wait.
  */
 function harness({ children = [], live = {}, config = {} } = {}) {
-  const listeners = [];
+  const listeners = new Map();
   const steered = [];
   const warnings = [];
   const agent = {
@@ -20,8 +25,10 @@ function harness({ children = [], live = {}, config = {} } = {}) {
   };
   const ctx = {
     on(name, handler) {
-      if (name === "agent/turn-stopping") listeners.push(handler);
-      return () => {};
+      const set = listeners.get(name) ?? new Set();
+      set.add(handler);
+      listeners.set(name, set);
+      return () => set.delete(handler);
     },
     effect(run) {
       run();
@@ -39,32 +46,40 @@ function harness({ children = [], live = {}, config = {} } = {}) {
     },
     logger: { warn: (message) => warnings.push(message) },
   };
-  apply(ctx, config);
+  apply(ctx, { graceMs: 0, ...config });
   return {
+    ctx,
     agent,
     steered,
     warnings,
-    async stop(turn = 1) {
-      const signal = new AbortController().signal;
-      for (const handler of listeners) await handler({ agent, turn, signal });
+    fire(name, payload) {
+      for (const handler of listeners.get(name) ?? []) handler(payload);
+    },
+    async stop(turn = 1, signal = new AbortController().signal) {
+      for (const handler of listeners.get("agent/turn-stopping") ?? []) {
+        await handler({ agent, turn, signal });
+      }
     },
   };
 }
 
 const child = (id, extra = {}) => ({ id, parentId: parent.id, depth: 1, ...extra });
 
-test("a running direct child turns the notice on and names the tool", async () => {
+test("a running direct child turns the notice on without contradictory wording", async () => {
   const h = harness({
-    children: [child("child-1", { label: "reviewer" })],
+    children: [child("child-1", { name: "reviewer", label: "code review" })],
     live: { "child-1": { status: "running" } },
   });
+  recordChildStarted(h.ctx.agents, parent.id, "child-1", Date.now() - 42_000);
   await h.stop(3);
   assert.equal(h.steered.length, 1);
   const text = h.steered[0].content[0].text;
-  assert.match(text, /turn guard: this turn cannot end/);
-  assert.match(text, /- child-1 reviewer/);
-  assert.match(text, /wait_agent\(\{ agent: \["child-1"\] \}\)/);
+  assert.match(text, /kagari turn guard: 1 direct subagent\(s\) are still running/);
+  assert.match(text, /- reviewer \(child-1\) code review · running 4[23]s/);
+  assert.match(text, /wait_agent\(\{ agent: \["reviewer"\] \}\)/);
   assert.match(text, /interrupt_agent/);
+  assert.doesNotMatch(text, /End the turn:/);
+  assert.doesNotMatch(text, /Ending the turn again/);
   assert.equal(h.steered[0].source.form, "notice");
 });
 
@@ -96,9 +111,63 @@ test("the guard nudges once per turn and then lets the turn end", async () => {
   assert.equal(h.steered.length, 1);
   assert.equal(h.warnings.length, 1);
   assert.match(h.warnings[0], /allowing turn 7 to end/);
-  // A later turn gets a fresh nudge.
   await h.stop(8);
   assert.equal(h.steered.length, 2);
+});
+
+test("bypasses when the parent already timed out on wait_agent in this turn", async () => {
+  const h = harness({
+    children: [child("child-1")],
+    live: { "child-1": { status: "running" } },
+  });
+  recordWaitTimedOut(h.ctx.agents, parent.id);
+  await h.stop(2);
+  assert.equal(h.steered.length, 0);
+  assert.match(h.warnings[0], /timed-out wait_agent/);
+  // Leaving running clears the timeout marker for the next turn.
+  h.fire("agent/status", { agent: h.agent, status: "idle" });
+  await h.stop(3);
+  assert.equal(h.steered.length, 1);
+});
+
+test("bypasses when every running child has crossed longRunningMs", async () => {
+  const h = harness({
+    children: [child("child-1")],
+    live: { "child-1": { status: "running" } },
+    config: { longRunningMs: 60_000 },
+  });
+  recordChildStarted(h.ctx.agents, parent.id, "child-1", Date.now() - 120_000);
+  await h.stop(1);
+  assert.equal(h.steered.length, 0);
+  assert.match(h.warnings[0], /long-running/);
+});
+
+test("grace wait avoids steering when the child settles within graceMs", async () => {
+  const live = { "child-1": { status: "running" } };
+  const h = harness({
+    children: [child("child-1")],
+    live,
+    config: { graceMs: 200 },
+  });
+  const pending = h.stop(1);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  live["child-1"].status = "idle";
+  h.fire("subagent/end", { id: "child-1" });
+  await pending;
+  assert.equal(h.steered.length, 0, "no guard steer when child settles during grace");
+});
+
+test("grace wait avoids steering when next-step input arrives in parent inbox", async () => {
+  const h = harness({
+    children: [child("child-1")],
+    live: { "child-1": { status: "running" } },
+    config: { graceMs: 200 },
+  });
+  const pending = h.stop(1);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  h.fire("agent/inbox/inserted", { agent: h.agent, target: "next-step" });
+  await pending;
+  assert.equal(h.steered.length, 0, "inbox arrival continues the turn without guard noise");
 });
 
 test("a broken child query fails open", async () => {
@@ -122,7 +191,7 @@ test("a broken child query fails open", async () => {
     logger: { warn: (message) => ctx.warned.push(message) },
     warned: [],
   };
-  apply(ctx, {});
+  apply(ctx, { graceMs: 0 });
   await ctx.handler({
     agent: { id: parent.id, steer: () => assert.fail("must not steer") },
     turn: 1,
@@ -142,11 +211,7 @@ test("disabled guard leaves the turn alone", async () => {
 
 test("isRunning answers exactly what list_agents answers", () => {
   const ctx = { agents: { get: (id) => ({ a: { status: "idle" } })[id] } };
-  // A live Agent is authoritative: a stale catalog `activity` cannot hold a turn
-  // for a child the roster already calls inactive. That disagreement is what the
-  // model saw as "waiting, but the list is empty".
   assert.equal(isRunning(ctx, { id: "a", activity: "running" }), false);
-  // An external child between turns has no live Agent, so activity decides.
   assert.equal(isRunning(ctx, { id: "b", mode: "external", activity: "running" }), true);
   assert.equal(isRunning(ctx, { id: "c", mode: "external" }), false);
   assert.equal(isRunning(ctx, { id: "d", activity: "running" }), false);

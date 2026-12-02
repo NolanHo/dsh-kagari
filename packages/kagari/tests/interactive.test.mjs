@@ -208,3 +208,71 @@ test("without shellout the local subprocess carrier still works", async () => {
   await h.tools.get("job_spawn").execute({ command: "cat" }, exec());
   assert.equal(h.started.length, 1, "local fallback spawns a child");
 });
+
+test("two mounted instances do not wipe each other's handles", async () => {
+  const first = harness();
+  await first.tools.get("job_spawn").execute({ command: "python3 -i" }, exec());
+  const second = harness();
+  await second.tools.get("job_spawn").execute({ command: "cat" }, exec());
+  const out = await first.tools.get("job_input").execute({ job_id: "job-1", text: "ok" }, exec());
+  assert.equal(out.written, 3);
+  assert.deepEqual(first.written, ["ok\n"]);
+});
+
+test("pty run reads multibyte UTF-8 chunks by byte offset without corruption", async () => {
+  const full = Buffer.from("你好世界\n第二行\n", "utf8");
+  const seenOffsets = [];
+  let listCount = 0;
+  const tools = new Map();
+  const startedJobs = [];
+  const ctx = {
+    effect: () => {},
+    get(name) {
+      return this[name];
+    },
+    shelloutHosts: {
+      async startOn() {
+        return { runId: "run-utf8", state: "running", carrier: "sup", tmux: false, timeoutMs: 0 };
+      },
+      async readRun(req) {
+        if (req.stream !== "stdout") return { nextOffset: 0, dataBase64: "", settled: true };
+        seenOffsets.push(req.offset);
+        const slice =
+          req.offset === 0 ? full.subarray(0, 7) : full.subarray(req.offset, full.length);
+        const nextOffset = req.offset + slice.length;
+        return {
+          nextOffset,
+          dataBase64: slice.toString("base64"),
+          settled: nextOffset >= full.length,
+        };
+      },
+      async listRuns() {
+        listCount += 1;
+        return [{ id: "run-utf8", state: listCount >= 2 ? "exited" : "running", exitCode: 0 }];
+      },
+      async writeRun() {
+        return 0;
+      },
+      async killRun() {
+        return true;
+      },
+    },
+    tools: { register: (def) => tools.set(def.name, def) },
+    workingDirectory: { ensure: async () => "/work" },
+    subprocess: { spawn: () => assert.fail("should use pty run") },
+    jobs: {
+      start(spec) {
+        const hooks = spec.run({ id: "job-utf8" });
+        startedJobs.push({ spec, hooks });
+        return "job-utf8";
+      },
+    },
+  };
+  apply(ctx);
+  await tools.get("job_spawn").execute({ command: "echo hi", host: "mac" }, exec());
+  await startedJobs[0].hooks.done;
+  assert.deepEqual(seenOffsets.slice(0, 2), [0, 7]);
+  const read = startedJobs[0].spec.output[0].read(0);
+  assert.equal(read.text, "你好世界\n第二行\n");
+  assert.equal(read.lossy, false);
+});

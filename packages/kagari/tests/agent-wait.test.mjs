@@ -18,10 +18,26 @@ const childEntry = (id, parentId = parent.id, depth = 1) => ({ id, parentId, dep
  * Context stub: one durable log per child id, a name table, and an optional
  * live-Agent status per child.
  */
-function harness({ children = [], names = {}, logs = {}, running = new Set() } = {}) {
+function harness({
+  children = [],
+  names = {},
+  logs = {},
+  running = new Set(),
+  teamTasks = [],
+} = {}) {
   const tools = new Map();
   const listeners = new Map();
+  let openCalls = 0;
   const ctx = {
+    get(key) {
+      if (key === "agentTeams" && teamTasks.length > 0) {
+        return {
+          isEnabled: () => true,
+          listTasks: () => teamTasks,
+        };
+      }
+      return undefined;
+    },
     tools: {
       register(definition) {
         tools.set(definition.name, definition);
@@ -52,6 +68,7 @@ function harness({ children = [], names = {}, logs = {}, running = new Set() } =
     },
     sessionPersistence: {
       async open(id) {
+        openCalls += 1;
         const events = logs[id];
         if (events === undefined) throw new Error(`no session ${id}`);
         return {
@@ -64,10 +81,10 @@ function harness({ children = [], names = {}, logs = {}, running = new Set() } =
   };
   apply(ctx);
   return {
+    ctx,
+    openCalls: () => openCalls,
     tool: tools.get("wait_agent"),
     fire(name, info) {
-      // Lifecycle events move the child's live status the way the host does:
-      // a start makes it running, a settlement leaves it idle.
       if (name === "subagent/start" && info?.id !== undefined) running.add(info.id);
       if (name === "subagent/end" && info?.id !== undefined) running.delete(info.id);
       for (const handler of listeners.get(name) ?? []) handler(info);
@@ -81,22 +98,17 @@ const endEvent = (turn = 1) => ({
   data: { turn, reason: { kind: "completed" } },
 });
 
-test("the blocking window is capped at ten minutes", () => {
-  // A turn spent blocking is a turn not spent working, and the settlement
-  // notice opens the next turn anyway: one recorded session burned five
-  // consecutive fifteen-minute waits on a single child.
+test("the blocking window accepts 10s–10m and refuses out-of-range values", () => {
+  assert.equal(MIN_TIMEOUT_MS, 10_000);
+  assert.equal(DEFAULT_TIMEOUT_MS, 300_000);
   assert.equal(MAX_TIMEOUT_MS, 600_000);
-  assert.equal(resolveTimeout(3_600_000), 600_000);
-  assert.equal(resolveTimeout(900_000), 600_000);
-  assert.equal(resolveTimeout(300_000), 300_000);
-  assert.equal(resolveTimeout(1_000), 300_000);
-});
-
-test("window is clamped into the 5-minute floor and the hour ceiling", () => {
   assert.equal(resolveTimeout(undefined), DEFAULT_TIMEOUT_MS);
-  assert.equal(resolveTimeout(1_000), MIN_TIMEOUT_MS);
-  assert.equal(resolveTimeout(MAX_TIMEOUT_MS * 2), MAX_TIMEOUT_MS);
+  assert.equal(resolveTimeout(10_000), 10_000);
+  assert.equal(resolveTimeout(300_000), 300_000);
   assert.equal(resolveTimeout(600_000), 600_000);
+  assert.throws(() => resolveTimeout(1_000), /below the 10000ms floor/);
+  assert.throws(() => resolveTimeout(900_000), /exceeds the 600000ms cap/);
+  assert.throws(() => resolveTimeout("30000"), /must be an integer/);
 });
 
 test("references are deduped in input order and tolerate one string", () => {
@@ -280,4 +292,73 @@ test("an abort says who stopped it", async () => {
   h.fire("subagent/end", { id: "child-1", runId: "run-1", stopReason: "aborted", local: false });
   const out = await h.tool.execute({ agent: "child-1" }, exec());
   assert.equal(out.results[0].detail, "aborted: user");
+});
+
+test("returns every target that is already ready in a single call", async () => {
+  const h = harness({
+    children: [childEntry("child-1"), childEntry("child-2"), childEntry("child-3")],
+    logs: { "child-1": [endEvent()], "child-2": [endEvent()], "child-3": [endEvent()] },
+    running: new Set(["child-3"]),
+  });
+  const out = await h.tool.execute({ agent: ["child-1", "child-2", "child-3"] }, exec());
+  assert.equal(out.timedOut, false);
+  assert.deepEqual(
+    out.results.map((entry) => entry.id),
+    ["child-1", "child-2"],
+  );
+});
+
+test("wakes immediately when a next-step message arrives in the parent's inbox", async () => {
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [endEvent()] },
+    running: new Set(["child-1"]),
+  });
+  const pending = h.tool.execute({ agent: ["child-1"] }, exec());
+  await new Promise((resolve) => setImmediate(resolve));
+  // next-turn input must not wake an active wait.
+  h.fire("agent/inbox/inserted", { agent: parent, target: "next-turn" });
+  const stillWaiting = await Promise.race([
+    pending.then(() => "woke"),
+    new Promise((resolve) => setTimeout(() => resolve("waiting"), 30)),
+  ]);
+  assert.equal(stillWaiting, "waiting");
+  // next-step input (for example a child's QUESTION: via send_message) wakes immediately.
+  h.fire("agent/inbox/inserted", { agent: parent, target: "next-step" });
+  const out = await pending;
+  assert.equal(out.timedOut, false);
+  assert.equal(out.inboxArrived, true);
+  assert.match(h.tool.output.render({}, out)[0].text, /new inbox message arrived/);
+});
+
+test("does not open session logs while waiting on a live running local child", async () => {
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [endEvent()] },
+    running: new Set(["child-1"]),
+  });
+  const pending = h.tool.execute({ agent: ["child-1"] }, exec());
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(h.openCalls(), 0, "live running child must short-circuit without disk reads");
+  h.fire("subagent/end", { id: "child-1", runId: "r1", stopReason: "completed", local: true });
+  await pending;
+  assert.equal(h.openCalls(), 1);
+});
+
+test("adds an in_progress Team task hint when a bound child fails", async () => {
+  const failure = {
+    type: "turn/end",
+    seq: 10,
+    data: { turn: 1, reason: { kind: "error", error: { message: "boom" } } },
+  };
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [failure] },
+    teamTasks: [{ id: "task-7", ownerId: "child-1", status: "in_progress" }],
+  });
+  h.fire("subagent/start", { id: "child-1", runId: "run-1" });
+  h.fire("subagent/end", { id: "child-1", runId: "run-1", stopReason: "error", local: true });
+  const out = await h.tool.execute({ agent: "child-1" }, exec());
+  assert.match(out.results[0].detail, /boom/);
+  assert.match(out.results[0].detail, /Team task task-7 still in_progress — release or retry/);
 });

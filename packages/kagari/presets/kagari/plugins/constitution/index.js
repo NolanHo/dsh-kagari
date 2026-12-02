@@ -532,12 +532,66 @@ const SECTIONS = [
     "  escalates from self-work to one strong consult, then to a multi-seat",
     "  panel.",
   ].join("\n"),
+];
 
-  // 中文：工作流路由。本节是路由的唯一 home：触发条件 → skill。命中即先加载再
-  // 动手；当前 runtime 未部署某个 skill 时视为「不适用」，不是阻塞。skill 正文
-  // 因此不再互相指路。末行覆盖「目录里没有匹配」：目录只列常驻技能，专门领域
-  // 技能按需加载，先走 skill-search 再到 skill_index 取全集，避免误判成没有技能。
-  [
+const STATIC_SECTIONS = SECTIONS;
+
+// 中文：工作流路由。本节是路由的唯一 home：触发条件 → skill。随包技能始终
+// 渲染；带 `requires` 的可选外部技能（例如绑定本机 secret store 的 `secrets`）
+// 仅在当前运行时注册了同名 skill 时才出现在路由表里，避免向未部署该技能的环境
+// 暴露悬空引用。末行覆盖「目录里没有匹配」：目录只列常驻技能，专门领域技能按需
+// 加载，先走 skill-search 再到 skill_index 取全集，避免误判成没有技能。
+const ROUTING_ROWS = [
+  {
+    trigger: "Software development: writing or changing code",
+    skill: "`dev-sop`",
+  },
+  {
+    trigger: "Locating files, definitions, or references; syntax-aware rewrite",
+    skill: "`code-search`",
+  },
+  {
+    trigger: "Private facts, documentation, or memory writes",
+    skill: "the runtime's memory skill",
+  },
+  {
+    trigger: "Any search, fact check, or page read",
+    skill: "`search-sop`",
+  },
+  {
+    trigger: "Dispatching, delivery chains, or staged collaboration",
+    skill: "`delivery`",
+  },
+  {
+    trigger: "Hard, repeated, or non-converging problems; analysis with a decision",
+    skill: "`delivery` (consult)",
+  },
+  {
+    trigger: "Git, commit, branch, PR, review",
+    skill: "`git-workflow`",
+  },
+  {
+    trigger: "Credentials or secrets in a command",
+    skill: "`secrets`",
+    requires: "secrets",
+  },
+  {
+    trigger: "No catalog entry matches, a specialist domain, or an unknown skill choice",
+    skill: "`skill-search`",
+  },
+];
+
+/**
+ * Render the workflow routing section, including optional rows only when the
+ * runtime reports the required skill as installed.
+ * @param {ReadonlySet<string> | undefined} availableSkills
+ * @returns {string}
+ */
+function renderRoutingSection(availableSkills) {
+  const rows = ROUTING_ROWS.filter(
+    (row) => row.requires === undefined || availableSkills?.has(row.requires) === true,
+  ).map((row) => `| ${row.trigger} | ${row.skill} |`);
+  return [
     "## Workflow routing",
     "",
     "Load the skill before acting. A skill this runtime does not deploy is not",
@@ -545,26 +599,58 @@ const SECTIONS = [
     "",
     "| Trigger | Skill |",
     "| --- | --- |",
-    "| Software development: writing or changing code | `dev-sop` |",
-    "| Locating files, definitions, or references; syntax-aware rewrite | `code-search` |",
-    "| Private facts, documentation, or memory writes | the runtime's memory skill |",
-    "| Any search, fact check, or page read | `search-sop` |",
-    "| Dispatching, delivery chains, or staged collaboration | `delivery` |",
-    "| Hard, repeated, or non-converging problems; analysis with a decision | `delivery` (consult) |",
-    "| Git, commit, branch, PR, review | `git-workflow` |",
-    "| Credentials or secrets in a command | `secrets` |",
-    "| No catalog entry matches, a specialist domain, or an unknown skill choice | `skill-search` |",
-  ].join("\n"),
-];
+    ...rows,
+  ].join("\n");
+}
 
-const TEXT = SECTIONS.join("\n\n");
+const BASE_TEXT = [...STATIC_SECTIONS, renderRoutingSection(undefined)].join("\n\n");
 
 /**
  * The constitution prompt text.
+ * @param {{ availableSkills?: ReadonlySet<string> }} [options]
  * @returns {string} the assembled section body.
  */
-export function constitutionText() {
-  return TEXT;
+export function constitutionText(options) {
+  const availableSkills = options?.availableSkills;
+  if (availableSkills === undefined) return BASE_TEXT;
+  return [...STATIC_SECTIONS, renderRoutingSection(availableSkills)].join("\n\n");
+}
+
+/**
+ * Read currently visible skill names for one assembly context, failing open.
+ * @param {object} ctx - plugin context.
+ * @param {object} context - prompt assembly context.
+ * @returns {Promise<ReadonlySet<string> | undefined>}
+ */
+async function resolveAvailableSkills(ctx, context) {
+  if (typeof ctx.get !== "function") return undefined;
+  const skills = ctx.get("skills");
+  if (skills === undefined || typeof skills.snapshot !== "function") return undefined;
+  try {
+    const scope = context?.scope;
+    const workingDirectory = ctx.get("workingDirectory");
+    let cwd;
+    if (
+      scope !== undefined &&
+      workingDirectory !== undefined &&
+      typeof workingDirectory.ensure === "function"
+    ) {
+      cwd = await workingDirectory.ensure(scope, context?.signal);
+    }
+    const snapshot = await skills.snapshot({
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(context?.signal === undefined ? {} : { signal: context.signal }),
+      ...(scope === undefined ? {} : { scope }),
+    });
+    const list = Array.isArray(snapshot?.skills) ? snapshot.skills : [];
+    const names = new Set();
+    for (const item of list) {
+      if (typeof item?.name === "string" && item.name !== "") names.add(item.name);
+    }
+    return names;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -578,8 +664,27 @@ export function apply(ctx) {
         // 中文：顺序来自 plugins/lib/sections.js——先政策（宪法），后调度机制。
         name: "kagari:constitution",
         order: SECTION_ORDER.constitution,
-        text: constitutionText,
+        text: () => constitutionText(),
       }),
     "kagari-constitution.section()",
+  );
+
+  if (typeof ctx.on !== "function") return;
+  ctx.effect(
+    () =>
+      ctx.on("system-prompt/assemble", async (assembly, context, next) => {
+        const result = await next();
+        const availableSkills = await resolveAvailableSkills(ctx, context);
+        if (availableSkills === undefined || !Array.isArray(result?.sections)) return result;
+        const nextText = constitutionText({ availableSkills });
+        let changed = false;
+        const sections = result.sections.map((section) => {
+          if (section?.name !== "kagari:constitution" || section.text === nextText) return section;
+          changed = true;
+          return { ...section, text: nextText };
+        });
+        return changed ? { ...result, sections } : result;
+      }),
+    "kagari-constitution.assemble",
   );
 }

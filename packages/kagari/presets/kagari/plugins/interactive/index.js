@@ -22,7 +22,7 @@
  * carrier needs to accept input. `job_input` writes through that carrier.
  */
 
-import { forgetRun, rememberRun, resetRuns, runOf } from "../lib/pty-runs.js";
+import { forgetRun, rememberRun, runOf } from "../lib/pty-runs.js";
 
 export const name = "kagari-interactive";
 
@@ -34,9 +34,6 @@ const RING_BYTES = 1_000_000;
 const GRACE_MS = 5_000;
 /** `bash -lc` is the same shell a `bash` call gets, so quoting behaves alike. */
 const SHELL = "/bin/bash";
-
-/** jobId -> live handle for jobs that accept input. */
-const handles = new Map();
 
 /**
  * Refuse a command the admission policy calls forbidden.
@@ -66,17 +63,18 @@ function assertAdmissible(ctx, command) {
  * job only knows the run's name.
  * @param ctx - preset context.
  * @param exec - tool execution context.
- * @param options - command, cwd, label, the host service, and the optional host alias.
+ * @param options - command, cwd, label, the host service, optional host alias, and instance runCache.
  * @returns the spawn result.
  */
 async function spawnOnRun(ctx, exec, options) {
-  const { command, cwd, label, hosts, host } = options;
+  const { command, cwd, label, hosts, host, runCache, ownedJobIds } = options;
   const started = await hosts.startOn(
     host,
     { command, cwd, timeoutMs: 0, pty: true },
     { owner: exec.agent.id },
   );
   const runId = started.runId;
+  let registeredJobId;
   const jobId = ctx.jobs.start({
     kind: "interactive",
     label,
@@ -85,22 +83,31 @@ async function spawnOnRun(ctx, exec, options) {
     output: [
       {
         channel: "stdout",
-        read: (from) => readRunChunk(hosts, runId, "stdout", from),
+        read: (from) => readRunChunk(runCache, hosts, runId, "stdout", from),
       },
       {
         channel: "stderr",
-        read: (from) => readRunChunk(hosts, runId, "stderr", from),
+        read: (from) => readRunChunk(runCache, hosts, runId, "stderr", from),
       },
     ],
-    run: () => ({
-      cancel: () => {
-        forgetRun(runId);
-        void hosts.killRun(runId);
-      },
-      done: waitForRun(hosts, runId),
-    }),
+    run: (job) => {
+      registeredJobId = job.id;
+      return {
+        cancel: () => {
+          if (registeredJobId !== undefined) forgetRun(registeredJobId, ctx.jobs);
+          runCache.delete(`${runId}:stdout`);
+          runCache.delete(`${runId}:stderr`);
+          void hosts.killRun(runId);
+        },
+        done: waitForRun(runCache, hosts, runId).finally(() => {
+          if (registeredJobId !== undefined) forgetRun(registeredJobId, ctx.jobs);
+        }),
+      };
+    },
   });
-  rememberRun(jobId, runId, host);
+  registeredJobId ??= jobId;
+  rememberRun(jobId, runId, host, ctx.jobs);
+  ownedJobIds.set(jobId, runId);
   return { jobId, cwd, label };
 }
 
@@ -109,44 +116,70 @@ async function spawnOnRun(ctx, exec, options) {
  *
  * Readers are synchronous in the job contract, so the increment is served from
  * a cache that `waitForRun` keeps warm; `readRun` itself is async.
+ * @param runCache - per-instance cache map.
  * @param hosts - shellout host service.
  * @param runId - run to read.
  * @param stream - stdout or stderr.
- * @param from - byte offset.
+ * @param from - character offset in the logical stream.
  * @returns the increment.
  */
-function readRunChunk(hosts, runId, stream, from) {
+function readRunChunk(runCache, hosts, runId, stream, from) {
   const cached = runCache.get(`${runId}:${stream}`);
   if (cached === undefined) {
-    void refreshRun(hosts, runId, stream);
+    void refreshRun(runCache, hosts, runId, stream);
     return { text: "", nextOffset: from, lossy: false };
   }
-  const text = cached.text.slice(from);
-  return { text, nextOffset: cached.text.length, lossy: false };
+  const endOffset = cached.baseCharOffset + cached.text.length;
+  const lossy = from < cached.baseCharOffset;
+  const startIndex = Math.max(0, from - cached.baseCharOffset);
+  const text = cached.text.slice(startIndex);
+  return { text, nextOffset: endOffset, lossy };
 }
 
-/** runId:stream -> accumulated text, so the sync reader has something to serve. */
-const runCache = new Map();
-
 /**
- * Pull the next increment into the cache.
+ * Pull the next increment into the cache using the real UTF-8 byte offset.
+ * @param runCache - per-instance cache map.
  * @param hosts - shellout host service.
  * @param runId - run to read.
  * @param stream - stdout or stderr.
  * @returns nothing; the cache is the result.
  */
-async function refreshRun(hosts, runId, stream) {
+async function refreshRun(runCache, hosts, runId, stream) {
   const key = `${runId}:${stream}`;
-  const previous = runCache.get(key)?.text ?? "";
+  const existing = runCache.get(key) ?? {
+    text: "",
+    byteOffset: 0,
+    baseCharOffset: 0,
+    decoder: new TextDecoder(),
+  };
   try {
     const reply = await hosts.readRun({
       runId,
       stream,
-      offset: previous.length,
+      offset: existing.byteOffset,
       maxMs: 0,
     });
-    const text = Buffer.from(reply.dataBase64, "base64").toString("utf8");
-    if (text !== "") runCache.set(key, { text: previous + text });
+    const bytes = Buffer.from(reply.dataBase64 ?? "", "base64");
+    const decoded =
+      existing.decoder.decode(bytes, { stream: reply.settled !== true }) +
+      (reply.settled === true ? existing.decoder.decode() : "");
+    const nextByteOffset =
+      typeof reply.nextOffset === "number" ? reply.nextOffset : existing.byteOffset + bytes.length;
+    let nextText = existing.text + decoded;
+    let baseCharOffset = existing.baseCharOffset;
+    if (nextText.length > RING_BYTES) {
+      const dropped = nextText.length - RING_BYTES;
+      nextText = nextText.slice(dropped);
+      baseCharOffset += dropped;
+    }
+    if (decoded !== "" || nextByteOffset !== existing.byteOffset || !runCache.has(key)) {
+      runCache.set(key, {
+        text: nextText,
+        byteOffset: nextByteOffset,
+        baseCharOffset,
+        decoder: existing.decoder,
+      });
+    }
   } catch {
     // A run that is gone has nothing to add; settlement ends the reader.
   }
@@ -154,14 +187,17 @@ async function refreshRun(hosts, runId, stream) {
 
 /**
  * Resolve when the run settles, keeping its output cache warm meanwhile.
+ * @param runCache - per-instance cache map.
  * @param hosts - shellout host service.
  * @param runId - run to watch.
  * @returns the job outcome.
  */
-async function waitForRun(hosts, runId) {
+async function waitForRun(runCache, hosts, runId) {
   for (;;) {
-    await refreshRun(hosts, runId, "stdout");
-    await refreshRun(hosts, runId, "stderr");
+    await Promise.all([
+      refreshRun(runCache, hosts, runId, "stdout"),
+      refreshRun(runCache, hosts, runId, "stderr"),
+    ]);
     const rows = await hosts.listRuns({ state: "all" });
     const row = rows.find((candidate) => candidate.id === runId);
     if (row === undefined || (row.state !== "running" && row.state !== "starting")) {
@@ -175,12 +211,33 @@ async function waitForRun(hosts, runId) {
 }
 
 export function apply(ctx) {
-  // A reload must not inherit another composition's handles: the ids are
-  // per-registry, and a stale entry would answer for a job this mount never
-  // created.
-  handles.clear();
-  resetRuns();
-  runCache.clear();
+  /** jobId -> live handle for local interactive jobs in this plugin instance. */
+  const handles = new Map();
+  /** runId:stream -> bounded decoded text + byte offset for this plugin instance. */
+  const runCache = new Map();
+  /** jobId -> runId owned by this plugin instance, for teardown cleanup. */
+  const ownedJobIds = new Map();
+
+  if (typeof ctx.jobs?.events?.subscribe === "function") {
+    ctx.effect(
+      () =>
+        ctx.jobs.events.subscribe({ owners: "scope" }, (event) => {
+          if (event.type !== "removed") return;
+          const jobId = event.job?.id;
+          if (typeof jobId !== "string") return;
+          handles.delete(jobId);
+          forgetRun(jobId, ctx.jobs);
+          const runId = ownedJobIds.get(jobId);
+          if (runId !== undefined) {
+            ownedJobIds.delete(jobId);
+            runCache.delete(`${runId}:stdout`);
+            runCache.delete(`${runId}:stderr`);
+          }
+        }),
+      "kagari-interactive.job-cleanup",
+    );
+  }
+
   ctx.effect(
     () => () => {
       for (const handle of handles.values()) {
@@ -191,6 +248,13 @@ export function apply(ctx) {
         }
       }
       handles.clear();
+      for (const [jobId, runId] of ownedJobIds) {
+        forgetRun(jobId, ctx.jobs);
+        runCache.delete(`${runId}:stdout`);
+        runCache.delete(`${runId}:stderr`);
+      }
+      ownedJobIds.clear();
+      runCache.clear();
     },
     "kagari-interactive.handles",
   );
@@ -270,7 +334,15 @@ export function apply(ctx) {
       // DSH restart and `ssh` gets a tty. Without a host alias there is no
       // entry to resolve, so the local subprocess carries the job.
       if (remote) {
-        return await spawnOnRun(ctx, exec, { command, cwd, label, hosts, host: args.host });
+        return await spawnOnRun(ctx, exec, {
+          command,
+          cwd,
+          label,
+          hosts,
+          host: args.host,
+          runCache,
+          ownedJobIds,
+        });
       }
 
       let started;
@@ -374,7 +446,7 @@ export function apply(ctx) {
       const text = (result.content ?? []).map((block) => block.text ?? "").join("");
       return { card: "generic", title: "Input", content: [{ type: "text", text }] };
     },
-    async execute(args, exec) {
+    async execute(args, _exec) {
       const jobId = typeof args.job_id === "string" ? args.job_id : "";
       if (jobId === "") throw new Error('job_input: "job_id" must be a non-empty string');
       const handle = handles.get(jobId);
@@ -383,14 +455,14 @@ export function apply(ctx) {
         // session adopted after a restart, where the job id *is* the run name.
         const hosts = ctx.get("shelloutHosts");
         if (hosts !== undefined) {
-          const runId = runOf(jobId)?.runId ?? jobId;
+          const runId = runOf(jobId, ctx.jobs)?.runId ?? jobId;
           const text = typeof args.text === "string" ? args.text : "";
           // A terminal reads lines; Ctrl-D is the EOF a pty understands, so
           // `close` becomes a keystroke instead of a stream shutdown.
           const payload = String(args.close) === "true" ? `${text}\u0004` : text;
           const dataBase64 = Buffer.from(payload, "utf8").toString("base64");
           const written = await hosts.writeRun({ runId, dataBase64 });
-          if (String(args.close) === "true") forgetRun(jobId);
+          if (String(args.close) === "true") forgetRun(jobId, ctx.jobs);
           return { jobId, written, closed: String(args.close) === "true" };
         }
         throw new Error(`job_input: ${jobId} is not an interactive job (no stdin to write)`);

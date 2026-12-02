@@ -40,12 +40,12 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ### 与谁为邻
 
-| 邻居                                                     | 关系                                                                                                                                    |
-| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造                                              |
-| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                                                                |
-| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                                                                |
-| `nolanho-harness`                                        | 现在只剩「随包之外」的技能正文在该仓库；角色 prompt、宪法、`dev-sop`、`skill-search` 都随包自带（见「角色正文」「宪法层」「随包技能」） |
+| 邻居                                                     | 关系                                                                                                                                             |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造                                                       |
+| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                                                                         |
+| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                                                                         |
+| 角色与技能                                               | 随包分发：角色正文、宪法与 6 个通用技能（`dev-sop` / `delivery` / `code-search` / `git-workflow` / `search-sop` / `skill-search`）均在本仓库维护 |
 
 机制的总体分层、ownership 和运行时数据流见
 [docs/architecture.md](../../docs/architecture.md)：
@@ -71,7 +71,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文            |
 | Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                     |
 | 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                    |
-| 技能             | 目录与按需加载；`dev-sop` / `skill-search` 随包，其余正文在 harness 仓库                                                                              |
+| 技能             | 目录与按需加载；6 个通用工作流技能随包自带，宿主环境按需补充私有技能                                                                                  |
 
 ### 同源：dsh-apollo
 
@@ -96,7 +96,6 @@ flowchart TB
     S --> I["internal<br/>native spawn / fork"]
     S --> E["external<br/>AgentPort runtime"]
     A["packages/agentport"] -. provider .-> E
-    H["nolanho-harness"] -. 非随包技能正文 .-> K
     P["dsh-apollo"] -.->|同源 · 互相借鉴| K
 ```
 
@@ -170,14 +169,14 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 - 一个技能就是一个目录：`SKILL.md`（frontmatter 带 `name` / `description`，正文是提示词）加上它的子文件；子文件留在磁盘上，模型通过 `resourceBase` 按需读。
 - 排名 600，与内置技能同级：项目内的技能（rank 更低）仍然优先，用户的 `~/.dsh/skills` 不会覆盖它。
-- 当前随包的是 `dev-sop`（薄路由 + 领域包，入口正文 8 KB 以内）与 `skill-search`（按需技能的路由入口，见下节）。
+- 当前随包的是 `dev-sop`、`delivery`、`code-search`、`git-workflow`、`search-sop` 与 `skill-search`（均受体积与可移植门禁约束）。
 - 双轴审查的判据不在技能里，在宪法 `### Review gate`；技能只留指针，`tests/skills.test.mjs` 校验被指的小节真的存在，判据不会随技能缺失而消失。
 
 新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——技能目录会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
 
 ## 角色正文
 
-`presets/kagari/roles/<role>/PERSONA.md` 是 8 个角色的正文（researcher / scout / tdd-tester / implementer / reviewer / code-quality-reviewer / lark / roundtable），`agent.cordis.yml` 的 `rolesRoot: roles` 指向它；`consult` 的 prompt 内联在组件里。正文随包发布，**不再读兄弟仓库**——没有 `nolanho-harness` 的 checkout 也能加载全部角色。
+`presets/kagari/roles/<role>/PERSONA.md` 是 8 个角色的正文（researcher / scout / tdd-tester / implementer / reviewer / code-quality-reviewer / lark / roundtable），`agent.cordis.yml` 的 `rolesRoot: roles` 指向它；`consult` 的 prompt 内联在组件里。正文随包发布，不依赖外部兄弟仓库。
 
 - 目录源：`source: <role>` 由 `roles.js` 解析成该目录下的 `PERSONA.md`；`KAGARI_ROLES_ROOT` 仍可整体改指（fork 用），语义不变。
 - 来源与哈希见 [`presets/kagari/roles/README.md`](presets/kagari/roles/README.md)；frontmatter 已剥掉（`roles.js` 运行时本来也会剥），从搬入本包起正文由本仓库维护，分叉是预期的。
@@ -258,11 +257,11 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 剩下的 `lib/*.js` 各自卡在什么上（按代价排序，谁有需要谁推一格）：
 
-| 文件                                                       | 卡点                                                                                                                              |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `brief.js`、`child-log.js`、`activity.js`、`scan-index.js` | 事件对象没有类型：要先把「会话事件」的窄形状（`type`/`seq`/`data`）落成 `@typedef`，四个文件共用                                  |
-| `name.js`                                                  | 用到 `Buffer` 与 `AbortSignal`：要么引入 `@types/node`（会连带要求给宿主服务写形状），要么改用 `TextEncoder` 与结构化 signal 类型 |
-| `duration.js`、`sections.js`、`review-children.js`         | 未逐一评估，估计只需参数 JSDoc                                                                                                    |
+| 文件                                               | 卡点                                                                                                                              |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `brief.js`、`child-log.js`、`activity.js`          | 事件对象没有类型：要先把「会话事件」的窄形状（`type`/`seq`/`data`）落成 `@typedef`，三个文件共用                                  |
+| `name.js`                                          | 用到 `Buffer` 与 `AbortSignal`：要么引入 `@types/node`（会连带要求给宿主服务写形状），要么改用 `TextEncoder` 与结构化 signal 类型 |
+| `duration.js`、`sections.js`、`review-children.js` | 未逐一评估，估计只需参数 JSDoc                                                                                                    |
 
 插件本体（`plugins/*/index.js`）尚未纳入：它们依赖宿主注入的 `ctx`，需要先有一份宿主服务的窄接口描述，否则一半字段是 `any`，检查等于没做。
 
@@ -278,8 +277,8 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 - **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.5` 已对齐 `0.2.2-rc.5`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
-- **角色正文、宪法、`dev-sop`、`skill-search` 都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的技能正文随包发布，都不从 `nolanho-harness` 取正文（见「角色正文」「宪法层」「随包技能」）。
-- 仍只存在于 `nolanho-harness` 的是「随包之外」的技能正文——那些是 host 内容，按设计不随包。
+- **角色正文、宪法与通用技能都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的 6 个通用技能随包发布，不依赖外部兄弟仓库（见「角色正文」「宪法层」「随包技能」）。
+- 本机特有的私有技能（例如 `secrets`）留在宿主技能目录，宪法路由表通过运行时 `ctx.skills.snapshot()` 按存在性动态挂载。
 
 ## 边界与未实现
 
@@ -315,6 +314,6 @@ pnpm --filter dsh-agentport typecheck
 
 ## 许可与致谢
 
-本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；随包之外的技能正文来自 `nolanho-harness`，版权与许可归该仓库；`presets/kagari/skills/` 下的随包技能与 `presets/kagari/roles/` 下的角色正文在本仓库维护；`dsh-better-goal` / `dsh-better-compact` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
+本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；`presets/kagari/skills/` 下的随包技能与 `presets/kagari/roles/` 下的角色正文在本仓库维护，历史来源版权说明见 [NOTICE](../../NOTICE)；`dsh-better-goal` / `dsh-better-compact` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
 
 名字致敬：`kagari` 取自 Key《Rewrite》Moon 线的女主角「篝」，仅借用意象，与 Key 无关联。
