@@ -50,13 +50,13 @@ test("loads the shipped role registry from the bundle", () => {
   assert.equal(reviewer.channel, "appendSystem");
   assert.equal(roles.has("reviewer_claude"), false);
 
-  assert.match(reviewer.description, /gpt-6-astra/);
+  assert.match(reviewer.description, /gpt-6.1-sol/);
   assert.match(reviewer.description, /两塔并行/);
 
   const consult = roles.get("consult");
   assert.equal(consult.channel, "appendSystem");
   assert.equal(consult.allowedModels, undefined);
-  assert.match(consult.description, /gpt-6-astra/);
+  assert.match(consult.description, /gpt-6.1-sol/);
   assert.match(consult.description, /两塔并行/);
   assert.match(consult.prompt, /只读/);
   assert.match(consult.prompt, /证据/);

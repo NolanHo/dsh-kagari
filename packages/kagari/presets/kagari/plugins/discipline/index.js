@@ -245,7 +245,7 @@ const TEXT = [
   "",
   "A role is persona and spawn defaults only; it does not choose the model. The",
   "two independent review seats run on the AgentPort provider, so name it when",
-  "you dispatch them: `provider: agentport:codex, model: gpt-6-astra`. Every",
+  "you dispatch them: `provider: agentport:codex, model: gpt-6.1-sol`. Every",
   "other role falls back to the configured default route.",
   "",
   "Writing in different modules runs alongside your own work:",

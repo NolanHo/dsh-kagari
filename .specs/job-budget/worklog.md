@@ -484,3 +484,10 @@
   实现：`foldTurns` 多返回 `lastReason`，新增 `describeReason()`（error → 首行，截 240 字符；aborted → `aborted: user`；completed → 不带），结果新增可选 `detail` 字段，渲染与卡片一致。
 - 边界：外部子会话若没有可读本地日志（`end.local === false`），仍然只有 stopReason，没有 detail——这一点没有假装。
 - 证据：357 pass / 0 fail（新增 3 条：error 带原因、completed 不带、aborted 说明是谁停的）；`check-repo` 7 gates；工具面基线只加 `detail` 一个字段。生效需重启 dsh-web。
+
+## 2026-12-01 14:20 审查默认改回 gpt-6.1-sol（PR #120）
+
+- owner 口径：默认用 `gpt-6.1-sol`，不要 Astra。上一版（#106）为绕开上游故障把默认临时切到 `gpt-6-astra`，现在上游已恢复，按 owner 要求改回。
+- 改动：persona 行、reviewer/consult 两个角色描述、纪律与 plan 插件里的示例模型名全部回到 `gpt-6.1-sol`；`modelRoutes` 里两条都保留（astra 仍是可用模型，只是不是默认）。
+- 保留不动：#106 的 B 部分（`wait_agent` 失败原因），它与默认模型无关。
+- 证据：357 pass / 0 fail；`check-repo` 7 gates。生效需重启 dsh-web。
