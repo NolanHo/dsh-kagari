@@ -24,6 +24,7 @@
  */
 
 import crypto from "node:crypto";
+import { attachChildProgress, liveChildProgress } from "../lib/child-progress.js";
 import { childStatus, directChildren } from "../lib/subagents.js";
 import {
   clearChildStarted,
@@ -74,7 +75,7 @@ export function isRunning(ctx, child) {
  * @param {object[]} running - running direct-child entries.
  * @param {number} shown - how many children the notice names.
  * @param {string} id - message id.
- * @param {{ now?: number, startedAt?: (childId: string) => number | undefined }} [timing]
+ * @param {{ now?: number, startedAt?: (childId: string) => number | undefined, progressOf?: (childId: string) => { phase?: string, phaseStartedAt?: number } | undefined }} [timing]
  * @returns {object} a user-role plugin notice.
  */
 export function buildGuardNotice(running, shown, id, timing = {}) {
@@ -96,14 +97,24 @@ export function buildGuardNotice(running, shown, id, timing = {}) {
         : "";
     const since = timing.startedAt?.(child.id);
     const runtime = typeof since === "number" ? ` · running ${formatElapsed(now - since)}` : "";
-    return `- ${identity}${label}${runtime}`;
+    const progress = timing.progressOf?.(child.id);
+    const phase =
+      typeof progress?.phase === "string" && progress.phase !== ""
+        ? ` · phase: ${progress.phase}${
+            typeof progress.phaseStartedAt === "number"
+              ? ` (${formatElapsed(now - progress.phaseStartedAt)})`
+              : ""
+          }`
+        : "";
+    return `- ${identity}${label}${runtime}${phase}`;
   });
   const waitRefs = named.map((child) =>
     typeof child.name === "string" && child.name !== "" ? child.name : child.id,
   );
-  // 中文：清晰无矛盾的守卫通知——列出在途子代理名称/ID/已运行时长，并只给出
-  // 三种有效动作（推进独立工作、调 wait_agent、或调 interrupt_agent），不再出现
-  // 「一边拦住、一边叫模型结束本轮」的自相矛盾措辞。
+  // 中文：清晰无矛盾的守卫通知——列出在途子代理名称/ID/已运行时长与实时阶段
+  // （llm-wait / llm-stream / tool:<name>），并给出四种有效动作（推进独立工作、
+  // 用 list_agents 无阻塞看增量进展、调 wait_agent、或调 interrupt_agent），
+  // 不再出现「一边拦住、一边叫模型结束本轮」的自相矛盾措辞。
   const text = [
     `kagari turn guard: ${running.length} direct subagent(s) are still running${more}. Do not hand off an incomplete turn while they are active.`,
     "",
@@ -111,6 +122,11 @@ export function buildGuardNotice(running, shown, id, timing = {}) {
     "",
     "Choose one action:",
     "- Continue independent work that does not depend on their output.",
+    ...(waitRefs.length > 0
+      ? [
+          `- Inspect incremental progress without blocking: list_agents({ agent: ${JSON.stringify(waitRefs[0])} }).`,
+        ]
+      : []),
     `- Wait for their settlement or questions with wait_agent({ agent: ${JSON.stringify(waitRefs)} }).`,
     "- Stop a wedged or unneeded child with interrupt_agent.",
   ].join("\n");
@@ -172,6 +188,7 @@ function waitGrace(graceMs, parentId, childIds, waiters, inboxWaiters, signal) {
  */
 export function apply(ctx, config = {}) {
   const settings = { ...DEFAULTS, ...config };
+  attachChildProgress(ctx);
   /** agentId -> the turn number that already received a nudge. */
   const nudged = new Map();
   /** Live grace-wait listeners notified on `subagent/end`. */
@@ -254,6 +271,7 @@ export function apply(ctx, config = {}) {
     agent.steer(
       buildGuardNotice(running, settings.maxChildrenInNotice, crypto.randomUUID(), {
         startedAt: (childId) => getChildStartedAt(ctx.agents, childId),
+        progressOf: (childId) => liveChildProgress(ctx, childId),
       }),
     );
     nudged.set(agent.id, payload.turn);

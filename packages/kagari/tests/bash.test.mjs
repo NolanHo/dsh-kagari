@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -311,7 +311,7 @@ test("an aborted call stops the command", async () => {
   running.finish();
 });
 
-test("resolves configured and env-overridden python/node interpreters", () => {
+test("resolves configured, env-overridden, and $DSH_HOME/runtime python/node interpreters", () => {
   assert.deepEqual(resolveInterpreter("python", {}, {}), ["python3"]);
   assert.deepEqual(resolveInterpreter("node", {}, {}), ["node"]);
   assert.deepEqual(
@@ -326,6 +326,24 @@ test("resolves configured and env-overridden python/node interpreters", () => {
     ),
     ["uv", "run", "--python", "3.12", "python"],
   );
+  const fakeHome = mkdtempSync(join(tmpdir(), "kagari-runtime-detect-"));
+  try {
+    const pyBin = join(fakeHome, "runtime", "python", "bin", "python");
+    const nodeBin = join(fakeHome, "runtime", "node", "bin", "node");
+    mkdirSync(join(fakeHome, "runtime", "python", "bin"), { recursive: true });
+    mkdirSync(join(fakeHome, "runtime", "node", "bin"), { recursive: true });
+    writeFileSync(pyBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(nodeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    assert.deepEqual(resolveInterpreter("python", {}, { DSH_HOME: fakeHome }), [pyBin]);
+    assert.deepEqual(resolveInterpreter("node", {}, { DSH_HOME: fakeHome }), [nodeBin]);
+    // Explicit env override still beats auto-detected runtime.
+    assert.deepEqual(
+      resolveInterpreter("python", {}, { DSH_HOME: fakeHome, KAGARI_PYTHON_BIN: "/custom/py" }),
+      ["/custom/py"],
+    );
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
 });
 
 test("inline code writes a scratch file and runs with the configured interpreter", async () => {

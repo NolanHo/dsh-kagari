@@ -1166,3 +1166,22 @@ test("a modelRoutes entry may point a model at another backend", async () => {
     .execute({ prompt: "task", model: "group/deepseek-flash" }, exec());
   assert.equal(out.external, true, "the table is an explicit statement of intent");
 });
+
+test("inherits the calling parent provider and model when no default route is configured", async () => {
+  const h = harness({ defaultRoute: {} });
+  const out = await h.tools.get("subagent").execute(
+    { prompt: "task" },
+    {
+      agent: {
+        id: "parent-1",
+        options: { provider: "deepseek", model: "deepseek-reasoner", reasoningEffort: "high" },
+        session: { header: { id: "parent-1", delegationDepth: 0 } },
+      },
+      signal: new AbortController().signal,
+    },
+  );
+  assert.equal(out.provider, "deepseek");
+  assert.equal(out.model, "deepseek-reasoner");
+  assert.equal(out.reasoningEffort, "high");
+  assert.equal(out.external, false);
+});

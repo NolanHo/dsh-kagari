@@ -86,11 +86,11 @@ export const CASES = [
   },
   {
     id: "jobs",
-    covers: ["job-wait", "job-output"],
+    covers: ["jobs"],
     prompt:
       "Do this with the kagari tools and keep output short. " +
       "1) Call `job_output` with wait true and timeout_ms 360000 against job id `no-such-job` — report the exact error you get. " +
-      "2) Run `sleep 3 && echo DONE_E2E` with the bash tool in the background (run_in_background true), then call `job_output` on that job id with wait true and timeout_ms 60000, and report its status. " +
+      "2) Run `sleep 2 && echo DONE_E2E` with the bash tool in the background (run_in_background true), then call `job_output` on that job id with wait true and timeout_ms 60000, and report its status. " +
       "Do not use any other tool.",
     assert({ records, results }) {
       const checks = [];
@@ -106,7 +106,9 @@ export const CASES = [
             return {};
           }
         });
-      const asked = outputs.some((args) => Number(args.timeout_ms ?? args.timeoutMs ?? 0) > 60_000);
+      const asked = outputs.some(
+        (args) => Number(args.timeout_ms ?? args.timeoutMs ?? 0) > 180_000,
+      );
       checks.push([
         "the over-cap wait was attempted",
         asked,
@@ -114,8 +116,8 @@ export const CASES = [
       ]);
       const text = [...results.values()].join("\n");
       checks.push([
-        "kagari-job-wait refused the over-cap wait",
-        /KAGARI_JOB_WAIT|60000|exceeds maxWaitTimeoutMs|clamp|cap/i.test(text),
+        "kagari-jobs refused the over-cap wait",
+        /KAGARI_JOB_WAIT|180000|exceeds|between|cap/i.test(text),
         text.slice(0, 160),
       ]);
       checks.push([
@@ -230,33 +232,37 @@ export const CASES = [
     },
   },
   {
-    id: "runner-tools",
-    covers: ["runner"],
+    id: "bash-unified-runtime",
+    covers: ["bash", "runtime"],
     prompt:
-      "Call the `script` tool twice and nothing else. " +
-      "1) language node, code `console.log(11)` " +
-      "2) language python, code `print(22)` " +
-      "Then report both stdout values in one line.",
+      "Call the unified `bash` tool twice using `language` and `code` (do not use `command`). " +
+      '1) language "python", code: import numpy as np, matplotlib.pyplot as plt; print("PY_OK", int(np.sum([3, 4, 5])), plt.get_backend()) ' +
+      '2) language "node", code: import * as math from "mathjs"; console.log("NODE_OK", math.det([[1,2],[3,4]])) ' +
+      "Report both outputs in one line.",
     assert({ records, results }) {
       const checks = [];
       const calls = records.filter(
-        (record) => record.type === "tool/call" && record.data?.name === "script",
+        (record) => record.type === "tool/call" && record.data?.name === "bash",
       );
-      checks.push(["the script tool was called twice", calls.length >= 2, `${calls.length} calls`]);
+      checks.push(["bash called at least twice", calls.length >= 2, `${calls.length} calls`]);
       const text = [...results.values()].join("\n");
-      checks.push(["node output came back", /\b11\b/.test(text), text.slice(0, 80)]);
-      checks.push(["python output came back", /\b22\b/.test(text), text.slice(0, 80)]);
+      checks.push([
+        "python scientific runtime ran",
+        /PY_OK\s+12\s+Agg/i.test(text),
+        text.slice(0, 120),
+      ]);
+      checks.push(["node scientific runtime ran", /NODE_OK\s+-2/.test(text), text.slice(0, 120)]);
       return checks;
     },
   },
   {
     id: "interactive",
-    covers: ["interactive"],
+    covers: ["interactive", "pty"],
     prompt:
       "Do exactly this with the interactive job tools and nothing else. " +
-      "1) call `job_spawn` with command `python3 -i`. " +
-      "2) call `job_input` on the returned job id with text `print(42)` and close true. " +
-      "3) report the job id and everything you read back.",
+      "1) call `job_spawn` with command `tty; read line; echo PTY_GOT:$line`. " +
+      "2) call `job_input` on the returned job id with text `hello-e2e`. " +
+      "3) call `job_output` on that job id with wait true and timeout_ms 15000, and report the output.",
     assert({ records, results }) {
       const checks = [];
       const names = records
@@ -270,28 +276,75 @@ export const CASES = [
         /job[-_]?(id)?[\s:]*[0-9a-z-]{6,}|run-[0-9a-z-]{6,}/i.test(text),
         text.slice(0, 120),
       ]);
+      checks.push([
+        "interactive output echoed input",
+        /PTY_GOT:hello-e2e/.test(text),
+        text.slice(0, 160),
+      ]);
       return checks;
     },
   },
   {
-    id: "job-condition",
-    covers: ["job-condition"],
+    id: "jobs-output-match",
+    covers: ["jobs"],
     prompt:
       "Do exactly this with the kagari tools and nothing else. " +
       "1) start a background bash job: `sleep 2; echo CONDITION_HIT`. " +
-      "2) call `job_wait` on that job id with match `CONDITION_HIT` and timeout_ms 60000. " +
-      "3) report what job_wait returned.",
+      "2) call `job_output` on that job id with match `CONDITION_HIT` and timeout_ms 60000. " +
+      "3) report what job_output returned.",
     assert({ records, results }) {
       const checks = [];
       const names = records
         .filter((record) => record.type === "tool/call")
         .map((record) => record.data?.name);
-      checks.push(["job_wait used", names.includes("job_wait"), names.join(",")]);
+      checks.push(["job_output used", names.includes("job_output"), names.join(",")]);
       const text = [...results.values()].join("\n");
       checks.push([
         "the wait matched the producer's output",
         /CONDITION_HIT/.test(text),
         text.slice(0, 140),
+      ]);
+      return checks;
+    },
+  },
+  {
+    id: "prompt-tiering-and-progress",
+    covers: ["constitution", "discipline", "control"],
+    prompt:
+      "Do exactly this: " +
+      "1) call `subagent` with name `tier-probe` and prompt `Reply with TIER_CHILD_OK and nothing else.` " +
+      "2) call `list_agents` with agent `tier-probe` and report its summary. " +
+      "3) call `wait_agent` on `tier-probe`.",
+    assert({ records, results, children }) {
+      const checks = [];
+      const calls = records.filter((record) => record.type === "tool/call");
+      const names = calls.map((record) => record.data?.name);
+      checks.push(["subagent used", names.includes("subagent"), names.join(",")]);
+      checks.push(["list_agents used", names.includes("list_agents"), names.join(",")]);
+      const peekCall = calls.find((record) => {
+        if (record.data?.name !== "list_agents") return false;
+        try {
+          const parsed = JSON.parse(record.data?.arguments ?? "{}");
+          return typeof parsed.agent === "string" && parsed.agent.length > 0;
+        } catch {
+          return false;
+        }
+      });
+      checks.push([
+        "list_agents called with agent parameter",
+        peekCall !== undefined,
+        String(peekCall?.data?.arguments ?? ""),
+      ]);
+      const text = [...results.values()].join("\n");
+      checks.push([
+        "child spawned",
+        (children ?? []).length >= 1,
+        `${(children ?? []).length} child(ren)`,
+      ]);
+      checks.push([
+        "progress inspection returned structured summary",
+        /status|phase|tier-probe/i.test(text),
+        text.slice(0, 160),
       ]);
       return checks;
     },

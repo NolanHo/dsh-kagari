@@ -1,0 +1,53 @@
+{
+  "python": {
+    "version": "3.12",
+    "groups": {
+      "scientific": [
+        "numpy",
+        "scipy",
+        "sympy",
+        "mpmath",
+        "pandas",
+        "polars",
+        "pyarrow",
+        "duckdb",
+        "statsmodels",
+        "scikit-learn",
+        "networkx"
+      ],
+      "plotting": ["matplotlib", "seaborn", "plotly", "kaleido", "pillow", "cairosvg"],
+      "documents": [
+        "openpyxl",
+        "xlsxwriter",
+        "pypdf",
+        "pymupdf",
+        "python-docx",
+        "python-pptx",
+        "pyyaml",
+        "tomlkit",
+        "beautifulsoup4",
+        "lxml",
+        "tabulate",
+        "jinja2"
+      ],
+      "utilities": ["httpx", "requests", "pydantic", "rich"]
+    }
+  },
+  "node": {
+    "groups": {
+      "math": ["mathjs", "decimal.js", "simple-statistics", "ml-matrix"],
+      "plotting": ["d3", "vega", "vega-lite", "@resvg/resvg-js", "sharp"],
+      "formats": [
+        "papaparse",
+        "xlsx",
+        "js-yaml",
+        "marked",
+        "cheerio",
+        "zod",
+        "dayjs",
+        "lodash-es",
+        "fast-xml-parser"
+      ]
+    }
+  }
+}

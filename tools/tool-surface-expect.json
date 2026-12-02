@@ -933,7 +933,7 @@
         },
         "provider": {
           "type": "string",
-          "description": "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends."
+          "description": "Host provider name: a native LLM provider or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend (or inherits the parent session's provider), and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends."
         },
         "model": {
           "type": "string",

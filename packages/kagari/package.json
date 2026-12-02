@@ -12,6 +12,8 @@
   "files": [
     "src",
     "presets",
+    "scripts",
+    "runtime-packages.json",
     "cordis.patch.yml",
     "client.js",
     "README.md",

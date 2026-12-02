@@ -265,6 +265,36 @@ function loadModelRoutes(raw) {
  * @param {{provider?: string, model?: string, reasoning_effort?: string}} args - caller overrides.
  * @returns {{provider: string, model: string, external: boolean, harness?: string, reasoningEffort?: string}}
  */
+/**
+ * Inherit default provider/model/effort from the calling parent agent when the
+ * preset does not pin deployment-specific defaults.
+ * @param {object} parent
+ * @returns {{ provider?: string, model?: string, reasoningEffort?: string }}
+ */
+function parentDefaults(parent) {
+  const options = parent?.options ?? {};
+  const header = parent?.session?.header ?? {};
+  const rawProvider =
+    typeof options.provider === "string" && options.provider.trim() !== ""
+      ? options.provider.trim()
+      : typeof header.provider === "string" && header.provider.trim() !== ""
+        ? header.provider.trim()
+        : undefined;
+  // Never inherit the bare internal "agentport" sentinel as a host provider.
+  const provider = rawProvider === "agentport" ? undefined : rawProvider;
+  const model =
+    typeof options.model === "string" && options.model.trim() !== ""
+      ? options.model.trim()
+      : typeof header.model === "string" && header.model.trim() !== ""
+        ? header.model.trim()
+        : undefined;
+  const reasoningEffort =
+    typeof options.reasoningEffort === "string" && options.reasoningEffort.trim() !== ""
+      ? options.reasoningEffort.trim()
+      : undefined;
+  return { provider, model, reasoningEffort };
+}
+
 function resolveRoute(role, args, defaults = {}) {
   const callerProvider =
     typeof args.provider === "string" && args.provider.trim() !== ""
@@ -403,7 +433,7 @@ export function apply(ctx, config = {}) {
           description:
             // 中文：provider 是覆盖手段而不是必填项。默认后端按模型选过，写它等于换人，
             // 只有在默认那条路出故障、或要做 A/B 时才该用；role 不再锁定 provider。
-            "Host provider name: a native LLM provider (`magpie`, `magpie-claude`, ...) or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend, chosen for that model, and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends.",
+            "Host provider name: a native LLM provider or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend (or inherits the parent session's provider), and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends.",
         },
         model: {
           type: "string",
@@ -548,7 +578,14 @@ export function apply(ctx, config = {}) {
       }
       const childName =
         typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
-      const route = resolveRoute(role, args, defaults);
+      const inherited = parentDefaults(parent);
+      const effectiveDefaults = {
+        ...defaults,
+        provider: defaults.provider ?? inherited.provider,
+        model: defaults.model ?? inherited.model,
+        reasoningEffort: defaults.reasoningEffort ?? inherited.reasoningEffort,
+      };
+      const route = resolveRoute(role, args, effectiveDefaults);
       const external = route.external;
       // 中文：不写 provider 时原生族走原生路由（见 resolveRoute）；写了就照办——
       // 拒绝会把「部署里 omp 确实服务 deepseek-flash」这种合法组合也挡掉。真跑不动的

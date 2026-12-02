@@ -33,9 +33,9 @@ description: "交付链：载体落法（内联 / 单发 subagent / 舰队 / 团
 
 ## 3. 观测、回收与双轴审查
 
-- **单通道结算**：子代理收尾原文只走 settlement notice；`wait_agent` 只回状态，不轮询；`job_output(wait: true)` 上限 60s，`job_wait` 上限 180s，`wait_agent` 上限 10m。
-- **报告是线索不是证据**：子代理结论须回查文件、diff 或验收命令后才算数，引用原文不转述成自己的观察。
-- **回收与复用**：同一 workspace 后续任务优先 `send_message` 复用已结算子代理；仅载体真卡死/不可用时 `interrupt_agent`，收回决策写进交付报告。子代理的 `QUESTION:` 先自查和消化，剩余合并为一条再升级 owner。
+- **单通道结算与三阶段观测**：子代理原文只走 settlement notice；`wait_agent` 只回状态（10s–10m）；`job_output` 兼具增量读与 `wait`/`match`（1s–3m，已结算未匹配即返）；子代理 10m 提醒后用 `list_agents({ agent })` 看进展再定是否 `interrupt_agent`（仅 `llm-stream` 冻结 3m 自动取消）。
+- **报告是线索不是证据**：子代理结论须回查文件、diff 或验收命令后才算数，引用原文不转述。
+- **回收与复用**：同 workspace 后续任务优先 `send_message` 复用已结算子代理；仅真卡死/不可用时 `interrupt_agent` 并记入交付报告。子代理的 `QUESTION:` 先自查消化，剩余合并升级 owner。
 - **双轴审查形态**（适用线与合并规则见宪法 `### Review gate`）：同批派两个独立 fresh 会话——契约轴（`reviewer` 核对 spec/验收）与质量轴（`code-quality-reviewer` 核对结构/测试/退化风险）；四态判定 `APPROVED` / `APPROVED_WITH_NOTES` / `CHANGES_REQUIRED` / `BLOCKED`；修复后派 **fresh** 审查者复审，软上限 3 轮；无法双模型或双轴时按宪法如实披露降级。
 
 ## 4. Spec、波次与会诊

@@ -246,6 +246,30 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 - profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
+- **预装科学计算与绘图运行时（推荐）**：执行一键脚本在 `$DSH_HOME/runtime/{python,node}` 安装科学计算、统计、中英文无乱码绘图、PDF/Office/图像与常见格式解析依赖，`kagari-bash` 会自动探测命中（优先级：`config.interpreters` > `KAGARI_PYTHON_BIN`/`KAGARI_NODE_BIN` > `$DSH_HOME/runtime/` > 系统默认）：
+
+```sh
+bash packages/kagari/scripts/setup-runtime.sh --verify
+```
+
+- **部署侧覆盖（可选）**：`agent.cordis.yml` 本体保持可移植、不写死私有网关或本机路径；未配置默认模型时，`subagent` 自动继承父会话当前激活的 provider/model。如需在 profile 中叠加私有网关路由、角色默认 `cwd`、额外角色或自定义解释器，可在 profile 的 `cordis.patch.yml` 中配置 `- id: kagari`：
+
+```yaml
+- id: kagari
+  config:
+    persona:
+      appendPrefix: "Model dispatch: default reviewer/consult to gpt-6.1-sol."
+    spawn:
+      defaultProvider: my-gateway
+      defaultModel: group/fast
+      modelRoutes:
+        group/strong: { provider: my-gateway-alt, reasoningEffort: high }
+      roles:
+        researcher: { cwd: /srv/code }
+    bash:
+      interpreters:
+        python: /opt/venv/bin/python
+```
 
 ## 类型检查（渐进式）
 

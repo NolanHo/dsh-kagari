@@ -1309,6 +1309,22 @@ fn ssh_command(host: &Host, line: &str) -> Command {
         .unwrap_or_else(|| vec!["ssh".into(), "-o".into(), "BatchMode=yes".into()]);
     let carries_control = words.iter().any(|word| word.contains("ControlMaster"));
     let carries_path = words.iter().any(|word| word.contains("ControlPath"));
+    let carries_connect_timeout = words.iter().any(|word| word.contains("ConnectTimeout"));
+    let carries_server_alive = words
+        .iter()
+        .any(|word| word.contains("ServerAliveInterval"));
+    if !carries_connect_timeout {
+        // Bound TCP/SSH handshake against dead or unreachable hosts so a single
+        // offline target cannot stall startup reconciliation or RPCs for minutes.
+        words.push("-o".into());
+        words.push("ConnectTimeout=10".into());
+    }
+    if !carries_server_alive {
+        words.push("-o".into());
+        words.push("ServerAliveInterval=15".into());
+        words.push("-o".into());
+        words.push("ServerAliveCountMax=3".into());
+    }
     if !carries_control {
         // A sup call is one short request; without a master every read pays a
         // fresh SSH handshake. Keep one master per target for a minute and let
@@ -1417,5 +1433,66 @@ mod tests {
         assert!(!args
             .iter()
             .any(|word| word == "ControlPath=/tmp/dsh-shellout-%C"));
+    }
+
+    #[test]
+    fn ssh_defaults_include_connect_timeout_and_keepalive() {
+        let host = Host {
+            target: "target".into(),
+            ssh: None,
+            root: None,
+            cwd: None,
+            env: None,
+        };
+        let command = ssh_command(&host, "root=.; sup list");
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "ConnectTimeout=10"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "ServerAliveInterval=15"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["-o", "ServerAliveCountMax=3"]));
+    }
+
+    #[test]
+    fn explicit_connect_timeout_and_keepalive_are_not_duplicated() {
+        let host = Host {
+            target: "target".into(),
+            ssh: Some(vec![
+                "ssh".into(),
+                "-o".into(),
+                "ConnectTimeout=5".into(),
+                "-o".into(),
+                "ServerAliveInterval=30".into(),
+            ]),
+            root: None,
+            cwd: None,
+            env: None,
+        };
+        let command = ssh_command(&host, "root=.; sup list");
+        let args: Vec<_> = command
+            .as_std()
+            .get_args()
+            .map(|word| word.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.iter()
+                .filter(|word| word.contains("ConnectTimeout"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            args.iter()
+                .filter(|word| word.contains("ServerAliveInterval"))
+                .count(),
+            1
+        );
     }
 }

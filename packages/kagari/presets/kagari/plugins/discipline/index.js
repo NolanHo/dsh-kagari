@@ -180,9 +180,10 @@ const BLOCKS = [
       ].join("\n"),
   },
 
-  // 中文：工具使用。所有命令、Python/Node 内联脚本与远端执行统一走 `bash`：
-  // `language` + `code` 使用已配置的解释器并落 scratch；`host` 跑远端主机且自动
-  // 上传单个 `script`，多文件目录仍显式 rsync；长任务统一 `run_in_background: true`。
+  // 中文：工具使用。所有命令、Python/Node 内联脚本（自动命中预装科学计算与绘图
+  // 运行时并落 scratch）与远端执行统一走 `bash`：`host` 跑远端主机且自动上传单个
+  // `script`，多文件目录仍显式 rsync；需要交互式终端/REPL 时用 `job_spawn`（本机
+  // 连接 runner 时自动分配 PTY）+ `job_input`；长任务统一 `run_in_background: true`。
   {
     tiers: ALL_TIERS,
     text: () =>
@@ -194,11 +195,13 @@ const BLOCKS = [
         "  `host`, `language`/`code`/`script`, and the read/glob/grep/edit tools.",
         "  One pipe per statement, maximum.",
         "- **Python/Node scripts and remote work use `bash` parameters:** pass",
-        '  `language` ("python" or "node") with `code` for non-trivial scripts so',
-        "  they run on the configured interpreter with a scratch copy on disk; pass",
-        "  `host` for a configured remote machine. A single `script` is uploaded",
-        "  automatically; directories and workspaces must be synced explicitly with",
-        "  `bash`/`rsync`. Use `run_in_background: true` for long runs.",
+        '  `language` ("python" or "node") with `code` for calculations, data',
+        "  processing, plotting, or non-trivial scripts so they run on the",
+        "  pre-installed runtime with a scratch copy on disk; pass `host` for a",
+        "  configured remote machine. A single `script` is uploaded automatically;",
+        "  directories and workspaces must be synced explicitly with `bash`/`rsync`.",
+        "  Use `job_spawn` + `job_input` for interactive PTY programs, and",
+        "  `run_in_background: true` for long runs.",
       ].join("\n"),
   },
 
@@ -268,10 +271,11 @@ const BLOCKS = [
         "reading (`scout`), which must report what is there rather than what you",
         "expect to find.",
         "",
-        "A role is persona and spawn defaults only; it does not choose the model. The",
-        "two independent review seats run on the AgentPort provider, so name it when",
-        "you dispatch them: `provider: agentport:codex, model: gpt-6.1-sol`. Every",
-        "other role falls back to the configured default route.",
+        "A role is persona and spawn defaults only; it does not choose the model.",
+        "When multiple models or an AgentPort provider are configured, dispatch the",
+        "two independent review seats across different models/providers for",
+        "cross-corpus independence. Every other role falls back to the configured",
+        "default or parent session route.",
         "",
         "Writing in different modules runs alongside your own work:",
         "",
