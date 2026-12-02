@@ -868,6 +868,9 @@
               },
               "stopReason": {
                 "type": "string"
+              },
+              "detail": {
+                "type": "string"
               }
             }
           }

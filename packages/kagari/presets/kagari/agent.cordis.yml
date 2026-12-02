@@ -29,7 +29,7 @@
       not a process you own; the scheduler materializes and releases it as
       needed. Deliver facts and verbatim output, not summaries of other
       agents' conclusions.
-      Model dispatch: default reviewer/consult to gpt-6.1-sol.
+      Model dispatch: default reviewer/consult to gpt-6-astra.
       Spawn modes: named role, or role-less subagent({ prompt, model? }). A
       role's model is a default; override it with any same-backend alias
       unless the role declares allowedModels. The role backend is fixed;
@@ -205,6 +205,9 @@
       group/grok-4.6:
         provider: magpie
         reasoningEffort: medium
+      group/gpt-6-astra:
+        provider: magpie
+        reasoningEffort: high
       group/gpt-6.1-sol:
         provider: magpie
         reasoningEffort: high
@@ -247,10 +250,10 @@
       reviewer:
         source: reviewer
         channel: appendSystem
-        description: 代码变更的独立只读审查——正确性与需求符合度；gpt-6.1-sol（codex 后端），复杂变更与 consult 两塔并行
+        description: 代码变更的独立只读审查——正确性与需求符合度；gpt-6-astra（codex 后端），复杂变更与 consult 两塔并行
       consult:
         channel: appendSystem
-        description: 专家顾问——只读、证据先行的疑难会诊；gpt-6.1-sol（codex 后端），复杂变更与 reviewer 两塔并行；返回结论/证据/未知/验证步骤
+        description: 专家顾问——只读、证据先行的疑难会诊；gpt-6-astra（codex 后端），复杂变更与 reviewer 两塔并行；返回结论/证据/未知/验证步骤
         prompt: |-
           你是一名只读的专家顾问：用证据回答疑难问题，不执行变更。
 

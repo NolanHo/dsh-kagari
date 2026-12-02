@@ -234,3 +234,50 @@ test("the call card lists refs instead of dumping the raw arguments", async () =
   const single = h.tool.presentCall({ agent: "agent-4" });
   assert.equal(single.title, "Wait for agent-4 (5m cap)", "below the floor reports the floor");
 });
+
+test("a failed child reports why, not just that it failed", async () => {
+  // The settlement notice says only "failed before it finished"; the reason
+  // lives in the child's own log. Without it the parent can only guess whether
+  // to retry, escalate, or fix something.
+  const failure = {
+    type: "turn/end",
+    seq: 10,
+    data: {
+      turn: 1,
+      reason: {
+        kind: "error",
+        error: { message: "agentport: mint-alpha: Upstream access forbidden (502)", code: "X" },
+      },
+    },
+  };
+  const h = harness({ children: [childEntry("child-1")], logs: { "child-1": [failure] } });
+  h.fire("subagent/start", { id: "child-1", runId: "run-1" });
+  h.fire("subagent/end", { id: "child-1", runId: "run-1", stopReason: "error", local: false });
+  const out = await h.tool.execute({ agent: "child-1" }, exec());
+  assert.equal(out.results[0].state, "done");
+  assert.equal(out.results[0].stopReason, "error");
+  assert.match(out.results[0].detail, /mint-alpha: Upstream access forbidden/);
+  const rendered = h.tool.output.render({}, out)[0].text;
+  assert.match(rendered, /\(error\) — .*mint-alpha/);
+});
+
+test("a completed child carries no reason line", async () => {
+  const h = harness({ children: [childEntry("child-1")], logs: { "child-1": [endEvent()] } });
+  h.fire("subagent/start", { id: "child-1", runId: "run-1" });
+  h.fire("subagent/end", { id: "child-1", runId: "run-1", stopReason: "completed", local: false });
+  const out = await h.tool.execute({ agent: "child-1" }, exec());
+  assert.equal(out.results[0].detail, undefined);
+});
+
+test("an abort says who stopped it", async () => {
+  const aborted = {
+    type: "turn/end",
+    seq: 10,
+    data: { turn: 1, reason: { kind: "aborted", reason: { kind: "user" } } },
+  };
+  const h = harness({ children: [childEntry("child-1")], logs: { "child-1": [aborted] } });
+  h.fire("subagent/start", { id: "child-1", runId: "run-1" });
+  h.fire("subagent/end", { id: "child-1", runId: "run-1", stopReason: "aborted", local: false });
+  const out = await h.tool.execute({ agent: "child-1" }, exec());
+  assert.equal(out.results[0].detail, "aborted: user");
+});
