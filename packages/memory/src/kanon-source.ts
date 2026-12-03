@@ -38,11 +38,12 @@ import {
   DEFAULT_KANON_DOCS_ROOT,
   KanonClient,
   type KanonMatch,
+  type KanonResultSurface,
   type KanonSearchMode,
 } from "./kanon-client.ts";
 
 const HEALTH_CACHE_TTL_MS = 15_000;
-const ALLOWED_WRITE_ROOTS = new Set(["canon", "memory"]);
+const ALLOWED_WRITE_ROOTS = new Set(["knowledge", "memory", "worklog"]);
 const FORBIDDEN_WRITE_PREFIXES = ["memory/inbox/", "artifacts/", "vault/", "_archive/", "_shelf/"];
 
 export interface KanonSourceConfig {
@@ -61,20 +62,21 @@ export const KANON_MEMORY_PLUGIN_DESCRIPTOR: MemoryPluginDescriptor = defineMemo
     "zh-CN": "Kanon 知识文档树",
   },
   description: {
-    en: "Path-first narrative document source over /root/docs (canon curated docs + memory auto-synthesized docs), replacing dsh-mnemon-source-documents.",
+    en: "Path-first narrative document source over /root/docs (knowledge/ curated docs + memory/ auto-synthesized docs + worklog/ milestone logs), replacing dsh-mnemon-source-documents.",
     "zh-CN":
-      "基于 Kanon 与 /root/docs（canon 精修典籍 + memory 自动沉淀记忆文档）的 Path-First 文档源，取代内置项目档案。",
+      "基于 Kanon 与 /root/docs（knowledge 精修知识 + memory 自动沉淀记忆文档 + worklog 里程碑日志）的 Path-First 文档源，取代内置项目档案。",
   },
   roles: ["source"],
   provides: [{ id: "narrative" }],
 });
 
 /**
- * Validate a relative Markdown path under `canon/` or `memory/` (excluding `memory/inbox/` and `artifacts/`).
+ * Validate a relative Markdown path under `knowledge/`, `memory/`, or `worklog/`
+ * (excluding `memory/inbox/` and non-document `artifacts/`).
  */
 export function validateKanonWritePath(rawPath: string): {
   relPath: string;
-  surface: "canon" | "memory";
+  surface: KanonResultSurface;
 } {
   const trimmed = rawPath.trim().replaceAll("\\", "/");
   if (trimmed === "" || isAbsolute(trimmed) || trimmed.startsWith("/")) {
@@ -94,25 +96,27 @@ export function validateKanonWritePath(rawPath: string): {
   const rootSegment = normalized.split("/")[0] ?? "";
   if (!ALLOWED_WRITE_ROOTS.has(rootSegment)) {
     throw new Error(
-      `kanon write path "${normalized}" must start with "canon/" or "memory/" (artifacts/ is non-document storage)`,
+      `kanon write path "${normalized}" must start with "knowledge/", "memory/", or "worklog/" (artifacts/ is non-document storage)`,
     );
   }
   if (!normalized.endsWith(".md")) {
     throw new Error(`kanon write path "${normalized}" must end with .md`);
   }
-  return { relPath: normalized, surface: rootSegment as "canon" | "memory" };
+  return { relPath: normalized, surface: rootSegment as KanonResultSurface };
 }
 
 function ensureFrontmatter(
   content: string,
-  meta: { title?: string; docType?: string; surface: "canon" | "memory" },
+  meta: { title?: string; docType?: string; surface: KanonResultSurface },
 ): string {
   const trimmed = content.trimStart();
   if (trimmed.startsWith("---\n") || trimmed.startsWith("---\r\n")) {
     return `${trimmed.trimEnd()}\n`;
   }
   const today = new Date().toISOString().slice(0, 10);
-  const type = meta.docType?.trim() || (meta.surface === "memory" ? "Memory" : "Note");
+  const type =
+    meta.docType?.trim() ||
+    (meta.surface === "memory" ? "Memory" : meta.surface === "worklog" ? "Worklog" : "Note");
   const title = meta.title?.trim() || "Untitled";
   return [
     "---",
@@ -128,7 +132,12 @@ function ensureFrontmatter(
 }
 
 function formatMatchLine(match: KanonMatch): string {
-  const badge = match.surface === "canon" ? "[canon]" : "[memory]";
+  const badge =
+    match.surface === "knowledge"
+      ? "[knowledge]"
+      : match.surface === "worklog"
+        ? "[worklog]"
+        : "[memory]";
   const heading = match.heading && match.heading !== match.title ? ` § ${match.heading}` : "";
   const snippet = match.snippet ? ` — ${truncateMemoryText(match.snippet, 160)}` : "";
   return `${badge} ${match.path} — ${match.title}${heading}${snippet}`;
@@ -178,7 +187,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
         {
           id: "search",
           description:
-            "Path-first search over the Kanon docs tree (canon/ curated knowledge first, memory/ auto-synthesized knowledge docs as fallback; excludes artifacts/).",
+            "Path-first search over the Kanon docs tree (knowledge/ curated knowledge first, memory/ auto-synthesized knowledge docs as fallback; explicit worklog/ optional; excludes artifacts/).",
           capability: "search",
           inputSchema: {
             type: "object",
@@ -186,7 +195,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             additionalProperties: false,
             properties: {
               query: { type: "string" },
-              surface: { type: "string", enum: ["auto", "canon", "memory"] },
+              surface: { type: "string", enum: ["auto", "knowledge", "memory", "worklog"] },
               pathPrefix: { type: "string" },
               tags: { type: "string" },
               limit: { type: "integer" },
@@ -202,7 +211,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             {
               id: "write",
               description:
-                "Write a Markdown document under canon/ or memory/ with frontmatter validation (never writes to artifacts/ or memory/inbox/).",
+                "Write a Markdown document under knowledge/, memory/, or worklog/ with frontmatter validation (never writes to artifacts/ or memory/inbox/).",
               capability: "write",
               inputSchema: {
                 type: "object",
@@ -286,7 +295,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             value: {
               endpoint: client.endpoint,
               docsRoot,
-              surfaces: ["canon", "memory"],
+              surfaces: ["knowledge", "memory", "worklog"],
             },
             revision: status.revision,
             consistency: "namespace-pinned-live-read" as const,
@@ -299,7 +308,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
           const cover = truncateMemoryText(
             [
               `KANON KNOWLEDGE TREE (${status.ok ? `${status.docCount} docs indexed` : "server offline"})`,
-              "Surfaces: canon/ (curated authoritative knowledge, default) and memory/ (auto-synthesized session knowledge docs). artifacts/ is non-document storage and never indexed.",
+              "Surfaces: knowledge/ (curated authoritative knowledge, default), memory/ (auto-synthesized session knowledge docs), worklog/ (append-only milestone logs). artifacts/ is non-document storage and never indexed.",
               "Use `kanon_search` to discover exact document paths, then `read` matched files before citing facts.",
             ].join("\n"),
             request.maxCharacters,
@@ -330,7 +339,11 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
 
           const rawSurface = memoryInputText(rec.surface, "surface", 20, false);
           const surface: KanonSearchMode =
-            rawSurface === "canon" || rawSurface === "memory" ? rawSurface : "auto";
+            rawSurface === "knowledge" || rawSurface === "canon"
+              ? "knowledge"
+              : rawSurface === "memory" || rawSurface === "worklog"
+                ? rawSurface
+                : "auto";
           const pathPrefix = memoryInputText(rec.pathPrefix, "pathPrefix", 240, false);
           const tags = memoryInputText(rec.tags, "tags", 240, false);
           const limit = memoryInputInteger(rec.limit, 6, 1, 10);
@@ -413,10 +426,10 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
               path: relPath,
               surface,
               bytes: Buffer.byteLength(finalText, "utf8"),
-              ...(surface === "canon"
+              ...(surface === "knowledge"
                 ? {
                     reminder:
-                      "New canon/ files must be listed in canon.yaml and verified with check_canon.py.",
+                      "New knowledge/ files must stay covered by knowledge.yaml and pass check_canon.py.",
                   }
                 : {}),
             },

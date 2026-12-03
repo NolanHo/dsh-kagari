@@ -9,8 +9,9 @@ export const DEFAULT_KANON_ENDPOINT = "http://127.0.0.1:39090";
 export const DEFAULT_KANON_TIMEOUT_MS = 8_000;
 export const DEFAULT_KANON_DOCS_ROOT = "/root/docs";
 
-export type KanonSurface = "canon" | "memory" | "all";
-export type KanonSearchMode = "auto" | "canon" | "memory";
+export type KanonSurface = "knowledge" | "memory" | "worklog" | "all";
+export type KanonSearchMode = "auto" | "knowledge" | "memory" | "worklog";
+export type KanonResultSurface = "knowledge" | "memory" | "worklog";
 
 export interface KanonMatch {
   readonly path: string;
@@ -23,7 +24,7 @@ export interface KanonMatch {
   readonly score: number;
   readonly matched: readonly string[];
   readonly snippet: string;
-  readonly surface: "canon" | "memory";
+  readonly surface: KanonResultSurface;
 }
 
 export interface KanonIndexHealth {
@@ -47,7 +48,7 @@ export interface KanonSearchRequest {
 export interface KanonSearchResponse {
   readonly query: string;
   readonly mode: KanonSearchMode;
-  readonly searchedSurfaces: readonly ("canon" | "memory")[];
+  readonly searchedSurfaces: readonly KanonResultSurface[];
   readonly matches: readonly KanonMatch[];
   readonly indexedSeq?: number;
 }
@@ -96,13 +97,14 @@ function asStringArray(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === "string");
 }
 
-function inferSurface(path: string, requested: "canon" | "memory"): "canon" | "memory" {
+function inferSurface(path: string, requested: KanonResultSurface): KanonResultSurface {
   if (path.startsWith("memory/")) return "memory";
-  if (path.startsWith("canon/")) return "canon";
+  if (path.startsWith("worklog/")) return "worklog";
+  if (path.startsWith("knowledge/") || path.startsWith("canon/")) return "knowledge";
   return requested;
 }
 
-function normalizeMatch(raw: RawKanonMatch, requested: "canon" | "memory"): KanonMatch | undefined {
+function normalizeMatch(raw: RawKanonMatch, requested: KanonResultSurface): KanonMatch | undefined {
   const path = asString(raw.path).trim();
   if (path === "") return undefined;
   return {
@@ -188,7 +190,7 @@ export class KanonClient {
   }
 
   async querySurface(
-    surface: "canon" | "memory",
+    surface: KanonResultSurface,
     req: Omit<KanonSearchRequest, "surface">,
     signal?: AbortSignal,
   ): Promise<{ matches: KanonMatch[]; indexedSeq?: number }> {
@@ -222,10 +224,11 @@ export class KanonClient {
 
   /**
    * Two-stage trust-aware search:
-   * - `canon`: curated authoritative surface only.
-   * - `memory`: auto-synthesized session memory documents only.
-   * - `auto` (default): search `canon` first; when hits < limit, supplement from `memory`
-   *   with explicit surface provenance so curated canon always ranks ahead of memory docs.
+   * - `knowledge`: curated authoritative surface only (`knowledge/`).
+   * - `memory`: auto-synthesized session memory documents only (`memory/`).
+   * - `worklog`: append-only task milestone logs (`worklog/`).
+   * - `auto` (default): search `knowledge` first; when hits < limit, supplement from `memory`
+   *   with explicit surface provenance so curated knowledge always ranks ahead of memory docs.
    */
   async searchTwoStage(
     req: KanonSearchRequest,
@@ -238,7 +241,7 @@ export class KanonClient {
     const mode: KanonSearchMode = req.surface ?? "auto";
     const limit = Math.max(1, Math.min(20, Math.floor(req.limit ?? 6)));
 
-    if (mode === "canon" || mode === "memory") {
+    if (mode === "knowledge" || mode === "memory" || mode === "worklog") {
       const res = await this.querySurface(mode, { ...req, query, limit }, signal);
       return {
         query,
@@ -249,11 +252,11 @@ export class KanonClient {
       };
     }
 
-    const canonRes = await this.querySurface("canon", { ...req, query, limit }, signal);
-    const seen = new Set(canonRes.matches.map((m) => m.path));
-    const combined: KanonMatch[] = [...canonRes.matches];
-    const searchedSurfaces: ("canon" | "memory")[] = ["canon"];
-    let indexedSeq = canonRes.indexedSeq;
+    const knowledgeRes = await this.querySurface("knowledge", { ...req, query, limit }, signal);
+    const seen = new Set(knowledgeRes.matches.map((m) => m.path));
+    const combined: KanonMatch[] = [...knowledgeRes.matches];
+    const searchedSurfaces: KanonResultSurface[] = ["knowledge"];
+    let indexedSeq = knowledgeRes.indexedSeq;
 
     if (combined.length < limit) {
       const remaining = limit - combined.length;

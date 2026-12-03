@@ -34,7 +34,12 @@ function formatSearchOutput(res: KanonSearchResponse, docsRoot: string): string 
     `Found ${res.matches.length} document${res.matches.length === 1 ? "" : "s"} in ${docsRoot} (${surfaces}):`,
   ];
   for (const match of res.matches) {
-    const tag = match.surface === "canon" ? "[canon]" : "[memory · auto-synthesized]";
+    const tag =
+      match.surface === "knowledge"
+        ? "[knowledge]"
+        : match.surface === "worklog"
+          ? "[worklog]"
+          : "[memory · auto-synthesized]";
     const heading = match.heading && match.heading !== match.title ? ` — ${match.heading}` : "";
     const score = Math.round(match.score * 10) / 10;
     lines.push(`- ${tag} ${match.path} | ${match.title}${heading} (score ${score})`);
@@ -55,7 +60,7 @@ export function registerKanonSearchTool(
   return tools.register({
     name: "kanon_search",
     description:
-      "Read-only path-first search over the private Kanon knowledge tree (/root/docs: curated `canon/` docs first, auto-synthesized `memory/` docs as fallback; excludes non-document `artifacts/`). " +
+      "Read-only path-first search over the private Kanon knowledge tree (/root/docs: curated `knowledge/` docs first, auto-synthesized `memory/` docs as fallback; explicit `worklog/` for append-only milestone logs; excludes non-document `artifacts/`). " +
       "Use for private projects, ops/runbooks, infra facts, architecture decisions, and failure patterns — open matched paths with `read` before citing. " +
       "Use `mnemon_recall` for atomic cross-session facts/preferences; use `web_search` for public info.",
     parameters: {
@@ -69,14 +74,14 @@ export function registerKanonSearchTool(
         },
         surface: {
           type: "string",
-          enum: ["auto", "canon", "memory"],
+          enum: ["auto", "knowledge", "memory", "worklog"],
           description:
-            '"auto" (default): search curated `canon/` first and supplement from `memory/` if needed; "canon" or "memory" restricts to one surface.',
+            '"auto" (default): search curated `knowledge/` first and supplement from `memory/` if needed; "knowledge", "memory", or "worklog" restricts to one surface.',
         },
         path_prefix: {
           type: "string",
           description:
-            'Optional relative path prefix filter, e.g. "canon/ops/" or "canon/projects/dsh-kagari/".',
+            'Optional relative path prefix filter, e.g. "knowledge/ops/" or "knowledge/projects/dsh-kagari/".',
         },
         tags: {
           type: "string",
@@ -105,7 +110,7 @@ export function registerKanonSearchTool(
               required: ["path", "surface", "title", "heading", "score", "snippet"],
               properties: {
                 path: { type: "string" },
-                surface: { type: "string", enum: ["canon", "memory"] },
+                surface: { type: "string", enum: ["knowledge", "memory", "worklog"] },
                 title: { type: "string" },
                 heading: { type: "string" },
                 score: { type: "number" },
@@ -142,7 +147,9 @@ export function registerKanonSearchTool(
       if (query === "") throw new Error('kanon_search: "query" must be a non-empty string');
 
       const surface: KanonSearchMode =
-        args.surface === "canon" || args.surface === "memory" ? args.surface : "auto";
+        args.surface === "knowledge" || args.surface === "memory" || args.surface === "worklog"
+          ? args.surface
+          : "auto";
       const limit =
         typeof args.limit === "number" && Number.isInteger(args.limit)
           ? Math.max(1, Math.min(15, args.limit))

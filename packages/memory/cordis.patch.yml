@@ -3,7 +3,7 @@
 # Mounts a trimmed dsh-mnemon stack alongside dsh-kagari-memory:
 # - L1 working-context: dsh-mnemon-source-runtime (USER.md + MEMORY.md, session-start snapshot for KV-Cache)
 # - L2 durable-evidence: dsh-mnemon-source-memory-spaces with mnemon-native ONLY (8 cloud providers removed)
-# - L3 narrative: dsh-kagari-memory (Kanon /root/docs: canon/ + memory/, replacing dsh-mnemon-source-documents)
+# - L3 narrative: dsh-kagari-memory (Kanon /root/docs: knowledge/ + memory/ + worklog/, replacing dsh-mnemon-source-documents)
 # - L4 skills: dsh-mnemon-source-skills (idle review drafts + paired backtest + manual adopt)
 #
 # Critical compatibility: `idleReview.agentTeams: scoped` prevents dsh-mnemon from
@@ -44,6 +44,10 @@
               snapshotRefresh: session-start
               memoryLimitBytes: 4096
               userLimitBytes: 2048
+            skills:
+              evolution: true
+              autoBacktest: true
+              autoAdopt: false
             tabEnabled: true
             writeEnabled: true
             remoteAccess: read-only
