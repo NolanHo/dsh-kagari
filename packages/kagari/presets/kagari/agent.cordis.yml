@@ -264,6 +264,11 @@
         source: roundtable
         channel: system
         description: 圆桌多视角审议——用多个模型/视角对同一问题做去相关判断
+      coordinator:
+        source: coordinator
+        channel: appendSystem
+        maxDepth: 2
+        description: L1 工作流协调者——在隔离写集内拆解并编排 L2 子代理，验收真实产物后向 Root 汇总交付
 
 - id: kagari-control
   name: ./plugins/control/index.js

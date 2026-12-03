@@ -26,6 +26,38 @@ export const DEFAULT_WAIT_MS = 120_000;
 export const MIN_WAIT_MS = 1_000;
 /** Hard cap on any single wait (3 minutes); refused rather than clamped. */
 export const MAX_WAIT_MS = 180_000;
+/** Max trailing lines allowed when caller passes `tail` to `job_output`. */
+export const MAX_TAIL_LINES = 2_000;
+
+/**
+ * Validate optional `tail` line limit for `job_output`.
+ * @param {unknown} raw
+ * @returns {number | undefined}
+ */
+function resolveTailLines(raw) {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > MAX_TAIL_LINES) {
+    throw new Error(`job_output: "tail" must be an integer within 1-${MAX_TAIL_LINES}`);
+  }
+  return raw;
+}
+
+/**
+ * Trim a block of job output to its last `tailLines` lines while preserving
+ * an explicit omission header so the model knows earlier lines were skipped.
+ * @param {string} text
+ * @param {number} tailLines
+ * @returns {string}
+ */
+function applyTailLines(text, tailLines) {
+  if (text === "") return text;
+  const hasTrailingNewline = text.endsWith("\n");
+  const lines = (hasTrailingNewline ? text.slice(0, -1) : text).split("\n");
+  if (lines.length <= tailLines) return text;
+  const omitted = lines.length - tailLines;
+  const kept = lines.slice(-tailLines).join("\n") + (hasTrailingNewline ? "\n" : "");
+  return `[... omitted ${omitted} earlier ${omitted === 1 ? "line" : "lines"} ...]\n${kept}`;
+}
 /** A wait result at or past this job runtime carries an extra timing note. */
 export const LONG_JOB_MS = 60_000;
 /** Fallback poll interval only when a mock registry has no `events.subscribe`. */
@@ -504,12 +536,14 @@ export function apply(ctx, config = {}) {
   ctx.tools.register({
     name: "job_output",
     // 中文：唯一的后台作业读取与等待工具。默认直接消费未读增量；传 `wait: true` 等作业
-    // 结算，传 `match`（可选 `regex: true`）等输出匹配条件且作业提前结算时立即 fail-fast。
+    // 结算，传 `match`（可选 `regex: true`）等输出匹配条件且作业提前结算时立即 fail-fast；
+    // 可选 `tail` 仅保留本次未读增量的最后 N 行（1-2000），避免刷屏日志撑爆上下文。
     // 每次返回都会原子推进消费游标，避免重复回放；等待窗口 1000-180000ms，越界拒绝。
     description:
       "Read a background job's unread output, or wait for it to finish or match an output pattern. " +
       "Without `wait` or `match`, returns unread output immediately and advances the read cursor. " +
       "Set `wait: true` to block until the job finishes, or pass `match` (with optional `regex: true`) to wait until output matches — a job that settles without matching returns at once (fail-fast). " +
+      `Pass \`tail\` (1-${MAX_TAIL_LINES}) to keep only the last N lines of the unread chunk when reading noisy logs. ` +
       "Wait returns atomically consume the unread output so a later `job_output` never replays it. " +
       `When waiting, \`timeout_ms\` defaults to ${waitDefaultMs}ms and must stay within ${minWaitMs}-${maxWaitMs}ms (values outside are refused).`,
     parameters: {
@@ -538,6 +572,10 @@ export function apply(ctx, config = {}) {
         timeout_ms: {
           type: "integer",
           description: `Max wait in milliseconds with \`wait: true\` or \`match\`: defaults to ${waitDefaultMs}ms; must be within ${minWaitMs}-${maxWaitMs}ms.`,
+        },
+        tail: {
+          type: "integer",
+          description: `Optional max trailing lines (1-${MAX_TAIL_LINES}) to return from the consumed unread output; earlier lines in the chunk are omitted while the cursor still advances.`,
         },
       },
     },
@@ -570,6 +608,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const id = typeof args?.job_id === "string" ? args.job_id : "";
       if (id === "") throw new Error('job_output: "job_id" must be a non-empty string');
+      const tailLines = resolveTailLines(args.tail);
       const matcher = compileMatch(args.match, args.regex === true);
       const shouldWait = args.wait === true || matcher !== undefined;
       if (args.timeout_ms !== undefined && !shouldWait) {
@@ -724,6 +763,9 @@ export function apply(ctx, config = {}) {
         }
 
         const body = readBody(jobs.read(id, owner));
+        if (tailLines !== undefined) {
+          body.text = applyTailLines(body.text, tailLines);
+        }
         if (releasedBy !== undefined) suppressedSettlements.delete(id);
         const notice = pending.get(id);
         if (notice !== undefined) {

@@ -377,3 +377,28 @@ test("job_list and job_kill suppress duplicate notices on model-requested kills"
   h.settleJob("bash-1", "killed", "signal SIGTERM");
   assert.equal(h.followups.length, 0);
 });
+
+test("job_output({ tail }) keeps only the last N unread lines and advances cursor atomically", async () => {
+  const h = createHarness();
+  h.addJob("bash-noisy", { label: "build" });
+  h.pushOutput("bash-noisy", "line-1\nline-2\nline-3\nline-4\nline-5\n");
+
+  const trimmed = await h.tools
+    .get("job_output")
+    .execute({ job_id: "bash-noisy", tail: 2 }, h.exec());
+  assert.equal(trimmed.text, "[... omitted 3 earlier lines ...]\nline-4\nline-5\n");
+
+  // Cursor advanced past all 5 lines, so a follow-up read returns empty.
+  const next = await h.tools.get("job_output").execute({ job_id: "bash-noisy" }, h.exec());
+  assert.equal(next.text, "");
+
+  // Invalid tail bounds fail loud.
+  await assert.rejects(
+    h.tools.get("job_output").execute({ job_id: "bash-noisy", tail: 0 }, h.exec()),
+    /"tail" must be an integer within 1-2000/,
+  );
+  await assert.rejects(
+    h.tools.get("job_output").execute({ job_id: "bash-noisy", tail: 5000 }, h.exec()),
+    /"tail" must be an integer within 1-2000/,
+  );
+});

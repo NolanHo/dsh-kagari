@@ -266,6 +266,10 @@ export class OmpAdapter implements ExternalAdapter {
       case "message_end": {
         const message = isObject(frame.message) ? frame.message : undefined;
         if (message === undefined || readString(message, "role") !== "assistant") return;
+        const errorMessage = readString(message, "errorMessage");
+        if (readString(message, "stopReason") === "error" && errorMessage !== undefined) {
+          sink.queue.push({ kind: "status_note", message: errorMessage, level: "warn" });
+        }
         const usage = isObject(message.usage) ? message.usage : undefined;
         if (usage === undefined) return;
         sink.queue.push({
@@ -315,7 +319,12 @@ export class OmpAdapter implements ExternalAdapter {
         const id = readString(frame, "id");
         if (id !== undefined && id !== sink.promptId) return;
         const status = readString(frame, "status") ?? "completed";
-        sink.queue.push({ kind: "turn_end", stopReason: status });
+        const errorMessage = ompErrorMessage(frame);
+        sink.queue.push({
+          kind: "turn_end",
+          stopReason: status,
+          ...(errorMessage === undefined ? {} : { error: { message: errorMessage } }),
+        });
         sink.queue.end();
         return;
       }
@@ -450,6 +459,24 @@ function contentText(value: unknown): string {
 function numberField(value: Frame, key: string): number {
   const field = value[key];
   return typeof field === "number" && Number.isFinite(field) ? field : 0;
+}
+
+/**
+ * Extract a structured error message from an OMP `prompt_result` frame when
+ * the upstream turn fails or errors.
+ */
+export function ompErrorMessage(frame: Frame): string | undefined {
+  const direct = readString(frame, "error");
+  if (direct !== undefined && direct.trim() !== "") return direct.trim();
+  if (isObject(frame.error)) {
+    const nested = readString(frame.error, "message");
+    if (nested !== undefined && nested.trim() !== "") return nested.trim();
+  }
+  const status = readString(frame, "status");
+  if (status === "error" || status === "failed") {
+    return readString(frame, "message") ?? `OMP turn ${status}`;
+  }
+  return undefined;
 }
 
 function readString(value: Frame, key: string): string | undefined {

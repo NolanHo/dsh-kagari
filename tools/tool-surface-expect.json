@@ -31,7 +31,6 @@
         },
         "description": {
           "type": "string",
-          "required": true,
           "description": "A short (5-10 word) description of what this command does, for display."
         },
         "workdir": {
@@ -428,6 +427,10 @@
         "timeout_ms": {
           "type": "integer",
           "description": "Max wait in milliseconds with `wait: true` or `match`: defaults to 120000ms; must be within 1000-180000ms."
+        },
+        "tail": {
+          "type": "integer",
+          "description": "Optional max trailing lines (1-2000) to return from the consumed unread output; earlier lines in the chunk are omitted while the cursor still advances."
         }
       },
       "required": ["job_id"]
