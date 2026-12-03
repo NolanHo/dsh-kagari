@@ -348,7 +348,8 @@ test("routes each trigger to its skill, one row per pair", () => {
   assert.deepEqual(Object.fromEntries(routes(text)), {
     "Software development: writing or changing code": "`dev-sop`",
     "Locating files, definitions, or references; syntax-aware rewrite": "`code-search`",
-    "Private facts, documentation, or memory writes": "the runtime's memory skill",
+    "Private facts, documentation, or memory writes":
+      "the runtime's memory search tools (read directly); load its memory skill before writes",
     "Any search, fact check, or page read": "`search-sop`",
     "Dispatching, delivery chains, or staged collaboration": "`delivery`",
     "Hard, repeated, or non-converging problems; analysis with a decision": "`delivery` (consult)",

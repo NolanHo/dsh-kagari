@@ -111,8 +111,10 @@ const SECTIONS = [
       "- **What**: the difficulty and its resolution, the lessons that stay useful,",
       "  decisions and rejected options, risks/open items, and graded evidence —",
       "  ordered as background, change, impact, evidence, risks, next step.",
-      "- **Not what**: step logs, pasted tool output, links to existing knowledge",
-      "  duplicated inline, or internal process in anything leaving the workspace.",
+      "- **Not what**: raw step transcripts in final reports (use append-only",
+      "  worklog.md for milestone audit trails), pasted tool output, links to",
+      "  existing knowledge duplicated inline, or internal process in anything",
+      "  leaving the workspace.",
       "- **Where**: follow project conventions; final reports sit self-contained in",
       "  the reply; knowledge that outlives the task goes to workspace memory; full",
       "  archival reports only on request.",
@@ -525,7 +527,7 @@ const ROUTING_ROWS = [
   },
   {
     trigger: "Private facts, documentation, or memory writes",
-    skill: "the runtime's memory skill",
+    skill: "the runtime's memory search tools (read directly); load its memory skill before writes",
     tiers: ALL_TIERS,
   },
   {
@@ -666,11 +668,28 @@ export function apply(ctx) {
   );
 
   if (typeof ctx.on !== "function") return;
+  /** @type {WeakMap<object, ReadonlySet<string>>} */
+  const skillCache = new WeakMap();
   ctx.effect(
     () =>
       ctx.on("system-prompt/assemble", async (assembly, context, next) => {
         const result = await next();
-        const availableSkills = await resolveAvailableSkills(ctx, context);
+        const cacheKey = context?.scope ?? context?.agent;
+        let availableSkills =
+          cacheKey !== undefined && cacheKey !== null && typeof cacheKey === "object"
+            ? skillCache.get(cacheKey)
+            : undefined;
+        if (availableSkills === undefined) {
+          availableSkills = await resolveAvailableSkills(ctx, context);
+          if (
+            availableSkills !== undefined &&
+            cacheKey !== undefined &&
+            cacheKey !== null &&
+            typeof cacheKey === "object"
+          ) {
+            skillCache.set(cacheKey, availableSkills);
+          }
+        }
         const tier = resolvePromptTier(context);
         if (
           (availableSkills === undefined && tier === "root") ||

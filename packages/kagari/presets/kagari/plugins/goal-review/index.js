@@ -13,9 +13,42 @@
 export const name = "kagari-goal-review";
 
 import { randomUUID } from "node:crypto";
-import { clearReviewChild, isReviewChild, markReviewChild } from "../lib/review-children.js";
+import {
+  clearReviewChild,
+  isReviewChild,
+  markReviewChild,
+  reviewChildAction,
+} from "../lib/review-children.js";
 
 export const inject = ["agents"];
+
+/** Mutating and delegation tools hard-blocked during read-only `complete` goal review. */
+const COMPLETE_REVIEW_DENIED_TOOLS = new Set([
+  "write",
+  "edit",
+  "apply_patch",
+  "subagent",
+  "send_message",
+  "interrupt_agent",
+  "job_kill",
+  "job_bypass",
+  "job_spawn",
+  "job_input",
+  "goal",
+  "todo_write",
+  "team_task_create",
+  "team_task_update",
+  "schedule_create",
+  "schedule_edit",
+  "mnemon_remember",
+  "mnemon_runtime_memory",
+  "mnemon_view_action",
+  "mnemon_link",
+  "mnemon_forget",
+  "mnemon_memory_body_create",
+  "mnemon_memory_body_update",
+  "mnemon_memory_body_merge",
+]);
 
 /** Per-action review policy. */
 const REVIEWS = {
@@ -167,16 +200,38 @@ export function apply(ctx) {
   ctx.effect(
     () =>
       ctx.on("tools/pre-execute", async (exec, next) => {
-        if (exec.name !== "goal") return next();
         const agent = exec.agent;
-        if (agent === undefined) return next();
-        if (isReviewChild(agent.id)) {
-          return {
-            kind: "deny",
-            reason: "KAGARI_GOAL_REVIEW_REJECTED: the goal reviewer cannot operate a goal.",
-            info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_REVIEW_REJECTED" },
-          };
+        if (agent !== undefined && isReviewChild(agent.id)) {
+          const mode = reviewChildAction(agent.id);
+          if (mode === "pause") {
+            return {
+              kind: "deny",
+              reason:
+                "KAGARI_GOAL_PAUSE_REVIEW_NO_TOOLS: pause goal review must answer directly without calling tools.",
+              info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_PAUSE_REVIEW_NO_TOOLS" },
+            };
+          }
+          if (exec.name === "goal") {
+            return {
+              kind: "deny",
+              reason: "KAGARI_GOAL_REVIEW_REJECTED: the goal reviewer cannot operate a goal.",
+              info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_REVIEW_REJECTED" },
+            };
+          }
+          if (COMPLETE_REVIEW_DENIED_TOOLS.has(exec.name)) {
+            return {
+              kind: "deny",
+              reason: `KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY: complete goal review is read-only and cannot invoke "${exec.name}".`,
+              info: {
+                name: "KagariGoalReviewError",
+                code: "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY",
+              },
+            };
+          }
+          return next();
         }
+        if (exec.name !== "goal") return next();
+        if (agent === undefined) return next();
         const action = exec.arguments?.action;
         const policy = action === "pause" || action === "complete" ? REVIEWS[action] : undefined;
         if (policy === undefined) return next();
@@ -193,7 +248,7 @@ export function apply(ctx) {
         const prompt = reviewPrompt(action, objective, assistantText, exec.arguments);
         let child;
         const childId = randomUUID();
-        markReviewChild(childId);
+        markReviewChild(childId, action);
         const timeout = new AbortController();
         const timer = setTimeout(() => timeout.abort(), policy.timeoutMs);
         timer.unref();
@@ -224,7 +279,7 @@ export function apply(ctx) {
               presets?.composeFrom?.(childCtx, agent.ctx);
             },
           });
-          markReviewChild(child.agent.id);
+          markReviewChild(child.agent.id, action);
           child.agent.followup({
             role: "user",
             id: randomUUID(),

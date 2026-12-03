@@ -256,3 +256,26 @@ test("opt-in idleMicroCompactMs skips hot sessions and sets startsRequestSeries 
   assert.equal(coldDec.startsRequestSeries, true);
   assert.equal(cold.appended.length, 2);
 });
+
+test("semantic pruning preserves matched paths/headers for kanon_search and mnemon_recall while dropping verbose snippets", () => {
+  const bigKanon = [
+    "Found 3 documents in /docs (knowledge):",
+    "- [knowledge] knowledge/ops/service.md | Service runbook (score 900)",
+    `  > ${"verbose snippet text ".repeat(60)}`,
+    "- [knowledge] knowledge/projects/dsh-kagari/README.md | dsh-kagari (score 850)",
+    `  > ${"more verbose snippet text ".repeat(60)}`,
+    "- [memory · auto-synthesized] memory/2026/12/a1.md | Note (score 400)",
+    `  > ${"another long snippet ".repeat(60)}`,
+  ].join("\n");
+
+  const pruned = pruneContentByTool([{ type: "text", text: bigKanon }], {
+    toolName: "kanon_search",
+  });
+  assert.ok(pruned !== null);
+  const text = pruned[0].text;
+  assert.match(text, /knowledge\/ops\/service\.md/);
+  assert.match(text, /knowledge\/projects\/dsh-kagari\/README\.md/);
+  assert.match(text, /memory\/2026\/12\/a1\.md/);
+  assert.doesNotMatch(text, /verbose snippet text/);
+  assert.ok(text.length < bigKanon.length);
+});

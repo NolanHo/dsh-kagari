@@ -3,7 +3,8 @@
  *
  * 中文说明：供 `kagari-micro-compact` 使用的语义剪枝纯函数（纳入 `lib/*.js` 100% 严格 `checkJs`）：
  * - 按工具语义区别折叠较早的大块输出（`read`/`code_structure` 折叠为单行位置指针，
- *   `grep`/`glob` 保留头 512 字符 + 命中统计，`bash`/`job_output` 保留头 512 + 尾 1024 报错栈）；
+ *   `grep`/`glob` 保留头 512 字符 + 命中统计，`kanon_search`/`mnemon_recall` 保留全部命中
+ *   路径/记忆 ID 标题行并去掉冗长摘要体，`bash`/`job_output` 保留头 512 + 尾 1024 报错栈）；
  * - 强制完整保留 DSH `spill-policy` 生成的落盘恢复路径行，避免折叠后丢掉原始大文件指针；
  * - 严格按 Unicode 码点切片，不破坏代理对，且保证每次剪枝结果严格变小。
  */
@@ -113,6 +114,32 @@ function locatorSummary(toolName, args, totalChars) {
 }
 
 /**
+ * Compact memory/knowledge search output (`kanon_search` / `mnemon_recall`) by
+ * keeping pointer/header lines (paths, titles, IDs) and dropping verbose snippet
+ * lines so older lookups retain their recovery pointers in minimal tokens.
+ * @param {string} toolName
+ * @param {string} combined
+ * @param {number} maxChars
+ * @param {number} totalChars
+ * @returns {string}
+ */
+function pruneMemorySearch(toolName, combined, maxChars, totalChars) {
+  const lines = combined.split(/\r?\n/u);
+  const kept = [];
+  let chars = 0;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed.startsWith(">")) continue;
+    const clipped = codePointLength(trimmed) > 180 ? `${Array.from(trimmed).slice(0, 179).join("")}…` : trimmed;
+    if (kept.length > 0 && chars + clipped.length + 1 > maxChars) break;
+    kept.push(clipped);
+    chars += clipped.length + 1;
+  }
+  const body = kept.length > 0 ? kept.join("\n") : Array.from(combined).slice(0, maxChars).join("");
+  return `${body}\n[... pruned ${toolName} snippets (${totalChars} chars) — re-run or read matched path if needed ...]`;
+}
+
+/**
  * Semantically prune one tool result's content blocks while preserving non-text blocks
  * and any spill recovery notice lines. Returns `null` when content is within budget or
  * cannot be strictly shrunk.
@@ -149,6 +176,8 @@ export function pruneContentByTool(blocks, meta = {}, overrides = {}) {
     const lineCount = combined.split(/\r?\n/u).length;
     const head = Array.from(combined).slice(0, cfg.searchHeadChars).join("");
     summary = `${head}\n\n[... pruned ${toolName} output (${lineCount} lines, ${totalChars} chars) — re-run with narrower path/pattern if needed ...]`;
+  } else if (toolName === "kanon_search" || toolName === "mnemon_recall") {
+    summary = pruneMemorySearch(toolName, combined, cfg.searchHeadChars * 2, totalChars);
   } else if (toolName === "bash" || toolName === "job_output") {
     summary = sliceHeadTail(combined, cfg.bashHeadChars, cfg.bashTailChars);
   } else {
