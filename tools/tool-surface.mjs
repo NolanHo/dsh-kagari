@@ -24,6 +24,7 @@ import { apply as applyAdmission } from "../packages/kagari/presets/kagari/plugi
 import { apply as applyInteractive } from "../packages/kagari/presets/kagari/plugins/interactive/index.js";
 import { apply as applyWebSearch } from "../packages/kagari/presets/kagari/plugins/web-search/index.js";
 import { apply as applySkillIndex } from "../packages/kagari/presets/kagari/plugins/skill-index/index.js";
+import { apply as applyToolGate } from "../packages/kagari/presets/kagari/plugins/tool-gate/index.js";
 
 /**
  * Every preset plugin that registers a model-facing tool, with the config it
@@ -41,6 +42,7 @@ const PLUGINS = [
   { plugin: "kagari-interactive", apply: applyInteractive, config: undefined },
   { plugin: "kagari-web-search", apply: applyWebSearch, config: undefined },
   { plugin: "kagari-skill-index", apply: applySkillIndex, config: undefined },
+  { plugin: "kagari-tool-gate", apply: applyToolGate, config: undefined },
 ];
 
 /** Preset plugin ids that register a tool, exported for the composition check. */
@@ -73,6 +75,7 @@ function makeContext(collect) {
         collect(definition);
         return () => {};
       },
+      definitions: () => [],
       restrict: () => undefined,
     },
     subagents: {

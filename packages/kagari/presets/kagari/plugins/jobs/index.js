@@ -533,6 +533,22 @@ export function apply(ctx, config = {}) {
     else subscribe();
   }
 
+  /** Per-job serialization queue so concurrent `job_output` calls on the same id stay ordered while distinct jobs run in parallel. */
+  const jobLocks = new Map();
+  function withJobLock(id, fn) {
+    const prev = jobLocks.get(id) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    jobLocks.set(id, tail);
+    void tail.then(() => {
+      if (jobLocks.get(id) === tail) jobLocks.delete(id);
+    });
+    return run;
+  }
+
   ctx.tools.register({
     name: "job_output",
     // 中文：唯一的后台作业读取与等待工具。默认直接消费未读增量；传 `wait: true` 等作业
@@ -605,196 +621,199 @@ export function apply(ctx, config = {}) {
         args.job_id,
       );
     },
+    isConcurrencySafe: () => true,
     async execute(args, exec) {
       const id = typeof args?.job_id === "string" ? args.job_id : "";
       if (id === "") throw new Error('job_output: "job_id" must be a non-empty string');
-      const tailLines = resolveTailLines(args.tail);
-      const matcher = compileMatch(args.match, args.regex === true);
-      const shouldWait = args.wait === true || matcher !== undefined;
-      if (args.timeout_ms !== undefined && !shouldWait) {
-        // Still validate range if caller provided timeout_ms, preventing silent typos.
-        resolveTimeout(args.timeout_ms, {
-          defaultMs: waitDefaultMs,
-          minMs: minWaitMs,
-          maxMs: maxWaitMs,
-        });
-      }
-      const timeoutMs = shouldWait
-        ? resolveTimeout(args.timeout_ms, {
+      return await withJobLock(id, async () => {
+        const tailLines = resolveTailLines(args.tail);
+        const matcher = compileMatch(args.match, args.regex === true);
+        const shouldWait = args.wait === true || matcher !== undefined;
+        if (args.timeout_ms !== undefined && !shouldWait) {
+          // Still validate range if caller provided timeout_ms, preventing silent typos.
+          resolveTimeout(args.timeout_ms, {
             defaultMs: waitDefaultMs,
             minMs: minWaitMs,
             maxMs: maxWaitMs,
-          })
-        : 0;
+          });
+        }
+        const timeoutMs = shouldWait
+          ? resolveTimeout(args.timeout_ms, {
+              defaultMs: waitDefaultMs,
+              minMs: minWaitMs,
+              maxMs: maxWaitMs,
+            })
+          : 0;
 
-      const jobs = ctx.jobs;
-      const agent = exec.agent;
-      const owner = agent?.id;
-      const startedAt = Date.now();
-      let endReleasedRead;
-      let releasedBy;
-      let waitState;
+        const jobs = ctx.jobs;
+        const agent = exec.agent;
+        const owner = agent?.id;
+        const startedAt = Date.now();
+        let endReleasedRead;
+        let releasedBy;
+        let waitState;
 
-      try {
-        if (shouldWait) {
-          const stopWait = new AbortController();
-          const inputAbort = new AbortController();
-          let matched = false;
-          let scanCursor = 0;
-          let seen = "";
+        try {
+          if (shouldWait) {
+            const stopWait = new AbortController();
+            const inputAbort = new AbortController();
+            let matched = false;
+            let scanCursor = 0;
+            let seen = "";
 
-          const scanRing = () => {
-            if (matcher === undefined || typeof jobs.readAt !== "function") return false;
-            try {
-              const snapshot = jobs.readAt(id, scanCursor, owner);
-              scanCursor = snapshot.next;
-              const appended = (snapshot.chunks ?? [])
-                .filter((chunk) => chunk?.channel !== "log")
-                .map((chunk) => (typeof chunk?.text === "string" ? chunk.text : ""))
-                .join("");
-              if (appended !== "") {
-                seen = keepTailChars(seen + appended, SCAN_CHARS);
+            const scanRing = () => {
+              if (matcher === undefined || typeof jobs.readAt !== "function") return false;
+              try {
+                const snapshot = jobs.readAt(id, scanCursor, owner);
+                scanCursor = snapshot.next;
+                const appended = (snapshot.chunks ?? [])
+                  .filter((chunk) => chunk?.channel !== "log")
+                  .map((chunk) => (typeof chunk?.text === "string" ? chunk.text : ""))
+                  .join("");
+                if (appended !== "") {
+                  seen = keepTailChars(seen + appended, SCAN_CHARS);
+                }
+                return matcher.test(seen);
+              } catch {
+                return false;
               }
-              return matcher.test(seen);
-            } catch {
-              return false;
+            };
+
+            const checkInput = () => {
+              if (
+                agent === undefined ||
+                !agent.inbox?.nextStep?.some?.((message) => message?.source?.kind === "user")
+              ) {
+                return;
+              }
+              if (endReleasedRead === undefined) {
+                endReleasedRead = beginReleasedRead(id);
+                releasedBy = "user steered";
+              }
+              inputAbort.abort();
+              stopWait.abort();
+            };
+
+            const unsubInbox =
+              agent === undefined || typeof ctx.on !== "function"
+                ? () => {}
+                : ctx.on("agent/inbox/inserted", ({ agent: subject }) => {
+                    if (subject === agent) checkInput();
+                  });
+
+            // Check existing ring + pending user steer before blocking.
+            if (scanRing()) {
+              matched = true;
+            } else {
+              checkInput();
             }
-          };
 
-          const checkInput = () => {
-            if (
-              agent === undefined ||
-              !agent.inbox?.nextStep?.some?.((message) => message?.source?.kind === "user")
-            ) {
-              return;
-            }
-            if (endReleasedRead === undefined) {
-              endReleasedRead = beginReleasedRead(id);
-              releasedBy = "user steered";
-            }
-            inputAbort.abort();
-            stopWait.abort();
-          };
-
-          const unsubInbox =
-            agent === undefined || typeof ctx.on !== "function"
-              ? () => {}
-              : ctx.on("agent/inbox/inserted", ({ agent: subject }) => {
-                  if (subject === agent) checkInput();
-                });
-
-          // Check existing ring + pending user steer before blocking.
-          if (scanRing()) {
-            matched = true;
-          } else {
-            checkInput();
-          }
-
-          let unsubJobs = () => {};
-          let fallbackTimer;
-          if (!matched && !inputAbort.signal.aborted) {
-            if (matcher !== undefined) {
-              if (typeof jobs.events?.subscribe === "function") {
-                unsubJobs = jobs.events.subscribe({ owners: "scope" }, (event) => {
-                  if (matched || stopWait.signal.aborted) return;
-                  const eventId = event.type === "output" ? event.id : event.job?.id;
-                  if (eventId !== id) return;
-                  if (event.type === "output" || event.type === "settled") {
+            let unsubJobs = () => {};
+            let fallbackTimer;
+            if (!matched && !inputAbort.signal.aborted) {
+              if (matcher !== undefined) {
+                if (typeof jobs.events?.subscribe === "function") {
+                  unsubJobs = jobs.events.subscribe({ owners: "scope" }, (event) => {
+                    if (matched || stopWait.signal.aborted) return;
+                    const eventId = event.type === "output" ? event.id : event.job?.id;
+                    if (eventId !== id) return;
+                    if (event.type === "output" || event.type === "settled") {
+                      if (scanRing()) {
+                        matched = true;
+                        stopWait.abort();
+                      }
+                    }
+                  });
+                } else {
+                  fallbackTimer = setInterval(() => {
                     if (scanRing()) {
                       matched = true;
                       stopWait.abort();
                     }
-                  }
-                });
-              } else {
-                fallbackTimer = setInterval(() => {
-                  if (scanRing()) {
-                    matched = true;
-                    stopWait.abort();
-                  }
-                }, FALLBACK_TICK_MS);
-                fallbackTimer.unref?.();
+                  }, FALLBACK_TICK_MS);
+                  fallbackTimer.unref?.();
+                }
               }
-            }
 
-            // Re-scan once after subscribing so output emitted during setup is never missed.
-            if (!matched && scanRing()) {
-              matched = true;
-            }
+              // Re-scan once after subscribing so output emitted during setup is never missed.
+              if (!matched && scanRing()) {
+                matched = true;
+              }
 
-            if (!matched && !inputAbort.signal.aborted) {
-              const signals = [stopWait.signal, ...(exec.signal ? [exec.signal] : [])];
-              const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
-              try {
-                await jobs.wait(id, timeoutMs, owner, combined);
-              } catch (error) {
-                if (!stopWait.signal.aborted) throw error;
-                if (exec.signal?.aborted) {
-                  const aborted = new Error("wait aborted");
-                  aborted.name = "AbortError";
-                  throw aborted;
+              if (!matched && !inputAbort.signal.aborted) {
+                const signals = [stopWait.signal, ...(exec.signal ? [exec.signal] : [])];
+                const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+                try {
+                  await jobs.wait(id, timeoutMs, owner, combined);
+                } catch (error) {
+                  if (!stopWait.signal.aborted) throw error;
+                  if (exec.signal?.aborted) {
+                    const aborted = new Error("wait aborted");
+                    aborted.name = "AbortError";
+                    throw aborted;
+                  }
                 }
               }
             }
-          }
 
-          unsubJobs();
-          unsubInbox();
-          if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
+            unsubJobs();
+            unsubInbox();
+            if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
 
-          // Final scan catches output emitted right as the job settled.
-          if (!matched && scanRing()) matched = true;
+            // Final scan catches output emitted right as the job settled.
+            if (!matched && scanRing()) matched = true;
 
-          if (releasedBy !== undefined) {
-            waitState = "steered";
-          } else if (matcher !== undefined) {
-            if (matched) {
-              waitState = "matched";
+            if (releasedBy !== undefined) {
+              waitState = "steered";
+            } else if (matcher !== undefined) {
+              if (matched) {
+                waitState = "matched";
+              } else {
+                const latest = jobs.get(id, owner);
+                const live = latest.status === "running" || latest.status === "stopping";
+                waitState = live ? "timeout" : "settled";
+              }
             } else {
               const latest = jobs.get(id, owner);
               const live = latest.status === "running" || latest.status === "stopping";
-              waitState = live ? "timeout" : "settled";
+              if (live) waitState = "timeout";
             }
-          } else {
-            const latest = jobs.get(id, owner);
-            const live = latest.status === "running" || latest.status === "stopping";
-            if (live) waitState = "timeout";
           }
-        }
 
-        const body = readBody(jobs.read(id, owner));
-        if (tailLines !== undefined) {
-          body.text = applyTailLines(body.text, tailLines);
-        }
-        if (releasedBy !== undefined) suppressedSettlements.delete(id);
-        const notice = pending.get(id);
-        if (notice !== undefined) {
-          pending.delete(id);
-          const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
-          agents?.get?.(notice.owner)?.inbox?.remove?.(notice.messageId);
-          body.text = `${notice.held ?? ""}${body.text}`;
-        }
-        if (
-          releasedBy !== undefined &&
-          (body.job.status === "running" || body.job.status === "stopping")
-        ) {
-          body.job.detail =
-            body.job.detail === undefined ? releasedBy : `${body.job.detail}; ${releasedBy}`;
-        }
-        if (shouldWait) {
-          const note = jobTimingNote(body.job);
-          if (note !== undefined) {
-            body.text = `${body.text}${body.text.length > 0 && !body.text.endsWith("\n") ? "\n" : ""}[${note}]`;
+          const body = readBody(jobs.read(id, owner));
+          if (tailLines !== undefined) {
+            body.text = applyTailLines(body.text, tailLines);
           }
+          if (releasedBy !== undefined) suppressedSettlements.delete(id);
+          const notice = pending.get(id);
+          if (notice !== undefined) {
+            pending.delete(id);
+            const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
+            agents?.get?.(notice.owner)?.inbox?.remove?.(notice.messageId);
+            body.text = `${notice.held ?? ""}${body.text}`;
+          }
+          if (
+            releasedBy !== undefined &&
+            (body.job.status === "running" || body.job.status === "stopping")
+          ) {
+            body.job.detail =
+              body.job.detail === undefined ? releasedBy : `${body.job.detail}; ${releasedBy}`;
+          }
+          if (shouldWait) {
+            const note = jobTimingNote(body.job);
+            if (note !== undefined) {
+              body.text = `${body.text}${body.text.length > 0 && !body.text.endsWith("\n") ? "\n" : ""}[${note}]`;
+            }
+          }
+          return {
+            ...body,
+            ...(waitState === undefined ? {} : { waitState }),
+            ...(shouldWait ? { elapsedMs: Date.now() - startedAt } : {}),
+          };
+        } finally {
+          endReleasedRead?.();
         }
-        return {
-          ...body,
-          ...(waitState === undefined ? {} : { waitState }),
-          ...(shouldWait ? { elapsedMs: Date.now() - startedAt } : {}),
-        };
-      } finally {
-        endReleasedRead?.();
-      }
+      });
     },
   });
 

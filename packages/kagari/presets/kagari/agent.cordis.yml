@@ -90,10 +90,8 @@
     minWaitTimeoutMs: 1000
     maxWaitTimeoutMs: 180000
 
-# Scheduled follow-ups: the host `schedule` service is mounted by the Web bundle;
-# this row is the model-facing surface (schedule_create/edit/list/view).
-- id: tool-schedule
-  name: "@deepseek-ai/dsh-tool-schedule"
+# Scheduled follow-ups, rich presentation, skill-index, and workflows are mounted
+# inside `tool-gate` -> `deferred-tools` below so they activate on demand via `tool_search`.
 
 # ── skills (surface only; content lives in the harness) ─────────────────────
 
@@ -113,11 +111,6 @@
 
 - id: tool-skill
   name: "@deepseek-ai/dsh-tool-skill"
-
-# 渐进式发现：目录里没有匹配时，模型调 skill_index 从注册表现读全集（含按需
-# 技能及其读取路径）。不生成索引文件，因此不与部署漂移。
-- id: skill-index
-  name: ./plugins/skill-index/index.js
 
 # ── goals (dsh-better-goal owns the domain; rows live in ../cordis.patch.yml) ─
 #
@@ -323,29 +316,51 @@
       remindEveryMs: 600000
       streamStallMs: 180000
       escalateMs: 60000
-# ── workflows and ralph ─────────────────────────────────────────────────────
-
-# The PTC backend provides the workflow engine and the two tools resolve it.
-# The chain underneath runs through the host plane: ptc-runtime-node injects
-# `sandbox`, and the home patch turns that row off by default. With it off the
-# group never activates and the preset is declared invalid, so new sessions fail
-# outright — keep the `sandbox` row enabled wherever these rows are.
-- id: workflows
+# ── tool gate & deferred tool groups ────────────────────────────────────────
+# 中文：三层工具门控（核心常驻 / 状态自动激活 / 按组延迟激活）。
+# - kagari-tool-gate 管控 host/global 与 MCP 工具（逐个 restrict，激活后单调释放），
+#   并向模型暴露 `tool_search`；
+# - deferred-tools 通过独立的 `isolate: { tools: true }` 门面把 preset 内的低频工具
+#   （schedule / present / skill_index / workflow / ralph）统一包上 `{ when }` 延迟激活，
+#   零改动 DSH 内核、不污染 host 作用域，且走 DSH `tool-addition` 保 KV-Cache。
+- id: tool-gate
   name: cordis:group
   group: true
   isolate:
-    workflowEngine: true
+    kagariToolGate: true
   config:
-    - id: workflow-ptc
-      name: "@deepseek-ai/dsh-workflow-ptc"
+    - id: kagari-tool-gate
+      name: ./plugins/tool-gate/index.js
+    - id: deferred-tools
+      name: cordis:group
+      group: true
+      isolate:
+        tools: true
       config:
-    - id: tool-workflow
-      name: "@deepseek-ai/dsh-tool-workflow"
-    - id: tool-ralph
-      name: "@deepseek-ai/dsh-tool-ralph"
-      config:
-        subagentProvider: spawn
-        maxRounds: 64
+        - id: kagari-tool-defer
+          name: ./plugins/tool-gate/defer.js
+        - id: tool-schedule
+          name: "@deepseek-ai/dsh-tool-schedule"
+        - id: present
+          name: "@deepseek-ai/dsh-tool-present"
+        - id: skill-index
+          name: ./plugins/skill-index/index.js
+        - id: workflows
+          name: cordis:group
+          group: true
+          isolate:
+            workflowEngine: true
+          config:
+            - id: workflow-ptc
+              name: "@deepseek-ai/dsh-workflow-ptc"
+              config:
+            - id: tool-workflow
+              name: "@deepseek-ai/dsh-tool-workflow"
+            - id: tool-ralph
+              name: "@deepseek-ai/dsh-tool-ralph"
+              config:
+                subagentProvider: spawn
+                maxRounds: 64
 
 # ── conversation utilities ──────────────────────────────────────────────────
 
@@ -374,9 +389,6 @@
     maxQueries: 10
     summaryMaxChars: 800
     timeoutMs: 60000
-
-- id: present
-  name: "@deepseek-ai/dsh-tool-present"
 
 # ── context compaction ──────────────────────────────────────────────────────
 
