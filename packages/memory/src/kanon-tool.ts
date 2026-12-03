@@ -3,15 +3,11 @@
  *
  * Paired with `mnemon_recall` as the 2-tool Step-1 memory surface:
  * - `mnemon_recall` searches L2 atomic cross-session memories (Mnemon Native)
- * - `kanon_search` searches L3 curated `canon/` docs + `memory/` synthesized docs (Path-First)
+ * - `kanon_search` searches L3 curated `knowledge/` docs + `memory/` synthesized docs + `worklog/` logs (Path-First)
  */
 
-import {
-  DEFAULT_KANON_DOCS_ROOT,
-  KanonClient,
-  type KanonSearchMode,
-  type KanonSearchResponse,
-} from "./kanon-client.ts";
+import { KanonClient, type KanonSearchMode, type KanonSearchResponse } from "./kanon-client.ts";
+import { resolveKanonDocsRoot } from "./kanon-source.ts";
 
 export interface ToolRegistryLike {
   register(definition: Record<string, unknown>, options?: Record<string, unknown>): () => void;
@@ -19,10 +15,11 @@ export interface ToolRegistryLike {
 
 export interface KanonToolOptions {
   readonly client: KanonClient;
+  readonly cwd?: string;
   readonly docsRoot?: string;
 }
 
-function formatSearchOutput(res: KanonSearchResponse, docsRoot: string): string {
+function formatSearchOutput(res: KanonSearchResponse, docsRoot: string | undefined): string {
   const surfaces = res.searchedSurfaces.join(" -> ");
   if (res.matches.length === 0) {
     return [
@@ -30,8 +27,9 @@ function formatSearchOutput(res: KanonSearchResponse, docsRoot: string): string 
       "Private knowledge only; use `mnemon_recall` for atomic cross-session memories or `web_search` for public docs.",
     ].join("\n");
   }
+  const location = docsRoot !== undefined ? `in ${docsRoot} ` : "";
   const lines = [
-    `Found ${res.matches.length} document${res.matches.length === 1 ? "" : "s"} in ${docsRoot} (${surfaces}):`,
+    `Found ${res.matches.length} document${res.matches.length === 1 ? "" : "s"} ${location}(${surfaces}):`,
   ];
   for (const match of res.matches) {
     const tag =
@@ -55,12 +53,13 @@ export function registerKanonSearchTool(
   tools: ToolRegistryLike,
   options: KanonToolOptions,
 ): () => void {
-  const docsRoot = options.docsRoot?.trim() || DEFAULT_KANON_DOCS_ROOT;
+  const docsRoot = resolveKanonDocsRoot(options);
+  const rootLabel = docsRoot ?? "configured Kanon docs root";
 
   return tools.register({
     name: "kanon_search",
     description:
-      "Read-only path-first search over the private Kanon knowledge tree (/root/docs: curated `knowledge/` docs first, auto-synthesized `memory/` docs as fallback; explicit `worklog/` for append-only milestone logs; excludes non-document `artifacts/`). " +
+      `Read-only path-first search over the private Kanon knowledge tree (${rootLabel}: curated \`knowledge/\` docs first, auto-synthesized \`memory/\` docs as fallback; explicit \`worklog/\` for append-only milestone logs; excludes non-document \`artifacts/\`). ` +
       "Use for private projects, ops/runbooks, infra facts, architecture decisions, and failure patterns — open matched paths with `read` before citing. " +
       "Use `mnemon_recall` for atomic cross-session facts/preferences; use `web_search` for public info.",
     parameters: {
@@ -169,7 +168,7 @@ export function registerKanonSearchTool(
       return {
         query: res.query,
         searchedSurfaces: [...res.searchedSurfaces],
-        docsRoot,
+        docsRoot: docsRoot ?? "",
         matches: res.matches.map((m) => ({
           path: m.path,
           surface: m.surface,

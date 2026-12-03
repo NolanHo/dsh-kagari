@@ -1,7 +1,7 @@
 {
   "name": "dsh-kagari-memory",
   "version": "0.1.0",
-  "description": "DSH layered memory bundle: trims dsh-mnemon to runtime + native spaces + self-evolving skills, bridges Kanon (/root/docs) as its narrative source, and exposes a minimal 2-tool read surface.",
+  "description": "DSH layered memory bundle: trims dsh-mnemon to per-instance runtime + native spaces + self-evolving skills, bridges a configured Kanon docs tree as its narrative source, and exposes a minimal 2-tool read surface.",
   "license": "MIT",
   "files": [
     "lib/index.js",

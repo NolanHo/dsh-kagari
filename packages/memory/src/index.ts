@@ -1,7 +1,7 @@
 /**
  * `dsh-kagari-memory` — unified layered memory plugin for DeepSeek Harness.
  *
- * Bridges Kanon (`/root/docs`: curated `canon/` + auto-synthesized `memory/`)
+ * Bridges a deployment-configured Kanon docs tree (`knowledge/` + `memory/` + `worklog/`)
  * into `dsh-mnemon` as its sole `narrative` Source (replacing built-in
  * `dsh-mnemon-source-documents`) and registers the read-only `kanon_search`
  * tool for the minimal 2-tool Step-1 memory surface (`mnemon_recall` + `kanon_search`).
@@ -9,17 +9,15 @@
 
 import type { Context } from "@deepseek-ai/cordis";
 import { installMemory } from "dsh-mnemon/extension-sdk";
+import { DEFAULT_KANON_ENDPOINT, DEFAULT_KANON_TIMEOUT_MS, KanonClient } from "./kanon-client.ts";
 import {
-  DEFAULT_KANON_DOCS_ROOT,
-  DEFAULT_KANON_ENDPOINT,
-  DEFAULT_KANON_TIMEOUT_MS,
-  KanonClient,
-} from "./kanon-client.ts";
-import { createKanonMemorySource, KANON_MEMORY_PLUGIN_DESCRIPTOR } from "./kanon-source.ts";
+  createKanonMemorySource,
+  KANON_MEMORY_PLUGIN_DESCRIPTOR,
+  resolveKanonDocsRoot,
+} from "./kanon-source.ts";
 import { registerKanonSearchTool, type ToolRegistryLike } from "./kanon-tool.ts";
 
 export {
-  DEFAULT_KANON_DOCS_ROOT,
   DEFAULT_KANON_ENDPOINT,
   DEFAULT_KANON_TIMEOUT_MS,
   KanonClient,
@@ -32,6 +30,7 @@ export {
 export {
   createKanonMemorySource,
   KANON_MEMORY_PLUGIN_DESCRIPTOR,
+  resolveKanonDocsRoot,
   validateKanonWritePath,
   type KanonSourceConfig,
 } from "./kanon-source.ts";
@@ -47,11 +46,13 @@ export const inject = {
 export interface KagariMemoryConfig {
   /** Base URL of `kanon-server` (default `http://127.0.0.1:39090`). */
   readonly endpoint?: string;
-  /** Root directory of the Kanon docs tree (default `/root/docs`). */
+  /** Local root directory of the Kanon docs tree; set in deployment `cordis.patch.yml` to enable local writes and path hints. */
+  readonly cwd?: string;
+  /** Alias for `cwd` retained for backward compatibility. */
   readonly docsRoot?: string;
   /** HTTP timeout in ms for Kanon queries (default 8000). */
   readonly timeoutMs?: number;
-  /** Allow controlled writes under `canon/` and `memory/` via Mnemon actions (default true). */
+  /** Allow controlled writes under `knowledge/`, `memory/`, and `worklog/` via Mnemon actions when `cwd` is set (default true). */
   readonly writeEnabled?: boolean;
   /** Register the `kanon_search` named tool (default true). */
   readonly registerSearchTool?: boolean;
@@ -63,18 +64,18 @@ interface HostMemoryContext extends Context {
 
 export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
   const endpoint = config.endpoint?.trim() || DEFAULT_KANON_ENDPOINT;
-  const docsRoot = config.docsRoot?.trim() || DEFAULT_KANON_DOCS_ROOT;
+  const docsRoot = resolveKanonDocsRoot(config);
   const timeoutMs =
     typeof config.timeoutMs === "number" && config.timeoutMs > 0
       ? Math.floor(config.timeoutMs)
       : DEFAULT_KANON_TIMEOUT_MS;
-  const writeEnabled = config.writeEnabled !== false;
+  const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;
   const registerSearch = config.registerSearchTool !== false;
 
   const client = new KanonClient({ endpoint, timeoutMs });
   const source = createKanonMemorySource({
     endpoint,
-    docsRoot,
+    cwd: docsRoot,
     timeoutMs,
     writeEnabled,
     client,
@@ -94,6 +95,6 @@ export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
 
   if (registerSearch) {
     const tools = (ctx as HostMemoryContext).tools;
-    ctx.effect(() => registerKanonSearchTool(tools, { client, docsRoot }));
+    ctx.effect(() => registerKanonSearchTool(tools, { client, cwd: docsRoot }));
   }
 }
