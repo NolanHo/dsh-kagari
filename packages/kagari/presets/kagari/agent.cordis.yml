@@ -182,6 +182,10 @@
 - id: kagari-worklog-guard
   name: ./plugins/worklog-guard/index.js
 
+# Advisory near-repeat & edit-fail thrash brake (complements DSH repeat-tool-reminder).
+- id: kagari-thrash-guard
+  name: ./plugins/thrash-guard/index.js
+
 # ── scheduler operations ────────────────────────────────────────────────────
 
 - id: kagari-spawn
