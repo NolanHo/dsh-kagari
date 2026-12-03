@@ -47,7 +47,251 @@ const SHELL_KEYWORDS = new Set([
 
 const REMOTE_INVOKERS = new Set(["ssh", "kubectl", "oc", "docker", "podman", "gcloud"]);
 
+const SUBSHELL_INVOKERS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+
+const MAX_SUBSHELL_DEPTH = 2;
+
+const BLOCK_DEVICE_PATH = /^\/dev\/(?:sd[a-z]\d*|nvme\d+n\d+(?:p\d+)?|hd[a-z]\d*|vd[a-z]\d*|disk\d+(?:s\d+)?)$/u;
+
+const PIPE_VIEWERS = new Set([
+  "tail",
+  "head",
+  "tee",
+  "grep",
+  "rg",
+  "egrep",
+  "fgrep",
+  "wc",
+  "cat",
+  "sed",
+  "awk",
+  "less",
+  "more",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+]);
+
+const READONLY_COMMANDS = new Set([
+  "ls",
+  "ll",
+  "pwd",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "rg",
+  "grep",
+  "egrep",
+  "fgrep",
+  "echo",
+  "printf",
+  "which",
+  "whereis",
+  "type",
+  "env",
+  "printenv",
+  "stat",
+  "file",
+  "id",
+  "whoami",
+  "uname",
+  "date",
+  "ps",
+  "pgrep",
+  "df",
+  "du",
+  "free",
+  "readlink",
+  "realpath",
+  "basename",
+  "dirname",
+  "true",
+  "cd",
+  "tree",
+  "jq",
+]);
+
+const READONLY_GIT_SUBCOMMANDS = new Set([
+  "status",
+  "diff",
+  "log",
+  "show",
+  "rev-parse",
+  "ls-files",
+  "describe",
+  "blame",
+  "shortlog",
+]);
+
 const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+
+/**
+ * Extract executable command substitutions (`$(...)` and backticks) from a raw shell snippet,
+ * ignoring single-quoted strings where POSIX shells do not expand substitutions.
+ * @param {string} raw
+ * @returns {string[]}
+ */
+function extractCommandSubstitutions(raw) {
+  /** @type {string[]} */
+  const found = [];
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "\\" && !inSingle) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle) continue;
+
+    if (ch === "$" && raw[i + 1] === "(" && raw[i + 2] !== "(") {
+      let depth = 1;
+      let innerSingle = false;
+      let innerDouble = false;
+      const start = i + 2;
+      let j = start;
+      for (; j < raw.length && depth > 0; j += 1) {
+        const c = raw[j];
+        if (c === "\\" && !innerSingle) {
+          j += 1;
+          continue;
+        }
+        if (c === "'" && !innerDouble) {
+          innerSingle = !innerSingle;
+          continue;
+        }
+        if (c === '"' && !innerSingle) {
+          innerDouble = !innerDouble;
+          continue;
+        }
+        if (!innerSingle && !innerDouble) {
+          if (c === "(") depth += 1;
+          else if (c === ")") depth -= 1;
+        }
+      }
+      if (depth === 0) {
+        const body = raw.slice(start, j - 1).trim();
+        if (body !== "") found.push(body);
+        i = j - 1;
+      }
+      continue;
+    }
+
+    if (ch === "`") {
+      const start = i + 1;
+      let j = start;
+      for (; j < raw.length; j += 1) {
+        if (raw[j] === "\\") {
+          j += 1;
+          continue;
+        }
+        if (raw[j] === "`") break;
+      }
+      if (j < raw.length && raw[j] === "`") {
+        const body = raw.slice(start, j).trim();
+        if (body !== "") found.push(body);
+        i = j;
+      }
+    }
+  }
+
+  return found;
+}
+
+/**
+ * Find unquoted output redirection targets (`> target`, `>> target`, `&> target`) in a raw shell snippet.
+ * Single- and double-quoted `>` characters are treated as literal text and ignored.
+ * @param {string} raw
+ * @returns {string[]}
+ */
+function findUnquotedRedirectTargets(raw) {
+  /** @type {string[]} */
+  const targets = [];
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === "\\" && !inSingle) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+
+    if (ch === ">") {
+      let j = i + 1;
+      if (raw[j] === ">" || raw[j] === "|") j += 1;
+      // Skip fd duplication like `2>&1`.
+      if (raw[j] === "&") {
+        i = j;
+        continue;
+      }
+      while (j < raw.length && (raw[j] === " " || raw[j] === "\t")) j += 1;
+      let target = "";
+      let qSingle = false;
+      let qDouble = false;
+      for (; j < raw.length; j += 1) {
+        const c = raw[j];
+        if (c === "\\" && !qSingle && j + 1 < raw.length) {
+          target += raw[j + 1];
+          j += 1;
+          continue;
+        }
+        if (c === "'" && !qDouble) {
+          qSingle = !qSingle;
+          continue;
+        }
+        if (c === '"' && !qSingle) {
+          qDouble = !qDouble;
+          continue;
+        }
+        if (!qSingle && !qDouble && (c === " " || c === "\t" || c === ";" || c === "&" || c === "|")) {
+          break;
+        }
+        target += c;
+      }
+      if (target !== "") targets.push(target);
+      i = j - 1;
+    }
+  }
+
+  return targets;
+}
+
+/**
+ * Extract the inline script argument passed to `sh -c <script>` / `bash -lc <script>`.
+ * @param {readonly string[]} args
+ * @returns {string | undefined}
+ */
+function extractSubshellScript(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--") break;
+    if (arg === "-c" || (/^-[A-Za-z]*c[A-Za-z]*$/u.test(arg) && !arg.startsWith("--"))) {
+      return args[i + 1];
+    }
+  }
+  return undefined;
+}
 
 /**
  * Strip heredoc bodies (`<<[-] ['"]?DELIM['"]? ... DELIM`) so quoted payload lines
@@ -339,17 +583,58 @@ function isRemoteWrapper(stmt) {
 }
 
 /**
- * Evaluate built-in admission rules structurally on parsed POSIX shell statements.
+ * Evaluate built-in admission rules structurally on parsed POSIX shell statements,
+ * recursively checking `sh/bash -c`, `eval`, `$(...)` substitutions, and block-device redirects.
  * @param {readonly ShellStatement[]} statements
- * @param {{ remoteHost?: boolean }} [options]
+ * @param {{ remoteHost?: boolean, _depth?: number }} [options]
  * @returns {AdmissionVerdict | undefined}
  */
 export function judgeShellStatements(statements, options = {}) {
   const remoteHost = options.remoteHost === true;
+  const depth = options._depth ?? 0;
 
   for (let i = 0; i < statements.length; i += 1) {
     const stmt = statements[i];
     const cmd = stmt.command.split("/").pop() ?? stmt.command;
+
+    // 0. Unquoted output redirect into a raw block device (`> /dev/sda`, `>> /dev/nvme0n1`).
+    for (const target of findUnquotedRedirectTargets(stmt.raw)) {
+      if (BLOCK_DEVICE_PATH.test(target)) {
+        return {
+          policy: "forbidden",
+          id: "raw-device-write",
+          reason: `raw block device write via redirection to ${target}`,
+        };
+      }
+    }
+
+    // 0b. Bounded recursion into `sh/bash -c <script>`, `eval <script>`, and `$(...)` / backticks.
+    if (depth < MAX_SUBSHELL_DEPTH) {
+      if (SUBSHELL_INVOKERS.has(cmd)) {
+        const script = extractSubshellScript(stmt.args);
+        if (typeof script === "string" && script.trim() !== "") {
+          const inner = judgeShellStatements(parseShellStatements(script), {
+            remoteHost,
+            _depth: depth + 1,
+          });
+          if (inner !== undefined) return inner;
+        }
+      } else if (cmd === "eval" && stmt.args.length > 0) {
+        const inner = judgeShellStatements(parseShellStatements(stmt.args.join(" ")), {
+          remoteHost,
+          _depth: depth + 1,
+        });
+        if (inner !== undefined) return inner;
+      }
+
+      for (const sub of extractCommandSubstitutions(stmt.raw)) {
+        const inner = judgeShellStatements(parseShellStatements(sub), {
+          remoteHost,
+          _depth: depth + 1,
+        });
+        if (inner !== undefined) return inner;
+      }
+    }
 
     // 1. rm -rf / (forbidden) & rm -r ... (held)
     if (cmd === "rm") {
@@ -548,15 +833,67 @@ export function judgeInlineCode(code, language) {
 
 /**
  * Extract a canonical 2-token command family signature for `kagari-thrash-guard`
- * (e.g. `pnpm --filter foo test` -> `pnpm --filter`, `cargo check --all` -> `cargo check`).
+ * (e.g. `pnpm --filter foo test` -> `pnpm foo`, `pnpm test | tail -n 50` -> `pnpm test`).
  * @param {string} command
  * @returns {string | undefined}
  */
 export function commandFamilyOf(command) {
   const stmts = parseShellStatements(command);
   if (stmts.length === 0) return undefined;
-  const last = stmts[stmts.length - 1];
-  const base = last.command.split("/").pop() ?? last.command;
-  const sub = last.args.find((a) => !a.startsWith("-"));
+  let idx = stmts.length - 1;
+  while (idx > 0 && stmts[idx].pipedFromPrev) {
+    const viewer = stmts[idx].command.split("/").pop() ?? stmts[idx].command;
+    if (!PIPE_VIEWERS.has(viewer)) break;
+    idx -= 1;
+  }
+  const target = stmts[idx];
+  const base = target.command.split("/").pop() ?? target.command;
+  const sub = target.args.find((a) => !a.startsWith("-"));
   return sub === undefined ? base : `${base} ${sub}`;
+}
+
+/**
+ * Whether every statement in a shell command is a pure read-only observation command
+ * (e.g. `git status`, `git diff`, `ls`, `cat`, `rg`) with no file redirections.
+ * Used by `kagari-thrash-guard` so diagnostic inspections do not reset failure/edit streaks.
+ * @param {string} command
+ * @returns {boolean}
+ */
+export function isReadOnlyBashCommand(command) {
+  const stmts = parseShellStatements(command);
+  if (stmts.length === 0) return false;
+  for (const stmt of stmts) {
+    // Any unquoted redirection (except `/dev/null`) mutates a file.
+    const redirects = findUnquotedRedirectTargets(stmt.raw);
+    if (redirects.some((t) => t !== "/dev/null")) return false;
+
+    const cmd = stmt.command.split("/").pop() ?? stmt.command;
+    if (READONLY_COMMANDS.has(cmd)) continue;
+    if (cmd === "git") {
+      // Skip git global flags (`git -C /path status`) to find subcommand.
+      let i = 0;
+      while (i < stmt.args.length && stmt.args[i].startsWith("-")) {
+        const flag = stmt.args[i];
+        i += flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree" ? 2 : 1;
+      }
+      const sub = stmt.args[i];
+      if (sub !== undefined && READONLY_GIT_SUBCOMMANDS.has(sub)) continue;
+      if (sub === "branch") {
+        const rest = stmt.args.slice(i + 1);
+        const mutates = rest.some(
+          (a) => a === "-d" || a === "-D" || a === "-m" || a === "-M" || a === "--delete" || a === "--move",
+        );
+        if (!mutates) continue;
+      }
+      return false;
+    }
+    if (cmd === "find") {
+      const mutates = stmt.args.some(
+        (a) => a === "-delete" || a === "-exec" || a === "-execdir" || a === "-ok" || a === "-okdir",
+      );
+      if (!mutates) continue;
+    }
+    return false;
+  }
+  return true;
 }

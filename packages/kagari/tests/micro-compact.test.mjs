@@ -75,46 +75,111 @@ test("semantic-prune collapses read/code_structure to 1-line locator and preserv
   assert.equal(pruneContentByTool([{ type: "text", text: "short" }], { toolName: "read" }), null);
 });
 
-test("micro-compact protects last 3 turns and recent errors while using DSH shadow-price protocol", () => {
+test("micro-compact reads tool-call blocks from DSH assistant/message surface nodes and protects recent turns/errors", () => {
   const big = "a".repeat(3000);
+  // Real DSH surface layout: `tool/call` is log-only and absent from `surface.nodes`;
+  // `ToolMessageSource` carries only `{ kind: "tool", callId }` with no `toolName`.
   const session = makeSession([
-    // Turn 1: old read (should prune)
+    // Turn 1: old read (should collapse to 1-line semantic locator using assistant tool-call args)
     {
-      type: "tool/call",
-      data: { callId: "c1", name: "read", arguments: { path: "old.ts" }, turn: 1 },
+      type: "assistant/message",
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          role: "assistant",
+          source: { kind: "model", provider: "ds", model: "ds" },
+          content: [
+            {
+              type: "tool-call",
+              id: "c1",
+              name: "read",
+              arguments: JSON.stringify({ path: "src/old.ts", offset: 10, limit: 80 }),
+            },
+          ],
+        },
+      },
     },
     {
       type: "tool/result",
       data: {
         turn: 1,
-        isError: false,
-        message: { role: "tool", source: { callId: "c1" }, content: [{ type: "text", text: big }] },
+        step: 1,
+        message: {
+          role: "tool",
+          toolCallId: "c1",
+          source: { kind: "tool", callId: "c1" },
+          isError: false,
+          content: [{ type: "text", text: big }],
+        },
       },
     },
-    // Turn 3: recent error (age = 5 - 3 = 2 < 5, should keep!)
+    // Turn 3: recent error (age = 5 - 3 = 2 < 5, isError lives on message.isError -> must keep!)
     {
-      type: "tool/call",
-      data: { callId: "c2", name: "bash", arguments: { command: "pnpm test" }, turn: 3 },
+      type: "assistant/message",
+      data: {
+        turn: 3,
+        step: 1,
+        message: {
+          role: "assistant",
+          source: { kind: "model", provider: "ds", model: "ds" },
+          content: [
+            {
+              type: "tool-call",
+              id: "c2",
+              name: "bash",
+              arguments: JSON.stringify({ command: "pnpm test" }),
+            },
+          ],
+        },
+      },
     },
     {
       type: "tool/result",
       data: {
         turn: 3,
-        isError: true,
-        message: { role: "tool", source: { callId: "c2" }, content: [{ type: "text", text: big }] },
+        step: 1,
+        message: {
+          role: "tool",
+          toolCallId: "c2",
+          source: { kind: "tool", callId: "c2" },
+          isError: true,
+          content: [{ type: "text", text: big }],
+        },
       },
     },
     // Turn 5: latest turn (age = 0 < 3, should keep!)
     {
-      type: "tool/call",
-      data: { callId: "c3", name: "read", arguments: { path: "new.ts" }, turn: 5 },
+      type: "assistant/message",
+      data: {
+        turn: 5,
+        step: 1,
+        message: {
+          role: "assistant",
+          source: { kind: "model", provider: "ds", model: "ds" },
+          content: [
+            {
+              type: "tool-call",
+              id: "c3",
+              name: "read",
+              arguments: JSON.stringify({ path: "src/new.ts" }),
+            },
+          ],
+        },
+      },
     },
     {
       type: "tool/result",
       data: {
         turn: 5,
-        isError: false,
-        message: { role: "tool", source: { callId: "c3" }, content: [{ type: "text", text: big }] },
+        step: 1,
+        message: {
+          role: "tool",
+          toolCallId: "c3",
+          source: { kind: "tool", callId: "c3" },
+          isError: false,
+          content: [{ type: "text", text: big }],
+        },
       },
     },
   ]);
@@ -128,12 +193,16 @@ test("micro-compact protects last 3 turns and recent errors while using DSH shad
   assert.equal(res.pruned[0].callId, "c1");
   assert.ok(res.charsRemoved > 2500);
 
-  // Verify adjacent compaction/prune shadow-price event + replacement tool/result.
+  // Verify adjacent compaction/prune shadow-price event + semantic replacement tool/result.
   assert.equal(session.appended.length, 2);
   assert.equal(session.appended[0].type, "compaction/prune");
   assert.deepEqual(session.appended[0].data.shadowedSeqs, [1]);
   assert.equal(session.appended[0].data.shadowedTokenCount, 750);
   assert.equal(session.appended[1].type, "tool/result");
+  assert.match(
+    session.appended[1].data.message.content[0].text,
+    /\[pruned read: src\/old\.ts L10-90 \(3000 chars\)/,
+  );
   assert.deepEqual(session.appended[1].opts.sourceEventSeqs, [1]);
   assert.deepEqual(session.appended[1].opts.surfaceOp, { op: "replace", startSeq: 1, endSeq: 1 });
 });

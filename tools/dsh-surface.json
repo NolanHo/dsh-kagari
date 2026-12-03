@@ -122,6 +122,7 @@
   "events": [
     "agent/assistant-stream",
     "agent/created",
+    "agent/disposed",
     "agent/error",
     "agent/inbox/claimed",
     "agent/inbox/inserted",
@@ -132,6 +133,7 @@
     "subagent/end",
     "subagent/start",
     "system-prompt/assemble",
+    "tools/change",
     "tools/post-execute",
     "tools/pre-execute",
     "tools/result",

@@ -132,12 +132,62 @@ async function runAstGrepJson(binary, args, opts) {
 }
 
 /**
- * Collect supported source files under `dir` up to `maxDepth`, grouped by language spec.
+ * Collect supported source files under `dir` up to `maxDepth`, honoring `.gitignore`
+ * via `git ls-files` when inside a git worktree and falling back to bounded `readdirSync`.
+ * @param {string} dir
+ * @param {number} maxDepth
+ * @param {AbortSignal | undefined} [signal]
+ * @returns {Promise<{ byLang: Map<import("../lib/ast-outline.js").LangSpec, string[]>, total: number, capped: boolean }>}
+ */
+async function collectFilesByLang(dir, maxDepth, signal) {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+      { cwd: dir, timeout: 5_000, maxBuffer: 8 * 1024 * 1024, signal },
+    );
+    const byLang = new Map();
+    let total = 0;
+    let capped = false;
+    const entries = stdout.split("\0").filter(Boolean).sort();
+    for (const relPath of entries) {
+      const segments = relPath.split("/");
+      const dirDepth = segments.length - 1;
+      if (dirDepth > maxDepth) continue;
+      if (segments.slice(0, -1).some((seg) => SKIP_DIRS.has(seg) || seg.startsWith("."))) {
+        continue;
+      }
+      const spec = langByExtension(extname(relPath));
+      if (spec === undefined) continue;
+      const abs = join(dir, relPath);
+      if (!existsSync(abs)) continue;
+      total += 1;
+      if (total > MAX_SCANNED_FILES) {
+        capped = true;
+        break;
+      }
+      let bucket = byLang.get(spec);
+      if (bucket === undefined) {
+        bucket = [];
+        byLang.set(spec, bucket);
+      }
+      bucket.push(abs);
+    }
+    return { byLang, total, capped };
+  } catch {
+    // Non-git directory or git unavailable: fall back to bounded readdir walk.
+  }
+
+  return walkFilesByLang(dir, maxDepth);
+}
+
+/**
+ * Fallback bounded directory walk when `dir` is not inside a git worktree.
  * @param {string} dir
  * @param {number} maxDepth
  * @returns {{ byLang: Map<import("../lib/ast-outline.js").LangSpec, string[]>, total: number, capped: boolean }}
  */
-function collectFilesByLang(dir, maxDepth) {
+function walkFilesByLang(dir, maxDepth) {
   const byLang = new Map();
   let total = 0;
   let capped = false;
@@ -344,7 +394,7 @@ export function apply(ctx, config = {}) {
           };
         }
 
-        const { byLang, total, capped } = collectFilesByLang(absTarget, depth);
+        const { byLang, total, capped } = await collectFilesByLang(absTarget, depth, exec.signal);
         if (total === 0) {
           return {
             action: "outline",

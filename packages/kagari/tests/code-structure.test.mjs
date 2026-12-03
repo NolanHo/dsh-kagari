@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,6 +203,50 @@ test(
       );
       assert.equal(zeroHit.count, 0);
       assert.match(zeroHit.text, /Verify before concluding absent/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "code_structure captures TS/TSX exported arrow functions and honors .gitignore in git repos",
+  { skip: !AST_GREP_PRESENT },
+  async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-cs-git-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      writeFileSync(join(dir, ".gitignore"), "generated/\n");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      mkdirSync(join(dir, "generated"), { recursive: true });
+
+      writeFileSync(
+        join(dir, "src", "Button.tsx"),
+        [
+          "export const Button = ({ label }: { label: string }) => {",
+          "  const localCb = () => label.trim();",
+          "  return <button>{localCb()}</button>;",
+          "};",
+          "const helper = function (n: number): number { return n + 1; };",
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "generated", "noise.ts"),
+        "export function shouldBeIgnoredByGitignore() { return 0; }\n",
+      );
+
+      const tool = makeTool(dir);
+      const exec = { agent: { id: "a1" } };
+
+      const tsxOut = await tool.execute({ action: "outline", path: "src/Button.tsx" }, exec);
+      assert.match(tsxOut.text, /export const Button = \(\{ label \}: \{ label: string \}\) =>/);
+      assert.match(tsxOut.text, /const helper = function \(n: number\): number/);
+      assert.doesNotMatch(tsxOut.text, /localCb/);
+
+      const repoMap = await tool.execute({ action: "outline", path: ".", depth: 2 }, exec);
+      assert.match(repoMap.text, /src\/Button\.tsx/);
+      assert.doesNotMatch(repoMap.text, /generated\/noise\.ts/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

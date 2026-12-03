@@ -99,3 +99,44 @@ test("thrash-guard detects consecutive tool errors and clears on a non-error cal
   );
   assert.equal((await errCall()).additionalContexts, undefined);
 });
+
+test("thrash-guard ignores read-only git/ls inspection commands and groups piped test failures", async () => {
+  const h = makeHarness({ editFailStreak: 3, cmdFailStreak: 3 });
+  const agent = { id: "a4" };
+
+  const failTest = (cmd) =>
+    h.post(
+      { name: "bash", arguments: { command: cmd }, agent },
+      {
+        isError: false,
+        value: { exitCode: 1 },
+        content: [{ type: "text", text: "AssertionError: boom" }],
+      },
+    );
+  const okReadOnly = (cmd) =>
+    h.post(
+      { name: "bash", arguments: { command: cmd }, agent },
+      { isError: false, value: { exitCode: 0 }, content: [{ type: "text", text: "clean" }] },
+    );
+  const editFile = () =>
+    h.post(
+      { name: "edit", arguments: { path: "src/broken.ts" }, agent },
+      { isError: false, content: [{ type: "text", text: "ok" }] },
+    );
+
+  // Interleave read-only `git diff` / `git status` between edits and piped failing test runs.
+  await editFile();
+  await failTest("pnpm test | tail -n 40");
+  await okReadOnly("git diff --stat");
+  await editFile();
+  await failTest("pnpm test | head -n 30");
+  await okReadOnly("git status");
+  await editFile();
+  const third = await failTest("pnpm test");
+
+  // Neither cmdFailCount nor editsSincePass was wiped by `git diff` / `git status`.
+  assert.equal(third.kind, "accept");
+  const texts = (third.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
+  assert.match(texts, /pnpm test.*failed 3 times/);
+  assert.match(texts, /src\/broken\.ts.*edited 3 times without a passing check/);
+});

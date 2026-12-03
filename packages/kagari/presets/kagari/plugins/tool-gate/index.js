@@ -42,6 +42,10 @@ const SKIP_SCAN_DIRS = new Set([
 
 const MAX_SCAN_ENTRIES = 200;
 const WORKSPACE_CACHE_TTL_MS = 60_000;
+/** Root-only deferred groups hidden from leaf L2 workers. */
+const WORKER_HIDDEN_GROUPS = new Set(["schedule", "workflow", "recall"]);
+/** Root-only core tools restricted on leaf L2 workers. */
+const WORKER_RESTRICTED_TOOLS = new Set(["goal"]);
 
 /**
  * Shallow bounded scan checking whether `rootDir` contains any file matching `extensions`.
@@ -156,6 +160,9 @@ export function apply(ctx, config = {}) {
   /** Workspace -> { matched: boolean, checkedAt: number }. */
   const lspScanCache = new Map();
 
+  /** Live agents tracked for dynamic `tools/change` restriction passes (cleaned up on `agent/disposed`). */
+  const trackedAgents = new Set();
+
   /**
    * Release one host tool's restriction and mark it activated monotonically.
    * @param {Record<string, any>} agent
@@ -191,37 +198,49 @@ export function apply(ctx, config = {}) {
   }
 
   /**
-   * Decide whether a global tool should start restricted for a new agent.
+   * Decide whether a global tool should start restricted for `agent`.
    * @param {string} toolName
+   * @param {Record<string, any>} agent
    * @returns {boolean}
    */
-  function shouldRestrictGlobal(toolName) {
+  function shouldRestrictGlobal(toolName, agent) {
     if (toolName === "tool_search") return false;
+    if (isWorkerAgent(agent) && WORKER_RESTRICTED_TOOLS.has(toolName)) return true;
     if (staticDeferredNames.has(toolName)) return true;
     if (teamToolSet.has(toolName)) return true;
     return mcpGroupOf(toolName) !== undefined;
   }
 
   /**
-   * Initialize per-agent restrictions for all deferred global tools and register preset deferred names.
-   * Safe to call repeatedly (idempotent per agent).
+   * Idempotently restrict all currently registered deferred/MCP global tools for `agent`
+   * and register preset deferred names. Safe to invoke on `agent/created`, `agent/pre-step`,
+   * and `tools/change` so late-starting or reconnected MCP servers can never bypass the gate.
    * @param {Record<string, any> | undefined} agent
    */
-  function initAgent(agent) {
+  function syncDeferredGlobalTools(agent) {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
+    trackedAgents.add(agent);
     const state = ensureGateState(agent);
+    state.initialized = true;
     for (const presetTool of presetDeferredNames) {
       registerDeferredToolForAgent(agent, presetTool);
     }
-    if (state.initialized) return;
-    state.initialized = true;
 
     const agentTools = agent.ctx?.tools;
     if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
 
     for (const toolName of globalToolNames()) {
-      if (!shouldRestrictGlobal(toolName)) continue;
+      if (!shouldRestrictGlobal(toolName, agent)) continue;
       if (state.activatedTools.has(toolName)) continue;
+
+      // If the tool belongs to an MCP server group already activated in this session
+      // (e.g. an MCP server reconnected mid-session), honor the prior activation.
+      const mcpGroup = mcpGroupOf(toolName);
+      if (mcpGroup !== undefined && state.activatedGroups.has(mcpGroup.id)) {
+        state.activatedTools.add(toolName);
+        continue;
+      }
+
       if (state.disposers.has(toolName)) continue;
       state.deferredTools.add(toolName);
       try {
@@ -241,7 +260,7 @@ export function apply(ctx, config = {}) {
    */
   async function syncAutoActivations(agent, signal) {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
-    initAgent(agent);
+    syncDeferredGlobalTools(agent);
     const state = ensureGateState(agent);
 
     // 1. Agent Teams auto-activation (root/coordinator when Team is enabled).
@@ -284,7 +303,11 @@ export function apply(ctx, config = {}) {
     if (state !== undefined) {
       for (const name of state.deferredTools) known.add(name);
     }
-    return buildGroupCatalog(groups, known);
+    const visibleGroups =
+      agent !== undefined && isWorkerAgent(agent)
+        ? groups.filter((group) => !WORKER_HIDDEN_GROUPS.has(group.id))
+        : groups;
+    return buildGroupCatalog(visibleGroups, known);
   }
 
   // Publish isolated service for `kagari-tool-defer` inside the same `tool-gate` isolate realm.
@@ -308,7 +331,7 @@ export function apply(ctx, config = {}) {
         presetDeferredNames.add(toolName);
         return async (actCtx) => {
           if (enabled && actCtx?.agent !== undefined) {
-            initAgent(actCtx.agent);
+            syncDeferredGlobalTools(actCtx.agent);
             const state = ensureGateState(actCtx.agent);
             if (!state.activatedTools.has(toolName)) return false;
           }
@@ -330,6 +353,29 @@ export function apply(ctx, config = {}) {
     "kagari-tool-gate.agent-created",
   );
 
+  ctx.effect(
+    () =>
+      ctx.on("agent/disposed", (payload) => {
+        const agent = payload?.agent ?? payload;
+        if (agent !== undefined) trackedAgents.delete(agent);
+      }),
+    "kagari-tool-gate.agent-disposed",
+  );
+
+  // Catch MCP servers / global tools registered asynchronously after `agent/created`
+  // (e.g. slow stdio startup or mid-session reconnect) before the next step's `resolve()`.
+  ctx.effect(
+    () =>
+      ctx.on("tools/change", () => {
+        const allAgents = new Set(trackedAgents);
+        if (typeof ctx.agents?.list === "function") {
+          for (const agent of ctx.agents.list()) allAgents.add(agent);
+        }
+        for (const agent of allAgents) syncDeferredGlobalTools(agent);
+      }),
+    "kagari-tool-gate.tools-change",
+  );
+
   // Sync state-based auto-activations (team_task_*, lsp) before each step.
   ctx.effect(
     () =>
@@ -342,7 +388,7 @@ export function apply(ctx, config = {}) {
 
   // Also initialize any already-live agents in this scope.
   if (typeof ctx.agents?.list === "function") {
-    for (const agent of ctx.agents.list()) initAgent(agent);
+    for (const agent of ctx.agents.list()) syncDeferredGlobalTools(agent);
   }
 
   const groupIndexHint = staticGroupSummary(groups);
@@ -431,7 +477,7 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const query = typeof args?.query === "string" ? args.query : "";
       const agent = exec.agent;
-      if (agent !== undefined) initAgent(agent);
+      if (agent !== undefined) syncDeferredGlobalTools(agent);
 
       const catalog = liveCatalogFor(agent);
       const match = matchToolQuery(catalog, query, maxActivate);
