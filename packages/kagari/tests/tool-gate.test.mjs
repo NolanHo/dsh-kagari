@@ -95,7 +95,7 @@ test("tool-gate restricts deferred host/MCP tools and activates groups monotonic
 
   applyToolGate(h.ctx);
   const { agent, denied } = h.makeAgent("root-1");
-  await h.emit("agent/created", agent);
+  await h.emit("agent/created", { agent, source: "user" });
 
   // Core tools stay unrestricted; deferred & MCP tools start restricted.
   assert.equal(denied.has("read"), false);
@@ -164,7 +164,7 @@ test("kagari-tool-defer wraps preset-scoped tools with when predicates activated
   });
 
   const { agent } = h.makeAgent("root-2");
-  await h.emit("agent/created", agent);
+  await h.emit("agent/created", { agent, source: "user" });
 
   const schedWhen = h.registered.get("schedule_create").options.when;
   const wfWhen = h.registered.get("workflow").options.when;
@@ -198,26 +198,21 @@ test("tool-gate auto-activates team_task_* for leads and lsp when workspace has 
       delegationDepth: 2,
     });
 
-    await hTs.emit("agent/created", rootAgent);
-    await hTs.emit("agent/created", workerAgent);
-    assert.equal(rootDenied.has("team_task_create"), true);
-    assert.equal(rootDenied.has("lsp"), true);
+    await hTs.emit("agent/created", { agent: rootAgent, source: "user" });
+    await hTs.emit("agent/created", { agent: workerAgent, source: "user" });
 
-    await hTs.emit("agent/pre-step", { agent: rootAgent });
-    await hTs.emit("agent/pre-step", { agent: workerAgent });
-
-    // Root gets both team_task_* and lsp; worker keeps team_task_* hidden but gets lsp.
+    // Step-1 readiness: serial agent/created already synced team_task_* and lsp before step 1 resolve().
     assert.equal(rootDenied.has("team_task_create"), false);
     assert.equal(rootDenied.has("lsp"), false);
     assert.equal(workerDenied.has("team_task_create"), true);
     assert.equal(workerDenied.has("lsp"), false);
+    assert.equal(isToolActivated(rootAgent, "job_spawn"), false);
 
     // Markdown-only workspace keeps lsp deferred until explicitly searched.
     const hMd = makeHarness({ globalTools: ["lsp"], teamEnabled: false, cwd: mdDir });
     applyToolGate(hMd.ctx);
     const { agent: mdAgent, denied: mdDenied } = hMd.makeAgent("root-md");
-    await hMd.emit("agent/created", mdAgent);
-    await hMd.emit("agent/pre-step", { agent: mdAgent });
+    await hMd.emit("agent/created", { agent: mdAgent, source: "user" });
     assert.equal(mdDenied.has("lsp"), true);
   } finally {
     rmSync(tsDir, { recursive: true, force: true });

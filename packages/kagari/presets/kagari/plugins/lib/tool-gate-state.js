@@ -61,8 +61,8 @@ export const DEFAULT_DEFERRED_GROUPS = Object.freeze([
   }),
   Object.freeze({
     id: "media",
-    summary: "Image inspection and rich artifact presentation",
-    tools: Object.freeze(["read_image", "present"]),
+    summary: "Rich artifact presentation cards",
+    tools: Object.freeze(["present"]),
   }),
   Object.freeze({
     id: "skills",
