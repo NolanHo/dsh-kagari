@@ -267,7 +267,7 @@ test("tool-gate restricts late-registered MCP tools on tools/change and trims L2
   assert.equal(workerDenied.has("mcp__late__op"), false);
 });
 
-test("tool-gate trims dsh-mnemon surface to 2 core read tools, defers writes, and hides redundant tools", async () => {
+test("tool-gate trims dsh-mnemon surface on main dialogue while preserving idle/skill review and mnemon-* subagents", async () => {
   const h = makeHarness({
     globalTools: [
       "read",
@@ -276,6 +276,7 @@ test("tool-gate trims dsh-mnemon surface to 2 core read tools, defers writes, an
       "mnemon_view_action",
       "mnemon_remember",
       "mnemon_runtime_memory",
+      "mnemon_subagent_result",
       "mnemon_view_route",
       "mnemon_related",
       "mnemon_memory_bodies",
@@ -291,14 +292,15 @@ test("tool-gate trims dsh-mnemon surface to 2 core read tools, defers writes, an
   const { agent, denied } = h.makeAgent("root-mem");
   await h.emit("agent/created", { agent, source: "user" });
 
-  // Exactly 2 core read tools stay exposed on step 1.
+  // Core read tools + review admission / idle-review prerequisite tools stay visible on parent.
   assert.equal(denied.has("mnemon_recall"), false);
   assert.equal(denied.has("kanon_search"), false);
+  assert.equal(denied.has("mnemon_runtime_memory"), false);
+  assert.equal(denied.has("mnemon_subagent_result"), false);
 
-  // Write tools start deferred in tool_search("memory").
+  // Explicit memory-space write tools start deferred in tool_search("memory").
   assert.equal(denied.has("mnemon_view_action"), true);
   assert.equal(denied.has("mnemon_remember"), true);
-  assert.equal(denied.has("mnemon_runtime_memory"), true);
 
   // Redundant/management tools stay hidden from main dialogue and absent from tool_search catalog.
   assert.equal(denied.has("mnemon_view_route"), true);
@@ -309,22 +311,28 @@ test("tool-gate trims dsh-mnemon surface to 2 core read tools, defers writes, an
   const listed = await searchTool.execute({ query: "*" }, { agent });
   const memGroup = listed.groups.find((g) => g.id === "memory");
   assert.ok(memGroup);
-  assert.deepEqual(memGroup.tools, [
-    "mnemon_view_action",
-    "mnemon_remember",
-    "mnemon_runtime_memory",
-  ]);
+  assert.deepEqual(memGroup.tools, ["mnemon_view_action", "mnemon_remember"]);
 
-  // Activating `memory` unlocks only the 3 explicit write tools; redundant tools stay hidden.
+  // Activating `memory` unlocks only the explicit write tools; redundant tools stay hidden.
   const act = await searchTool.execute({ query: "memory" }, { agent });
-  assert.deepEqual(act.activated, [
-    "mnemon_view_action",
-    "mnemon_remember",
-    "mnemon_runtime_memory",
-  ]);
+  assert.deepEqual(act.activated, ["mnemon_view_action", "mnemon_remember"]);
   assert.equal(denied.has("mnemon_remember"), false);
   assert.equal(denied.has("mnemon_memory_body_create"), true);
   assert.equal(denied.has("mnemon_view_route"), true);
+
+  // Mnemon-managed background subagents (skill review, idle review, standalone tasks) are exempt.
+  const { agent: skillChild, denied: skillDenied } = h.makeAgent(
+    "mnemon-run-v1-00000000-0000-4000-8000-000000000001",
+    { parentSession: "root-mem", delegationDepth: 1 },
+  );
+  const { agent: reviewChild, denied: reviewDenied } = h.makeAgent("child-of-owner", {
+    parentSession: "mnemon-review-owner-v1-00000000-0000-4000-8000-000000000002",
+    delegationDepth: 1,
+  });
+  await h.emit("agent/created", { agent: skillChild, source: "subagent" });
+  await h.emit("agent/created", { agent: reviewChild, source: "subagent" });
+  assert.equal(skillDenied.size, 0);
+  assert.equal(reviewDenied.size, 0);
 });
 
 test("job_bypass, job_input, and skill_index wire conditional activation and concurrency flags", async () => {

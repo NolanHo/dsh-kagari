@@ -77,15 +77,17 @@ export const DEFAULT_DEFERRED_GROUPS = Object.freeze([
   Object.freeze({
     id: "memory",
     summary:
-      "Explicit memory writes and view actions (daily reads use mnemon_recall & kanon_search; routine capture runs automatically in idle review)",
-    tools: Object.freeze(["mnemon_view_action", "mnemon_remember", "mnemon_runtime_memory"]),
+      "Explicit memory space writes and view actions (daily reads use mnemon_recall & kanon_search; runtime memory stays available for automatic idle review)",
+    tools: Object.freeze(["mnemon_view_action", "mnemon_remember"]),
   }),
 ]);
 
 /**
  * Redundant/low-frequency Mnemon tools hidden from main kagari dialogue via per-agent
- * restriction while staying registered globally for Mnemon's background idle-review subagents.
- * Keeps the Step-1 memory surface to exactly 2 read tools (`mnemon_recall` + `kanon_search`).
+ * restriction while staying registered globally for Mnemon's background subagents.
+ * Intentionally excludes `mnemon_subagent_result` (probed on parent by review admission
+ * and required by delegated Mnemon children) and `mnemon_runtime_memory` (probed on
+ * parent by `canReview(parent)` to enable automatic idle review).
  * @type {readonly string[]}
  */
 export const MNEMON_HIDDEN_MAIN_TOOLS = Object.freeze([
@@ -98,7 +100,6 @@ export const MNEMON_HIDDEN_MAIN_TOOLS = Object.freeze([
   "mnemon_memory_body_create",
   "mnemon_memory_body_update",
   "mnemon_memory_body_merge",
-  "mnemon_subagent_result",
   "mnemon_document_search",
   "mnemon_document_create",
   "mnemon_document_manage",
