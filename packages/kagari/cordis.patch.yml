@@ -10,6 +10,12 @@
 - id: compaction-basic
   disabled: true
 
+# Tighten write-time spill cap (dsh-base defaults to 12500 tokens ~50KB) so
+# oversized tool results spill to files before entering history — zero KV-Cache loss.
+- id: spill-policy
+  config:
+    maxInlineTokens: 4500
+
 # ── teams: every kagari session starts with Agent Teams on ─────────────────
 # The collaboration model assumes the task board is available (see the
 # constitution's `Carriers` section), so the bundle turns it on at session

@@ -422,9 +422,14 @@
     - id: command-compact
       name: "@deepseek-ai/dsh-command-compact"
 
+    # Semantic tool-result pruner (replaces mechanical head/tail cut): protects
+    # the last 3 turns + recent error turns, collapses older read/code_structure/
+    # grep/bash outputs by tool semantics while preserving spill recovery paths.
+    # idleMicroCompactMs defaults to 0 (off) to protect long-lived server KV-Cache.
     - id: tool-result-pruner
-      name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+      name: ./plugins/micro-compact/index.js
       config:
-        thresholdChars: 8192
-        headChars: 4096
-        tailChars: 1024
+        thresholdChars: 2048
+        keepRecentTurns: 3
+        keepRecentErrorTurns: 5
+        idleMicroCompactMs: 0
