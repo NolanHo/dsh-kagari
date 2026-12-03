@@ -94,6 +94,24 @@ impl Scratch {
         }
     }
 
+    /// Wait until `sup list` reports the run as settled (both `rc` written and
+    /// the supervisor process exited), avoiding a race with the final exit syscall.
+    fn wait_settled(&self, name: &str, timeout: Duration) -> Vec<String> {
+        let started = Instant::now();
+        loop {
+            let fields = self.fields(name);
+            if fields.get(1).map(String::as_str) == Some("settled") {
+                return fields;
+            }
+            assert!(
+                started.elapsed() < timeout,
+                "job {name} stayed {} after writing rc",
+                fields.get(1).map(String::as_str).unwrap_or("missing")
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn wait_running(&self, name: &str, timeout: Duration) {
         let started = Instant::now();
         loop {
@@ -292,7 +310,7 @@ fn deadline_writes_124_and_timed_out() {
     assert_eq!(s.wait_rc("d", Duration::from_secs(8)), "124");
     assert!(started.elapsed() >= Duration::from_millis(150));
     assert!(s.job("d").join("timed_out").exists());
-    let fields = s.fields("d");
+    let fields = s.wait_settled("d", Duration::from_secs(5));
     assert_eq!(fields[1], "settled");
     assert_eq!(fields[2], "124");
     assert_eq!(fields[3], "1");
