@@ -219,3 +219,8 @@ test("tiers discipline output for root, coordinator, and worker sessions", () =>
   assert.doesNotMatch(enabled.text(workerContext), /## Team coordination/);
   assert.doesNotMatch(enabled.text(workerContext), /## Dispatch mechanics/);
 });
+
+test("keeps a byte budget so scheduler discipline stays concise", () => {
+  const bytes = Buffer.byteLength(disciplineText(false));
+  assert.ok(bytes <= 7168, `discipline grew to ${bytes} bytes; keep mechanics concise`);
+});

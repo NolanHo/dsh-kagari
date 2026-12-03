@@ -491,11 +491,11 @@ test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
 });
 
 // The budget tracks the portable policy set, not a ceiling to grow into: it
-// moves only when a rule belongs in the always-on layer, and 21504 covers the
-// persistence policy added after the record policy.
+// moves only when a rule belongs in the always-on layer, and 17408 (17 KiB)
+// locks in the tightened always-on budget with ~1 KiB headroom.
 test("keeps a byte budget so workspace rules cannot creep back in", () => {
   const bytes = Buffer.byteLength(text);
-  assert.ok(bytes <= 21504, `constitution grew to ${bytes} bytes; move detail into a skill`);
+  assert.ok(bytes <= 17408, `constitution grew to ${bytes} bytes; move detail into a skill`);
 });
 
 test("assembled preset sections name only references the deployment resolves", () => {
