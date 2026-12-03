@@ -17,7 +17,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 const DSH_HOME = process.env.DSH_HOME ?? "/root/.dsh";
 const PROFILE = join(DSH_HOME, "profiles/web");

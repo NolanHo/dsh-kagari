@@ -86,11 +86,12 @@ async function callHost<T>(
   method: "GET" | "POST" | "DELETE",
   body?: unknown,
 ): Promise<T> {
-  const response = await fetch(`${API}/${path}`, {
-    method,
-    headers: body === undefined ? undefined : { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  const init: RequestInit = { method };
+  if (body !== undefined) {
+    init.headers = { "content-type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch(`${API}/${path}`, init);
   if (!response.ok) throw new Error(`host answered ${response.status}`);
   return (await response.json()) as T;
 }

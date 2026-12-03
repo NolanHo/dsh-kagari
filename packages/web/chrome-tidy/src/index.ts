@@ -11,8 +11,8 @@ export const name = "dsh-chrome-tidy";
 
 /**
  * Host plugin body: nothing to mount on the node side.
- * @param ctx - the host cordis context (unused).
+ * @param _ctx - the host cordis context (unused).
  */
-export function apply(ctx: Context): void {
+export function apply(_ctx: Context): void {
   // Client-only: the browser half owns the DOM decoration.
 }

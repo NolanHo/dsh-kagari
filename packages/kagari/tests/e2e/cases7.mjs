@@ -38,15 +38,8 @@ export const RECALL_CASES = [
     covers: ["session-recall"],
     ui: true,
     async run({ page, home, prompt }) {
-      const {
-        createSession,
-        newSession,
-        promptRpc,
-        toolCalls,
-        toolResults,
-        waitForTurn,
-        workspaceIdOf,
-      } = await import("./driver.mjs");
+      const { createSession, promptRpc, toolCalls, toolResults, waitForTurn, workspaceIdOf } =
+        await import("./driver.mjs");
       const seed = "SEED_RECALL_PHRASE_7731";
       const checks = [];
 

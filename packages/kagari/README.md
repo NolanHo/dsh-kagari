@@ -279,15 +279,7 @@ bash packages/kagari/scripts/setup-runtime.sh --verify
 pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 ```
 
-`tsconfig.json` 的 `include` 是一份**渐进清单**，当前纳入 `plugins/lib/` 下的 `subagents.js`、`delegation.js`、`state.js`、`tier.js`、`turn-wait-state.js`、`child-progress.js`。迁移一个文件的步骤是——补 JSDoc 类型 → 把路径加进 `include` → `typecheck` 干净 → 在同一个改动里提交。新写的共享 helper 一律先进清单。
-
-剩下的 `lib/*.js` 各自卡在什么上（按代价排序，谁有需要谁推一格）：
-
-| 文件                                               | 卡点                                                                                                                              |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `brief.js`、`child-log.js`、`activity.js`          | 事件对象没有类型：要先把「会话事件」的窄形状（`type`/`seq`/`data`）落成 `@typedef`，三个文件共用                                  |
-| `name.js`                                          | 用到 `Buffer` 与 `AbortSignal`：要么引入 `@types/node`（会连带要求给宿主服务写形状），要么改用 `TextEncoder` 与结构化 signal 类型 |
-| `duration.js`、`sections.js`、`review-children.js` | 未逐一评估，估计只需参数 JSDoc                                                                                                    |
+`tsconfig.json` 的 `include` 已覆盖 `presets/kagari/plugins/lib/*.js` 全部 14 个共享 helper（`activity.js`、`brief.js`、`child-log.js`、`child-progress.js`、`delegation.js`、`duration.js`、`name.js`、`pty-runs.js`、`review-children.js`、`sections.js`、`state.js`、`subagents.js`、`tier.js`、`turn-wait-state.js`），新增的 `plugins/lib/*.js` 会自动纳入严格 `checkJs` 检查。
 
 插件本体（`plugins/*/index.js`）尚未纳入：它们依赖宿主注入的 `ctx`，需要先有一份宿主服务的窄接口描述，否则一半字段是 `any`，检查等于没做。
 

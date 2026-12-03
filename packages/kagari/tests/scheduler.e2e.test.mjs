@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { tempPath } from "./tmp-path.mjs";
 import { apply as applyAgentWait } from "../presets/kagari/plugins/agent-wait/index.js";
 import { apply as applySpawn } from "../presets/kagari/plugins/spawn/index.js";
 

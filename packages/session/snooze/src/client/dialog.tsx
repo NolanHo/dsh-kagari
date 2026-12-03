@@ -58,7 +58,7 @@ export function createDialogHandle(): DialogHandle {
   let request: DialogRequest | undefined;
   const listeners = new Set<() => void>();
   const notify = (): void => {
-    for (const listener of [...listeners]) listener();
+    for (const listener of Array.from(listeners)) listener();
   };
 
   return {

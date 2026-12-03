@@ -7,9 +7,6 @@ import { apply } from "../presets/kagari/plugins/spawn/index.js";
 import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
 import { resetWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
 import { appendChildName } from "../presets/kagari/plugins/lib/name.js";
-import { tempPath } from "./tmp-path.mjs";
-
-// that registry out of the deployment's $DSH_HOME.
 
 /**
  * Assert a tool result survives a strict JSON round trip with no holes.

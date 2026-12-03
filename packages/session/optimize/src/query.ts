@@ -12,9 +12,7 @@ import {
   SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
   SESSION_QUERY_READ_WINDOW_MAX,
 } from "@deepseek-ai/dsh-session-query";
-import { assertSessionHeadersCompatible } from "@deepseek-ai/dsh-session-query";
 import type { SessionRecord } from "@deepseek-ai/dsh-session-query";
-import type { SessionPersistenceSnapshot } from "@deepseek-ai/dsh-session-persistence";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import {
   SESSION_QUERY_SQLITE_DEFAULT_LIMIT,
@@ -75,14 +73,6 @@ export interface OptimizeConfig extends SqliteConfig {
 interface RowFilter {
   readonly includeSubagents: boolean;
   readonly hideArchived: boolean;
-}
-
-/** The optional catalog face of the index-backed persistence provider. */
-interface CatalogPersistence {
-  listCatalog?(options?: {
-    includeSubagents?: boolean;
-    signal?: AbortSignal;
-  }): Promise<readonly SessionPersistenceSnapshot[] | undefined>;
 }
 
 /** Keeps the SQLite search backend and narrows the public listing surface. */
