@@ -334,6 +334,68 @@ describe("createKanonMemorySource & kanon_search tool", () => {
     expect(patchText).toContain("storageScope: custom");
   });
 
+  it("enforces append-only writes on existing worklog.md files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-memory-worklog-"));
+    try {
+      const client = new KanonClient({ fetchImpl: stubFetch({}) });
+      const runtime = createKanonMemorySource({ cwd: dir, client }).create({
+        sourceInstanceKey: "kagari-kanon-source",
+        provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+      });
+      const offer = {
+        id: "kagari-kanon-source:write",
+        sourceInstanceKey: "kagari-kanon-source",
+        sourceActionId: "write",
+        description: "write",
+        capability: "write" as const,
+        inputSchema: {},
+      };
+      const view = { id: "v1", scope: { storage: "global" as const } };
+
+      // Creating a new worklog.md succeeds.
+      const created = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "worklog/2026-12/04-demo/worklog.md",
+          title: "Demo Worklog",
+          content: "## Entry 1\nStarted work.",
+        },
+      });
+      expect(created.status).toBe("succeeded");
+      const initial = readFileSync(join(dir, "worklog/2026-12/04-demo/worklog.md"), "utf8");
+      expect(initial).toContain("## Entry 1");
+
+      // Rewriting / dropping earlier entries fails and leaves disk untouched.
+      const refused = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "worklog/2026-12/04-demo/worklog.md",
+          content: "## Entry 2\nRewrote history.",
+        },
+      });
+      expect(refused.status).toBe("failed");
+      expect(readFileSync(join(dir, "worklog/2026-12/04-demo/worklog.md"), "utf8")).toBe(initial);
+
+      // Prefix-preserving append succeeds without duplicating frontmatter.
+      const appended = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "worklog/2026-12/04-demo/worklog.md",
+          content: `${initial}\n## Entry 2\nFinished work.\n`,
+        },
+      });
+      expect(appended.status).toBe("succeeded");
+      const afterAppend = readFileSync(join(dir, "worklog/2026-12/04-demo/worklog.md"), "utf8");
+      expect(afterAppend.startsWith(initial)).toBe(true);
+      expect(afterAppend).toContain("## Entry 2");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("mounts into Cordis ctx with optional mnemonMemory service", () => {
     const installed: unknown[] = [];
     const registered: string[] = [];

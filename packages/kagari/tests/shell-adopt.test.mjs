@@ -279,3 +279,27 @@ test("adopted live run polls stdout and stderr concurrently", async () => {
   await registry.started[0].hooks.done;
   assert.equal(maxConcurrent, 2, "stdout and stderr reads should overlap");
 });
+
+test("ephemeral mnemon-* and goal-review children skip shell adoption RPCs", async () => {
+  const { markReviewChild, clearReviewChild } =
+    await import("../presets/kagari/plugins/lib/review-children.js");
+  const registry = jobs();
+  const service = hosts({ rows: [] });
+  const h = harness({ service, registry });
+
+  await h.step({ id: "mnemon-run-v1-xyz" });
+  await h.step({
+    id: "child-of-mnemon",
+    session: { header: { parentSession: "mnemon-review-owner-v1-abc" } },
+  });
+  markReviewChild("goal-review-child-1", "complete");
+  try {
+    await h.step({ id: "goal-review-child-1" });
+  } finally {
+    clearReviewChild("goal-review-child-1");
+  }
+  assert.equal(service.listCalls(), 0, "ephemeral internal subagents must not call listRuns");
+
+  await h.step({ id: "regular-session-1" });
+  assert.equal(service.listCalls(), 1, "regular sessions still run adoption");
+});

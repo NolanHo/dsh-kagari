@@ -13,6 +13,7 @@ import { peekActivity, rowActivity, usageBrief } from "../lib/activity.js";
 import { briefAudit, getBrief } from "../lib/brief.js";
 import { attachChildProgress, inspectLiveChild, liveChildProgress } from "../lib/child-progress.js";
 import { formatDuration } from "../lib/duration.js";
+import { isMnemonAgentId } from "../lib/mnemon.js";
 import { readChildName } from "../lib/name.js";
 import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.js";
 
@@ -58,6 +59,7 @@ async function readSettledTail(ctx, childId, tailChars, signal) {
 }
 
 async function project(ctx, entry, position, signal) {
+  if (isMnemonAgentId(entry.id) || isMnemonAgentId(position?.parentId)) return undefined;
   if (entry.kind === "diagnostic") {
     return {
       kind: "diagnostic",
@@ -481,7 +483,19 @@ export function apply(ctx) {
 
       if (args.scope === "descendants") {
         const entries = await ctx.subagents.listDescendants(parent.id, exec.signal);
-        return (await Promise.all(entries.map((entry) => project(ctx, entry, entry, exec.signal))))
+        const byId = new Map(entries.map((entry) => [entry.id, entry]));
+        const hasMnemonAncestor = (entry) => {
+          let cursor = entry;
+          const seen = new Set();
+          while (cursor !== undefined && !seen.has(cursor.id)) {
+            if (isMnemonAgentId(cursor.id) || isMnemonAgentId(cursor.parentId)) return true;
+            seen.add(cursor.id);
+            cursor = typeof cursor.parentId === "string" ? byId.get(cursor.parentId) : undefined;
+          }
+          return false;
+        };
+        const visible = entries.filter((entry) => !hasMnemonAncestor(entry));
+        return (await Promise.all(visible.map((entry) => project(ctx, entry, entry, exec.signal))))
           .filter((entry) => entry !== undefined)
           .filter(
             (entry) =>

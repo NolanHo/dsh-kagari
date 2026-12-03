@@ -48,6 +48,8 @@
  * @typedef {{ readonly aborted: boolean }} Cancellation
  */
 
+import { isMnemonAgentId } from './mnemon.js'
+
 /** Request keys this preset renders that only a host advertising them may receive. */
 const CAPABILITY_KEYS = [
   ['systemPrompt', 'systemPrompt'],
@@ -110,10 +112,11 @@ export async function directChildren(ctx, parentId, signal) {
   if (typeof descendants === 'function') {
     const entries = await descendants.call(ctx.subagents, parentId, signal)
     return /** @type {SubagentEntry[]} */ (entries).filter(
-      (entry) => entry.depth === 1 && entry.parentId === parentId,
+      (entry) => entry.depth === 1 && entry.parentId === parentId && !isMnemonAgentId(entry.id),
     )
   }
-  return ctx.subagents.listChildren(parentId, signal)
+  const entries = await ctx.subagents.listChildren(parentId, signal)
+  return /** @type {SubagentEntry[]} */ (entries).filter((entry) => !isMnemonAgentId(entry.id))
 }
 
 /**
