@@ -38,7 +38,7 @@ const WAIT_POSTURE = {
  * Tier-tagged scheduler discipline blocks.
  * 中文：按运行时推导的层级（root=L0、coordinator=L1、worker=L2）筛选调度纪律：
  * - ALL_TIERS：所有会话共守的基础纪律（工作纪律、后台作业与工具面）；
- * - LEAD_TIERS：仅根会话与中间协调层需要的委托 brief、两塔审查、会话复用与并行策略。
+ * - LEAD_TIERS：仅根会话与中间协调层需要的派发机制（brief、同 turn 并发、会话复用）与团队任务板。
  */
 const BLOCKS = [
   // 中文对照：标题与本层职责。优先级阶梯在 kagari:constitution，本节只讲调度与执行纪律。
@@ -83,7 +83,7 @@ const BLOCKS = [
               "  assertion. The completion reviewer checks those facts before allowing it.",
               "- **Asynchronous first:** after `subagent` or a background job, keep working on",
               "  what does not depend on the result; take a result only when the next step",
-              "  truly depends on it. When nothing independent is left, see Parallelism.",
+              "  truly depends on it. When nothing independent is left, see Dispatch mechanics.",
               `  Deployment posture: ${WAIT_POSTURE[waitByDefault]}`,
               "  **Do not poll:** settlement arrives exactly once, by notice or by an",
               "  explicit `wait_agent` / `job_output` harvest; the scheduler owns delivery.",
@@ -205,96 +205,35 @@ const BLOCKS = [
       ].join("\n"),
   },
 
-  // 中文：委托 brief（仅 Root / Coordinator）。
+  // 中文：派发机制（仅 Root / Coordinator）。原 Delegation brief、Complex review、
+  // Session reuse 与 Parallelism 四块合为一节，只保留调度器工具机制，策略判据留在
+  // 宪法 `## Collaboration & delegation` 与 `delivery` 技能中：
+  // 1) Brief 兜底字段 + 必带 INTERACTION 升级条款；
+  // 2) 同 turn 并发派发（含宪法 `### Review gate` 的两席独立审查与跨模型/provider 配置）、
+  //    强独立角色（tdd-tester / subagent review / scout）单独会话、高信息损失任务自留；
+  // 3) 同 workspace 已结算子会话优先 `send_message` 复用，避免冷启动。
   {
     tiers: LEAD_TIERS,
     text: () =>
       [
-        "## Delegation brief",
+        "## Dispatch mechanics",
         "",
-        "Shape every brief per `delivery` (six fields plus the global, intent and",
-        "interaction views), which is also the carrier-side guide. If that skill is",
-        "unavailable, fall back to `GLOBAL GOAL` (the task, verbatim),",
-        "`ACCEPTANCE` (what makes the deliverable verifiably done), `CONSTRAINTS`",
-        "(implicit limits and non-goals), `SCOPE` (owned, and must-not-touch), plus the",
-        "escalation clause every brief must carry:",
-        "",
-        `- \`INTERACTION:\` ${INTERACTION_GUIDANCE}.`,
-      ].join("\n"),
-  },
-
-  // 中文：复杂审查（仅 Root / Coordinator）。
-  {
-    tiers: LEAD_TIERS,
-    text: () =>
-      [
-        "## Complex review",
-        "",
-        "The gate's two seats are dispatched in the same turn, never one after another:",
-        "concurrency is the scheduler's contribution. The criteria — applicability, the",
-        "two axes and their corpora, the merge rule, the degraded-run report, the timing",
-        "— are the constitution's `### Review gate`; the call shape and the model",
-        "pairing live in the `subagent` description.",
-      ].join("\n"),
-  },
-
-  // 中文：Session 复用（仅 Root / Coordinator）。
-  {
-    tiers: LEAD_TIERS,
-    text: () =>
-      [
-        "## Session reuse",
-        "",
-        "For follow-up work in the same workspace, prefer `send_message` to a child you",
-        "spawned earlier, already settled, and whose context still matches this task,",
-        "instead of spawning a new session. Reuse avoids cold start and repeated",
-        "briefs. When the context match is uncertain, spawn a new session.",
-      ].join("\n"),
-  },
-
-  // 中文：并行（仅 Root / Coordinator）。
-  {
-    tiers: LEAD_TIERS,
-    text: () =>
-      [
-        "## Parallelism",
-        "",
-        "The principle and its decision rules live in `delivery`",
-        '("独立性与模式选择"); this section only states how the scheduler applies them.',
-        "",
-        "Parallelize work that is independent of what you are doing, and roles that",
-        "are only valid when they stay independent of you.",
-        "",
-        "These always run on their own session, because the result is worthless if",
-        "you shaped it first: test-first implementation (`tdd-tester`), subagent",
-        "review (the author is never the reviewer), and research, search, or code",
-        "reading (`scout`), which must report what is there rather than what you",
-        "expect to find.",
-        "",
-        "A role is persona and spawn defaults only; it does not choose the model.",
-        "When multiple models or an AgentPort provider are configured, dispatch the",
-        "two independent review seats across different models/providers for",
-        "cross-corpus independence. Every other role falls back to the configured",
-        "default or parent session route.",
-        "",
-        "Writing in different modules runs alongside your own work:",
-        "",
-        "- Two or more pieces of work. Delegate both when each brief can carry what",
-        "  its child needs: dispatch them together while you keep working. When one",
-        "  piece depends on context you cannot hand",
-        "  over, keep that piece yourself and delegate the other — the task with the",
-        "  larger information loss stays with the model that holds the context, and",
-        "  both still run at the same time.",
-        "- One piece of work. Spend your own working time on steps that do not block",
-        "  it: dispatch advance research, reconnaissance, or a review you already",
-        "  know the next step needs, then continue working while it runs.",
-        "",
-        "Never idle while a child runs and independent work exists, and never become",
-        "a relay: when the work needs your context, do it yourself; when it needs a",
-        "child's independence, delegate it.",
-        "",
-        "Fan-out costs tokens: independence decides what may run together, the budget",
-        "decides how much runs at once. Simple facts stay inline.",
+        "- **Brief fallback:** shape every brief per `delivery`. When that skill is",
+        "  unavailable, include `GLOBAL GOAL` (task verbatim), `ACCEPTANCE`",
+        "  (verifiable done criteria), `CONSTRAINTS` (limits and non-goals), `SCOPE`",
+        "  (owned and must-not-touch), plus the mandatory escalation clause:",
+        `  \`INTERACTION:\` ${INTERACTION_GUIDANCE}.`,
+        "- **Same-turn fan-out & review:** dispatch independent work together in the",
+        "  same turn — including both seats of the constitution's `### Review gate`",
+        "  (across distinct models or AgentPort providers when configured; never one",
+        "  after another). Keep independence-critical roles (`tdd-tester`, subagent",
+        "  review, `scout`) on fresh sessions; keep work with high context loss in",
+        "  thread, fill wait windows with non-blocking work (such as advance",
+        "  research), and never become a relay.",
+        "- **Session reuse:** for follow-up work in the same workspace, prefer",
+        "  `send_message` to an earlier settled child whose context still matches",
+        "  instead of cold-starting a new session; spawn fresh when context match is",
+        "  uncertain.",
       ].join("\n"),
   },
 ];

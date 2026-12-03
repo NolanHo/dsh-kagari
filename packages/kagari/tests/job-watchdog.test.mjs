@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { apply } from "../presets/kagari/plugins/job-watchdog/index.js";
+import { apply, inject } from "../presets/kagari/plugins/job-watchdog/index.js";
 
 const NOW = 1_000_000_000;
 
@@ -117,12 +117,11 @@ function harness(config) {
       listener?.(event);
     },
     async post(name, args, value) {
-      const handler = handlers.get("tools/post-execute");
-      assert.ok(handler, "job-watchdog registered a post-execute hook");
+      const handler = handlers.get("tools/result");
+      assert.ok(handler, "job-watchdog registered a tools/result observer");
       return handler(
         { name, arguments: args, agent: { id: "owner" } },
         { isError: false, content: [{ type: "text", text: "tool result" }], value },
-        async () => ({ kind: "accept" }),
       );
     },
     claim(id) {
@@ -313,18 +312,24 @@ test("periodic progress heartbeats without output do not defeat silent detection
   assert.match(h.notices[0].text, /trigger: silent/);
 });
 
-test("job_wait counts as attention and resets the silent clock", async (t) => {
+test("declares tools in inject so DSH delivers Scoped<ToolsService> tools/result events", () => {
+  assert.ok(inject.includes("tools"), "tools must be injected for tools/result delivery");
+  assert.ok(inject.includes("jobs"));
+  assert.ok(inject.includes("agents"));
+});
+
+test("job_output match wait counts as attention and resets the silent clock", async (t) => {
   enableClock(t);
   const h = harness({ quietMs: 30_000 });
   await running(h);
   mock.timers.tick(15_000);
   await h.post(
-    "job_wait",
+    "job_output",
     { job_id: "bash-1", match: "ready" },
-    { state: "timeout", jobId: "bash-1", status: "running" },
+    { job: { id: "bash-1", status: "running" }, text: "" },
   );
   mock.timers.tick(15_000);
-  assert.equal(h.notices.length, 0, "silent window restarted when job_wait inspected the job");
+  assert.equal(h.notices.length, 0, "silent window restarted when job_output inspected the job");
   mock.timers.tick(15_000);
   assert.equal(h.notices.length, 1);
   assert.match(h.notices[0].text, /trigger: silent/);

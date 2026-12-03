@@ -122,7 +122,7 @@ const DEFAULT_RULES = [
     // The pathology: a producer is started, then a poll loop is wrapped in its
     // own deadline. Nothing inside the loop can see the producer die, so it
     // burns the whole wrapper — an hour of turn spent on a fact already false.
-    // `job_wait` answers that question from the job's own settle event.
+    // `job_output({ job_id, match })` answers that question from the job's own settle event.
     id: "poll-loop",
     pattern: "\\btimeout\\s+\\d{3,}[^\\n]*\\b(?:while|until)\\b[^\\n]*\\bsleep\\b",
     policy: "held",

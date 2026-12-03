@@ -40,12 +40,12 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 ### 与谁为邻
 
-| 邻居                                                     | 关系                                                                                                                                             |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造                                                       |
-| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                                                                         |
-| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                                                                         |
-| 角色与技能                                               | 随包分发：角色正文、宪法与 6 个通用技能（`dev-sop` / `delivery` / `code-search` / `git-workflow` / `search-sop` / `skill-search`）均在本仓库维护 |
+| 邻居                                                     | 关系                                                                                                                                                            |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DSH 本体                                                 | 提供 session log、inbox、compaction、jobs、skills、spawn provider；kagari 只做组合，不重造                                                                      |
+| `packages/agentport`（本仓库）                           | external 子会话的 provider；同仓库的独立子包，只用 internal 角色可以不装                                                                                        |
+| [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) | 同源的另一支：插件集合与工程预设；思想互相借鉴，实现独立                                                                                                        |
+| 角色与技能                                               | 随包分发：角色正文、宪法与 7 个通用技能（`dev-sop` / `delivery` / `code-search` / `git-workflow` / `remote-ops` / `search-sop` / `skill-search`）均在本仓库维护 |
 
 机制的总体分层、ownership 和运行时数据流见
 [docs/architecture.md](../../docs/architecture.md)：
@@ -71,7 +71,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 | 长期目标         | `dsh-better-goal` 提供域；`pause` 走 60s 用户依赖审查，`complete` 走 600s 只读证据审查；轮次上限由宿主固定，续跑提示不把轮次写进模型上下文                                            |
 | Workflow / Ralph | 两者都以宿主配置值 `provider: spawn` 作为执行后端                                                                                                                                     |
 | 压缩             | 自动压缩用 shipped 引擎；kagari 会话里的手动 `/compact` 带持久目标                                                                                                                    |
-| 技能             | 目录与按需加载；6 个通用工作流技能随包自带，宿主环境按需补充私有技能                                                                                                                  |
+| 技能             | 目录与按需加载；7 个通用工作流技能随包自带，支持可选 `onDemand: true` frontmatter，宿主环境按需补充私有技能                                                                           |
 
 ### 同源：dsh-apollo
 
@@ -148,7 +148,7 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter 发送；两者不再分别对应 steer 和 follow，发送按钮与 Cmd/Ctrl+Enter 走同一条默认 follow（排队）路径。需要 steer 时在排队消息行上手动点插话发送。移动端的 GoalBar 收起时只保留阶段、轮次和动作，目标正文通过现有 chevron 展开，不再把操作挤到第二行。
 
-`job_output` 的 `timeout_ms` 合法区间为 `1000..180000`（默认 `120000`），越界在调用开始前直接拒绝，不再静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的默认与下限同为 300000ms、上限 3600000ms；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
+`job_output` 的 `timeout_ms` 合法区间为 `1000..180000`（默认 `120000`），越界在调用开始前直接拒绝，不再静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的合法区间为 `10000..600000`（10 秒–10 分钟，默认 `300000ms`）；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
 
@@ -163,7 +163,7 @@ DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注�
 - `worklog.md` 仍是 append-only 的长期审计；任务板是实时协调视图，不替代 worklog。
 - compaction 会通过 `kagari-team-compaction` 把 active tasks 注入摘要；压缩后仍应调用 `team_task_list` 读取最新 revision。
 
-Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_task_update(reassign)` 绑定；两步之间的窗口由纪律与回合守卫兜住。Task completion 仍要显式 `team_task_update`，不会由 settlement 自动完成。因此推荐组合是：KAGARI 负责执行与等待，Team 只负责分工和进度；子会话的原话随 settlement notice 到达。
+Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, task_id })` 校验并绑定（返回 `taskRevision`），收割后再显式 `team_task_update({ action: "complete", expected_revision })` 完成，不会由 settlement 自动完成。推荐组合是：KAGARI 负责执行与等待，Team 只负责分工和进度；子会话的原话随 settlement notice 到达。
 
 ## 随包技能
 
@@ -171,7 +171,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 - 一个技能就是一个目录：`SKILL.md`（frontmatter 带 `name` / `description`，正文是提示词）加上它的子文件；子文件留在磁盘上，模型通过 `resourceBase` 按需读。
 - 排名 600，与内置技能同级：项目内的技能（rank 更低）仍然优先，用户的 `~/.dsh/skills` 不会覆盖它。
-- 当前随包的是 `dev-sop`、`delivery`、`code-search`、`git-workflow`、`search-sop` 与 `skill-search`（均受体积与可移植门禁约束）。
+- 当前随包的是 `dev-sop`（扁平 5 文件）、`delivery`、`code-search`、`git-workflow`、`remote-ops`、`search-sop` 与 `skill-search`（均受体积、无退休名称、断链与可移植门禁约束）。
 - 双轴审查的判据不在技能里，在宪法 `### Review gate`；技能只留指针，`tests/skills.test.mjs` 校验被指的小节真的存在，判据不会随技能缺失而消失。
 
 新增一个随包技能只要建目录、写 `SKILL.md`，不需要改插件——技能目录会扫描 `skills/` 下每个含 `SKILL.md` 的目录。
@@ -192,7 +192,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 - 每条带 `state`：`resident`（有目录行，用 `skill` 工具加载）或 `on-demand`（无目录行，`read` 它给的 `path`）；
 - 每条还带 `provider` 与可选的 `whenToUse` / `resourceBase`：`whenToUse` 是目录为省每轮成本刻意不带的路由提示；`resourceBase` 是 provider 没给 `path` 时的退化读取目标（URL、目录或「由 provider 托管」）；
 - 无参数、只读；模型在目录里没有匹配时调一次即可，`skill-search` 就是这个调用的路由入口。
-- 随包的 `kagari-skills` provider 把两项调用开关都固定为 `true`，所以那个字段**只对文件系统 provider 的技能生效**，随包技能恒为常驻；
+- 随包的 `kagari-skills` provider 默认常驻（`modelInvocable: true`），同时也支持可选的 `onDemand: true` 或 `disableModelInvocation: true` frontmatter，将特定随包技能切为按需发现；
 - 工具落在 preset 层：一个 preset revision 只挂载一次，选中它的所有 agent（含继承同一 revision 的子会话）共享该层，各自按自己的 scope 与 cwd 取列表。
 
 工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件从自己的目录 import `@deepseek-ai/dsh-tools` 会 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），而声明依赖又会在 workspace 装一份别的版本贴在运行实例旁。
@@ -212,7 +212,7 @@ Lead 先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_ta
 
 派发是一次 `subagent` 调用：role 决定 persona 与后端，工具把 persona 拼在 prompt 前面，子会话结束时的结算 notice 带回它的原话。工单信封已撤销（2026-11-19）——它要求「声明即执行」，而 `acceptance.verify` 从未被执行过，留着只会给出一张看起来很严的假闸门。
 
-组织状态交给宿主 Agent Teams，绑定分两步：先 `team_task_create`，再 `subagent`，然后用返回的名字 `team_task_update(reassign)`；完成由 Lead 在收到结算后 `complete`。两步之间的窗口由纪律文本（派完立刻 reassign）与回合守卫（父会话带着在途子代理收不了工）共同兜住。
+组织状态交给宿主 Agent Teams，绑定是一次原子调用：先 `team_task_create`，任务就绪后 `subagent({ prompt, task_id })` 校验 ready/unowned 并直接 `reassign`（返回 `taskRevision`）；收割后 Lead 显式 `team_task_update(complete)`。
 
 等待只有一个工具：`wait_agent`，只回状态不回原文；`interrupt_agent` 是唯一带外动作。
 
@@ -279,7 +279,7 @@ bash packages/kagari/scripts/setup-runtime.sh --verify
 pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 ```
 
-`tsconfig.json` 的 `include` 是一份**渐进清单**，当前纳入 `plugins/lib/` 下的 `subagents.js`、`delegation.js`、`state.js`。迁移一个文件的步骤是——补 JSDoc 类型 → 把路径加进 `include` → `typecheck` 干净 → 在同一个改动里提交。新写的共享 helper 一律先进清单。
+`tsconfig.json` 的 `include` 是一份**渐进清单**，当前纳入 `plugins/lib/` 下的 `subagents.js`、`delegation.js`、`state.js`、`tier.js`、`turn-wait-state.js`、`child-progress.js`。迁移一个文件的步骤是——补 JSDoc 类型 → 把路径加进 `include` → `typecheck` 干净 → 在同一个改动里提交。新写的共享 helper 一律先进清单。
 
 剩下的 `lib/*.js` 各自卡在什么上（按代价排序，谁有需要谁推一格）：
 
@@ -303,7 +303,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 - **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.5` 已对齐 `0.2.2-rc.5`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
-- **角色正文、宪法与通用技能都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的 6 个通用技能随包发布，不依赖外部兄弟仓库（见「角色正文」「宪法层」「随包技能」）。
+- **角色正文、宪法与通用技能都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的 7 个通用技能随包发布，不依赖外部兄弟仓库（见「角色正文」「宪法层」「随包技能」）。
 - 本机特有的私有技能（例如 `secrets`）留在宿主技能目录，宪法路由表通过运行时 `ctx.skills.snapshot()` 按存在性动态挂载。
 
 ## 边界与未实现
@@ -336,7 +336,7 @@ pnpm --filter dsh-agentport test
 pnpm --filter dsh-agentport typecheck
 ```
 
-代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `../agentport/`（external 子会话 provider，TypeScript，需 `pnpm --filter dsh-agentport build`）；`client.js` 是 package 的 `dsh.client` 浏览器入口，负责长等待计时；残余收口规格见 [SPEC.md](SPEC.md)，目标形态的设计正文在 harness 仓库，本仓库只实现当前切片。
+代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `../agentport/`（external 子会话 provider，TypeScript，需 `pnpm --filter dsh-agentport build`）；`client.js` 是 package 的 `dsh.client` 浏览器入口，负责长等待计时；历史残余收口规格已归档至 [20261020-kagari-residual-spec.md](../../.agents/archive/20261020-kagari-residual-spec.md)。
 
 ## 许可与致谢
 

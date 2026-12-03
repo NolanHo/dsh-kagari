@@ -15,10 +15,91 @@
 const LIVE_TAIL_CHARS = 4_000;
 const LIVE_RECENT_TOOLS = 10;
 
+/**
+ * @typedef {object} ToolTrace
+ * @property {string} id
+ * @property {string} name
+ * @property {"running" | "ok" | "error"} status
+ * @property {number} startedAt
+ * @property {number} [finishedAt]
+ */
+
+/**
+ * @typedef {object} TurnState
+ * @property {string} agentId
+ * @property {string} sessionId
+ * @property {number} turnStartedAt
+ * @property {string} phase
+ * @property {number} phaseStartedAt
+ * @property {number} lastActivityAt
+ * @property {string | undefined} lastActivityKind
+ * @property {number} textChars
+ * @property {number} reasoningChars
+ * @property {number} toolCallCount
+ * @property {number} toolErrorCount
+ * @property {number} eventCount
+ * @property {Map<string, ToolTrace>} activeTools
+ * @property {ToolTrace[]} recentTools
+ * @property {string} textTail
+ * @property {string} reasoningTail
+ * @property {string | undefined} lastNote
+ */
+
+/**
+ * @typedef {object} ProgressSnapshot
+ * @property {string} [carrier]
+ * @property {number} turnStartedAt
+ * @property {string} phase
+ * @property {number} phaseStartedAt
+ * @property {number} lastActivityAt
+ * @property {string} [lastActivityKind]
+ * @property {number} textChars
+ * @property {number} reasoningChars
+ * @property {number} toolCallCount
+ * @property {number} toolErrorCount
+ * @property {number} eventCount
+ * @property {ToolTrace[]} recentTools
+ * @property {string} textTail
+ * @property {string} reasoningTail
+ * @property {string} [lastNote]
+ */
+
+/**
+ * @typedef {object} ProgressWatermark
+ * @property {number} turnStartedAt
+ * @property {number} checkedAt
+ * @property {number} textChars
+ * @property {number} reasoningChars
+ * @property {number} toolCallCount
+ * @property {number} toolErrorCount
+ * @property {number} eventCount
+ */
+
+/**
+ * @typedef {object} LiveAgentLike
+ * @property {string} id
+ * @property {string} [status]
+ * @property {{ provider?: string, model?: string }} [options]
+ * @property {{ id?: string }} [adapter]
+ * @property {{ id?: string, header?: { parentSession?: string } }} [session]
+ * @property {() => ProgressSnapshot | undefined} [liveProgress]
+ */
+
+/**
+ * @typedef {object} ProgressContext
+ * @property {{ list?: () => LiveAgentLike[], get?: (id: string) => LiveAgentLike | undefined }} [agents]
+ * @property {(event: string, listener: (...args: any[]) => void) => (() => void) | void} [on]
+ * @property {(fn: () => (() => void) | void, label?: string) => void} [effect]
+ */
+
 /** @type {WeakMap<object, ReturnType<typeof createStore>>} */
 const STORES = new WeakMap();
 
-/** Normalize an agent's carrier label (`native` or `agentport:<adapter>`). */
+/**
+ * Normalize an agent's carrier label (`native` or `agentport:<adapter>`).
+ * @param {LiveAgentLike | undefined} agent
+ * @returns {string}
+ */
 export function carrierOf(agent) {
   if (agent?.options?.provider === "agentport") {
     const adapter = agent.adapter?.id ?? agent.options?.model;
@@ -27,6 +108,11 @@ export function carrierOf(agent) {
   return "native";
 }
 
+/**
+ * @param {LiveAgentLike} agent
+ * @param {number} now
+ * @returns {TurnState}
+ */
 function createTurnState(agent, now) {
   return {
     agentId: agent.id,
@@ -49,12 +135,22 @@ function createTurnState(agent, now) {
   };
 }
 
+/**
+ * @param {TurnState} state
+ * @param {string} nextPhase
+ * @param {number} now
+ */
 function setPhase(state, nextPhase, now) {
   if (state.phase === nextPhase) return;
   state.phase = nextPhase;
   state.phaseStartedAt = now;
 }
 
+/**
+ * @param {string} existing
+ * @param {unknown} delta
+ * @returns {string}
+ */
 function pushTail(existing, delta) {
   if (typeof delta !== "string" || delta === "") return existing;
   const combined = existing + delta;
@@ -64,18 +160,22 @@ function pushTail(existing, delta) {
 }
 
 function createStore() {
-  /** agentId -> mutable native turn state. */
+  /** @type {Map<string, TurnState>} agentId -> mutable native turn state. */
   const liveTurns = new Map();
-  /** `${parentId}\0${childId}` -> last peek watermark. */
+  /** @type {Map<string, ProgressWatermark>} `${parentId}\0${childId}` -> last peek watermark. */
   const watermarks = new Map();
-  /** `${parentId}\0${childId}` -> last manual check/wait timestamp. */
+  /** @type {Map<string, number>} `${parentId}\0${childId}` -> last manual check/wait timestamp. */
   const checkedAt = new Map();
-  /** Contexts already subscribed (avoids duplicate listeners per ctx). */
+  /** @type {WeakSet<object>} Contexts already subscribed (avoids duplicate listeners per ctx). */
   const attached = new WeakSet();
 
   return { liveTurns, watermarks, checkedAt, attached };
 }
 
+/**
+ * @param {ProgressContext | null | undefined} ctx
+ * @returns {ReturnType<typeof createStore>}
+ */
 function storeFor(ctx) {
   const key = ctx?.agents ?? ctx;
   if (key === null || typeof key !== "object") return createStore();
@@ -87,6 +187,10 @@ function storeFor(ctx) {
   return store;
 }
 
+/**
+ * @param {LiveAgentLike | undefined} agent
+ * @returns {agent is LiveAgentLike}
+ */
 function watchedChild(agent) {
   return (
     agent !== undefined &&
@@ -99,7 +203,7 @@ function watchedChild(agent) {
 /**
  * Attach live event listeners once for a context so native turn phases and
  * stream counters stay warm in memory.
- * @param {object} ctx
+ * @param {ProgressContext} ctx
  * @returns {ReturnType<typeof createStore>}
  */
 export function attachChildProgress(ctx) {
@@ -116,13 +220,17 @@ export function attachChildProgress(ctx) {
 
   if (typeof ctx.on !== "function") return store;
 
+  /**
+   * @param {string} label
+   * @param {() => (() => void) | void} fn
+   */
   const register = (label, fn) => {
     if (typeof ctx.effect === "function") ctx.effect(fn, label);
     else fn();
   };
 
   register("kagari-child-progress.status", () =>
-    ctx.on("agent/status", ({ agent, status }) => {
+    ctx.on?.("agent/status", (/** @type {{ agent?: LiveAgentLike, status?: string }} */ { agent, status }) => {
       if (agent === undefined || typeof agent.id !== "string") return;
       if (status !== "running") {
         store.liveTurns.delete(agent.id);
@@ -136,7 +244,7 @@ export function attachChildProgress(ctx) {
   );
 
   register("kagari-child-progress.session-event", () =>
-    ctx.on("session/event", (session, event) => {
+    ctx.on?.("session/event", (/** @type {{ id?: string } | undefined} */ session, /** @type {any} */ event) => {
       if (session === undefined || typeof session.id !== "string" || event === undefined) return;
       const now = Date.now();
       for (const [agentId, state] of store.liveTurns) {
@@ -155,6 +263,7 @@ export function attachChildProgress(ctx) {
           case "tool/call": {
             const callId = String(event.data?.callId ?? `call-${state.toolCallCount + 1}`);
             const toolName = String(event.data?.name ?? "tool");
+            /** @type {ToolTrace} */
             const entry = { id: callId, name: toolName, status: "running", startedAt: now };
             state.activeTools.set(callId, entry);
             state.recentTools.push(entry);
@@ -210,7 +319,7 @@ export function attachChildProgress(ctx) {
   );
 
   register("kagari-child-progress.stream", () =>
-    ctx.on("agent/assistant-stream", (payload) => {
+    ctx.on?.("agent/assistant-stream", (/** @type {any} */ payload) => {
       const agentId = payload?.agent?.id ?? payload?.frame?.sessionId;
       if (typeof agentId !== "string") return;
       const state = store.liveTurns.get(agentId);
@@ -262,8 +371,9 @@ export function attachChildProgress(ctx) {
 /**
  * Read a live child's current phase and progress snapshot (Native or AgentPort).
  * Returns `undefined` when the child is not currently running.
- * @param {object} ctx
+ * @param {ProgressContext} ctx
  * @param {string} childId
+ * @returns {(ProgressSnapshot & { carrier: string }) | undefined}
  */
 export function liveChildProgress(ctx, childId) {
   const store = attachChildProgress(ctx);
@@ -307,7 +417,7 @@ export function liveChildProgress(ctx, childId) {
 /**
  * Record that a parent inspected or waited on a child, resetting its next
  * reminder interval.
- * @param {object} ctx
+ * @param {ProgressContext} ctx
  * @param {string} parentId
  * @param {string} childId
  * @param {number} [at]
@@ -320,7 +430,7 @@ export function markChildChecked(ctx, parentId, childId, at = Date.now()) {
 
 /**
  * Timestamp of the parent's most recent check/wait for this child, or undefined.
- * @param {object} ctx
+ * @param {ProgressContext} ctx
  * @param {string} parentId
  * @param {string} childId
  * @returns {number | undefined}
@@ -333,7 +443,7 @@ export function lastChildCheckedAt(ctx, parentId, childId) {
 /**
  * Compute live progress + exact incremental deltas since the parent's previous
  * check for a running child.
- * @param {object} ctx
+ * @param {ProgressContext} ctx
  * @param {string} parentId
  * @param {string} childId
  * @param {{ tailChars?: number, advanceWatermark?: boolean }} [options]

@@ -16,8 +16,7 @@
     "runtime-packages.json",
     "cordis.patch.yml",
     "client.js",
-    "README.md",
-    "SPEC.md"
+    "README.md"
   ],
   "type": "module",
   "main": "src/index.js",

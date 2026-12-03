@@ -135,7 +135,7 @@ function checkInlinePaths(file, text, allow) {
   // ADRs and debts describe the state at their date; SPECs and changelogs are
   // historical records. The current-state documents are the ones this gate
   // holds to the path rule.
-  if (/\/adrs\//.test(`/${rel}`) || /\/debts\//.test(`/${rel}`)) return;
+  if (/\/(?:adrs|debts|archive)\//.test(`/${rel}`)) return;
   if (/(?:^|\/)(?:SPEC|CHANGELOG|PROVENANCE)\.md$/i.test(rel)) return;
   // Work records are append-only history: they routinely name a transient
   // worktree or a generated artifact, and rewriting a record to satisfy a lint

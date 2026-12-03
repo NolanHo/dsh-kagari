@@ -431,7 +431,7 @@ export function apply(ctx) {
     // 只回状态，不回子代理原文；多目标同时就绪时一次全部返回；超时窗口 10s–10m，
     // 越界直接报错不静默篡改。
     description:
-      "Block until one or more direct children finish their current turn — or new next-step input arrives in your inbox (such as a child's `QUESTION:` / `CONFLICT:` via `send_message`, a settlement notice, or user steering) — then report one status line per ready child. Pass every id or name in `agent` (a string or an array); all targets ready at that moment are returned together. This tool never returns the child's text: the closing message arrives as the settlement notice. `timeout_ms` defaults to 300000 (5m), accepts 10000–600000 (10s–10m), and refuses values outside that range. Not for background jobs (use `job_output` or `job_wait`).",
+      "Block until one or more direct children finish their current turn — or new next-step input arrives in your inbox (such as a child's `QUESTION:` / `CONFLICT:` via `send_message`, a settlement notice, or user steering) — then report one status line per ready child. Pass every id or name in `agent` (a string or an array); all targets ready at that moment are returned together. This tool never returns the child's text: the closing message arrives as the settlement notice. `timeout_ms` defaults to 300000 (5m), accepts 10000–600000 (10s–10m), and refuses values outside that range. Not for background jobs (use `job_output`).",
     parameters: {
       type: "object",
       properties: {

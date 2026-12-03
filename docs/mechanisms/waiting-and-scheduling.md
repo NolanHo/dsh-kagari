@@ -1,17 +1,22 @@
 # 等待与定时
 
-三种时间机制解决不同问题。混用会产生轮询循环或重复通知。
+四种时间/等待机制各管一件事。混用会产生轮询循环或重复通知。
 
-## 等外部状态
+## 等作业输出或条件（`job_output`）
 
-没有通用的「等文件 / 等进程 / 等命令」工具。要等一个外部状态，就把它起成后台作业：
-命令、探针或长时间任务用 `run_in_background: true`，作业完成时通知会来找你。轮询循环
-（`sleep N` + 探针）和重复的后台命令都是错的等待方式。
+不要写 `while ! grep ...; do sleep 10; done` 这类 shell 轮询循环——生产者挂掉时循环毫无感知。要等外部状态或后台任务：
 
-理由：作业有 id、有增量输出、有进度行、有完成通知，也有 `job_kill`；一个独立等待工具
-只能给你「超时」这一个事实，还得自己再写一轮判断。
+- 先把命令、探针或长任务以 `run_in_background: true` 起成后台作业；
+- 3 分钟以内的条件或结算等待，直接调用 `job_output({ job_id, match, regex, timeout_ms })` 或 `job_output({ job_id, wait: true, timeout_ms })`（合法窗口 `1000..180000ms`，默认 `120000ms`）；
+- 命中条件或作业提前结算都会立刻返回并原子推进消费游标，避免重复回放；
+- 超过 3 分钟的作业不必连续阻塞等待：结束当前操作或继续做独立工作，等宿主 completion notice 或 `schedule_*` 唤醒。
 
-## `schedule_*`
+## 等子代理结算（`wait_agent` + `list_agents`）
+
+- `wait_agent` 阻塞等待一个或多个直属子代理结算，合法窗口 `10000..600000ms`（10 秒–10 分钟，默认 `300000ms`），只回状态行不回正文；正文唯一通道是 settlement notice。
+- 运行超过 10 分钟的子代理触发非致死检查提醒后，调用 `list_agents({ agent })` 读取实时三阶段与相比上次检查的增量进展，再决定继续等待、`send_message` 还是 `interrupt_agent`。
+
+## 定时与周期监控（`schedule_*`）
 
 按时间或周期投递指令的 durable 机制：
 
@@ -20,32 +25,30 @@
 - 可以投递到已有 Session、复用的新 Session，或每次新建 Session；
 - recurring delivery 最小间隔 60 秒。
 
-Schedule 会产生真实的未来 turn，必须写停止条件；否则目标消失后仍会继续检查。
+Schedule 会产生真实的未来 turn，必须写明停止条件并在完成后暂停或删除。
 
 ## Watchdog
 
 异常和遗忘检测，不是通用 scheduler：
 
-- job stall/overdue/attention；
-- parent turn 结束后 child 仍在运行；
-- 长 child 的低频 progress；
-- job/subagent policy 受 10 分钟通知间隔约束。
+- `watchdog:job`：后台作业 180 秒 silent / 10 分钟 deadline / uncollected 提醒；
+- `watchdog:stalled`：子代理 `llm-wait` / `tool:*` 10 分钟非致死巡检提醒、`llm-stream` 3 分钟冻结取消。
 
 ## 选择表
 
-| 需求                       | 使用                                     |
-| -------------------------- | ---------------------------------------- |
-| 等待文件/进程/状态         | 起成后台作业，等 completion notice       |
-| 知道 job 何时结束          | 宿主 completion notice                   |
-| 发现 stalled/遗忘的 job    | `watchdog:job`                           |
-| 等待 child settlement      | `wait_agent`                             |
-| 提醒 parent child 还在运行 | `watchdog:subagent`                      |
-| 等待 Team 任务变成 ready   | 不要；任务板不是等待原语                 |
-| 收到 Team 任务更新通知     | 不会；需要动作时用 `send_message`        |
-| 每 5 分钟检查长外部任务    | `schedule_*` monitor                     |
-| 周期性轮询 job             | 不要；用 completion 或 scheduled monitor |
+| 需求                         | 使用                                                        |
+| ---------------------------- | ----------------------------------------------------------- |
+| 等后台命令输出某关键字或结束 | `job_output({ job_id, match / wait, timeout_ms })`（1s–3m） |
+| 知道长后台作业何时结束       | 宿主 completion notice                                      |
+| 发现静默或超期的后台作业     | `watchdog:job`（自动，无需工具调用）                        |
+| 等待子代理结算               | `wait_agent`（10s–10m）或等 settlement notice               |
+| 10 分钟提醒后查看子代理进展  | `list_agents({ agent })`（只读增量进度）                    |
+| 等待 Team 任务变成 ready     | 不要；任务板是协作状态，不是等待原语                        |
+| 收到 Team 任务更新通知       | 不会；需要驱动成员时用 `send_message`                       |
+| 每 5 分钟巡检长外部训练/构建 | `schedule_*` monitor（完成后暂停/删除）                     |
+| 周期性 `sleep` 轮询          | 禁止；改用 `job_output(match)`、completion 或 `schedule_*`  |
 
-Team 任务板是状态，不是 timer。`team_task_update` 不会产生 completion notice，也不会唤醒 owner；任务 ready 也不会启动 child。要等执行结果仍用 `wait_agent`，要驱动另一个成员仍用 `send_message`。
+Team 任务板是状态，不是 timer。`team_task_update` 不会产生 completion notice，也不会唤醒 owner；任务 ready 也不会启动 child。
 
 ## 相关文档
 

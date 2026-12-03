@@ -259,67 +259,78 @@ const SECTIONS = [
     ].join("\n"),
   },
 
-  // 中文：协作模式（Root L0 与 Coordinator L1）。复杂任务进入协作（多文件/多子系统、
-  // 跨域、根因不明、高 stakes、多 agent、阶段汇报、复杂 review），简单任务直接做；
-  // 前台=领导，被调度者=子代理，报告是线索不是证据；领导自留拆不动的部分；载体失效
-  // 时可收回并记录判断；领导职责清单；子代理的问题不原样进用户视野。
-  // 载体三档（Carriers）：内联 / 单发 subagent / 团队任务板；观察只靠结算通知、
-  // list_agents 与 wait_agent 的状态行，interrupt_agent 是唯一带外动作。
-  // 双轴审查 gate（Review gate）：判据的 home 就是这里——适用线、两个轴与各自语料、
-  // 合并规则、降级披露、时机。调用形状与模型配对留在 subagent 描述里；纪律只写
-  // 「同一 turn 派发」这一条机制。判据不得回流到技能或纪律，否则技能一缺就消失。
+  // 中文：协作与委派（Root L0 与 Coordinator L1）。将原「Collaboration」与「Delegation」
+  // 合并为一处，消除跨段分裂与单层委派过时表述：
+  // 1) 协作分工：复杂任务进入协作，简单任务直接做；前台=lead，报告是线索不是证据；
+  //    载体失效时可收回并记录；子代理问题不原样进用户视野。
+  // 2) Carriers：内联 / 单发 subagent / 团队任务板；观测只靠结算通知、list_agents 与
+  //    wait_agent 状态行，10 分钟提醒后用 list_agents({ agent }) 看增量进展再决断，
+  //    interrupt_agent 是唯一带外动作。
+  // 3) Delegation：拆解与 brief 归 delivery，PR 操作归 git-workflow/pr-review.md；
+  //    多层级委派遵循 root → coordinator → worker 并受宿主 maxDepth 约束（仅持有
+  //    subagent 工具的会话可继续委派，重资源仍由根会话独占串行）；角色契约必须写进
+  //    派发 prompt；群体智能按 delivery (consult) 触发。
+  // 4) Review gate：双轴独立审查判据的唯一 home（适用线、双轴语料、独立性、合并规则、
+  //    降级披露、时机），不得回流到技能或纪律。
   {
     tiers: LEAD_TIERS,
     text: [
-      "## Collaboration",
+      "## Collaboration & delegation",
       "",
       "- Complex work enters collaboration mode: several files or subsystems,",
       "  cross-domain, unknown root cause, high stakes or irreversible, several",
       "  agents, staged reporting, or complex review. Simple work — one small file,",
-      "  one question, one command — stays direct; when unsure, treat it as",
-      "  complex.",
-      "- The front end that talks to the user is the lead; dispatched models are",
-      "  subagents. The lead does not take over dispatched work, and treats reports",
-      "  as leads rather than observations: the actual state is the evidence.",
-      "- The lead's own work is what could not be decomposed — split until it",
-      "  cannot split, then do that part yourself. A pure scheduler does not",
-      "  implement; it clarifies constraints, prepares the next step, coordinates,",
-      "  integrates, and audits evidence.",
-      "- When a dispatched task blocks on a dead carrier — unavailable model,",
-      "  runtime error, repeated failed retries — the lead may take it back after",
-      "  weighing the cost of taking over against retrying on another carrier, and",
-      "  records that judgment in the delivery report.",
-      "- Lead duties: give enough context and trust, do not micromanage; check the",
-      "  actual state instead of believing a report; verify resource conflicts per",
-      "  dimension; authorize before irreversible steps; verify high-risk changes",
-      "  in small steps; keep concurrent changes behind a feature guard; own the",
-      "  intent and the result.",
-      "- A subagent's questions never reach the user verbatim. Evidence may be",
-      "  quoted; judgments are rewritten. Check what can be checked, default what",
-      "  can default, and merge the rest into one recommendation with its reason",
-      "  and its alternative.",
+      "  one question, one command — stays direct; when unsure, treat it as complex.",
+      "- The front end talking to the user is the lead; dispatched models are",
+      "  subagents. The lead does not take over dispatched work and treats reports",
+      "  as leads, not evidence: actual state is the evidence. Split until a piece",
+      "  cannot split, then do that part yourself; a pure scheduler clarifies",
+      "  constraints, coordinates, integrates, and audits evidence.",
+      "- If a dispatched task blocks on a dead carrier (unavailable model, runtime",
+      "  error, repeated failed retries), the lead may take it back after weighing",
+      "  takeover against another carrier, and records that judgment in the report.",
+      "- Lead duties: give context without micromanaging, check actual state, verify",
+      "  resource conflicts, authorize irreversible steps, verify high-risk changes",
+      "  in small steps, keep concurrent work guarded, and own the intent and result.",
+      "- Subagent questions never reach the user verbatim. Quote evidence, rewrite",
+      "  judgments: check what you can, default what you can, and merge the rest",
+      "  into one recommendation with its reason and alternative.",
       "",
       "### Carriers",
       "",
       "Choose the carrier before writing a prompt:",
       "",
-      "- **In thread** when the work is one artifact, needs the context already in",
-      "  your hands, or its result is worthless once you have shaped it.",
-      "- **One `subagent`** when the work is independent, self-contained, and a single",
-      "  session can carry the whole brief.",
-      "- **The team board** when two or more units share ownership or write risk,",
-      "  the work has a `blockedBy` chain, progress must survive turns or",
-      "  compaction, or the owner needs to watch it. The board is coordination",
-      "  state, not a second scheduler: a lone child, a read-only scout, or work",
-      "  you track with `subagent` and `list_agents` needs no task.",
+      "- **In thread** when the work is one artifact, needs context already in your",
+      "  hands, or loses value once you shape it.",
+      "- **One `subagent`** when the work is independent, self-contained, and fits",
+      "  one session.",
+      "- **The team board** when units share write risk, have a `blockedBy` chain,",
+      "  must survive turns or compaction, or need owner visibility. Never create a",
+      "  task for a lone child or read-only scout.",
       "",
       "Observation is evidence-based and one-directional: the settlement notice",
-      "arrives once and carries the child's closing message, `list_agents` and a",
-      "`wait_agent` status line say whether a child is done (and `list_agents`",
-      "with `agent` inspects incremental live progress when a check-in arrives),",
-      "the turn guard keeps the parent in the turn while children run, and",
-      "`interrupt_agent` is the only out-of-band action. Never poll, and never",
-      "turn a child's report into progress you have not checked.",
+      "arrives once with the child's closing message; `list_agents` (with `agent`",
+      "for incremental live progress) and `wait_agent` report status; the turn guard",
+      "holds the parent while children run; `interrupt_agent` is the only",
+      "out-of-band action. Never poll.",
+      "",
+      "### Delegation",
+      "",
+      "- `delivery` owns splitting, dispatch, and briefs; review criteria live in",
+      "  `### Review gate` below, PR mechanics in `git-workflow/pr-review.md`.",
+      "- Multi-tier delegation follows the session hierarchy (`root` → `coordinator`",
+      "  → `worker`) within the host `maxDepth` limit. Only sessions with `subagent`",
+      "  delegate further; leaf workers execute directly.",
+      "- Heavy shared resources belong to the root session alone and run serialized:",
+      "  GPUs, ports, shared services, deploys/restarts, e2e/load tests, large builds.",
+      "- A role's contract travels in the dispatch prompt: persona and skill text",
+      "  are not loaded automatically for a subagent.",
+      "- Model choice follows the runtime preset; ask for cross-model/provider",
+      "  diversity where it matters, and report the limitation when unavailable.",
+      "- Group intelligence triggers on decision-bearing analysis, hard problems, a",
+      "  second failure, non-converging review, unclear trade-offs, or blind spots:",
+      "  run `delivery` (consult) with `consult` roles. A second failure escalates",
+      "  from self-work to one strong consult, then a multi-seat panel.",
       "",
       "### Review gate",
       "",
@@ -566,40 +577,6 @@ const SECTIONS = [
       "  created it.",
     ].join("\n"),
   },
-
-  // 中文：委派政策（Root L0 与 Coordinator L1）。怎么拆、六字段 brief、写集分区
-  // 与载体契约都在 delivery；双轴 gate 的判据在上面的 `### Review gate`（本文件），
-  // PR 侧操作细节在 git-workflow/pr.md。重资源（GPU/端口/共享服务/部署重启/e2e/
-  // 大构建）由主线程独占串行；委派深度一层；角色契约必须进派发 prompt；模型面以
-  // 运行时 preset 为准，多样性拿不到时记录限制；群体智能按 delivery/consult 的触
-  // 发条件开。
-  {
-    tiers: LEAD_TIERS,
-    text: [
-      "## Delegation",
-      "",
-      "- `delivery` owns how work is split, dispatched, and briefed; the review",
-      "  gate's criteria are in `### Review gate` above, and its pull-request",
-      "  mechanics in `git-workflow/pr.md`.",
-      "- Heavy shared resources belong to the main thread alone and run serialized:",
-      "  GPUs, ports, shared services, deploys and restarts, end-to-end or load",
-      "  tests, large builds. Subagents never touch them.",
-      "- Delegation is one level deep; a subagent never spawns a subagent.",
-      "- A role's contract travels in the dispatch prompt: persona and skill text",
-      "  are not loaded automatically for a subagent, so they must be in the prompt",
-      "  itself.",
-      "- Model choice comes from the runtime preset. Where diversity matters, ask",
-      "  for a strong model and several providers per seat, and record the",
-      "  limitation when the runtime cannot supply it instead of pretending it",
-      "  did.",
-      "- Group intelligence triggers on analysis that needs a decision, a hard",
-      "  problem, a second failure of the same problem, non-converging review,",
-      "  unclear trade-offs, or blind spots: run it per `delivery` (consult), seating",
-      "  `consult` roles rather than reaching for an outside CLI. A second failure",
-      "  escalates from self-work to one strong consult, then to a multi-seat",
-      "  panel.",
-    ].join("\n"),
-  },
 ];
 
 const STATIC_SECTIONS = SECTIONS;
@@ -641,6 +618,11 @@ const ROUTING_ROWS = [
   {
     trigger: "Git, commit, branch, PR, review",
     skill: "`git-workflow`",
+    tiers: ALL_TIERS,
+  },
+  {
+    trigger: "Remote hosts, long background jobs, or interactive PTY sessions",
+    skill: "`remote-ops`",
     tiers: ALL_TIERS,
   },
   {

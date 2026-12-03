@@ -109,10 +109,10 @@ test("leaves child collection mechanics to the tool descriptions", () => {
   resetWaitByDefault();
   const text = body().replace(/\s+/g, " ");
   assert.doesNotMatch(text, /collect with `wait_agent`/i);
-  assert.match(text, /dispatch them together while you keep working/i);
+  assert.match(text, /dispatch independent work together in the same turn/i);
 });
 
-test("states the independence-first parallelism policy", () => {
+test("states the independence-first dispatch mechanics", () => {
   resetWaitByDefault();
   // The prompt is hard-wrapped; compare against one line of prose.
   const text = body().replace(/\s+/g, " ");
@@ -120,14 +120,12 @@ test("states the independence-first parallelism policy", () => {
   for (const token of ["tdd-tester", "subagent review", "`scout`"]) {
     assert.ok(text.includes(token), `missing independent role: ${token}`);
   }
-  // Two or more pieces of work: delegate both, or keep the high-loss one.
-  assert.match(text, /delegate both/i);
-  assert.match(text, /information loss/i);
-  // One piece of work: fill the waiting time with non-blocking work.
+  // Keep high-context-loss work in thread, fill waits, and never become a relay.
+  assert.match(text, /high context loss/i);
   assert.match(text, /advance research/i);
-  // The lead still works; delegation is not relaying.
   assert.match(text, /never become a relay/i);
-  assert.match(text, /do it yourself/i);
+  // Session reuse prefers send_message over cold spawn.
+  assert.match(text, /prefer `send_message` to an earlier settled child/i);
 });
 
 test("keeps the settlement guarantee and points at the tool contract", () => {
@@ -207,13 +205,7 @@ test("tiers discipline output for root, coordinator, and worker sessions", () =>
   assert.match(worker, /## Background work/);
   assert.match(worker, /## Tool use/);
   assert.match(worker, /Escalate before guessing/);
-  for (const leadOnly of [
-    /## Delegation brief/,
-    /## Complex review/,
-    /## Session reuse/,
-    /## Parallelism/,
-    /## Team coordination/,
-  ]) {
+  for (const leadOnly of [/## Dispatch mechanics/, /## Team coordination/]) {
     assert.doesNotMatch(worker, leadOnly);
     assert.match(coordinator, leadOnly);
     assert.match(root, leadOnly);
@@ -225,5 +217,5 @@ test("tiers discipline output for root, coordinator, and worker sessions", () =>
     toolSet: { view: () => new Map([["bash", {}]]) },
   };
   assert.doesNotMatch(enabled.text(workerContext), /## Team coordination/);
-  assert.doesNotMatch(enabled.text(workerContext), /## Parallelism/);
+  assert.doesNotMatch(enabled.text(workerContext), /## Dispatch mechanics/);
 });
