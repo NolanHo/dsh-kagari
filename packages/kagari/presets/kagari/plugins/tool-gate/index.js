@@ -318,11 +318,14 @@ export function apply(ctx, config = {}) {
     }),
   );
 
-  // Restrict deferred host/MCP tools as soon as an agent is created.
+  // Restrict deferred host/MCP tools and sync step-1 auto-activations (team_task_*, lsp)
+  // right inside serial `agent/created` so step 1 `resolve()` sees the exact initial tool set.
+  // DSH passes `{ agent, source, signal }` as the `agent/created` payload.
   ctx.effect(
     () =>
-      ctx.on("agent/created", (agent) => {
-        initAgent(agent);
+      ctx.on("agent/created", async (payload) => {
+        const agent = payload?.agent ?? payload;
+        await syncAutoActivations(agent, payload?.signal);
       }),
     "kagari-tool-gate.agent-created",
   );
