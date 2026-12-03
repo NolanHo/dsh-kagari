@@ -21,6 +21,7 @@
       "tool-pwsh",
       "tool-fs",
       "tool-fs-search",
+      "kagari-code-structure",
       "tool-jobs",
       "kagari-jobs",
       "skill-filesystem",

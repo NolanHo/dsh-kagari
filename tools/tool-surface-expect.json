@@ -201,6 +201,77 @@
     }
   },
   {
+    "plugin": "kagari-code-structure",
+    "name": "code_structure",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["outline", "search"],
+          "description": "\"outline\" for AST file skeleton / directory Repo Map; \"search\" for read-only AST syntax/kind search."
+        },
+        "path": {
+          "type": "string",
+          "description": "Target file or directory path (relative to workspace or absolute). Defaults to the session workspace root."
+        },
+        "depth": {
+          "type": "integer",
+          "description": "Outline only: directory traversal depth or file nesting depth (1-4, default 2)."
+        },
+        "max_lines": {
+          "type": "integer",
+          "description": "Outline only: maximum output lines (20-400, default 200)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["all", "exports", "functions", "classes", "types"],
+          "description": "Outline only: filter symbol categories (default \"all\")."
+        },
+        "pattern": {
+          "type": "string",
+          "description": "Search only: ast-grep pattern (e.g. \"fetch($URL)\", \"foo($$$ARGS)\"). Mutually exclusive with `node_kind`."
+        },
+        "node_kind": {
+          "type": "string",
+          "description": "Search only: Tree-sitter node kind (e.g. \"function_definition\", \"class_declaration\"). Mutually exclusive with `pattern`."
+        },
+        "language": {
+          "type": "string",
+          "description": "Search only: language alias (ts, tsx, js, py, rs, go, c, cpp, java). Auto-inferred when `path` is a single file."
+        },
+        "max_matches": {
+          "type": "integer",
+          "description": "Search only: max returned hits (1-200, default 50)."
+        }
+      },
+      "required": ["action"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "target", "text"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["outline", "search"]
+        },
+        "target": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "count": {
+          "type": "number"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-spawn",
     "name": "interrupt_agent",
     "parameters": {

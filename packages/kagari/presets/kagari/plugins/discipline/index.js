@@ -166,8 +166,9 @@ const BLOCKS = [
 
   // 中文：工具使用。所有命令、Python/Node 内联脚本（自动命中预装科学计算与绘图
   // 运行时并落 scratch）与远端执行统一走 `bash`：`host` 跑远端主机且自动上传单个
-  // `script`，多文件目录仍显式 rsync；需要交互式终端/REPL 时用 `job_spawn`（本机
-  // 连接 runner 时自动分配 PTY）+ `job_input`；长任务统一 `run_in_background: true`。
+  // `script`，多文件目录仍显式 rsync；代码结构探索遵循 `code_structure`（AST 骨架与
+  // 只读语法检索）→ `grep` → `lsp` → `read`，单文件或批量改写统一走 `edit`/`apply_patch`
+  // 而非 `bash`；需要交互式终端/REPL 时用 `job_spawn` + `job_input`。
   {
     tiers: ALL_TIERS,
     text: () =>
@@ -175,11 +176,15 @@ const BLOCKS = [
         "## Tool use",
         "",
         "- Use dedicated tools and put context in parameters (`workdir`, `host`,",
-        "  `language`/`code`/`script`, `read`/`glob`/`grep`/`edit`); max one pipe per",
-        "  statement. Pass `language` + `code` (or `script`) to `bash` for Python/Node",
-        "  computation/plotting on the pre-installed runtime; pass `host` for remote",
-        "  hosts (single `script` auto-uploads; sync directories with `rsync`). Use",
-        "  `job_spawn` + `job_input` for interactive PTY programs.",
+        "  `language`/`code`/`script`, `read`/`glob`/`grep`/`edit`/`apply_patch`); max",
+        "  one pipe per statement. Explore code via `code_structure` (AST outline/repo",
+        "  map and read-only syntax search) -> `grep` -> `lsp` -> `read`, and perform",
+        "  single or batch edits with `edit`/`apply_patch` (never batch-rewrite source",
+        "  files via `bash`). Pass `language` + `code` (or `script`) to `bash` for",
+        "  Python/Node computation/plotting on the pre-installed runtime; pass `host`",
+        "  for remote hosts (single `script` auto-uploads; sync directories with",
+        "  `rsync`). Use `tool_search` to activate deferred tool groups (`pty`,",
+        "  `schedule`, `workflow`, `recall`, `web-deep`, `mcp:*`) on demand.",
       ].join("\n"),
   },
 
