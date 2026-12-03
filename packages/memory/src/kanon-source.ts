@@ -7,7 +7,7 @@
  * with Mnemon's view projection, retrieval budgets, and Turn Memory Bar UI.
  */
 
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, normalize, posix, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -44,6 +44,9 @@ import {
 const HEALTH_CACHE_TTL_MS = 15_000;
 const ALLOWED_WRITE_ROOTS = new Set(["knowledge", "memory", "worklog"]);
 const FORBIDDEN_WRITE_PREFIXES = ["memory/inbox/", "artifacts/", "vault/", "_archive/", "_shelf/"];
+const WORKLOG_FILE_PATTERN = /(^|\/)worklog\.md$/;
+const WORKLOG_APPEND_ONLY_ERROR =
+  "worklog.md is append-only: keep every existing entry as an unchanged prefix and append new entries.";
 
 export interface KanonSourceConfig {
   readonly endpoint?: string;
@@ -221,7 +224,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             {
               id: "write",
               description:
-                "Write a Markdown document under knowledge/, memory/, or worklog/ with frontmatter validation (never writes to artifacts/ or memory/inbox/).",
+                "Write a Markdown document under knowledge/, memory/, or worklog/ with frontmatter validation (never writes to artifacts/ or memory/inbox/; existing worklog.md files are append-only).",
               capability: "write",
               inputSchema: {
                 type: "object",
@@ -428,7 +431,39 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             throw new Error(`kanon write path escaped docsRoot: "${rawPath}"`);
           }
 
-          const finalText = ensureFrontmatter(rawContent, { title, docType, surface });
+          let existingWorklog: string | undefined;
+          if (WORKLOG_FILE_PATTERN.test(relPath)) {
+            try {
+              existingWorklog = await readFile(absPath, "utf8");
+            } catch (error) {
+              const code =
+                error && typeof error === "object" && "code" in error
+                  ? String((error as { code?: unknown }).code)
+                  : "";
+              if (code !== "ENOENT") throw error;
+            }
+          }
+
+          let finalText: string;
+          if (existingWorklog !== undefined) {
+            if (!rawContent.startsWith(existingWorklog)) {
+              return createMemoryMutationReceipt(
+                view.id,
+                offer.id,
+                runtimeCtx.sourceInstanceKey,
+                undefined,
+                {
+                  path: relPath,
+                  error: WORKLOG_APPEND_ONLY_ERROR,
+                },
+                "failed",
+              );
+            }
+            finalText = rawContent.endsWith("\n") ? rawContent : `${rawContent}\n`;
+          } else {
+            finalText = ensureFrontmatter(rawContent, { title, docType, surface });
+          }
+
           await mkdir(dirname(absPath), { recursive: true });
           const tmpPath = `${absPath}.tmp-${process.pid}-${Date.now()}`;
           await writeFile(tmpPath, finalText, "utf8");

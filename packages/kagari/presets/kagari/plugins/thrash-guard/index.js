@@ -2,12 +2,13 @@
  * `kagari-thrash-guard` — advisory near-repeat & failure-streak loop brake.
  *
  * 中文说明：互补 DSH 原生 `repeat-tool-reminder`（仅抓参数一字不差的重复）：
- * 按 `WeakMap<Agent, ThrashState>` 追踪三类近重复空转，纯提醒不拦截、不改写原始 `tool/result`，
+ * 按 `WeakMap<Agent, ThrashState>` 追踪四类近重复空转，纯提醒不拦截、不改写原始 `tool/result`，
  * 通过 `tools/post-execute` 的 `additionalContexts` 注入简短诊断刹车：
  * 1. 同文件连续改坏（同一文件连续 edit/apply_patch 且穿插命令持续非零退出）；
  * 2. 同命令家族连续失败（如 `pnpm test` / `cargo check` 连续非零退出且错误签名重复）；
- * 3. 连续工具报错（连续 `isError: true` 无进展）。
- * 用户新消息（`agent/pre-step`）或一次成功的验证命令立即清零计数。
+ * 3. 连续工具报错（连续 `isError: true` 无进展）；
+ * 4. 连续非阻塞轮询（反复无 `wait`/`match` 调用 `job_output`、`job_list` 或反复 `list_agents` 检查运行中子代理）。
+ * 用户新消息（`agent/pre-step`）、一次成功的验证命令或任何实质性推进工具立即清零对应计数。
  */
 
 import { commandFamilyOf, isReadOnlyBashCommand } from "../lib/shell-lex.js";
@@ -107,6 +108,10 @@ export function apply(ctx, config = {}) {
     typeof config.toolErrorStreak === "number" && config.toolErrorStreak >= 2
       ? Math.floor(config.toolErrorStreak)
       : DEFAULT_THRESHOLD;
+  const pollThreshold =
+    typeof config.pollStreak === "number" && config.pollStreak >= 2
+      ? Math.floor(config.pollStreak)
+      : DEFAULT_THRESHOLD;
 
   /** @type {WeakMap<object, any>} */
   const states = new WeakMap();
@@ -123,10 +128,54 @@ export function apply(ctx, config = {}) {
         cmdFailCount: 0,
         cmdLastSig: "",
         toolErrorCount: 0,
+        /** @type {Map<string, number>} poll target -> consecutive non-blocking polls */
+        pollCounts: new Map(),
       };
       states.set(agent, s);
     }
     return s;
+  }
+
+  /**
+   * Classify a non-error tool call as a non-blocking status poll (`kind` + `key`),
+   * or `undefined` if it is substantive/blocking work that resets poll streaks.
+   * @param {any} exec
+   * @param {any} result
+   * @returns {{ key: string, kind: "job" | "agent", label: string } | undefined}
+   */
+  function classifyPoll(exec, result) {
+    if (result?.isError === true) return undefined;
+    if (exec.name === "job_output") {
+      const blocking =
+        exec.arguments?.wait === true ||
+        (typeof exec.arguments?.match === "string" && exec.arguments.match !== "");
+      if (blocking) return undefined;
+      const status = result?.value?.job?.status;
+      if (status !== "running" && status !== "stopping") return undefined;
+      const jobId =
+        typeof exec.arguments?.job_id === "string" && exec.arguments.job_id !== ""
+          ? exec.arguments.job_id
+          : (result?.value?.job?.id ?? "job");
+      return { key: `job_output:${jobId}`, kind: "job", label: `job_output(${jobId})` };
+    }
+    if (exec.name === "job_list") {
+      const rows = Array.isArray(result?.value) ? result.value : [];
+      const hasLive = rows.some((row) => row?.status === "running" || row?.status === "stopping");
+      if (!hasLive) return undefined;
+      return { key: "job_list", kind: "job", label: "job_list" };
+    }
+    if (exec.name === "list_agents") {
+      const target = typeof exec.arguments?.agent === "string" ? exec.arguments.agent.trim() : "";
+      if (target !== "") {
+        if (result?.value?.status !== "running") return undefined;
+        const id = typeof result?.value?.id === "string" ? result.value.id : target;
+        return { key: `list_agents:${id}`, kind: "agent", label: `list_agents(${target})` };
+      }
+      const rows = Array.isArray(result?.value) ? result.value : [];
+      if (!rows.some((row) => row?.status === "running")) return undefined;
+      return { key: "list_agents:roster", kind: "agent", label: "list_agents" };
+    }
+    return undefined;
   }
 
   function shouldRemind(count, threshold) {
@@ -231,6 +280,25 @@ export function apply(ctx, config = {}) {
               state.remindedFiles.clear();
             }
           }
+        }
+
+        // 4. Track consecutive non-blocking status polling loops (`job_output` without
+        // wait/match on a live job, `job_list`, or `list_agents` on live children).
+        const poll = classifyPoll(exec, result);
+        if (poll !== undefined) {
+          const nextCount = (state.pollCounts.get(poll.key) ?? 0) + 1;
+          state.pollCounts.set(poll.key, nextCount);
+          if (shouldRemind(nextCount, pollThreshold)) {
+            const guidance =
+              poll.kind === "job"
+                ? "call `job_output({ job_id, wait: true })` or `job_output({ job_id, match })`, work on an independent step, or end the turn so the completion notice wakes you"
+                : "call `wait_agent` to block event-driven, work on an independent step, or end the turn so the settlement notice wakes you";
+            reminders.push(
+              `[thrash-guard] Polled \`${poll.label}\` ${nextCount} times in a row without waiting or advancing other work. Stop busy-polling — ${guidance}.`,
+            );
+          }
+        } else {
+          state.pollCounts.clear();
         }
 
         if (reminders.length === 0) return decision;

@@ -24,7 +24,9 @@
  * is skipped, and replaying never clears a claim.
  */
 
+import { isMnemonManagedAgent } from "../lib/mnemon.js";
 import { rememberRun } from "../lib/pty-runs.js";
+import { isReviewChild } from "../lib/review-children.js";
 
 export const name = "kagari-shell-adopt";
 
@@ -264,6 +266,7 @@ export function apply(ctx, config = {}) {
   const progress = new Map();
 
   const attempt = async (agent) => {
+    if (agent === undefined || isMnemonManagedAgent(agent) || isReviewChild(agent.id)) return;
     const owner = agent.id;
     let state = progress.get(owner);
     if (state === undefined) {

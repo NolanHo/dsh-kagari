@@ -788,3 +788,47 @@ test("list_agents({ agent }) falls back to durable session tail for settled chil
   assert.equal(info.textTail, "final findings summary");
   assert.match(list.output.render({ agent: "child-done" }, info)[0].text, /final findings summary/);
 });
+
+test("list_agents hides internal mnemon-* background agents in children and descendants scopes", async () => {
+  const h = harness({
+    children: [
+      { id: "child-1", mode: "continuable", label: "worker" },
+      { id: "mnemon-run-v1-abc", mode: "continuable", label: "worker" },
+    ],
+    descendants: [
+      { id: "child-1", mode: "continuable", label: "worker", parentId: "parent-1", depth: 1 },
+      {
+        id: "mnemon-run-v1-abc",
+        mode: "continuable",
+        label: "worker",
+        parentId: "parent-1",
+        depth: 1,
+      },
+      {
+        id: "internal-grandchild",
+        mode: "continuable",
+        label: "worker",
+        parentId: "mnemon-run-v1-abc",
+        depth: 2,
+      },
+    ],
+    agents: {
+      get: (id) =>
+        id === "child-1" || id === "mnemon-run-v1-abc" ? { status: "running" } : undefined,
+    },
+  });
+  const list = h.tools.get("list_agents");
+  const children = await list.execute({}, exec());
+  assert.deepEqual(
+    children.map((row) => row.id),
+    ["child-1"],
+  );
+  const descendants = await list.execute({ scope: "descendants" }, exec());
+  assert.deepEqual(
+    descendants.map((row) => row.id),
+    ["child-1"],
+  );
+  // Label resolution in send_message also ignores mnemon-* so "worker" stays unambiguous.
+  await h.tools.get("send_message").execute({ agent: "worker", message: "status?" }, exec());
+  assert.equal(h.getSent().id, "child-1");
+});

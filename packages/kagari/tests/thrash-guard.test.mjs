@@ -140,3 +140,54 @@ test("thrash-guard ignores read-only git/ls inspection commands and groups piped
   assert.match(texts, /pnpm test.*failed 3 times/);
   assert.match(texts, /src\/broken\.ts.*edited 3 times without a passing check/);
 });
+
+test("thrash-guard detects repeated non-blocking job_output and list_agents polling loops", async () => {
+  const h = makeHarness({ pollStreak: 3 });
+  const agent = { id: "a5" };
+
+  const pollJob = (jobId, extraArgs = {}, status = "running") =>
+    h.post(
+      { name: "job_output", arguments: { job_id: jobId, ...extraArgs }, agent },
+      { isError: false, value: { job: { id: jobId, status }, text: "" } },
+    );
+
+  // Reading three different running jobs once each is not a polling loop.
+  assert.equal((await pollJob("j1")).additionalContexts, undefined);
+  assert.equal((await pollJob("j2")).additionalContexts, undefined);
+  assert.equal((await pollJob("j3")).additionalContexts, undefined);
+
+  // Polling the same running job 3 times without wait/match triggers the advisory brake.
+  assert.equal((await pollJob("j1")).additionalContexts, undefined);
+  const thirdJobPoll = await pollJob("j1");
+  assert.equal(thirdJobPoll.additionalContexts?.length, 1);
+  assert.match(
+    thirdJobPoll.additionalContexts[0].content[0].text,
+    /Polled `job_output\(j1\)` 3 times.*wait: true/,
+  );
+
+  // Blocking wait resets the poll streak.
+  assert.equal((await pollJob("j1", { wait: true })).additionalContexts, undefined);
+  assert.equal((await pollJob("j1")).additionalContexts, undefined);
+
+  // Repeated list_agents while a child is running triggers agent-wait guidance.
+  const pollRoster = () =>
+    h.post(
+      { name: "list_agents", arguments: {}, agent },
+      { isError: false, value: [{ kind: "child", id: "c1", status: "running" }] },
+    );
+  assert.equal((await pollRoster()).additionalContexts, undefined);
+  assert.equal((await pollRoster()).additionalContexts, undefined);
+  const thirdRoster = await pollRoster();
+  assert.equal(thirdRoster.additionalContexts?.length, 1);
+  assert.match(
+    thirdRoster.additionalContexts[0].content[0].text,
+    /Polled `list_agents` 3 times.*wait_agent/,
+  );
+
+  // Substantive tool call clears poll streaks.
+  await h.post(
+    { name: "read", arguments: { file_path: "README.md" }, agent },
+    { isError: false, content: [{ type: "text", text: "ok" }] },
+  );
+  assert.equal((await pollRoster()).additionalContexts, undefined);
+});
