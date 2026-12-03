@@ -63,10 +63,100 @@ export function mergeRows(rows, overrides) {
 }
 
 /**
+ * Apply optional host-level deployment overrides onto the portable preset rows.
+ *
+ * Keeps `agent.cordis.yml` free of deployment-specific gateways, model routes,
+ * interpreter paths, or personal roles while allowing a profile's `- id: kagari`
+ * row to layer them cleanly without forking the preset.
+ * @param {Array<object>} rows - resolved plugin rows.
+ * @param {object} [config] - optional host-level bundle config.
+ * @returns {Array<object>}
+ */
+export function applyDeploymentConfig(rows, config = {}) {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return rows;
+  return rows.map((row) => {
+    if (row.id === "persona" && config.persona && typeof config.persona === "object") {
+      const basePrefix = typeof row.config?.prefix === "string" ? row.config.prefix : "";
+      const prefix =
+        typeof config.persona.prefix === "string"
+          ? config.persona.prefix
+          : typeof config.persona.appendPrefix === "string" &&
+              config.persona.appendPrefix.trim() !== ""
+            ? `${basePrefix}\n${config.persona.appendPrefix.trim()}`
+            : basePrefix;
+      return { ...row, config: { ...row.config, prefix } };
+    }
+    if (row.id === "kagari-spawn" && config.spawn && typeof config.spawn === "object") {
+      const base = row.config ?? {};
+      const next = { ...base };
+      for (const key of [
+        "maxDepth",
+        "defaultProvider",
+        "defaultModel",
+        "defaultReasoningEffort",
+        "providerPreference",
+        "allowNative",
+        "rolesRoot",
+      ]) {
+        if (config.spawn[key] !== undefined) next[key] = config.spawn[key];
+      }
+      if (config.spawn.delegation && typeof config.spawn.delegation === "object") {
+        next.delegation = { ...base.delegation, ...config.spawn.delegation };
+      }
+      if (config.spawn.modelRoutes && typeof config.spawn.modelRoutes === "object") {
+        next.modelRoutes = { ...base.modelRoutes, ...config.spawn.modelRoutes };
+      }
+      if (config.spawn.roles && typeof config.spawn.roles === "object") {
+        const mergedRoles = { ...base.roles };
+        for (const [roleId, roleOverride] of Object.entries(config.spawn.roles)) {
+          if (roleOverride === null || roleOverride === false) {
+            delete mergedRoles[roleId];
+          } else if (roleOverride && typeof roleOverride === "object") {
+            const existing = mergedRoles[roleId];
+            mergedRoles[roleId] =
+              existing && typeof existing === "object"
+                ? { ...existing, ...roleOverride }
+                : { ...roleOverride };
+          }
+        }
+        next.roles = mergedRoles;
+      }
+      return { ...row, config: next };
+    }
+    if (row.id === "kagari-bash" && config.bash && typeof config.bash === "object") {
+      return {
+        ...row,
+        config: {
+          ...row.config,
+          ...config.bash,
+          ...(config.bash.interpreters && typeof config.bash.interpreters === "object"
+            ? {
+                interpreters: {
+                  ...row.config?.interpreters,
+                  ...config.bash.interpreters,
+                },
+              }
+            : {}),
+        },
+      };
+    }
+    if (
+      row.id === "office-skills" &&
+      config.officeSkills &&
+      typeof config.officeSkills === "object"
+    ) {
+      return { ...row, config: { ...row.config, ...config.officeSkills } };
+    }
+    return row;
+  });
+}
+
+/**
  * Load the kagari preset definition from its YAML sources.
+ * @param {object} [config] - optional host-level bundle overrides.
  * @returns the definition registered with the host `agentPresets` service.
  */
-export function loadPreset() {
+export function loadPreset(config = {}) {
   const meta = readYaml("preset.yml");
   const plugins = readYaml("agent.cordis.yml");
   if (!Array.isArray(plugins)) throw new Error("kagari: agent.cordis.yml must be a plugin list");
@@ -75,7 +165,7 @@ export function loadPreset() {
     name: typeof meta?.name === "string" ? meta.name : "篝火模式",
     description: typeof meta?.description === "string" ? meta.description : undefined,
     order: Number.isSafeInteger(meta?.order) ? meta.order : 12,
-    plugins: resolveLocalNames(plugins),
+    plugins: applyDeploymentConfig(resolveLocalNames(plugins), config),
   };
 }
 
@@ -86,10 +176,11 @@ export function loadPreset() {
  * which is the only way to compare "one tool call per action" against "one
  * program per action" without maintaining a second copy of the composition.
  * It is registered alongside — never instead — so a session opts in per preset.
+ * @param {object} [config] - optional host-level bundle overrides.
  * @returns {Array<object>} every definition this bundle registers.
  */
-export function loadPresets() {
-  const base = loadPreset();
+export function loadPresets(config = {}) {
+  const base = loadPreset(config);
   const overrides = readYaml("ptc.yml");
   if (!Array.isArray(overrides)) throw new Error("kagari: ptc.yml must be a plugin list");
   const variantMeta = readYaml("ptc-preset.yml");

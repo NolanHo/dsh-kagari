@@ -143,12 +143,19 @@ fn main() -> std::io::Result<()> {
                 }
             };
             let dashboard_store = store.clone();
-            if let (Some(store), Some(sup)) = (store.as_ref(), config.sup.as_ref()) {
-                reconcile::reconcile(store, sup)
-                    .await
-                    .map_err(std::io::Error::other)?;
+            config.store = store.clone();
+            // Run startup reconciliation in the background so an unreachable
+            // remote host cannot delay binding `control.sock` and serving local
+            // or healthy remote commands.
+            if let (Some(reconcile_store), Some(reconcile_sup)) =
+                (store.clone(), config.sup.clone())
+            {
+                tokio::spawn(async move {
+                    if let Err(error) = reconcile::reconcile(reconcile_store, reconcile_sup).await {
+                        eprintln!("sup reconcile: {error}");
+                    }
+                });
             }
-            config.store = store;
             eprintln!(
                 "dsh-shellout-runner {} listening on {}",
                 env!("CARGO_PKG_VERSION"),

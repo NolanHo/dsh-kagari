@@ -44,20 +44,17 @@ function shippedRoles() {
 test("loads the shipped role registry from the bundle", () => {
   const { spawn, roles } = shippedRoles();
   assert.equal(spawn.config.rolesRoot, "roles", "role text ships inside the preset");
-  assert.equal(roles.size, 9);
+  assert.equal(roles.size, 8);
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id);
   const reviewer = roles.get("reviewer");
   assert.equal(reviewer.channel, "appendSystem");
   assert.equal(roles.has("reviewer_claude"), false);
-
-  assert.match(reviewer.description, /gpt-6.1-sol/);
-  assert.match(reviewer.description, /两塔并行/);
+  assert.match(reviewer.description, /契约与正确性/);
 
   const consult = roles.get("consult");
   assert.equal(consult.channel, "appendSystem");
   assert.equal(consult.allowedModels, undefined);
-  assert.match(consult.description, /gpt-6.1-sol/);
-  assert.match(consult.description, /两塔并行/);
+  assert.match(consult.description, /专家顾问/);
   assert.match(consult.prompt, /只读/);
   assert.match(consult.prompt, /证据/);
 
@@ -71,14 +68,16 @@ test("loads the shipped role registry from the bundle", () => {
   );
 });
 
-test("the bundle carries every role source and no sibling reference", () => {
+test("the bundle carries every role source and no deployment hardcoding", () => {
   const { roles } = shippedRoles();
-  // The composition is the other place a sibling path could creep back in.
   const composition = readFileSync(
     new URL("../presets/kagari/agent.cordis.yml", import.meta.url),
     "utf8",
   );
   assert.doesNotMatch(composition, /nolanho-harness/, "the composition names the sibling");
+  assert.doesNotMatch(composition, /\bmagpie\b/, "the composition hardcodes a private gateway");
+  assert.doesNotMatch(composition, /\/root\/code/, "the composition hardcodes a local workspace");
+  assert.doesNotMatch(composition, /\/root\/\.dsh\/lark-agent/, "the composition hardcodes lark");
   const shipped = readdirSync(ROLES_DIR, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
@@ -86,7 +85,6 @@ test("the bundle carries every role source and no sibling reference", () => {
   assert.deepEqual(shipped, [
     "code-quality-reviewer",
     "implementer",
-    "lark",
     "researcher",
     "reviewer",
     "roundtable",
@@ -98,10 +96,44 @@ test("the bundle carries every role source and no sibling reference", () => {
     assert.ok(text.trim().length > 500, `${name} carries a usable persona`);
     assert.doesNotMatch(text, /nolanho-harness/, `${name} names the sibling repository`);
   }
-  // The registry's own text is the shipped file, not a copy that could drift.
   for (const name of shipped) {
     const file = readFileSync(new URL(`${name}/PERSONA.md`, ROLES_DIR), "utf8").trim();
     assert.equal(roles.get(name).prompt, file, `${name} renders the shipped file`);
+  }
+});
+
+test("bundle config overlays deployment routes, roles, persona note, and interpreters", async () => {
+  const { loadPresets } = await import("../src/preset.js");
+  const [base, ptc] = loadPresets({
+    persona: { appendPrefix: "Model dispatch: default reviewer to gpt-6.1-sol." },
+    spawn: {
+      defaultProvider: "gateway",
+      defaultModel: "group/fast",
+      modelRoutes: { "group/strong": { provider: "gateway-alt", reasoningEffort: "high" } },
+      roles: {
+        researcher: { cwd: "/srv/code" },
+        ops: { prompt: "You run ops.", channel: "system", description: "Ops role" },
+        roundtable: false,
+      },
+    },
+    bash: { interpreters: { python: "/opt/venv/bin/python" } },
+    officeSkills: { assets: "/opt/dsh/office/assets" },
+  });
+  for (const def of [base, ptc]) {
+    const persona = def.plugins.find((row) => row.id === "persona");
+    assert.match(persona.config.prefix, /Model dispatch: default reviewer to gpt-6\.1-sol\./);
+    const spawn = def.plugins.find((row) => row.id === "kagari-spawn");
+    assert.equal(spawn.config.defaultProvider, "gateway");
+    assert.equal(spawn.config.defaultModel, "group/fast");
+    assert.equal(spawn.config.modelRoutes["group/strong"].provider, "gateway-alt");
+    assert.equal(spawn.config.roles.researcher.cwd, "/srv/code");
+    assert.equal(spawn.config.roles.researcher.source, "researcher");
+    assert.equal(spawn.config.roles.ops.prompt, "You run ops.");
+    assert.equal(spawn.config.roles.roundtable, undefined);
+    const bash = def.plugins.find((row) => row.id === "kagari-bash");
+    assert.equal(bash.config.interpreters.python, "/opt/venv/bin/python");
+    const office = def.plugins.find((row) => row.id === "office-skills");
+    assert.equal(office.config.assets, "/opt/dsh/office/assets");
   }
 });
 

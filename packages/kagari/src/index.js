@@ -16,6 +16,6 @@ export const inject = ["agentPresets"];
  * once.
  * @param ctx - host context carrying the agent-preset registry.
  */
-export async function* apply(ctx) {
-  for (const definition of loadPresets()) yield await ctx.agentPresets.register(definition);
+export async function* apply(ctx, config = {}) {
+  for (const definition of loadPresets(config)) yield await ctx.agentPresets.register(definition);
 }

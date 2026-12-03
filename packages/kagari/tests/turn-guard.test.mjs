@@ -226,3 +226,40 @@ test("the notice caps the names it lists but keeps the count", () => {
   assert.match(text, /- child-1/);
   assert.doesNotMatch(text, /- child-2/);
 });
+
+test("guard notice surfaces live phase (Native and AgentPort) and list_agents inspection hint", async () => {
+  const now = Date.now();
+  const h = harness({
+    children: [child("child-ext", { name: "codex-worker", label: "impl" })],
+    live: {
+      "child-ext": {
+        id: "child-ext",
+        status: "running",
+        options: { provider: "agentport", model: "codex" },
+        liveProgress: () => ({
+          turnStartedAt: now - 90_000,
+          phase: "tool:bash",
+          phaseStartedAt: now - 18_000,
+          lastActivityAt: now - 5_000,
+          textChars: 0,
+          reasoningChars: 0,
+          toolCallCount: 2,
+          toolErrorCount: 0,
+          eventCount: 5,
+          recentTools: [],
+          textTail: "",
+          reasoningTail: "",
+        }),
+      },
+    },
+  });
+  recordChildStarted(h.ctx.agents, parent.id, "child-ext", now - 90_000);
+  await h.stop(1);
+  assert.equal(h.steered.length, 1);
+  const text = h.steered[0].content[0].text;
+  assert.match(
+    text,
+    /- codex-worker \(child-ext\) impl · running 1m30s · phase: tool:bash \(1[89]s\)/,
+  );
+  assert.match(text, /list_agents\(\{ agent: "codex-worker" \}\)/);
+});

@@ -467,13 +467,14 @@ const SECTIONS = [
     ].join("\n"),
   },
 
-  // 中文：Shell 与进程。非交互式运行；超过几行的逻辑或需要跑 Python/Node 代码时，
-  // 用 bash 的 language + code（或 script 文件），这样会走已配置好的预装解释器并
-  // 在 scratch 落盘留痕，而不是脆弱的内联 bash -c；但这只管「命令算什么」，不管
-  // 「文件怎么被改」：改文件的载体是编辑工具，不是脚本；认证/确认提示用工具的非
-  // 交互参数，不用 yes | 盲接受；禁止不可见的等待（长 sleep 与结果读取串在一条命
-  // 令里）；不遗留本机后台进程；搜索范围限定已知目录，排除 .git/node_modules/构
-  // 建产物。
+  // 中文：Shell 与进程。非交互式运行；超过几行的逻辑、科学计算/符号数学/数据分析/
+  // 图表绘制（支持中文字体无乱码出图与 PDF/Office/图像处理），或任何 Python/Node
+  // 代码，优先走 bash 的 language + code（或 script 文件），直接命中预装科学计算与
+  // 绘图环境并在 scratch 落盘留痕，不要手算或拼脆弱的 inline bash -c；但这只管
+  // 「命令算什么」，不管「文件怎么被改」：改文件的载体是编辑工具，不是脚本；认证/
+  // 确认提示用工具的非交互参数，不用 yes | 盲接受；禁止不可见的等待（长 sleep 与结
+  // 果读取串在一条命令里）；不遗留本机后台进程；搜索范围限定已知目录，排除
+  // .git/node_modules/构建产物。
   {
     tiers: ALL_TIERS,
     text: [
@@ -481,12 +482,11 @@ const SECTIONS = [
       "",
       "- Run non-interactive commands; never start an editor, REPL, watcher, or",
       "  pager that needs a human at the terminal.",
-      "- Code over shell: anything longer than a few lines, or any Python or Node",
-      "  logic, runs through `bash` with `language` and `code` (or a `script` file)",
-      "  so it uses the configured runtime with its installed packages and keeps a",
-      "  reproducible scratch copy on disk instead of a long inline `bash -c`. This",
-      "  governs what a command computes, never how a file gets edited: editing a",
-      "  file is the editing tools' business, not a script's.",
+      "- Code over shell: multi-line logic, scientific/symbolic math, data",
+      "  analysis, plotting (CJK-ready), or document/image processing runs via",
+      "  `bash` with `language` and `code` (or `script`), using the pre-installed",
+      "  Python/Node runtimes with a scratch copy on disk instead of hand math or",
+      "  long `bash -c`. This governs computation, never how a file gets edited.",
       "- Answer confirmation and authentication prompts with the tool's",
       "  non-interactive flags; never blind-accept an unknown or destructive",
       "  prompt with `yes |`.",

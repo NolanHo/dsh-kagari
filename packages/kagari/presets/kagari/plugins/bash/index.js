@@ -13,7 +13,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -98,10 +98,30 @@ function safeSegment(value) {
   return String(value).replaceAll(/[^A-Za-z0-9._-]/g, "_");
 }
 
+/** Resolve DSH home from an explicit env object without leaking host HOME into isolated tests. */
+function dshHomeFromEnv(env) {
+  if (typeof env?.DSH_HOME === "string" && env.DSH_HOME !== "") return env.DSH_HOME;
+  if (typeof env?.HOME === "string" && env.HOME !== "") return join(env.HOME, ".dsh");
+  return undefined;
+}
+
+/** True when `path` exists and is executable by the current process. */
+function isExecutable(path) {
+  try {
+    accessSync(path, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve the configured interpreter argv for `python` or `node`.
- * Precedence: plugin `config.interpreters[language]` > `KAGARI_PYTHON_BIN` /
- * `KAGARI_NODE_BIN` > `"python3"` / `"node"`.
+ * Precedence:
+ * 1. plugin `config.interpreters[language]`
+ * 2. `KAGARI_PYTHON_BIN` / `KAGARI_NODE_BIN`
+ * 3. `<DSH_HOME>/runtime/python/bin/python` or `<DSH_HOME>/runtime/node/bin/node` (if executable)
+ * 4. `"python3"` / `"node"`
  * @param {"python" | "node"} language
  * @param {{ interpreters?: { python?: string | string[], node?: string | string[] } }} [config]
  * @param {NodeJS.ProcessEnv} [env]
@@ -120,6 +140,14 @@ export function resolveInterpreter(language, config = {}, env = process.env) {
   const fromEnv = env?.[envKey];
   if (typeof fromEnv === "string" && fromEnv.trim() !== "") {
     return [fromEnv.trim()];
+  }
+  const home = dshHomeFromEnv(env);
+  if (home !== undefined) {
+    const bundled =
+      language === "python"
+        ? join(home, "runtime", "python", "bin", "python")
+        : join(home, "runtime", "node", "bin", "node");
+    if (isExecutable(bundled)) return [bundled];
   }
   return [language === "python" ? "python3" : "node"];
 }

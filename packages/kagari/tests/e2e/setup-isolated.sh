@@ -121,7 +121,13 @@ JS2
 YAML
 
   say "home: seed one workspace so the composer opens without a directory dialog"
-  mkdir -p "$HOME_DIR/storages" "$ROOT/work"
+  mkdir -p "$HOME_DIR/storages" "$HOME_DIR/scratch" "$ROOT/work"
+  if [ -d "/root/.dsh/runtime" ] && [ ! -e "$HOME_DIR/runtime" ]; then
+    ln -sfn "/root/.dsh/runtime" "$HOME_DIR/runtime"
+    if [ -d "/root/.dsh/runtime/node/node_modules" ]; then
+      ln -sfn "/root/.dsh/runtime/node/node_modules" "$HOME_DIR/scratch/node_modules"
+    fi
+  fi
   node - "$HOME_DIR/storages/workspace.json" "$ROOT/work" <<'JS'
 const fs = require('node:fs')
 const [, , dst, workDir] = process.argv
@@ -275,7 +281,9 @@ cmd_fixture() {
   # A copy of the preset bundle whose watchdog windows fit a test run. Everything
   # else is the shipped file; the node_modules symlink keeps dependency
   # resolution in the real package (pnpm links are relative to the workspace).
-  local src="${DSH_SRC_KAGARI:-/data/user/nolanho/code/dsh-kagari/packages/kagari}"
+  local script_pkg
+  script_pkg="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  local src="${DSH_SRC_KAGARI:-$script_pkg}"
   local dst="$ROOT/fixture/kagari"
   [ -d "$src" ] || die "source package missing: $src"
   rm -rf "$dst"
@@ -290,7 +298,8 @@ path = sys.argv[1]
 text = open(path, encoding='utf8').read()
 for old, new in (("quietMs: 180000", "quietMs: 15000"),
                  ("deadlineMs: 600000", "deadlineMs: 40000"),
-                 ("stallMs: 900000", "stallMs: 20000"),
+                 ("remindEveryMs: 600000", "remindEveryMs: 20000"),
+                 ("streamStallMs: 180000", "streamStallMs: 15000"),
                  ("escalateMs: 60000", "escalateMs: 5000")):
     if old not in text:
         raise SystemExit(f"fixture: missing {old}")
