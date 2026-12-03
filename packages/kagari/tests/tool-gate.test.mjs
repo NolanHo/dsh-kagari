@@ -267,6 +267,66 @@ test("tool-gate restricts late-registered MCP tools on tools/change and trims L2
   assert.equal(workerDenied.has("mcp__late__op"), false);
 });
 
+test("tool-gate trims dsh-mnemon surface to 2 core read tools, defers writes, and hides redundant tools", async () => {
+  const h = makeHarness({
+    globalTools: [
+      "read",
+      "mnemon_recall",
+      "kanon_search",
+      "mnemon_view_action",
+      "mnemon_remember",
+      "mnemon_runtime_memory",
+      "mnemon_view_route",
+      "mnemon_related",
+      "mnemon_memory_bodies",
+      "mnemon_status",
+      "mnemon_link",
+      "mnemon_forget",
+      "mnemon_memory_body_create",
+      "mnemon_memory_body_update",
+      "mnemon_memory_body_merge",
+    ],
+  });
+  applyToolGate(h.ctx);
+  const { agent, denied } = h.makeAgent("root-mem");
+  await h.emit("agent/created", { agent, source: "user" });
+
+  // Exactly 2 core read tools stay exposed on step 1.
+  assert.equal(denied.has("mnemon_recall"), false);
+  assert.equal(denied.has("kanon_search"), false);
+
+  // Write tools start deferred in tool_search("memory").
+  assert.equal(denied.has("mnemon_view_action"), true);
+  assert.equal(denied.has("mnemon_remember"), true);
+  assert.equal(denied.has("mnemon_runtime_memory"), true);
+
+  // Redundant/management tools stay hidden from main dialogue and absent from tool_search catalog.
+  assert.equal(denied.has("mnemon_view_route"), true);
+  assert.equal(denied.has("mnemon_memory_body_create"), true);
+  assert.equal(denied.has("mnemon_status"), true);
+
+  const searchTool = h.registered.get("tool_search").def;
+  const listed = await searchTool.execute({ query: "*" }, { agent });
+  const memGroup = listed.groups.find((g) => g.id === "memory");
+  assert.ok(memGroup);
+  assert.deepEqual(memGroup.tools, [
+    "mnemon_view_action",
+    "mnemon_remember",
+    "mnemon_runtime_memory",
+  ]);
+
+  // Activating `memory` unlocks only the 3 explicit write tools; redundant tools stay hidden.
+  const act = await searchTool.execute({ query: "memory" }, { agent });
+  assert.deepEqual(act.activated, [
+    "mnemon_view_action",
+    "mnemon_remember",
+    "mnemon_runtime_memory",
+  ]);
+  assert.equal(denied.has("mnemon_remember"), false);
+  assert.equal(denied.has("mnemon_memory_body_create"), true);
+  assert.equal(denied.has("mnemon_view_route"), true);
+});
+
 test("job_bypass, job_input, and skill_index wire conditional activation and concurrency flags", async () => {
   const registered = new Map();
   const baseCtx = {

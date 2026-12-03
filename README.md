@@ -7,6 +7,7 @@ kagari 调度 preset、AgentPort 和个人 DSH 扩展包的私有 pnpm workspace
 | Family            | 目录                                                 | 包                                                                 |
 | ----------------- | ---------------------------------------------------- | ------------------------------------------------------------------ |
 | KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)       | `dsh-kagari`                                                       |
+| Layered memory    | [`packages/memory`](packages/memory/README.md)       | `dsh-kagari-memory`                                                |
 | Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                                    |
 | Search backends   | `packages/web/search`                                | `dsh-web-search`                                                   |
 | Inbox             | `packages/hub/*`                                     | `dsh-hub`, `dsh-hub-github`                                        |
