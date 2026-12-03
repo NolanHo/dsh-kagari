@@ -1,15 +1,15 @@
 # dsh-kagari-memory
 
-`dsh-kagari` 体系的一键分层记忆包：裁剪 `dsh-mnemon`（去掉冗余的 `documents` 与 8 个云 Provider，仅保留本地 `runtime` + `mnemon-native` + `skills` 自进化 + `light-context`），并把 Kanon（`/root/docs`：`canon/` + `memory/`）以 `role: "narrative"` 接入其三层视图与回合记忆栏。
+`dsh-kagari` 体系的一键分层记忆包：裁剪 `dsh-mnemon`（去掉冗余的 `documents` 与 8 个云 Provider，仅保留本地 `runtime` + `mnemon-native` + `skills` 自进化 + `light-context`），并把 Kanon（`/root/docs`：`knowledge/` + `memory/` + `worklog/`）以 `role: "narrative"` 接入其三层视图与回合记忆栏。
 
 ## 四层职责
 
-| 层级              | 承载组件                                                | 读写机制                                                                          |
-| ----------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| L1 工作记忆与画像 | `dsh-mnemon-source-runtime`（`USER.md` + `MEMORY.md`）  | `snapshotRefresh: session-start` 保 KV-Cache，`light-context` 压薄上限            |
-| L2 跨会话碎记忆   | `dsh-mnemon-source-memory-spaces`（仅 `mnemon-native`） | 空闲复盘 + 一键存入；首轮常驻只读 `mnemon_recall`                                 |
-| L3 知识文档树     | `kagari-kanon-source`（Kanon `:39090` + `/root/docs`）  | `canon/` 优先、`memory/` 二段补充、排除 `artifacts/`；首轮常驻只读 `kanon_search` |
-| L4 技能自进化     | `dsh-mnemon-source-skills`                              | 空闲复盘生成 `SKILL.md` 草案 + 回测对比 + 人工采纳                                |
+| 层级              | 承载组件                                                | 读写机制                                                                                                           |
+| ----------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| L1 工作记忆与画像 | `dsh-mnemon-source-runtime`（`USER.md` + `MEMORY.md`）  | `snapshotRefresh: session-start` 保 KV-Cache，`light-context` 压薄上限                                             |
+| L2 跨会话碎记忆   | `dsh-mnemon-source-memory-spaces`（仅 `mnemon-native`） | 空闲复盘 + 一键存入；首轮常驻只读 `mnemon_recall`                                                                  |
+| L3 知识文档树     | `kagari-kanon-source`（Kanon `:39090` + `/root/docs`）  | `knowledge/` 优先、`memory/` 二段补充、支持显式查 `worklog/`、排除非文档 `artifacts/`；首轮常驻只读 `kanon_search` |
+| L4 技能自进化     | `dsh-mnemon-source-skills`                              | 空闲复盘生成 `SKILL.md` 草案 + 回测对比 + 人工采纳                                                                 |
 
 ## 工具面收口
 
