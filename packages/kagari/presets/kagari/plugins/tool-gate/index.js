@@ -101,6 +101,21 @@ function isTeamEnabledFor(ctx, agent) {
 }
 
 /**
+ * Whether `agent` is a `dsh-mnemon` background task/review agent (`mnemon-run-v1-*`,
+ * `mnemon-task-v1-*`, `mnemon-review-v1-*`, `mnemon-review-owner-v1-*`, or a child of one).
+ * `dsh-mnemon` confines these agents with its own exact `toolFilter: { allow: [...] }`;
+ * `kagari-tool-gate` must not intersect extra `deny` masks onto them.
+ * @param {Record<string, any> | undefined} agent
+ * @returns {boolean}
+ */
+function isMnemonManagedAgent(agent) {
+  const id = typeof agent?.id === "string" ? agent.id : agent?.session?.header?.id;
+  if (typeof id === "string" && id.startsWith("mnemon-")) return true;
+  const parentId = agent?.session?.header?.parentSession;
+  return typeof parentId === "string" && parentId.startsWith("mnemon-");
+}
+
+/**
  * Whether `agent` is a leaf worker (has parentSession and delegationDepth > 0 without subagent).
  * @param {Record<string, any>} agent
  * @returns {boolean}
@@ -222,6 +237,7 @@ export function apply(ctx, config = {}) {
    */
   function syncDeferredGlobalTools(agent) {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
+    if (isMnemonManagedAgent(agent)) return;
     trackedAgents.add(agent);
     const state = ensureGateState(agent);
     state.initialized = true;
@@ -265,6 +281,7 @@ export function apply(ctx, config = {}) {
    */
   async function syncAutoActivations(agent, signal) {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
+    if (isMnemonManagedAgent(agent)) return;
     syncDeferredGlobalTools(agent);
     const state = ensureGateState(agent);
 
