@@ -197,7 +197,7 @@ export const CASES = [
     covers: ["skills", "skill-index"],
     prompt:
       "Call the `skill` tool to list the available skills (no name), then ship the result as one line: how many skills " +
-      "you see and whether the list contains the entries `kanon` and `skill-search`. Do not load any skill body.",
+      "you see and whether the list contains the entries `dev-sop` and `remote-ops`. Do not load any skill body.",
     assert({ records, results }) {
       const checks = [];
       const names = records
@@ -210,7 +210,11 @@ export const CASES = [
         (text.match(/\n/g) ?? []).length > 5,
         `${(text.match(/\n/g) ?? []).length} lines`,
       ]);
-      checks.push(["kanon is in the catalogue", /kanon/i.test(text), text.slice(0, 120)]);
+      checks.push([
+        "bundled skills dev-sop and remote-ops are in the catalogue",
+        /dev-sop/i.test(text) && /remote-ops/i.test(text),
+        text.slice(0, 120),
+      ]);
       return checks;
     },
   },
