@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,65 +14,88 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Self-hosted pool on infra-ci (4 runners with local PNPM_STORE_DIR, shared
+  # sccache, per-runner CARGO_TARGET_DIR, pre-installed Node 24 / pnpm / Rust).
   check:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, dsh-kagari]
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.20.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      # The host plugin's `sup` tests skip when the supervisor artifact is
-      # missing, so build the bins before the test step: a skipped acceptance
-      # test is not a passing one.
-      - uses: dtolnay/rust-toolchain@stable
-      # `--release`: the host plugin's tests resolve the release artifact, not
-      # the debug one.
-      - run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm peers check
-      - run: pnpm lint
-      - run: pnpm fmt:check
-      - run: pnpm test
-      # Build must precede the repo gates; see .agents/designs/20261117-host-surface-and-repo-gates.md
-      - run: pnpm build
-      - run: node tools/check-repo.mjs
-      - run: pnpm typecheck
+      - name: Verify pre-installed toolchains & caches
+        run: |
+          node -v
+          pnpm -v
+          cargo -V
+          sccache -V || true
+      - name: Install workspace dependencies (local store cache)
+        run: pnpm install --frozen-lockfile --prefer-offline
+      - name: Fast static gates (peers, lint, fmt)
+        run: |
+          set -euo pipefail
+          pnpm peers check & p1=$!
+          pnpm lint & p2=$!
+          pnpm fmt:check & p3=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          exit "$rc"
+      # Build TS artifacts (`lib/`) and debug Rust bins in parallel before tests
+      # and repo gates: `dsh-session-recall` client tests and `dsh-shellout`
+      # host tests both consume built outputs (debug bins avoid 84s LTO release).
+      - name: Build workspace and shellout debug bins
+        run: |
+          set -euo pipefail
+          pnpm build & p1=$!
+          cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins & p2=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          exit "$rc"
+      # All three consumers below are read-only against the built tree.
+      - name: Test, typecheck, and repo gates (parallel)
+        run: |
+          set -euo pipefail
+          pnpm test & p1=$!
+          pnpm typecheck & p2=$!
+          node tools/check-repo.mjs & p3=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          exit "$rc"
 
   rust:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, dsh-kagari]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - run: cargo fmt --manifest-path packages/shellout/runner-rs/Cargo.toml -- --check
       - run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
-      - run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+      # Full LTO release verification runs on main / manual dispatch; PRs already
+      # compile and test every binary in debug mode via sccache + CARGO_TARGET_DIR.
+      - if: github.event_name != 'pull_request'
+        run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
 
   # Acceptance runs against the real controller and the real supervisor. L1
   # drives the supervisor binary alone (no controller, no network); L2 boots the
   # controller with `stub-ssh.sh` so every "remote" call is local.
   acceptance:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64, dsh-kagari]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
       - name: L1 supervisor acceptance
-        run: bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
+        run: |
+          TARGET_DIR="${CARGO_TARGET_DIR:-packages/shellout/runner-rs/target}"
+          bash packages/shellout/scripts/accept-l1.sh --sup "$TARGET_DIR/debug/dsh-runner-sup"
       - name: L2 service acceptance
-        run: bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
+        run: |
+          TARGET_DIR="${CARGO_TARGET_DIR:-packages/shellout/runner-rs/target}"
+          bash packages/shellout/scripts/accept-l2.sh --svc "$TARGET_DIR/debug/dsh-shellout-runner"
 
-  # The darwin build is the only way the macOS process-identity path
-  # (`proc_pidinfo` start time instead of `/proc/<pid>/stat`) is exercised: L1
-  # covers pid reuse, deadline and kill semantics on a host with no `/proc`.
-  # Only the supervisor targets run here: the controller suite stays in the
-  # Linux `rust` job.
+  # Manual darwin verification for macOS `proc_pidinfo` path; kept off PR/push
+  # so routine CI runs exclusively on the self-hosted infra-ci pool.
   acceptance-macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

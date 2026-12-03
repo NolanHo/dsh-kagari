@@ -13,12 +13,16 @@ import { describe, expect, it } from "vitest";
 import { apply as mountPlugin } from "../src/index.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
-const staticRunner = resolve(
-  repo,
-  "runner-rs/target/x86_64-unknown-linux-musl/release/dsh-shellout-runner",
-);
-const releaseRunner = resolve(repo, "runner-rs/target/release/dsh-shellout-runner");
-const runner = existsSync(staticRunner) ? staticRunner : releaseRunner;
+const cargoTarget = process.env.CARGO_TARGET_DIR
+  ? resolve(process.env.CARGO_TARGET_DIR)
+  : resolve(repo, "runner-rs/target");
+const staticRunner = resolve(cargoTarget, "x86_64-unknown-linux-musl/release/dsh-shellout-runner");
+const debugRunner = resolve(cargoTarget, "debug/dsh-shellout-runner");
+const releaseRunner = resolve(cargoTarget, "release/dsh-shellout-runner");
+const runner =
+  process.env.DSH_SHELLOUT_RUNNER_BIN ??
+  [staticRunner, debugRunner, releaseRunner].find((candidate) => existsSync(candidate)) ??
+  releaseRunner;
 const fakeRemote = resolve(repo, "scripts/fake-remote.sh");
 const localReady = existsSync(runner);
 const remoteReady = existsSync(staticRunner) && existsSync(fakeRemote);

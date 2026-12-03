@@ -17,12 +17,15 @@ import { resolveConfig } from "../src/dsh/provider.ts";
 import { registerShellTool } from "../src/dsh/tool.ts";
 
 const repo = resolve(import.meta.dirname, "../..");
-const debugSvc = resolve(repo, "runner-rs/target/debug/dsh-shellout-runner");
-const debugSup = resolve(repo, "runner-rs/target/debug/dsh-runner-sup");
-const releaseSvc = resolve(repo, "runner-rs/target/release/dsh-shellout-runner");
-const releaseSup = resolve(repo, "runner-rs/target/release/dsh-runner-sup");
-const svc = existsSync(debugSvc) ? debugSvc : releaseSvc;
-const sup = existsSync(debugSup) ? debugSup : releaseSup;
+const cargoTarget = process.env.CARGO_TARGET_DIR
+  ? resolve(process.env.CARGO_TARGET_DIR)
+  : resolve(repo, "runner-rs/target");
+const debugSvc = resolve(cargoTarget, "debug/dsh-shellout-runner");
+const debugSup = resolve(cargoTarget, "debug/dsh-runner-sup");
+const releaseSvc = resolve(cargoTarget, "release/dsh-shellout-runner");
+const releaseSup = resolve(cargoTarget, "release/dsh-runner-sup");
+const svc = process.env.DSH_SHELLOUT_RUNNER_BIN ?? (existsSync(debugSvc) ? debugSvc : releaseSvc);
+const sup = process.env.DSH_SHELLOUT_SUP_BIN ?? (existsSync(debugSup) ? debugSup : releaseSup);
 const stub = resolve(repo, "scripts/stub-ssh.sh");
 const ready = existsSync(svc) && existsSync(sup) && existsSync(stub);
 
