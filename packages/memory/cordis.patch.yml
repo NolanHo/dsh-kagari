@@ -1,0 +1,85 @@
+# dsh-kagari-memory bundle patch: one-click layered memory composition.
+#
+# Mounts a trimmed dsh-mnemon stack alongside dsh-kagari-memory:
+# - L1 working-context: dsh-mnemon-source-runtime (USER.md + MEMORY.md, session-start snapshot for KV-Cache)
+# - L2 durable-evidence: dsh-mnemon-source-memory-spaces with mnemon-native ONLY (8 cloud providers removed)
+# - L3 narrative: dsh-kagari-memory (Kanon /root/docs: canon/ + memory/, replacing dsh-mnemon-source-documents)
+# - L4 skills: dsh-mnemon-source-skills (idle review drafts + paired backtest + manual adopt)
+#
+# Critical compatibility: `idleReview.agentTeams: scoped` prevents dsh-mnemon from
+# pausing idle review & skill evolution when kagari enables Agent Teams by default.
+- insert:
+    - id: mnemon-bundle
+      name: dsh-mnemon/bundle
+      group: true
+      disabled: !!js >-
+        (() => {
+          let bundle = ctx[Symbol.for('cordis.entry')];
+          while (bundle && !/(?:^|-)mnemon-bundle$/.test(bundle.options.id)) {
+            bundle = bundle.parent?.ctx.fiber.entry;
+          }
+          if (!bundle?.subgroup) return false;
+          const coreId = bundle.options.id.replace(/-bundle$/, '');
+          const core = [...loader.entries()].find(entry =>
+            entry.parent === bundle.subgroup && entry.options.id === coreId);
+          const disabled = core?.options.disabled;
+          return disabled?.__jsExpr
+            ? Boolean(core.evaluate(disabled.__jsExpr))
+            : Boolean(disabled);
+        })()
+      config:
+        - id: mnemon
+          name: dsh-mnemon
+          config:
+            routingGuidance: true
+            lifecycleEnabled: true
+            recallMode: guided
+            writebackMode: guided
+            idleReviewMs: 30000
+            idleReview:
+              enabled: true
+              silent: true
+              agentTeams: scoped
+            runtimeMemory:
+              snapshotRefresh: session-start
+              memoryLimitBytes: 4096
+              userLimitBytes: 2048
+            tabEnabled: true
+            writeEnabled: true
+            remoteAccess: read-only
+            timeoutMs: 10000
+            defaultRecallLimit: 10
+            embedding:
+              enabled: false
+              endpoint: http://localhost:11434
+              model: nomic-embed-text
+            recallQuality:
+              policy: strict-v1
+              lowScoreThreshold: 0.25
+              highScoreThreshold: 0.6
+              candidateMultiplier: 3
+              maxMediumResults: 4
+              maxRankedResults: 4
+              maxUnknownResults: 2
+        - id: mnemon-source-runtime
+          name: dsh-mnemon-source-runtime
+        - id: mnemon-source-memory-spaces
+          name: dsh-mnemon-source-memory-spaces
+          config:
+            providers:
+              - use: dsh-mnemon-provider-mnemon-native
+                instanceId: mnemon-native
+        - id: mnemon-source-skills
+          name: dsh-mnemon-source-skills
+        - id: mnemon-strategy-default-three-tier
+          name: dsh-mnemon-strategy-default-three-tier
+        - id: mnemon-strategy-light-context
+          name: dsh-mnemon-strategy-light-context
+        - id: kagari-memory
+          name: dsh-kagari-memory
+          config:
+            endpoint: http://127.0.0.1:39090
+            docsRoot: /root/docs
+            timeoutMs: 8000
+            writeEnabled: true
+            registerSearchTool: true

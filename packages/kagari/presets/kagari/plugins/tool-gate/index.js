@@ -14,6 +14,7 @@ import {
   DEFAULT_DEFERRED_GROUPS,
   DEFAULT_LSP_EXTENSIONS,
   DEFAULT_MAX_ACTIVATE_PER_CALL,
+  MNEMON_HIDDEN_MAIN_TOOLS,
   TEAM_AUTO_TOOLS,
   buildGroupCatalog,
   ensureGateState,
@@ -153,6 +154,7 @@ export function apply(ctx, config = {}) {
     for (const toolName of group.tools) staticDeferredNames.add(toolName);
   }
   const teamToolSet = new Set(TEAM_AUTO_TOOLS);
+  const mnemonHiddenSet = new Set(MNEMON_HIDDEN_MAIN_TOOLS);
 
   /** Preset-scoped deferred tool names registered through `kagari-tool-defer` or `job_spawn`. */
   const presetDeferredNames = new Set(["job_spawn"]);
@@ -205,6 +207,7 @@ export function apply(ctx, config = {}) {
    */
   function shouldRestrictGlobal(toolName, agent) {
     if (toolName === "tool_search") return false;
+    if (mnemonHiddenSet.has(toolName)) return true;
     if (isWorkerAgent(agent) && WORKER_RESTRICTED_TOOLS.has(toolName)) return true;
     if (staticDeferredNames.has(toolName)) return true;
     if (teamToolSet.has(toolName)) return true;
@@ -242,7 +245,9 @@ export function apply(ctx, config = {}) {
       }
 
       if (state.disposers.has(toolName)) continue;
-      state.deferredTools.add(toolName);
+      if (!mnemonHiddenSet.has(toolName)) {
+        state.deferredTools.add(toolName);
+      }
       try {
         const dispose = agentTools.restrict({ deny: [toolName] });
         if (typeof dispose === "function") state.disposers.set(toolName, dispose);
