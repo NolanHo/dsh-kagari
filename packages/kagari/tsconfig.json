@@ -12,12 +12,5 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": [
-    "presets/kagari/plugins/lib/subagents.js",
-    "presets/kagari/plugins/lib/delegation.js",
-    "presets/kagari/plugins/lib/state.js",
-    "presets/kagari/plugins/lib/tier.js",
-    "presets/kagari/plugins/lib/turn-wait-state.js",
-    "presets/kagari/plugins/lib/child-progress.js"
-  ]
+  "include": ["presets/kagari/plugins/lib/*.js"]
 }

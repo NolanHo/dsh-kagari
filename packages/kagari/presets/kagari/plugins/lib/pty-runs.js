@@ -12,7 +12,10 @@
 /** @type {WeakMap<object, Map<string, { runId: string, host?: string }>>} */
 const scopedRuns = new WeakMap();
 
-/** Fallback map when a caller omits the registry scope. */
+/**
+ * Fallback map when a caller omits the registry scope.
+ * @type {Map<string, { runId: string, host?: string }>}
+ */
 const defaultRuns = new Map();
 
 /**

@@ -357,7 +357,7 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
         if (durable) {
           pending.clear();
           pendingDeletes.clear();
-          for (const listener of [...listeners]) listener();
+          for (const listener of Array.from(listeners)) listener();
           return;
         }
         for (const id of committed) {
@@ -366,7 +366,7 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
           if (deleted === undefined) pendingDeletes.delete(id);
           else pendingDeletes.set(id, deleted);
         }
-        for (const listener of [...listeners]) listener();
+        for (const listener of Array.from(listeners)) listener();
       };
 
       /**

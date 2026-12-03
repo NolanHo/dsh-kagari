@@ -10,7 +10,7 @@
  *
  * Usage: node tools/check-versions.mjs
  */
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workspaceManifests } from "./workspace-manifests.mjs";

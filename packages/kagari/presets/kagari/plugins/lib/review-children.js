@@ -6,6 +6,7 @@
  * child from operating goals or delegating further work; it is marked before the
  * execution is published and cleared when that execution is disposed.
  */
+/** @type {Set<string>} */
 const reviewing = new Set();
 
 /** @param {string} childId */
@@ -18,7 +19,10 @@ export function clearReviewChild(childId) {
   reviewing.delete(childId);
 }
 
-/** @param {unknown} childId */
+/**
+ * @param {unknown} childId
+ * @returns {boolean}
+ */
 export function isReviewChild(childId) {
   return typeof childId === "string" && reviewing.has(childId);
 }

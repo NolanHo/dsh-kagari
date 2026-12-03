@@ -186,7 +186,7 @@ export function apply(ctx, config = {}) {
       const candidates = await listOfficeSkills(assets);
       const summary = candidates.find((entry) => entry.name === candidate.name);
       if (summary === undefined) return undefined;
-      const { locator, rank, ...rest } = summary;
+      const { locator: _locator, rank: _rank, ...rest } = summary;
       if (candidate.name === ROUTER) {
         const present = candidates
           .filter((entry) => entry.name !== ROUTER)

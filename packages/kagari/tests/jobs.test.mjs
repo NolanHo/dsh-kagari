@@ -43,7 +43,7 @@ function createHarness(config = {}) {
   const waiters = new Map();
 
   const emitJobEvent = (event) => {
-    for (const listener of [...jobSubscribers]) listener(event);
+    for (const listener of Array.from(jobSubscribers)) listener(event);
   };
 
   const addJob = (
