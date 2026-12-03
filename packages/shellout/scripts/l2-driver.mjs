@@ -684,16 +684,33 @@ async function concurrentControlScenario({ socket, hostRoot, stubSsh, log }) {
       listed.runs.some((row) => row.id === runId),
       "the concurrent supList did not contain the started run",
     );
-    const part = await read;
-    expect(part.settled === true, "the concurrent run did not settle");
-    expect(decodeRead(part) === "concurrent-done", "stream bytes changed");
+    // `supRead` returns as soon as stdout bytes flush, which can race ahead of
+    // the shell exiting and `sup` recording the terminal status file. Drain
+    // remaining chunks until `settled` so the scenario stays deterministic.
+    let part = await read;
+    let text = decodeRead(part);
+    let offset = part.nextOffset;
+    let settled = part.settled === true;
+    const deadline = Date.now() + 5_000;
+    while (!settled && Date.now() < deadline) {
+      part = await client.request(
+        "supRead",
+        { runId, stream: "stdout", offset, maxMs: Math.max(100, deadline - Date.now()) },
+        10_000,
+      );
+      text += decodeRead(part);
+      offset = part.nextOffset;
+      settled = part.settled === true;
+    }
+    expect(settled === true, "the concurrent run did not settle");
+    expect(text === "concurrent-done", "stream bytes changed");
     console.log(
       JSON.stringify({
         scenario: "concurrent-control",
         calls: callCount(log),
         runId,
         listMs: elapsed,
-        settled: part.settled,
+        settled,
       }),
     );
   } finally {
