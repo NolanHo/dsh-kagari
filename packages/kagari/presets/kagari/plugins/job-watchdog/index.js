@@ -20,18 +20,21 @@
  * is noise in both designs, so it is not here either.
  *
  * Each alert type is one-shot per job until its condition changes (W14): new
- * output or a read (`job_output` / `job_wait`) re-arms it. There is no
- * cooldown. After `wakeBudget` notices without a read, delivery degrades to
- * step-boundary re-derivation.
+ * output or a `job_output` read/wait re-arms it. There is no cooldown. After
+ * `wakeBudget` notices without a read, delivery degrades to step-boundary
+ * re-derivation.
  *
- * The output threshold counters are advisory: a read through `job_output` or
- * `job_wait` clears them and resets the stall timer, even though the host owns
- * the model's consuming cursor.
+ * The output threshold counters are advisory: a `job_output` call clears them
+ * and resets the stall timer, even though `kagari-jobs` owns the model's
+ * consuming cursor.
  */
 
 export const name = "kagari-watchdog:job";
 
-export const inject = ["jobs", "agents"];
+// `tools/result` is scoped to `Scoped<ToolsService>` in DSH, so declaring
+// `"tools"` in `inject` is required for this plugin to observe `bash` /
+// `job_output` / `job_bypass` outcomes in live sessions.
+export const inject = ["jobs", "agents", "tools"];
 
 /** Job/subagent watchdog horizon; longer observation belongs to monitor. */
 const WATCHDOG_MAX_GAP_MS = 10 * 60 * 1000;
@@ -292,19 +295,11 @@ export function apply(ctx, config = {}) {
     policy.refreshOnStep = false;
   };
 
-  /** A read through `job_output` is attention: reset both clocks. */
-  const onRead = (value) => {
-    if (value === null || typeof value !== "object") return;
-    const job = value.job;
-    if (job === null || typeof job !== "object") return;
-    resetAttention(job.id);
-  };
-
-  /** A `job_wait` call inspects the job's output stream and counts as attention. */
-  const onJobWait = (value, args) => {
+  /** A read or wait through `job_output` is attention: reset both clocks. */
+  const onRead = (value, args) => {
     const jobId =
-      value !== null && typeof value === "object" && typeof value.jobId === "string"
-        ? value.jobId
+      value !== null && typeof value === "object" && typeof value.job?.id === "string"
+        ? value.job.id
         : args !== null && typeof args === "object" && typeof args.job_id === "string"
           ? args.job_id
           : undefined;
@@ -373,20 +368,13 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(
     () =>
-      ctx.on(
-        "tools/post-execute",
-        async (exec, result, next) => {
-          if (result.isError !== true) {
-            if (exec.name === "job_output") onRead(result.value);
-            else if (exec.name === "job_wait") onJobWait(result.value, exec.arguments);
-            else if (exec.name === "bash") onBashResult(result.value);
-            else if (exec.name === "job_bypass") onBypass(result.value);
-          }
-          return next();
-        },
-        { prepend: true },
-      ),
-    "kagari-watchdog:job.post-execute",
+      ctx.on("tools/result", (exec, result) => {
+        if (result.isError === true) return;
+        if (exec.name === "job_output") onRead(result.value, exec.arguments);
+        else if (exec.name === "bash") onBashResult(result.value);
+        else if (exec.name === "job_bypass") onBypass(result.value);
+      }),
+    "kagari-watchdog:job.tools-result",
   );
 
   ctx.effect(

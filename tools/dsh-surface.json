@@ -133,6 +133,7 @@
     "system-prompt/assemble",
     "tools/post-execute",
     "tools/pre-execute",
+    "tools/result",
     "webserver/index-inject"
   ],
   "clientEntries": {

@@ -68,7 +68,7 @@ export const WATCHDOG_CASES = [
     covers: ["watchdog"],
     prompt:
       "Spawn one background subagent with `subagent` whose prompt is: " +
-      "`Use the bash tool to run: sleep 90. Then reply CHILD_FINISHED.` " +
+      "`Use the bash tool to run: sleep 45. Then reply CHILD_FINISHED.` " +
       "Then end your turn immediately. Do not wait for the child.",
     async assert({ records, all, children, home, waitForRecord, session }) {
       const checks = [];
@@ -77,36 +77,44 @@ export const WATCHDOG_CASES = [
         .map((record) => record.data?.name);
       checks.push(["a child was spawned", names.includes("subagent"), names.join(",")]);
 
-      // The policy records the cancel attempt on the child's own log, so the proof
-      // lives in the child session, not in the parent's.
+      // Under the 3-phase turn monitor, `tool:bash` is never time-killed: once
+      // the shortened `remindEveryMs` expires, the parent receives a non-lethal
+      // check-in notice naming the child's phase and `list_agents({ agent })`.
+      const waited = await waitForRecord(home, {
+        session,
+        timeoutMs: Number(process.env.DSH_E2E_STALL_WAIT_MS ?? 90_000),
+        predicate: (record) =>
+          record.type === "agent/inbox/spliced" &&
+          /list_agents|still working|phase:/i.test(JSON.stringify(record.data ?? "")),
+      });
+      const notices = [];
+      for (const record of waited.records ?? []) {
+        if (record.type !== "agent/inbox/spliced") continue;
+        for (const message of record.data?.inserted ?? []) {
+          const text = (message?.content ?? []).map((block) => block?.text ?? "").join("");
+          if (/list_agents|still working|phase:/i.test(text)) notices.push(text);
+        }
+      }
+      checks.push([
+        "the parent received a non-lethal check-in reminder for the running child",
+        notices.length >= 1,
+        notices[0]?.replace(/\s+/g, " ").slice(0, 160) ?? "no check-in notice",
+      ]);
       const child = (children ?? [])[0];
       const { readSession, sessionDirs } = await import("./driver.mjs");
-      const childLog = () => {
-        const entry = sessionDirs(home).dirs.find((candidate) =>
-          candidate.dir.includes(child?.session ?? "no-child"),
-        );
-        return entry === undefined ? [] : readSession(entry.dir);
-      };
-      await waitForRecord(home, {
-        session,
-        timeoutMs: Number(process.env.DSH_E2E_STALL_WAIT_MS ?? 120_000),
-        predicate: () => childLog().some((record) => record.type === "plugin:kagari/turn-watchdog"),
-      });
-      const stallRecords = childLog().filter(
-        (record) => record.type === "plugin:kagari/turn-watchdog",
+      const entry = sessionDirs(home).dirs.find((candidate) =>
+        candidate.dir.includes(child?.session ?? "no-child"),
+      );
+      const childRecords = entry === undefined ? [] : readSession(entry.dir);
+      const killedByWatchdog = childRecords.some(
+        (record) =>
+          record.type === "plugin:kagari/turn-watchdog" &&
+          /cancel/i.test(JSON.stringify(record.data ?? "")),
       );
       checks.push([
-        "the stalled turn was recorded on the child's own log",
-        stallRecords.length >= 1,
-        stallRecords.length === 0
-          ? "no plugin:kagari/turn-watchdog record"
-          : JSON.stringify(stallRecords[0].data ?? {}).slice(0, 160),
-      ]);
-      checks.push([
-        "the cancel was requested exactly once",
-        stallRecords.filter((record) => /cancel/i.test(JSON.stringify(record.data ?? "")))
-          .length === 1,
-        `${stallRecords.length} record(s)`,
+        "the tool-phase child was not time-killed by watchdog",
+        killedByWatchdog === false,
+        killedByWatchdog ? "unexpected watchdog cancel" : "kept alive",
       ]);
       checks.push([
         "the parent turn closed",

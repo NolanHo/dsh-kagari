@@ -172,10 +172,14 @@ const ANCHORS = {
     /runs to completion or to a real blocker/i,
     /Never close a turn by asking whether to continue/i,
   ],
-  Collaboration: [
+  "Collaboration & delegation": [
     /enters collaboration mode/i,
     /questions never reach the user verbatim/i,
     /Choose the carrier before writing a prompt/i,
+    /Multi-tier delegation follows the session hierarchy/i,
+    /Heavy shared resources/i,
+    /persona and skill text are not loaded automatically/i,
+    /git-workflow\/pr-review\.md/i,
     /Review is a separate carrier by construction/i,
     // The review gate's criteria are the constitution's alone.
     /touches more than one file/i,
@@ -207,11 +211,6 @@ const ANCHORS = {
     /read-only/i,
     /isolated instance/i,
     /belongs to the owner/i,
-  ],
-  Delegation: [
-    /one level deep/i,
-    /Heavy shared resources/i,
-    /persona and skill text are not loaded automatically/i,
   ],
   "Workflow routing": [/Load the skill before acting/i, /not a blocker/i],
 };
@@ -354,6 +353,7 @@ test("routes each trigger to its skill, one row per pair", () => {
     "Dispatching, delivery chains, or staged collaboration": "`delivery`",
     "Hard, repeated, or non-converging problems; analysis with a decision": "`delivery` (consult)",
     "Git, commit, branch, PR, review": "`git-workflow`",
+    "Remote hosts, long background jobs, or interactive PTY sessions": "`remote-ops`",
     "No catalog entry matches, a specialist domain, or an unknown skill choice": "`skill-search`",
   });
 });
@@ -539,10 +539,9 @@ test("runtime-derived prompt tiering filters root, coordinator, and worker views
   }
   for (const dropped of [
     "Working with the user",
-    "Collaboration",
+    "Collaboration & delegation",
     "Expression",
     "Deployment verification and test isolation",
-    "Delegation",
   ]) {
     assert.equal(workerBlocks.has(dropped), false, `worker must omit "${dropped}"`);
   }
@@ -555,10 +554,9 @@ test("runtime-derived prompt tiering filters root, coordinator, and worker views
     "worker constitution should save substantial prompt bytes",
   );
 
-  // Coordinator keeps Collaboration/Delegation while omitting root-only sections.
+  // Coordinator keeps Collaboration & delegation while omitting root-only sections.
   const coordBlocks = blocks(coordText);
-  assert.ok(coordBlocks.has("Collaboration"));
-  assert.ok(coordBlocks.has("Delegation"));
+  assert.ok(coordBlocks.has("Collaboration & delegation"));
   assert.equal(coordBlocks.has("Working with the user"), false);
   assert.equal(coordBlocks.has("Expression"), false);
   assert.equal(coordBlocks.has("Deployment verification and test isolation"), false);

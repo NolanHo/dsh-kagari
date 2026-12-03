@@ -1,6 +1,6 @@
 ---
 name: skill-search
-description: "会话目录里没有匹配的技能，或任务是专门领域（云资源/PAI、GPU kernel、benchmark、多机训练等）时加载：调用 `skill_index` 拿到全集与读取路径，再按返回的 path 读正文。不要替代核心入口（dev-sop/delivery/kanon 等）。"
+description: "会话目录里没有匹配的技能，或任务是专门领域（云资源/PAI、GPU kernel、benchmark、多机训练等）时加载：调用 `skill_index` 拿到全集与读取路径，再按返回的 path 读正文。不要替代核心入口（dev-sop/delivery/git-workflow 等）。"
 ---
 
 # Skill Search — 渐进式发现

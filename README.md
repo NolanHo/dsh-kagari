@@ -18,13 +18,14 @@ kagari 调度 preset、AgentPort 和个人 DSH 扩展包的私有 pnpm workspace
 
 ## Architecture
 
-仓库地图和 ownership 边界见 [`docs/architecture.md`](docs/architecture.md)。机制文档：
+首次安装与配置见 [`docs/getting-started.md`](docs/getting-started.md)。仓库地图和 ownership 边界见 [`docs/architecture.md`](docs/architecture.md)。机制文档：
 
 - [执行与 job](docs/mechanisms/execution-and-jobs.md)
 - [Subagent](docs/mechanisms/subagents.md)
 - [Watchdog](docs/mechanisms/watchdog.md)
 - [等待与定时](docs/mechanisms/waiting-and-scheduling.md)
 - [上下文与压缩](docs/mechanisms/context-and-compaction.md)
+- [协作与开发流程](docs/mechanisms/collaboration.md)
 
 ## 构建产物
 

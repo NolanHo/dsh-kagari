@@ -59,6 +59,7 @@ export async function readSkill(dir) {
     typeof data.name === "string" && data.name.trim() !== "" ? data.name.trim() : undefined;
   const description = typeof data.description === "string" ? data.description.trim() : undefined;
   if (skillName === undefined || description === undefined || description === "") return undefined;
+  const onDemand = data.onDemand === true || data.disableModelInvocation === true;
   return {
     name: skillName,
     description,
@@ -67,7 +68,7 @@ export async function readSkill(dir) {
     locator: dir,
     source: "bundled",
     provider: "kagari",
-    invocation: { modelInvocable: true, userInvocable: true },
+    invocation: { modelInvocable: !onDemand, userInvocable: true },
     path: join(dir, "SKILL.md"),
     resourceBase: { kind: "directory", path: dir },
     body,

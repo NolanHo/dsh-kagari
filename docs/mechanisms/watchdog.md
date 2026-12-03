@@ -11,18 +11,18 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 | 权威       | 负责                     | 不能做                       |
 | ---------- | ------------------------ | ---------------------------- |
 | completion | terminal fact 和结束原文 | 被提醒替代                   |
-| watchdog   | 短窗口异常/遗忘提醒      | 判定任务失败                 |
+| watchdog   | 短窗口异常/遗忘提醒      | 随意判定长思考或长工具为失败 |
 | monitor    | 显式长观察               | 为每个 job/subagent 隐式创建 |
 
 ## Policy
 
-| Policy    | 触发                                                             | 默认                                       |
-| --------- | ---------------------------------------------------------------- | ------------------------------------------ |
-| `job`     | job 静默 / 超期（仅真实输出与 `job_output`/`job_wait` 重置静默） | 180 秒静默、10 分钟 deadline               |
-| `stalled` | 同一 open turn 长时间无 session record                           | 15 分钟静默，cancel 后 60 秒未结束再报一次 |
-| `monitor` | 显式 scheduler 请求                                              | 最小 60 秒，可超过 10 分钟                 |
+| Policy    | 触发                                                                              | 默认                                                                    |
+| --------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `job`     | job 静默 / 超期（仅真实输出与 `job_output` 读/等重置静默时钟）                    | 180 秒静默、10 分钟 deadline                                            |
+| `stalled` | 统一三阶段监护 Native 与 AgentPort 子代理（`llm-wait` / `llm-stream` / `tool:*`） | 等待与工具阶段每 10 分钟非致死提醒；仅 `llm-stream` 冻结 3 分钟自动取消 |
+| `monitor` | 显式 scheduler 请求                                                               | 最小 60 秒，可超过 10 分钟                                              |
 
-`job` 与 `stalled` 挂在 `kagari-watchdog` preset row 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`subagent` 提醒与 `progress` 心跳已删除；模型没有独立 watchdog 工具，需要显式周期 push 时用 `schedule_*`。
+`job` 与 `stalled` 挂在宿主行 `kagari-watchdog` 下，由同一个 watchdog core 驱动，policy 不再各自持有 timer。`job-watchdog` 声明 `inject: ["jobs", "agents", "tools"]` 并监听 `tools/result`（DSH 按 `Scoped<ToolsService>` 派发工具事件），确保实时会话中后台/promoted 作业可靠武装。模型没有独立 watchdog 工具，需要显式周期 push 时用 `schedule_*`。
 
 ## job 的两个事实
 
@@ -33,20 +33,25 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 | `deadline` | `now - startedAt >= durationMs`   | 600 秒 | 超出预期时长：去读或去杀   |
 | `silent`   | `now - lastActivityAt >= quietMs` | 180 秒 | 生产者不再说话：去读或去杀 |
 
-没有周期性提醒，也**不报结果**。理由来自两个外部产品的做法：
+结果的投递归完成通知（宿主已经会 `followup` 唤醒空闲会话），状态只在**模型问的时候**才给它。所以 kagari 的 job watchdog 只补两个宿主不会说的事实：**它安静了**和**它超期了**——这两种情况下，完成通知可能永远不会来。
 
-| 产品                 | 后台任务的投递模型                                                                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex `exec_command` | 早退（`yield_time_ms`）后回一个 session id，模型自己去 `write_stdin` 看；提示里明说「prefer longer waits (minutes) to avoid busy polling」——**从不主动叙述状态**            |
-| omp async jobs       | 守护进程管 unit（`omp ps` / `logs` / `send`），结果**作为新一轮**送回会话：「start another turn in the same session with each job's result」；会话在后台工作排空前不 settle |
+还在被创建它的工具调用等待的 job 不发通知（`armed === false`）：那一刻工具结果就是投递，重复只会噪音；`bash` 的后台返回、promoted 结果通过 `tools/result` 把它武装起来；`held` 作业保持未武装直到 `job_bypass` 放行。
 
-两者都没有「每 10 分钟提醒你它还在跑」这种东西。结果的投递归完成通知（宿主已经会 `followup` 唤醒空闲会话），状态只在**模型问的时候**才给它。所以 kagari 的 watchdog 只补两个宿主不会说的事实：**它安静了**和**它超期了**——这两种情况下，完成通知可能永远不会来。
+## 子代理三阶段监护（`stalled`）
 
-还在被创建它的工具调用等待的 job 不发通知（`armed === false`）：那一刻工具结果就是投递，重复只会噪音；`bash` 的后台返回、promoted 结果会把它武装起来。
+子代理（无论 Native 还是 AgentPort `BridgeAgent`）的一个运行中 turn 由 [`packages/kagari/presets/kagari/plugins/lib/child-progress.js`](../../packages/kagari/presets/kagari/plugins/lib/child-progress.js) 精确分为三个阶段，由 [`packages/kagari/presets/kagari/plugins/watchdog/stalled.js`](../../packages/kagari/presets/kagari/plugins/watchdog/stalled.js) 统一看护：
 
-## 投递
+| 阶段          | 含义                                             | 阈值与默认行为                                                                                                  |
+| ------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `llm-wait`    | 等待模型首包（含 Codex/推理模型静默深度思考）    | **不杀**；持续超过 `reminderMs`（默认 10 分钟）周期推送父代理检查，调用 `list_agents({ agent })` 看增量进展     |
+| `tool:<name>` | 正在执行工具调用（构建、测试、远端命令等）       | **不杀**；同样按 `reminderMs`（默认 10 分钟）推送父代理查看阶段与近期工具，由父代理决定继续或 `interrupt_agent` |
+| `llm-stream`  | 已开始吐流（text / reasoning / tool-call chunk） | **中途彻底冻结超 `streamFreezeMs`（默认 3 分钟）才触发合作式 cancel**，并向父代理上报一次                       |
 
-policy 只返回 notice；owner 通过 Agent 契约接收。三个方法只差在「排到哪」和「要不要叫醒」：
+父代理调用 `list_agents({ agent })` 或 `wait_agent` 会重置该子代理的检查时钟与增量水位，下一次提醒从检查时刻重新计 10 分钟。此外，外部 harness 自身抛出的 LLM 失败错误事件由 AgentPort 直接透传为真实错误结果，而不靠超时猜测。
+
+## 投递与退避
+
+policy 只返回 notice；owner 通过 Agent 契约接收：
 
 | 方法       | 排到   | 唤醒   | 对空闲 owner 的效果                                            |
 | ---------- | ------ | ------ | -------------------------------------------------------------- |
@@ -54,29 +59,13 @@ policy 只返回 notice；owner 通过 Agent 契约接收。三个方法只差�
 | `steer`    | 下一步 | 是     | 开新一轮（当前没有轮可插）                                     |
 | `inject`   | 下一步 | **否** | 只是落进 inbox，**什么都没有发生**，直到有别的东西叫醒这个会话 |
 
-宿主的实现只有一句区别：Agent 的 `send(message, target, wakeup)` 里 `wakeup` 为真才调用 `wakeDriver()`；`followup`/`steer` 传 `true`，`inject` 传 `false`。
-
-wake budget（默认 5）用完之后的处理值得单独说：**不排队，也不留着过期文本**。把 notice 塞进 inbox 意味着它会在某个更晚的轮次被读到，而那时 job 可能早就结束了——「still quiet for 3 minutes」读起来就是假话。watchdog 因此只在 policy 上记一个事实位，到下一个 **step 边界**（`agent/pre-step`）时按**当下**状态重新判定：还在跑就现渲染一行并入这一步，已结算就什么都不加。晚到的提醒要么是新的，要么不存在。
-
-其余抑制规则：pending notice 被 claim 之前不重复投递（位移抑制）；read 或 settlement 会清掉 policy 状态。
-
-所以 watchdog 是提醒，不是第二个 scheduler：它能唤醒空闲的 parent，但**一个 job 最多唤醒 5 次**，之后只做注入；job 结算并投完 `uncollected` 后 policy 直接丢弃。这与回合守卫方向相反——守卫拦的是「还有 child 在跑就想收工」，watchdog 拉的是「已经收工但 job 没人看」。
+wake budget（默认 5）用完之后：**不排队，也不留着过期文本**。watchdog 只在 policy 上记一个事实位，到下一个 **step 边界**（`agent/pre-step`）时按**当下**状态重新判定：还在跑就现渲染一行并入这一步，已结算就什么都不加。其余抑制规则：pending notice 被 claim 之前不重复投递（位移抑制）；`job_output` 读/等或 settlement 会清掉 policy 状态。
 
 ## 硬上限
 
-Job 和 subagent 的通知间隔不能超过 10 分钟。这是对“忘记后台任务”的明确边界，只约束这两个 policy 的短窗口提醒：
-
-- job：180 秒 silent、10 分钟 deadline；
-- monitor：显式 scheduler 请求的长观察，最小 60 秒，不受 10 分钟限制。
-
-`stalled` 是这个上限的唯一例外，因为它观察的正是“长时间没有动静”的 turn：默认 15 分钟静默才触发，`stallMs` 可配置，`stallMs: 0` 关闭该 policy。它只做三件事——发现停滞、发出与合作式 cancel 相同的那次尝试、把事实如实讲给 parent 一次；turn 是否真的结束取决于 host 是否响应取消，它也从不代写 `turn/end`。策略本体见 [`packages/kagari/presets/kagari/plugins/watchdog/stalled.js`](../../packages/kagari/presets/kagari/plugins/watchdog/stalled.js)。
-
-## 通知与观察
-
-- 持续输出不代表不会遗忘；仍受 attention floor 约束。
-- child 在 parent 空闲时继续运行，只在一个 idle epoch 提醒一次阻塞等待；`wait_agent` 是动作，不是轮询循环。
-- Team task 的 owner/依赖变化不是 watch 事件，也不会产生 notice；需要驱动成员时用 `send_message`。
-- 长外部观察使用显式 scheduled monitor，并写清终态后删除或暂停 schedule 的条件。
+- **job**：180 秒 silent、10 分钟 deadline；
+- **子代理提醒**：`llm-wait` / `tool:*` 10 分钟周期提醒（非致死），`llm-stream` 3 分钟冻结取消（`reminderMs: 0` / `streamFreezeMs: 0` 可单独关闭）；
+- **monitor**：显式 `schedule_*` 长观察，最小 60 秒，不受 10 分钟限制。
 
 ## 相关文档
 

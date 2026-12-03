@@ -19,9 +19,7 @@ new session — passed every unit test and failed the first real boot.
 
 What it does not cover is stated per case rather than in prose: a case that
 cannot pass yet declares `expectedFailure`, the runner reports it as `KNOWN` and
-keeps it out of the pass/fail totals. Today that is `job-watchdog`'s job arm —
-the plugin's tool-result hook never runs in a live kagari session, so neither the
-overrun nor the silence notice is raised (see the upgrade record beside the run).
+keeps it out of the pass/fail totals.
 
 ## Two traps worth knowing before changing the fixture
 
@@ -56,12 +54,13 @@ packages/shellout/runner-rs/target/release/dsh-shellout-runner \
 that path, so the host connects to it and nothing else.
 
 **A fixture bundle for the timer cases.** `setup-isolated.sh fixture` copies
-`packages/kagari` and shortens four watchdog constants — `quietMs` 180000→15000,
-`deadlineMs` 600000→40000, `stallMs` 900000→20000, `escalateMs` 60000→5000 —
-then symlinks the copy's `node_modules` back to the real package so dependency
-resolution is unchanged. Nothing else differs from the shipped preset; without
-it a single case would wait three to fifteen minutes for a notice. Point the
-host at it with `DSH_E2E_KAGARI=<fixture>/kagari`.
+`packages/kagari` and shortens five watchdog constants — `quietMs` 180000→15000,
+`deadlineMs` 600000→40000, `remindEveryMs` 600000→20000, `streamStallMs`
+180000→15000, `escalateMs` 60000→5000 — then symlinks the copy's `node_modules`
+back to the real package so dependency resolution is unchanged. Nothing else
+differs from the shipped preset; without it a single case would wait three to
+ten minutes for a notice. Point the host at it with
+`DSH_E2E_KAGARI=<fixture>/kagari`.
 
 ## Requirements
 
