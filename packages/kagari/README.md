@@ -148,7 +148,7 @@ preset 注入两条政策型 section，按 `order` 升序组装；这两条的�
 
 Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter 发送；两者不再分别对应 steer 和 follow，发送按钮与 Cmd/Ctrl+Enter 走同一条默认 follow（排队）路径。需要 steer 时在排队消息行上手动点插话发送。移动端的 GoalBar 收起时只保留阶段、轮次和动作，目标正文通过现有 chevron 展开，不再把操作挤到第二行。
 
-`job_output` 的 `timeout_ms` 合法区间为 `1000..180000`（默认 `120000`），越界在调用开始前直接拒绝，不再静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的合法区间为 `10000..600000`（10 秒–10 分钟，默认 `300000ms`）；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
+`job_output` 的 `timeout_ms` 合法区间为 `1000..180000`（默认 `120000`），支持 `tail`（`1..2000` 行，原子推进游标并返回省略头），越界在调用开始前直接拒绝，不再静默截断；等待结束后，运行满 1 分钟的 job 会在结果末尾带 `[job ran …]` 或 `[job running …]`。`wait_agent` 的合法区间为 `10000..600000`（10 秒–10 分钟，默认 `300000ms`）；超过上限会在启动前报错，等待超过 1 分钟时结果补一个人类可读时长。
 
 ### 与 DSH Agent Teams 的边界
 
@@ -313,11 +313,11 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 只写实际跑过的命令与观察到的状态。
 
-- 根 `pnpm test` 按包分发：kagari `node:test` 315 个通过，AgentPort Vitest 58 个通过（2026-11-14）；根 runner 不再把子包测试误当 `node:test` 收集。
-- 隔离实例（独立 `DSH_HOME`、端口 3097，hardlink 复制的既有 web profile，已按 PID 停止）：`--dump-config` 的组合树里五行 goal 关闭、`dsh-better-goal` 行按上述 config 出现，实例启动到 HTTP 200 且无 goal 相关挂载错误。
+- 根 `pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（13/13 包，含 `plugins/lib/*.js` 14/14 严格 `checkJs`）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check`、`node tools/check-repo.mjs`（7/7 门禁）与 `node tools/harness-doctor.mjs`（6 ok）在 `main` 上全部通过（2026-12-03）；CI 全量跑在自建 `infra-ci` runner 池（PR 墙钟 ~35s）。
+- 隔离实例（独立 `DSH_HOME=/tmp/dsh-s1-audit/home`、端口 3191，已按 PID 停止并清理）：零插件加载错误与 `skippedBundles`、`GET / -> 200`、真实 Chrome `client-bundles` E2E 6/6 检查通过、实时 `request/header` 挂载 42 个工具并组装 `kagari:constitution` 与 `kagari:discipline`（31,674 chars）。
 - 本机 `web` profile 把 kagari 选为默认预设，`dsh-agentport` 排在 `dsh-kagari` 之前。
 
-**未验证**：生产 profile 重启后的表现、真实会话里的 `goal` 工具与 `/goal` 卡片、旧会话 goal 的重放；真实宿主中的自动恢复与唤醒、安装烟雾、其它机器与其它 DSH 版本、真实模型质量、Web 卡片截图。
+**未验证**：生产 profile 重启后的表现（等待 owner 授权重启）、需要可达上游 LLM 网关的 live 模型回合 E2E（隔离环境中 `magpie` 网关超时）、其它机器与其它 DSH 版本。
 
 ## 开发
 
