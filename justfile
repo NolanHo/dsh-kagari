@@ -32,6 +32,10 @@ lint:
 fmt:
     pnpm fmt
 
+# Fast changed-package gate for day-to-day iteration.
+quick:
+    node tools/check-changed.mjs
+
 # Build must precede the repo gates; see .agents/designs/20261117-host-surface-and-repo-gates.md
 check:
     pnpm install --frozen-lockfile

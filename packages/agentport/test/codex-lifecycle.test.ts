@@ -451,7 +451,7 @@ describe("Codex lifecycle failures", () => {
     try {
       const adapter = new CodexAdapter(h.ctx);
       const options = optionsFor(h, "stall-initialize", {
-        timeoutMs: 5_000,
+        timeoutMs: 1_500,
         env: { FAKE_CODEX_MODE: "stall-initialize", FAKE_CODEX_STDERR: "initialize stalled" },
       });
       const start = adapter.start(options, h.dir);
@@ -475,7 +475,7 @@ describe("Codex lifecycle failures", () => {
     try {
       const adapter = new CodexAdapter(h.ctx);
       const options = optionsFor(h, "stall-thread", {
-        timeoutMs: 5_000,
+        timeoutMs: 1_500,
         env: { FAKE_CODEX_MODE: "stall-thread", FAKE_CODEX_STDERR: "thread start broke" },
       });
       await expect(adapter.start(options, h.dir)).rejects.toMatchObject({
@@ -494,7 +494,7 @@ describe("Codex lifecycle failures", () => {
       const adapter = new CodexAdapter(h.ctx);
       const options = optionsFor(h, "stall-turn", {
         timeoutMs: 10_000,
-        turnStartTimeoutMs: 1_000,
+        turnStartTimeoutMs: 400,
       });
       const session = await adapter.start(options, h.dir);
       const result = await collect(

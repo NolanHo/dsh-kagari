@@ -10,7 +10,8 @@
   },
   "type": "module",
   "scripts": {
-    "test": "pnpm -r --if-present test",
+    "test": "node tools/run-tests.mjs",
+    "test:packages": "pnpm -r --if-present test",
     "test:kagari": "pnpm --filter dsh-kagari test",
     "test:agentport": "pnpm --filter dsh-agentport test",
     "build": "pnpm -r --if-present build",
@@ -18,6 +19,7 @@
     "lint": "oxlint .",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
+    "check:changed": "node tools/check-changed.mjs",
     "check:surface": "node tools/check-surface.mjs",
     "check:versions": "node tools/check-versions.mjs",
     "check:docs": "node tools/check-docs.mjs",
