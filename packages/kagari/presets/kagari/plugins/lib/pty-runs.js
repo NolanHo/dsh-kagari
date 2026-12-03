@@ -66,6 +66,15 @@ export function forgetRun(jobId, scope) {
 }
 
 /**
+ * Whether any PTY run is currently mapped in one registry scope.
+ * @param {object} [scope] - owning `ctx.jobs` registry.
+ * @returns {boolean}
+ */
+export function hasAnyRun(scope) {
+  return tableFor(scope).size > 0;
+}
+
+/**
  * Drop every mapping in one registry scope.
  * @param {object} [scope] - owning `ctx.jobs` registry.
  * @returns {void}

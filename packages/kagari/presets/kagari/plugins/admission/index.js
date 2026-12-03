@@ -328,6 +328,8 @@ export function apply(ctx, config = {}) {
   }));
   /** jobId -> held record. */
   const held = new Map();
+  /** Agents that have seen at least one held job in this session (monotonic for KV-Cache stability). */
+  const sawHeldAgent = new Set();
 
   // A kagari-owned probe runs outside the bash tool, so the tool hook never
   // sees it; this service gives it the same rules and the same verdict.
@@ -382,6 +384,7 @@ export function apply(ctx, config = {}) {
           }
           try {
             const record = await hold(ctx, exec, command, rule, held, ttlMs);
+            sawHeldAgent.add(exec.agent.id);
             const reason = heldText(record);
             if (ctx.tools.supportsHeldDecision === true) {
               return {
@@ -430,86 +433,92 @@ export function apply(ctx, config = {}) {
     "kagari-admission.post-execute",
   );
 
-  ctx.tools.register({
-    name: "job_bypass",
-    description: "Release a job held by kagari admission so its command executes.",
-    parameters: {
-      type: "object",
-      properties: {
-        job_id: { type: "string", description: "Held job id from the admission response." },
-        // 中文：bypass 必须带理由。规则被 held 时唯一的把关就是这一步，写成反射的
-        // 「放行一下」等于没有规则；理由会进结果与图示，成为可查的判断记录。
-        reason: {
-          type: "string",
-          description:
-            "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release.",
-        },
-      },
-      required: ["job_id", "reason"],
-    },
-    output: {
-      schema: {
+  ctx.tools.register(
+    {
+      name: "job_bypass",
+      description: "Release a job held by kagari admission so its command executes.",
+      parameters: {
         type: "object",
-        additionalProperties: false,
-        required: ["accepted", "jobId"],
         properties: {
-          accepted: { type: "boolean" },
-          jobId: { type: "string" },
-          reason: { type: "string" },
+          job_id: { type: "string", description: "Held job id from the admission response." },
+          // 中文：bypass 必须带理由。规则被 held 时唯一的把关就是这一步，写成反射的
+          // 「放行一下」等于没有规则；理由会进结果与图示，成为可查的判断记录。
+          reason: {
+            type: "string",
+            description:
+              "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release.",
+          },
         },
+        required: ["job_id", "reason"],
       },
-      render: (_args, value) => [
-        {
-          type: "text",
-          text: value.accepted
-            ? `job ${value.jobId} released: ${value.justification ?? ""}`.trimEnd()
-            : (value.reason ?? `no held job ${value.jobId}`),
+      output: {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["accepted", "jobId"],
+          properties: {
+            accepted: { type: "boolean" },
+            jobId: { type: "string" },
+            reason: { type: "string" },
+          },
         },
-      ],
-      presentationMeta: (_args, value) => ({ accepted: value.accepted, jobId: value.jobId }),
-    },
-    presentCall(args) {
-      const jobId = typeof args?.job_id === "string" ? args.job_id : "held job";
-      return { card: "generic", title: `Release ${jobId}` };
-    },
-    presentResult(_args, result) {
-      if (result.isError) return undefined;
-      const accepted = result.meta?.accepted === true;
-      return {
-        card: "generic",
-        title: accepted ? "Held job released" : "Held job not released",
-        content: result.content,
-      };
-    },
-    isConcurrencySafe: () => true,
-    async execute(args, exec) {
-      // A release is a judgement, not a keystroke: require the judgement to be
-      // written down, and refuse the reflex that a one-word reason exposes.
-      const justification = typeof args.reason === "string" ? args.reason.trim() : "";
-      if (justification.length < MIN_BYPASS_REASON) {
-        throw new Error(
-          `job_bypass: "reason" must state why the held command must run (at least ${MIN_BYPASS_REASON} characters); a held rule exists so the release is a decision`,
-        );
-      }
-      const record = held.get(args.job_id);
-      if (record === undefined) {
-        return { accepted: false, jobId: args.job_id, reason: `no held job ${args.job_id}` };
-      }
-      if (record.heldByJobs) {
-        try {
-          // `release` is owner-fenced: an owned held job rejects a caller-less
-          // release with "belongs to another session".
-          ctx.jobs.release(args.job_id, exec.agent?.id);
-        } catch (error) {
-          return {
-            accepted: false,
-            jobId: args.job_id,
-            reason: error instanceof Error ? error.message : String(error),
-          };
+        render: (_args, value) => [
+          {
+            type: "text",
+            text: value.accepted
+              ? `job ${value.jobId} released: ${value.justification ?? ""}`.trimEnd()
+              : (value.reason ?? `no held job ${value.jobId}`),
+          },
+        ],
+        presentationMeta: (_args, value) => ({ accepted: value.accepted, jobId: value.jobId }),
+      },
+      presentCall(args) {
+        const jobId = typeof args?.job_id === "string" ? args.job_id : "held job";
+        return { card: "generic", title: `Release ${jobId}` };
+      },
+      presentResult(_args, result) {
+        if (result.isError) return undefined;
+        const accepted = result.meta?.accepted === true;
+        return {
+          card: "generic",
+          title: accepted ? "Held job released" : "Held job not released",
+          content: result.content,
+        };
+      },
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        // A release is a judgement, not a keystroke: require the judgement to be
+        // written down, and refuse the reflex that a one-word reason exposes.
+        const justification = typeof args.reason === "string" ? args.reason.trim() : "";
+        if (justification.length < MIN_BYPASS_REASON) {
+          throw new Error(
+            `job_bypass: "reason" must state why the held command must run (at least ${MIN_BYPASS_REASON} characters); a held rule exists so the release is a decision`,
+          );
         }
-      }
-      record.gate.resolve("bypass");
-      return { accepted: true, jobId: args.job_id, justification };
+        const record = held.get(args.job_id);
+        if (record === undefined) {
+          return { accepted: false, jobId: args.job_id, reason: `no held job ${args.job_id}` };
+        }
+        if (record.heldByJobs) {
+          try {
+            // `release` is owner-fenced: an owned held job rejects a caller-less
+            // release with "belongs to another session".
+            ctx.jobs.release(args.job_id, exec.agent?.id);
+          } catch (error) {
+            return {
+              accepted: false,
+              jobId: args.job_id,
+              reason: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }
+        record.gate.resolve("bypass");
+        return { accepted: true, jobId: args.job_id, justification };
+      },
     },
-  });
+    {
+      // Auto-activate only once this agent has a held job (monotonic to avoid tool-removal cache rebuilds).
+      when: ({ agent }) => agent !== undefined && sawHeldAgent.has(agent.id),
+    },
+  );
 }

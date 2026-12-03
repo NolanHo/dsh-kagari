@@ -97,6 +97,7 @@
     "hub",
     "jobs",
     "kagariAdmission",
+    "kagariToolGate",
     "locale",
     "planMode",
     "sessionController",
@@ -121,6 +122,7 @@
   ],
   "events": [
     "agent/assistant-stream",
+    "agent/created",
     "agent/error",
     "agent/inbox/claimed",
     "agent/inbox/inserted",

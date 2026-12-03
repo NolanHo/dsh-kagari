@@ -1021,6 +1021,67 @@
     }
   },
   {
+    "plugin": "kagari-tool-gate",
+    "name": "tool_search",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Group id, tool name, keyword (e.g. \"schedule\", \"workflow\", \"pty\", \"mcp:playwright\"), or \"*\" to list all available deferred groups without activating them."
+        }
+      },
+      "required": ["query"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["activated", "alreadyActive", "groups"],
+      "properties": {
+        "activated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alreadyActive": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "summary", "tools", "active"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-agent-wait",
     "name": "wait_agent",
     "parameters": {

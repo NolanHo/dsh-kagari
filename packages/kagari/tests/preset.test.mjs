@@ -179,7 +179,14 @@ test("loads the kagari preset definition from the YAML sources", () => {
     ),
   );
 
-  const workflows = preset.plugins.find((row) => row.id === "workflows");
+  const toolGate = preset.plugins.find((row) => row.id === "tool-gate");
+  assert.ok(toolGate);
+  assert.equal(toolGate.name, "cordis:group");
+  assert.deepEqual(toolGate.isolate, { kagariToolGate: true });
+  const deferredTools = toolGate.config.find((row) => row.id === "deferred-tools");
+  assert.ok(deferredTools);
+  assert.deepEqual(deferredTools.isolate, { tools: true });
+  const workflows = deferredTools.config.find((row) => row.id === "workflows");
   assert.ok(workflows);
   assert.equal(workflows.name, "cordis:group");
   assert.ok(workflows.config.some((row) => row.id === "workflow-ptc"));

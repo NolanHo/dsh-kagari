@@ -23,12 +23,10 @@
       "tool-fs-search",
       "tool-jobs",
       "kagari-jobs",
-      "tool-schedule",
       "skill-filesystem",
       "kagari-skills",
       "office-skills",
       "tool-skill",
-      "skill-index",
       "kagari-goal-prompt",
       "kagari-goal-review",
       "planning",
@@ -40,12 +38,11 @@
       "kagari-shell-adopt",
       "admission",
       "kagari-watchdog",
-      "workflows",
+      "tool-gate",
       "tool-ask-user",
       "tool-todo",
       "tool-web",
       "kagari-web-search",
-      "present",
       "compaction"
     ]
   }

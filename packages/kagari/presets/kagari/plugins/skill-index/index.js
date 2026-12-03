@@ -244,6 +244,7 @@ export function createTool(ctx) {
       schema: OUTPUT_SCHEMA,
       render: (_args, value) => [{ type: "text", text: renderIndex(value) }],
     },
+    isConcurrencySafe: () => true,
     async execute(args, exec) {
       const agent = exec.agent;
       // Every provider in this deployment is mounted per preset revision, so an
