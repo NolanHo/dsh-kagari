@@ -17,9 +17,8 @@
  * for a command that never ran. A released command aborts that waiter first,
  * so its own completion still notifies like any other job.
  *
- * The plugin also rewrites the native bash promotion warning to the kagari
- * wording. The native wait deadline remains the executor default (120s); the
- * preset cannot make it one minute without shadowing bash.
+ * The plugin also formats promoted bash job notices consistently with kagari's
+ * background-job wording.
  *
  * The compiled rules are also published as the `kagariAdmission` service, so a
  * kagari-owned probe that runs a command outside the bash tool applies the same
@@ -27,6 +26,8 @@
  * isolation realm: a service published outside such a realm lands in the root
  * realm, and the agent-preset registry refuses to mount the whole preset.
  */
+
+import { judgeInlineCode, judgeShellStatements, parseShellStatements } from "../lib/shell-lex.js";
 
 export const name = "kagari-admission";
 
@@ -313,8 +314,8 @@ function promotedText(value) {
 }
 
 export function apply(ctx, config = {}) {
-  const rules =
-    Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : DEFAULT_RULES;
+  const customRules = Array.isArray(config.rules) && config.rules.length > 0;
+  const rules = customRules ? config.rules : DEFAULT_RULES;
   const ttlMs =
     typeof config.heldTtlMs === "number" && config.heldTtlMs > 0
       ? config.heldTtlMs
@@ -331,22 +332,39 @@ export function apply(ctx, config = {}) {
   /** Agents that have seen at least one held job in this session (monotonic for KV-Cache stability). */
   const sawHeldAgent = new Set();
 
+  /**
+   * Evaluate one shell command: uses POSIX command-position lexing for built-in rules,
+   * or custom regex rules when explicitly configured via `config.rules`.
+   * @param {string} command
+   * @param {{ remoteHost?: boolean }} [options]
+   */
+  function evaluateCommand(command, options = {}) {
+    if (typeof command !== "string" || command === "") return undefined;
+    if (customRules) {
+      const remoteHost = options.remoteHost === true;
+      const rule = compiled.find((candidate) => {
+        if (remoteHost && candidate.id === "detached-process") return false;
+        return matches(candidate, command);
+      });
+      return rule === undefined
+        ? undefined
+        : { policy: rule.policy, id: rule.id, reason: rule.reason };
+    }
+    return judgeShellStatements(parseShellStatements(command), options);
+  }
+
   // A kagari-owned probe runs outside the bash tool, so the tool hook never
   // sees it; this service gives it the same rules and the same verdict.
   ctx.provide(
     "kagariAdmission",
     Object.freeze({
       /**
-       * Judge one command against the compiled admission rules.
+       * Judge one command against the admission rules.
        * @param {string} command - the command line about to run.
        * @returns {{policy: string, id: string, reason: string} | undefined}
        */
       judge(command) {
-        if (typeof command !== "string" || command === "") return undefined;
-        const rule = compiled.find((candidate) => matches(candidate, command));
-        return rule === undefined
-          ? undefined
-          : { policy: rule.policy, id: rule.id, reason: rule.reason };
+        return evaluateCommand(command);
       },
     }),
   );
@@ -358,12 +376,14 @@ export function apply(ctx, config = {}) {
         async (exec, next) => {
           if (exec.name !== "bash" && exec.name !== "pwsh") return next();
           const command = exec.arguments?.command;
-          if (typeof command !== "string" || command === "") return next();
+          const code = exec.arguments?.code;
           const remoteHost = typeof exec.arguments?.host === "string" && exec.arguments.host !== "";
-          const rule = compiled.find((candidate) => {
-            if (remoteHost && candidate.id === "detached-process") return false;
-            return matches(candidate, command);
-          });
+          const rule =
+            typeof command === "string" && command !== ""
+              ? evaluateCommand(command, { remoteHost })
+              : typeof code === "string" && code !== ""
+                ? judgeInlineCode(code, exec.arguments?.language)
+                : undefined;
           if (rule === undefined) return next();
 
           if (rule.policy === "forbidden") {

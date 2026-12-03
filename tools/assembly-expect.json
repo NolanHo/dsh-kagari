@@ -32,6 +32,7 @@
       "kagari-goal-review",
       "planning",
       "kagari-worklog-guard",
+      "kagari-thrash-guard",
       "kagari-spawn",
       "kagari-control",
       "kagari-agent-wait",
