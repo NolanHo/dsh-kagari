@@ -1,10 +1,10 @@
 /**
- * `kagari-kanon-source` — `dsh-mnemon` `narrative` Source backed by Kanon + `/root/docs`.
+ * `kagari-kanon-source` — `dsh-mnemon` `narrative` Source backed by Kanon.
  *
  * Replaces `dsh-mnemon-source-documents` in the `default-three-tier` strategy so
- * the human-curated `/root/docs` tree (`canon/` + `memory/`) stays the sole
- * cross-workspace document source of truth while integrating natively with
- * Mnemon's view projection, retrieval budgets, and Turn Memory Bar UI.
+ * the deployment's configured Kanon docs tree (`knowledge/` + `memory/` + `worklog/`)
+ * stays the sole cross-workspace document source of truth while integrating natively
+ * with Mnemon's view projection, retrieval budgets, and Turn Memory Bar UI.
  */
 
 import { mkdir, rename, writeFile } from "node:fs/promises";
@@ -35,7 +35,6 @@ import {
   truncateMemoryText,
 } from "dsh-mnemon/extension-sdk";
 import {
-  DEFAULT_KANON_DOCS_ROOT,
   KanonClient,
   type KanonMatch,
   type KanonResultSurface,
@@ -48,10 +47,21 @@ const FORBIDDEN_WRITE_PREFIXES = ["memory/inbox/", "artifacts/", "vault/", "_arc
 
 export interface KanonSourceConfig {
   readonly endpoint?: string;
+  /** Local root directory of the Kanon docs tree (preferred key; enables local writes and path hints). */
+  readonly cwd?: string;
+  /** Alias for `cwd` retained for backward compatibility. */
   readonly docsRoot?: string;
   readonly timeoutMs?: number;
   readonly writeEnabled?: boolean;
   readonly client?: KanonClient;
+}
+
+export function resolveKanonDocsRoot(config: {
+  readonly cwd?: string;
+  readonly docsRoot?: string;
+}): string | undefined {
+  const raw = config.cwd?.trim() || config.docsRoot?.trim();
+  return raw ? resolve(raw) : undefined;
 }
 
 export const KANON_MEMORY_PLUGIN_DESCRIPTOR: MemoryPluginDescriptor = defineMemoryPlugin({
@@ -62,9 +72,9 @@ export const KANON_MEMORY_PLUGIN_DESCRIPTOR: MemoryPluginDescriptor = defineMemo
     "zh-CN": "Kanon 知识文档树",
   },
   description: {
-    en: "Path-first narrative document source over /root/docs (knowledge/ curated docs + memory/ auto-synthesized docs + worklog/ milestone logs), replacing dsh-mnemon-source-documents.",
+    en: "Path-first narrative document source over a configured Kanon docs tree (knowledge/ curated docs + memory/ auto-synthesized docs + worklog/ milestone logs), replacing dsh-mnemon-source-documents.",
     "zh-CN":
-      "基于 Kanon 与 /root/docs（knowledge 精修知识 + memory 自动沉淀记忆文档 + worklog 里程碑日志）的 Path-First 文档源，取代内置项目档案。",
+      "基于 Kanon 知识文档树（knowledge 精修知识 + memory 自动沉淀记忆文档 + worklog 里程碑日志）的 Path-First 文档源，取代内置项目档案。",
   },
   roles: ["source"],
   provides: [{ id: "narrative" }],
@@ -163,8 +173,8 @@ function matchToEvidenceItem(match: KanonMatch, revision: string): MemoryEvidenc
 }
 
 export function createKanonMemorySource(config: KanonSourceConfig = {}): MemorySourceDefinition {
-  const docsRoot = resolve(config.docsRoot?.trim() || DEFAULT_KANON_DOCS_ROOT);
-  const writeEnabled = config.writeEnabled !== false;
+  const docsRoot = resolveKanonDocsRoot(config);
+  const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;
   const client =
     config.client ??
     new KanonClient({
@@ -229,7 +239,10 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
         : [],
       management: {
         label: "Kanon Knowledge Tree",
-        description: `Path-first knowledge docs at ${docsRoot} via ${client.endpoint}`,
+        description:
+          docsRoot !== undefined
+            ? `Path-first knowledge docs at ${docsRoot} via ${client.endpoint}`
+            : `Path-first knowledge docs via ${client.endpoint} (read-only: configure cwd to enable local writes)`,
       },
     },
     create(runtimeCtx): MemorySourceRuntime {
@@ -277,7 +290,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             actionIds: writeEnabled ? ["write"] : [],
             hints: {
               endpoint: client.endpoint,
-              docsRoot,
+              ...(docsRoot !== undefined ? { docsRoot } : {}),
               documentCount: status.docCount,
             },
           };
@@ -294,7 +307,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             schema: "kanon-docs/v1",
             value: {
               endpoint: client.endpoint,
-              docsRoot,
+              ...(docsRoot !== undefined ? { docsRoot } : {}),
               surfaces: ["knowledge", "memory", "worklog"],
             },
             revision: status.revision,
@@ -365,12 +378,12 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             truncated: false,
             metadata: {
               searchedSurfaces: [...res.searchedSurfaces],
-              docsRoot,
+              ...(docsRoot !== undefined ? { docsRoot } : {}),
             },
             output: {
               query: res.query,
               searchedSurfaces: [...res.searchedSurfaces],
-              docsRoot,
+              ...(docsRoot !== undefined ? { docsRoot } : {}),
               matches: res.matches.map((m) => ({
                 path: m.path,
                 surface: m.surface,
@@ -384,13 +397,18 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
         },
 
         async mutate({ view, offer, input }): Promise<MemoryMutationReceipt> {
-          if (!writeEnabled) {
+          if (!writeEnabled || docsRoot === undefined) {
             return createMemoryMutationReceipt(
               view.id,
               offer.id,
               runtimeCtx.sourceInstanceKey,
               undefined,
-              { error: "kanon source is configured read-only" },
+              {
+                error:
+                  docsRoot === undefined
+                    ? "kanon source has no configured cwd/docsRoot (read-only)"
+                    : "kanon source is configured read-only",
+              },
               "failed",
             );
           }

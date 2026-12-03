@@ -156,7 +156,7 @@ describe("createKanonMemorySource & kanon_search tool", () => {
         }),
       });
 
-      const sourceDef = createKanonMemorySource({ docsRoot: dir, client });
+      const sourceDef = createKanonMemorySource({ cwd: dir, client });
       expect(sourceDef.manifest.role).toBe("narrative");
       expect(sourceDef.manifest.typeId).toBe("kanon");
 
@@ -240,11 +240,12 @@ describe("createKanonMemorySource & kanon_search tool", () => {
             return () => {};
           },
         },
-        { client, docsRoot: dir },
+        { client, cwd: dir },
       );
       expect(registeredTool).toBeDefined();
       const tool = registeredTool!;
       expect(tool.name).toBe("kanon_search");
+      expect(String(tool.description)).toContain(dir);
       expect((tool.isConcurrencySafe as () => boolean)()).toBe(true);
       const toolOut = (await (
         tool.execute as (
@@ -257,6 +258,80 @@ describe("createKanonMemorySource & kanon_search tool", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("operates read-only without a hardcoded docs root when cwd/docsRoot is omitted", async () => {
+    const client = new KanonClient({
+      fetchImpl: stubFetch({
+        "/v1/index/health": () => ({
+          root: "",
+          current_seq: 1,
+          indexed_seq: 1,
+          lag: 0,
+          document_count: 5,
+          stale: false,
+        }),
+        "/v1/query": () => ({
+          index: { indexed_seq: 1 },
+          matches: [
+            {
+              path: "knowledge/ops/test.md",
+              title: "Test",
+              heading: "Test",
+              score: 100,
+              snippet: "ok",
+            },
+          ],
+        }),
+      }),
+    });
+
+    const sourceDef = createKanonMemorySource({ client });
+    expect(sourceDef.manifest.actions).toEqual([]);
+    expect(sourceDef.manifest.capabilities).not.toContain("write");
+
+    const runtime = sourceDef.create({
+      sourceInstanceKey: "kagari-kanon-source",
+      provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+    });
+    const receipt = await runtime.mutate!({
+      view: { id: "v1", scope: { storage: "global" } },
+      offer: {
+        id: "kagari-kanon-source:write",
+        sourceInstanceKey: "kagari-kanon-source",
+        sourceActionId: "write",
+        description: "write",
+        capability: "write",
+        inputSchema: {},
+      },
+      input: { path: "knowledge/a.md", content: "hi" },
+    });
+    expect(receipt.status).toBe("failed");
+
+    let toolDef: Record<string, unknown> | undefined;
+    registerKanonSearchTool(
+      {
+        register(def) {
+          toolDef = def;
+          return () => {};
+        },
+      },
+      { client },
+    );
+    expect(toolDef).toBeDefined();
+    expect(String(toolDef!.description)).not.toContain("/root/docs");
+    const out = (await (
+      toolDef!.execute as (
+        args: unknown,
+        exec: unknown,
+      ) => Promise<{ docsRoot: string; text: string }>
+    )({ query: "test" }, {})) as { docsRoot: string; text: string };
+    expect(out.docsRoot).toBe("");
+    expect(out.text).toContain("knowledge/ops/test.md");
+
+    const patchText = readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
+    expect(patchText).not.toContain("/root/docs");
+    expect(patchText).toContain("storageScope: custom");
   });
 
   it("mounts into Cordis ctx with optional mnemonMemory service", () => {

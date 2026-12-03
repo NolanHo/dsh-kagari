@@ -7,7 +7,6 @@
 
 export const DEFAULT_KANON_ENDPOINT = "http://127.0.0.1:39090";
 export const DEFAULT_KANON_TIMEOUT_MS = 8_000;
-export const DEFAULT_KANON_DOCS_ROOT = "/root/docs";
 
 export type KanonSurface = "knowledge" | "memory" | "worklog" | "all";
 export type KanonSearchMode = "auto" | "knowledge" | "memory" | "worklog";
