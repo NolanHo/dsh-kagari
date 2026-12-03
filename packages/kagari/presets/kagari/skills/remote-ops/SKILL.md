@@ -19,7 +19,7 @@ description: "远程主机、长后台作业与交互式 PTY 操作指南：`bas
 ## 2. 零轮询等待与条件观测
 
 - **增量读 + 等条件/等结算统一走 `job_output`**：
-  - 常规增量读：`job_output({ job_id })` 推进消费游标，避免重复回放。
+  - 常规增量读：`job_output({ job_id, tail? })` 推进消费游标，避免重复回放；遇到刷屏编译/训练日志传 `tail`（`1..2000` 行）只看末尾。
   - 等关键字或等结算：`job_output({ job_id, match, regex, timeout_ms })` 或 `job_output({ job_id, wait: true, timeout_ms })`（`1000..180000ms`，默认 `120000ms`）。命中即返并原子推进游标；作业提前结算也立刻返回，取代 `while ! grep ...; do sleep ...; done`。
 - **超过 3 分钟的外部监控用 `schedule_create`**：按间隔巡检长跑训练/构建指标时建定时唤醒，完成后暂停或删除；不写长 `sleep`。
 - **Watchdog 自动看护**：后台作业自动受 watchdog 监控（180s 静默、10m deadline）；读 `job_output` 重置静默时钟。被 admission 拦停（`held`）的命令带 `job_id` 返回，核实后用 `job_bypass` 放行或 `job_kill` 取消。

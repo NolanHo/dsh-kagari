@@ -83,7 +83,7 @@ job_output({ job_id, match: "ready", timeout_ms: 120000 })
   └─ 还在跑且超时     ──> 返回当前增量与运行态（job 继续跑，可再等一次）
 ```
 
-`timeout_ms` 的窗口是 **1000–180000ms**（默认 120000）。越界在调用前直接报错，不静默截断。等待结束后，运行满 1 分钟的 job 会报告真实运行时长（`[job ran …]` / `[job running …]`），而不是把本次等待时长当成 job 时长。
+`timeout_ms` 的窗口是 **1000–180000ms**（默认 120000），越界在调用前直接报错，不静默截断；遇到刷屏日志可传 `tail`（`1..2000` 行）仅保留本次未读增量的最后 N 行并同步推进游标。等待结束后，运行满 1 分钟的 job 会报告真实运行时长（`[job ran …]` / `[job running …]`），而不是把本次等待时长当成 job 时长。
 
 `kagari-jobs` 在 preset 层统一提供 `job_output`、`job_list`、`job_kill`；`job_bypass` 服务于 kagari 的 admission。job record 是权威 handle，模型不需要第二套 registry。
 

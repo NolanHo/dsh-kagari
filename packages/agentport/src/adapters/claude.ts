@@ -14,7 +14,6 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts } from "../attachments.ts";
-import { EventQueue } from "../event-queue.ts";
 import { claudeSpawnSpec, ManagedClaudeCodeProcess } from "../claude-process.ts";
 import type {
   ExternalAdapter,
@@ -136,20 +135,23 @@ export class ClaudeAdapter implements ExternalAdapter {
         return new ManagedClaudeCodeProcess(child);
       },
     };
-    const queue = new EventQueue();
     const running = query({ prompt: promptInput.prompt, options: queryOptions });
     live.query = running;
+    live.abort = abort;
     try {
       for await (const message of running) {
         const previous = session.remoteId;
-        mapClaudeMessage(message, queue, live);
+        const events = mapClaudeMessage(message, live);
         if (session.remoteId !== previous) {
           this.#live.delete(previous);
           this.#live.set(session.remoteId, live);
         }
+        // Yield every mapped event immediately so BridgeAgent.liveProgress()
+        // observes live `llm-stream` / `tool:<name>` phases while the turn runs.
+        for (const event of events) {
+          yield event;
+        }
       }
-    } catch (error) {
-      queue.fail(error);
     } finally {
       signal.removeEventListener("abort", onAbort);
       try {
@@ -158,7 +160,7 @@ export class ClaudeAdapter implements ExternalAdapter {
         // the SDK may already have closed its transport
       }
       live.query = undefined;
-      queue.end();
+      live.abort = undefined;
       const child = live.child;
       live.child = undefined;
       if (child !== undefined) {
@@ -166,11 +168,6 @@ export class ClaudeAdapter implements ExternalAdapter {
         await child.waitForExit().catch(() => undefined);
       }
       await promptInput.cleanup();
-    }
-    for (;;) {
-      const next = await queue.next();
-      if (next.done) break;
-      yield next.value;
     }
   }
 
@@ -274,14 +271,19 @@ function claudePermission(mode: string | undefined): Options["permissionMode"] {
   return "dontAsk";
 }
 
-function mapClaudeMessage(message: SDKMessage, queue: EventQueue, live: LiveClaude): void {
+/**
+ * Map one Claude Agent SDK message into normalized AgentPort events.
+ * Exported for unit testing live phase and error parity.
+ */
+export function mapClaudeMessage(message: SDKMessage, live: LiveClaude): ExternalEvent[] {
+  const events: ExternalEvent[] = [];
   if (message.type === "system" && message.subtype === "init") {
     const sessionId = readString(message, "session_id");
     if (sessionId !== undefined) {
       live.realSessionId = sessionId;
       live.session.remoteId = sessionId;
     }
-    return;
+    return events;
   }
   if (message.type === "assistant") {
     const body = isObject(message.message) ? message.message : undefined;
@@ -289,15 +291,15 @@ function mapClaudeMessage(message: SDKMessage, queue: EventQueue, live: LiveClau
     for (const block of content) {
       if (!isObject(block)) continue;
       if (block.type === "text" && typeof block.text === "string") {
-        queue.push({ kind: "text_delta", text: block.text });
+        events.push({ kind: "text_delta", text: block.text });
       } else if (block.type === "thinking" && typeof block.thinking === "string") {
-        queue.push({ kind: "thinking_delta", text: block.thinking });
+        events.push({ kind: "thinking_delta", text: block.thinking });
       } else if (
         block.type === "tool_use" &&
         typeof block.id === "string" &&
         typeof block.name === "string"
       ) {
-        queue.push({
+        events.push({
           kind: "tool_start",
           id: block.id,
           name: block.name,
@@ -305,7 +307,7 @@ function mapClaudeMessage(message: SDKMessage, queue: EventQueue, live: LiveClau
         });
       }
     }
-    return;
+    return events;
   }
   if (message.type === "user") {
     const body = isObject(message.message) ? message.message : undefined;
@@ -314,19 +316,19 @@ function mapClaudeMessage(message: SDKMessage, queue: EventQueue, live: LiveClau
       if (!isObject(block) || block.type !== "tool_result") continue;
       const id = typeof block.tool_use_id === "string" ? block.tool_use_id : undefined;
       if (id === undefined) continue;
-      queue.push({
+      events.push({
         kind: "tool_end",
         id,
         output: toolResultText(block.content),
         isError: block.is_error === true,
       });
     }
-    return;
+    return events;
   }
   if (message.type === "result") {
     const usage = isObject(message.usage) ? message.usage : undefined;
     if (usage !== undefined) {
-      queue.push({
+      events.push({
         kind: "usage",
         inputTokens: numberField(usage, "input_tokens"),
         outputTokens: numberField(usage, "output_tokens"),
@@ -334,11 +336,28 @@ function mapClaudeMessage(message: SDKMessage, queue: EventQueue, live: LiveClau
         cacheWriteTokens: numberField(usage, "cache_creation_input_tokens"),
       });
     }
-    queue.push({
+    const errorMessage = message.is_error ? claudeResultError(message) : undefined;
+    events.push({
       kind: "turn_end",
       stopReason: message.is_error ? "error" : "completed",
+      ...(errorMessage === undefined ? {} : { error: { message: errorMessage } }),
     });
   }
+  return events;
+}
+
+function claudeResultError(message: unknown): string {
+  if (!isObject(message)) return "Claude turn failed";
+  const errors = Array.isArray(message.errors)
+    ? message.errors.filter(
+        (entry: unknown): entry is string => typeof entry === "string" && entry !== "",
+      )
+    : [];
+  if (errors.length > 0) return errors.join("; ");
+  const result = readString(message, "result");
+  if (result !== undefined && result.trim() !== "") return result.trim();
+  const subtype = readString(message, "subtype");
+  return subtype !== undefined ? `Claude turn failed (${subtype})` : "Claude turn failed";
 }
 
 function toolResultText(value: unknown): string {

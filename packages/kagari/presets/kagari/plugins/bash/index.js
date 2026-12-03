@@ -667,7 +667,6 @@ export function apply(ctx, config = {}) {
         },
         description: {
           type: "string",
-          required: true,
           description: "A short (5-10 word) description of what this command does, for display.",
         },
         workdir: {

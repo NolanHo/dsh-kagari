@@ -44,7 +44,7 @@ function shippedRoles() {
 test("loads the shipped role registry from the bundle", () => {
   const { spawn, roles } = shippedRoles();
   assert.equal(spawn.config.rolesRoot, "roles", "role text ships inside the preset");
-  assert.equal(roles.size, 8);
+  assert.equal(roles.size, 9);
   for (const role of roles.values()) assert.ok(role.prompt.length > 0, role.id);
   const reviewer = roles.get("reviewer");
   assert.equal(reviewer.channel, "appendSystem");
@@ -84,6 +84,7 @@ test("the bundle carries every role source and no deployment hardcoding", () => 
     .sort();
   assert.deepEqual(shipped, [
     "code-quality-reviewer",
+    "coordinator",
     "implementer",
     "researcher",
     "reviewer",
