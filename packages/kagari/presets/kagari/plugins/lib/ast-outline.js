@@ -60,6 +60,48 @@ function buildRules(language, groups) {
     .join("\n---\n");
 }
 
+/**
+ * Build a TS/TSX/JS multi-document `ast-grep scan --inline-rules` YAML string.
+ * Captures classes, function declarations, methods, types, AND top-level/exported
+ * arrow functions or function expressions (`export const Foo = (...) => ...`).
+ * @param {string} language
+ * @param {boolean} includeTypes
+ * @returns {string}
+ */
+function buildJsTsRules(language, includeTypes) {
+  const docs = [
+    includeTypes
+      ? `id: class\nlanguage: ${language}\nrule:\n  any:\n    - kind: class_declaration\n    - kind: abstract_class_declaration`
+      : `id: class\nlanguage: ${language}\nrule:\n  kind: class_declaration`,
+    [
+      "id: fn",
+      `language: ${language}`,
+      "rule:",
+      "  any:",
+      "    - kind: function_declaration",
+      "    - all:",
+      "        - kind: lexical_declaration",
+      "        - inside:",
+      "            any:",
+      "              - kind: program",
+      "              - kind: export_statement",
+      "        - has:",
+      "            kind: variable_declarator",
+      "            has:",
+      "              any:",
+      "                - kind: arrow_function",
+      "                - kind: function_expression",
+    ].join("\n"),
+    `id: method\nlanguage: ${language}\nrule:\n  kind: method_definition`,
+  ];
+  if (includeTypes) {
+    docs.push(
+      `id: type\nlanguage: ${language}\nrule:\n  any:\n    - kind: interface_declaration\n    - kind: type_alias_declaration\n    - kind: enum_declaration`,
+    );
+  }
+  return docs.join("\n---\n");
+}
+
 /** @type {readonly LangSpec[]} */
 export const LANG_SPECS = Object.freeze([
   Object.freeze({
@@ -67,35 +109,21 @@ export const LANG_SPECS = Object.freeze([
     astGrepLang: "TypeScript",
     extensions: Object.freeze([".ts", ".mts", ".cts"]),
     aliases: Object.freeze(["ts", "typescript"]),
-    inlineRules: buildRules("TypeScript", [
-      ["class", ["class_declaration", "abstract_class_declaration"]],
-      ["fn", ["function_declaration"]],
-      ["method", ["method_definition"]],
-      ["type", ["interface_declaration", "type_alias_declaration", "enum_declaration"]],
-    ]),
+    inlineRules: buildJsTsRules("TypeScript", true),
   }),
   Object.freeze({
     id: "tsx",
     astGrepLang: "Tsx",
     extensions: Object.freeze([".tsx"]),
     aliases: Object.freeze(["tsx"]),
-    inlineRules: buildRules("Tsx", [
-      ["class", ["class_declaration", "abstract_class_declaration"]],
-      ["fn", ["function_declaration"]],
-      ["method", ["method_definition"]],
-      ["type", ["interface_declaration", "type_alias_declaration", "enum_declaration"]],
-    ]),
+    inlineRules: buildJsTsRules("Tsx", true),
   }),
   Object.freeze({
     id: "js",
     astGrepLang: "JavaScript",
     extensions: Object.freeze([".js", ".jsx", ".mjs", ".cjs"]),
     aliases: Object.freeze(["js", "jsx", "javascript"]),
-    inlineRules: buildRules("JavaScript", [
-      ["class", ["class_declaration"]],
-      ["fn", ["function_declaration"]],
-      ["method", ["method_definition"]],
-    ]),
+    inlineRules: buildJsTsRules("JavaScript", false),
   }),
   Object.freeze({
     id: "py",
@@ -187,8 +215,28 @@ export function langByAlias(raw) {
 }
 
 /**
+ * Find the index of the first body-opening `{` outside parentheses/brackets
+ * (so destructured params like `({ label }: { label: string }) => {` keep their full signature).
+ * @param {string} text
+ * @returns {number}
+ */
+function findBodyBraceIndex(text) {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === "{" && parenDepth === 0 && bracketDepth === 0) return i;
+  }
+  return -1;
+}
+
+/**
  * Extract one clean, bounded signature line from an ast-grep match.
- * Merges multi-line parameter lists up to the opening `{` or `:` (max 140 chars).
+ * Merges multi-line parameter lists up to the body-opening `{` or `:` (max 140 chars).
  * @param {AstMatchLike} match
  * @returns {string}
  */
@@ -200,9 +248,16 @@ export function extractSignature(match) {
     const piece = rawLines[i].trim();
     if (piece === "") continue;
     acc = acc === "" ? piece : `${acc} ${piece}`;
-    if (acc.includes("{") || acc.endsWith(":") || acc.endsWith(";") || acc.length >= 140) break;
+    if (
+      findBodyBraceIndex(acc) >= 0 ||
+      acc.endsWith(":") ||
+      acc.endsWith(";") ||
+      acc.length >= 140
+    ) {
+      break;
+    }
   }
-  const brace = acc.indexOf("{");
+  const brace = findBodyBraceIndex(acc);
   if (brace > 0) acc = acc.slice(0, brace).trim();
   if (acc.endsWith(":")) acc = acc.slice(0, -1).trim();
   if (acc.length > 140) return `${acc.slice(0, 137)}...`;

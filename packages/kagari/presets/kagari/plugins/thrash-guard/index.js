@@ -10,7 +10,7 @@
  * 用户新消息（`agent/pre-step`）或一次成功的验证命令立即清零计数。
  */
 
-import { commandFamilyOf } from "../lib/shell-lex.js";
+import { commandFamilyOf, isReadOnlyBashCommand } from "../lib/shell-lex.js";
 
 export const name = "kagari-thrash-guard";
 
@@ -137,7 +137,7 @@ export function apply(ctx, config = {}) {
   ctx.effect(
     () =>
       ctx.on("agent/pre-step", (event, next) => {
-        if (event?.agent !== undefined && event?.hasUserInput !== false) {
+        if (event?.agent !== undefined) {
           // Reset only when a real human user message enters the step.
           const hasUser = Array.isArray(event.messages)
             ? event.messages.some((m) => m?.source?.kind === "user")
@@ -217,12 +217,19 @@ export function apply(ctx, config = {}) {
               }
             }
           } else {
-            // Passing command clears both command-fail streak and edit-fail counters.
-            state.cmdFamily = "";
-            state.cmdFailCount = 0;
-            state.cmdLastSig = "";
-            state.editsSincePass.clear();
-            state.remindedFiles.clear();
+            // Pure read-only inspection commands (`git status`, `git diff`, `ls`, `cat`, ...)
+            // should not clear an active edit-fail or test-fail streak unless they match the
+            // exact failing command family itself.
+            const isReadOnlyInspection =
+              typeof exec.arguments?.command === "string" &&
+              isReadOnlyBashCommand(exec.arguments.command);
+            if (!isReadOnlyInspection || (state.cmdFamily !== "" && family === state.cmdFamily)) {
+              state.cmdFamily = "";
+              state.cmdFailCount = 0;
+              state.cmdLastSig = "";
+              state.editsSincePass.clear();
+              state.remindedFiles.clear();
+            }
           }
         }
 

@@ -220,6 +220,53 @@ test("tool-gate auto-activates team_task_* for leads and lsp when workspace has 
   }
 });
 
+test("tool-gate restricts late-registered MCP tools on tools/change and trims L2 worker surface", async () => {
+  const globalTools = ["read", "goal", "exa_search"];
+  const h = makeHarness({ globalTools });
+  applyToolGate(h.ctx);
+
+  const { agent: rootAgent, denied: rootDenied } = h.makeAgent("root-late");
+  const { agent: workerAgent, denied: workerDenied } = h.makeAgent("worker-late", {
+    parentSession: "root-late",
+    delegationDepth: 2,
+  });
+
+  await h.emit("agent/created", { agent: rootAgent, source: "user" });
+  await h.emit("agent/created", { agent: workerAgent, source: "user" });
+
+  // Root keeps goal; L2 worker restricts goal and hides root-only groups from tool_search.
+  assert.equal(rootDenied.has("goal"), false);
+  assert.equal(workerDenied.has("goal"), true);
+
+  const searchTool = h.registered.get("tool_search").def;
+  const workerList = await searchTool.execute({ query: "*" }, { agent: workerAgent });
+  assert.equal(
+    workerList.groups.some((g) => g.id === "schedule" || g.id === "workflow" || g.id === "recall"),
+    false,
+  );
+
+  // Late MCP server finishes handshake AFTER agent/created -> tools/change must restrict it.
+  globalTools.push("mcp__siyuan__search", "mcp__playwright__click");
+  await h.emit("tools/change", {});
+  assert.equal(rootDenied.has("mcp__siyuan__search"), true);
+  assert.equal(rootDenied.has("mcp__playwright__click"), true);
+
+  // Activate mcp:playwright, then simulate a new tool arriving on that already-active server.
+  await searchTool.execute({ query: "mcp:playwright" }, { agent: rootAgent });
+  assert.equal(rootDenied.has("mcp__playwright__click"), false);
+  globalTools.push("mcp__playwright__screenshot");
+  await h.emit("tools/change", {});
+  assert.equal(rootDenied.has("mcp__playwright__screenshot"), false);
+  assert.equal(rootDenied.has("mcp__siyuan__search"), true);
+
+  // Disposed agent stops receiving new restrictions.
+  await h.emit("agent/disposed", { agent: workerAgent });
+  globalTools.push("mcp__late__op");
+  await h.emit("tools/change", {});
+  assert.equal(rootDenied.has("mcp__late__op"), true);
+  assert.equal(workerDenied.has("mcp__late__op"), false);
+});
+
 test("job_bypass, job_input, and skill_index wire conditional activation and concurrency flags", async () => {
   const registered = new Map();
   const baseCtx = {

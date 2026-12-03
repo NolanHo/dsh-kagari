@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   commandFamilyOf,
+  isReadOnlyBashCommand,
   judgeInlineCode,
   judgeShellStatements,
   parseShellStatements,
@@ -12,6 +13,8 @@ test("shell-lex ignores hazards quoted inside arguments, commit messages, and he
     'git commit -m "fix: guard against rm -rf / and pkill"',
     'echo "sleep 120 && nohup server &"',
     "grep -rn 'dd of=/dev/sda' docs/",
+    "echo '$(rm -rf /)'",
+    'echo ">/dev/sda"',
     "cat <<'EOF' > /tmp/doc.md\nrm -rf /\nnohup ./run &\npkill -9 foo\nEOF",
     "cat <<-END\n\tchmod -R 777 /\nEND",
   ];
@@ -76,8 +79,40 @@ test("judgeInlineCode catches catastrophic Python/Node patterns without hurting 
   );
 });
 
-test("commandFamilyOf extracts a stable 2-token command family", () => {
+test("shell-lex catches subshell -c, eval, command substitutions, and raw block-device redirects", () => {
+  assert.equal(judgeShellStatements(parseShellStatements('bash -c "rm -rf /"'))?.id, "rm-rf-root");
+  assert.equal(
+    judgeShellStatements(parseShellStatements('sh -lc "pkill -9 node"'))?.id,
+    "pattern-kill",
+  );
+  assert.equal(judgeShellStatements(parseShellStatements('eval "rm -rf /"'))?.id, "rm-rf-root");
+  assert.equal(
+    judgeShellStatements(parseShellStatements('echo "$(pkill -9 foo)"'))?.id,
+    "pattern-kill",
+  );
+  assert.equal(judgeShellStatements(parseShellStatements("echo `rm -rf /`"))?.id, "rm-rf-root");
+  assert.equal(
+    judgeShellStatements(parseShellStatements("cat img.bin > /dev/sda"))?.id,
+    "raw-device-write",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("echo x >>/dev/nvme0n1"))?.id,
+    "raw-device-write",
+  );
+});
+
+test("commandFamilyOf skips trailing pipe viewers and isReadOnlyBashCommand classifies inspections", () => {
   assert.equal(commandFamilyOf("cd /repo && pnpm --filter dsh-kagari test"), "pnpm dsh-kagari");
-  assert.equal(commandFamilyOf("cargo test --release"), "cargo test");
+  assert.equal(commandFamilyOf("cd /repo && pnpm test | tail -n 50"), "pnpm test");
+  assert.equal(commandFamilyOf("cargo test --release 2>&1 | head -n 40"), "cargo test");
   assert.equal(commandFamilyOf("ls -la"), "ls");
+
+  assert.equal(isReadOnlyBashCommand("git status"), true);
+  assert.equal(isReadOnlyBashCommand("git -C /repo diff --stat | head -n 20"), true);
+  assert.equal(isReadOnlyBashCommand("ls -la && pwd"), true);
+  assert.equal(isReadOnlyBashCommand("find src -name '*.ts'"), true);
+  assert.equal(isReadOnlyBashCommand("pnpm test"), false);
+  assert.equal(isReadOnlyBashCommand("git commit -m 'msg'"), false);
+  assert.equal(isReadOnlyBashCommand("echo hi > out.txt"), false);
+  assert.equal(isReadOnlyBashCommand("find . -delete"), false);
 });

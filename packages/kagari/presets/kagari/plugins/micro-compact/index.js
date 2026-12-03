@@ -21,6 +21,31 @@ const DEFAULT_KEEP_RECENT_ERROR_TURNS = 5;
 const DEFAULT_MIN_TOKENS_IDLE = 30_000;
 
 /**
+ * Safely parse a raw JSON object string (as stored on DSH `tool-call` blocks) or return an object as-is.
+ * @param {unknown} raw
+ * @returns {Record<string, unknown> | undefined}
+ */
+function parseToolArgs(raw) {
+  if (raw === null || raw === undefined) return undefined;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return /** @type {Record<string, unknown>} */ (raw);
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return undefined;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Freeze a shallow replacement message object matching DSH's immutable surface convention.
  * @param {Record<string, any>} message
  */
@@ -120,16 +145,30 @@ export function apply(ctx, config = {}) {
       if (typeof event.data?.turn === "number" && event.data.turn > latestTurn) {
         latestTurn = event.data.turn;
       }
-      if (event.type === "tool/call") {
+      if (event.type === "assistant/message") {
+        // DSH surface nodes never include log-only `tool/call` events; tool call names
+        // and JSON arguments live in `assistant/message` `tool-call` content blocks.
+        const msg =
+          typeof session.deriveEventMessage === "function"
+            ? session.deriveEventMessage(event)
+            : event.data?.message;
+        const blocks = Array.isArray(msg?.content) ? msg.content : [];
+        for (const block of blocks) {
+          if (block?.type !== "tool-call" || typeof block.id !== "string") continue;
+          callMeta.set(block.id, {
+            name: typeof block.name === "string" ? block.name : undefined,
+            args: parseToolArgs(block.arguments),
+            turn: typeof event.data?.turn === "number" ? event.data.turn : undefined,
+          });
+        }
+      } else if (event.type === "tool/call") {
+        // Fallback for synthetic logs that carry `tool/call` directly on the surface.
         const callId = event.data?.callId ?? event.data?.id;
         if (typeof callId === "string") {
           callMeta.set(callId, {
-            name: event.data?.name,
-            args:
-              event.data?.arguments !== null && typeof event.data?.arguments === "object"
-                ? event.data.arguments
-                : undefined,
-            turn: event.data?.turn,
+            name: typeof event.data?.name === "string" ? event.data.name : undefined,
+            args: parseToolArgs(event.data?.arguments),
+            turn: typeof event.data?.turn === "number" ? event.data.turn : undefined,
           });
         }
       } else if (event.type === "tool/result") {
@@ -142,10 +181,14 @@ export function apply(ctx, config = {}) {
 
     for (const { seq, event } of candidates) {
       const original = session.deriveEventMessage(event);
-      const callId = event.data?.message?.source?.callId ?? event.data?.callId;
+      const callId =
+        event.data?.message?.source?.callId ??
+        original?.toolCallId ??
+        original?.source?.callId ??
+        event.data?.callId;
       const meta = typeof callId === "string" ? callMeta.get(callId) : undefined;
       const turn = typeof event.data?.turn === "number" ? event.data.turn : meta?.turn;
-      const isError = event.data?.isError === true || original?.isError === true;
+      const isError = original?.isError === true || event.data?.isError === true;
 
       // Protect recent working set and recent error diagnostics from premature folding.
       if (turn !== undefined && latestTurn > 0) {
