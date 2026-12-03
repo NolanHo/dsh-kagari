@@ -305,7 +305,7 @@ function composerKey(overrides = {}) {
 }
 
 /** One live job_output row preserving the Host's disclosure header. */
-function fakeJobRow({ header = true, wait = true, timeout } = {}) {
+function fakeJobRow({ header = true, wait = true, match, timeout } = {}) {
   const session = fakeElement("section");
   session.setAttribute("data-conversation-session", "session-1");
   const row = fakeElement("div");
@@ -350,7 +350,8 @@ function fakeJobRow({ header = true, wait = true, timeout } = {}) {
                       callId: "call-1",
                       name: "job_output",
                       arguments: JSON.stringify({
-                        wait,
+                        ...(wait === undefined ? {} : { wait }),
+                        ...(match === undefined ? {} : { match }),
                         ...(timeout === undefined ? {} : { timeout_ms: timeout }),
                       }),
                     },
@@ -445,10 +446,11 @@ test("shows the deadline the agent-wait plugin actually applies", async () => {
     return renderTimer(timerOf(disclosureOf(tree))).children[0];
   };
 
-  // Omitted, short, in-range and over-long windows, clamped exactly as
-  // presets/kagari/plugins/agent-wait/index.js clamps them.
+  // Omitted, below-floor, short in-range, mid-range, and over-long windows,
+  // matching presets/kagari/plugins/agent-wait/index.js (10s..10m, default 5m).
   assert.equal(clock({ agent: "child-1" }), "00:42 / 05:00");
-  assert.equal(clock({ agent: "child-1", timeout_ms: 120_000 }), "00:42 / 05:00");
+  assert.equal(clock({ agent: "child-1", timeout_ms: 1_000 }), "00:42 / 00:10");
+  assert.equal(clock({ agent: "child-1", timeout_ms: 120_000 }), "00:42 / 02:00");
   assert.equal(clock({ agent: "child-1", timeout_ms: 400_000 }), "00:42 / 06:40");
   assert.equal(clock({ agent: "child-1", timeout_ms: 3_600_000 }), "00:42 / 10:00");
 });
@@ -676,6 +678,42 @@ test("decorates job_output with elapsed and the explicit limit", async () => {
   );
   assert.ok(timer, "timer appended to the official header");
   assert.match(timer.textContent, /^00:42 \/ 01:00$/);
+});
+
+test("decorates job_output({ match }) without wait: true and skips non-waiting reads", async () => {
+  for (const [label, opts, expected] of [
+    [
+      "match implies wait",
+      { wait: undefined, match: "ready", timeout: 90_000 },
+      /^00:42 \/ 01:30$/,
+    ],
+    ["plain read skips timer", { wait: false, match: undefined, timeout: undefined }, null],
+  ]) {
+    const { document, sessions, tool } = fakeJobRow(opts);
+    const { spec } = await loadClient({
+      document,
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 0,
+      console: { warn() {} },
+    });
+    const plugin = spec.factory(() => React);
+    plugin.apply(fakeContext(sessions).ctx);
+    const header = tool.querySelector("[data-disclosure-header]");
+    const timer = header.children.find(
+      (child) => child.getAttribute("data-kagari-wait-timer") !== null,
+    );
+    if (expected === null) {
+      assert.equal(timer, undefined, label);
+    } else {
+      assert.ok(timer, label);
+      assert.match(timer.textContent, expected, label);
+    }
+  }
 });
 
 test("falls back untouched with a warning when the job row header is unavailable", async () => {

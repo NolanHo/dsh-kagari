@@ -54,13 +54,11 @@ window.__ModuleLoader__.load({
     /**
      * `wait_agent`'s window, mirrored from this preset's agent-wait plugin
      * (`presets/kagari/plugins/agent-wait/index.js`): 300000 ms when the caller
-     * omits one, anything shorter raised to that same floor, everything capped
-     * at 600000. The displayed denominator has to be the deadline the Host
-     * actually applied — the old 600000 constant measured every default wait
-     * against ten minutes it never had.
+     * omits one, accepting 10000..600000 ms (10s..10m). The displayed
+     * denominator matches the deadline the Host actually applied.
      */
     const WAIT_AGENT_DEFAULT_MS = 300_000;
-    const WAIT_AGENT_MIN_MS = 300_000;
+    const WAIT_AGENT_MIN_MS = 10_000;
     const WAIT_AGENT_MAX_MS = 600_000;
     const TIMER_ATTR = "data-kagari-wait-timer";
     const STYLE_ID = "kagari-wait-timer-styles";
@@ -146,7 +144,7 @@ window.__ModuleLoader__.load({
      */
     function waitLimit(toolName, args, hasArguments) {
       if (toolName !== "wait_agent" || !hasArguments) return undefined;
-      // 中文：缺省即 300000，短于下限抬到下限，长于上限压到上限——与 agent-wait 插件一致。
+      // 中文：缺省即 300000，合法区间 10000..600000——与 agent-wait 插件一致。
       const requested = args.timeout_ms;
       if (typeof requested !== "number" || !Number.isFinite(requested)) {
         return WAIT_AGENT_DEFAULT_MS;
@@ -820,7 +818,8 @@ window.__ModuleLoader__.load({
           }
           const call = cachedCall(sessionId, callId);
           const args = jobWaitArguments(call);
-          if (args !== undefined && args.wait !== true) {
+          const resolvedLimit = args === undefined ? undefined : jobTimeout(args);
+          if (resolvedLimit === null) {
             removeTimer(callId);
             continue;
           }
@@ -828,7 +827,7 @@ window.__ModuleLoader__.load({
           let limit;
           if (call !== undefined) {
             startedAt = call.time;
-            limit = jobTimeout(args);
+            limit = resolvedLimit;
           } else {
             const previous = timers.get(callId);
             startedAt = previous?.startedAt ?? Date.now();
