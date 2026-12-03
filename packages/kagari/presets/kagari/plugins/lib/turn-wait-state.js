@@ -1,6 +1,6 @@
 /**
  * Scoped lightweight coordination state shared between `kagari-agent-wait`,
- * `kagari-spawn`, and `kagari-turn-guard`.
+ * `kagari-spawn`, `kagari-jobs`, and `kagari-turn-guard`.
  *
  * Keyed per `ctx.agents` instance via a `WeakMap`, so reloads and parallel
  * compositions never leak or wipe each other's state.
@@ -12,6 +12,8 @@
  * @property {Map<string, number>} waitTimedOutAt - parentId -> epoch ms of the latest timed-out `wait_agent`.
  * @property {Map<string, number>} childStartedAt - childId -> epoch ms when the child was spawned/started.
  * @property {Map<string, number>} lastSpawnAt - parentId -> epoch ms of the latest child dispatch.
+ * @property {Map<string, number>} jobWaitTimedOutAt - ownerId -> epoch ms of the latest timed-out `job_output` wait.
+ * @property {Map<string, number>} lastJobStartedAt - ownerId -> epoch ms of the latest background job start.
  */
 
 /** @type {WeakMap<object, ScopedState>} */
@@ -26,6 +28,8 @@ function createStore() {
     waitTimedOutAt: new Map(),
     childStartedAt: new Map(),
     lastSpawnAt: new Map(),
+    jobWaitTimedOutAt: new Map(),
+    lastJobStartedAt: new Map(),
   };
 }
 
@@ -126,4 +130,61 @@ export function getChildStartedAt(scope, childId) {
 export function getLastSpawnAt(scope, parentId) {
   if (typeof parentId !== "string" || parentId === "") return undefined;
   return storeFor(scope).lastSpawnAt.get(parentId);
+}
+
+/**
+ * Record that an agent finished a `job_output` wait/match call by timing out.
+ * @param {object | undefined} scope - `ctx.agents`.
+ * @param {string | undefined} ownerId - owning agent id.
+ * @param {number} [at] - timestamp in ms.
+ */
+export function recordJobWaitTimedOut(scope, ownerId, at = Date.now()) {
+  if (typeof ownerId !== "string" || ownerId === "") return;
+  storeFor(scope).jobWaitTimedOutAt.set(ownerId, at);
+}
+
+/**
+ * Timestamp of the agent's latest timed-out `job_output` wait in this turn, if any.
+ * @param {object | undefined} scope - `ctx.agents`.
+ * @param {string} ownerId - owning agent id.
+ * @returns {number | undefined}
+ */
+export function getJobWaitTimedOutAt(scope, ownerId) {
+  if (typeof ownerId !== "string" || ownerId === "") return undefined;
+  return storeFor(scope).jobWaitTimedOutAt.get(ownerId);
+}
+
+/**
+ * Clear per-turn job wait timeout tracking when the agent leaves `running`.
+ * @param {object | undefined} scope - `ctx.agents`.
+ * @param {string} ownerId - owning agent id.
+ */
+export function clearJobWaitTimedOut(scope, ownerId) {
+  if (typeof ownerId !== "string" || ownerId === "") return;
+  storeFor(scope).jobWaitTimedOutAt.delete(ownerId);
+}
+
+/**
+ * Record when a background job was registered for `ownerId`, invalidating any
+ * earlier timed-out `job_output` wait in the same turn.
+ * @param {object | undefined} scope - `ctx.agents`.
+ * @param {string | undefined} ownerId - owning agent id.
+ * @param {number} [at] - timestamp in ms.
+ */
+export function recordJobStarted(scope, ownerId, at = Date.now()) {
+  if (typeof ownerId !== "string" || ownerId === "") return;
+  const store = storeFor(scope);
+  store.lastJobStartedAt.set(ownerId, at);
+  store.jobWaitTimedOutAt.delete(ownerId);
+}
+
+/**
+ * Timestamp of the agent's latest registered background job in this process.
+ * @param {object | undefined} scope - `ctx.agents`.
+ * @param {string} ownerId - owning agent id.
+ * @returns {number | undefined}
+ */
+export function getLastJobStartedAt(scope, ownerId) {
+  if (typeof ownerId !== "string" || ownerId === "") return undefined;
+  return storeFor(scope).lastJobStartedAt.get(ownerId);
 }

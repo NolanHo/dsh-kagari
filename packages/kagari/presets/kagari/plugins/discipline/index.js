@@ -183,8 +183,8 @@ const BLOCKS = [
         "  files via `bash`). Pass `language` + `code` (or `script`) to `bash` for",
         "  Python/Node computation/plotting on the pre-installed runtime; pass `host`",
         "  for remote hosts (single `script` auto-uploads; sync directories with",
-        "  `rsync`). Use `tool_search` to activate deferred tool groups (`pty`,",
-        "  `schedule`, `workflow`, `recall`, `web-deep`, `mcp:*`) on demand.",
+        "  `rsync`). Use `tool_search` to activate deferred tool groups (`memory`,",
+        "  `pty`, `schedule`, `workflow`, `recall`, `web-deep`, `mcp:*`) on demand.",
       ].join("\n"),
   },
 

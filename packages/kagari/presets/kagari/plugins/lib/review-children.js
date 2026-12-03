@@ -2,16 +2,21 @@
  * Process-wide identity registry for internal goal-review children.
  *
  * Goal review runs as an internal ephemeral Agent, not a cataloged subagent, so
- * the host emits no child settlement notice. The registry still blocks a review
- * child from operating goals or delegating further work; it is marked before the
- * execution is published and cleared when that execution is disposed.
+ * the host emits no child settlement notice. The registry tracks each review
+ * child's action (`"pause"` or `"complete"`) so hard tool gates block all tools
+ * during pause review and block mutating/delegation tools during complete review.
+ * @module lib/review-children
  */
-/** @type {Set<string>} */
-const reviewing = new Set();
 
-/** @param {string} childId */
-export function markReviewChild(childId) {
-  if (typeof childId === "string" && childId !== "") reviewing.add(childId);
+/** @type {Map<string, "pause" | "complete">} */
+const reviewing = new Map();
+
+/**
+ * @param {string} childId
+ * @param {"pause" | "complete"} [action]
+ */
+export function markReviewChild(childId, action = "complete") {
+  if (typeof childId === "string" && childId !== "") reviewing.set(childId, action);
 }
 
 /** @param {string} childId */
@@ -25,4 +30,13 @@ export function clearReviewChild(childId) {
  */
 export function isReviewChild(childId) {
   return typeof childId === "string" && reviewing.has(childId);
+}
+
+/**
+ * Return the review action (`"pause"` or `"complete"`) for an active review child.
+ * @param {unknown} childId
+ * @returns {"pause" | "complete" | undefined}
+ */
+export function reviewChildAction(childId) {
+  return typeof childId === "string" ? reviewing.get(childId) : undefined;
 }

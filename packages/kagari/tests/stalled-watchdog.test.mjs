@@ -50,8 +50,9 @@ function harness(config, options = {}) {
     },
   };
   const fault = { cancel: false, append: false };
+  const childId = options.childId ?? CHILD_ID;
   const child = {
-    id: CHILD_ID,
+    id: childId,
     status: options.started === true ? "running" : "idle",
     options: options.agentport === true ? { provider: "agentport", model: "gpt-6.1-sol" } : {},
     adapter: options.agentport === true ? { id: "codex" } : undefined,
@@ -61,8 +62,8 @@ function harness(config, options = {}) {
       if (fault.cancel) throw new Error("cancel rejected by the host");
     },
     session: {
-      id: CHILD_ID,
-      header: { id: CHILD_ID, parentSession: PARENT_ID },
+      id: childId,
+      header: { id: childId, parentSession: PARENT_ID },
       append(type, data) {
         if (fault.append) throw new Error("session is closing");
         records.push({ type, data });
@@ -88,7 +89,7 @@ function harness(config, options = {}) {
         };
   const agents = new Map([
     [PARENT_ID, parent],
-    [CHILD_ID, child],
+    [childId, child],
     ...(root === undefined ? [] : [[root.id, root]]),
   ]);
   const ctx = {
@@ -327,4 +328,14 @@ test("survives cancel and session.append failures and delivers inject when paren
   await h.api.check();
   assert.equal(h.delivered.length, 1);
   assert.equal(h.delivered[0][0], "inject");
+});
+
+test("ignores mnemon-* background children so internal memory reviews never alert the parent", async (t) => {
+  enableClock(t);
+  const h = harness({}, { childId: "mnemon-run-v1-00000000-0000-4000-8000-000000000009" });
+  h.edge(h.child, "running");
+  mock.timers.tick(REMIND_MS * 2);
+  await h.api.check();
+  assert.equal(h.delivered.length, 0);
+  assert.equal(h.cancels.length, 0);
 });

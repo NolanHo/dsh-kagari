@@ -22,6 +22,7 @@ import {
   mcpGroupOf,
   registerDeferredToolForAgent,
 } from "../lib/tool-gate-state.js";
+import { isMnemonManagedAgent } from "../lib/mnemon.js";
 import { resolvePromptTier } from "../lib/tier.js";
 
 export const name = "kagari-tool-gate";
@@ -98,21 +99,6 @@ function isTeamEnabledFor(ctx, agent) {
   } catch {
     return false;
   }
-}
-
-/**
- * Whether `agent` is a `dsh-mnemon` background task/review agent (`mnemon-run-v1-*`,
- * `mnemon-task-v1-*`, `mnemon-review-v1-*`, `mnemon-review-owner-v1-*`, or a child of one).
- * `dsh-mnemon` confines these agents with its own exact `toolFilter: { allow: [...] }`;
- * `kagari-tool-gate` must not intersect extra `deny` masks onto them.
- * @param {Record<string, any> | undefined} agent
- * @returns {boolean}
- */
-function isMnemonManagedAgent(agent) {
-  const id = typeof agent?.id === "string" ? agent.id : agent?.session?.header?.id;
-  if (typeof id === "string" && id.startsWith("mnemon-")) return true;
-  const parentId = agent?.session?.header?.parentSession;
-  return typeof parentId === "string" && parentId.startsWith("mnemon-");
 }
 
 /**

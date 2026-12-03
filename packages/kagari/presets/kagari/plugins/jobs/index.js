@@ -15,6 +15,7 @@
 
 import { randomUUID } from "node:crypto";
 import { formatDuration } from "../lib/duration.js";
+import { recordJobWaitTimedOut } from "../lib/turn-wait-state.js";
 
 export const name = "kagari-jobs";
 
@@ -777,6 +778,10 @@ export function apply(ctx, config = {}) {
               const latest = jobs.get(id, owner);
               const live = latest.status === "running" || latest.status === "stopping";
               if (live) waitState = "timeout";
+            }
+            if (waitState === "timeout") {
+              const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
+              recordJobWaitTimedOut(agents, owner);
             }
           }
 

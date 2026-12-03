@@ -3,6 +3,8 @@ import test from "node:test";
 import { apply, buildGuardNotice, isRunning } from "../presets/kagari/plugins/turn-guard/index.js";
 import {
   recordChildStarted,
+  recordJobStarted,
+  recordJobWaitTimedOut,
   recordWaitTimedOut,
 } from "../presets/kagari/plugins/lib/turn-wait-state.js";
 
@@ -262,4 +264,103 @@ test("guard notice surfaces live phase (Native and AgentPort) and list_agents in
     /- codex-worker \(child-ext\) impl · running 1m30s · phase: tool:bash \(1[89]s\)/,
   );
   assert.match(text, /list_agents\(\{ agent: "codex-worker" \}\)/);
+});
+
+test("guards in-flight background jobs symmetrically and ignores mnemon-* background subagents", async () => {
+  const now = Date.now();
+  const listeners = new Map();
+  const jobSubscribers = new Set();
+  const steered = [];
+  const agent = {
+    id: "parent-jobs",
+    steer(msg) {
+      steered.push(msg);
+    },
+  };
+  let jobs = [
+    {
+      id: "job-1",
+      kind: "bash",
+      label: "pnpm test",
+      status: "running",
+      startedAt: now - 20_000,
+    },
+  ];
+  const ctx = {
+    on(name, handler) {
+      const set = listeners.get(name) ?? new Set();
+      set.add(handler);
+      listeners.set(name, set);
+      return () => set.delete(handler);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    get(service) {
+      return service === "jobs" ? ctx.jobs : undefined;
+    },
+    jobs: {
+      list: () => jobs,
+      events: {
+        subscribe(_filter, cb) {
+          jobSubscribers.add(cb);
+          return () => jobSubscribers.delete(cb);
+        },
+      },
+    },
+    subagents: {
+      async listDescendants() {
+        return [
+          {
+            id: "mnemon-run-v1-00000000-0000-4000-8000-000000000001",
+            depth: 1,
+            parentId: "parent-jobs",
+            label: "Mnemon skill review",
+          },
+        ];
+      },
+    },
+    agents: {
+      get(id) {
+        return id.startsWith("mnemon-") ? { id, status: "running" } : undefined;
+      },
+    },
+    logger: { warn() {} },
+  };
+  apply(ctx, { graceMs: 0, longRunningMs: 600_000 });
+  const stop = async (turn) => {
+    for (const h of listeners.get("agent/turn-stopping") ?? []) {
+      await h({ agent, turn, signal: new AbortController().signal });
+    }
+  };
+
+  // Running background job triggers guard steer; mnemon-* child is NOT listed.
+  recordJobStarted(ctx.agents, "parent-jobs", now - 20_000);
+  await stop(1);
+  assert.equal(steered.length, 1);
+  const notice = steered[0].content[0].text;
+  assert.match(notice, /1 background job\(s\) are still running/);
+  assert.match(notice, /job-1 \[bash\] pnpm test/);
+  assert.match(notice, /job_output\(\{ job_id: "job-1", wait: true \}\)/);
+  assert.doesNotMatch(notice, /mnemon-run-v1/);
+
+  // Smart bypass after a timed-out job_output wait allows turn 2 to close cleanly.
+  recordJobWaitTimedOut(ctx.agents, "parent-jobs", now);
+  await stop(2);
+  assert.equal(steered.length, 1);
+
+  // Starting a fresh job invalidates the earlier timeout bypass; long-running job bypasses cleanly.
+  jobs = [
+    {
+      id: "job-long",
+      kind: "bash",
+      label: "training",
+      status: "running",
+      startedAt: now - 700_000,
+    },
+  ];
+  recordJobStarted(ctx.agents, "parent-jobs", now - 700_000);
+  await stop(3);
+  assert.equal(steered.length, 1);
 });

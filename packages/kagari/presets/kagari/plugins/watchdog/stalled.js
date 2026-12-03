@@ -21,6 +21,8 @@ import {
   liveChildProgress,
 } from "../lib/child-progress.js";
 import { formatDuration } from "../lib/duration.js";
+import { isMnemonManagedAgent } from "../lib/mnemon.js";
+import { isReviewChild } from "../lib/review-children.js";
 
 export const name = "kagari-watchdog:stalled";
 
@@ -120,6 +122,8 @@ export function apply(ctx, config = {}) {
   const watched = (agent) =>
     agent !== undefined &&
     agent.status === "running" &&
+    !isMnemonManagedAgent(agent) &&
+    !isReviewChild(agent.id) &&
     typeof agent.session?.header?.parentSession === "string" &&
     agent.session.header.parentSession !== "";
 

@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { apply } from "../presets/kagari/plugins/goal-review/index.js";
-import { isReviewChild } from "../presets/kagari/plugins/lib/review-children.js";
+import {
+  clearReviewChild,
+  isReviewChild,
+  markReviewChild,
+} from "../presets/kagari/plugins/lib/review-children.js";
 
 const parentEvents = [
   { type: "turn/end", seq: 0 },
@@ -173,4 +177,40 @@ test("rejects when the reviewer has no valid decision", async () => {
   const decision = await h.handler(h.exec, h.next);
   assert.equal(decision.kind, "deny");
   assert.match(decision.reason, /no valid decision/);
+});
+
+test("hard-blocks all tools during pause review and mutating tools during complete review", async () => {
+  const h = harness();
+  const pauseAgent = { id: "rev-pause" };
+  const completeAgent = { id: "rev-complete" };
+  markReviewChild("rev-pause", "pause");
+  markReviewChild("rev-complete", "complete");
+  try {
+    const pauseRead = await h.handler({ name: "read", agent: pauseAgent, arguments: {} }, h.next);
+    assert.equal(pauseRead.kind, "deny");
+    assert.equal(pauseRead.info.code, "KAGARI_GOAL_PAUSE_REVIEW_NO_TOOLS");
+
+    const completeRead = await h.handler(
+      { name: "read", agent: completeAgent, arguments: {} },
+      h.next,
+    );
+    assert.equal(completeRead.kind, "accept");
+
+    const completeEdit = await h.handler(
+      { name: "edit", agent: completeAgent, arguments: {} },
+      h.next,
+    );
+    assert.equal(completeEdit.kind, "deny");
+    assert.equal(completeEdit.info.code, "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY");
+
+    const completeGoal = await h.handler(
+      { name: "goal", agent: completeAgent, arguments: { action: "complete" } },
+      h.next,
+    );
+    assert.equal(completeGoal.kind, "deny");
+    assert.equal(completeGoal.info.code, "KAGARI_GOAL_REVIEW_REJECTED");
+  } finally {
+    clearReviewChild("rev-pause");
+    clearReviewChild("rev-complete");
+  }
 });
