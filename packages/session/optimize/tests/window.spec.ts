@@ -539,6 +539,78 @@ describe("HistoryWindow", () => {
     expect(originalGatewayCalls).toBe(1);
     expect(nonOwnerRes).toEqual({ ok: true, value: ["fallback"] });
 
+    // Cold goals/get serves durable goal projection as disarmed without activating Agent.
+    services.goals = {};
+    let goalValue: unknown = null;
+    services.sessionProjectionCache = {
+      cachedSnapshot(_header: unknown, keys?: readonly string[]) {
+        if (keys?.includes("goal")) {
+          return { asOfSeq: file.lastSeq, values: { goal: goalValue } };
+        }
+        return {
+          asOfSeq: file.lastSeq,
+          values: { workingDirectory: "/proj", agentPreset: "kagari" },
+        };
+      },
+    };
+    const emptyGoalRes = await gateway.invokeRpc(
+      "goals/get",
+      { args: { agentId: "session-test" } },
+      new AbortController().signal,
+      { principal: { kind: "owner" } },
+    );
+    expect(originalGatewayCalls).toBe(1);
+    expect(emptyGoalRes).toEqual({ ok: true, value: undefined });
+
+    goalValue = {
+      goal: { id: "goal-1", revision: 2, objective: "Ship", phase: "active", maxGoalRounds: 10 },
+      roundsStarted: 3,
+      createdAt: 100,
+      updatedAt: 200,
+    };
+    const activeGoalRes = await gateway.invokeRpc(
+      "goals/get",
+      { args: { agentId: "session-test" } },
+      new AbortController().signal,
+      { principal: { kind: "owner" } },
+    );
+    expect(originalGatewayCalls).toBe(1);
+    expect(activeGoalRes).toEqual({
+      ok: true,
+      value: {
+        id: "goal-1",
+        revision: 2,
+        objective: "Ship",
+        phase: "active",
+        maxGoalRounds: 10,
+        roundsStarted: 3,
+        createdAt: 100,
+        updatedAt: 200,
+        activation: "disarmed",
+      },
+    });
+
+    // Non-owner goals/get falls through to upstream remote-access enforcement.
+    const guestGoalRes = await gateway.invokeRpc(
+      "goals/get",
+      { args: { agentId: "session-test" } },
+      new AbortController().signal,
+      { principal: { kind: "guest" } },
+    );
+    expect(originalGatewayCalls).toBe(2);
+    expect(guestGoalRes).toEqual({ ok: true, value: ["fallback"] });
+
+    // Live agent goals/get falls through to upstream so live armed activation is preserved.
+    services.agents = { get: (id: string) => (id === "session-test" ? { id } : undefined) };
+    const liveGoalRes = await gateway.invokeRpc(
+      "goals/get",
+      { args: { agentId: "session-test" } },
+      new AbortController().signal,
+      { principal: { kind: "owner" } },
+    );
+    expect(originalGatewayCalls).toBe(3);
+    expect(liveGoalRes).toEqual({ ok: true, value: ["fallback"] });
+
     for (const fn of cleanups) fn();
   });
 

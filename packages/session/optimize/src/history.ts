@@ -254,13 +254,14 @@ export function apply(ctx: Context, config: Config = {}): void {
   );
 
   // Cold `skills/list` fast path: read `workingDirectory` and `agentPreset`
-  // from indexed `stat()` + in-memory `sessionProjectionCache` instead of
-  // running a full-log `sessionQuery.observeSession()` on every session open.
+  // from indexed `stat()` + `sessionProjectionCache` (or windowed checkpoint)
+  // instead of running a full-log `sessionQuery.observeSession()` on every session open.
   ctx.inject(
     ["sessionSkillCatalog" as never, "sessionPersistence", "sessions", "workingDirectory" as never],
     (branch: Context) => {
       const catalog = branch.get("sessionSkillCatalog" as never) as SkillCatalogLike | undefined;
       if (catalog === undefined || typeof catalog.list !== "function") return;
+      const window = new HistoryWindow(branch, resolved);
       const target = unwrapTarget(catalog);
       const originalList = catalog.list.bind(catalog);
       const restore = replaceMethod(
@@ -270,7 +271,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           request: SkillListRequestLike,
           signal: AbortSignal,
         ): Promise<SkillListResultLike> {
-          const fast = await fastColdSkillList(branch, request.sessionId, signal);
+          const fast = await fastColdSkillList(branch, window, request.sessionId, signal);
           if (fast !== undefined) return fast;
           return originalList(request, signal);
         },
@@ -279,16 +280,18 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
   );
 
-  // Cold `commands/list` fast path: when `activation === "on-prompt"`, serve
-  // `commands/list` for cold owner sessions from the standing preset scope
-  // instead of letting Typert Gateway's `agent` lookup call `resolveAgent()`
-  // (which decodes the entire log AND resumes the Agent immediately on open).
+  // Cold `commands/list` and `goals/get` fast paths: when `activation === "on-prompt"`,
+  // serve both read-only open-time RPCs for cold owner sessions from the standing
+  // preset scope / durable `goal` projection instead of letting Typert Gateway's
+  // `agent` lookup call `resolveAgent()` (which decodes the entire log AND resumes
+  // the Agent immediately on session open).
   if (resolved.activation === "on-prompt") {
     ctx.inject(
-      ["typertGateway" as never, "commands" as never, "agents" as never, "sessionPersistence"],
+      ["typertGateway" as never, "agents" as never, "sessionPersistence"],
       (branch: Context) => {
         const gateway = branch.get("typertGateway" as never) as GatewayLike | undefined;
         if (gateway === undefined || typeof gateway.invokeRpc !== "function") return;
+        const window = new HistoryWindow(branch, resolved);
         const target = unwrapTarget(gateway);
         const originalInvokeRpc = target.invokeRpc.bind(gateway);
         const restore = replaceMethod(
@@ -303,11 +306,14 @@ export function apply(ctx: Context, config: Config = {}): void {
             if (endpoint === "commands/list") {
               const fast = await fastColdCommandsList(branch, payload, signal, peer);
               if (fast !== undefined) return fast;
+            } else if (endpoint === "goals/get") {
+              const fast = await fastColdGoalsGet(branch, window, payload, signal, peer);
+              if (fast !== undefined) return fast;
             }
             return originalInvokeRpc(endpoint, payload, signal, peer);
           },
         );
-        branch.effect(() => restore, "session-optimize: restore cold commands.list");
+        branch.effect(() => restore, "session-optimize: restore cold gateway RPCs");
       },
     );
   }
@@ -315,6 +321,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
 async function fastColdSkillList(
   ctx: Context,
+  window: HistoryWindow,
   sessionId: SessionId,
   signal: AbortSignal,
 ): Promise<SkillListResultLike | undefined> {
@@ -327,17 +334,14 @@ async function fastColdSkillList(
   const workingDirectory = ctx.get("workingDirectory" as never) as
     | { defaultDirectory: string }
     | undefined;
-  if (
-    persistence === undefined ||
-    cache === undefined ||
-    skillRegistry === undefined ||
-    workingDirectory === undefined
-  ) {
+  if (persistence === undefined || skillRegistry === undefined || workingDirectory === undefined) {
     return undefined;
   }
   const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
   if (snapshot === undefined) return undefined;
-  const cached = cache.cachedSnapshot(snapshot.header, ["workingDirectory", "agentPreset"]);
+  const cached =
+    cache?.cachedSnapshot(snapshot.header, ["workingDirectory", "agentPreset"]) ??
+    (await window.projections(sessionId, signal));
   if (cached === undefined) return undefined;
 
   const cwd =
@@ -378,12 +382,7 @@ async function fastColdSkillList(
   }
 }
 
-async function fastColdCommandsList(
-  ctx: Context,
-  payload: unknown,
-  signal: AbortSignal,
-  peer: GatewayPeerLike,
-): Promise<{ readonly ok: true; readonly value: readonly unknown[] } | undefined> {
+function extractOwnerAgentId(payload: unknown, peer: GatewayPeerLike): SessionId | undefined {
   if (peer?.disposed === true || peer?.principal?.kind !== "owner") return undefined;
   if (typeof payload !== "object" || payload === null || !("args" in payload)) return undefined;
   const args = (payload as { args?: unknown }).args;
@@ -391,8 +390,83 @@ async function fastColdCommandsList(
   const agentId = (args as { agentId?: unknown }).agentId;
   if (typeof agentId !== "string" || agentId.length === 0) return undefined;
   if (Reflect.ownKeys(args).length !== 1) return undefined;
+  return agentId as SessionId;
+}
 
-  const sessionId = agentId as SessionId;
+interface GoalProjectionLike {
+  readonly goal: Record<string, unknown>;
+  readonly roundsStarted: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+function isGoalProjection(value: unknown): value is GoalProjectionLike {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.goal === "object" &&
+    record.goal !== null &&
+    typeof record.roundsStarted === "number" &&
+    typeof record.createdAt === "number" &&
+    typeof record.updatedAt === "number"
+  );
+}
+
+async function fastColdGoalsGet(
+  ctx: Context,
+  window: HistoryWindow,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: GatewayPeerLike,
+): Promise<{ readonly ok: true; readonly value: unknown } | undefined> {
+  const sessionId = extractOwnerAgentId(payload, peer);
+  if (sessionId === undefined) return undefined;
+  if (ctx.sessions?.get(sessionId) !== undefined) return undefined;
+  const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
+  if (agents?.get(sessionId) !== undefined) return undefined;
+  if (ctx.get("goals" as never) === undefined) return undefined;
+  const persistence = ctx.get("sessionPersistence");
+  if (persistence === undefined) return undefined;
+
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return undefined;
+  signal.throwIfAborted();
+
+  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
+  let values: Record<string, unknown> | undefined = cache?.cachedSnapshot(snapshot.header, [
+    "goal",
+  ])?.values;
+  if (values === undefined || !("goal" in values)) {
+    const projected = await window.projections(sessionId, signal);
+    values = projected?.values as Record<string, unknown> | undefined;
+  }
+  if (values === undefined || !("goal" in values)) return undefined;
+
+  const current = values.goal;
+  if (current === null) return { ok: true, value: undefined };
+  if (!isGoalProjection(current)) return undefined;
+  // A cold (non-live) Session never holds process-local continuation authority:
+  // both native `dsh-goal` and `dsh-better-goal` initialize runtime activation to `"disarmed"`.
+  return {
+    ok: true,
+    value: {
+      ...current.goal,
+      roundsStarted: current.roundsStarted,
+      createdAt: current.createdAt,
+      updatedAt: current.updatedAt,
+      activation: "disarmed",
+    },
+  };
+}
+
+async function fastColdCommandsList(
+  ctx: Context,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: GatewayPeerLike,
+): Promise<{ readonly ok: true; readonly value: readonly unknown[] } | undefined> {
+  const sessionId = extractOwnerAgentId(payload, peer);
+  if (sessionId === undefined) return undefined;
   const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
   if (agents?.get(sessionId) !== undefined) return undefined;
   const commands = ctx.get("commands" as never) as CommandRuntimeLike | undefined;
