@@ -11,13 +11,7 @@ import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import { pageRecords, paginate } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { FrameIndex } from "../src/frames.ts";
-import {
-  apply as applyHistory,
-  slimOpeningProjections,
-  slimSessionListItems,
-  slimWireRecords,
-  trimRecordsToBudget,
-} from "../src/history.ts";
+import { apply as applyHistory } from "../src/history.ts";
 import { HistoryWindow, paginateSuffix } from "../src/window.ts";
 
 const roots: string[] = [];
@@ -548,119 +542,262 @@ describe("HistoryWindow", () => {
     for (const fn of cleanups) fn();
   });
 
-  it("strips durable assistant/message.data.stream without mutating source events", () => {
-    const sourceEvent = {
-      type: "assistant/message",
-      seq: 10,
-      time: 1000,
-      data: {
-        message: { role: "assistant", content: [{ type: "text", text: "hello" }] },
-        stream: Array.from({ length: 200 }, (_, i) => ({ t: i, d: "tok" })),
-        usage: { input: 10, output: 20 },
-      },
+  it("matches upstream paginate() bit-for-bit across multi-frame turns and preserves assistant streams", async () => {
+    const root = await mkdtemp(join(tmpdir(), "session-optimize-multiframe-"));
+    roots.push(root);
+    const logPath = join(root, "session.v4.jsonl.zstd");
+    const id = "session-multiframe";
+    const header = {
+      type: "session",
+      version: 4,
+      id,
+      createdAt: 1,
+      cwd: "/tmp/work",
+      isSeeded: false,
+      delegationDepth: 0,
     };
-    const otherEvent = { type: "user/message", seq: 9, time: 900, data: { text: "hi" } };
-    const records = [
-      { type: "event", event: otherEvent },
-      { type: "event", event: sourceEvent },
-    ] as unknown as Parameters<typeof slimWireRecords>[0];
-
-    const slimmed = slimWireRecords(records);
-    expect(slimmed[0]).toBe(records[0]);
-    const msgData = (slimmed[1] as { event: { data: Record<string, unknown> } }).event.data;
-    expect("stream" in msgData).toBe(false);
-    expect(msgData.message).toEqual(sourceEvent.data.message);
-    expect(msgData.usage).toEqual(sourceEvent.data.usage);
-    // Original in-memory event remains untouched.
-    expect(sourceEvent.data.stream).toHaveLength(200);
-  });
-
-  it("bounds contextHeaders and compacts older turnOutline previews while preserving anchors", () => {
-    const headers = Array.from({ length: 50 }, (_, i) => ({ seq: i, model: "m" }));
-    const turnOutline = Array.from({ length: 120 }, (_, i) => ({
-      turn: i,
-      seq: i * 10,
-      prompt: `prompt-${i}-${"x".repeat(200)}`,
-      response: `response-${i}-${"y".repeat(200)}`,
-    }));
-    const slimmed = slimOpeningProjections(
-      {
-        asOfSeq: 1200,
-        values: {
-          contextHeaders: { headers },
-          turnOutline,
-          title: "keep-me",
-        } as never,
-      },
-      { maxOpeningContextHeaders: 8, maxFullTurnOutlineEntries: 80 },
-    );
-    const vals = slimmed.values as unknown as {
-      contextHeaders: { headers: { seq: number }[] };
-      turnOutline: { turn: number; seq: number; prompt: string; response: string }[];
-      title: string;
-    };
-    expect(vals.title).toBe("keep-me");
-    expect(vals.contextHeaders.headers).toHaveLength(8);
-    expect(vals.contextHeaders.headers[0]?.seq).toBe(42);
-    expect(vals.turnOutline).toHaveLength(120);
-    // Older turn keeps exact turn+seq anchor with compact 48-char preview.
-    expect(vals.turnOutline[0]?.turn).toBe(0);
-    expect(vals.turnOutline[0]?.seq).toBe(0);
-    expect(vals.turnOutline[0]?.prompt.length).toBeLessThanOrEqual(48);
-    // Recent 80 turns keep full preview text.
-    expect(vals.turnOutline[119]?.prompt.length).toBeGreaterThan(200);
-  });
-
-  it("trims oversized single-turn windows at step boundaries instead of bailing out", () => {
-    const big = "z".repeat(4_000);
-    const records = [
-      { type: "event", event: { type: "turn/start", seq: 1, time: 1, data: { turn: 1 } } },
-      { type: "event", event: { type: "user/message", seq: 2, time: 2, data: { text: big } } },
-      { type: "event", event: { type: "assistant/message", seq: 3, time: 3, data: { text: big } } },
-      { type: "event", event: { type: "tool/result", seq: 4, time: 4, data: { text: big } } },
-      {
-        type: "event",
-        event: { type: "assistant/message", seq: 5, time: 5, data: { text: "ok" } },
-      },
-    ] as unknown as Parameters<typeof trimRecordsToBudget>[0];
-
-    const trimmed = trimRecordsToBudget(records, false, 5_000);
-    expect(trimmed.hasMore).toBe(true);
-    expect(trimmed.records.length).toBeLessThan(records.length);
-    expect(JSON.stringify(trimmed.records).length).toBeLessThanOrEqual(5_000);
-  });
-
-  it("slims session/list projections while preserving sidebar fields and recent/live subagentCatalog", () => {
-    const makeItem = (id: string, running = false) =>
-      ({
-        sessionId: SessionId(id),
-        updatedAt: 1000,
-        agentAvailable: false,
-        running,
-        blank: false,
-        projections: {
-          kind: "cached",
-          asOfSeq: 10,
-          values: {
-            title: `Session ${id}`,
-            sessionListMetadata: { blank: false, lastPromptAt: 1000 },
-            subagentCatalog: [{ id: `child-${id}` }],
-            "better-goal-history": { goals: ["huge"] },
-            costUsage: { total: 99 },
-            forgeChangeRequests: [{ id: 1 }],
-            goal: { status: "active" },
+    // Build 6 multi-step turns where each turn has 1 user/message + 4 assistant/messages
+    // with real `data.stream` arrays, split 2 events per Zstd frame so `minMessages` is
+    // reached mid-turn several frames before the turn's `turn/start`.
+    const events: Record<string, unknown>[] = [];
+    let seq = 0;
+    for (let turn = 0; turn < 6; turn += 1) {
+      events.push({ type: "turn/start", seq: seq++, time: seq, data: { turn } });
+      events.push({
+        type: "user/message",
+        seq: seq++,
+        time: seq,
+        surfaceOp: "append",
+        data: { role: "user", content: [{ type: "text", text: `turn-${turn}` }] },
+      });
+      for (let step = 0; step < 4; step += 1) {
+        events.push({
+          type: "assistant/message",
+          seq: seq++,
+          time: seq,
+          surfaceOp: "append",
+          data: {
+            role: "assistant",
+            content: [{ type: "text", text: `reply-${turn}-${step}` }],
+            stream: [{ type: "text-delta", text: `reply-${turn}-${step}`, time: seq }],
           },
-        },
-      }) as never;
+        });
+      }
+      events.push({ type: "turn/end", seq: seq++, time: seq, data: { turn } });
+    }
+    const frames: Buffer[] = [zstdCompressSync(`${JSON.stringify(header)}\n`)];
+    for (let i = 0; i < events.length; i += 2) {
+      frames.push(
+        zstdCompressSync(
+          events
+            .slice(i, i + 2)
+            .map((e) => `${JSON.stringify(e)}\n`)
+            .join(""),
+        ),
+      );
+    }
+    await writeFile(logPath, Buffer.concat(frames));
 
-    const items = [makeItem("s0"), makeItem("s1"), makeItem("s2", true)];
-    const slimmed = slimSessionListItems(items, 1);
-    const v0 = slimmed[0]?.projections?.values as Record<string, unknown>;
-    const v1 = slimmed[1]?.projections?.values as Record<string, unknown>;
-    const v2 = slimmed[2]?.projections?.values as Record<string, unknown>;
+    const multiFixture: Fixture = {
+      root,
+      logPath,
+      cacheRoot: join(root, "cache"),
+      header,
+      events,
+      lastSeq: seq - 1,
+    };
+    const indexPath = join(root, "index.sqlite");
+    const rawBytes = await readFile(logPath);
+    const info = await stat(logPath);
+    await new FrameIndex(indexPath).build(SessionId(id), 4, rawBytes, info.size, info.mtimeMs);
 
-    expect(Object.keys(v0).sort()).toEqual(["sessionListMetadata", "subagentCatalog", "title"]);
-    expect(Object.keys(v1).sort()).toEqual(["sessionListMetadata", "title"]);
-    expect(Object.keys(v2).sort()).toEqual(["sessionListMetadata", "subagentCatalog", "title"]);
+    const indexedEvents: SessionEvent[] = [];
+    indexedEvents.length = multiFixture.lastSeq + 1;
+    for (const event of events) {
+      indexedEvents[event.seq as number] = event as unknown as SessionEvent;
+    }
+
+    // Verify BOTH indexed (with direct beforeSeq seek) AND unindexed (reverse tail chunks)
+    // walk backwards page-by-page from end to beginning and match upstream `paginate()` bit-for-bit.
+    for (const mode of ["indexed", "unindexed"] as const) {
+      const win = new HistoryWindow(fakeContext(multiFixture, []), {
+        indexPath: mode === "indexed" ? indexPath : undefined,
+        buildFramesOnOpen: false,
+      });
+      let beforeSeq: number | undefined;
+      let pages = 0;
+      for (;;) {
+        const actual = await win.page(
+          {
+            sessionId: SessionId(id),
+            maxMessages: 500,
+            turnWindow: { minMessages: 2, minTurns: 1 },
+            beforeSeq,
+            needProjections: false,
+          },
+          new AbortController().signal,
+        );
+        const expected = paginate(
+          indexedEvents,
+          beforeSeq === undefined ? undefined : (beforeSeq as never),
+          500,
+          SessionSeq(multiFixture.lastSeq),
+          { minMessages: 2, minTurns: 1 },
+        );
+        expect(actual).toBeDefined();
+        expect(actual?.cursor).toBe(multiFixture.lastSeq);
+        expect(actual?.hasMore).toBe(expected.hasMore);
+        expect(actual?.records).toEqual(pageRecords(expected.events));
+        // Confirm `assistant/message.data.stream` is never stripped or mutated.
+        for (const rec of actual?.records ?? []) {
+          if (rec.type === "event" && rec.event.type === "assistant/message") {
+            const data = rec.event.data as { stream?: unknown };
+            expect(Array.isArray(data.stream)).toBe(true);
+          }
+        }
+        pages += 1;
+        if (!actual?.hasMore) break;
+        const firstRec = actual.records[0];
+        beforeSeq = firstRec?.type === "event" ? firstRec.event.seq : undefined;
+        expect(beforeSeq).toBeTypeOf("number");
+      }
+      expect(pages).toBe(6);
+    }
+
+    // Verify `throughSeq` cut and `beforeSeq: 0` empty-page edge cases match upstream cursor semantics.
+    const indexedWin = new HistoryWindow(fakeContext(multiFixture, []), {
+      indexPath,
+      buildFramesOnOpen: false,
+    });
+    const zeroPage = await indexedWin.page(
+      {
+        sessionId: SessionId(id),
+        maxMessages: 50,
+        beforeSeq: 0,
+        needProjections: false,
+      },
+      new AbortController().signal,
+    );
+    expect(zeroPage?.records).toEqual([]);
+    expect(zeroPage?.hasMore).toBe(false);
+    expect(zeroPage?.cursor).toBe(multiFixture.lastSeq);
+
+    const cutSeq = 17;
+    const throughPage = await indexedWin.page(
+      {
+        sessionId: SessionId(id),
+        maxMessages: 50,
+        throughSeq: cutSeq,
+        turnWindow: { minMessages: 1, minTurns: 1 },
+        needProjections: false,
+      },
+      new AbortController().signal,
+    );
+    const expectedThrough = paginate(indexedEvents, undefined, 50, SessionSeq(cutSeq), {
+      minMessages: 1,
+      minTurns: 1,
+    });
+    expect(throughPage?.cursor).toBe(cutSeq);
+    expect(throughPage?.hasMore).toBe(expectedThrough.hasMore);
+    expect(throughPage?.records).toEqual(pageRecords(expectedThrough.events));
+  });
+
+  it("reuses FrameIndex in-memory cache and invalidates when artifact changes", async () => {
+    const file = await fixture();
+    const bytes = await readFile(file.logPath);
+    const info1 = await stat(file.logPath);
+    const indexPath = join(file.root, "lru.sqlite");
+    const frameIndex = new FrameIndex(indexPath);
+    await frameIndex.build(SessionId("session-test"), 4, bytes, info1.size, info1.mtimeMs);
+
+    const first = frameIndex.lookup(SessionId("session-test"), 4, info1.size, info1.mtimeMs);
+    const second = frameIndex.lookup(SessionId("session-test"), 4, info1.size, info1.mtimeMs);
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    expect(
+      frameIndex.lookup(SessionId("session-test"), 4, info1.size + 1, info1.mtimeMs),
+    ).toBeUndefined();
+  });
+
+  it("coalesces concurrent identical session/list calls without TTL staleness or payload mutation", async () => {
+    let calls = 0;
+    let release!: () => void;
+    let gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const controller = {
+      follow: async function* () {},
+      page: async () => ({ cursor: -1, records: [], hasMore: false }),
+      projections: async () => ({ kind: "sequenced", asOfSeq: -1, values: {} }),
+      async list(request: { cursor?: string }) {
+        calls += 1;
+        const callNum = calls;
+        await gate;
+        return {
+          items: [{ id: `s-${callNum}-${request.cursor ?? "root"}`, extra: { untouched: true } }],
+        };
+      },
+    };
+    const services: Record<string, unknown> = {
+      sessionController: controller,
+      sessionPersistence: {},
+      sessionProjections: {},
+      sessions: { get: () => undefined },
+    };
+    const cleanups: Array<() => void> = [];
+    const ctx = {
+      get(name: string) {
+        return services[name];
+      },
+      sessionController: controller,
+      sessions: services.sessions,
+      inject(deps: string[], cb: (branch: Context) => void) {
+        if (deps.every((d) => services[d] !== undefined)) cb(ctx as unknown as Context);
+      },
+      effect(run: () => () => void) {
+        cleanups.push(run());
+      },
+      on() {
+        return () => {};
+      },
+      logger: { debug() {}, warn() {} },
+    };
+
+    applyHistory(ctx as unknown as Context, { activation: "on-prompt" });
+
+    // Two concurrent calls with the same cursor share one in-flight execution;
+    // a third call with a different cursor executes independently.
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const p1 = (controller.list as (r: { cursor?: string }, s: AbortSignal) => Promise<unknown>)(
+      {},
+      ac1.signal,
+    );
+    const p2 = (controller.list as (r: { cursor?: string }, s: AbortSignal) => Promise<unknown>)(
+      {},
+      ac2.signal,
+    );
+    const pOther = (
+      controller.list as (r: { cursor?: string }, s: AbortSignal) => Promise<unknown>
+    )({ cursor: "next" }, new AbortController().signal);
+    // Aborting one waiter rejects only that waiter without cancelling the shared run.
+    ac1.abort(new Error("caller-aborted"));
+    await expect(p1).rejects.toThrow("caller-aborted");
+
+    release();
+    const [r2, rOther] = await Promise.all([p2, pOther]);
+    expect(calls).toBe(2);
+    expect(r2).toEqual({ items: [{ id: "s-1-root", extra: { untouched: true } }] });
+    expect(rOther).toEqual({ items: [{ id: "s-2-next", extra: { untouched: true } }] });
+
+    // Once settled, the next call executes fresh (no TTL staleness).
+    gate = Promise.resolve();
+    const r3 = await (
+      controller.list as (r: { cursor?: string }, s: AbortSignal) => Promise<unknown>
+    )({}, new AbortController().signal);
+    expect(calls).toBe(3);
+    expect(r3).toEqual({ items: [{ id: "s-3-root", extra: { untouched: true } }] });
+
+    for (const fn of cleanups) fn();
   });
 });

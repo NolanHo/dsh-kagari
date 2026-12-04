@@ -36,12 +36,6 @@ import {
 import { z } from "zod";
 import { FrameIndex, type FrameRow } from "./frames.ts";
 
-/** Messages read beyond a turn-window stop rule before widening. */
-const TURN_WINDOW_MARGIN_MESSAGES = 16;
-/** Messages read beyond a plain message budget before the window is widened. */
-const PAGE_MARGIN_MESSAGES = 64;
-/** Turn starts read beyond the page budget before the window is widened. */
-const PAGE_MARGIN_TURNS = 1;
 /** Upper bound on decoded events for one fast read. */
 const DEFAULT_MAX_WINDOW_EVENTS = 40_000;
 /** Upper bound on decoded plaintext for one fast read. */
@@ -456,28 +450,76 @@ export class HistoryWindow {
     request: WindowOpeningRequest | undefined,
     signal: AbortSignal,
   ): Promise<TailRead | undefined> {
-    let endIndex = spans.length - 1;
+    const lastSpan = spans.at(-1);
+    if (lastSpan === undefined) return undefined;
     const requestedThrough = request?.throughSeq;
-    if (requestedThrough !== undefined) {
-      endIndex = -1;
-      for (let index = spans.length - 1; index >= 0; index -= 1) {
-        const span = spans[index];
-        if (span !== undefined && span.firstSeq <= requestedThrough) {
-          endIndex = index;
-          break;
-        }
-      }
-      if (endIndex < 0) return undefined;
-    }
-    const { needMessages, needTurns } = decodeBudgets(request);
     const floor = checkpoint?.floor;
 
     const handle = await open(path, "r");
     try {
+      // Fast direct seek for backwards `beforeSeq` pagination: when no
+      // projections/checkpoint are needed and the file tail already ends cleanly
+      // on `turn/end` (so `interruptedTurnClosers` is empty and `cursor === lastSpan.lastSeq`),
+      // seek directly to `Math.min(throughSeq, beforeSeq - 1)` instead of
+      // decompressing every frame from the end of an 89 MB log down to `beforeSeq`.
+      let knownCursor: SessionSeqCursor | undefined;
+      let endIndex = spans.length - 1;
+      if (
+        request !== undefined &&
+        !request.needProjections &&
+        floor === undefined &&
+        (request.beforeSeq !== undefined || request.throughSeq !== undefined)
+      ) {
+        const lastBuf = await readExact(handle, lastSpan.start, lastSpan.end - lastSpan.start);
+        signal.throwIfAborted();
+        if (lastBuf !== undefined) {
+          const dec = createZstdFrameDecoder();
+          try {
+            let lastEvents: SessionEvent[] | undefined;
+            for (const plain of dec.decode(lastBuf, [{ start: 0, end: lastBuf.length }])) {
+              lastEvents = parseFrame(plain);
+            }
+            if (lastEvents !== undefined && lastEvents.at(-1)?.type === "turn/end") {
+              if (requestedThrough !== undefined && requestedThrough > lastSpan.lastSeq) {
+                return undefined;
+              }
+              knownCursor = SessionSeq(lastSpan.lastSeq);
+              const effectiveThrough =
+                requestedThrough === undefined ? lastSpan.lastSeq : requestedThrough;
+              const upperSeq = Math.min(
+                effectiveThrough,
+                request.beforeSeq === undefined ? lastSpan.lastSeq : request.beforeSeq - 1,
+              );
+              if (upperSeq < 0) {
+                return {
+                  header,
+                  events: [],
+                  cursor:
+                    requestedThrough === undefined ? knownCursor : SessionSeq(effectiveThrough),
+                  page: { events: [], hasMore: false },
+                };
+              }
+              endIndex = findSpanIndexForSeq(spans, upperSeq);
+              if (endIndex < 0) {
+                return {
+                  header,
+                  events: [],
+                  cursor:
+                    requestedThrough === undefined ? knownCursor : SessionSeq(effectiveThrough),
+                  page: { events: [], hasMore: false },
+                };
+              }
+            }
+          } finally {
+            dec.close();
+          }
+        }
+      }
+
+      const tracker = request === undefined ? undefined : new ReversePageTracker(request);
       const reversedBatches: SessionEvent[][] = [];
       let oldestSeq = Number.POSITIVE_INFINITY;
-      let messages = 0;
-      let turns = 0;
+      let seenTailBoundary = knownCursor !== undefined;
       let eventCount = 0;
       let decodedBytes = 0;
       let cursorIndex = endIndex;
@@ -507,7 +549,7 @@ export class HistoryWindow {
         signal.throwIfAborted();
 
         // Pass independent frames in reverse order to one single-use decoder
-        // generator so decoding stops immediately once the page budget is met.
+        // generator so decoding stops immediately once the exact page cut is inside the suffix.
         const reversedRanges: ZstdFrameRange[] = [];
         for (let i = batchEndIndex; i >= batchStartIndex; i -= 1) {
           const span = spans[i];
@@ -530,20 +572,19 @@ export class HistoryWindow {
             const first = events[0];
             if (first === undefined) return undefined;
             oldestSeq = Math.min(oldestSeq, first.seq);
-            for (const event of events) {
-              if (MESSAGE_TYPES.has(event.type)) messages += 1;
-              if (event.type === "turn/start") turns += 1;
+            if (!seenTailBoundary && tailBoundary(events) !== undefined) {
+              seenTailBoundary = true;
             }
+            tracker?.observeFrame(events);
             if (eventCount > this.maxWindowEvents || decodedBytes > this.maxWindowBytes) {
               this.report("window exceeds decode bound", sessionId, undefined);
               return undefined;
             }
             if (
-              request === undefined
+              seenTailBoundary &&
+              (tracker === undefined
                 ? floor !== undefined && oldestSeq <= floor
-                : messages >= needMessages &&
-                  turns >= needTurns &&
-                  (floor === undefined || oldestSeq <= floor)
+                : tracker.isSatisfied(oldestSeq) && (floor === undefined || oldestSeq <= floor))
             ) {
               satisfied = true;
               break;
@@ -562,7 +603,11 @@ export class HistoryWindow {
       }
 
       reversedBatches.reverse();
-      return this.finishTail(header, flattenBatches(reversedBatches), request);
+      const flat = flattenBatches(reversedBatches);
+      if (knownCursor !== undefined && request !== undefined) {
+        return this.finishDirectPage(header, flat, knownCursor, request);
+      }
+      return this.finishTail(header, flat, request);
     } finally {
       await handle.close();
     }
@@ -580,7 +625,6 @@ export class HistoryWindow {
     signal: AbortSignal,
   ): Promise<TailRead | undefined> {
     if (fileSize <= 0) return undefined;
-    const { needMessages, needTurns } = decodeBudgets(request);
     const floor = checkpoint?.floor;
 
     // Never read more compressed bytes in the reverse-tail fast path than the
@@ -614,16 +658,14 @@ export class HistoryWindow {
               sessionId,
               chain.source,
               eventFrames,
-              needMessages,
-              needTurns,
               floor,
               request,
               signal,
             );
             if (decoded === "exceeded") return undefined;
-            if (decoded !== undefined) {
+            if (decoded !== undefined && (decoded.satisfied || offset === 0)) {
               const read = this.finishTail(header, decoded.events, request);
-              if (read !== undefined && (decoded.satisfied || offset === 0)) {
+              if (read !== undefined) {
                 if (
                   offset === 0 &&
                   this.frames !== undefined &&
@@ -650,19 +692,17 @@ export class HistoryWindow {
     sessionId: SessionId,
     source: Buffer,
     frames: readonly ZstdFrameRange[],
-    needMessages: number,
-    needTurns: number,
     floor: number | undefined,
     request: WindowOpeningRequest | undefined,
     signal: AbortSignal,
   ): Promise<{ events: SessionEvent[]; satisfied: boolean } | "exceeded" | undefined> {
     const reversedFrames = [...frames].reverse();
+    const tracker = request === undefined ? undefined : new ReversePageTracker(request);
     const decoder = createZstdFrameDecoder();
     try {
       const reversedBatches: SessionEvent[][] = [];
       let oldestSeq = Number.POSITIVE_INFINITY;
-      let messages = 0;
-      let turns = 0;
+      let seenTailBoundary = false;
       let eventCount = 0;
       let decodedBytes = 0;
       let sliceStart = performance.now();
@@ -676,20 +716,19 @@ export class HistoryWindow {
         const first = events[0];
         if (first === undefined) return undefined;
         oldestSeq = Math.min(oldestSeq, first.seq);
-        for (const event of events) {
-          if (MESSAGE_TYPES.has(event.type)) messages += 1;
-          if (event.type === "turn/start") turns += 1;
+        if (!seenTailBoundary && tailBoundary(events) !== undefined) {
+          seenTailBoundary = true;
         }
+        tracker?.observeFrame(events);
         if (eventCount > this.maxWindowEvents || decodedBytes > this.maxWindowBytes) {
           this.report("window exceeds decode bound", sessionId, undefined);
           return "exceeded";
         }
         if (
-          request === undefined
+          seenTailBoundary &&
+          (tracker === undefined
             ? floor !== undefined && oldestSeq <= floor
-            : messages >= needMessages &&
-              turns >= needTurns &&
-              (floor === undefined || oldestSeq <= floor)
+            : tracker.isSatisfied(oldestSeq) && (floor === undefined || oldestSeq <= floor))
         ) {
           reversedBatches.reverse();
           return { events: flattenBatches(reversedBatches), satisfied: true };
@@ -707,6 +746,41 @@ export class HistoryWindow {
     } finally {
       decoder.close();
     }
+  }
+
+  private finishDirectPage(
+    header: SessionHeader,
+    windowEvents: readonly SessionEvent[],
+    cursor: SessionSeqCursor,
+    request: WindowOpeningRequest,
+  ): TailRead | undefined {
+    if (!isContiguous(windowEvents)) {
+      this.report("non-contiguous decoded window", header.id, undefined);
+      return undefined;
+    }
+    const windowStart = windowEvents[0]?.seq;
+    if (windowStart === undefined) return undefined;
+    const requestedThrough = request.throughSeq;
+    if (requestedThrough !== undefined && requestedThrough > cursor) return undefined;
+    const through: SessionSeqCursor =
+      requestedThrough === undefined
+        ? cursor
+        : requestedThrough === -1
+          ? -1
+          : SessionSeq(requestedThrough);
+    const page = paginateSuffix(
+      windowEvents,
+      windowStart,
+      request.beforeSeq,
+      request.maxMessages ?? 50,
+      through,
+      request.turnWindow,
+    );
+    if (page === undefined) {
+      this.report("page cut fell below decoded suffix", header.id, undefined);
+      return undefined;
+    }
+    return { header, events: windowEvents, cursor: through, page };
   }
 
   private finishTail(
@@ -736,7 +810,12 @@ export class HistoryWindow {
     const turnWindow = request.turnWindow;
     const requestedThrough = request.throughSeq;
     if (requestedThrough !== undefined && requestedThrough > end.seq) return undefined;
-    const through = requestedThrough === undefined ? cursor : SessionSeq(requestedThrough);
+    const through: SessionSeqCursor =
+      requestedThrough === undefined
+        ? cursor
+        : requestedThrough === -1
+          ? -1
+          : SessionSeq(requestedThrough);
 
     const page = paginateSuffix(
       balanced,
@@ -750,7 +829,7 @@ export class HistoryWindow {
       this.report("page cut fell below decoded suffix", header.id, undefined);
       return undefined;
     }
-    return { header, events: balanced, cursor, page };
+    return { header, events: balanced, cursor: through, page };
   }
 
   private async stat(
@@ -924,28 +1003,81 @@ function tailBoundary(events: readonly SessionEvent[]): "turn/end" | "turn/start
 }
 
 /**
- * Compute message and turn decode stop thresholds for reverse frame reads.
- * When `turnWindow` is supplied, `paginateSuffix` stops once both `minMessages`
- * and `minTurns` are met at a `turn/start`, so decoding `maxMessages + 64`
- * frames wastes 3-4x Zstandard work and risks hitting the event budget.
+ * Binary-search the last frame span whose `firstSeq <= targetSeq`.
+ * @param spans - ascending `FrameRow[]`.
+ * @param targetSeq - inclusive upper sequence number.
+ * @returns matching span index, or -1 when all spans start above `targetSeq`.
  */
-function decodeBudgets(request: WindowOpeningRequest | undefined): {
-  readonly needMessages: number;
-  readonly needTurns: number;
-} {
-  if (request === undefined) {
-    return { needMessages: Number.POSITIVE_INFINITY, needTurns: PAGE_MARGIN_TURNS };
+function findSpanIndexForSeq(spans: readonly FrameRow[], targetSeq: number): number {
+  let lo = 0;
+  let hi = spans.length - 1;
+  let result = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const span = spans[mid];
+    if (span !== undefined && span.firstSeq <= targetSeq) {
+      result = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
   }
-  const maxMessages = request.maxMessages ?? 50;
-  if (request.turnWindow !== undefined) {
-    return {
-      needMessages:
-        Math.min(maxMessages, request.turnWindow.minMessages) + TURN_WINDOW_MARGIN_MESSAGES,
-      needTurns: request.turnWindow.minTurns + PAGE_MARGIN_TURNS,
-    };
+  return result;
+}
+
+/**
+ * Exact reverse-order mirror of `paginateSuffix()` used while decoding Zstandard
+ * frames backwards. Guarantees we never stop mid-turn before the `turn/start`
+ * (or `sourceEventSeqs` group start) that `paginateSuffix()` cuts on, while
+ * stopping immediately once the exact cut is inside the decoded suffix.
+ */
+class ReversePageTracker {
+  private readonly upperEnd: number;
+  private readonly maxMessages: number;
+  private readonly turnWindow: TurnWindow | undefined;
+  private count = 0;
+  private turns = 0;
+  private cutSeq: number | undefined;
+
+  constructor(request: WindowOpeningRequest) {
+    const throughEnd =
+      request.throughSeq === undefined ? Number.POSITIVE_INFINITY : request.throughSeq + 1;
+    const beforeEnd =
+      request.beforeSeq === undefined ? Number.POSITIVE_INFINITY : request.beforeSeq;
+    this.upperEnd = Math.min(throughEnd, beforeEnd);
+    this.maxMessages = request.maxMessages ?? 50;
+    this.turnWindow = request.turnWindow;
   }
-  return {
-    needMessages: maxMessages + PAGE_MARGIN_MESSAGES,
-    needTurns: PAGE_MARGIN_TURNS,
-  };
+
+  observeFrame(events: readonly SessionEvent[]): void {
+    if (this.cutSeq !== undefined) return;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i];
+      if (event === undefined || event.seq >= this.upperEnd) continue;
+      if (this.turnWindow !== undefined && event.type === "turn/start") {
+        this.turns += 1;
+        if (this.count >= this.turnWindow.minMessages && this.turns >= this.turnWindow.minTurns) {
+          this.cutSeq = event.seq;
+          return;
+        }
+      }
+      if (!MESSAGE_TYPES.has(event.type) || !isAppendSurfaceEvent(event)) continue;
+      this.count += 1;
+      let groupStart: number = event.seq;
+      const sources = event.sourceEventSeqs;
+      if (sources !== undefined) {
+        for (const source of sources) {
+          if (source < groupStart) groupStart = source;
+        }
+      }
+      if (this.count >= this.maxMessages) {
+        this.cutSeq = groupStart;
+        return;
+      }
+    }
+  }
+
+  isSatisfied(oldestSeq: number): boolean {
+    return this.cutSeq !== undefined && oldestSeq <= this.cutSeq;
+  }
 }
