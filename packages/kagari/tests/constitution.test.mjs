@@ -170,7 +170,9 @@ const ANCHORS = {
   ],
   "Working with the user": [
     /runs to completion or to a real blocker/i,
-    /Never close a turn by asking whether to continue/i,
+    /never close a turn by asking whether to continue/i,
+    /reversible, rollback-capable operations.*pre-authorized by the goal/i,
+    /never stop the loop to ask permission/i,
   ],
   "Collaboration & delegation": [
     /enters collaboration mode/i,

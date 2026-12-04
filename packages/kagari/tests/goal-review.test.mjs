@@ -130,6 +130,59 @@ test("rejects an unjustified goal pause with the reviewer reason", async () => {
   assert.match(decision.reason, /independent work remains/);
 });
 
+test("pause review prompt explicitly rejects pausing to ask permission for reversible setup", async () => {
+  let promptText = "";
+  const ctxHarness = harness({ action: "pause", allow: false, reason: "reversible install" });
+  // Capture prompt via a minimal direct harness check.
+  let handler;
+  apply({
+    on(name, cb) {
+      if (name === "tools/pre-execute") handler = cb;
+      return () => {};
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    get(name) {
+      return name === "goals" ? { get: () => ({ objective: "build cuda kernel" }) } : undefined;
+    },
+    agents: {
+      async create(opts) {
+        const events = [...(opts.seed ?? [])];
+        return {
+          agent: {
+            id: "rev-prompt-check",
+            options: opts.agentOptions,
+            session: {
+              header: { id: "rev-prompt-check", origin: "subagent", parentSession: "session-1" },
+              snapshotEvents: () => events,
+            },
+            followup(msg) {
+              promptText = msg.content[0].text;
+              events.push({
+                type: "assistant/message",
+                data: {
+                  message: {
+                    content: [{ type: "text", text: '{"allow":false,"reason":"reversible"}' }],
+                  },
+                },
+              });
+            },
+            whenIdle: async () => {},
+            cancel() {},
+          },
+          dispose: async () => {},
+        };
+      },
+    },
+  });
+  const decision = await handler(ctxHarness.exec, ctxHarness.next);
+  assert.equal(decision.kind, "deny");
+  assert.match(promptText, /REJECT when the parent is asking permission for reversible work/i);
+  assert.match(promptText, /pre-authorized/i);
+});
+
 test("runs the review as an ephemeral seeded agent, not a cataloged subagent", async () => {
   const h = harness({ allow: true, reason: "missing owner decision" });
   const decision = await h.handler(h.exec, h.next);

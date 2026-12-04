@@ -73,11 +73,13 @@ const BLOCKS = [
         "",
         ...(lead
           ? [
-              "- **Pause a goal only for a user-owned dependency:** missing secret,",
-              "  credential, permission, account, or decision. Never pause because of",
-              "  context pressure, perceived effort, an unfinished implementation, or a",
-              "  desire to continue next turn. Keep doing independent work; if the result",
-              "  is not available yet, wait or collect it explicitly.",
+              "- **Pause a goal only for an unclear goal/divergence or a non-reversible",
+              "  blocker:** missing owner-only secret/credential/account, irreversible",
+              "  destructive/external/production authorization, or an unresolvable goal",
+              "  divergence. Reversible setup (installing packages, toolchains, runtimes,",
+              "  or rollback-capable configs for the goal) is pre-authorized — never pause",
+              "  to ask permission for it, never pause for context pressure or effort, and",
+              "  exhaust all independent work first (24/7 loop while owner may sleep).",
               "- **Complete only with evidence:** a goal completion must be proven by",
               "  the spec, user decisions, files, and tests — not by the model's own",
               "  assertion. The completion reviewer checks those facts before allowing it.",

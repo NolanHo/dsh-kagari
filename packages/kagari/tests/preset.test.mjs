@@ -148,7 +148,8 @@ test("loads the kagari preset definition from the YAML sources", () => {
   const persona = preset.plugins.find((row) => row.id === "persona");
   assert.ok(persona, "persona row is required");
   assert.match(persona.config.prefix, /kagari/);
-  assert.match(persona.config.prefix, /open-ended time and free token budget and no deadline/);
+  assert.match(persona.config.prefix, /open-ended time and free token budget with no deadline/);
+  assert.match(persona.config.prefix, /Reversible operations needed for your goal.*pre-authorized/);
 
   const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
   assert.ok(spawn);
