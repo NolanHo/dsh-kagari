@@ -9,6 +9,7 @@ import { apply as applyAdmission } from "../presets/kagari/plugins/admission/ind
 import { apply as applyInteractive } from "../presets/kagari/plugins/interactive/index.js";
 import { apply as applySkillIndex } from "../presets/kagari/plugins/skill-index/index.js";
 import { isToolActivated } from "../presets/kagari/plugins/lib/tool-gate-state.js";
+import { clearAgentTier, markAgentTier } from "../presets/kagari/plugins/lib/tier.js";
 
 function makeHarness({ globalTools = [], teamEnabled = false, cwd = process.cwd() } = {}) {
   const registered = new Map();
@@ -376,4 +377,60 @@ test("job_bypass, job_input, and skill_index wire conditional activation and con
   // Without kagari-tool-gate mounted, job_spawn defaults to enabled.
   assert.equal(registered.get("job_spawn").options.when({ agent }), true);
   assert.equal(registered.get("skill_index").def.isConcurrencySafe(), true);
+});
+
+test("tool-gate grants team_task_* to explicit L1 coordinators while restricting goal, and enables Team on resumed L0 roots", async () => {
+  let teamOn = false;
+  const h = makeHarness({
+    globalTools: ["read", "goal", "team_task_create", "team_task_list"],
+    teamEnabled: false,
+  });
+  // Override agentTeams mock to support setEnabled auto-enable on resumed L0 root.
+  const origGet = h.ctx.get;
+  h.ctx.get = (name) => {
+    if (name === "agentTeams") {
+      return {
+        isEnabled: () => teamOn,
+        setEnabled: async (_agent, enabled) => {
+          teamOn = enabled;
+        },
+      };
+    }
+    return origGet(name);
+  };
+  applyToolGate(h.ctx);
+
+  const { agent: rootAgent, denied: rootDenied } = h.makeAgent("resumed-root");
+  const { agent: coordAgent, denied: coordDenied } = h.makeAgent("coord-l1", {
+    parentSession: "resumed-root",
+    delegationDepth: 1,
+  });
+  const { agent: workerAgent, denied: workerDenied } = h.makeAgent("worker-l2", {
+    parentSession: "coord-l1",
+    delegationDepth: 2,
+  });
+
+  markAgentTier("coord-l1", "coordinator");
+  markAgentTier("worker-l2", "worker");
+  try {
+    await h.emit("agent/created", { agent: rootAgent, source: "resume" });
+    await h.emit("agent/created", { agent: coordAgent, source: "subagent" });
+    await h.emit("agent/created", { agent: workerAgent, source: "subagent" });
+
+    assert.equal(teamOn, true, "resumed L0 root automatically enables Agent Teams");
+    assert.equal(rootDenied.has("team_task_create"), false);
+    assert.equal(rootDenied.has("goal"), false);
+
+    // L1 Coordinator gets Team tools, restricts root-only `goal`.
+    assert.equal(coordDenied.has("team_task_create"), false);
+    assert.equal(coordDenied.has("team_task_list"), false);
+    assert.equal(coordDenied.has("goal"), true);
+
+    // L2 Worker restricts both Team tools and `goal`.
+    assert.equal(workerDenied.has("team_task_create"), true);
+    assert.equal(workerDenied.has("goal"), true);
+  } finally {
+    clearAgentTier("coord-l1");
+    clearAgentTier("worker-l2");
+  }
 });

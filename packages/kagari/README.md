@@ -77,12 +77,12 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 与本仓库同源：两支都在 DSH 上把工程工作流做成 preset，并在同一组问题上互相借鉴思想——
 
-| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                               |
-| ---------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | `kagari-constitution` + `kagari-discipline` + `delegation.waitByDefault`    |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                |
-| 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行 |
-| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限         |
+| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                          |
+| ---------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | 合并单一 `kagari-constitution` + `PROMPT_ARCHITECTURE.md` + `delegation.waitByDefault` |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                           |
+| 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行            |
+| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限                    |
 
 两边实现独立，但 kagari 复用同一族的两个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-compact` 提供压缩引擎）；两者不共享 kagari 的代码，装在同一 profile 时不抢行 id。
 
@@ -113,16 +113,17 @@ flowchart TB
 
 ## 宪法层
 
-preset 注入两条政策型 section，按 `order` 升序组装；这两条的顺序常量在 `presets/kagari/plugins/lib/sections.js`，工具提示段（例如 `tool:web_search`）的 order 仍来自宿主 slot：
+preset 注入唯一一条政策与调度纪律 section（`kagari:constitution`，`order: 1`，常量定义在 `presets/kagari/plugins/lib/sections.js`），并在组装阶段自动剥离 DSH 通用的 `harness:identity` 句；架构约束、单归属表与防腐败门禁见 [PROMPT_ARCHITECTURE.md](./PROMPT_ARCHITECTURE.md)。
 
-| 段       | section name          | 职责                                                                                                                                                    |
-| -------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 宪法     | `kagari:constitution` | 可移植的共性：原则、坚持与预算、硬 Gate、协作与委派政策、审查 gate 判据、记录与汇报政策、语言、表达形态、编辑与产物落位、远程执行、部署验证、任务路由表 |
-| 调度纪律 | `kagari:discipline`   | 调度机制：异步优先、等待上限、后台任务观测、工具面                                                                                                      |
+| 段                 | section name          | 职责                                                                                                                                                                                                       |
+| ------------------ | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 统一宪法与调度纪律 | `kagari:constitution` | 可移植共性：四类身份拓扑（L0/L1/L2 + Sidecar）、原则与坚持预算、硬 Gate、协作/队友/模型经济性/防失真边界、Agent Teams 驱动、双轴审查门、向上协作与并行提议（L2）、异步/作业/工具纪律、表达形态、任务路由表 |
 
 每一节内部的小节清单以插件正文为准，`tests/constitution.test.mjs` 的锚点表逐个守住它们。
 
-宪法与调度纪律均随运行时层级自动裁剪（Root `L0` / 中层调度 `L1` / 纯执行 `L2`），按会话是否拥有父会话与 `subagent` 工具动态推导，不依赖静态角色名。
+宪法按**显式四类运行时拓扑**（`presets/kagari/plugins/lib/tier.js`）裁剪：`root`（L0）、`coordinator`（L1，角色或参数显式声明）、`worker`（L2，子代理默认，隐藏 `subagent` 并通过 `PARALLEL_SUGGESTION:` 向上提议并行）、`sidecar:inspector`（只读监察型 Sidecar，如 `kagari-goal-review`，复用 L0 前缀保 KV-Cache）与 `sidecar:infra`（基础设施型 Sidecar，如 `dsh-mnemon`，自动剥离宪法与 `persona-prefix`）。
+
+外部 AgentPort 子代理（`codex` / `omp` / `claude`）遵循**能走 system 就走 system（`appendSystemPrompt`）、不支持则自动降级拼到 user prompt 顶部**的规则，无论角色配置 `system`、`appendSystem` 还是 `user` 均完整送达、绝不静默丢弃；模型族默认 harness 由 `modelHarnessDefaults`（如 `deepseek-*` → native、`gpt-*` → `agentport:codex`）与 `modelRoutes` 共同决定。
 
 宪法随包发布，所以每个 kagari 会话（主会话与子代理、任意 workspace）都常驻持有，不依赖本机是否部署了全局 `AGENTS.md`。
 
@@ -152,7 +153,7 @@ Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter
 
 ### 与 DSH Agent Teams 的边界
 
-DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则作为 `kagari-discipline` 的条件段落。根会话开启 Team 时，这段规则和普通调度纪律一起组装，并覆盖 base bundle 的通用 Team 提示；Team 关闭时整段不出现。规则使用 kagari 的 `subagent` / `send_message` / `wait_agent` / `interrupt_agent` / `list_agents` 工具面——与 DSH 原生词汇一致。
+DSH 的 base bundle 提供 Agent Teams 服务和共享任务板；KAGARI 不注册独立的 `team:policy`，而是把 Team 规则直接固化在 `kagari:constitution` 的 `### Team coordination` 段落中，并对 L0（含老会话恢复）与 L1 永远启用。规则使用 kagari 的 `subagent` / `send_message` / `wait_agent` / `interrupt_agent` / `list_agents` 工具面——与 DSH 原生词汇一致。
 
 两者职责不重叠：
 

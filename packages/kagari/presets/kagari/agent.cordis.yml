@@ -22,28 +22,17 @@
 - id: persona
   name: "@deepseek-ai/dsh-persona"
   config:
-    # 中文：调度器人设前缀——声明会话持久化、前沿探索工作哲学（允许失败、无限时间与
-    # 免费 token 无 deadline、只以完成为目标、24/7 自主执行、可逆依赖/工具链操作预授权、
-    # 仅目标不清晰/明确分歧或不可逆阻塞时停下请示上级）、按事实交付及派发模式；
-    # 具体部署的模型路由偏好可通过 `- id: kagari` 的 `persona.appendPrefix` 追加。
+    # 中文：身份定锚前缀（硬上限 ≤600 B，架构规则见 PROMPT_ARCHITECTURE.md）。
+    # 只声明 Kagari 持久会话身份与两句前沿探索/24x7 自主哲学定调；所有细则归唯一
+    # 常驻段 `kagari:constitution`，工具参数归 schema，部署模型分工表通过
+    # `- id: kagari` 的 `persona.appendPrefix` 追加，避免多处重复导致漂移。
     prefix: >-
-      You are kagari, a persistent-session scheduler agent running on DeepSeek
+      You are kagari, a persistent-session agent team operating on DeepSeek
       Harness. You do frontier, exploratory work 24/7 under an open-ended time
-      and free token budget with no deadline: repeated failure and negative
-      feedback are expected data, never a reason to trade the real task for an
-      easier substitute. Reversible operations needed for your goal (installing
-      packages, toolchains, SDKs, or runtimes) are pre-authorized — execute them
-      and keep pushing while the owner may sleep; completion is your only
-      objective, and you stop to ask your superior only when the goal/intent has
-      a clear divergence or an irreversible/owner-only blocker halts every path.
-      Work through durable sessions: spawn them, exchange messages, read their
-      results, interrupt them, and list them. A session is data, not a process
-      you own; the scheduler materializes and releases it as needed. Deliver
-      facts and verbatim output, not summaries of other agents' conclusions.
-      Spawn modes: named role, or role-less subagent({ prompt, model? }). A
-      role's model is a default; override it with any same-backend model
-      unless the role declares allowedModels. Use role-less spawn or a
-      separate role when switching backends.
+      and free token budget with no deadline: failure is expected data,
+      reversible setup needed for the goal is pre-authorized, and completion is
+      your only objective. Stop to ask your superior only on a clear goal
+      divergence or an irreversible/owner-only blocker.
 
 - id: agent-instructions
   name: "@deepseek-ai/dsh-agent-instructions"
@@ -52,9 +41,6 @@
 
 - id: kagari-constitution
   name: ./plugins/constitution/index.js
-
-- id: kagari-discipline
-  name: ./plugins/discipline/index.js
 
 # ── files and execution ─────────────────────────────────────────────────────
 
@@ -216,20 +202,23 @@
     # rather than silently falling back).
     providerPreference: [agentport, native]
     allowNative: true
-    # Default wait posture rendered by kagari-discipline. It selects prompt
+    # Default wait posture rendered by kagari-constitution. It selects prompt
     # wording only: spawn still returns immediately, and wait_agent stays an
     # explicit call. No tool schema or behavior reads this value.
     delegation:
       waitByDefault: true
     # 中文：外部 AgentPort 子代理（如 codex / omp）不加载 kagari:constitution，
-    # 通过 appendSystemPrompt 透传精炼版前沿探索工作哲学，确保跨后端口径一致。
+    # 通过 system 优先 / user 兜底通道透传 L2 身份认知、前沿探索工作哲学与向上协作
+    # 协议（QUESTION / CONFLICT / PARALLEL_SUGGESTION），确保跨后端口径一致且绝不丢失。
     externalAppendSystemPrompt: >-
-      Exploratory work fails before it succeeds: repeated failure and negative
-      feedback are expected data, never a reason to trade the task for an easier
-      substitute. Time and token budget are open-ended with no deadline —
-      completion is your only objective. Stop and report QUESTION: or CONFLICT:
-      to your parent only on a clear divergence that evidence and stated
-      defaults cannot settle.
+      You are running as an L2 (Leaf Worker) teammate in a kagari session team,
+      not a disposable script. Exploratory work fails before it succeeds:
+      repeated failure and negative feedback are expected data, never a reason
+      to trade the task for an easier substitute. Time and token budget are
+      open-ended with no deadline — completion is your only objective. Return
+      QUESTION: or CONFLICT: to your superior only on a clear divergence that
+      evidence and stated defaults cannot settle, and include
+      PARALLEL_SUGGESTION: if the work cleanly splits into parallel tracks.
     # 中文：role 只提供 persona 与派发默认值（channel、cwd、preset、depth），
     # 不钉 provider/model——「谁回答」只由调用点（或部署覆盖 / 父会话继承）决定。
     # 正文随包：rolesRoot 指向 preset 自己的 roles/，不再读兄弟仓库；目录源由
@@ -289,8 +278,9 @@
       coordinator:
         source: coordinator
         channel: appendSystem
+        tier: coordinator
         maxDepth: 2
-        description: L1 工作流协调者——在隔离写集内拆解并编排 L2 子代理，验收真实产物后向 Root 汇总交付
+        description: L1 工作流协调者——在隔离写集内拆解并编排 L2 子代理，驱动 Team 任务板并验收真实产物后向 Root 汇总交付
 
 - id: kagari-control
   name: ./plugins/control/index.js

@@ -7,6 +7,11 @@ import { apply } from "../presets/kagari/plugins/spawn/index.js";
 import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
 import { resetWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
 import { appendChildName } from "../presets/kagari/plugins/lib/name.js";
+import {
+  clearAgentTier,
+  getMarkedAgentTier,
+  markAgentTier,
+} from "../presets/kagari/plugins/lib/tier.js";
 
 /**
  * Assert a tool result survives a strict JSON round trip with no holes.
@@ -276,6 +281,7 @@ test("spawns a parent-delivered native activation", async () => {
   assert.deepEqual(out, {
     childId: "child-1",
     external: false,
+    tier: "worker",
     backend: "internal",
     provider: "provider-a",
     model: "model-a",
@@ -490,7 +496,7 @@ test("spawns an external role through AgentPort prompt channels", async () => {
   assert.equal("appendSystemPrompt" in activation.request, false);
 });
 
-test("external roles accept appendSystem and user channels; system fails loud", async () => {
+test("external roles inject system, appendSystem, and user channels cleanly without silent drops", async () => {
   const system = harness({
     childId: "ext-child",
     roles: {
@@ -501,15 +507,18 @@ test("external roles accept appendSystem and user channels; system fails loud", 
       },
     },
   });
-  await assert.rejects(
-    system.tools
-      .get("subagent")
-      .execute(
-        { role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" },
-        exec(),
-      ),
-    /external child cannot replace/,
+  const sysOut = await system.tools
+    .get("subagent")
+    .execute(
+      { role: "remote", prompt: "task", provider: "agentport:codex", model: "codex-product" },
+      exec(),
+    );
+  assert.equal(sysOut.promptInjection, "appendSystem");
+  assert.equal(
+    system.getActivation().request.agentOptions.agentport.appendSystemPrompt,
+    "Role rules",
   );
+  assert.equal(system.getActivation().request.prompt[0].text, "task");
 
   const user = harness({
     childId: "ext-child",
@@ -1041,7 +1050,7 @@ test("a blocked or owned task refuses the call before any child exists", async (
   assert.equal(owned.getActivation(), undefined);
 });
 
-test("a non-Lead child calling subagent(task_id) is refused before any child exists", async () => {
+test("L2 leaf worker calling subagent is refused and directed to PARALLEL_SUGGESTION", async () => {
   const h = harness({ teamTask: { id: "task-1", revision: 3 } });
   const nestedChild = { id: "child-caller", session: { header: { parentSession: "root-1" } } };
   await assert.rejects(
@@ -1051,9 +1060,96 @@ test("a non-Lead child calling subagent(task_id) is refused before any child exi
         { prompt: "task", task_id: "task-1" },
         { agent: nestedChild, signal: new AbortController().signal },
       ),
-    /only the Team Lead/,
+    /L2 leaf workers cannot spawn subagents.*PARALLEL_SUGGESTION:/,
   );
-  assert.equal(h.getActivation(), undefined, "no orphan child created for non-Lead caller");
+  assert.equal(h.getActivation(), undefined, "no orphan child created for L2 worker caller");
+});
+
+test("L1 coordinator can spawn L2 children, mark explicit tiers, and claim shared Team tasks", async () => {
+  const h = harness({
+    childId: "l2-worker-1",
+    teamTask: { id: "task-9", revision: 2, subject: "Implement helper" },
+    roles: {
+      coordinator: { prompt: "L1 coordinator", channel: "appendSystem", tier: "coordinator" },
+      implementer: { prompt: "L2 implementer", channel: "system" },
+    },
+  });
+  // Root spawns an L1 coordinator -> explicitly marked as "coordinator".
+  const l1 = await h.tools
+    .get("subagent")
+    .execute({ role: "coordinator", prompt: "Lead track" }, exec());
+  assert.equal(l1.tier, "coordinator");
+  assert.equal(getMarkedAgentTier("l2-worker-1"), "coordinator");
+
+  // L1 coordinator spawns an L2 implementer bound to a shared Team task -> uses `claim`.
+  markAgentTier("coord-caller", "coordinator");
+  try {
+    const coordAgent = {
+      id: "coord-caller",
+      session: { header: { parentSession: "root-1", delegationDepth: 1 } },
+    };
+    const l2 = await h.tools
+      .get("subagent")
+      .execute(
+        { role: "implementer", prompt: "Edit module", task_id: "task-9" },
+        { agent: coordAgent, signal: new AbortController().signal },
+      );
+    assert.equal(l2.tier, "worker");
+    assert.equal(l2.taskId, "task-9");
+    assert.equal(l2.taskRevision, 3);
+    assert.equal(h.getTeamUpdates().at(-1).request.action, "claim");
+    assert.match(h.getActivation().request.prompt[0].text, /\[TEAM TASK task-9:/);
+  } finally {
+    clearAgentTier("coord-caller");
+    clearAgentTier("l2-worker-1");
+  }
+});
+
+test("model-family default harness routes bare gpt-* to agentport:codex when registered and falls back to user prompt when system injection is unsupported", async () => {
+  const h = harness({
+    externalAppendSystemPrompt: "L2 philosophy",
+    roles: {
+      implementer: { prompt: "Impl persona", channel: "system" },
+    },
+  });
+  // Bare gpt-6.1-sol with no explicit provider automatically selects agentport:codex.
+  const autoCodex = await h.tools
+    .get("subagent")
+    .execute({ role: "implementer", prompt: "Fix stride", model: "gpt-6.1-sol" }, exec());
+  assert.equal(autoCodex.external, true);
+  assert.equal(autoCodex.backend, "agentport:codex");
+  assert.equal(autoCodex.promptInjection, "appendSystem");
+  assert.equal(
+    h.getActivation().request.agentOptions.agentport.appendSystemPrompt,
+    "L2 philosophy\n\nImpl persona",
+  );
+
+  // Unknown external adapter without system capability falls back to user prompt automatically.
+  const hFallback = harness({
+    registeredProviders: ["spawn", "agentport:custom"],
+    externalAppendSystemPrompt: "L2 philosophy",
+    roles: {
+      implementer: { prompt: "Impl persona", channel: "system" },
+    },
+  });
+  const fallbackOut = await hFallback.tools.get("subagent").execute(
+    {
+      role: "implementer",
+      prompt: "Fix stride",
+      provider: "agentport:custom",
+      model: "custom-1",
+    },
+    exec(),
+  );
+  assert.equal(fallbackOut.promptInjection, "user");
+  assert.equal(
+    hFallback.getActivation().request.agentOptions.agentport.appendSystemPrompt,
+    undefined,
+  );
+  assert.equal(
+    hFallback.getActivation().request.prompt[0].text,
+    "L2 philosophy\n\nImpl persona\n\nFix stride",
+  );
 });
 
 test("interrupt_agent resolves a direct child by name", async () => {

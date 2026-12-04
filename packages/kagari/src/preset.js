@@ -98,6 +98,7 @@ export function applyDeploymentConfig(rows, config = {}) {
         "allowNative",
         "rolesRoot",
         "externalAppendSystemPrompt",
+        "externalPromptInjection",
       ]) {
         if (config.spawn[key] !== undefined) next[key] = config.spawn[key];
       }
@@ -106,6 +107,15 @@ export function applyDeploymentConfig(rows, config = {}) {
       }
       if (config.spawn.modelRoutes && typeof config.spawn.modelRoutes === "object") {
         next.modelRoutes = { ...base.modelRoutes, ...config.spawn.modelRoutes };
+      }
+      if (
+        config.spawn.modelHarnessDefaults &&
+        typeof config.spawn.modelHarnessDefaults === "object"
+      ) {
+        next.modelHarnessDefaults = {
+          ...base.modelHarnessDefaults,
+          ...config.spawn.modelHarnessDefaults,
+        };
       }
       if (config.spawn.roles && typeof config.spawn.roles === "object") {
         const mergedRoles = { ...base.roles };

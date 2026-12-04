@@ -23,7 +23,7 @@ import {
   registerDeferredToolForAgent,
 } from "../lib/tool-gate-state.js";
 import { isMnemonManagedAgent } from "../lib/mnemon.js";
-import { resolvePromptTier } from "../lib/tier.js";
+import { isLeadTier, isWorkerTier, resolvePromptTier } from "../lib/tier.js";
 
 export const name = "kagari-tool-gate";
 
@@ -46,8 +46,10 @@ const MAX_SCAN_ENTRIES = 200;
 const WORKSPACE_CACHE_TTL_MS = 60_000;
 /** Root-only deferred groups hidden from leaf L2 workers. */
 const WORKER_HIDDEN_GROUPS = new Set(["schedule", "workflow", "recall"]);
-/** Root-only core tools restricted on leaf L2 workers. */
-const WORKER_RESTRICTED_TOOLS = new Set(["goal"]);
+/** Root-only core tools restricted on non-root task agents (L1 coordinator & L2 worker). */
+const NON_ROOT_RESTRICTED_TOOLS = new Set(["goal"]);
+/** Delegation tools restricted on leaf L2 workers (in case registered globally). */
+const WORKER_RESTRICTED_TOOLS = new Set(["goal", "subagent"]);
 
 /**
  * Shallow bounded scan checking whether `rootDir` contains any file matching `extensions`.
@@ -86,32 +88,46 @@ function workspaceHasExtension(rootDir, extensions) {
 }
 
 /**
- * Whether Agent Teams is currently enabled for `agent`.
+ * Ensure Agent Teams is enabled for a live root (L0) session (covering resumed
+ * legacy sessions created before `defaultEnabled: true`), then report whether
+ * Team mode is enabled for `agent`'s tree.
  * @param {Record<string, any>} ctx
  * @param {Record<string, any>} agent
- * @returns {boolean}
+ * @param {AbortSignal | undefined} [signal]
+ * @returns {Promise<boolean>}
  */
-function isTeamEnabledFor(ctx, agent) {
+async function ensureAndCheckTeamEnabled(ctx, agent, signal) {
   const teams = ctx.get?.("agentTeams");
   if (teams === undefined || typeof teams.isEnabled !== "function") return false;
   try {
-    return teams.isEnabled(agent) === true;
+    if (teams.isEnabled(agent) === true) return true;
+    const tier = resolvePromptTier({ agent });
+    if (tier === "root" && typeof teams.setEnabled === "function") {
+      await teams.setEnabled(agent, true, signal);
+      return teams.isEnabled(agent) === true;
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
 /**
- * Whether `agent` is a leaf worker (has parentSession and delegationDepth > 0 without subagent).
+ * Whether `agent` is a leaf L2 worker.
  * @param {Record<string, any>} agent
  * @returns {boolean}
  */
 function isWorkerAgent(agent) {
-  const header = agent?.session?.header;
-  if (header?.parentSession === undefined) return false;
-  // Use tier resolution with no toolSet restriction check: if parentSession exists and
-  // delegationDepth >= 2 (or no subagent capability), treat conservatively via tier helper.
-  return resolvePromptTier({ agent, toolSet: undefined }) === "worker";
+  return isWorkerTier(resolvePromptTier({ agent }));
+}
+
+/**
+ * Whether `agent` is an L0 Root Lead or L1 Coordinator.
+ * @param {Record<string, any>} agent
+ * @returns {boolean}
+ */
+function isLeadAgent(agent) {
+  return isLeadTier(resolvePromptTier({ agent }));
 }
 
 /**
@@ -209,7 +225,9 @@ export function apply(ctx, config = {}) {
   function shouldRestrictGlobal(toolName, agent) {
     if (toolName === "tool_search") return false;
     if (mnemonHiddenSet.has(toolName)) return true;
-    if (isWorkerAgent(agent) && WORKER_RESTRICTED_TOOLS.has(toolName)) return true;
+    const tier = resolvePromptTier({ agent });
+    if (tier === "worker" && WORKER_RESTRICTED_TOOLS.has(toolName)) return true;
+    if (tier === "coordinator" && NON_ROOT_RESTRICTED_TOOLS.has(toolName)) return true;
     if (staticDeferredNames.has(toolName)) return true;
     if (teamToolSet.has(toolName)) return true;
     return mcpGroupOf(toolName) !== undefined;
@@ -271,8 +289,8 @@ export function apply(ctx, config = {}) {
     syncDeferredGlobalTools(agent);
     const state = ensureGateState(agent);
 
-    // 1. Agent Teams auto-activation (root/coordinator when Team is enabled).
-    if (!isWorkerAgent(agent) && isTeamEnabledFor(ctx, agent)) {
+    // 1. Agent Teams auto-activation (always enabled for L0 Root & L1 Coordinator).
+    if (isLeadAgent(agent) && (await ensureAndCheckTeamEnabled(ctx, agent, signal))) {
       for (const toolName of TEAM_AUTO_TOOLS) {
         if (state.disposers.has(toolName)) activateTool(agent, toolName);
       }

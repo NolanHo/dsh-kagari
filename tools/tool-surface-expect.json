@@ -1021,6 +1021,11 @@
           "type": "string",
           "description": "Absolute working directory for the child."
         },
+        "tier": {
+          "type": "string",
+          "enum": ["coordinator", "worker"],
+          "description": "Explicit task tier for a native child: worker (L2, default) or coordinator (L1, allows further delegation and shared Team coordination). External children are always L2."
+        },
         "mode": {
           "type": "string",
           "enum": ["spawn", "fork"],
@@ -1040,6 +1045,9 @@
         "external": {
           "type": "boolean"
         },
+        "tier": {
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
@@ -1056,6 +1064,9 @@
           "type": "string"
         },
         "reasoningEffort": {
+          "type": "string"
+        },
+        "promptInjection": {
           "type": "string"
         },
         "taskId": {
