@@ -181,6 +181,10 @@ test("pause review prompt explicitly rejects pausing to ask permission for rever
   assert.equal(decision.kind, "deny");
   assert.match(promptText, /REJECT when the parent is asking permission for reversible work/i);
   assert.match(promptText, /pre-authorized/i);
+  assert.match(
+    promptText,
+    /claiming a missing secret\/input without first searching local env\/secret files, memory, and session recall/i,
+  );
 });
 
 test("runs the review as an ephemeral seeded agent, not a cataloged subagent", async () => {

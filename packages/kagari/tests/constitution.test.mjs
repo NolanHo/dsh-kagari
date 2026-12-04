@@ -169,10 +169,12 @@ const ANCHORS = {
     /never dropped beside the source file/i,
   ],
   "Working with the user": [
+    /minimize owner attention cost/i,
     /runs to completion or to a real blocker/i,
     /never close a turn by asking whether to continue/i,
     /reversible, rollback-capable operations.*pre-authorized by the goal/i,
     /never stop the loop to ask permission/i,
+    /local env and configured secret stores.*runtime memory, and past session recall/i,
   ],
   "Collaboration & delegation": [
     /enters collaboration mode/i,

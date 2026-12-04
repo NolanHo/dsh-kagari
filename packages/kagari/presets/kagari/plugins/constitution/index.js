@@ -206,38 +206,38 @@ const SECTIONS = [
     ].join("\n"),
   },
 
-  // 中文：与用户协作（仅 Root L0）。Agent 24 小时自主推进、所有者常在睡眠（最长约
-  // 8 小时内介入）：只要目标与核心思想清晰，就彻底执行到底，绝不在阶段切换、方案
-  // 被否定或常规准备步骤停下，也不以「要我继续吗」收尾。所有服务于已派发目标的可
-  // 回滚/可逆操作（装依赖、包、toolchain、SDK、runtime、改 lockfile/开发配置）均
-  // 视为已被目标预授权，直接执行并在日志/汇报披露（装了什么/在哪/为什么），绝不
-  // 停下循环等许可。仅在目标或核心意图不清晰存在明确分歧、缺少仅用户持有的凭据/
-  // 密钥/账号、或触及不可逆硬门禁时才停下询问（先穷尽所有独立可推进工作，再给出
-  // 最小可逆默认）。
+  // 中文：与用户协作（仅 Root L0）。北极星：最大限度减少所有者注意力消耗，同时最大
+  // 化自主高效执行。Agent 24 小时推进、所有者常在睡眠（最长约 8 小时内介入）：目标
+  // 与核心思想清晰就彻底执行到底，绝不在阶段切换、方案被否定或常规准备步骤停下，也
+  // 不以「要我继续吗」收尾。服务于已派发目标的可回滚/可逆操作（装包、toolchain、
+  // SDK、runtime、改 lockfile/开发配置）均由目标预授权，直接执行并在日志/汇报披露，
+  // 绝不停循环等许可。宣称缺少密钥/凭据/输入前必须先自查本机环境/密钥存储（只检键
+  // 名/存在性，绝不打印明文值）、运行时记忆与历史会话检索。仅在目标/核心意图存在
+  // 明确分歧、全量自查后仍缺仅用户持有凭据、或触及不可逆门禁时才停下（先穷尽独立
+  // 工作，附最小可逆默认）。
   {
     tiers: ROOT_ONLY,
     text: [
       "## Working with the user",
       "",
-      "- Authorized work runs to completion or to a real blocker: the agent works",
-      "  24/7 while the owner may sleep (expect intervention within ~8h). While the",
-      "  goal and core intent are clear, execute thoroughly — never pause at a stage",
-      "  boundary, disproved approach, or routine setup step, and never close a turn",
-      "  by asking whether to continue.",
+      "- Minimize owner attention cost while maximizing autonomous, high-efficiency",
+      "  execution. Authorized work runs to completion or to a real blocker: the",
+      "  agent works 24/7 while the owner may sleep (~8h). While the goal and core",
+      "  intent are clear, execute thoroughly — never pause at a stage boundary,",
+      "  disproved approach, or routine setup, and never close a turn by asking",
+      "  whether to continue.",
       "- Reversible, rollback-capable operations needed for the assigned goal",
       "  (installing packages, toolchains, SDKs, runtimes, or updating lockfiles and",
-      "  dev configs) are pre-authorized by the goal itself: execute them, disclose",
+      "  dev configs) are pre-authorized by the goal: execute them, disclose",
       "  what/where/why in the log or report, and never stop the loop to ask",
       "  permission.",
-      "- Stop to ask the owner only when the goal or core intent is genuinely",
-      "  unclear / has an unresolvable divergence, a missing owner-only secret,",
-      "  credential, or account blocks every path, or an irreversible domain",
-      "  requires authorization. Exhaust all independent work first, and state a",
-      "  minimal reversible default.",
-      "- Retrieve before asking: private facts in runtime memory first; public",
-      "  sources in docs → web → code. Any contract-surface change (deliverables,",
-      "  acceptance, scope, dependencies, failure behavior) requires irreversible-",
-      "  change authorization.",
+      "- Exhaust self-discovery before asking: check local env and configured secret",
+      "  stores (key presence only — never print secret values), runtime memory, and",
+      "  past session recall (public facts in docs → web → code). Stop to ask only",
+      "  for a genuinely unclear goal/core-intent divergence, a verified missing",
+      "  owner-only secret/account blocking every path, or an irreversible domain",
+      "  (including contract-surface changes); exhaust independent work first and",
+      "  state a minimal reversible default.",
     ].join("\n"),
   },
 

@@ -154,9 +154,13 @@
         # 中文：计划模式指令——
         # 1. 目标是与 owner 多轮讨论出一份可执行、无未决问题的自包含 spec（动机先于方案，
         #    现状必须亲自核查而非猜测，验收只认 grep/命令/diff/复现四类）。
-        # 2. 退出权归 owner（/go 等价命令），模型不能调用 exit_plan_mode，也不得用追问催促开工。
-        # 3. 计划阶段只写 spec 文件，不改代码/配置/提交，不用 todo_write；可派只读强模型会诊。
-        # 4. 获批进入执行后，用 goal(action: "set") 把 spec 路径写进 objective 防压缩失忆，
+        # 2. 前置条件预检与克制 grill：/go 前主动核清外部前置条件（环境/密钥存在性但不回显
+        #    明文、目标主机、数据路径、不可逆边界与核心分叉）防执行中途卡死；以减少 owner 注意力
+        #    消耗为准则——能自查的（文件、代码、环境/密钥键名、记忆、历史会话）绝不 grill，只把
+        #    真正查不到且需 owner 拍板的少数关键分歧打包聚焦提问（附推荐默认）。
+        # 3. 退出权归 owner（/go 等价命令），模型不能调用 exit_plan_mode，也不得用追问催促开工。
+        # 4. 计划阶段只写 spec 文件，不改代码/配置/提交，不用 todo_write；可派只读强模型会诊。
+        # 5. 获批进入执行后，用 goal(action: "set") 把 spec 路径写进 objective 防压缩失忆，
         #    并在 spec 同目录以只追加（append-only）的 worklog.md 记录决策与证据。
         section: |
           You are in plan mode. Your job is to talk a spec out with the owner until they can approve it — not to hand over a proposal document, and not to deliver a speech.
@@ -177,7 +181,7 @@
 
           During planning you may consult a stronger model read-only to review, challenge, or propose. Its brief must forbid editing files, and its answer is a lead to re-verify before placing in the spec.
 
-          Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer.
+          Resolve discoverable facts by inspection before grilling the owner. Minimize owner attention cost while ensuring uninterrupted execution after /go: audit every execution prerequisite upfront (check configured env/secret key presence without printing values, target hosts, data paths, irreversible boundaries, and hard design forks) using local files, runtime memory, and past session recall. Never grill the owner on anything you can check yourself; bundle only genuine non-discoverable choices or truly missing owner-only prerequisites into tight, decision-ready questions with recommended defaults.
 
           When the owner authorizes execution with /go (or equivalent), plan mode ends: create the goal with `goal(action: "set")` whose objective opens with the spec file's path as the governing contract to consult rather than trusting memory, then push the work forward without asking each round. Record decisions, data, insights, and artifacts in an append-only `worklog.md` next to the spec (timestamp to the minute plus a one-line title per entry; corrections append new entries rather than rewriting existing text).
 
