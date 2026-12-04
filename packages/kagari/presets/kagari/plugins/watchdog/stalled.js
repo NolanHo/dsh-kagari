@@ -91,6 +91,8 @@ export function apply(ctx, config = {}) {
 
   /** Open turns by agent id; each entry is re-armed by the next `running` edge. */
   const turns = new Map();
+  /** O(1) secondary index by session id to avoid O(N) scans on `session/event`. */
+  const turnsBySession = new Map();
 
   const appendRecord = (agent, data) => {
     try {
@@ -128,8 +130,9 @@ export function apply(ctx, config = {}) {
     agent.session.header.parentSession !== "";
 
   const arm = (agent, at = Date.now()) => {
-    turns.set(agent.id, {
-      sessionId: agent.session?.id ?? agent.id,
+    const sessionId = agent.session?.id ?? agent.id;
+    const record = {
+      sessionId,
       startedAt: at,
       lastEventAt: at,
       lastRemindedAt: undefined,
@@ -137,7 +140,18 @@ export function apply(ctx, config = {}) {
       misses: 0,
       cancelRequestedAt: undefined,
       escalatedAt: undefined,
-    });
+    };
+    turns.set(agent.id, record);
+    turnsBySession.set(sessionId, record);
+  };
+
+  const disarm = (agentId) => {
+    const record = turns.get(agentId);
+    if (record === undefined) return;
+    turns.delete(agentId);
+    if (turnsBySession.get(record.sessionId) === record) {
+      turnsBySession.delete(record.sessionId);
+    }
   };
 
   const seededAt = Date.now();
@@ -150,7 +164,7 @@ export function apply(ctx, config = {}) {
       ctx.on("agent/status", ({ agent, status }) => {
         if (agent === undefined || typeof agent.id !== "string") return;
         if (status !== "running") {
-          turns.delete(agent.id);
+          disarm(agent.id);
           return;
         }
         if (!watched(agent)) return;
@@ -162,16 +176,11 @@ export function apply(ctx, config = {}) {
   ctx.effect(
     () =>
       ctx.on("session/event", (session, event) => {
+        if (turns.size === 0) return;
         if (session === undefined || typeof session.id !== "string" || event === undefined) return;
-        const now = Date.now();
-        for (const [agentId, turn] of turns) {
-          const liveSessionId = ctx.agents.get(agentId)?.session?.id;
-          if (typeof liveSessionId === "string" && liveSessionId !== turn.sessionId) {
-            turn.sessionId = liveSessionId;
-          }
-          if (turn.sessionId !== session.id && agentId !== session.id) continue;
-          turn.lastEventAt = now;
-        }
+        const turn = turnsBySession.get(session.id) ?? turns.get(session.id);
+        if (turn === undefined) return;
+        turn.lastEventAt = Date.now();
       }),
     "kagari-watchdog:stalled.event",
   );
@@ -182,17 +191,19 @@ export function apply(ctx, config = {}) {
       const agent = ctx.agents.get(agentId);
       if (agent === undefined) {
         turn.misses += 1;
-        if (turn.misses >= MISS_LIMIT) turns.delete(agentId);
+        if (turn.misses >= MISS_LIMIT) disarm(agentId);
         continue;
       }
       turn.misses = 0;
       if (agent.status !== "running") {
-        turns.delete(agentId);
+        disarm(agentId);
         continue;
       }
       const liveSessionId = agent.session?.id;
       if (typeof liveSessionId === "string" && liveSessionId !== turn.sessionId) {
+        if (turnsBySession.get(turn.sessionId) === turn) turnsBySession.delete(turn.sessionId);
         turn.sessionId = liveSessionId;
+        turnsBySession.set(liveSessionId, turn);
       }
 
       const progress = liveChildProgress(ctx, agentId);

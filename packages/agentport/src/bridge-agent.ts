@@ -92,6 +92,12 @@ const UNSETTLED_TOOL_OUTPUT = "The tool call reported no result before the turn 
  */
 const ACTIVITY_INTERVAL_MS = 10_000;
 
+interface TailBuffer {
+  chunks: string[];
+  head: number;
+  chars: number;
+}
+
 interface MutableLiveProgress {
   turn: number;
   turnStartedAt: number;
@@ -106,13 +112,45 @@ interface MutableLiveProgress {
   eventCount: number;
   activeTools: Map<string, AgentPortLiveToolEntry>;
   recentTools: AgentPortLiveToolEntry[];
-  textTail: string;
-  reasoningTail: string;
+  textTailBuf: TailBuffer;
+  reasoningTailBuf: TailBuffer;
   lastNote?: { readonly message: string; readonly at: number };
 }
 
 const LIVE_TAIL_CHARS = 4_000;
+const TAIL_COMPACT_CHARS = LIVE_TAIL_CHARS * 2;
+const TAIL_HEAD_COMPACT = 64;
 const LIVE_RECENT_TOOLS = 10;
+
+function createTailBuffer(): TailBuffer {
+  return { chunks: [], head: 0, chars: 0 };
+}
+
+function appendTail(buf: TailBuffer, delta: string): void {
+  if (delta.length === 0) return;
+  buf.chunks.push(delta);
+  buf.chars += delta.length;
+  if (buf.chars > TAIL_COMPACT_CHARS) {
+    while (
+      buf.head < buf.chunks.length - 1 &&
+      buf.chars - buf.chunks[buf.head]!.length >= LIVE_TAIL_CHARS
+    ) {
+      buf.chars -= buf.chunks[buf.head]!.length;
+      buf.chunks[buf.head] = "";
+      buf.head += 1;
+    }
+    if (buf.head >= TAIL_HEAD_COMPACT) {
+      buf.chunks = buf.chunks.slice(buf.head);
+      buf.head = 0;
+    }
+  }
+}
+
+function readTail(buf: TailBuffer): string {
+  if (buf.chars === 0) return "";
+  const joined = buf.head === 0 ? buf.chunks.join("") : buf.chunks.slice(buf.head).join("");
+  return joined.length <= LIVE_TAIL_CHARS ? joined : joined.slice(joined.length - LIVE_TAIL_CHARS);
+}
 
 /** Turn-end statuses that mean the product finished the turn successfully. */
 const COMPLETED_TURN_END: Record<string, true> = { completed: true, end_turn: true };
@@ -306,8 +344,8 @@ export class BridgeAgent implements Agent {
       toolErrorCount: p.toolErrorCount,
       eventCount: p.eventCount,
       recentTools: p.recentTools.map((tool) => ({ ...tool })),
-      textTail: p.textTail,
-      reasoningTail: p.reasoningTail,
+      textTail: readTail(p.textTailBuf),
+      reasoningTail: readTail(p.reasoningTailBuf),
       ...(p.lastNote === undefined ? {} : { lastNote: p.lastNote }),
     };
   }
@@ -475,8 +513,8 @@ export class BridgeAgent implements Agent {
       return index;
     };
 
-    let text = "";
-    let reasoning = "";
+    const textParts: string[] = [];
+    const reasoningParts: string[] = [];
     let usage: TokenUsage | undefined;
     const toolCalls = new Map<string, { id: string; name: string; arguments: string }>();
     const toolResults = new Map<string, { output: string; isError: boolean }>();
@@ -497,8 +535,8 @@ export class BridgeAgent implements Agent {
       eventCount: 0,
       activeTools: new Map(),
       recentTools: [],
-      textTail: "",
-      reasoningTail: "",
+      textTailBuf: createTailBuffer(),
+      reasoningTailBuf: createTailBuffer(),
     };
     this.#liveProgress = progress;
     const setPhase = (nextPhase: string, at: number): void => {
@@ -527,11 +565,11 @@ export class BridgeAgent implements Agent {
         const now = Date.now();
         switch (event.kind) {
           case "text_delta": {
-            text += event.text;
+            textParts.push(event.text);
             const index = ensureBlock("text", "text");
             stream.chunk({ type: "text-delta", index, text: event.text });
             progress.textChars += event.text.length;
-            progress.textTail = (progress.textTail + event.text).slice(-LIVE_TAIL_CHARS);
+            appendTail(progress.textTailBuf, event.text);
             progress.eventCount += 1;
             progress.lastActivityAt = now;
             progress.lastActivityKind = "text";
@@ -540,11 +578,11 @@ export class BridgeAgent implements Agent {
             break;
           }
           case "thinking_delta": {
-            reasoning += event.text;
+            reasoningParts.push(event.text);
             const index = ensureBlock("reasoning", "reasoning");
             stream.chunk({ type: "reasoning-delta", index, text: event.text });
             progress.reasoningChars += event.text.length;
-            progress.reasoningTail = (progress.reasoningTail + event.text).slice(-LIVE_TAIL_CHARS);
+            appendTail(progress.reasoningTailBuf, event.text);
             progress.eventCount += 1;
             progress.lastActivityAt = now;
             progress.lastActivityKind = "thinking";
@@ -674,6 +712,8 @@ export class BridgeAgent implements Agent {
         this.#dispatch.emit("agent/error", { turn, step: active.step, error: thrown ?? failure });
       }
 
+      const text = textParts.join("");
+      const reasoning = reasoningParts.join("");
       const content: ContentBlock[] = [];
       if (reasoning !== "") content.push({ type: "reasoning", text: reasoning });
       if (text !== "") content.push({ type: "text", text });
