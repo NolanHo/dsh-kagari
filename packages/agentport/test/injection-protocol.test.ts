@@ -7,6 +7,8 @@ import { AgentPortProvider } from "../src/provider.ts";
 import type { AgentPortService } from "../src/service.ts";
 import type { ExternalAdapter } from "../src/types.ts";
 
+type StartManagedInput = Parameters<AgentPortService["startManaged"]>[0];
+
 function fakeAdapter(id: string, label: string): ExternalAdapter {
   return {
     id,
@@ -35,12 +37,16 @@ describe("AgentPort prompt injection protocol", () => {
       ["codex", "Codex"],
       ["omp", "OMP"],
     ] as const) {
-      const startManaged = vi.fn(async () => ({
-        childId: `${id}-child`,
-        remoteId: `${id}-remote`,
-        result: Promise.resolve({ output: [], stopReason: "completed" as const }),
-        dispose: async () => undefined,
-      }));
+      let captured: StartManagedInput | undefined;
+      const startManaged = vi.fn(async (input: StartManagedInput) => {
+        captured = input;
+        return {
+          childId: `${id}-child`,
+          remoteId: `${id}-remote`,
+          result: Promise.resolve({ output: [], stopReason: "completed" as const }),
+          dispose: async () => undefined,
+        };
+      });
       const service = { startManaged } as unknown as AgentPortService;
       const provider = new AgentPortProvider(
         service,
@@ -80,8 +86,8 @@ describe("AgentPort prompt injection protocol", () => {
       );
 
       if (id === "omp") {
-        const runtime = startManaged.mock.calls[0]?.[0]?.runtime;
-        expect(ompHarnessArgs(runtime)).toContain(`--append-system-prompt=${injected}`);
+        expect(captured).toBeDefined();
+        expect(ompHarnessArgs(captured!.runtime)).toContain(`--append-system-prompt=${injected}`);
       }
     }
   });
@@ -113,12 +119,16 @@ describe("AgentPort prompt injection protocol", () => {
   });
 
   it("delivers user-fallback prompts cleanly when appendSystemPrompt is omitted", async () => {
-    const startManaged = vi.fn(async () => ({
-      childId: "codex-fallback",
-      remoteId: "remote-fallback",
-      result: Promise.resolve({ output: [], stopReason: "completed" as const }),
-      dispose: async () => undefined,
-    }));
+    let captured: StartManagedInput | undefined;
+    const startManaged = vi.fn(async (input: StartManagedInput) => {
+      captured = input;
+      return {
+        childId: "codex-fallback",
+        remoteId: "remote-fallback",
+        result: Promise.resolve({ output: [], stopReason: "completed" as const }),
+        dispose: async () => undefined,
+      };
+    });
     const service = { startManaged } as unknown as AgentPortService;
     const provider = new AgentPortProvider(
       service,
@@ -138,8 +148,7 @@ describe("AgentPort prompt injection protocol", () => {
       agentOptions: { agentport: { model: "gpt-6.1-sol" } },
     } as ResolvedSubagentStartRequest);
 
-    const call = startManaged.mock.calls[0]?.[0];
-    expect(call?.prompt).toEqual({ user: combinedUserPrompt });
-    expect(call?.runtime.appendSystemPrompt).toBeUndefined();
+    expect(captured?.prompt).toEqual({ user: combinedUserPrompt });
+    expect(captured?.runtime.appendSystemPrompt).toBeUndefined();
   });
 });
