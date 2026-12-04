@@ -1,13 +1,19 @@
 // Windowed history reads over the current JSONL generation.
 //
 // The Session log stays authoritative. This module reads only the Zstandard
-// frames needed for one page, restores the projection checkpoints from the
-// documented per-record cache documents, and hands the core's own `paginate`
-// rule a suffix window. Any gate it cannot prove returns undefined so the
-// caller falls back to the whole-log observation path.
-import { open, readFile, stat } from "node:fs/promises";
+// frames needed for one page (via persisted/incrementally-extended frame spans
+// or a reverse tail-chunk scan), restores projections from in-memory cache or
+// checkpoint documents, and paginates directly over the dense suffix without
+// allocating sparse full-log arrays. Any gate it cannot prove returns undefined
+// so the caller falls back to the whole-log observation path.
+import { open, readFile, stat, type FileHandle } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
-import { SessionLogOffset, SessionSeq, interruptedTurnClosers } from "@deepseek-ai/dsh-session";
+import {
+  SessionLogOffset,
+  SessionSeq,
+  interruptedTurnClosers,
+  isAppendSurfaceEvent,
+} from "@deepseek-ai/dsh-session";
 import type {
   SessionEvent,
   SessionHeader,
@@ -17,14 +23,15 @@ import type {
 import type { SessionPersistenceSnapshot } from "@deepseek-ai/dsh-session-persistence";
 import { checkpointRecord } from "@deepseek-ai/dsh-session-projection-cache";
 import type { ProjectionCheckpoint } from "@deepseek-ai/dsh-session-projection";
-import { pageRecords, paginate } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
+import { pageRecords } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
 import type {
   SessionHistoryRecord,
   SessionProjectionBaseline,
 } from "@deepseek-ai/dsh-api-session-controller/types";
 import {
-  decompressZstdFrame,
+  createZstdFrameDecoder,
   scanZstdFrames,
+  type ZstdFrameRange,
 } from "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts";
 import { z } from "zod";
 import { FrameIndex, type FrameRow } from "./frames.ts";
@@ -37,9 +44,16 @@ const PAGE_MARGIN_TURNS = 2;
 const DEFAULT_MAX_WINDOW_EVENTS = 20_000;
 /** Upper bound on decoded plaintext for one fast read. */
 const DEFAULT_MAX_WINDOW_BYTES = 64 * 1024 * 1024;
+/** Initial reverse tail-chunk size when no persisted frame index exists. */
+const INITIAL_TAIL_CHUNK_BYTES = 2 * 1024 * 1024;
+/** Maximum coalesced compressed read per batch when using a frame index. */
+const INDEXED_BATCH_BYTES = 2 * 1024 * 1024;
+/** Cooperative event-loop yield budget during synchronous Zstandard decoding. */
+const YIELD_BUDGET_MS = 32;
 /** Current session-projcache domain version whose record identity this reader understands. */
 const CHECKPOINT_DOMAIN_VERSION = 7;
 
+const ZSTD_MAGIC_BYTES = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const MESSAGE_TYPES = new Set(["user/message", "assistant/message"]);
 
 /** The stored cache document envelope around one `checkpointRecord`. */
@@ -56,7 +70,7 @@ export interface TurnWindow {
 
 /** Configuration for one windowed reader. */
 export interface WindowConfig {
-  /** Directory holding `session_projcache/sessions/<id>.json`; absent disables projections. */
+  /** Directory holding `session_projcache/sessions/<id>.json`; absent disables disk checkpoints. */
   readonly cacheRoot?: string;
   /** Maximum decoded events one fast read may materialize. */
   readonly maxWindowEvents?: number;
@@ -96,6 +110,8 @@ interface CheckpointRead {
   readonly rows: ProjectionCheckpoint;
   /** Lowest stored watermark; the read window starts at or below it. */
   readonly floor: number;
+  /** Inherited event count recorded in the checkpoint identity (0 for unseeded logs). */
+  readonly inheritedEventCount: number;
 }
 
 interface TailRead {
@@ -104,6 +120,81 @@ interface TailRead {
   readonly cursor: SessionSeqCursor;
   /** Present when the caller asked for a page. */
   readonly page?: { readonly events: readonly SessionEvent[]; readonly hasMore: boolean };
+}
+
+interface InMemoryProjectionCache {
+  cachedSnapshot(
+    meta: SessionHeader,
+    keys?: readonly string[],
+  ): { readonly asOfSeq: number; readonly values: Record<string, unknown> } | undefined;
+}
+
+/**
+ * Cut one message-aligned backwards page directly from a dense contiguous
+ * event suffix starting at `windowStart`, without allocating a sparse full-log
+ * array. Produces the exact same slice as upstream `paginate()`.
+ * @param events - contiguous events where `events[i].seq === windowStart + i`.
+ * @param windowStart - seq of `events[0]`.
+ * @param beforeSeq - exclusive upper offset of an older page.
+ * @param maxMessages - message budget.
+ * @param throughSeq - inclusive log cut.
+ * @param turnWindow - optional turn-boundary stop rule.
+ * @returns the page events and `hasMore`, or undefined when the cut falls below `windowStart`.
+ */
+export function paginateSuffix(
+  events: readonly SessionEvent[],
+  windowStart: number,
+  beforeSeq: number | undefined,
+  maxMessages: number,
+  throughSeq: SessionSeqCursor,
+  turnWindow?: TurnWindow,
+): { readonly events: SessionEvent[]; readonly hasMore: boolean } | undefined {
+  const end = Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1);
+  if (end <= 0) return { events: [], hasMore: false };
+  if (end <= windowStart) return undefined;
+  const maxAvailableEnd = windowStart + events.length;
+  if (end > maxAvailableEnd) return undefined;
+
+  let count = 0;
+  let turns = 0;
+  let cut: number | undefined;
+
+  for (let seq = end - 1; seq >= windowStart; seq -= 1) {
+    const event = events[seq - windowStart];
+    if (event === undefined) return undefined;
+    if (turnWindow !== undefined && event.type === "turn/start") {
+      turns += 1;
+      if (count >= turnWindow.minMessages && turns >= turnWindow.minTurns) {
+        cut = seq;
+        break;
+      }
+    }
+    if (!MESSAGE_TYPES.has(event.type) || !isAppendSurfaceEvent(event)) continue;
+    count += 1;
+    const sources = event.sourceEventSeqs;
+    let groupStart: number = event.seq;
+    if (sources !== undefined) {
+      for (const source of sources) {
+        if (source < groupStart) groupStart = source;
+      }
+    }
+    if (count >= maxMessages) {
+      cut = groupStart;
+      break;
+    }
+  }
+
+  if (cut === undefined) {
+    // Reached the start of the suffix without hitting the budget: only valid
+    // when the suffix actually begins at event 0.
+    if (windowStart > 0) return undefined;
+    cut = 0;
+  }
+  if (cut < windowStart) return undefined;
+  return {
+    events: events.slice(cut - windowStart, end - windowStart),
+    hasMore: cut > 0,
+  };
 }
 
 /**
@@ -139,8 +230,44 @@ export class HistoryWindow {
     request: WindowOpeningRequest,
     signal: AbortSignal,
   ): Promise<WindowOpening | undefined> {
-    const checkpoint = await this.readCheckpoint(request.sessionId, signal);
-    const read = await this.readTail(request.sessionId, checkpoint, request, signal);
+    const snapshot = await this.stat(request.sessionId, signal);
+    if (snapshot === undefined) return undefined;
+
+    // Fast path: when the in-memory projection cache already holds a validated
+    // snapshot for this Session lifecycle, read only the page tail first (zero
+    // 1.5 MB projcache disk read + zero double Zod validation).
+    const memProjections = this.cachedProjections(snapshot.header);
+    if (memProjections !== undefined) {
+      const read = await this.readTail(request.sessionId, snapshot, undefined, request, signal);
+      if (read === undefined || read.page === undefined) return undefined;
+      if (memProjections.asOfSeq >= read.cursor) {
+        return {
+          header: read.header,
+          cursor: read.cursor,
+          records: pageRecords(read.page.events),
+          hasMore: read.page.hasMore,
+          projections: memProjections,
+        };
+      }
+      // Cache lags the tail: try advancing from the checkpoint if its floor is
+      // already inside the decoded suffix; otherwise serve the cached watermark
+      // (which the client lets later live frames supersede).
+      const checkpoint = await this.readCheckpoint(request.sessionId, snapshot.header, signal);
+      const projections =
+        (checkpoint !== undefined
+          ? await this.restoreProjections(request.sessionId, checkpoint, read, signal)
+          : undefined) ?? memProjections;
+      return {
+        header: read.header,
+        cursor: read.cursor,
+        records: pageRecords(read.page.events),
+        hasMore: read.page.hasMore,
+        projections,
+      };
+    }
+
+    const checkpoint = await this.readCheckpoint(request.sessionId, snapshot.header, signal);
+    const read = await this.readTail(request.sessionId, snapshot, checkpoint, request, signal);
     if (read === undefined) return undefined;
     const projections = await this.restoreProjections(request.sessionId, checkpoint, read, signal);
     if (projections === undefined) return undefined;
@@ -162,7 +289,9 @@ export class HistoryWindow {
    * @returns the page, or undefined when the window cannot prove the cut.
    */
   async page(request: WindowOpeningRequest, signal: AbortSignal): Promise<WindowPage | undefined> {
-    const read = await this.readTail(request.sessionId, undefined, request, signal);
+    const snapshot = await this.stat(request.sessionId, signal);
+    if (snapshot === undefined) return undefined;
+    const read = await this.readTail(request.sessionId, snapshot, undefined, request, signal);
     if (read === undefined) return undefined;
     const page = read.page;
     if (page === undefined) return undefined;
@@ -184,11 +313,29 @@ export class HistoryWindow {
     sessionId: SessionId,
     signal: AbortSignal,
   ): Promise<SessionProjectionBaseline | undefined> {
-    const checkpoint = await this.readCheckpoint(sessionId, signal);
-    if (checkpoint === undefined) return undefined;
-    const read = await this.readTail(sessionId, checkpoint, undefined, signal);
-    if (read === undefined) return undefined;
-    return this.restoreProjections(sessionId, checkpoint, read, signal);
+    const snapshot = await this.stat(sessionId, signal);
+    if (snapshot === undefined) return undefined;
+    const memProjections = this.cachedProjections(snapshot.header);
+    const checkpoint = await this.readCheckpoint(sessionId, snapshot.header, signal);
+    if (checkpoint === undefined) return memProjections;
+    const read = await this.readTail(sessionId, snapshot, checkpoint, undefined, signal);
+    if (read === undefined) return memProjections;
+    return (await this.restoreProjections(sessionId, checkpoint, read, signal)) ?? memProjections;
+  }
+
+  private cachedProjections(header: SessionHeader): SessionProjectionBaseline | undefined {
+    const cache = this.ctx.get("sessionProjectionCache") as InMemoryProjectionCache | undefined;
+    if (cache === undefined || typeof cache.cachedSnapshot !== "function") return undefined;
+    try {
+      const snapshot = cache.cachedSnapshot(header);
+      if (snapshot === undefined) return undefined;
+      return {
+        asOfSeq: snapshot.asOfSeq,
+        values: snapshot.values as SessionProjectionBaseline["values"],
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -229,7 +376,7 @@ export class HistoryWindow {
         fromFloor,
         SessionLogOffset(checkpoint.floor),
         read.header,
-        SessionLogOffset(0),
+        SessionLogOffset(checkpoint.inheritedEventCount),
       );
       return {
         asOfSeq: restored.snapshot.asOfSeq,
@@ -247,21 +394,27 @@ export class HistoryWindow {
 
   private async readTail(
     sessionId: SessionId,
+    snapshot: SessionPersistenceSnapshot,
     checkpoint: CheckpointRead | undefined,
     request: WindowOpeningRequest | undefined,
     signal: AbortSignal,
   ): Promise<TailRead | undefined> {
-    const snapshot = await this.stat(sessionId, signal);
-    if (snapshot === undefined) return undefined;
     const { header, location } = snapshot;
-    if (snapshot.formatStatus !== "current" || header.isSeeded) return undefined;
+    if (snapshot.formatStatus !== "current") return undefined;
     if (location?.kind !== "jsonl" || !location.path.endsWith(".jsonl.zstd")) return undefined;
 
     const before = await stat(location.path);
     signal.throwIfAborted();
     const generation = generationOf(location.path);
     if (this.frames !== undefined && generation !== undefined) {
-      const spans = this.frames.lookup(sessionId, generation, before.size, before.mtimeMs);
+      const spans = await this.frames.lookupOrExtend(
+        sessionId,
+        generation,
+        location.path,
+        before.size,
+        before.mtimeMs,
+        signal,
+      );
       if (spans !== undefined) {
         const indexed = await this.readIndexed(
           sessionId,
@@ -276,37 +429,20 @@ export class HistoryWindow {
       }
     }
 
-    const bytes = await readFile(location.path);
-    signal.throwIfAborted();
-    const after = await stat(location.path);
-    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) {
-      this.report("artifact changed during read", sessionId, undefined);
-      return undefined;
-    }
-
-    const scan = scanZstdFrames(bytes);
-    if (scan.tornStart !== undefined || scan.frames.length <= 1) return undefined;
-
-    const windowEvents = await this.decodeFrames(
+    // Reverse tail-chunk read: avoid reading an entire 90 MB log from byte 0
+    // when only the last few megabytes of Zstandard frames are needed.
+    const tailed = await this.readReverseTailChunks(
       sessionId,
-      scan.frames,
-      async (frame) => bytes.subarray(frame.start, frame.end),
+      header,
+      location.path,
+      before.size,
+      before.mtimeMs,
+      generation,
       checkpoint,
       request,
       signal,
-      1,
     );
-    if (windowEvents === undefined) return undefined;
-    const read = this.finishTail(header, windowEvents, request);
-    if (
-      read !== undefined &&
-      this.frames !== undefined &&
-      generation !== undefined &&
-      this.buildFramesOnOpen
-    ) {
-      void this.frames.build(sessionId, generation, bytes, before.size, before.mtimeMs);
-    }
-    return read;
+    return tailed;
   }
 
   private async readIndexed(
@@ -331,92 +467,252 @@ export class HistoryWindow {
       }
       if (endIndex < 0) return undefined;
     }
+    const needMessages =
+      request === undefined
+        ? Number.POSITIVE_INFINITY
+        : (request.maxMessages ?? 50) + PAGE_MARGIN_MESSAGES;
+    const needTurns = (request?.turnWindow?.minTurns ?? 0) + PAGE_MARGIN_TURNS;
+    const floor = checkpoint?.floor;
+
     const handle = await open(path, "r");
     try {
-      const windowEvents = await this.decodeFrames(
-        sessionId,
-        spans,
-        async (span) => {
-          const length = span.end - span.start;
-          if (length <= 0) return undefined;
-          const buffer = Buffer.allocUnsafe(length);
-          await handle.read(buffer, 0, length, span.start);
-          return buffer;
-        },
-        checkpoint,
-        request,
-        signal,
-        0,
-        endIndex,
-      );
-      if (windowEvents === undefined) return undefined;
-      return this.finishTail(header, windowEvents, request);
+      const reversedBatches: SessionEvent[][] = [];
+      let oldestSeq = Number.POSITIVE_INFINITY;
+      let messages = 0;
+      let turns = 0;
+      let eventCount = 0;
+      let decodedBytes = 0;
+      let cursorIndex = endIndex;
+      let sliceStart = performance.now();
+
+      while (cursorIndex >= 0) {
+        signal.throwIfAborted();
+        // Coalesce a contiguous span of frames up to INDEXED_BATCH_BYTES into
+        // one `pread` syscall instead of issuing 1 syscall per frame.
+        const batchEndIndex = cursorIndex;
+        const batchEndByte = spans[batchEndIndex]?.end;
+        if (batchEndByte === undefined) return undefined;
+        let batchStartIndex = batchEndIndex;
+        while (batchStartIndex > 0) {
+          const prev = spans[batchStartIndex - 1];
+          const curr = spans[batchStartIndex];
+          if (prev === undefined || curr === undefined) break;
+          if (prev.end !== curr.start) break;
+          if (batchEndByte - prev.start > INDEXED_BATCH_BYTES) break;
+          batchStartIndex -= 1;
+        }
+        const batchStartByte = spans[batchStartIndex]?.start;
+        if (batchStartByte === undefined || batchEndByte <= batchStartByte) return undefined;
+        const batchLen = batchEndByte - batchStartByte;
+        const buf = await readExact(handle, batchStartByte, batchLen);
+        if (buf === undefined) return undefined;
+        signal.throwIfAborted();
+
+        // Pass independent frames in reverse order to one single-use decoder
+        // generator so decoding stops immediately once the page budget is met.
+        const reversedRanges: ZstdFrameRange[] = [];
+        for (let i = batchEndIndex; i >= batchStartIndex; i -= 1) {
+          const span = spans[i];
+          if (span === undefined) return undefined;
+          reversedRanges.push({
+            start: span.start - batchStartByte,
+            end: span.end - batchStartByte,
+          });
+        }
+
+        let satisfied = false;
+        const decoder = createZstdFrameDecoder();
+        try {
+          for (const plain of decoder.decode(buf, reversedRanges)) {
+            const events = parseFrame(plain);
+            if (events === undefined || events.length === 0) return undefined;
+            reversedBatches.push(events);
+            eventCount += events.length;
+            decodedBytes += plain.length;
+            const first = events[0];
+            if (first === undefined) return undefined;
+            oldestSeq = Math.min(oldestSeq, first.seq);
+            for (const event of events) {
+              if (MESSAGE_TYPES.has(event.type)) messages += 1;
+              if (event.type === "turn/start") turns += 1;
+            }
+            if (eventCount > this.maxWindowEvents || decodedBytes > this.maxWindowBytes) {
+              this.report("window exceeds decode bound", sessionId, undefined);
+              return undefined;
+            }
+            if (
+              request === undefined
+                ? floor !== undefined && oldestSeq <= floor
+                : messages >= needMessages &&
+                  turns >= needTurns &&
+                  (floor === undefined || oldestSeq <= floor)
+            ) {
+              satisfied = true;
+              break;
+            }
+            if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+              await yieldMacrotask();
+              signal.throwIfAborted();
+              sliceStart = performance.now();
+            }
+          }
+        } finally {
+          decoder.close();
+        }
+        if (satisfied) break;
+        cursorIndex = batchStartIndex - 1;
+      }
+
+      reversedBatches.reverse();
+      return this.finishTail(header, flattenBatches(reversedBatches), request);
     } finally {
       await handle.close();
     }
   }
 
-  private async decodeFrames(
+  private async readReverseTailChunks(
     sessionId: SessionId,
-    frames: readonly { readonly start: number; readonly end: number }[],
-    readFrame: (frame: {
-      readonly start: number;
-      readonly end: number;
-    }) => Promise<Buffer | undefined>,
+    header: SessionHeader,
+    path: string,
+    fileSize: number,
+    fileMtimeMs: number,
+    generation: number | undefined,
     checkpoint: CheckpointRead | undefined,
     request: WindowOpeningRequest | undefined,
     signal: AbortSignal,
-    minIndex = 0,
-    startIndex: number = frames.length - 1,
-  ): Promise<SessionEvent[] | undefined> {
-    const maxMessages = request?.maxMessages ?? 50;
-    const turnWindow = request?.turnWindow;
+  ): Promise<TailRead | undefined> {
+    if (fileSize <= 0) return undefined;
     const needMessages =
-      request === undefined ? Number.POSITIVE_INFINITY : maxMessages + PAGE_MARGIN_MESSAGES;
-    const needTurns = (turnWindow?.minTurns ?? 0) + PAGE_MARGIN_TURNS;
+      request === undefined
+        ? Number.POSITIVE_INFINITY
+        : (request.maxMessages ?? 50) + PAGE_MARGIN_MESSAGES;
+    const needTurns = (request?.turnWindow?.minTurns ?? 0) + PAGE_MARGIN_TURNS;
     const floor = checkpoint?.floor;
 
-    const decoded: SessionEvent[][] = [];
-    let oldestSeq = Number.POSITIVE_INFINITY;
-    let messages = 0;
-    let turns = 0;
-    let eventCount = 0;
-    let decodedBytes = 0;
+    // Never read more compressed bytes in the reverse-tail fast path than the
+    // decoded plaintext ceiling (small files still fit in one read).
+    const maxChunkBytes = Math.min(
+      fileSize,
+      Math.max(INITIAL_TAIL_CHUNK_BYTES, this.maxWindowBytes),
+    );
+    let chunkSize = Math.min(fileSize, INITIAL_TAIL_CHUNK_BYTES);
 
-    for (let index = startIndex; index >= minIndex; index -= 1) {
-      signal.throwIfAborted();
-      const frame = frames[index];
-      if (frame === undefined) break;
-      const buffer = await readFrame(frame);
-      if (buffer === undefined) return undefined;
-      const plain = await decompressZstdFrame(buffer);
-      signal.throwIfAborted();
-      const events = parseFrame(plain);
-      if (events === undefined || events.length === 0) return undefined;
-      decoded.unshift(events);
-      eventCount += events.length;
-      decodedBytes += plain.length;
-      const first = events[0];
-      if (first === undefined) return undefined;
-      oldestSeq = Math.min(oldestSeq, first.seq);
-      for (const event of events) {
-        if (MESSAGE_TYPES.has(event.type)) messages += 1;
-        if (event.type === "turn/start") turns += 1;
+    const handle = await open(path, "r");
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const offset = fileSize - chunkSize;
+        const buf = await readExact(handle, offset, chunkSize);
+        if (buf === undefined) return undefined;
+        signal.throwIfAborted();
+
+        const after = await stat(path);
+        if (after.size !== fileSize || after.mtimeMs !== fileMtimeMs) {
+          this.report("artifact changed during read", sessionId, undefined);
+          return undefined;
+        }
+
+        const chain = offset === 0 ? scanFullBuffer(buf) : locateTailFrameChain(buf);
+        if (chain !== undefined) {
+          const eventFrames = offset === 0 ? chain.frames.slice(1) : chain.frames;
+          if (eventFrames.length > 0) {
+            const decoded = await this.decodeContiguousFramesBackwards(
+              sessionId,
+              chain.source,
+              eventFrames,
+              needMessages,
+              needTurns,
+              floor,
+              request,
+              signal,
+            );
+            if (decoded === "exceeded") return undefined;
+            if (decoded !== undefined) {
+              const read = this.finishTail(header, decoded.events, request);
+              if (read !== undefined && (decoded.satisfied || offset === 0)) {
+                if (
+                  offset === 0 &&
+                  this.frames !== undefined &&
+                  generation !== undefined &&
+                  this.buildFramesOnOpen
+                ) {
+                  void this.frames.build(sessionId, generation, buf, fileSize, fileMtimeMs);
+                }
+                return read;
+              }
+            }
+          }
+        }
+
+        if (offset === 0 || chunkSize >= maxChunkBytes) return undefined;
+        chunkSize = Math.min(maxChunkBytes, chunkSize * 4);
       }
-      if (eventCount > this.maxWindowEvents || decodedBytes > this.maxWindowBytes) {
-        this.report("window exceeds decode bound", sessionId, undefined);
-        return undefined;
-      }
-      if (
-        request === undefined
-          ? floor !== undefined && oldestSeq <= floor
-          : messages >= needMessages &&
-            turns >= needTurns &&
-            (floor === undefined || oldestSeq <= floor)
-      )
-        break;
+    } finally {
+      await handle.close();
     }
-    return decoded.flat();
+  }
+
+  private async decodeContiguousFramesBackwards(
+    sessionId: SessionId,
+    source: Buffer,
+    frames: readonly ZstdFrameRange[],
+    needMessages: number,
+    needTurns: number,
+    floor: number | undefined,
+    request: WindowOpeningRequest | undefined,
+    signal: AbortSignal,
+  ): Promise<{ events: SessionEvent[]; satisfied: boolean } | "exceeded" | undefined> {
+    const reversedFrames = [...frames].reverse();
+    const decoder = createZstdFrameDecoder();
+    try {
+      const reversedBatches: SessionEvent[][] = [];
+      let oldestSeq = Number.POSITIVE_INFINITY;
+      let messages = 0;
+      let turns = 0;
+      let eventCount = 0;
+      let decodedBytes = 0;
+      let sliceStart = performance.now();
+
+      for (const plain of decoder.decode(source, reversedFrames)) {
+        const events = parseFrame(plain);
+        if (events === undefined || events.length === 0) return undefined;
+        reversedBatches.push(events);
+        eventCount += events.length;
+        decodedBytes += plain.length;
+        const first = events[0];
+        if (first === undefined) return undefined;
+        oldestSeq = Math.min(oldestSeq, first.seq);
+        for (const event of events) {
+          if (MESSAGE_TYPES.has(event.type)) messages += 1;
+          if (event.type === "turn/start") turns += 1;
+        }
+        if (eventCount > this.maxWindowEvents || decodedBytes > this.maxWindowBytes) {
+          this.report("window exceeds decode bound", sessionId, undefined);
+          return "exceeded";
+        }
+        if (
+          request === undefined
+            ? floor !== undefined && oldestSeq <= floor
+            : messages >= needMessages &&
+              turns >= needTurns &&
+              (floor === undefined || oldestSeq <= floor)
+        ) {
+          reversedBatches.reverse();
+          return { events: flattenBatches(reversedBatches), satisfied: true };
+        }
+        if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+          await yieldMacrotask();
+          signal.throwIfAborted();
+          sliceStart = performance.now();
+        }
+      }
+      reversedBatches.reverse();
+      return { events: flattenBatches(reversedBatches), satisfied: false };
+    } catch {
+      return undefined;
+    } finally {
+      decoder.close();
+    }
   }
 
   private finishTail(
@@ -448,24 +744,18 @@ export class HistoryWindow {
     if (requestedThrough !== undefined && requestedThrough > end.seq) return undefined;
     const through = requestedThrough === undefined ? cursor : SessionSeq(requestedThrough);
 
-    const indexed: SessionEvent[] = [];
-    indexed.length = end.seq + 1;
-    for (const event of balanced) indexed[event.seq] = event;
-    let page: ReturnType<typeof paginate>;
-    try {
-      page = paginate(
-        indexed,
-        request.beforeSeq === undefined ? undefined : SessionLogOffset(request.beforeSeq),
-        maxMessages,
-        through,
-        turnWindow,
-      );
-    } catch (error: unknown) {
-      this.report("page cut refused", header.id, error);
+    const page = paginateSuffix(
+      balanced,
+      windowStart,
+      request.beforeSeq,
+      maxMessages,
+      through,
+      turnWindow,
+    );
+    if (page === undefined) {
+      this.report("page cut fell below decoded suffix", header.id, undefined);
       return undefined;
     }
-    const pageStart = page.events[0]?.seq;
-    if (pageStart !== undefined && pageStart < windowStart) return undefined;
     return { header, events: balanced, cursor, page };
   }
 
@@ -485,6 +775,7 @@ export class HistoryWindow {
 
   private async readCheckpoint(
     sessionId: SessionId,
+    header: SessionHeader,
     signal: AbortSignal,
   ): Promise<CheckpointRead | undefined> {
     const cacheRoot = this.config.cacheRoot;
@@ -501,26 +792,95 @@ export class HistoryWindow {
     const record = checkpointRecord.safeParse(document.data.record);
     if (!record.success) return undefined;
     const identity = record.data.identity;
-    const header = (await this.stat(sessionId, signal))?.header;
-    if (header === undefined) return undefined;
+    const inheritedEventCount = identity.inheritedEventCount ?? 0;
     if (
       identity.formatVersion !== header.version ||
       identity.createdAt !== header.createdAt ||
       identity.cwd !== header.cwd ||
       (identity.isSeeded ?? false) !== header.isSeeded ||
-      (identity.inheritedEventCount ?? 0) !== 0
+      (!header.isSeeded && inheritedEventCount !== 0)
     )
       return undefined;
     const rows = record.data.rows as ProjectionCheckpoint;
     const floor = Math.min(...Object.values(rows).map((row) => row.seq));
     if (!Number.isSafeInteger(floor) || floor <= 0) return undefined;
-    return { rows, floor };
+    return { rows, floor, inheritedEventCount };
   }
 
   private report(message: string, sessionId: SessionId, error: unknown): void {
     const detail = error instanceof Error ? `: ${error.message}` : "";
     this.ctx.logger.debug(`session-optimize history ${message} for "${sessionId}"${detail}`);
   }
+}
+
+function yieldMacrotask(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function readExact(
+  handle: FileHandle,
+  offset: number,
+  length: number,
+): Promise<Buffer | undefined> {
+  const buffer = Buffer.allocUnsafe(length);
+  let done = 0;
+  while (done < length) {
+    const { bytesRead } = await handle.read(buffer, done, length - done, offset + done);
+    if (bytesRead <= 0) return undefined;
+    done += bytesRead;
+  }
+  return buffer;
+}
+
+function scanFullBuffer(buf: Buffer): { source: Buffer; frames: ZstdFrameRange[] } | undefined {
+  try {
+    const scan = scanZstdFrames(buf);
+    if (scan.tornStart !== undefined || scan.frames.length <= 1) return undefined;
+    return { source: buf, frames: scan.frames };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Locate the earliest structurally complete Zstandard frame chain inside a
+ * suffix buffer that reaches exact EOF. Each candidate is verified against
+ * Zstandard frame structure; content checksums and `seq` contiguity are then
+ * checked during decode.
+ */
+function locateTailFrameChain(
+  tail: Buffer,
+): { source: Buffer; frames: ZstdFrameRange[] } | undefined {
+  let pos = 0;
+  while (pos <= tail.length - 4) {
+    const found = tail.indexOf(ZSTD_MAGIC_BYTES, pos);
+    if (found === -1) return undefined;
+    const sub = found === 0 ? tail : tail.subarray(found);
+    try {
+      const scan = scanZstdFrames(sub);
+      if (
+        scan.tornStart === undefined &&
+        scan.frames.length >= 1 &&
+        scan.frames.at(-1)?.end === sub.length
+      ) {
+        return { source: sub, frames: scan.frames };
+      }
+    } catch {
+      // False-positive 4-byte magic inside compressed payload; advance past it.
+    }
+    pos = found + 1;
+  }
+  return undefined;
+}
+
+function flattenBatches(batches: readonly (readonly SessionEvent[])[]): SessionEvent[] {
+  const out: SessionEvent[] = [];
+  for (const batch of batches) {
+    for (const event of batch) {
+      out.push(event);
+    }
+  }
+  return out;
 }
 
 function parseFrame(plain: Buffer): SessionEvent[] | undefined {

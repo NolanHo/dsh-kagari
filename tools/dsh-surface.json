@@ -103,6 +103,7 @@
     "sessionPersistence",
     "sessionProjections",
     "sessionQuery",
+    "sessionSkillCatalog",
     "sessionTitle",
     "sessions",
     "shell",
@@ -116,6 +117,7 @@
     "theme",
     "tokenMeter",
     "tools",
+    "typertGateway",
     "web",
     "webServer",
     "workingDirectory"
