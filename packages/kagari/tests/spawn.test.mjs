@@ -1001,9 +1001,15 @@ test("interrupt has call and result cards", () => {
 
 test("task_id binds the child in the same call", async () => {
   const h = harness({ teamTask: { id: "task-1", revision: 3 } });
-  const out = await h.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec());
+  const tool = h.tools.get("subagent");
+  const out = await tool.execute({ prompt: "task", task_id: "task-1" }, exec());
   assert.equal(out.taskId, "task-1");
   assert.equal(out.taskRevision, 4, "the result carries the post-assign revision");
+  assert.match(
+    tool.output.render({}, out)[0].text,
+    /Team task task-1 \(revision 4\)/,
+    "rendered text carries taskRevision so Lead can complete in one call",
+  );
   assert.deepEqual(h.getTeamUpdates().at(-1).request, {
     taskId: "task-1",
     expectedRevision: 3,
@@ -1066,11 +1072,17 @@ test("task_id without the board names the missing mount", async () => {
 
 test("a failed bind keeps the child id and reports the reason", async () => {
   const h = harness({ teamTask: { id: "task-1", revision: 2 }, teamUpdateFails: true });
-  const out = await h.tools.get("subagent").execute({ prompt: "task", task_id: "task-1" }, exec());
+  const tool = h.tools.get("subagent");
+  const out = await tool.execute({ prompt: "task", task_id: "task-1" }, exec());
   assert.equal(out.childId, "child-1");
   assert.equal(out.taskId, "task-1");
   assert.equal(out.taskRevision, undefined);
   assert.match(out.taskBindError, /revision/);
+  assert.match(
+    tool.output.render({}, out)[0].text,
+    /Team task task-1 bind FAILED.*revision/,
+    "rendered text surfaces taskBindError instead of claiming success",
+  );
 });
 
 test("a group-namespaced deepseek id defaults to the native family", async () => {

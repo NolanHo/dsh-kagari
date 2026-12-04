@@ -507,12 +507,18 @@ export function apply(ctx, config = {}) {
           value.model === undefined ? undefined : `model ${value.model}`,
           value.reasoningEffort === undefined ? undefined : `effort ${value.reasoningEffort}`,
         ].filter((fact) => fact !== undefined);
+        const taskNote =
+          value.taskId === undefined
+            ? ""
+            : value.taskBindError !== undefined
+              ? `, Team task ${value.taskId} bind FAILED (${value.taskBindError} — retry team_task_update reassign)`
+              : `, Team task ${value.taskId}${value.taskRevision === undefined ? "" : ` (revision ${value.taskRevision})`}`;
         return [
           {
             type: "text",
             text:
               `spawned ${value.childId} (${facts.join(", ")})` +
-              (value.taskId === undefined ? "" : `, Team task ${value.taskId}`) +
+              taskNote +
               "; a settlement notice will arrive with its closing text",
           },
         ];

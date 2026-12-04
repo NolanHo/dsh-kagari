@@ -278,7 +278,7 @@ test("registers a held job and returns a successful held result", async () => {
   );
   assert.equal(decision.kind, "held");
   assert.match(decision.content[0].text, /job bash-held is held/);
-  assert.match(decision.content[0].text, /job_bypass\("bash-held"\)/);
+  assert.match(decision.content[0].text, /job_bypass\(\{ job_id: "bash-held", reason:/);
   assert.equal(decision.value.jobId, "bash-held");
   assert.equal(decision.value.kind, "held");
   assert.deepEqual(decision.meta, { kind: "held", jobId: "bash-held", rule: "unbounded-scan" });

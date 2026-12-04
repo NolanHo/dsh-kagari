@@ -3,7 +3,7 @@
  *
  * 中文说明：管理每个 Agent 实例的工具门控状态（挂在 `WeakMap<Agent, GateState>` 上，
  * 无进程单例，单调激活永不卸载以保 KV-Cache）：
- * - 具名分组表：web-deep / schedule / workflow / pty / git / recall / media / skills / lsp；
+ * - 具名分组表：web-deep / schedule / workflow / pty / git / recall / media / skills / lsp / memory；
  * - 动态 MCP 分组：`mcp__<server>__<tool>` 自动按 server 归入 `mcp:<server>`；
  * - `tool_search` 查询支持按组名、工具名关键字或 `*`（仅列目录不激活）匹配。
  */
