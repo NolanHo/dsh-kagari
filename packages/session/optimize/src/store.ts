@@ -251,3 +251,61 @@ export function persistIndex(
   state.rows = rows;
   state.identities = identities;
 }
+
+/**
+ * Incrementally apply changed and removed rows in one short SQLite transaction
+ * instead of deleting and re-inserting all 11k+ rows on every single change.
+ * @param indexPath - index database path.
+ * @param state - bucket state owning the live maps.
+ * @param rows - updated full row map.
+ * @param identities - updated full identity map.
+ * @param changed - session ids whose row or identity changed.
+ * @param removed - session ids removed from the corpus.
+ */
+export function persistIndexDelta(
+  indexPath: string,
+  state: IndexState,
+  rows: Map<string, Row>,
+  identities: Map<string, ArtifactIdentity>,
+  changed: readonly string[],
+  removed: readonly string[],
+): void {
+  try {
+    const db = openIndex(indexPath, state);
+    db.exec("BEGIN");
+    if (removed.length > 0) {
+      const delRow = db.prepare("DELETE FROM rows WHERE session_id = ?");
+      const delFile = db.prepare("DELETE FROM files WHERE session_id = ?");
+      for (const id of removed) {
+        delRow.run(id);
+        delFile.run(id);
+      }
+    }
+    if (changed.length > 0) {
+      const upsertRow = db.prepare(
+        "INSERT OR REPLACE INTO rows (session_id, record_json) VALUES (?, ?)",
+      );
+      const delRow = db.prepare("DELETE FROM rows WHERE session_id = ?");
+      const upsertFile = db.prepare(
+        "INSERT OR REPLACE INTO files (session_id, size, mtime) VALUES (?, ?, ?)",
+      );
+      for (const id of changed) {
+        const row = rows.get(id);
+        if (row !== undefined) upsertRow.run(id, JSON.stringify(row));
+        else delRow.run(id);
+        const identity = identities.get(id);
+        if (identity !== undefined) upsertFile.run(id, identity.size, identity.mtime);
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    debug("persist delta failed:", String((error as Error)?.message ?? error));
+    try {
+      state.db?.exec("ROLLBACK");
+    } catch {
+      // A failed rollback leaves the previous committed state in place.
+    }
+  }
+  state.rows = rows;
+  state.identities = identities;
+}

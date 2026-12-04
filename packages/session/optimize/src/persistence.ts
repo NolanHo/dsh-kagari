@@ -12,6 +12,7 @@
 // so a stamp-keyed cache re-listed all 9,694 Sessions after any activity — roughly ten
 // seconds per listing. The index therefore keys on each Session's own artifact
 // identity and re-reads only the Sessions whose file changed.
+import { stat as fsStat } from "node:fs/promises";
 import Schema from "@deepseek-ai/schemastery";
 import SessionPersistence from "@deepseek-ai/dsh-session-persistence";
 import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
@@ -20,6 +21,7 @@ import {
   debug,
   loadIndex,
   persistIndex,
+  persistIndexDelta,
   scanCorpus,
   stateFor,
   statsFor,
@@ -121,7 +123,44 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
 
   /** @param id - Session id. @param options - cancellation. */
   async stat(id: any, options?: any): Promise<any> {
-    return (await this.innerReady).stat(id, options);
+    const signal: AbortSignal | undefined = options?.signal;
+    signal?.throwIfAborted?.();
+    const state = stateFor(this.indexKey);
+    if (state.rows === undefined) loadIndex(this.listSettings.indexPath, state);
+    const cachedRow = state.rows?.get(id);
+    const cachedIdentity = state.identities?.get(id);
+    const location = cachedRow?.location as { kind?: string; path?: string } | undefined;
+    if (
+      cachedRow !== undefined &&
+      cachedIdentity !== undefined &&
+      cachedIdentity.size >= 0 &&
+      location?.kind === "jsonl" &&
+      typeof location.path === "string"
+    ) {
+      try {
+        const info = await fsStat(location.path);
+        signal?.throwIfAborted?.();
+        if (info.size === cachedIdentity.size && info.mtimeMs === cachedIdentity.mtime) {
+          return cachedRow;
+        }
+      } catch {
+        // File vanished or moved; fall through to the authoritative backend.
+      }
+    }
+    const snapshot = await (await this.innerReady).stat(id, options);
+    if (snapshot !== undefined && state.rows !== undefined && state.identities !== undefined) {
+      const snapLocation = snapshot.location as { kind?: string; path?: string } | undefined;
+      if (snapLocation?.kind === "jsonl" && typeof snapLocation.path === "string") {
+        try {
+          const info = await fsStat(snapLocation.path);
+          state.rows.set(id, snapshot as Row);
+          state.identities.set(id, { size: info.size, mtime: info.mtimeMs });
+        } catch {
+          // Non-fatal: cache refreshes on the next listing.
+        }
+      }
+    }
+    return snapshot;
   }
 
   /**
@@ -154,6 +193,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       if (known === undefined || known.mtime !== identity.mtime) return undefined;
       if (known.size !== -1 && known.size !== identity.size) return undefined;
     }
+    state.catalogCheckedAt = Date.now();
     return catalogRows(settings.indexPath, state, options?.includeSubagents ?? true);
   }
 
@@ -280,7 +320,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       }
       state.refreshed += changed.length;
       state.listed += 1;
-      persistIndex(settings.indexPath, state, rows, identities);
+      persistIndexDelta(settings.indexPath, state, rows, identities, changed, removed);
       state.listCheckedAt = Date.now();
       return [...rows.values()];
     } catch (error) {

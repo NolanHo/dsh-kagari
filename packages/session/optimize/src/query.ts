@@ -12,7 +12,11 @@ import {
   SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
   SESSION_QUERY_READ_WINDOW_MAX,
 } from "@deepseek-ai/dsh-session-query";
-import type { SessionRecord } from "@deepseek-ai/dsh-session-query";
+import type {
+  SessionObservation,
+  SessionObservationOptions,
+  SessionRecord,
+} from "@deepseek-ai/dsh-session-query";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import {
   SESSION_QUERY_SQLITE_DEFAULT_LIMIT,
@@ -80,6 +84,8 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
   static Config = Config;
 
   private readonly rowFilter: RowFilter;
+  /** Single-flight gates for concurrent cold `observeSession` decodes. */
+  private readonly inflightObservations = new Map<string, Promise<void>>();
 
   /**
    * @param ctx - owning plugin context.
@@ -91,6 +97,44 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
       includeSubagents: config.includeSubagents ?? false,
       hideArchived: config.hideArchived ?? true,
     };
+  }
+
+  /**
+   * Coalesce concurrent cold `observeSession` reads for the same Session so
+   * parallel callers (e.g. `commands.list` + `skills.list` + `subagents`) do
+   * not decode and validate a multi-hundred-MB log twice simultaneously.
+   * @param sessionId - logical Session identity.
+   * @param options - cancellation and projection selection.
+   * @returns a caller-owned observation lease.
+   */
+  override async observeSession(
+    sessionId: SessionId,
+    options: SessionObservationOptions = {},
+  ): Promise<SessionObservation> {
+    const signal = options.signal;
+    signal?.throwIfAborted();
+    if (this.ctx.sessions.get(sessionId) !== undefined) {
+      return super.observeSession(sessionId, options);
+    }
+    const key = `${sessionId}\0${options.projectionMode ?? "all"}`;
+    const active = this.inflightObservations.get(key);
+    if (active !== undefined) {
+      await waitWithAbort(active, signal);
+      return super.observeSession(sessionId, options);
+    }
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.inflightObservations.set(key, gate);
+    try {
+      return await super.observeSession(sessionId, options);
+    } finally {
+      if (this.inflightObservations.get(key) === gate) {
+        this.inflightObservations.delete(key);
+      }
+      release();
+    }
   }
 
   /**
@@ -114,3 +158,18 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
 }
 
 export { OptimizedSessionQuery };
+
+function waitWithAbort(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void promise.finally(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    });
+  });
+}

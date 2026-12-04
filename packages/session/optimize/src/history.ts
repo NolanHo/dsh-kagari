@@ -1,11 +1,11 @@
-// Public-surface adapter for windowed history reads.
+// Public-surface adapter for windowed history reads and cold-session open fast paths.
 //
-// The controller's `follow`, `page`, and `projections` endpoints are public
-// methods with fixed wire shapes. This plugin replaces those properties on the
-// live service, serves a cold Session from the window reader, and delegates to
-// the saved originals whenever the window cannot prove an answer. It reads no
-// private controller state and registers no new RPC endpoint, so the Typert
-// descriptors generated for the upstream package stay in force.
+// The controller's `follow`, `page`, `events`, and `projections` endpoints are
+// public methods with fixed wire shapes. This plugin replaces those properties
+// on the live service, serves a cold Session from the window reader, and also
+// accelerates the two metadata RPCs that fire immediately on every session open
+// (`skills/list` and `commands/list`) so opening a cold 90 MB Session never
+// triggers a whole-log decode or premature Agent activation.
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionController } from "@deepseek-ai/dsh-api-session-controller";
 import type {
@@ -17,18 +17,26 @@ import type {
   SessionProjectionsValue,
 } from "@deepseek-ai/dsh-api-session-controller";
 import { SessionLogOffset, SessionSeq } from "@deepseek-ai/dsh-session";
-import type { Session, SessionEvent, SessionId, SessionSeqCursor } from "@deepseek-ai/dsh-session";
+import type { Session, SessionId, SessionSeqCursor } from "@deepseek-ai/dsh-session";
 import { SessionAssistantStreamsListener } from "@deepseek-ai/dsh-api-session-controller/src/history/assistant-stream.ts";
 import {
   EventListener,
   ListenerBuffer,
 } from "@deepseek-ai/dsh-api-session-controller/src/history/listener.ts";
-import { pageRecords, paginate } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
+import { pageRecords } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
 import type {
   SessionHistoryRecord,
   SessionProjectionBaseline,
 } from "@deepseek-ai/dsh-api-session-controller/types";
-import { HistoryWindow, type WindowConfig, type WindowOpening, type WindowPage } from "./window.ts";
+import {
+  HistoryWindow,
+  paginateSuffix,
+  type WindowConfig,
+  type WindowOpening,
+  type WindowPage,
+} from "./window.ts";
+
+const CORDIS_ORIGINAL = Symbol.for("cordis.original");
 
 /** When a fast opening attaches the Agent behind the Session. */
 export type Activation = "eager" | "on-prompt";
@@ -51,14 +59,76 @@ interface ResolvedConfig extends Config {
   readonly indexPath?: string;
   readonly maxWindowEvents?: number;
   readonly maxWindowBytes?: number;
+  readonly buildFramesOnOpen?: boolean;
   readonly maxAssistantStreamRecords: number;
   readonly openingMaxMessages: number;
   readonly maxOpeningBytes: number;
   readonly activation: Activation;
 }
 
+interface SkillListRequestLike {
+  readonly sessionId: SessionId;
+}
+
+interface SkillListResultLike {
+  readonly skills: readonly {
+    readonly name: string;
+    readonly path?: string;
+    readonly description: string;
+    readonly whenToUse?: string;
+    readonly modelInvocable: boolean;
+  }[];
+}
+
+interface SkillCatalogLike {
+  list(request: SkillListRequestLike, signal: AbortSignal): Promise<SkillListResultLike>;
+}
+
+interface SkillRegistryLike {
+  list(options: { readonly cwd: string; readonly scope?: unknown }): Promise<
+    readonly {
+      readonly name: string;
+      readonly path?: string;
+      readonly description: string;
+      readonly whenToUse?: string;
+      readonly invocation: { readonly userInvocable: boolean; readonly modelInvocable: boolean };
+    }[]
+  >;
+}
+
+interface AgentPresetsLike {
+  acquireScope(
+    agentPreset: string | undefined,
+  ): Promise<({ readonly key: unknown } & AsyncDisposable) | undefined>;
+}
+
+interface ProjectionCacheLike {
+  cachedSnapshot(
+    meta: unknown,
+    keys?: readonly string[],
+  ): { readonly asOfSeq: number; readonly values: Record<string, unknown> } | undefined;
+}
+
+interface CommandRuntimeLike {
+  list(agentOrScope: unknown): readonly unknown[];
+}
+
+interface GatewayPeerLike {
+  readonly disposed?: boolean;
+  readonly principal?: { readonly kind?: string };
+}
+
+interface GatewayLike {
+  invokeRpc(
+    endpoint: string,
+    payload: unknown,
+    signal: AbortSignal,
+    peer: GatewayPeerLike,
+  ): Promise<unknown>;
+}
+
 /**
- * Mount the windowed history adapter.
+ * Mount the windowed history adapter and cold-session metadata fast paths.
  * @param ctx - host context.
  * @param config - cache location, decode bound, and activation policy.
  */
@@ -68,11 +138,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     indexPath: config.indexPath,
     maxWindowEvents: config.maxWindowEvents,
     maxWindowBytes: config.maxWindowBytes,
+    buildFramesOnOpen: config.buildFramesOnOpen,
     maxAssistantStreamRecords: config.maxAssistantStreamRecords ?? 2_000,
     openingMaxMessages: config.openingMaxMessages ?? 500,
     maxOpeningBytes: config.maxOpeningBytes ?? 0,
     activation: config.activation ?? "on-prompt",
   };
+
   ctx.inject(
     ["sessionController", "sessionPersistence", "sessionProjections", "sessions"],
     (branch: Context) => {
@@ -82,6 +154,8 @@ export function apply(ctx: Context, config: Config = {}): void {
 
       const originalFollow = controller.follow.bind(controller);
       const originalPage = controller.page.bind(controller);
+      const originalEvents =
+        typeof controller.events === "function" ? controller.events.bind(controller) : undefined;
       const originalProjections = controller.projections.bind(controller);
 
       const restoreFollow = replace(
@@ -110,6 +184,19 @@ export function apply(ctx: Context, config: Config = {}): void {
           return fastPage(branch, window, request, signal, originalPage);
         },
       );
+      const restoreEvents =
+        originalEvents === undefined
+          ? () => {}
+          : replace(
+              controller,
+              "events",
+              function (
+                request: SessionPageRequest,
+                signal: AbortSignal,
+              ): Promise<SessionEventsPage> {
+                return fastPage(branch, window, request, signal, originalEvents);
+              },
+            );
       const restoreProjections = replace(
         controller,
         "projections",
@@ -125,12 +212,186 @@ export function apply(ctx: Context, config: Config = {}): void {
         () => () => {
           restoreFollow();
           restorePage();
+          restoreEvents();
           restoreProjections();
         },
         "session-optimize: restore history endpoints",
       );
     },
   );
+
+  // Cold `skills/list` fast path: read `workingDirectory` and `agentPreset`
+  // from indexed `stat()` + in-memory `sessionProjectionCache` instead of
+  // running a full-log `sessionQuery.observeSession()` on every session open.
+  ctx.inject(
+    ["sessionSkillCatalog" as never, "sessionPersistence", "sessions", "workingDirectory" as never],
+    (branch: Context) => {
+      const catalog = branch.get("sessionSkillCatalog" as never) as SkillCatalogLike | undefined;
+      if (catalog === undefined || typeof catalog.list !== "function") return;
+      const target = unwrapTarget(catalog);
+      const originalList = catalog.list.bind(catalog);
+      const restore = replaceMethod(
+        target,
+        "list",
+        async function (
+          request: SkillListRequestLike,
+          signal: AbortSignal,
+        ): Promise<SkillListResultLike> {
+          const fast = await fastColdSkillList(branch, request.sessionId, signal);
+          if (fast !== undefined) return fast;
+          return originalList(request, signal);
+        },
+      );
+      branch.effect(() => restore, "session-optimize: restore cold skills.list");
+    },
+  );
+
+  // Cold `commands/list` fast path: when `activation === "on-prompt"`, serve
+  // `commands/list` for cold owner sessions from the standing preset scope
+  // instead of letting Typert Gateway's `agent` lookup call `resolveAgent()`
+  // (which decodes the entire log AND resumes the Agent immediately on open).
+  if (resolved.activation === "on-prompt") {
+    ctx.inject(
+      ["typertGateway" as never, "commands" as never, "agents" as never, "sessionPersistence"],
+      (branch: Context) => {
+        const gateway = branch.get("typertGateway" as never) as GatewayLike | undefined;
+        if (gateway === undefined || typeof gateway.invokeRpc !== "function") return;
+        const target = unwrapTarget(gateway);
+        const originalInvokeRpc = target.invokeRpc.bind(gateway);
+        const restore = replaceMethod(
+          target,
+          "invokeRpc",
+          async function (
+            endpoint: string,
+            payload: unknown,
+            signal: AbortSignal,
+            peer: GatewayPeerLike,
+          ): Promise<unknown> {
+            if (endpoint === "commands/list") {
+              const fast = await fastColdCommandsList(branch, payload, signal, peer);
+              if (fast !== undefined) return fast;
+            }
+            return originalInvokeRpc(endpoint, payload, signal, peer);
+          },
+        );
+        branch.effect(() => restore, "session-optimize: restore cold commands.list");
+      },
+    );
+  }
+}
+
+async function fastColdSkillList(
+  ctx: Context,
+  sessionId: SessionId,
+  signal: AbortSignal,
+): Promise<SkillListResultLike | undefined> {
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+  const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
+  if (agents?.get(sessionId) !== undefined) return undefined;
+  const persistence = ctx.get("sessionPersistence");
+  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
+  const skillRegistry = ctx.get("skills" as never) as SkillRegistryLike | undefined;
+  const workingDirectory = ctx.get("workingDirectory" as never) as
+    | { defaultDirectory: string }
+    | undefined;
+  if (
+    persistence === undefined ||
+    cache === undefined ||
+    skillRegistry === undefined ||
+    workingDirectory === undefined
+  ) {
+    return undefined;
+  }
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return undefined;
+  const cached = cache.cachedSnapshot(snapshot.header, ["workingDirectory", "agentPreset"]);
+  if (cached === undefined) return undefined;
+
+  const cwd =
+    (typeof cached.values.workingDirectory === "string"
+      ? cached.values.workingDirectory
+      : undefined) ??
+    snapshot.header.cwd ??
+    workingDirectory.defaultDirectory;
+  const agentPreset =
+    typeof cached.values.agentPreset === "string" ? cached.values.agentPreset : undefined;
+
+  const presets = ctx.get("agentPresets" as never) as AgentPresetsLike | undefined;
+  let lease: ({ readonly key: unknown } & AsyncDisposable) | undefined;
+  if (presets !== undefined) {
+    try {
+      lease = await presets.acquireScope(agentPreset);
+    } catch {
+      lease = undefined;
+    }
+  }
+  try {
+    const listed = await skillRegistry.list({ cwd, scope: lease?.key });
+    return {
+      skills: listed
+        .filter((skill) => skill.invocation.userInvocable)
+        .map((skill) => ({
+          name: skill.name,
+          ...(skill.path === undefined ? {} : { path: skill.path }),
+          description: skill.description,
+          ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }),
+          modelInvocable: skill.invocation.modelInvocable,
+        })),
+    };
+  } catch {
+    return undefined;
+  } finally {
+    if (lease !== undefined) await lease[Symbol.asyncDispose]();
+  }
+}
+
+async function fastColdCommandsList(
+  ctx: Context,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: GatewayPeerLike,
+): Promise<{ readonly ok: true; readonly value: readonly unknown[] } | undefined> {
+  if (peer?.disposed === true || peer?.principal?.kind !== "owner") return undefined;
+  if (typeof payload !== "object" || payload === null || !("args" in payload)) return undefined;
+  const args = (payload as { args?: unknown }).args;
+  if (typeof args !== "object" || args === null || !("agentId" in args)) return undefined;
+  const agentId = (args as { agentId?: unknown }).agentId;
+  if (typeof agentId !== "string" || agentId.length === 0) return undefined;
+  if (Reflect.ownKeys(args).length !== 1) return undefined;
+
+  const sessionId = agentId as SessionId;
+  const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
+  if (agents?.get(sessionId) !== undefined) return undefined;
+  const commands = ctx.get("commands" as never) as CommandRuntimeLike | undefined;
+  const persistence = ctx.get("sessionPersistence");
+  if (commands === undefined || persistence === undefined) return undefined;
+
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return undefined;
+  signal.throwIfAborted();
+
+  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
+  const cached = cache?.cachedSnapshot(snapshot.header, ["agentPreset"]);
+  const agentPreset =
+    typeof cached?.values.agentPreset === "string" ? cached.values.agentPreset : undefined;
+
+  const presets = ctx.get("agentPresets" as never) as AgentPresetsLike | undefined;
+  let lease: ({ readonly key: unknown } & AsyncDisposable) | undefined;
+  if (presets !== undefined) {
+    try {
+      lease = await presets.acquireScope(agentPreset);
+    } catch {
+      lease = undefined;
+    }
+  }
+  try {
+    const value = commands.list(lease?.key);
+    return { ok: true, value };
+  } catch {
+    return undefined;
+  } finally {
+    if (lease !== undefined) await lease[Symbol.asyncDispose]();
+  }
 }
 
 async function* fastFollow(
@@ -197,10 +458,13 @@ async function* fastFollow(
       if (records <= config.maxAssistantStreamRecords) {
         snapshot = { ...snapshot, assistantStream: baseline };
       } else {
-        // A long in-progress stream makes the opening frame, its JSON
-        // serialization, and the client's reconstruction dominate the open.
-        // The durable page still carries every committed message; the partial
-        // attempt resumes with the next live frame.
+        // Keep the opted-in `assistantStream` baseline present (without the
+        // giant active attempt) so the client transport never rejects a missing
+        // baseline while still skipping serialization of a giant live stream.
+        snapshot = {
+          ...snapshot,
+          assistantStream: { revision: baseline.revision },
+        };
         ctx.logger.debug(
           `session-optimize: omitted ${records} assistant stream records for "${id}"`,
         );
@@ -324,28 +588,26 @@ function liveWindow(
       cursor: -1,
       records: [],
       hasMore: false,
-      ...(request === undefined ? {} : { projections }),
+      projections,
     };
   }
   const cursor = SessionSeq(end - 1);
   const through =
     request.throughSeq === undefined ? cursor : SessionSeq(Math.min(request.throughSeq, cursor));
   if (through < 0) return { cursor: -1, records: [], hasMore: false, projections };
-  let from = Math.max(0, end - 4096);
+  const upperEnd = Math.min(through + 1, request.beforeSeq ?? through + 1);
+  let from = Math.max(0, upperEnd - 4096);
   for (;;) {
-    const events = session.snapshotEvents(SessionLogOffset(from), end);
-    const indexed: SessionEvent[] = [];
-    indexed.length = end;
-    for (const event of events) indexed[event.seq] = event;
-    const page = paginate(
-      indexed,
-      request.beforeSeq === undefined ? undefined : SessionLogOffset(request.beforeSeq),
+    const events = session.snapshotEvents(SessionLogOffset(from), SessionLogOffset(upperEnd));
+    const page = paginateSuffix(
+      events,
+      from,
+      request.beforeSeq,
       request.maxMessages ?? 50,
       through,
       request.turnWindow,
     );
-    const first = page.events[0]?.seq;
-    if (first === undefined || first >= from || from === 0) {
+    if (page !== undefined) {
       return {
         cursor,
         records: pageRecords(page.events),
@@ -353,6 +615,7 @@ function liveWindow(
         projections,
       };
     }
+    if (from === 0) return undefined;
     from = Math.max(0, Math.floor(from / 2));
   }
 }
@@ -390,24 +653,31 @@ function livePage(
 
 /**
  * Trim the oldest complete boundary from an opening page until its serialized
- * records fit the byte budget. The page stays a contiguous suffix, so the
- * client can page backwards from its new base.
+ * records fit the byte budget. The page stays a contiguous suffix aligned to a
+ * turn/message boundary, so the client can page backwards cleanly.
  * @param opening - full opening page.
  * @param maxBytes - serialized records budget; 0 disables trimming.
  * @returns the trimmed opening.
  */
 function trimOpening(opening: WindowOpening, maxBytes: number): WindowOpening {
-  if (maxBytes <= 0) return opening;
+  if (maxBytes <= 0 || opening.records.length <= 1) return opening;
   const sizes = opening.records.map((record) => JSON.stringify(record).length);
-  let total = sizes.reduce((sum, size) => sum + size, 0);
+  let total = 0;
+  for (const size of sizes) total += size;
   if (total <= maxBytes) return opening;
+
   let start = 0;
   while (start < opening.records.length - 1 && total > maxBytes) {
     total -= sizes[start] ?? 0;
     start += 1;
+  }
+  // Advance past the cut to the next clean turn/user-message boundary if one
+  // exists before the final record.
+  while (start < opening.records.length - 1) {
     const next = opening.records[start];
     const type = next?.type === "event" ? next.event.type : undefined;
-    if (total <= maxBytes && (type === "turn/start" || type === "user/message")) break;
+    if (type === "turn/start" || type === "user/message") break;
+    start += 1;
   }
   if (start === 0 || start >= opening.records.length - 1) return opening;
   return {
@@ -423,10 +693,29 @@ function ordinarySessionId(
   return request.address.kind === "session" ? request.address.sessionId : undefined;
 }
 
-function replace<K extends "follow" | "page" | "projections">(
+function unwrapTarget<T extends object>(value: T): T {
+  let current: unknown = value;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (typeof current !== "object" || current === null) break;
+    const inner = (current as Record<symbol, unknown>)[CORDIS_ORIGINAL];
+    if (inner === undefined || inner === current) break;
+    current = inner;
+  }
+  return current as T;
+}
+
+function replace<K extends "follow" | "page" | "events" | "projections">(
   target: SessionController,
   method: K,
   value: SessionController[K],
+): () => void {
+  return replaceMethod(unwrapTarget(target), method, value);
+}
+
+function replaceMethod<T extends object, K extends keyof T>(
+  target: T,
+  method: K,
+  value: T[K],
 ): () => void {
   const original = Object.getOwnPropertyDescriptor(target, method);
   Object.defineProperty(target, method, {

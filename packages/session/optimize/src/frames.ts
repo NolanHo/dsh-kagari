@@ -1,15 +1,15 @@
 // Derived Zstandard frame spans for one session log.
 //
 // Cold Sessions are not written while they are cold, so the span table is
-// built once (in the background after the first whole-log read) and reused
-// until the artifact identity changes. It stores offsets and seq ranges only:
-// event bodies stay in the log.
+// built once and incrementally extended when new frames are appended. It stores
+// offsets and seq ranges only: event bodies stay in the log.
 import { mkdirSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import {
-  decompressZstdFrame,
+  createZstdFrameDecoder,
   scanZstdFrames,
 } from "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts";
 
@@ -20,6 +20,9 @@ export interface FrameRow {
   readonly firstSeq: number;
   readonly lastSeq: number;
 }
+
+const ZSTD_MAGIC = 0xfd2fb528;
+const YIELD_BUDGET_MS = 32;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS frames (
@@ -41,11 +44,19 @@ const DDL = [
    ) STRICT`,
 ];
 
-const STATES = new Map<string, { db?: DatabaseSync; inflight: Set<string> }>();
+const STATES = new Map<string, State>();
 
 interface State {
   db?: DatabaseSync;
   inflight: Set<string>;
+}
+
+interface FrameMetaRow {
+  generation: number;
+  size: number;
+  mtime: number;
+  first_seq: number;
+  last_seq: number;
 }
 
 function stateFor(indexPath: string): State {
@@ -68,7 +79,30 @@ function openDatabase(indexPath: string, state: State): DatabaseSync {
   return db;
 }
 
-/** Reads and builds persisted frame spans for cold Session logs. */
+function yieldMacrotask(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function readStoredRows(db: DatabaseSync, sessionId: SessionId, generation: number): FrameRow[] {
+  const rows = db
+    .prepare(
+      "SELECT start, end, first_seq, last_seq FROM frames WHERE session_id = ? AND generation = ? ORDER BY start",
+    )
+    .all(sessionId, generation) as Array<{
+    start: number;
+    end: number;
+    first_seq: number;
+    last_seq: number;
+  }>;
+  return rows.map((row) => ({
+    start: row.start,
+    end: row.end,
+    firstSeq: row.first_seq,
+    lastSeq: row.last_seq,
+  }));
+}
+
+/** Reads, extends, and builds persisted frame spans for cold Session logs. */
 export class FrameIndex {
   private readonly state: State;
 
@@ -78,7 +112,7 @@ export class FrameIndex {
   }
 
   /**
-   * Read the stored spans for one artifact identity.
+   * Read the stored spans for one exact artifact identity.
    * @param sessionId - stored Session identity.
    * @param generation - selected log generation.
    * @param size - artifact byte size.
@@ -97,9 +131,7 @@ export class FrameIndex {
         .prepare(
           "SELECT generation, size, mtime, first_seq, last_seq FROM frame_meta WHERE session_id = ?",
         )
-        .get(sessionId) as
-        | { generation: number; size: number; mtime: number; first_seq: number; last_seq: number }
-        | undefined;
+        .get(sessionId) as FrameMetaRow | undefined;
       if (
         meta === undefined ||
         meta.generation !== generation ||
@@ -107,31 +139,142 @@ export class FrameIndex {
         meta.mtime !== mtime
       )
         return undefined;
-      const rows = db
-        .prepare(
-          "SELECT start, end, first_seq, last_seq FROM frames WHERE session_id = ? AND generation = ? ORDER BY start",
-        )
-        .all(sessionId, generation) as Array<{
-        start: number;
-        end: number;
-        first_seq: number;
-        last_seq: number;
-      }>;
-      if (rows.length === 0) return undefined;
-      return rows.map((row) => ({
-        start: row.start,
-        end: row.end,
-        firstSeq: row.first_seq,
-        lastSeq: row.last_seq,
-      }));
+      const rows = readStoredRows(db, sessionId, generation);
+      return rows.length === 0 ? undefined : rows;
     } catch {
       return undefined;
     }
   }
 
   /**
-   * Build and persist spans from one already-read artifact. Callers schedule
-   * this after serving the page; duplicate builds for one Session are dropped.
+   * Read stored spans for an artifact, or incrementally extend them when new
+   * Zstandard frames were appended past the indexed byte offset.
+   * @param sessionId - stored Session identity.
+   * @param generation - selected log generation.
+   * @param path - absolute path to the `.jsonl.zstd` file.
+   * @param size - current artifact byte size.
+   * @param mtime - current artifact modification time in milliseconds.
+   * @param signal - cancellation for disk reads.
+   * @returns ordered spans covering the full current artifact, or undefined.
+   */
+  async lookupOrExtend(
+    sessionId: SessionId,
+    generation: number,
+    path: string,
+    size: number,
+    mtime: number,
+    signal?: AbortSignal,
+  ): Promise<readonly FrameRow[] | undefined> {
+    let db: DatabaseSync;
+    let meta: FrameMetaRow | undefined;
+    try {
+      db = openDatabase(this.indexPath, this.state);
+      meta = db
+        .prepare(
+          "SELECT generation, size, mtime, first_seq, last_seq FROM frame_meta WHERE session_id = ?",
+        )
+        .get(sessionId) as FrameMetaRow | undefined;
+    } catch {
+      return undefined;
+    }
+    if (meta === undefined || meta.generation !== generation) return undefined;
+    if (meta.size === size && meta.mtime === mtime) {
+      try {
+        const rows = readStoredRows(db, sessionId, generation);
+        return rows.length === 0 ? undefined : rows;
+      } catch {
+        return undefined;
+      }
+    }
+    // Only append-only growth can be extended incrementally without rescanning byte 0.
+    if (size <= meta.size || meta.size <= 0) return undefined;
+    const deltaLength = size - meta.size;
+    // Cap incremental extension at 32 MiB so huge stale gaps stay bounded.
+    if (deltaLength > 32 * 1024 * 1024) return undefined;
+
+    signal?.throwIfAborted();
+    const handle = await open(path, "r");
+    let appended: Buffer;
+    try {
+      appended = Buffer.allocUnsafe(deltaLength);
+      const { bytesRead } = await handle.read(appended, 0, deltaLength, meta.size);
+      if (bytesRead !== deltaLength) return undefined;
+    } finally {
+      await handle.close();
+    }
+    signal?.throwIfAborted();
+
+    if (appended.length < 4 || appended.readUInt32LE(0) !== ZSTD_MAGIC) return undefined;
+    let scan;
+    try {
+      scan = scanZstdFrames(appended);
+    } catch {
+      return undefined;
+    }
+    if (scan.tornStart !== undefined || scan.frames.length === 0) return undefined;
+
+    const existing = readStoredRows(db, sessionId, generation);
+    const lastExisting = existing.at(-1);
+    if (lastExisting === undefined || lastExisting.end !== meta.size) return undefined;
+
+    const added: FrameRow[] = [];
+    let expected = meta.last_seq + 1;
+    const decoder = createZstdFrameDecoder();
+    try {
+      let frameIndex = 0;
+      let sliceStart = performance.now();
+      for (const plain of decoder.decode(appended, scan.frames)) {
+        const frame = scan.frames[frameIndex];
+        frameIndex += 1;
+        if (frame === undefined) return undefined;
+        const seqBounds = parseFrameSeqBounds(plain);
+        if (seqBounds === undefined || seqBounds.first !== expected) return undefined;
+        expected = seqBounds.last + 1;
+        added.push({
+          start: meta.size + frame.start,
+          end: meta.size + frame.end,
+          firstSeq: seqBounds.first,
+          lastSeq: seqBounds.last,
+        });
+        if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+          await yieldMacrotask();
+          signal?.throwIfAborted();
+          sliceStart = performance.now();
+        }
+      }
+    } catch {
+      return undefined;
+    } finally {
+      decoder.close();
+    }
+    const newest = added.at(-1);
+    if (newest === undefined) return undefined;
+
+    try {
+      db.exec("BEGIN");
+      const insert = db.prepare(
+        "INSERT OR REPLACE INTO frames (session_id, generation, start, end, first_seq, last_seq) VALUES (?, ?, ?, ?, ?, ?)",
+      );
+      for (const row of added) {
+        insert.run(sessionId, generation, row.start, row.end, row.firstSeq, row.lastSeq);
+      }
+      db.prepare(
+        "UPDATE frame_meta SET size = ?, mtime = ?, last_seq = ? WHERE session_id = ? AND generation = ?",
+      ).run(size, mtime, newest.lastSeq, sessionId, generation);
+      db.exec("COMMIT");
+    } catch {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // The previous committed rows stay valid.
+      }
+    }
+    return [...existing, ...added];
+  }
+
+  /**
+   * Build and persist spans from one already-read artifact using the synchronous
+   * streaming Zstandard decoder with cooperative event-loop yields.
    * @param sessionId - stored Session identity.
    * @param generation - selected log generation.
    * @param bytes - complete artifact bytes.
@@ -152,23 +295,34 @@ export class FrameIndex {
     try {
       const scan = scanZstdFrames(bytes);
       if (scan.tornStart !== undefined || scan.frames.length <= 1) return;
+      const eventFrames = scan.frames.slice(1);
       const rows: FrameRow[] = [];
       let expected: number | undefined;
-      for (let index = 1; index < scan.frames.length; index += 1) {
-        const frame = scan.frames[index];
-        if (frame === undefined) return;
-        const plain = await decompressZstdFrame(bytes.subarray(frame.start, frame.end));
-        const lines = plain
-          .toString("utf8")
-          .split("\n")
-          .filter((line) => line.length > 0);
-        const first = lines[0] === undefined ? undefined : parseSeq(lines[0]);
-        const lastLine = lines.at(-1);
-        const last = lastLine === undefined ? undefined : parseSeq(lastLine);
-        if (first === undefined || last === undefined) return;
-        if (expected !== undefined && first !== expected) return;
-        expected = last + 1;
-        rows.push({ start: frame.start, end: frame.end, firstSeq: first, lastSeq: last });
+      const decoder = createZstdFrameDecoder();
+      try {
+        let frameIndex = 0;
+        let sliceStart = performance.now();
+        for (const plain of decoder.decode(bytes, eventFrames)) {
+          const frame = eventFrames[frameIndex];
+          frameIndex += 1;
+          if (frame === undefined) return;
+          const seqBounds = parseFrameSeqBounds(plain);
+          if (seqBounds === undefined) return;
+          if (expected !== undefined && seqBounds.first !== expected) return;
+          expected = seqBounds.last + 1;
+          rows.push({
+            start: frame.start,
+            end: frame.end,
+            firstSeq: seqBounds.first,
+            lastSeq: seqBounds.last,
+          });
+          if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+            await yieldMacrotask();
+            sliceStart = performance.now();
+          }
+        }
+      } finally {
+        decoder.close();
       }
       const first = rows[0];
       const last = rows.at(-1);
@@ -200,6 +354,30 @@ export class FrameIndex {
       this.state.inflight.delete(key);
     }
   }
+}
+
+function parseFrameSeqBounds(plain: Buffer): { first: number; last: number } | undefined {
+  const text = plain.toString("utf8");
+  let firstLineStart = 0;
+  while (firstLineStart < text.length && text.charCodeAt(firstLineStart) === 10) {
+    firstLineStart += 1;
+  }
+  if (firstLineStart >= text.length) return undefined;
+  let firstLineEnd = text.indexOf("\n", firstLineStart);
+  if (firstLineEnd === -1) firstLineEnd = text.length;
+  const first = parseSeq(text.slice(firstLineStart, firstLineEnd));
+  if (first === undefined) return undefined;
+
+  let lastLineEnd = text.length;
+  while (lastLineEnd > firstLineStart && text.charCodeAt(lastLineEnd - 1) === 10) {
+    lastLineEnd -= 1;
+  }
+  const lastNewline = text.lastIndexOf("\n", lastLineEnd - 1);
+  const lastLineStart = lastNewline === -1 ? firstLineStart : lastNewline + 1;
+  const last =
+    lastLineStart === firstLineStart ? first : parseSeq(text.slice(lastLineStart, lastLineEnd));
+  if (last === undefined) return undefined;
+  return { first, last };
 }
 
 function parseSeq(line: string): number | undefined {

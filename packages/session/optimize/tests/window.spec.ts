@@ -1,7 +1,7 @@
 // Differential test: the windowed opening must produce the same page the
 // whole-log `paginate` rule produces, and restore projections from the
 // checkpoint floor rather than from event zero.
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
@@ -11,7 +11,8 @@ import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import { pageRecords, paginate } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { FrameIndex } from "../src/frames.ts";
-import { HistoryWindow } from "../src/window.ts";
+import { apply as applyHistory } from "../src/history.ts";
+import { HistoryWindow, paginateSuffix } from "../src/window.ts";
 
 const roots: string[] = [];
 
@@ -275,5 +276,269 @@ describe("HistoryWindow", () => {
         new AbortController().signal,
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it("incrementally extends FrameIndex when new frames are appended past meta.size", async () => {
+    const file = await fixture();
+    const bytes = await readFile(file.logPath);
+    const info1 = await stat(file.logPath);
+    const indexPath = join(file.root, "index.sqlite");
+    const frameIndex = new FrameIndex(indexPath);
+    await frameIndex.build(SessionId("session-test"), 4, bytes, info1.size, info1.mtimeMs);
+
+    // Append one new turn (4 events) in a new Zstandard frame.
+    let nextSeq = file.lastSeq + 1;
+    const appendedEvents = [
+      { type: "turn/start", seq: nextSeq++, time: nextSeq, data: { turn: 99 } },
+      {
+        type: "user/message",
+        seq: nextSeq++,
+        time: nextSeq,
+        surfaceOp: "append",
+        data: { role: "user", content: [] },
+      },
+      {
+        type: "assistant/message",
+        seq: nextSeq++,
+        time: nextSeq,
+        surfaceOp: "append",
+        data: { role: "assistant", content: [] },
+      },
+      { type: "turn/end", seq: nextSeq++, time: nextSeq, data: { turn: 99 } },
+    ];
+    const extraFrame = zstdCompressSync(
+      appendedEvents.map((e) => `${JSON.stringify(e)}\n`).join(""),
+    );
+    await appendFile(file.logPath, extraFrame);
+    const info2 = await stat(file.logPath);
+    expect(info2.size).toBeGreaterThan(info1.size);
+
+    // Exact lookup misses, while lookupOrExtend reuses existing rows + appends only the new frame.
+    expect(
+      frameIndex.lookup(SessionId("session-test"), 4, info2.size, info2.mtimeMs),
+    ).toBeUndefined();
+    const extended = await frameIndex.lookupOrExtend(
+      SessionId("session-test"),
+      4,
+      file.logPath,
+      info2.size,
+      info2.mtimeMs,
+    );
+    expect(extended).toBeDefined();
+    expect(extended?.at(-1)?.lastSeq).toBe(nextSeq - 1);
+    // Subsequent exact lookup now hits the updated frame_meta directly.
+    expect(frameIndex.lookup(SessionId("session-test"), 4, info2.size, info2.mtimeMs)?.length).toBe(
+      extended?.length,
+    );
+  });
+
+  it("serves seeded Sessions and zero-I/O in-memory projection cache hits", async () => {
+    const seeded = await fixture({ seeded: true });
+    // Overwrite checkpoint with matching `isSeeded: true` identity.
+    const doc = {
+      version: 7,
+      record: {
+        identity: {
+          formatVersion: 4,
+          createdAt: 1,
+          cwd: "/tmp/work",
+          isSeeded: true,
+          inheritedEventCount: 4,
+        },
+        rows: { tokenUsage: { ver: 1, seq: seeded.lastSeq, val: { total: 42 } } },
+      },
+    };
+    await writeFile(join(seeded.cacheRoot, "session-test.json"), JSON.stringify(doc));
+
+    const memCtx = {
+      get(name: string) {
+        if (name === "sessionPersistence") {
+          return {
+            async stat() {
+              return {
+                header: seeded.header,
+                formatStatus: "current",
+                revision: "test",
+                location: { kind: "jsonl", path: seeded.logPath },
+              };
+            },
+          };
+        }
+        if (name === "sessionProjectionCache") {
+          return {
+            cachedSnapshot() {
+              return { asOfSeq: seeded.lastSeq, values: { tokenUsage: { total: 42 } } };
+            },
+          };
+        }
+        return undefined;
+      },
+      logger: { warn() {}, debug() {} },
+    } as unknown as Context;
+
+    // Works even with NO cacheRoot configured because in-memory cache covers cursor.
+    const win = new HistoryWindow(memCtx, { buildFramesOnOpen: false });
+    const opening = await win.open(
+      { sessionId: SessionId("session-test"), maxMessages: 4, needProjections: true },
+      new AbortController().signal,
+    );
+    expect(opening).toBeDefined();
+    expect(opening?.cursor).toBe(seeded.lastSeq);
+    expect(opening?.projections).toEqual({
+      asOfSeq: seeded.lastSeq,
+      values: { tokenUsage: { total: 42 } },
+    });
+  });
+
+  it("matches upstream paginate() bit-for-bit via paginateSuffix without sparse arrays", async () => {
+    const file = await fixture();
+    const typed = file.events as unknown as SessionEvent[];
+    const suffixStart = 20;
+    const suffix = typed.slice(suffixStart);
+    const expected = paginate(typed, undefined, 4, SessionSeq(file.lastSeq), {
+      minMessages: 2,
+      minTurns: 2,
+    });
+    const actual = paginateSuffix(suffix, suffixStart, undefined, 4, SessionSeq(file.lastSeq), {
+      minMessages: 2,
+      minTurns: 2,
+    });
+    expect(actual).toEqual(expected);
+  });
+
+  it("accelerates cold skills/list and commands/list without activating the Agent", async () => {
+    const file = await fixture();
+    let originalSkillsCalls = 0;
+    let originalGatewayCalls = 0;
+    let acquiredPreset: string | undefined;
+    let leasedDisposed = false;
+    const presetScopeKey = { preset: "kagari" };
+
+    const skillCatalog = {
+      async list() {
+        originalSkillsCalls += 1;
+        return { skills: [] };
+      },
+    };
+    const gateway = {
+      async invokeRpc() {
+        originalGatewayCalls += 1;
+        return { ok: true, value: ["fallback"] };
+      },
+    };
+    const services: Record<string, unknown> = {
+      sessionPersistence: {
+        async stat(id: string) {
+          if (id !== "session-test") return undefined;
+          return {
+            header: file.header,
+            formatStatus: "current",
+            revision: "rev",
+            location: { kind: "jsonl", path: file.logPath },
+          };
+        },
+      },
+      sessions: { get: () => undefined },
+      agents: { get: () => undefined },
+      workingDirectory: { defaultDirectory: "/default" },
+      sessionProjectionCache: {
+        cachedSnapshot() {
+          return {
+            asOfSeq: file.lastSeq,
+            values: { workingDirectory: "/proj", agentPreset: "kagari" },
+          };
+        },
+      },
+      agentPresets: {
+        async acquireScope(preset: string | undefined) {
+          acquiredPreset = preset;
+          return {
+            key: presetScopeKey,
+            async [Symbol.asyncDispose]() {
+              leasedDisposed = true;
+            },
+          };
+        },
+      },
+      skills: {
+        async list(opts: { cwd: string; scope?: unknown }) {
+          expect(opts.cwd).toBe("/proj");
+          expect(opts.scope).toBe(presetScopeKey);
+          return [
+            {
+              name: "fast-skill",
+              description: "desc",
+              invocation: { userInvocable: true, modelInvocable: true },
+            },
+            {
+              name: "hidden-skill",
+              description: "hidden",
+              invocation: { userInvocable: false, modelInvocable: true },
+            },
+          ];
+        },
+      },
+      commands: {
+        list(scope: unknown) {
+          expect(scope).toBe(presetScopeKey);
+          return [{ name: "plan", description: "Plan mode" }];
+        },
+      },
+      sessionSkillCatalog: skillCatalog,
+      typertGateway: gateway,
+    };
+
+    const cleanups: Array<() => void> = [];
+    const ctx = {
+      get(name: string) {
+        return services[name];
+      },
+      sessions: services.sessions,
+      inject(deps: string[], cb: (branch: Context) => void) {
+        if (deps.every((d) => services[d] !== undefined)) cb(ctx as unknown as Context);
+      },
+      effect(run: () => () => void) {
+        cleanups.push(run());
+      },
+      logger: { debug() {}, warn() {} },
+    };
+
+    applyHistory(ctx as unknown as Context, { activation: "on-prompt" });
+
+    // Cold skills/list hits fast path (0 fallback calls).
+    const skillsRes = await skillCatalog.list(
+      { sessionId: SessionId("session-test") } as never,
+      new AbortController().signal,
+    );
+    expect(originalSkillsCalls).toBe(0);
+    expect(acquiredPreset).toBe("kagari");
+    expect(leasedDisposed).toBe(true);
+    expect(skillsRes).toEqual({
+      skills: [{ name: "fast-skill", description: "desc", modelInvocable: true }],
+    });
+
+    // Cold commands/list hits fast path for owner peer without activating Agent.
+    leasedDisposed = false;
+    const cmdRes = await gateway.invokeRpc(
+      "commands/list",
+      { args: { agentId: "session-test" } },
+      new AbortController().signal,
+      { principal: { kind: "owner" } },
+    );
+    expect(originalGatewayCalls).toBe(0);
+    expect(leasedDisposed).toBe(true);
+    expect(cmdRes).toEqual({ ok: true, value: [{ name: "plan", description: "Plan mode" }] });
+
+    // Non-owner peers always fall through to upstream remote-access enforcement.
+    const nonOwnerRes = await gateway.invokeRpc(
+      "commands/list",
+      { args: { agentId: "session-test" } },
+      new AbortController().signal,
+      { principal: { kind: "guest" } },
+    );
+    expect(originalGatewayCalls).toBe(1);
+    expect(nonOwnerRes).toEqual({ ok: true, value: ["fallback"] });
+
+    for (const fn of cleanups) fn();
   });
 });
