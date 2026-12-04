@@ -18,6 +18,7 @@ import { THEME_MARKER } from "./choices.ts";
 /** Every deployment palette token and its value. */
 export const DEPLOYMENT_PALETTE = {
   "--dsw-alias-bg-base": "#141a2e",
+  "--dsw-alias-bg-document-preview": "#141a2e",
   "--dsw-alias-bg-layer-1": "#181f36",
   "--dsw-alias-bg-layer-2": "#1d2540",
   "--dsw-alias-bg-layer-3": "#222b4a",
@@ -25,6 +26,21 @@ export const DEPLOYMENT_PALETTE = {
   "--dsw-alias-bg-module-platform": "#222b4ac7",
   "--dsw-alias-bg-multi-select": "#222b4ac7",
   "--dsw-alias-bg-skeleton": "#ffffff0f",
+  "--dsw-alias-card-fill": "#181f36",
+  "--dsw-alias-card-fill-hover": "#1d2540",
+  "--dsw-alias-hovercard-bg": "#1d2540",
+  "--dsw-alias-hovercard-label-primary": "#eaf2ff",
+  "--dsw-alias-hovercard-label-secondary": "#b9c6e0",
+  "--dsw-alias-hovercard-label-tertiary": "#8a94ab",
+  "--dsw-alias-json-tree-hover": "#eaf2ff0d",
+  "--dsw-alias-json-tree-icon": "#8a94ab",
+  "--dsw-alias-json-tree-keyword": "#bb9af7",
+  "--dsw-alias-json-tree-number": "#ff9e64",
+  "--dsw-alias-json-tree-property": "#7aa2f7",
+  "--dsw-alias-json-tree-punctuation": "#c8d3f5",
+  "--dsw-alias-json-tree-string": "#9ece6a",
+  "--dsw-alias-label-deep-diving": "#8fbaff",
+  "--dsw-alias-label-deep-diving-shimmer": "#b9d4ff",
 
   "--dsw-alias-border-l1": "#ffffff12",
   "--dsw-alias-border-l2": "#ffffff1f",
@@ -102,6 +118,7 @@ export const DEPLOYMENT_PALETTE = {
   "--dsw-specific-sidebar-nav-item-active": "#2a3357",
   "--dsw-specific-sidebar-nav-item-active-accent": "#6ea8fe38",
   "--dsw-specific-sidebar-nav-item-hover": "#ffffff0d",
+  "--dsw-specific-sidebar-right-flash": "#6ea8fe",
   "--dsw-specific-tip": "#181f36d9",
 
   /* Markdown + syntax: Tokyo Night, shifted onto the dusk surfaces. The code
@@ -199,13 +216,6 @@ ${marked(":is([data-chat-flow], [data-dsh-md-surface]) th")} {
 /* The shell paints its own backdrop; the marked palette owns it instead. */
 ${marked('[id="root"]')} {
   background: none;
-}
-
-/* Drawer button: a light icon on the floating dark fill (upstream renders the
-   inverted label color, which the dusk fill swallows). Paired light-fill/dark-
-   text chrome, such as the version badge, keeps the token value above. */
-${marked('button[class*="mobileMenu"]')} {
-  color: var(--dsw-alias-label-primary);
 }
 
 /* Reduced motion: animations complete in one step instead of being removed,

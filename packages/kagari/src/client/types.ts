@@ -2,89 +2,14 @@
  * Structural TypeScript contracts for the `dsh-kagari` browser client plugin.
  *
  * Keeps the browser bundle completely free of non-platform `@deepseek-ai/*`
- * value imports while enforcing strict typing across slots, locale, sessions,
- * and Host UI primitives.
+ * value imports while enforcing strict typing across locale, sessions,
+ * uiSession, and uiWorkspace.
  * @module client/types
  */
-
-import type { ComponentType, ReactNode } from "react";
 
 export type ClientDisposer = () => void;
 
 export type TranslateFn = (key: string) => string;
-
-export interface DisclosureRowProps {
-  readonly icon?: ReactNode;
-  readonly title: string;
-  readonly open: boolean;
-  readonly expandable: boolean;
-  readonly running: boolean;
-  readonly expandOnRowClick?: boolean;
-  readonly keepContentWhenOpen?: boolean;
-  readonly onToggle?: () => void;
-  readonly collapsedContent?: ReactNode;
-  readonly children?: ReactNode;
-}
-
-export interface IconProps {
-  readonly size?: number;
-}
-
-export interface HostPrimitives {
-  readonly DisclosureRow: ComponentType<DisclosureRowProps>;
-  readonly TextShimmer: ComponentType<Record<string, unknown>>;
-  readonly IconUsersOutlineRegular: ComponentType<IconProps>;
-}
-
-export interface UseDisclosureResult {
-  readonly expanded: boolean;
-  readonly setExpanded?: (expanded: boolean) => void;
-  readonly toggle: () => void;
-}
-
-export interface ToolContentBlock {
-  readonly type?: string;
-  readonly text?: string;
-  readonly [key: string]: unknown;
-}
-
-export interface ToolCallErrorIdentity {
-  readonly name: string;
-  readonly code: string;
-}
-
-export interface RunningToolBlock {
-  readonly phase?: string;
-  readonly time: number;
-  readonly argsRaw?: string;
-}
-
-export interface SettledToolBlock {
-  readonly kind: string;
-  readonly phase?: string;
-  readonly time: number;
-  readonly callTime?: number;
-  readonly call?: { readonly argsRaw?: string };
-  readonly content?: readonly ToolContentBlock[];
-  readonly isError?: boolean;
-  readonly error?: ToolCallErrorIdentity;
-}
-
-export type ToolRowBlock = RunningToolBlock | SettledToolBlock;
-
-export interface ToolViewSlotProps {
-  readonly toolName: string;
-  readonly block: ToolRowBlock;
-  readonly t: TranslateFn;
-  readonly useDisclosure: () => UseDisclosureResult;
-}
-
-export interface ToolViewSlotSpec {
-  readonly name: string;
-  readonly key: string;
-  readonly locale: string;
-  readonly priority: number;
-}
 
 export interface SubagentCatalogEntry {
   readonly id: string;
@@ -95,6 +20,10 @@ export interface SubagentCatalogEntry {
 
 export interface SessionSummaryLike {
   readonly running?: boolean;
+}
+
+export interface SessionStatusLike {
+  readonly running?: boolean | undefined;
 }
 
 export interface SessionProjectionLike {
@@ -135,8 +64,16 @@ export interface SessionBindingLike {
 export interface ClientSessionsService {
   readonly list?: {
     getSnapshot?(): SessionListSnapshotLike | undefined;
+    subscribe?(listener: () => void): ClientDisposer;
   };
   binding?(sessionId: string): SessionBindingLike | undefined;
+}
+
+export interface ClientUiSessionService {
+  readonly sessionStatus?: {
+    getSnapshot?(): ReadonlyMap<string, SessionStatusLike> | undefined;
+    subscribe?(listener: () => void): ClientDisposer;
+  };
 }
 
 export interface ClientLocaleService {
@@ -147,19 +84,15 @@ export interface ClientLocaleService {
   bind(namespace: string): TranslateFn;
 }
 
-export interface ClientSlotsService {
-  inject(slotName: string, register: () => ClientDisposer | void): ClientDisposer | void;
-  register(spec: ToolViewSlotSpec, component: ComponentType<ToolViewSlotProps>): ClientDisposer;
-}
-
 export interface ClientUiWorkspaceService {
   openSession?(sessionId: string): void;
 }
 
 export interface ClientContext {
-  readonly slots: ClientSlotsService;
   readonly locale: ClientLocaleService;
   readonly sessions: ClientSessionsService;
   readonly uiWorkspace?: ClientUiWorkspaceService;
+  readonly uiSession?: ClientUiSessionService;
+  get?(service: string): unknown;
   effect(run: () => ClientDisposer | void, label?: string): ClientDisposer;
 }

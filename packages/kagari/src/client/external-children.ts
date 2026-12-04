@@ -4,26 +4,42 @@
  * @module client/external-children
  */
 
-import type { ClientContext, ClientDisposer, TranslateFn } from "./types.ts";
+import type {
+  ClientContext,
+  ClientDisposer,
+  ClientUiSessionService,
+  ClientUiWorkspaceService,
+  TranslateFn,
+} from "./types.ts";
 
 export type ExternalChildState = "running" | "idle" | "unknown";
+
+const BADGE_ATTR = "data-kagari-child-state";
+
+function resolveUiSession(context: ClientContext): ClientUiSessionService | undefined {
+  return context.uiSession ?? (context.get?.("uiSession") as ClientUiSessionService | undefined);
+}
+
+function resolveUiWorkspace(context: ClientContext): ClientUiWorkspaceService | undefined {
+  return (
+    context.uiWorkspace ?? (context.get?.("uiWorkspace") as ClientUiWorkspaceService | undefined)
+  );
+}
 
 /**
  * Whether an external child is running right now, or `unknown`.
  *
- * The Host already computes this for every catalog row — `activity` reads
- * `running` from the child Session's summary — and then discards it for
- * `mode: "external"` at render time, so an AgentPort child at work looks
- * exactly like one that finished. `byId` is that same summary map, read
- * directly here.
- *
- * A child whose Session the client has not listed answers `unknown` and
- * gets no badge: a wrong "running" is worse than a missing one. The
- * lifecycle bus (`subagent/start`, `subagent/end`) is no help — it is
- * in-process and never reaches the session log the client reads.
+ * Mirrors upstream `SubagentHeaderLineage`: check the live `uiSession.sessionStatus`
+ * map first (fed directly by `api-session/status` for all Sessions, including
+ * subagents excluded from `sessions.list` when `includeSubagents: false`), then
+ * fall back to `sessions.list.byId[childId]?.running`.
  */
 export function externalChildRunning(context: ClientContext, childId: string): ExternalChildState {
   try {
+    const liveStatus = resolveUiSession(context)?.sessionStatus?.getSnapshot?.()?.get(childId);
+    if (typeof liveStatus?.running === "boolean") {
+      return liveStatus.running ? "running" : "idle";
+    }
     const summary = (context.sessions?.list?.getSnapshot?.()?.byId ?? {})[childId];
     if (summary === undefined) return "unknown";
     return summary.running === true ? "running" : "idle";
@@ -35,11 +51,9 @@ export function externalChildRunning(context: ClientContext, childId: string): E
 /**
  * Badge the running external children in the Host's subagent list.
  *
- * A MutationObserver, because the list is a portal the Host mounts and
- * unmounts: there is no stable element to hook and no event to subscribe
- * to. Rows are matched to catalog entries by `aria-label`, which the Host
- * builds from the label and the child name, so the same row keeps its
- * badge across re-renders and nothing else on the page is touched.
+ * Watches both DOM mutations (the list is a mounted portal) and live status
+ * stores (`uiSession.sessionStatus` + `sessions.list`) so badges appear and
+ * disappear dynamically as external children start and settle.
  */
 export function installExternalChildStates(
   doc: Document,
@@ -47,16 +61,31 @@ export function installExternalChildStates(
   t: TranslateFn,
 ): ClientDisposer {
   if (typeof doc?.querySelectorAll !== "function") return () => {};
-  const painted = new WeakSet<Element>();
   const reported = new Set<string>();
+
+  function syncBadge(row: Element, running: boolean): void {
+    const existing = row.querySelector?.(`[${BADGE_ATTR}]`) ?? null;
+    if (!running) {
+      existing?.remove?.();
+      return;
+    }
+    const text = `● ${t("running")}`;
+    if (existing !== null) {
+      if (existing.textContent !== text) existing.textContent = text;
+      return;
+    }
+    const badge = doc.createElement("span");
+    badge.setAttribute(BADGE_ATTR, "running");
+    badge.textContent = text;
+    row.appendChild(badge);
+  }
 
   function paint(): void {
     const rows = doc.querySelectorAll('[data-subagent-panel] [role="treeitem"]');
+    const projections = context.sessions?.list?.getSnapshot?.()?.projectionsBySession ?? {};
     for (const row of rows) {
-      if (painted.has(row)) continue;
       const label = row.getAttribute("aria-label") ?? "";
       if (label === "") continue;
-      const projections = context.sessions?.list?.getSnapshot?.()?.projectionsBySession ?? {};
       for (const projection of Object.values(projections)) {
         const entry = (projection?.values?.subagentCatalog ?? []).find(
           (candidate) =>
@@ -66,12 +95,10 @@ export function installExternalChildStates(
             (candidate.name === undefined || label.includes(candidate.name)),
         );
         if (entry === undefined) continue;
-        painted.add(row);
         const state = externalChildRunning(context, entry.id);
         if (state !== "running") {
-          // 中文：client 还没列到这个子会话时只留一条 debug，方便一次问清
-          // 「是没加载，还是宿主没给数据」，不污染控制台。
-          if (!reported.has(entry.id)) {
+          syncBadge(row, false);
+          if (state === "unknown" && !reported.has(entry.id)) {
             reported.add(entry.id);
             console.debug(
               `kagari child state: ${entry.id} (${entry.label ?? ""}) is ${state}; no badge`,
@@ -79,10 +106,7 @@ export function installExternalChildStates(
           }
           break;
         }
-        const badge = doc.createElement("span");
-        badge.setAttribute("data-kagari-child-state", "running");
-        badge.textContent = `● ${t("running")}`;
-        row.appendChild(badge);
+        syncBadge(row, true);
         break;
       }
     }
@@ -106,8 +130,14 @@ export function installExternalChildStates(
 
   const observer = new MutationObserver(schedule);
   observer.observe(doc.body, { childList: true, subtree: true });
+  const disposeStatus = resolveUiSession(context)?.sessionStatus?.subscribe?.(schedule);
+  const disposeList = context.sessions?.list?.subscribe?.(schedule);
   schedule();
-  return () => observer.disconnect();
+  return () => {
+    observer.disconnect();
+    disposeStatus?.();
+    disposeList?.();
+  };
 }
 
 /**
@@ -140,7 +170,7 @@ export function installExternalChildLinks(doc: Document, context: ClientContext)
           if (entry.name !== undefined && !label.includes(entry.name)) continue;
           event.preventDefault();
           event.stopPropagation();
-          context.uiWorkspace?.openSession?.(entry.id);
+          resolveUiWorkspace(context)?.openSession?.(entry.id);
           return;
         }
       }

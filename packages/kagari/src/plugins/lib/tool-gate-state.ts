@@ -174,7 +174,11 @@ export function mcpGroupOf(toolName: string): { readonly id: string; readonly su
       };
     }
   }
-  if (toolName === "list_mcp_resources" || toolName === "read_mcp_resource") {
+  if (
+    toolName === "list_mcp_resources" ||
+    toolName === "list_mcp_resource_templates" ||
+    toolName === "read_mcp_resource"
+  ) {
     return {
       id: "mcp:resources",
       summary: "MCP resource listing and reading",

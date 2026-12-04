@@ -145,6 +145,18 @@ importers:
 
   packages/kagari:
     dependencies:
+      '@deepseek-ai/dsh-api-session-controller':
+        specifier: '>=0.2.2-rc.5 <0.2.3'
+        version: 0.2.2-rc.5(7d3b652d2147db1625b7d5d7149b7059)
+      '@deepseek-ai/dsh-client-locale':
+        specifier: '>=0.2.2-rc.5 <0.2.3'
+        version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
+      '@deepseek-ai/dsh-client-ui-session':
+        specifier: '>=0.2.2-rc.5 <0.2.3'
+        version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
+      '@deepseek-ai/dsh-client-ui-workspace':
+        specifier: '>=0.2.2-rc.5 <0.2.3'
+        version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       dsh-better-goal:
         specifier: ^0.4.5
         version: 0.4.5(f95e0385763276a6de8062aed66b1456)
@@ -163,7 +175,7 @@ importers:
         version: link:../agentport
       dsh-better-compact:
         specifier: ^0.4.2
-        version: 0.4.2(a998b3feff4d919b2c3c71e1716bd677)
+        version: 0.4.2(d8c39b3ba4d722edb5eaaed761334c5b)
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -747,6 +759,11 @@ packages:
 
   '@deepseek-ai/dsh-client-file-upload@0.2.2-rc.5':
     resolution: {integrity: sha512-hUk7u45A7QQ4e10jYznuqgqkra9yC3THowhJKRK0NRAQG+lieNrqxjFKJrxQn4Lj0SMOAOhmn1cqseRpW+uc9w==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.1.0
+
+  '@deepseek-ai/dsh-client-locale@0.2.2-rc.5':
+    resolution: {integrity: sha512-4fz84aGUv2U7300PxkrKOu8lBKDlF88dan2icBtUcmDCIGrUL2UKGjDZYHv5gSQLNGvCjlecDcPPJ6IcPYeObQ==}
     peerDependencies:
       '@deepseek-ai/cordis': ~4.1.0
 
@@ -3928,6 +3945,11 @@ snapshots:
       '@deepseek-ai/dsh-typert-protocol': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       zod: 4.6.6
 
+  '@deepseek-ai/dsh-client-locale@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)':
+    dependencies:
+      '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
+      '@deepseek-ai/schemastery': 3.19.0
+
   '@deepseek-ai/dsh-client-ui-conversation@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)':
     dependencies:
       '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
@@ -5278,7 +5300,7 @@ snapshots:
 
   destroy@1.2.0: {}
 
-  dsh-better-compact@0.4.2(a998b3feff4d919b2c3c71e1716bd677):
+  dsh-better-compact@0.4.2(d8c39b3ba4d722edb5eaaed761334c5b):
     dependencies:
       '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
       '@deepseek-ai/dsh-agent': 0.2.2-rc.5(0ed64d44925d0c713f38f0da8dc986ac)
@@ -5291,7 +5313,6 @@ snapshots:
       '@deepseek-ai/schemastery': 3.19.0
       react: 18.3.1
     optionalDependencies:
-      '@deepseek-ai/dsh-client-connection': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))
       '@deepseek-ai/dsh-host-webserver': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-session-projection': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-session@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))
       '@deepseek-ai/dsh-session-query': 0.2.2-rc.5(eb1ecec3c913fa78978c3cf5fc413026)

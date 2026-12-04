@@ -36,12 +36,16 @@ function clickComposerSend(input: Element): void {
   const card = input.closest("[data-composer-card]");
   if (card === null) return;
   const buttons = card.querySelectorAll("button");
-  const button = buttons[buttons.length - 1];
-  if (button === undefined || button.disabled) return;
-  if (button.hasAttribute("aria-haspopup")) return;
-  // The Stop control is the only primary action drawn with a square glyph.
-  if (button.querySelector("svg rect") !== null) return;
-  button.click();
+  for (let i = buttons.length - 1; i >= 0; i--) {
+    const button = buttons[i];
+    if (button === undefined) continue;
+    if (button.hidden || button.hasAttribute("aria-haspopup")) continue;
+    // The Stop control is drawn with a square `<rect>` glyph — never trigger it via Cmd/Ctrl+Enter.
+    if (button.querySelector("svg rect") !== null) return;
+    if (button.disabled) return;
+    button.click();
+    return;
+  }
 }
 
 /** Whether a visible command/mention/menu surface currently owns Enter. */

@@ -29,7 +29,7 @@ import { TOOL_PLUGINS, captureToolSurface } from "./tool-surface.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "tools", "tool-surface-expect.json");
-const CLIENT = "packages/kagari/src/client/wait-row.tsx";
+const CLIENT = "packages/kagari/src/client/job-timers.ts";
 const PLUGIN_DIR = "packages/kagari/src/plugins";
 
 /** Model-visible text: prompt sections, the package description, and the docs. */
@@ -202,8 +202,8 @@ function checkClientReferences() {
   // a key naming a tool that no longer exists is dead UI, and dropping the key
   // silently loses the row's timer.
   for (const name of CLIENT_TOOL_REFERENCES) {
-    if (!text.includes(`key: "${name}"`)) {
-      problems.push(`${CLIENT}: no longer registers a tool view for "${name}"`);
+    if (!text.includes(`"${name}"`)) {
+      problems.push(`${CLIENT}: no longer handles "${name}"`);
     }
   }
   return problems;
