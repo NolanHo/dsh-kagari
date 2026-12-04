@@ -148,12 +148,17 @@ test("loads the kagari preset definition from the YAML sources", () => {
   const persona = preset.plugins.find((row) => row.id === "persona");
   assert.ok(persona, "persona row is required");
   assert.match(persona.config.prefix, /kagari/);
+  assert.match(persona.config.prefix, /open-ended time and free token budget and no deadline/);
 
   const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
   assert.ok(spawn);
   assert.match(spawn.name, /plugins\/spawn\/index\.js$/);
   assert.equal(spawn.config.maxDepth, 3);
   assert.deepEqual(spawn.config.delegation, { waitByDefault: true });
+  assert.match(
+    spawn.config.externalAppendSystemPrompt,
+    /never a reason to trade the task for an easier substitute/,
+  );
   const discipline = preset.plugins.find((row) => row.id === "kagari-discipline");
   assert.equal("config" in discipline, false, "the posture lives on the spawn row only");
 

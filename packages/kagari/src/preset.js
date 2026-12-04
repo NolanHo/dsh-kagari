@@ -97,6 +97,7 @@ export function applyDeploymentConfig(rows, config = {}) {
         "providerPreference",
         "allowNative",
         "rolesRoot",
+        "externalAppendSystemPrompt",
       ]) {
         if (config.spawn[key] !== undefined) next[key] = config.spawn[key];
       }

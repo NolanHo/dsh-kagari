@@ -184,11 +184,13 @@ function resolveProvider(ctx, route, requestedMode, policy) {
  * @param {string | undefined} label - child label.
  * @returns {object | undefined} the agentOptions envelope.
  */
-function externalAgentOptions(route, rendered, label) {
+function externalAgentOptions(route, rendered, label, baseAppendSystemPrompt) {
+  const appendParts = [baseAppendSystemPrompt, rendered.appendSystemPrompt].filter(
+    (part) => typeof part === "string" && part.trim() !== "",
+  );
+  const appendSystemPrompt = appendParts.length === 0 ? undefined : appendParts.join("\n\n");
   const agentport = {
-    ...(rendered.appendSystemPrompt === undefined
-      ? {}
-      : { appendSystemPrompt: rendered.appendSystemPrompt }),
+    ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt }),
     ...(route.harness === undefined ? {} : { harness: route.harness }),
     ...(label === undefined ? {} : { label }),
     model: route.model,
@@ -386,6 +388,7 @@ export function apply(ctx, config = {}) {
     throw new Error('kagari-spawn: "delegation" must be an object');
   }
   if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault);
+  const externalAppendSystemPrompt = defaultFor("externalAppendSystemPrompt");
 
   ctx.tools.register({
     name: "subagent",
@@ -683,7 +686,7 @@ export function apply(ctx, config = {}) {
       const selectedMaxDepth =
         role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
       const agentOptions = external
-        ? externalAgentOptions(route, rendered, childName)
+        ? externalAgentOptions(route, rendered, childName, externalAppendSystemPrompt)
         : {
             provider: route.provider,
             model: route.model,

@@ -17,9 +17,16 @@ export const name = "kagari-goal-prompt";
 // JSON-encoded on a single line, so it cannot introduce a line start.
 const ROUND_LINE = /^Round: \d+\/(?:\d+|unlimited)\r?\n(?:\r?\n)?/m;
 
-/** Drop the round line from one goal-round prompt; anything else is untouched. */
-function withoutRoundLine(text) {
-  return text.replace(ROUND_LINE, "");
+// 中文：在剥离 `Round: N/M` 的位置放入一行近因锚点，防止长程 goal 多轮迭代或压缩后
+// 模型因连续失败/负面反馈退而求其次；同时把上游 driver 中的 `wait_subagent` 纠偏为
+// kagari 真实工具名 `wait_agent`。
+const PERSISTENCE_ANCHOR =
+  "Budget: open-ended time and free tokens, no deadline — failure and negative feedback are expected data in exploratory work; never trade the objective for an easier substitute, and stop to ask your superior only on a clear divergence or external blocker.\n\n";
+
+/** Rewrite one goal-round prompt: swap the round budget line for the persistence anchor and align tool naming. */
+function rewriteGoalPrompt(text) {
+  const replaced = text.replace(ROUND_LINE, PERSISTENCE_ANCHOR);
+  return replaced.replaceAll(/\bwait_subagent\b/gu, "wait_agent");
 }
 
 export function apply(ctx) {
@@ -33,7 +40,7 @@ export function apply(ctx) {
           if (message.source?.kind !== "goal") return message;
           const [block] = message.content;
           if (message.content.length !== 1 || block?.type !== "text") return message;
-          const text = withoutRoundLine(block.text);
+          const text = rewriteGoalPrompt(block.text);
           if (text === block.text) return message;
           changed = true;
           return { ...message, content: [{ ...block, text }] };

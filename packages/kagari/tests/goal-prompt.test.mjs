@@ -38,9 +38,23 @@ test("strips the round line from an admitted goal continuation", async () => {
   const text = out.messages[0].content[0].text;
   assert.equal(text.includes("Round:"), false, "the budget line is gone");
   assert.match(text, /Objective: "Ship it"/);
+  assert.match(text, /open-ended time and free tokens, no deadline/);
   assert.match(text, /Continue working\./);
   assert.equal(out.messages[0].id, "goal-1", "the driver still matches the message id");
   assert.equal(out.messages[0].source.round, 1, "the source keeps its round for the driver");
+});
+
+test("normalizes upstream wait_subagent wording to kagari's wait_agent", async () => {
+  const h = harness();
+  const prompt =
+    '<goal_round>\nObjective: "Ship it"\nRound: 2/1024\n\nUse job_output or wait_subagent.\n</goal_round>';
+  const out = await h.fire("agent/pre-step", {}, async () => ({
+    kind: "enter",
+    messages: [goalMessage(prompt)],
+  }));
+  const text = out.messages[0].content[0].text;
+  assert.equal(text.includes("wait_subagent"), false);
+  assert.match(text, /\bwait_agent\b/);
 });
 
 test("leaves runtime context and other messages untouched", async () => {

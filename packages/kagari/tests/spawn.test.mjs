@@ -252,6 +252,9 @@ function harness(options = {}) {
       : { providerPreference: options.providerPreference }),
     ...(options.allowNative === undefined ? {} : { allowNative: options.allowNative }),
     ...(options.delegation === undefined ? {} : { delegation: options.delegation }),
+    ...(options.externalAppendSystemPrompt === undefined
+      ? {}
+      : { externalAppendSystemPrompt: options.externalAppendSystemPrompt }),
   });
   return {
     tools,
@@ -1193,4 +1196,36 @@ test("inherits the calling parent provider and model when no default route is co
   assert.equal(out.model, "deepseek-reasoner");
   assert.equal(out.reasoningEffort, "high");
   assert.equal(out.external, false);
+});
+
+test("propagates externalAppendSystemPrompt to external AgentPort children (role-less and role-backed)", async () => {
+  const philosophy = "Exploratory work fails before it succeeds; open-ended budget.";
+  const h = harness({
+    externalAppendSystemPrompt: philosophy,
+    roles: {
+      reviewer: { prompt: "Role rules", channel: "appendSystem" },
+    },
+  });
+
+  // Role-less external child still receives the philosophy.
+  await h.tools
+    .get("subagent")
+    .execute({ prompt: "task", provider: "agentport:codex", model: "gpt-6.1-sol" }, exec());
+  assert.equal(h.getActivation().request.agentOptions.agentport.appendSystemPrompt, philosophy);
+
+  // Role-backed external child receives philosophy + role prompt cleanly joined.
+  await h.tools
+    .get("subagent")
+    .execute(
+      { role: "reviewer", prompt: "task", provider: "agentport:codex", model: "gpt-6.1-sol" },
+      exec(),
+    );
+  assert.equal(
+    h.getActivation().request.agentOptions.agentport.appendSystemPrompt,
+    `${philosophy}\n\nRole rules`,
+  );
+
+  // Native children inherit kagari:constitution directly and do not get externalAppendSystemPrompt.
+  await h.tools.get("subagent").execute({ prompt: "task" }, exec());
+  assert.equal("appendSystemPrompt" in h.getActivation().request, false);
 });
