@@ -49,6 +49,7 @@ if (changed.size === 0) {
 const manifests = workspaceManifests(ROOT).map(({ dir, manifest }) => ({
   dir: relative(ROOT, dir),
   name: manifest.name,
+  hasBuild: Boolean(manifest.scripts?.build),
   hasTest: Boolean(manifest.scripts?.test),
   hasTypecheck: Boolean(manifest.scripts?.typecheck),
 }));
@@ -79,11 +80,13 @@ runOrExit("pnpm", ["lint"]);
 runOrExit("pnpm", ["fmt:check"]);
 
 if (runAllTests) {
+  runOrExit("pnpm", ["build"]);
   runOrExit("pnpm", ["test"]);
   runOrExit("pnpm", ["typecheck"]);
 } else {
   for (const name of affected) {
     const pkg = manifests.find((item) => item.name === name);
+    if (pkg?.hasBuild) runOrExit("pnpm", ["--filter", name, "build"]);
     if (pkg?.hasTest) runOrExit("pnpm", ["--filter", name, "test"]);
     if (pkg?.hasTypecheck) runOrExit("pnpm", ["--filter", name, "typecheck"]);
   }

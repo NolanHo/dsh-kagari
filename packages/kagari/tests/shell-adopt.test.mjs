@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/shell-adopt/index.js";
+import { apply } from "../lib/plugins/shell-adopt/index.js";
 
 /** A job registry that records what the adoption pass registered. */
 function jobs() {
@@ -241,7 +241,7 @@ test("an adopted run is addressable from job_input by its job id", async () => {
   });
   const h = harness({ service, registry });
   await h.step({ id: "agent-1" });
-  const { runOf } = await import("../presets/kagari/plugins/lib/pty-runs.js");
+  const { runOf } = await import("../lib/plugins/lib/pty-runs.js");
   assert.deepEqual(runOf("job-1", registry), { runId: "run-pty-1", host: "mint" });
 });
 
@@ -282,7 +282,7 @@ test("adopted live run polls stdout and stderr concurrently", async () => {
 
 test("ephemeral mnemon-* and goal-review children skip shell adoption RPCs", async () => {
   const { markReviewChild, clearReviewChild } =
-    await import("../presets/kagari/plugins/lib/review-children.js");
+    await import("../lib/plugins/lib/review-children.js");
   const registry = jobs();
   const service = hosts({ rows: [] });
   const h = harness({ service, registry });

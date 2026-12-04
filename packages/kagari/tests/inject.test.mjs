@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const PLUGINS = join(dirname(fileURLToPath(import.meta.url)), "..", "presets", "kagari", "plugins");
+const PLUGINS = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "plugins");
 
 /** Context members that are not services and need no declaration. */
 const CONTEXT_MEMBERS = new Set([
@@ -45,10 +45,11 @@ const CONTEXT_MEMBERS = new Set([
   "provide",
 ]);
 
-/** Service names a plugin body reads as `ctx.<name>`. */
+/** Service names a plugin body reads as `ctx.<name>` (comments stripped). */
 function usedServices(source) {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const used = new Set();
-  for (const match of source.matchAll(/\bctx\.([a-zA-Z][a-zA-Z0-9_]*)/g)) {
+  for (const match of stripped.matchAll(/\bctx\.([a-zA-Z][a-zA-Z0-9_]*)/g)) {
     if (!CONTEXT_MEMBERS.has(match[1])) used.add(match[1]);
   }
   return used;
@@ -64,16 +65,16 @@ function declaredServices(source) {
 test("every plugin declares each service it reads from ctx", () => {
   const problems = [];
   for (const entry of readdirSync(PLUGINS, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    let source;
-    try {
-      source = readFileSync(join(PLUGINS, entry.name, "index.js"), "utf8");
-    } catch {
-      continue;
+    if (!entry.isDirectory() || entry.name === "lib") continue;
+    const dir = join(PLUGINS, entry.name);
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith(".ts")) continue;
+      const source = readFileSync(join(dir, file), "utf8");
+      if (!/export\s+(?:async\s+)?function\s+apply\b/.test(source)) continue;
+      const declared = declaredServices(source);
+      const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
+      if (missing.length > 0) problems.push(`${entry.name}/${file}: ${missing.join(", ")}`);
     }
-    const declared = declaredServices(source);
-    const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
-    if (missing.length > 0) problems.push(`${entry.name}: ${missing.join(", ")}`);
   }
   assert.deepEqual(
     problems,

@@ -37,13 +37,13 @@ kagari 在同一个 `ctx.subagents` seam 上注册自己的模型面工具，名
 
 ## 改名映射
 
-| 旧              | 新                | 落点                                                                             |
-| --------------- | ----------------- | -------------------------------------------------------------------------------- |
-| `spawn`         | `subagent`        | `packages/kagari/presets/kagari/plugins/spawn/index.js` 注册名与模型可见错误前缀 |
-| `list`          | `list_agents`     | `packages/kagari/presets/kagari/plugins/control/index.js` 注册名                 |
-| `interrupt`     | `interrupt_agent` | `packages/kagari/presets/kagari/plugins/spawn/index.js` 注册名                   |
-| `send_message`  | 不变              | —                                                                                |
-| `subagent_read` | 不变              | 宿主无对应物，保留自有名词                                                       |
+| 旧              | 新                | 落点                                                                  |
+| --------------- | ----------------- | --------------------------------------------------------------------- |
+| `spawn`         | `subagent`        | `packages/kagari/src/plugins/spawn/index.ts` 注册名与模型可见错误前缀 |
+| `list`          | `list_agents`     | `packages/kagari/src/plugins/control/index.ts` 注册名                 |
+| `interrupt`     | `interrupt_agent` | `packages/kagari/src/plugins/spawn/index.ts` 注册名                   |
+| `send_message`  | 不变              | —                                                                     |
+| `subagent_read` | 不变              | 宿主无对应物，保留自有名词                                            |
 
 ## 验收
 

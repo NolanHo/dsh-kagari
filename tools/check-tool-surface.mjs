@@ -29,8 +29,8 @@ import { TOOL_PLUGINS, captureToolSurface } from "./tool-surface.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "tools", "tool-surface-expect.json");
-const CLIENT = "packages/kagari/client.js";
-const PLUGIN_DIR = "packages/kagari/presets/kagari/plugins";
+const CLIENT = "packages/kagari/src/client/wait-row.tsx";
+const PLUGIN_DIR = "packages/kagari/src/plugins";
 
 /** Model-visible text: prompt sections, the package description, and the docs. */
 const PROMPT_SOURCES = [
@@ -80,7 +80,13 @@ const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/gu
  */
 function stripComments(relative, text) {
   let prefixes;
-  if (relative.endsWith(".js") || relative.endsWith(".mjs")) prefixes = ["//", "*", "/*"];
+  if (
+    relative.endsWith(".js") ||
+    relative.endsWith(".mjs") ||
+    relative.endsWith(".ts") ||
+    relative.endsWith(".tsx")
+  )
+    prefixes = ["//", "*", "/*"];
   else if (relative.endsWith(".yml") || relative.endsWith(".yaml")) prefixes = ["#"];
   else return text;
   return text
@@ -135,7 +141,12 @@ function walkScripts(dir) {
   for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
     const child = `${dir}/${entry.name}`;
     if (entry.isDirectory()) found.push(...walkScripts(child));
-    else if (entry.name.endsWith(".js")) found.push(child);
+    else if (
+      entry.name.endsWith(".js") ||
+      entry.name.endsWith(".ts") ||
+      entry.name.endsWith(".tsx")
+    )
+      found.push(child);
   }
   return found;
 }
@@ -155,9 +166,10 @@ function checkRetiredNames(captured) {
     // In a source file only the string literals are model-visible; a bare
     // `spawn(...)` there is an ordinary JavaScript call. Docs are prose, so the
     // whole file is scanned.
-    const spans = relative.endsWith(".js")
-      ? [...text.matchAll(STRING_LITERAL)].map((match) => match[0])
-      : [text];
+    const spans =
+      relative.endsWith(".js") || relative.endsWith(".ts") || relative.endsWith(".tsx")
+        ? [...text.matchAll(STRING_LITERAL)].map((match) => match[0])
+        : [text];
     for (const span of spans) {
       const match = RETIRED_REFERENCE.exec(span);
       if (match === null) continue;
@@ -210,7 +222,7 @@ function checkPluginCoverage(captured) {
   const mounted = new Set(TOOL_PLUGINS);
   for (const entry of readdirSync(join(ROOT, PLUGIN_DIR), { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    const source = join(ROOT, PLUGIN_DIR, entry.name, "index.js");
+    const source = join(ROOT, PLUGIN_DIR, entry.name, "index.ts");
     let text;
     try {
       text = readFileSync(source, "utf8");
@@ -250,7 +262,7 @@ function checkErrorPrefixes() {
       const child = `${dir}/${entry.name}`;
       if (entry.isDirectory()) walk(child);
       else if (
-        entry.name.endsWith(".js") &&
+        (entry.name.endsWith(".js") || entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) &&
         retiredPrefix.test(stripComments(child, readFileSync(join(ROOT, child), "utf8")))
       ) {
         problems.push(`${child}: an error or log prefix still starts with a retired tool name`);

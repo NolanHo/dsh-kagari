@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/thrash-guard/index.js";
+import { apply } from "../lib/plugins/thrash-guard/index.js";
 
 function makeHarness(config = {}) {
   const listeners = new Map();

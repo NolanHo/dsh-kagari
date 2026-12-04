@@ -180,14 +180,12 @@ function derive() {
   });
   for (const file of sourceFiles) collectSourceSurface(file, surface, clientEntries);
 
-  // The kagari preset keeps its plugins outside `src/`; scan them too.
+  // Preserve support for any preset-local sources if present.
   for (const file of walk(join(ROOT, "packages", "kagari", "presets"), (path) =>
     SOURCE_EXTENSIONS.has(path.slice(path.lastIndexOf("."))),
   )) {
     collectSourceSurface(file, surface, clientEntries);
   }
-  const kagariClient = join(ROOT, "packages", "kagari", "client.js");
-  if (existsSync(kagariClient)) collectSourceSurface(kagariClient, surface, clientEntries);
 
   return {
     hostPackages: [...surface.hostPackages].sort(),

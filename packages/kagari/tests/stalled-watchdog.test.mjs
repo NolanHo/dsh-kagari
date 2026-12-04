@@ -11,8 +11,8 @@
  */
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { markChildChecked } from "../presets/kagari/plugins/lib/child-progress.js";
-import { apply, inject, name } from "../presets/kagari/plugins/watchdog/stalled.js";
+import { markChildChecked } from "../lib/plugins/lib/child-progress.js";
+import { apply, inject, name } from "../lib/plugins/watchdog/stalled.js";
 
 const NOW = 1_000_000_000;
 const REMIND_MS = 600_000;

@@ -6,7 +6,7 @@ import {
   jobTimingNote,
   name,
   resolveTimeout,
-} from "../presets/kagari/plugins/jobs/index.js";
+} from "../lib/plugins/jobs/index.js";
 
 function createHarness(config = {}) {
   const tools = new Map();

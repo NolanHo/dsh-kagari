@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/control/index.js";
-import { childStatus } from "../presets/kagari/plugins/lib/subagents.js";
-import { isRunning } from "../presets/kagari/plugins/turn-guard/index.js";
+import { apply } from "../lib/plugins/control/index.js";
+import { childStatus } from "../lib/plugins/lib/subagents.js";
+import { isRunning } from "../lib/plugins/turn-guard/index.js";
 
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });

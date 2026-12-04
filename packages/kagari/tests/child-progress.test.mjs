@@ -6,7 +6,7 @@ import {
   lastChildCheckedAt,
   liveChildProgress,
   markChildChecked,
-} from "../presets/kagari/plugins/lib/child-progress.js";
+} from "../lib/plugins/lib/child-progress.js";
 
 function makeRig() {
   const scopeSym = Symbol("dsh.scope");

@@ -113,7 +113,7 @@ flowchart TB
 
 ## 宪法层
 
-preset 注入唯一一条政策与调度纪律 section（`kagari:constitution`，`order: 1`，常量定义在 `presets/kagari/plugins/lib/sections.js`），并在组装阶段自动剥离 DSH 通用的 `harness:identity` 句；架构约束、单归属表与防腐败门禁见 [PROMPT_ARCHITECTURE.md](./PROMPT_ARCHITECTURE.md)。
+preset 注入唯一一条政策与调度纪律 section（`kagari:constitution`，`order: 1`，常量定义在 `src/plugins/lib/sections.ts`），并在组装阶段自动剥离 DSH 通用的 `harness:identity` 句；架构约束、单归属表与防腐败门禁见 [PROMPT_ARCHITECTURE.md](./PROMPT_ARCHITECTURE.md)。
 
 | 段                 | section name          | 职责                                                                                                                                                                                                       |
 | ------------------ | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -121,7 +121,7 @@ preset 注入唯一一条政策与调度纪律 section（`kagari:constitution`�
 
 每一节内部的小节清单以插件正文为准，`tests/constitution.test.mjs` 的锚点表逐个守住它们。
 
-宪法按**显式四类运行时拓扑**（`presets/kagari/plugins/lib/tier.js`）裁剪：`root`（L0）、`coordinator`（L1，角色或参数显式声明）、`worker`（L2，子代理默认，隐藏 `subagent` 并通过 `PARALLEL_SUGGESTION:` 向上提议并行）、`sidecar:inspector`（只读监察型 Sidecar，如 `kagari-goal-review`，复用 L0 前缀保 KV-Cache）与 `sidecar:infra`（基础设施型 Sidecar，如 `dsh-mnemon`，自动剥离宪法与 `persona-prefix`）。
+宪法按**显式四类运行时拓扑**（`src/plugins/lib/tier.ts`）裁剪：`root`（L0）、`coordinator`（L1，角色或参数显式声明）、`worker`（L2，子代理默认，隐藏 `subagent` 并通过 `PARALLEL_SUGGESTION:` 向上提议并行）、`sidecar:inspector`（只读监察型 Sidecar，如 `kagari-goal-review`，复用 L0 前缀保 KV-Cache）与 `sidecar:infra`（基础设施型 Sidecar，如 `dsh-mnemon`，自动剥离宪法与 `persona-prefix`）。
 
 外部 AgentPort 子代理（`codex` / `omp` / `claude`）遵循**能走 system 就走 system（`appendSystemPrompt`）、不支持则自动降级拼到 user prompt 顶部**的规则，无论角色配置 `system`、`appendSystem` 还是 `user` 均完整送达、绝不静默丢弃；模型族默认 harness 由 `modelHarnessDefaults`（如 `deepseek-*` → native、`gpt-*` → `agentport:codex`）与 `modelRoutes` 共同决定。
 

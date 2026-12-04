@@ -6,14 +6,14 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { constitutionText } from "../presets/kagari/plugins/constitution/index.js";
+import { constitutionText } from "../lib/plugins/constitution/index.js";
 import {
   apply,
   listSkills,
   readSkill,
   skillsDir,
   splitFrontmatter,
-} from "../presets/kagari/plugins/skills/index.js";
+} from "../lib/plugins/skills/index.js";
 
 const rolesDir = fileURLToPath(new URL("../presets/kagari/roles/", import.meta.url));
 

@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  foldActivity,
-  newestAgentPortActivity,
-  usageBrief,
-} from "../presets/kagari/plugins/lib/activity.js";
-import { briefAudit } from "../presets/kagari/plugins/lib/brief.js";
+import { foldActivity, newestAgentPortActivity, usageBrief } from "../lib/plugins/lib/activity.js";
+import { briefAudit } from "../lib/plugins/lib/brief.js";
 
 test("folds activity, context usage, and the first user brief", () => {
   const brief = [

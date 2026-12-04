@@ -42,8 +42,8 @@ check:
     pnpm peers check
     pnpm lint
     pnpm fmt:check
-    pnpm test
     pnpm build
+    pnpm test
     node tools/check-repo.mjs
     pnpm typecheck
 

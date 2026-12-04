@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply, buildGuardNotice, isRunning } from "../presets/kagari/plugins/turn-guard/index.js";
+import { apply, buildGuardNotice, isRunning } from "../lib/plugins/turn-guard/index.js";
 import {
   recordChildStarted,
   recordJobStarted,
   recordJobWaitTimedOut,
   recordWaitTimedOut,
-} from "../presets/kagari/plugins/lib/turn-wait-state.js";
+} from "../lib/plugins/lib/turn-wait-state.js";
 
 const parent = { id: "parent-1" };
 
@@ -366,7 +366,7 @@ test("guards in-flight background jobs symmetrically and ignores mnemon-* backgr
 });
 
 test("turn-guard ignores unexecuted held admission jobs (native held flag and fallback registry)", async () => {
-  const { markHeldJob, clearHeldJob } = await import("../presets/kagari/plugins/lib/held-jobs.js");
+  const { markHeldJob, clearHeldJob } = await import("../lib/plugins/lib/held-jobs.js");
   const listeners = new Map();
   const steered = [];
   const now = Date.now();

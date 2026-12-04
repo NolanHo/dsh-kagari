@@ -6,7 +6,7 @@ import {
   name,
   teamContextText,
   withTeamContext,
-} from "../presets/kagari/plugins/team-compaction/index.js";
+} from "../lib/plugins/team-compaction/index.js";
 
 const agent = { id: "root-1" };
 const input = {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/goal-prompt/index.js";
+import { apply } from "../lib/plugins/goal-prompt/index.js";
 
 function harness() {
   const handlers = new Map();

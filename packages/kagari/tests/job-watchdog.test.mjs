@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { mock } from "node:test";
-import { apply, inject } from "../presets/kagari/plugins/job-watchdog/index.js";
+import { apply, inject } from "../lib/plugins/job-watchdog/index.js";
 
 const NOW = 1_000_000_000;
 

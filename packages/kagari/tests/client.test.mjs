@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
-const CLIENT = new URL("../client.js", import.meta.url);
+const CLIENT = new URL("../lib/client.js", import.meta.url);
 const MANIFEST = new URL("../package.json", import.meta.url);
 
 /** Minimal React surface needed to inspect the wait row's render tree. */
@@ -369,9 +369,9 @@ function fakeJobRow({ header = true, wait = true, match, timeout } = {}) {
 
 test("declares the KAGARI browser plugin in the package manifest", async () => {
   const manifest = JSON.parse(await readFile(MANIFEST, "utf8"));
-  assert.equal(manifest.exports["./client"], "./client.js");
+  assert.equal(manifest.exports["./client"], "./lib/client.js");
   assert.equal(manifest.dsh.client.platform, "web");
-  assert.ok(manifest.files.includes("client.js"));
+  assert.ok(manifest.files.includes("lib"));
 });
 
 test("registers the wait view under the Host's own, shadowing its entry", async () => {

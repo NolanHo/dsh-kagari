@@ -1,6 +1,6 @@
 # 工单视图的隔离复现
 
-证据：`orders-view.png`，由本目录的 `index.html` 在 headless Chromium 里渲染得到，加载的是仓库里的 `packages/kagari/client.js` 本体（不是副本）。
+证据：`orders-view.png`，由本目录的 `index.html` 在 headless Chromium 里渲染得到，加载的是仓库里的 `packages/kagari/src/client/index.tsx` 本体（不是副本）。
 
 复现步骤：
 

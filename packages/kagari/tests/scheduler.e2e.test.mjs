@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply as applyAgentWait } from "../presets/kagari/plugins/agent-wait/index.js";
-import { apply as applySpawn } from "../presets/kagari/plugins/spawn/index.js";
+import { apply as applyAgentWait } from "../lib/plugins/agent-wait/index.js";
+import { apply as applySpawn } from "../lib/plugins/spawn/index.js";
 
 const parent = { id: "parent-1" };
 const childId = "child-1";

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apply, resolveInterpreter } from "../presets/kagari/plugins/bash/index.js";
+import { apply, resolveInterpreter } from "../lib/plugins/bash/index.js";
 
 const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
 const exec = (overrides = {}) => ({

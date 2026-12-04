@@ -10,7 +10,7 @@ import {
   apply,
   listOfficeSkills,
   routerBody,
-} from "../presets/kagari/plugins/office-skills/index.js";
+} from "../lib/plugins/office-skills/index.js";
 
 /** Write one asset directory with the given frontmatter description and body. */
 async function asset(root, name, { description, body }) {
