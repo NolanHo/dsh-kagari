@@ -364,3 +364,51 @@ test("guards in-flight background jobs symmetrically and ignores mnemon-* backgr
   await stop(3);
   assert.equal(steered.length, 1);
 });
+
+test("turn-guard ignores unexecuted held admission jobs (native held flag and fallback registry)", async () => {
+  const { markHeldJob, clearHeldJob } = await import("../presets/kagari/plugins/lib/held-jobs.js");
+  const listeners = new Map();
+  const steered = [];
+  const now = Date.now();
+  const parent = {
+    id: "parent-held",
+    steer(message) {
+      steered.push(message);
+    },
+  };
+  let jobs = [
+    {
+      id: "job-native-held",
+      kind: "bash",
+      label: "rm -r build",
+      status: "running",
+      held: true,
+      startedAt: now,
+    },
+    { id: "job-fallback-held", kind: "bash", label: "find /", status: "running", startedAt: now },
+  ];
+  const jobsService = { list: () => jobs };
+  markHeldJob(jobsService, "job-fallback-held");
+  const ctx = {
+    agents: { get: (id) => (id === parent.id ? parent : undefined) },
+    subagents: { listChildren: async () => [] },
+    get: (service) => (service === "jobs" ? jobsService : undefined),
+    on(event, fn) {
+      listeners.set(event, fn);
+      return () => listeners.delete(event);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+  };
+  apply(ctx, { graceMs: 0 });
+  await listeners.get("agent/turn-stopping")({ agent: parent, turn: 1 });
+  assert.equal(steered.length, 0, "unexecuted held jobs must not hold the turn open");
+
+  // Once released (clearHeldJob), turn-guard guards it like any other live job.
+  clearHeldJob(jobsService, "job-fallback-held");
+  await listeners.get("agent/turn-stopping")({ agent: parent, turn: 2 });
+  assert.equal(steered.length, 1, "a released job is guarded normally");
+  assert.match(steered[0].content[0].text, /job-fallback-held/);
+});

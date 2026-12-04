@@ -27,7 +27,9 @@
  * realm, and the agent-preset registry refuses to mount the whole preset.
  */
 
+import { clearHeldJob, markHeldJob } from "../lib/held-jobs.js";
 import { judgeInlineCode, judgeShellStatements, parseShellStatements } from "../lib/shell-lex.js";
+import { recordJobStarted } from "../lib/turn-wait-state.js";
 
 export const name = "kagari-admission";
 
@@ -153,7 +155,7 @@ function heldText(record) {
     `[job ${record.jobId} is held by kagari admission — not executed]`,
     `- matched rule: ${record.rule.id} ("${record.command}")`,
     `- reason: ${record.rule.reason}`,
-    `- to confirm execution: job_bypass("${record.jobId}")`,
+    `- to confirm execution: job_bypass({ job_id: "${record.jobId}", reason: "<why this must run as written>" })`,
     `- to cancel: job_kill("${record.jobId}") — or do nothing; held jobs auto-cancel after ${record.ttlMs}ms`,
   ];
   return lines.join("\n");
@@ -228,6 +230,9 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
       },
     ],
     run: (job) => {
+      // Mark before `ctx.jobs.start` emits `registered` so turn-guard never treats
+      // an unexecuted held command as a live background job.
+      markHeldJob(ctx.jobs, job.id);
       // The quiet waiter cannot be armed from inside `run`: the registry calls
       // it *before* committing the record, so a `wait` here throws
       // JOB_NOT_FOUND. That was swallowed by a bare `.catch`, which left no
@@ -241,12 +246,14 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
             proc = await ctx.shell.execute({ ...spec, signal: controller.signal });
             await proc.done;
             held.delete(job.id);
+            clearHeldJob(ctx.jobs, job.id);
             return {
               status: proc.status === "killed" ? "killed" : "completed",
               detail: statusOf(proc),
             };
           } catch (error) {
             held.delete(job.id);
+            clearHeldJob(ctx.jobs, job.id);
             return {
               status: "failed",
               detail: error instanceof Error ? error.message : String(error),
@@ -266,9 +273,11 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
         });
         if (verdict !== "bypass") {
           held.delete(job.id);
+          clearHeldJob(ctx.jobs, job.id);
           return { status: "killed", detail: verdict };
         }
         // The model released it: give the notice back before the command runs.
+        clearHeldJob(ctx.jobs, job.id);
         silence.abort();
         return await execute();
       })();
@@ -279,6 +288,7 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
           controller.abort();
           proc?.kill();
           held.delete(job.id);
+          clearHeldJob(ctx.jobs, job.id);
         },
         done,
       };
@@ -299,6 +309,7 @@ async function hold(ctx, exec, command, rule, held, ttlMs) {
     );
 
   record.jobId = jobId;
+  markHeldJob(ctx.jobs, jobId);
   held.set(jobId, record);
   return record;
 }
@@ -532,6 +543,9 @@ export function apply(ctx, config = {}) {
             };
           }
         }
+        clearHeldJob(ctx.jobs, args.job_id);
+        const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
+        recordJobStarted(agents, exec?.agent?.id, Date.now());
         record.gate.resolve("bypass");
         return { accepted: true, jobId: args.job_id, justification };
       },

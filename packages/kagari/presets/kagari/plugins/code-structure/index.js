@@ -11,6 +11,7 @@
 
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -62,7 +63,7 @@ function resolveAstGrepBinary(configured) {
   if (typeof configured === "string" && configured.trim() !== "") return configured.trim();
   const candidates = [
     process.env.KAGARI_AST_GREP_BIN,
-    "/root/.local/bin/ast-grep",
+    join(homedir(), ".local", "bin", "ast-grep"),
     "/usr/local/bin/ast-grep",
     "/opt/homebrew/bin/ast-grep",
   ].filter((v) => typeof v === "string" && v.trim() !== "");

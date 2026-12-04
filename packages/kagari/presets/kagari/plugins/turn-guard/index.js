@@ -27,6 +27,7 @@
 
 import crypto from "node:crypto";
 import { attachChildProgress, liveChildProgress } from "../lib/child-progress.js";
+import { isHeldJob } from "../lib/held-jobs.js";
 import { isMnemonAgentId, isMnemonManagedAgent } from "../lib/mnemon.js";
 import { childStatus, directChildren } from "../lib/subagents.js";
 import {
@@ -91,7 +92,12 @@ export function activeJobs(ctx, agentId) {
   try {
     const list = jobs.list(agentId);
     if (!Array.isArray(list)) return [];
-    return list.filter((job) => job?.status === "running" || job?.status === "stopping");
+    return list.filter(
+      (job) =>
+        (job?.status === "running" || job?.status === "stopping") &&
+        job?.held !== true &&
+        !isHeldJob(jobs, job?.id),
+    );
   } catch {
     return [];
   }
@@ -407,7 +413,12 @@ export function apply(ctx, config = {}) {
     });
     const jobs = typeof ctx.get === "function" ? ctx.get("jobs") : undefined;
     const offJobs = jobs?.events?.subscribe?.({ owners: "scope" }, (event) => {
-      if (event?.type === "registered" && event.job !== undefined) {
+      if (
+        event?.type === "registered" &&
+        event.job !== undefined &&
+        event.job.held !== true &&
+        !isHeldJob(jobs, event.job.id)
+      ) {
         recordJobStarted(ctx.agents, event.job.owner, event.job.startedAt ?? Date.now());
       } else if (event?.type === "settled" && typeof event.job?.id === "string") {
         for (const notify of Array.from(jobEndWaiters)) notify(event.job.id);

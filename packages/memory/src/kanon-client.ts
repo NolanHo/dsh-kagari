@@ -237,7 +237,22 @@ export class KanonClient {
     if (query === "") {
       throw new Error("kanon_search: query must be a non-empty string");
     }
-    const mode: KanonSearchMode = req.surface ?? "auto";
+    const requestedMode: KanonSearchMode = req.surface ?? "auto";
+    const normalizedPrefix =
+      req.pathPrefix?.trim().replaceAll("\\", "/").replace(/^\/+/u, "") ?? "";
+    const mode: KanonSearchMode =
+      requestedMode !== "auto"
+        ? requestedMode
+        : normalizedPrefix === "worklog" || normalizedPrefix.startsWith("worklog/")
+          ? "worklog"
+          : normalizedPrefix === "memory" || normalizedPrefix.startsWith("memory/")
+            ? "memory"
+            : normalizedPrefix === "knowledge" ||
+                normalizedPrefix.startsWith("knowledge/") ||
+                normalizedPrefix === "canon" ||
+                normalizedPrefix.startsWith("canon/")
+              ? "knowledge"
+              : "auto";
     const limit = Math.max(1, Math.min(20, Math.floor(req.limit ?? 6)));
 
     if (mode === "knowledge" || mode === "memory" || mode === "worklog") {

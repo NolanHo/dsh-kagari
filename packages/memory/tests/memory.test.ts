@@ -100,6 +100,33 @@ describe("KanonClient two-stage search", () => {
     expect(surfaces).toEqual(["knowledge"]);
     expect(res.matches).toHaveLength(2);
   });
+
+  it("infers surface from explicit pathPrefix under auto mode", async () => {
+    const surfaces: unknown[] = [];
+    const client = new KanonClient({
+      fetchImpl: stubFetch({
+        "/v1/query": (body) => {
+          surfaces.push(body?.surface);
+          return {
+            matches: [
+              {
+                path: `${String(body?.pathPrefix ?? "worklog/")}worklog.md`,
+                title: "Log",
+                score: 90,
+              },
+            ],
+          };
+        },
+      }),
+    });
+    const wl = await client.searchTwoStage({ query: "cutover", pathPrefix: "worklog/2026-12/" });
+    expect(wl.searchedSurfaces).toEqual(["worklog"]);
+    const mem = await client.searchTwoStage({ query: "cutover", pathPrefix: "memory/2026/" });
+    expect(mem.searchedSurfaces).toEqual(["memory"]);
+    const kn = await client.searchTwoStage({ query: "cutover", pathPrefix: "knowledge/ops/" });
+    expect(kn.searchedSurfaces).toEqual(["knowledge"]);
+    expect(surfaces).toEqual(["worklog", "memory", "knowledge"]);
+  });
 });
 
 describe("validateKanonWritePath", () => {
