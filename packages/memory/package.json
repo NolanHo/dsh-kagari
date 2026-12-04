@@ -28,7 +28,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "dsh-mnemon": "^0.5.59"
+    "dsh-mnemon": "0.5.59"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
