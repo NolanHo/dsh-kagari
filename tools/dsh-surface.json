@@ -137,6 +137,7 @@
     "agent/pre-step",
     "agent/status",
     "agent/turn-stopping",
+    "session/created",
     "session/event",
     "subagent/end",
     "subagent/start",
