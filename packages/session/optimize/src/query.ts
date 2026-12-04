@@ -143,12 +143,66 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
    * @returns the inherited records with excluded row classes removed.
    */
   override async listSessions(signal?: AbortSignal): Promise<SessionRecord[]> {
-    const records = await super.listSessions(signal);
+    signal?.throwIfAborted();
     const registry = this.ctx.get("workspaceRegistry");
     const archived =
       this.rowFilter.hideArchived && registry !== undefined
         ? new Set<SessionId>(registry.archivedSessionIds)
         : undefined;
+
+    // Fast path: when subagents are excluded, read only root rows directly from
+    // the SQL catalog instead of cloning and sorting 10k+ subagent records.
+    if (!this.rowFilter.includeSubagents) {
+      const persistence = this.ctx.get("sessionPersistence") as
+        | {
+            listCatalog?(options?: { includeSubagents?: boolean; signal?: AbortSignal }): Promise<
+              | readonly {
+                  readonly header: SessionRecord["header"];
+                  readonly formatStatus?: SessionRecord["formatStatus"];
+                }[]
+              | undefined
+            >;
+          }
+        | undefined;
+      if (typeof persistence?.listCatalog === "function") {
+        const catalog = await persistence.listCatalog({
+          includeSubagents: false,
+          signal,
+        });
+        signal?.throwIfAborted();
+        if (catalog !== undefined) {
+          const byId = new Map<SessionId, SessionRecord>();
+          for (const { header, formatStatus } of catalog) {
+            if (header.origin === "subagent") continue;
+            if (archived !== undefined && archived.has(header.id)) continue;
+            byId.set(header.id, {
+              header: structuredClone(header),
+              live: false,
+              persisted: true,
+              ...(formatStatus === undefined ? {} : { formatStatus }),
+            });
+          }
+          for (const session of this.ctx.sessions.list()) {
+            if (session.header.origin === "subagent") continue;
+            if (archived !== undefined && archived.has(session.id)) continue;
+            const durable = byId.get(session.id);
+            byId.set(session.id, {
+              header: structuredClone(session.header),
+              live: true,
+              persisted: durable !== undefined,
+              formatStatus: "current",
+            });
+          }
+          return [...byId.values()].sort(
+            (left, right) =>
+              right.header.createdAt - left.header.createdAt ||
+              left.header.id.localeCompare(right.header.id),
+          );
+        }
+      }
+    }
+
+    const records = await super.listSessions(signal);
     return records.filter((record) => {
       if (!this.rowFilter.includeSubagents && record.header.origin === "subagent") return false;
       if (archived !== undefined && archived.has(record.header.id)) return false;

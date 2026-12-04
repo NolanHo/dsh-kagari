@@ -12,9 +12,12 @@ import type {
   SessionEventsPage,
   SessionFollowFrame,
   SessionFollowRequest,
+  SessionListRequest,
+  SessionListValue,
   SessionPageRequest,
   SessionProjectionsRequest,
   SessionProjectionsValue,
+  SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller";
 import { SessionLogOffset, SessionSeq } from "@deepseek-ai/dsh-session";
 import type { Session, SessionId, SessionSeqCursor } from "@deepseek-ai/dsh-session";
@@ -51,6 +54,18 @@ export interface Config extends WindowConfig {
   readonly openingMaxMessages?: number;
   /** Maximum serialized opening records; the oldest complete boundary is trimmed above it. */
   readonly maxOpeningBytes?: number;
+  /** Maximum messages returned by a single `session/page` backwards pagination call. */
+  readonly pageMaxMessages?: number;
+  /** Maximum serialized records returned by a single `session/page` call; 0 disables trimming. */
+  readonly maxPageBytes?: number;
+  /** Maximum `contextHeaders.headers` entries kept in an opening `session/follow` snapshot. */
+  readonly maxOpeningContextHeaders?: number;
+  /** Recent turns in `turnOutline` that keep full prompt/response previews; older turns stay navigable with compact previews. */
+  readonly maxFullTurnOutlineEntries?: number;
+  /** Number of most recent non-live sessions that keep `subagentCatalog` in `session/list` summaries. */
+  readonly listCatalogKeepRecent?: number;
+  /** Short TTL cache (ms) for slimmed `session/list` responses; 0 disables caching. */
+  readonly listCacheTtlMs?: number;
 }
 
 /** Resolved loader configuration. */
@@ -63,6 +78,12 @@ interface ResolvedConfig extends Config {
   readonly maxAssistantStreamRecords: number;
   readonly openingMaxMessages: number;
   readonly maxOpeningBytes: number;
+  readonly pageMaxMessages: number;
+  readonly maxPageBytes: number;
+  readonly maxOpeningContextHeaders: number;
+  readonly maxFullTurnOutlineEntries: number;
+  readonly listCatalogKeepRecent: number;
+  readonly listCacheTtlMs: number;
   readonly activation: Activation;
 }
 
@@ -142,6 +163,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     maxAssistantStreamRecords: config.maxAssistantStreamRecords ?? 2_000,
     openingMaxMessages: config.openingMaxMessages ?? 500,
     maxOpeningBytes: config.maxOpeningBytes ?? 0,
+    pageMaxMessages: config.pageMaxMessages ?? 120,
+    maxPageBytes: config.maxPageBytes ?? 524_288,
+    maxOpeningContextHeaders: config.maxOpeningContextHeaders ?? 8,
+    maxFullTurnOutlineEntries: config.maxFullTurnOutlineEntries ?? 80,
+    listCatalogKeepRecent: config.listCatalogKeepRecent ?? 20,
+    listCacheTtlMs: config.listCacheTtlMs ?? 3_000,
     activation: config.activation ?? "on-prompt",
   };
 
@@ -157,6 +184,28 @@ export function apply(ctx: Context, config: Config = {}): void {
       const originalEvents =
         typeof controller.events === "function" ? controller.events.bind(controller) : undefined;
       const originalProjections = controller.projections.bind(controller);
+      const originalList =
+        typeof controller.list === "function" ? controller.list.bind(controller) : undefined;
+
+      let cachedList: { readonly at: number; readonly value: SessionListValue } | undefined;
+      let inflightList: Promise<SessionListValue> | undefined;
+      const invalidateList = (): void => {
+        cachedList = undefined;
+      };
+      const unsubListEvents: (() => void)[] = [];
+      for (const eventName of [
+        "api-session/added",
+        "api-session/removed",
+        "api-session/status",
+        "session/created",
+        "session/disposed",
+      ] as const) {
+        try {
+          unsubListEvents.push(branch.on(eventName as never, invalidateList));
+        } catch {
+          // Optional event name not declared in minimal test contexts.
+        }
+      }
 
       const restoreFollow = replace(
         controller,
@@ -181,7 +230,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         controller,
         "page",
         function (request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
-          return fastPage(branch, window, request, signal, originalPage);
+          return fastPage(branch, window, resolved, request, signal, originalPage);
         },
       );
       const restoreEvents =
@@ -194,7 +243,7 @@ export function apply(ctx: Context, config: Config = {}): void {
                 request: SessionPageRequest,
                 signal: AbortSignal,
               ): Promise<SessionEventsPage> {
-                return fastPage(branch, window, request, signal, originalEvents);
+                return fastPage(branch, window, resolved, request, signal, originalEvents);
               },
             );
       const restoreProjections = replace(
@@ -207,13 +256,52 @@ export function apply(ctx: Context, config: Config = {}): void {
           return fastProjections(branch, window, request, signal, originalProjections);
         },
       );
+      const restoreList =
+        originalList === undefined
+          ? () => {}
+          : replace(
+              controller,
+              "list",
+              async function (
+                request: SessionListRequest,
+                signal: AbortSignal,
+              ): Promise<SessionListValue> {
+                signal.throwIfAborted();
+                const now = Date.now();
+                if (
+                  resolved.listCacheTtlMs > 0 &&
+                  cachedList !== undefined &&
+                  now - cachedList.at < resolved.listCacheTtlMs
+                ) {
+                  return cachedList.value;
+                }
+                if (inflightList === undefined) {
+                  const run = originalList(request, new AbortController().signal).then((raw) => {
+                    const slimmed: SessionListValue = {
+                      ...raw,
+                      items: slimSessionListItems(raw.items, resolved.listCatalogKeepRecent),
+                    };
+                    if (resolved.listCacheTtlMs > 0) {
+                      cachedList = { at: Date.now(), value: slimmed };
+                    }
+                    return slimmed;
+                  });
+                  inflightList = run.finally(() => {
+                    if (inflightList === run) inflightList = undefined;
+                  });
+                }
+                return await raceAbort(inflightList, signal);
+              },
+            );
 
       branch.effect(
         () => () => {
+          for (const dispose of unsubListEvents) dispose();
           restoreFollow();
           restorePage();
           restoreEvents();
           restoreProjections();
+          restoreList();
         },
         "session-optimize: restore history endpoints",
       );
@@ -433,7 +521,16 @@ async function* fastFollow(
           signal,
         );
   const opening =
-    rawOpening === undefined ? undefined : trimOpening(rawOpening, config.maxOpeningBytes);
+    rawOpening === undefined
+      ? undefined
+      : trimOpening(
+          {
+            ...rawOpening,
+            records: slimWireRecords(rawOpening.records),
+            projections: slimOpeningProjections(rawOpening.projections, config),
+          },
+          config.maxOpeningBytes,
+        );
   if (opening === undefined || (live === undefined && ctx.sessions.get(id) !== undefined)) {
     yield* original(request, signal);
     return;
@@ -495,37 +592,68 @@ async function* fastFollow(
 async function fastPage(
   ctx: Context,
   window: HistoryWindow,
+  config: ResolvedConfig,
   request: SessionPageRequest,
   signal: AbortSignal,
   original: (request: SessionPageRequest, signal: AbortSignal) => Promise<SessionEventsPage>,
 ): Promise<SessionEventsPage> {
   const id = ordinarySessionId(request);
-  if (id === undefined) return original(request, signal);
+  if (id === undefined) {
+    const raw = await original(request, signal);
+    const slimmed = slimWireRecords(raw.records);
+    const trimmed = trimRecordsToBudget(slimmed, raw.hasMore, config.maxPageBytes);
+    return { ...raw, records: trimmed.records, hasMore: trimmed.hasMore };
+  }
+  const cappedMaxMessages =
+    config.pageMaxMessages > 0
+      ? Math.min(request.maxMessages ?? config.pageMaxMessages, config.pageMaxMessages)
+      : request.maxMessages;
+  const cappedTurnWindow =
+    request.turnWindow === undefined || cappedMaxMessages === undefined
+      ? request.turnWindow
+      : {
+          minMessages: Math.min(request.turnWindow.minMessages, cappedMaxMessages),
+          minTurns: request.turnWindow.minTurns,
+        };
   const live = ctx.sessions.get(id);
   const page =
     live !== undefined
       ? livePage(ctx, live, {
-          maxMessages: request.maxMessages,
-          turnWindow: request.turnWindow,
+          maxMessages: cappedMaxMessages,
+          turnWindow: cappedTurnWindow,
           beforeSeq: request.beforeSeq,
           throughSeq: request.throughSeq,
         })
       : await window.page(
           {
             sessionId: id,
-            maxMessages: request.maxMessages,
-            turnWindow: request.turnWindow,
+            maxMessages: cappedMaxMessages,
+            turnWindow: cappedTurnWindow,
             beforeSeq: request.beforeSeq,
             throughSeq: request.throughSeq,
             needProjections: false,
           },
           signal,
         );
-  if (page === undefined) return original(request, signal);
+  if (page === undefined) {
+    const raw = await original(
+      {
+        ...request,
+        ...(cappedMaxMessages === undefined ? {} : { maxMessages: cappedMaxMessages }),
+        ...(cappedTurnWindow === undefined ? {} : { turnWindow: cappedTurnWindow }),
+      },
+      signal,
+    );
+    const slimmed = slimWireRecords(raw.records);
+    const trimmed = trimRecordsToBudget(slimmed, raw.hasMore, config.maxPageBytes);
+    return { ...raw, records: trimmed.records, hasMore: trimmed.hasMore };
+  }
+  const slimmed = slimWireRecords(page.records);
+  const trimmed = trimRecordsToBudget(slimmed, page.hasMore, config.maxPageBytes);
   return {
     cursor: page.cursor,
-    records: page.records,
-    hasMore: page.hasMore,
+    records: trimmed.records,
+    hasMore: trimmed.hasMore,
   };
 }
 
@@ -651,40 +779,258 @@ function livePage(
   };
 }
 
+/** Non-sidebar projection keys that bloat `POST /api/session/list` without serving list UI. */
+const LIST_OMIT_PROJECTION_KEYS = new Set([
+  "better-goal-history",
+  "costUsage",
+  "forgeChangeRequests",
+  "contextHeaders",
+  "contextTimeline",
+  "contextActivity",
+  "turnOutline",
+  "modelSelection",
+  "tokenUsage",
+  "goal",
+  "agentTeam",
+]);
+
+/**
+ * Strip dead wire bloat from durable history records without mutating in-memory
+ * session events: `assistant/message.data.stream` (token-by-token chunk timings)
+ * accounts for 50-74% of history page bytes and is never read by the client on
+ * settled messages (live streaming reads `assistantStream.activeAttempt.stream`).
+ */
+export function slimWireRecords(
+  records: readonly SessionHistoryRecord[],
+): readonly SessionHistoryRecord[] {
+  let changed = false;
+  const out = records.map((record) => {
+    if (record.type !== "event") return record;
+    const event = record.event as unknown as {
+      readonly type?: string;
+      readonly data?: Record<string, unknown>;
+    };
+    if (event.type !== "assistant/message") return record;
+    const data = event.data;
+    if (data === undefined || !("stream" in data) || data.stream === undefined) return record;
+    changed = true;
+    const { stream: _omitted, ...restData } = data;
+    return {
+      ...record,
+      event: {
+        ...record.event,
+        data: restData,
+      },
+    } as SessionHistoryRecord;
+  });
+  return changed ? out : records;
+}
+
+/**
+ * Bound the two largest projections on `session/follow` opening snapshots while
+ * keeping every client view functional:
+ * - `contextHeaders.headers`: keep the most recent N headers (default 8 vs 50).
+ * - `turnOutline`: keep full previews for the newest N turns (default 80) and
+ *   compact previews for older turns while preserving every `{ turn, seq }`
+ *   anchor so the entire Turn Rail remains navigable.
+ */
+export function slimOpeningProjections(
+  projections: SessionProjectionBaseline,
+  options: {
+    readonly maxOpeningContextHeaders?: number;
+    readonly maxFullTurnOutlineEntries?: number;
+  },
+): SessionProjectionBaseline {
+  const maxHeaders = options.maxOpeningContextHeaders ?? 8;
+  const maxFullTurns = options.maxFullTurnOutlineEntries ?? 80;
+  const values = projections.values as Record<string, unknown> | undefined;
+  if (values === undefined || values === null) return projections;
+  let nextValues: Record<string, unknown> | undefined;
+
+  const rawHeaders = values.contextHeaders as { readonly headers?: readonly unknown[] } | undefined;
+  if (
+    maxHeaders > 0 &&
+    rawHeaders !== undefined &&
+    Array.isArray(rawHeaders.headers) &&
+    rawHeaders.headers.length > maxHeaders
+  ) {
+    nextValues = nextValues ?? { ...values };
+    nextValues.contextHeaders = {
+      ...rawHeaders,
+      headers: rawHeaders.headers.slice(-maxHeaders),
+    };
+  }
+
+  const rawOutline = values.turnOutline;
+  if (maxFullTurns > 0 && Array.isArray(rawOutline) && rawOutline.length > maxFullTurns) {
+    const cutoff = rawOutline.length - maxFullTurns;
+    let compacted = false;
+    const slimOutline = rawOutline.map((entry, idx) => {
+      if (idx >= cutoff || typeof entry !== "object" || entry === null) return entry;
+      const item = entry as {
+        readonly turn?: unknown;
+        readonly seq?: unknown;
+        readonly prompt?: unknown;
+        readonly response?: unknown;
+      };
+      const prompt =
+        typeof item.prompt === "string" ? compactPreview(item.prompt, 48) : item.prompt;
+      const response =
+        typeof item.response === "string" ? compactPreview(item.response, 48) : item.response;
+      if (prompt === item.prompt && response === item.response) return entry;
+      compacted = true;
+      return { ...item, prompt, response };
+    });
+    if (compacted) {
+      nextValues = nextValues ?? { ...values };
+      nextValues.turnOutline = slimOutline;
+    }
+  }
+
+  return nextValues === undefined
+    ? projections
+    : { ...projections, values: nextValues as SessionProjectionBaseline["values"] };
+}
+
+function compactPreview(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars - 1)}…`;
+}
+
+/**
+ * Slim `POST /api/session/list` summaries by omitting non-sidebar projection
+ * columns and keeping `subagentCatalog` only on live sessions plus the N most
+ * recent sessions (older sessions still fetch their catalog on open/hover).
+ */
+export function slimSessionListItems(
+  items: readonly SessionSummary[],
+  keepRecentCatalogs: number,
+): SessionSummary[] {
+  return items.map((item, index) => {
+    const projections = item.projections;
+    if (projections === undefined) return item;
+    const values = projections.values as Record<string, unknown> | undefined;
+    if (values === undefined) return item;
+    const keepCatalog = item.running || item.agentAvailable || index < keepRecentCatalogs;
+    let changed = false;
+    const nextValues: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(values)) {
+      if (LIST_OMIT_PROJECTION_KEYS.has(key)) {
+        changed = true;
+        continue;
+      }
+      if (key === "subagentCatalog" && !keepCatalog) {
+        changed = true;
+        continue;
+      }
+      nextValues[key] = value;
+    }
+    if (!changed) return item;
+    if (Object.keys(nextValues).length === 0) {
+      const { projections: _omitted, ...rest } = item;
+      return rest as SessionSummary;
+    }
+    return {
+      ...item,
+      projections: {
+        ...projections,
+        values: nextValues as SessionSummary["projections"] extends { values: infer V } ? V : never,
+      },
+    };
+  });
+}
+
+/**
+ * Trim the oldest records from a contiguous suffix until its serialized bytes
+ * fit `maxBytes`. Prefers a `turn/start` or `user/message` boundary, and when
+ * the single newest turn alone exceeds `maxBytes`, falls back to the earliest
+ * clean message/tool boundary rather than bailing out and returning an uncapped
+ * multi-megabyte page.
+ */
+export function trimRecordsToBudget(
+  records: readonly SessionHistoryRecord[],
+  hasMore: boolean,
+  maxBytes: number,
+): { readonly records: readonly SessionHistoryRecord[]; readonly hasMore: boolean } {
+  if (maxBytes <= 0 || records.length <= 1) return { records, hasMore };
+  const sizes = records.map((record) => JSON.stringify(record).length);
+  let total = 0;
+  for (const size of sizes) total += size;
+  if (total <= maxBytes) return { records, hasMore };
+
+  let rawStart = 0;
+  while (rawStart < records.length - 1 && total > maxBytes) {
+    total -= sizes[rawStart] ?? 0;
+    rawStart += 1;
+  }
+
+  // First preference: align forward to a clean turn or user-message boundary.
+  let turnStart = rawStart;
+  while (turnStart < records.length - 1) {
+    const next = records[turnStart];
+    const type = next?.type === "event" ? next.event.type : undefined;
+    if (type === "turn/start" || type === "user/message") break;
+    turnStart += 1;
+  }
+  if (turnStart > 0 && turnStart < records.length - 1) {
+    return { records: records.slice(turnStart), hasMore: true };
+  }
+
+  // Fallback when a single newest turn exceeds maxBytes: align to the earliest
+  // clean message/result step at or after rawStart so the budget is still obeyed.
+  let stepStart = rawStart;
+  while (stepStart < records.length - 1) {
+    const next = records[stepStart];
+    const type = next?.type === "event" ? next.event.type : undefined;
+    if (
+      type === "turn/start" ||
+      type === "user/message" ||
+      type === "assistant/message" ||
+      type === "tool/result"
+    ) {
+      break;
+    }
+    stepStart += 1;
+  }
+  const cut = stepStart > 0 && stepStart < records.length ? stepStart : rawStart;
+  if (cut <= 0 || cut >= records.length) return { records, hasMore };
+  return { records: records.slice(cut), hasMore: true };
+}
+
 /**
  * Trim the oldest complete boundary from an opening page until its serialized
- * records fit the byte budget. The page stays a contiguous suffix aligned to a
- * turn/message boundary, so the client can page backwards cleanly.
+ * records fit the byte budget. The page stays a contiguous suffix, so the
+ * client can page backwards cleanly.
  * @param opening - full opening page.
  * @param maxBytes - serialized records budget; 0 disables trimming.
  * @returns the trimmed opening.
  */
 function trimOpening(opening: WindowOpening, maxBytes: number): WindowOpening {
-  if (maxBytes <= 0 || opening.records.length <= 1) return opening;
-  const sizes = opening.records.map((record) => JSON.stringify(record).length);
-  let total = 0;
-  for (const size of sizes) total += size;
-  if (total <= maxBytes) return opening;
-
-  let start = 0;
-  while (start < opening.records.length - 1 && total > maxBytes) {
-    total -= sizes[start] ?? 0;
-    start += 1;
-  }
-  // Advance past the cut to the next clean turn/user-message boundary if one
-  // exists before the final record.
-  while (start < opening.records.length - 1) {
-    const next = opening.records[start];
-    const type = next?.type === "event" ? next.event.type : undefined;
-    if (type === "turn/start" || type === "user/message") break;
-    start += 1;
-  }
-  if (start === 0 || start >= opening.records.length - 1) return opening;
+  const trimmed = trimRecordsToBudget(opening.records, opening.hasMore, maxBytes);
+  if (trimmed.records === opening.records && trimmed.hasMore === opening.hasMore) return opening;
   return {
     ...opening,
-    records: opening.records.slice(start),
-    hasMore: true,
+    records: trimmed.records,
+    hasMore: trimmed.hasMore,
   };
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function ordinarySessionId(
@@ -704,7 +1050,7 @@ function unwrapTarget<T extends object>(value: T): T {
   return current as T;
 }
 
-function replace<K extends "follow" | "page" | "events" | "projections">(
+function replace<K extends "follow" | "page" | "events" | "projections" | "list">(
   target: SessionController,
   method: K,
   value: SessionController[K],

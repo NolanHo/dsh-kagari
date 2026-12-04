@@ -11,7 +11,13 @@ import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import { pageRecords, paginate } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { FrameIndex } from "../src/frames.ts";
-import { apply as applyHistory } from "../src/history.ts";
+import {
+  apply as applyHistory,
+  slimOpeningProjections,
+  slimSessionListItems,
+  slimWireRecords,
+  trimRecordsToBudget,
+} from "../src/history.ts";
 import { HistoryWindow, paginateSuffix } from "../src/window.ts";
 
 const roots: string[] = [];
@@ -540,5 +546,121 @@ describe("HistoryWindow", () => {
     expect(nonOwnerRes).toEqual({ ok: true, value: ["fallback"] });
 
     for (const fn of cleanups) fn();
+  });
+
+  it("strips durable assistant/message.data.stream without mutating source events", () => {
+    const sourceEvent = {
+      type: "assistant/message",
+      seq: 10,
+      time: 1000,
+      data: {
+        message: { role: "assistant", content: [{ type: "text", text: "hello" }] },
+        stream: Array.from({ length: 200 }, (_, i) => ({ t: i, d: "tok" })),
+        usage: { input: 10, output: 20 },
+      },
+    };
+    const otherEvent = { type: "user/message", seq: 9, time: 900, data: { text: "hi" } };
+    const records = [
+      { type: "event", event: otherEvent },
+      { type: "event", event: sourceEvent },
+    ] as unknown as Parameters<typeof slimWireRecords>[0];
+
+    const slimmed = slimWireRecords(records);
+    expect(slimmed[0]).toBe(records[0]);
+    const msgData = (slimmed[1] as { event: { data: Record<string, unknown> } }).event.data;
+    expect("stream" in msgData).toBe(false);
+    expect(msgData.message).toEqual(sourceEvent.data.message);
+    expect(msgData.usage).toEqual(sourceEvent.data.usage);
+    // Original in-memory event remains untouched.
+    expect(sourceEvent.data.stream).toHaveLength(200);
+  });
+
+  it("bounds contextHeaders and compacts older turnOutline previews while preserving anchors", () => {
+    const headers = Array.from({ length: 50 }, (_, i) => ({ seq: i, model: "m" }));
+    const turnOutline = Array.from({ length: 120 }, (_, i) => ({
+      turn: i,
+      seq: i * 10,
+      prompt: `prompt-${i}-${"x".repeat(200)}`,
+      response: `response-${i}-${"y".repeat(200)}`,
+    }));
+    const slimmed = slimOpeningProjections(
+      {
+        asOfSeq: 1200,
+        values: {
+          contextHeaders: { headers },
+          turnOutline,
+          title: "keep-me",
+        } as never,
+      },
+      { maxOpeningContextHeaders: 8, maxFullTurnOutlineEntries: 80 },
+    );
+    const vals = slimmed.values as unknown as {
+      contextHeaders: { headers: { seq: number }[] };
+      turnOutline: { turn: number; seq: number; prompt: string; response: string }[];
+      title: string;
+    };
+    expect(vals.title).toBe("keep-me");
+    expect(vals.contextHeaders.headers).toHaveLength(8);
+    expect(vals.contextHeaders.headers[0]?.seq).toBe(42);
+    expect(vals.turnOutline).toHaveLength(120);
+    // Older turn keeps exact turn+seq anchor with compact 48-char preview.
+    expect(vals.turnOutline[0]?.turn).toBe(0);
+    expect(vals.turnOutline[0]?.seq).toBe(0);
+    expect(vals.turnOutline[0]?.prompt.length).toBeLessThanOrEqual(48);
+    // Recent 80 turns keep full preview text.
+    expect(vals.turnOutline[119]?.prompt.length).toBeGreaterThan(200);
+  });
+
+  it("trims oversized single-turn windows at step boundaries instead of bailing out", () => {
+    const big = "z".repeat(4_000);
+    const records = [
+      { type: "event", event: { type: "turn/start", seq: 1, time: 1, data: { turn: 1 } } },
+      { type: "event", event: { type: "user/message", seq: 2, time: 2, data: { text: big } } },
+      { type: "event", event: { type: "assistant/message", seq: 3, time: 3, data: { text: big } } },
+      { type: "event", event: { type: "tool/result", seq: 4, time: 4, data: { text: big } } },
+      {
+        type: "event",
+        event: { type: "assistant/message", seq: 5, time: 5, data: { text: "ok" } },
+      },
+    ] as unknown as Parameters<typeof trimRecordsToBudget>[0];
+
+    const trimmed = trimRecordsToBudget(records, false, 5_000);
+    expect(trimmed.hasMore).toBe(true);
+    expect(trimmed.records.length).toBeLessThan(records.length);
+    expect(JSON.stringify(trimmed.records).length).toBeLessThanOrEqual(5_000);
+  });
+
+  it("slims session/list projections while preserving sidebar fields and recent/live subagentCatalog", () => {
+    const makeItem = (id: string, running = false) =>
+      ({
+        sessionId: SessionId(id),
+        updatedAt: 1000,
+        agentAvailable: false,
+        running,
+        blank: false,
+        projections: {
+          kind: "cached",
+          asOfSeq: 10,
+          values: {
+            title: `Session ${id}`,
+            sessionListMetadata: { blank: false, lastPromptAt: 1000 },
+            subagentCatalog: [{ id: `child-${id}` }],
+            "better-goal-history": { goals: ["huge"] },
+            costUsage: { total: 99 },
+            forgeChangeRequests: [{ id: 1 }],
+            goal: { status: "active" },
+          },
+        },
+      }) as never;
+
+    const items = [makeItem("s0"), makeItem("s1"), makeItem("s2", true)];
+    const slimmed = slimSessionListItems(items, 1);
+    const v0 = slimmed[0]?.projections?.values as Record<string, unknown>;
+    const v1 = slimmed[1]?.projections?.values as Record<string, unknown>;
+    const v2 = slimmed[2]?.projections?.values as Record<string, unknown>;
+
+    expect(Object.keys(v0).sort()).toEqual(["sessionListMetadata", "subagentCatalog", "title"]);
+    expect(Object.keys(v1).sort()).toEqual(["sessionListMetadata", "title"]);
+    expect(Object.keys(v2).sort()).toEqual(["sessionListMetadata", "subagentCatalog", "title"]);
   });
 });
