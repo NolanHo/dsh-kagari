@@ -10,7 +10,12 @@ const config: UserConfig = {
   format: "esm",
   platform: "node",
   dts: false,
+  clean: false,
   external: [/^@deepseek-ai\//, /^cordis/, /^node:/],
+  outputOptions: {
+    entryFileNames: "index.js",
+    codeSplitting: false,
+  },
 };
 
 export default config;

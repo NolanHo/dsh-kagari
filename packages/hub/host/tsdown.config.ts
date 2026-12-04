@@ -57,19 +57,19 @@ const hostCommon = {
 const hostIndex: UserConfig = {
   ...hostCommon,
   entry: { index: "src/index.ts" },
-  outputOptions: { codeSplitting: false },
+  outputOptions: { entryFileNames: "index.js", codeSplitting: false },
 };
 
 const hostShared: UserConfig = {
   ...hostCommon,
   entry: { shared: "src/shared.ts" },
-  outputOptions: { codeSplitting: false },
+  outputOptions: { entryFileNames: "shared.js", codeSplitting: false },
 };
 
 const hostSession: UserConfig = {
   ...hostCommon,
   entry: { session: "src/session/index.ts" },
-  outputOptions: { codeSplitting: false },
+  outputOptions: { entryFileNames: "session.js", codeSplitting: false },
 };
 
 const client: UserConfig = {
