@@ -18,6 +18,8 @@
  * 5. **O(1) `liveTurnsBySession` 索引**：`session/event` 常数时间定位，杜绝 O(N) 全表扫描。
  */
 
+import { hostKeyOf, scopeKeyOf } from "./cordis-identity.js";
+
 const LIVE_TAIL_CHARS = 4_000;
 const TAIL_COMPACT_CHARS = LIVE_TAIL_CHARS * 2;
 const TAIL_HEAD_COMPACT = 64;
@@ -214,30 +216,6 @@ function setPhase(state, nextPhase, now) {
   state.phaseStartedAt = now;
 }
 
-/**
- * Resolve the Cordis scope key for `ctx` (by inspecting the `dsh.scope` symbol
- * along the prototype chain), falling back to `ctx.agents ?? ctx` when unscoped.
- * Ensures sibling plugins in the same preset scope share a single listener set.
- * @param {ProgressContext} ctx
- * @returns {object}
- */
-function scopeKeyOf(ctx) {
-  /** @type {object | null} */
-  let cursor = ctx;
-  while (cursor !== null && cursor !== Object.prototype) {
-    for (const sym of Object.getOwnPropertySymbols(cursor)) {
-      if (sym.description === "dsh.scope") {
-        const value = /** @type {any} */ (cursor)[sym];
-        if (value !== null && (typeof value === "object" || typeof value === "function")) {
-          return value;
-        }
-      }
-    }
-    cursor = Object.getPrototypeOf(cursor);
-  }
-  return ctx.agents ?? ctx;
-}
-
 function createStore() {
   /** @type {Map<string, TurnState>} agentId -> mutable native turn state. */
   const liveTurns = new Map();
@@ -258,8 +236,8 @@ function createStore() {
  * @returns {ReturnType<typeof createStore>}
  */
 function storeFor(ctx) {
-  const key = ctx?.agents ?? ctx;
-  if (key === null || typeof key !== "object") return createStore();
+  const key = hostKeyOf(ctx);
+  if (key === undefined) return createStore();
   let store = STORES.get(key);
   if (store === undefined) {
     store = createStore();

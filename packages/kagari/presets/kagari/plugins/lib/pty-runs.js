@@ -9,6 +9,8 @@
  * @module lib/pty-runs
  */
 
+import { unwrapService } from "./cordis-identity.js";
+
 /** @type {WeakMap<object, Map<string, { runId: string, host?: string }>>} */
 const scopedRuns = new WeakMap();
 
@@ -24,11 +26,12 @@ const defaultRuns = new Map();
  * @returns {Map<string, { runId: string, host?: string }>}
  */
 function tableFor(scope) {
-  if (scope === undefined || scope === null || typeof scope !== "object") return defaultRuns;
-  let table = scopedRuns.get(scope);
+  const key = unwrapService(scope);
+  if (key === undefined) return defaultRuns;
+  let table = scopedRuns.get(key);
   if (table === undefined) {
     table = new Map();
-    scopedRuns.set(scope, table);
+    scopedRuns.set(key, table);
   }
   return table;
 }
