@@ -23,6 +23,7 @@ export interface FrameRow {
 
 const ZSTD_MAGIC = 0xfd2fb528;
 const YIELD_BUDGET_MS = 32;
+const MAX_CACHED_SESSIONS = 8;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS frames (
@@ -46,9 +47,16 @@ const DDL = [
 
 const STATES = new Map<string, State>();
 
+interface CachedSpans {
+  readonly size: number;
+  readonly mtime: number;
+  readonly rows: readonly FrameRow[];
+}
+
 interface State {
   db?: DatabaseSync;
   inflight: Set<string>;
+  cache: Map<string, CachedSpans>;
 }
 
 interface FrameMetaRow {
@@ -62,10 +70,39 @@ interface FrameMetaRow {
 function stateFor(indexPath: string): State {
   let state = STATES.get(indexPath);
   if (state === undefined) {
-    state = { inflight: new Set() };
+    state = { inflight: new Set(), cache: new Map() };
     STATES.set(indexPath, state);
   }
   return state;
+}
+
+function getCachedSpans(
+  state: State,
+  key: string,
+  size: number,
+  mtime: number,
+): readonly FrameRow[] | undefined {
+  const entry = state.cache.get(key);
+  if (entry === undefined || entry.size !== size || entry.mtime !== mtime) return undefined;
+  state.cache.delete(key);
+  state.cache.set(key, entry);
+  return entry.rows;
+}
+
+function setCachedSpans(
+  state: State,
+  key: string,
+  size: number,
+  mtime: number,
+  rows: readonly FrameRow[],
+): void {
+  state.cache.delete(key);
+  state.cache.set(key, { size, mtime, rows });
+  while (state.cache.size > MAX_CACHED_SESSIONS) {
+    const oldest = state.cache.keys().next().value;
+    if (oldest === undefined) break;
+    state.cache.delete(oldest);
+  }
 }
 
 function openDatabase(indexPath: string, state: State): DatabaseSync {
@@ -125,6 +162,9 @@ export class FrameIndex {
     size: number,
     mtime: number,
   ): readonly FrameRow[] | undefined {
+    const cacheKey = `${sessionId}\0${generation}`;
+    const cached = getCachedSpans(this.state, cacheKey, size, mtime);
+    if (cached !== undefined) return cached;
     try {
       const db = openDatabase(this.indexPath, this.state);
       const meta = db
@@ -140,7 +180,9 @@ export class FrameIndex {
       )
         return undefined;
       const rows = readStoredRows(db, sessionId, generation);
-      return rows.length === 0 ? undefined : rows;
+      if (rows.length === 0) return undefined;
+      setCachedSpans(this.state, cacheKey, size, mtime, rows);
+      return rows;
     } catch {
       return undefined;
     }
@@ -165,6 +207,10 @@ export class FrameIndex {
     mtime: number,
     signal?: AbortSignal,
   ): Promise<readonly FrameRow[] | undefined> {
+    const cacheKey = `${sessionId}\0${generation}`;
+    const cached = getCachedSpans(this.state, cacheKey, size, mtime);
+    if (cached !== undefined) return cached;
+
     let db: DatabaseSync;
     let meta: FrameMetaRow | undefined;
     try {
@@ -181,7 +227,9 @@ export class FrameIndex {
     if (meta.size === size && meta.mtime === mtime) {
       try {
         const rows = readStoredRows(db, sessionId, generation);
-        return rows.length === 0 ? undefined : rows;
+        if (rows.length === 0) return undefined;
+        setCachedSpans(this.state, cacheKey, size, mtime, rows);
+        return rows;
       } catch {
         return undefined;
       }
@@ -213,7 +261,9 @@ export class FrameIndex {
     }
     if (scan.tornStart !== undefined || scan.frames.length === 0) return undefined;
 
-    const existing = readStoredRows(db, sessionId, generation);
+    const existing =
+      getCachedSpans(this.state, cacheKey, meta.size, meta.mtime) ??
+      readStoredRows(db, sessionId, generation);
     const lastExisting = existing.at(-1);
     if (lastExisting === undefined || lastExisting.end !== meta.size) return undefined;
 
@@ -269,7 +319,9 @@ export class FrameIndex {
         // The previous committed rows stay valid.
       }
     }
-    return [...existing, ...added];
+    const merged = [...existing, ...added];
+    setCachedSpans(this.state, cacheKey, size, mtime, merged);
+    return merged;
   }
 
   /**
@@ -344,6 +396,7 @@ export class FrameIndex {
         "INSERT INTO frame_meta (session_id, generation, size, mtime, first_seq, last_seq) VALUES (?, ?, ?, ?, ?, ?)",
       ).run(sessionId, generation, size, mtime, first.firstSeq, last.lastSeq);
       db.exec("COMMIT");
+      setCachedSpans(this.state, key, size, mtime, rows);
     } catch {
       try {
         this.state.db?.exec("ROLLBACK");
