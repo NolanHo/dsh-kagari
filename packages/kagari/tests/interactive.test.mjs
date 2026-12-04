@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/interactive/index.js";
+import { apply } from "../lib/plugins/interactive/index.js";
 
 const agent = { id: "owner" };
 const exec = () => ({

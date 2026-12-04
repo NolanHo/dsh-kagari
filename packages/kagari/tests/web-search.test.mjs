@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply, inject, name } from "../presets/kagari/plugins/web-search/index.js";
+import { apply, inject, name } from "../lib/plugins/web-search/index.js";
 
 function source(url, title = url) {
   return { url, title, snippet: `${title} snippet` };

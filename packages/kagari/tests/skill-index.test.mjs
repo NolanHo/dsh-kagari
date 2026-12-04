@@ -10,8 +10,8 @@ import {
   createTool,
   indexEntries,
   renderIndex,
-} from "../presets/kagari/plugins/skill-index/index.js";
-import { listSkills } from "../presets/kagari/plugins/skills/index.js";
+} from "../lib/plugins/skill-index/index.js";
+import { listSkills } from "../lib/plugins/skills/index.js";
 
 /** One registry summary with the four invocation combinations reachable here. */
 function summary(overrides = {}) {

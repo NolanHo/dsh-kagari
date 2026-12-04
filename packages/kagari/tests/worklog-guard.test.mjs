@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/worklog-guard/index.js";
+import { apply } from "../lib/plugins/worklog-guard/index.js";
 
 const EXISTING = "## 2026-11-10 09:00 · first entry\nkept.\n";
 

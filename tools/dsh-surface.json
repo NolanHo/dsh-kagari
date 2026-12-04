@@ -142,7 +142,5 @@
     "tools/result",
     "webserver/index-inject"
   ],
-  "clientEntries": {
-    "packages/kagari/client.js": 1
-  }
+  "clientEntries": {}
 }

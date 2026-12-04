@@ -7,7 +7,7 @@ import {
   normalizeRefs,
   resolveTimeout,
   apply,
-} from "../presets/kagari/plugins/agent-wait/index.js";
+} from "../lib/plugins/agent-wait/index.js";
 
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });

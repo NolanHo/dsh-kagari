@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { apply } from "../presets/kagari/plugins/goal-review/index.js";
+import { apply } from "../lib/plugins/goal-review/index.js";
 import {
   clearReviewChild,
   isReviewChild,
   markReviewChild,
-} from "../presets/kagari/plugins/lib/review-children.js";
+} from "../lib/plugins/lib/review-children.js";
 
 const parentEvents = [
   { type: "turn/end", seq: 0 },

@@ -157,7 +157,7 @@ supRead  { runId, stream: "stdout"|"stderr", offset, maxMs }
 
 - `shell` 工具描述补一句：命令在目标机上**脱离本次调用**执行，输出落文件、有 `rc`，
   适合长命令与需要跨连接存活的命令；短的前台命令用 `bash`。
-- `packages/kagari/presets/kagari/plugins/bash/index.js` 的 `bash` 描述补一句：本工具是原生
+- `packages/kagari/src/plugins/bash/index.ts` 的 `bash` 描述补一句：本工具是原生
   前台执行（60 秒硬预算 + 自身后台作业）；需要在某台机器上跑长命令、或要求命令脱离本次会话
   存活时，用 `shell`。
 
@@ -255,7 +255,7 @@ supRead  { runId, stream: "stdout"|"stderr", offset, maxMs }
 | T6  | 插件侧：环境块组装（本地 host 用进程环境、远程默认空）、`supStart/supRead` 客户端                      | T4       | `packages/shellout/host/src/dsh/`                                                                          | 完成 |
 | T7  | `ctx.shell` 交回原生：profile 一行 + shellout 侧摘除                                                   | T4       | 部署 profile（所有者执行）、`packages/shellout/host/src/dsh/provider.ts`                                   | 完成 |
 | T8  | 删除面（TS/wire/Rust/看板）                                                                            | T7       | `packages/shellout/host/src/dsh/`、`runner-rs/src/{registry,exec,shim,capture}.rs`、`store.rs`、相关 tests | 完成 |
-| T9  | prompt 两处分工 + 中文注释                                                                             | —        | `packages/shellout/host/src/dsh/tool.ts`、`packages/kagari/presets/kagari/plugins/bash/index.js`           | 完成 |
+| T9  | prompt 两处分工 + 中文注释                                                                             | —        | `packages/shellout/host/src/dsh/tool.ts`、`packages/kagari/src/plugins/bash/index.ts`                      | 完成 |
 | T10 | 验收脚手架：L2 场景、L3 两场景、A9–A20 的用例                                                          | T3,T4,T8 | `packages/shellout/scripts/`、`packages/shellout/scripts/`、Rust/TS tests                                  | 完成 |
 | T11 | 文档：ADR 追加一段、debt 改为 ADR 决定、`packages/shellout/docs/execution-plane.md` 更新、架构图重渲染 | T8       | `.agents/**`、`packages/shellout/docs/**`                                                                  | 完成 |
 

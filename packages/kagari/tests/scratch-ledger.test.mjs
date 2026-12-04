@@ -10,7 +10,7 @@ import {
   fingerprint,
   recordScratch,
   settleScratch,
-} from "../presets/kagari/plugins/bash/scratch-ledger.js";
+} from "../lib/plugins/bash/scratch-ledger.js";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "kagari-ledger-"));

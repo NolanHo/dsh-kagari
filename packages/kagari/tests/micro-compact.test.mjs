@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/micro-compact/index.js";
-import { pruneContentByTool } from "../presets/kagari/plugins/lib/semantic-prune.js";
+import { apply } from "../lib/plugins/micro-compact/index.js";
+import { pruneContentByTool } from "../lib/plugins/lib/semantic-prune.js";
 
 function makeSession(events) {
   const log = [...events];

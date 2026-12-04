@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { briefAudit, INTERACTION_GUIDANCE } from "../presets/kagari/plugins/lib/brief.js";
+import { briefAudit, INTERACTION_GUIDANCE } from "../lib/plugins/lib/brief.js";
 
 test("detects the five soft-brief headings", () => {
   const text = [

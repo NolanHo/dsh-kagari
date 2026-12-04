@@ -3,15 +3,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/spawn/index.js";
-import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
-import { resetWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
-import { appendChildName } from "../presets/kagari/plugins/lib/name.js";
-import {
-  clearAgentTier,
-  getMarkedAgentTier,
-  markAgentTier,
-} from "../presets/kagari/plugins/lib/tier.js";
+import { apply } from "../lib/plugins/spawn/index.js";
+import { loadRoles } from "../lib/plugins/spawn/roles.js";
+import { resetWaitByDefault } from "../lib/plugins/lib/delegation.js";
+import { appendChildName } from "../lib/plugins/lib/name.js";
+import { clearAgentTier, getMarkedAgentTier, markAgentTier } from "../lib/plugins/lib/tier.js";
 
 /**
  * Assert a tool result survives a strict JSON round trip with no holes.

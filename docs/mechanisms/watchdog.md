@@ -39,7 +39,7 @@ Watchdog 是 kagari 的观察策略层。它独立于 agent loop，也独立于�
 
 ## 子代理三阶段监护（`stalled`）
 
-子代理（无论 Native 还是 AgentPort `BridgeAgent`）的一个运行中 turn 由 [`packages/kagari/presets/kagari/plugins/lib/child-progress.js`](../../packages/kagari/presets/kagari/plugins/lib/child-progress.js) 精确分为三个阶段，由 [`packages/kagari/presets/kagari/plugins/watchdog/stalled.js`](../../packages/kagari/presets/kagari/plugins/watchdog/stalled.js) 统一看护：
+子代理（无论 Native 还是 AgentPort `BridgeAgent`）的一个运行中 turn 由 [`packages/kagari/src/plugins/lib/child-progress.ts`](../../packages/kagari/src/plugins/lib/child-progress.ts) 精确分为三个阶段，由 [`packages/kagari/src/plugins/watchdog/stalled.ts`](../../packages/kagari/src/plugins/watchdog/stalled.ts) 统一看护：
 
 | 阶段          | 含义                                             | 阈值与默认行为                                                                                                  |
 | ------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |

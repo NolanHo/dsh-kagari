@@ -18,7 +18,7 @@
 
 因此 kagari 侧的两个开关都是假的：
 
-1. `spawn({ skills })`：拼成 `skillFilter` 后又经 `packages/kagari/presets/kagari/plugins/lib/subagents.js` 的
+1. `spawn({ skills })`：拼成 `skillFilter` 后又经 `packages/kagari/src/plugins/lib/subagents.ts` 的
    `CAPABILITY_KEYS` 过滤——provider 没声明该能力就直接丢弃，所以连请求都没到宿主。
 2. role 的 `skillFilter`：同样只往那条路走；随包的 `lark` 角色声明了 27 条 `allow`，
    实际拿到的是全集。
@@ -31,7 +31,7 @@
   子会话的工具与技能面来自 preset，不能在这里收敛」。
 - role 不再接受 `skillFilter`；配置里出现该字段时**装载即报错**，给出原因，避免旧配置以为
   自己还在收敛。
-- `packages/kagari/presets/kagari/plugins/lib/subagents.js` 的 `CAPABILITY_KEYS` 去掉 `skillFilter` 一项。
+- `packages/kagari/src/plugins/lib/subagents.ts` 的 `CAPABILITY_KEYS` 去掉 `skillFilter` 一项。
 
 ## 如果将来要真正的收敛
 

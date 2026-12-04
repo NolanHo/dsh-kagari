@@ -6,7 +6,7 @@ import {
   judgeInlineCode,
   judgeShellStatements,
   parseShellStatements,
-} from "../presets/kagari/plugins/lib/shell-lex.js";
+} from "../lib/plugins/lib/shell-lex.js";
 
 test("shell-lex ignores hazards quoted inside arguments, commit messages, and heredocs", () => {
   const safeCommands = [

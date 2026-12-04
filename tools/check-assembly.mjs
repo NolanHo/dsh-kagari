@@ -99,12 +99,16 @@ function unique(values, label) {
   }
 }
 
-/** A local plugin name must name a file (or a source file with an extension). */
+/** A local plugin name must name a file (or a compiled TS source under `src/`). */
 function checkLocalName(root, name, label) {
   if (!name.startsWith(".")) return;
   const base = resolve(root, name);
   if (existsSync(base)) return;
   if (existsSync(`${base}.js`) || existsSync(`${base}.ts`) || existsSync(`${base}.tsx`)) return;
+  if (name.startsWith("./plugins/")) {
+    const pkgSrc = resolve(packageRoot(root), "src", name.replace(/\.js$/, ".ts"));
+    if (existsSync(pkgSrc)) return;
+  }
   problems.push(`${label}: local plugin name does not resolve: ${name}`);
 }
 

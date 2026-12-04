@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/admission/index.js";
+import { apply } from "../lib/plugins/admission/index.js";
 
 const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
 const execution = (command) => ({

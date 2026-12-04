@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apply as applyToolGate } from "../presets/kagari/plugins/tool-gate/index.js";
-import { apply as applyToolDefer } from "../presets/kagari/plugins/tool-gate/defer.js";
-import { apply as applyAdmission } from "../presets/kagari/plugins/admission/index.js";
-import { apply as applyInteractive } from "../presets/kagari/plugins/interactive/index.js";
-import { apply as applySkillIndex } from "../presets/kagari/plugins/skill-index/index.js";
-import { isToolActivated } from "../presets/kagari/plugins/lib/tool-gate-state.js";
-import { clearAgentTier, markAgentTier } from "../presets/kagari/plugins/lib/tier.js";
+import { apply as applyToolGate } from "../lib/plugins/tool-gate/index.js";
+import { apply as applyToolDefer } from "../lib/plugins/tool-gate/defer.js";
+import { apply as applyAdmission } from "../lib/plugins/admission/index.js";
+import { apply as applyInteractive } from "../lib/plugins/interactive/index.js";
+import { apply as applySkillIndex } from "../lib/plugins/skill-index/index.js";
+import { isToolActivated } from "../lib/plugins/lib/tool-gate-state.js";
+import { clearAgentTier, markAgentTier } from "../lib/plugins/lib/tier.js";
 
 function makeHarness({ globalTools = [], teamEnabled = false, cwd = process.cwd() } = {}) {
   const registered = new Map();

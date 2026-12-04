@@ -13,8 +13,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { loadPreset } from "../src/preset.js";
-import { loadRoles } from "../presets/kagari/plugins/spawn/roles.js";
+import { loadPreset } from "../lib/preset.js";
+import { loadRoles } from "../lib/plugins/spawn/roles.js";
 
 /** Directories under `presets/kagari/roles/`, sorted. */
 const ROLES_DIR = new URL("../presets/kagari/roles/", import.meta.url);
@@ -104,7 +104,7 @@ test("the bundle carries every role source and no deployment hardcoding", () => 
 });
 
 test("bundle config overlays deployment routes, roles, persona note, and interpreters", async () => {
-  const { loadPresets } = await import("../src/preset.js");
+  const { loadPresets } = await import("../lib/preset.js");
   const [base, ptc] = loadPresets({
     persona: { appendPrefix: "Model dispatch: default reviewer to gpt-6.1-sol." },
     spawn: {
@@ -279,19 +279,19 @@ test("evaluates !!js scalars in the preset source", () => {
 });
 
 test("local plugins import and declare their names", async () => {
-  const constitution = await import("../presets/kagari/plugins/constitution/index.js");
+  const constitution = await import("../lib/plugins/constitution/index.js");
   assert.equal(constitution.name, "kagari-constitution");
   assert.deepEqual(constitution.inject, ["systemPrompt"]);
-  const agentWait = await import("../presets/kagari/plugins/agent-wait/index.js");
+  const agentWait = await import("../lib/plugins/agent-wait/index.js");
   assert.equal(agentWait.name, "kagari-agent-wait");
   assert.ok(agentWait.inject.includes("subagents"));
   assert.equal(typeof agentWait.apply, "function");
-  const plan = await import("../presets/kagari/plugins/plan/index.js");
+  const plan = await import("../lib/plugins/plan/index.js");
   assert.equal(plan.name, "kagari-plan");
   assert.ok(plan.inject.includes("tools"));
   assert.ok(plan.inject.includes("planMode"));
   assert.equal(typeof plan.apply, "function");
-  const bash = await import("../presets/kagari/plugins/bash/index.js");
+  const bash = await import("../lib/plugins/bash/index.js");
   assert.equal(bash.name, "kagari-bash");
   assert.ok(bash.inject.includes("tools"));
   assert.ok(bash.inject.includes("jobs"));
@@ -324,18 +324,18 @@ test("repository text carries no derived-package references", () => {
     "cordis.patch.yml",
     "presets/kagari/agent.cordis.yml",
     "presets/kagari/preset.yml",
-    "presets/kagari/plugins/constitution/index.js",
-    "presets/kagari/plugins/agent-wait/index.js",
-    "presets/kagari/plugins/bash/index.js",
-    "presets/kagari/plugins/jobs/index.js",
-    "presets/kagari/plugins/admission/index.js",
-    "presets/kagari/plugins/job-watchdog/index.js",
-    "presets/kagari/plugins/watchdog/index.js",
-    "presets/kagari/plugins/spawn/index.js",
-    "presets/kagari/plugins/spawn/roles.js",
-    "presets/kagari/plugins/control/index.js",
-    "presets/kagari/plugins/plan/index.js",
-    "presets/kagari/plugins/lib/state.js",
+    "src/plugins/constitution/index.ts",
+    "src/plugins/constitution/sections.ts",
+    "src/plugins/agent-wait/index.ts",
+    "src/plugins/bash/index.ts",
+    "src/plugins/jobs/index.ts",
+    "src/plugins/admission/index.ts",
+    "src/plugins/job-watchdog/index.ts",
+    "src/plugins/watchdog/index.ts",
+    "src/plugins/spawn/index.ts",
+    "src/plugins/spawn/roles.ts",
+    "src/plugins/control/index.ts",
+    "src/plugins/plan/index.ts",
   ];
   for (const rel of files) {
     const text = readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
@@ -450,7 +450,7 @@ test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {
 });
 
 test("the PTC variant is the same preset with the executor swapped", async () => {
-  const { loadPresets } = await import("../src/preset.js");
+  const { loadPresets } = await import("../lib/preset.js");
   const [base, variant] = loadPresets();
   assert.equal(base.id, "kagari");
   assert.equal(variant.id, "kagari-ptc");

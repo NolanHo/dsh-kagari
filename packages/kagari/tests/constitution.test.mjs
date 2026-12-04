@@ -3,21 +3,13 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import {
-  apply,
-  constitutionText,
-  inject,
-  name,
-} from "../presets/kagari/plugins/constitution/index.js";
-import { INTERACTION_GUIDANCE } from "../presets/kagari/plugins/lib/brief.js";
-import { resetWaitByDefault, setWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
-import {
-  clearReviewChild,
-  markReviewChild,
-} from "../presets/kagari/plugins/lib/review-children.js";
-import { SECTION_ORDER } from "../presets/kagari/plugins/lib/sections.js";
-import { clearAgentTier, markAgentTier } from "../presets/kagari/plugins/lib/tier.js";
-import { skillsDir } from "../presets/kagari/plugins/skills/index.js";
+import { apply, constitutionText, inject, name } from "../lib/plugins/constitution/index.js";
+import { INTERACTION_GUIDANCE } from "../lib/plugins/lib/brief.js";
+import { resetWaitByDefault, setWaitByDefault } from "../lib/plugins/lib/delegation.js";
+import { clearReviewChild, markReviewChild } from "../lib/plugins/lib/review-children.js";
+import { SECTION_ORDER } from "../lib/plugins/lib/sections.js";
+import { clearAgentTier, markAgentTier } from "../lib/plugins/lib/tier.js";
+import { skillsDir } from "../lib/plugins/skills/index.js";
 
 function section(register) {
   let registered;

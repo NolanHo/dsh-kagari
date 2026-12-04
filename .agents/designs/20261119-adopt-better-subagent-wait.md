@@ -42,7 +42,7 @@ kagari 的 `subagent_read` 与宿主 notice 构成**两条内容通道**，因�
 1. **超时下限 15 分钟 → 5 分钟**（我们的纪律里等待上限本来是 600 秒）。
 2. **注入面换成 `sessionPersistence`**：上游为了读 durable log 必须 host-plane 并注入 `sessionQuery`；kagari 的 preset 插件用 `ctx.sessionPersistence.open(id, "read")` 能拿到同一批事件（`inheritedEventCount`、`agent/inbox/spliced`、`turn/end`），因此不必新增宿主行。
 3. **只搬两个模块**：CLI adapter（我们用 AgentPort）、设置页与面板（128 KB 前端）、`dsh-better-ptc` 依赖都不进来。
-4. **判定外部子会话用 activity**：上游用 `ctx.agents.get(id)?.status === 'running'`；kagari 的 `packages/kagari/presets/kagari/plugins/lib/activity.js` 已经为 AgentPort 子会话准备了 activity 兜底，守卫的判定改用同一套。
+4. **判定外部子会话用 activity**：上游用 `ctx.agents.get(id)?.status === 'running'`；kagari 的 `packages/kagari/src/plugins/lib/activity.ts` 已经为 AgentPort 子会话准备了 activity 兜底，守卫的判定改用同一套。
 
 ## 保留的差异（不跟随上游）
 

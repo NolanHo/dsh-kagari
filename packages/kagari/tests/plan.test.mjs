@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/plan/index.js";
+import { apply } from "../lib/plugins/plan/index.js";
 
 function harness({ active = true, pending, outcome } = {}) {
   const handlers = new Map();

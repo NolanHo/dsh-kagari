@@ -15,17 +15,17 @@
  * missing one plugin is worse than a red gate.
  */
 
-import { apply as applySpawn } from "../packages/kagari/presets/kagari/plugins/spawn/index.js";
-import { apply as applyControl } from "../packages/kagari/presets/kagari/plugins/control/index.js";
-import { apply as applyAgentWait } from "../packages/kagari/presets/kagari/plugins/agent-wait/index.js";
-import { apply as applyBash } from "../packages/kagari/presets/kagari/plugins/bash/index.js";
-import { apply as applyJobs } from "../packages/kagari/presets/kagari/plugins/jobs/index.js";
-import { apply as applyAdmission } from "../packages/kagari/presets/kagari/plugins/admission/index.js";
-import { apply as applyInteractive } from "../packages/kagari/presets/kagari/plugins/interactive/index.js";
-import { apply as applyWebSearch } from "../packages/kagari/presets/kagari/plugins/web-search/index.js";
-import { apply as applySkillIndex } from "../packages/kagari/presets/kagari/plugins/skill-index/index.js";
-import { apply as applyToolGate } from "../packages/kagari/presets/kagari/plugins/tool-gate/index.js";
-import { apply as applyCodeStructure } from "../packages/kagari/presets/kagari/plugins/code-structure/index.js";
+import { apply as applySpawn } from "../packages/kagari/lib/plugins/spawn/index.js";
+import { apply as applyControl } from "../packages/kagari/lib/plugins/control/index.js";
+import { apply as applyAgentWait } from "../packages/kagari/lib/plugins/agent-wait/index.js";
+import { apply as applyBash } from "../packages/kagari/lib/plugins/bash/index.js";
+import { apply as applyJobs } from "../packages/kagari/lib/plugins/jobs/index.js";
+import { apply as applyAdmission } from "../packages/kagari/lib/plugins/admission/index.js";
+import { apply as applyInteractive } from "../packages/kagari/lib/plugins/interactive/index.js";
+import { apply as applyWebSearch } from "../packages/kagari/lib/plugins/web-search/index.js";
+import { apply as applySkillIndex } from "../packages/kagari/lib/plugins/skill-index/index.js";
+import { apply as applyToolGate } from "../packages/kagari/lib/plugins/tool-gate/index.js";
+import { apply as applyCodeStructure } from "../packages/kagari/lib/plugins/code-structure/index.js";
 
 /**
  * Every preset plugin that registers a model-facing tool, with the config it

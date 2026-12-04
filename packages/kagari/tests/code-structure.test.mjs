@@ -4,12 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apply } from "../presets/kagari/plugins/code-structure/index.js";
-import {
-  buildAstTree,
-  formatFileOutline,
-  langByAlias,
-} from "../presets/kagari/plugins/lib/ast-outline.js";
+import { apply } from "../lib/plugins/code-structure/index.js";
+import { buildAstTree, formatFileOutline, langByAlias } from "../lib/plugins/lib/ast-outline.js";
 
 const AST_GREP_PRESENT =
   existsSync("/root/.local/bin/ast-grep") || existsSync("/usr/local/bin/ast-grep");
