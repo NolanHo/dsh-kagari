@@ -15,8 +15,9 @@
  *   不含派发与用户交互段落）；
  * - `sidecar:inspector`：只读监察型 Sidecar（如 `kagari-goal-review`），刻意复用 L0
  *   system prompt 前缀以吃满 KV-Cache；
- * - `sidecar:infra`：基础设施型 Sidecar（如 `dsh-mnemon`），返回空串并在 assemble
- *   阶段一并剥离 `deployment:persona-prefix` 与 `harness:identity`，零业务 prompt 污染。
+ * - `sidecar:infra`：基础设施型 Sidecar（如 `dsh-mnemon`），仅剥离 `kagari:constitution`，
+ *   完整保留 `deployment:persona-prefix` 与 `harness:identity`（`dsh-mnemon` 会用
+ *   `deployment:persona-prefix` 覆盖注入自身后台审查指令、`requestId` 与结果 schema）。
  * @module plugins/constitution
  */
 
@@ -117,8 +118,9 @@ async function resolveAvailableSkills(
 
 /**
  * Register the unified constitution section and preset-scoped assembly cleanup:
- * - strips generic `harness:identity` so kagari owns its opener cleanly;
- * - strips `kagari:constitution` and `deployment:persona-prefix` on `sidecar:infra`;
+ * - strips generic `harness:identity` on kagari task/inspector sessions so kagari owns its opener;
+ * - strips ONLY `kagari:constitution` on `sidecar:infra` (preserving `deployment:persona-prefix`,
+ *   which `dsh-mnemon` shadows to pass its idle-review instructions, `requestId`, and result schema);
  * - keeps L0 prefix verbatim on `sidecar:inspector` for KV-Cache reuse.
  * @param ctx - plugin context.
  */
@@ -176,17 +178,19 @@ export function apply(ctx: KagariContext): void {
         let changed = false;
         const sections: PromptSectionRecord[] = [];
         for (const section of result.sections) {
-          // Strip DSH's generic one-line identity opener inside kagari sessions.
-          if (section?.name === "harness:identity") {
-            changed = true;
+          // Infrastructure Sidecars (e.g. dsh-mnemon) shadow `deployment:persona-prefix`
+          // with their own instructions, `requestId`, and `mnemon_subagent_result` schema.
+          // Drop ONLY `kagari:constitution` and leave all infra-owned sections intact.
+          if (tier === "sidecar:infra") {
+            if (section?.name === "kagari:constitution") {
+              changed = true;
+              continue;
+            }
+            sections.push(section);
             continue;
           }
-          // Infrastructure Sidecars (e.g. dsh-mnemon) carry neither kagari persona nor constitution.
-          if (
-            tier === "sidecar:infra" &&
-            (section?.name === "kagari:constitution" ||
-              section?.name === "deployment:persona-prefix")
-          ) {
+          // Strip DSH's generic one-line identity opener inside kagari task/inspector sessions.
+          if (section?.name === "harness:identity") {
             changed = true;
             continue;
           }

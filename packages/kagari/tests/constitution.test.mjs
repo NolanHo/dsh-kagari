@@ -450,13 +450,31 @@ test("strips harness:identity, isolates sidecar:infra, preserves L0 prefix for s
   const rootConst = rootAssembled.sections.find((s) => s.name === "kagari:constitution");
   assert.equal(routes(rootConst.text).get("Credentials or secrets in a command"), "`secrets`");
 
-  // Sidecar infra (mnemon-*): drops harness:identity, persona-prefix, and kagari:constitution.
+  // Sidecar infra (mnemon-*): drops ONLY kagari:constitution, preserving
+  // deployment:persona-prefix (which dsh-mnemon shadows with its review
+  // instructions, requestId, and mnemon_subagent_result schema) and harness:identity.
+  const mnemonSections = [
+    baseSections[0],
+    {
+      name: "deployment:persona-prefix",
+      order: 0,
+      text: "You are Mnemon's idle reviewer. Call mnemon_subagent_result with requestId=req-123.",
+    },
+    baseSections[2],
+  ];
   const infraAssembled = await assembleHandler(
-    { sections: baseSections },
+    { sections: mnemonSections },
     { agent: { id: "mnemon-review-v1-abc", session: { header: {} } } },
-    async () => ({ sections: baseSections }),
+    async () => ({ sections: mnemonSections }),
   );
-  assert.deepEqual(infraAssembled.sections, []);
+  assert.deepEqual(
+    infraAssembled.sections.map((s) => s.name),
+    ["harness:identity", "deployment:persona-prefix"],
+  );
+  assert.match(
+    infraAssembled.sections.find((s) => s.name === "deployment:persona-prefix").text,
+    /requestId=req-123/,
+  );
 
   // Sidecar inspector (goal-review): keeps L0 prefix verbatim for prompt KV-Cache reuse.
   markReviewChild("inspector-1", "pause");
