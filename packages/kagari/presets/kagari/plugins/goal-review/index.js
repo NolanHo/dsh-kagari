@@ -55,7 +55,7 @@ const REVIEWS = {
   pause: {
     timeoutMs: 60_000,
     code: "KAGARI_GOAL_PAUSE_REJECTED",
-    rule: "ALLOW only when progress is blocked by an unclear goal or core-intent divergence, a missing owner-only secret/credential/account, or a truly irreversible external/destructive/production action — and zero independent work remains. REJECT when the parent is asking permission for reversible work needed for the goal (installing packages, toolchains, SDKs, runtimes, or rollback-capable config changes are pre-authorized), when independent work or inspection remains, or when citing context pressure, effort, an unfinished implementation, or wanting to continue later. Do not use tools; answer directly.",
+    rule: "ALLOW only when progress is blocked by an unclear goal or core-intent divergence, a verified missing owner-only secret/credential/account (already checked against local env/secret stores, runtime memory, and past session recall), or a truly irreversible external/destructive/production action — and zero independent work remains. REJECT when the parent is asking permission for reversible work needed for the goal (installing packages, toolchains, SDKs, runtimes, or rollback-capable config changes are pre-authorized), when claiming a missing secret/input without first searching local env/secret files, memory, and session recall, when independent work or inspection remains, or when citing context pressure, effort, an unfinished implementation, or wanting to continue later. Do not use tools; answer directly.",
   },
   complete: {
     timeoutMs: 600_000,

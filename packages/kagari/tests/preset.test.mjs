@@ -174,7 +174,13 @@ test("loads the kagari preset definition from the YAML sources", () => {
   const planning = preset.plugins.find((row) => row.id === "planning");
   assert.ok(planning);
   assert.equal(planning.name, "cordis:group");
-  assert.ok(planning.config.some((row) => row.id === "plan-mode"));
+  const planModeRow = planning.config.find((row) => row.id === "plan-mode");
+  assert.ok(planModeRow);
+  assert.match(planModeRow.config.section, /Minimize owner attention cost/);
+  assert.match(
+    planModeRow.config.section,
+    /Never grill the owner on anything you can check yourself/,
+  );
   // The owner-only exit lives in the same isolation realm as planMode; a
   // consumer mounted outside it resolves an absent service.
   assert.deepEqual(planning.isolate, { planMode: true });
