@@ -127,6 +127,15 @@ interface GatewayLike {
     signal: AbortSignal,
     peer: GatewayPeerLike,
   ): Promise<unknown>;
+  openWireStream?(
+    endpoint: string,
+    payload: unknown,
+    uplink: AsyncIterable<unknown>,
+    peer: GatewayPeerLike,
+    signal: AbortSignal,
+    control: AbortController,
+    uplinkWindow?: unknown,
+  ): Promise<AsyncIterable<unknown>>;
 }
 
 /**
@@ -280,21 +289,21 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
   );
 
-  // Cold `commands/list` and `goals/get` fast paths: when `activation === "on-prompt"`,
-  // serve both read-only open-time RPCs for cold owner sessions from the standing
-  // preset scope / durable `goal` projection instead of letting Typert Gateway's
-  // `agent` lookup call `resolveAgent()` (which decodes the entire log AND resumes
-  // the Agent immediately on session open).
+  // Cold `commands/list`, `goals/get`, and `forgePanel/follow` fast paths:
+  // when `activation === "on-prompt"`, serve read-only open-time RPCs/streams
+  // for cold owner sessions without letting Typert Gateway's `agent`/`session`
+  // lookup call `resolveAgent()` (which decodes the entire 90 MB log AND resumes
+  // the Agent immediately on every sidebar click).
   if (resolved.activation === "on-prompt") {
     ctx.inject(
-      ["typertGateway" as never, "agents" as never, "sessionPersistence"],
+      ["typertGateway" as never, "agents" as never, "sessionPersistence", "sessions"],
       (branch: Context) => {
         const gateway = branch.get("typertGateway" as never) as GatewayLike | undefined;
         if (gateway === undefined || typeof gateway.invokeRpc !== "function") return;
         const window = new HistoryWindow(branch, resolved);
         const target = unwrapTarget(gateway);
         const originalInvokeRpc = target.invokeRpc.bind(gateway);
-        const restore = replaceMethod(
+        const restoreRpc = replaceMethod(
           target,
           "invokeRpc",
           async function (
@@ -313,7 +322,55 @@ export function apply(ctx: Context, config: Config = {}): void {
             return originalInvokeRpc(endpoint, payload, signal, peer);
           },
         );
-        branch.effect(() => restore, "session-optimize: restore cold gateway RPCs");
+        const restoreStream =
+          typeof target.openWireStream !== "function"
+            ? () => {}
+            : (() => {
+                const originalOpenWireStream = target.openWireStream.bind(gateway);
+                return replaceMethod(
+                  target,
+                  "openWireStream",
+                  async function (
+                    endpoint: string,
+                    payload: unknown,
+                    uplink: AsyncIterable<unknown>,
+                    peer: GatewayPeerLike,
+                    signal: AbortSignal,
+                    control: AbortController,
+                    uplinkWindow?: unknown,
+                  ): Promise<AsyncIterable<unknown>> {
+                    if (endpoint === "forgePanel/follow") {
+                      const deferred = await deferColdForgePanelFollow(
+                        branch,
+                        payload,
+                        uplink,
+                        peer,
+                        signal,
+                        control,
+                        uplinkWindow,
+                        originalOpenWireStream,
+                      );
+                      if (deferred !== undefined) return deferred;
+                    }
+                    return originalOpenWireStream(
+                      endpoint,
+                      payload,
+                      uplink,
+                      peer,
+                      signal,
+                      control,
+                      uplinkWindow,
+                    );
+                  },
+                );
+              })();
+        branch.effect(
+          () => () => {
+            restoreRpc();
+            restoreStream();
+          },
+          "session-optimize: restore cold gateway RPCs and streams",
+        );
       },
     );
   }
@@ -382,15 +439,128 @@ async function fastColdSkillList(
   }
 }
 
-function extractOwnerAgentId(payload: unknown, peer: GatewayPeerLike): SessionId | undefined {
+function extractOwnerSingleStringArg(
+  payload: unknown,
+  peer: GatewayPeerLike,
+  field: "agentId" | "sessionId",
+): SessionId | undefined {
   if (peer?.disposed === true || peer?.principal?.kind !== "owner") return undefined;
   if (typeof payload !== "object" || payload === null || !("args" in payload)) return undefined;
   const args = (payload as { args?: unknown }).args;
-  if (typeof args !== "object" || args === null || !("agentId" in args)) return undefined;
-  const agentId = (args as { agentId?: unknown }).agentId;
-  if (typeof agentId !== "string" || agentId.length === 0) return undefined;
+  if (typeof args !== "object" || args === null || !(field in args)) return undefined;
+  const value = (args as Record<string, unknown>)[field];
+  if (typeof value !== "string" || value.length === 0) return undefined;
   if (Reflect.ownKeys(args).length !== 1) return undefined;
-  return agentId as SessionId;
+  return value as SessionId;
+}
+
+function extractOwnerAgentId(payload: unknown, peer: GatewayPeerLike): SessionId | undefined {
+  return extractOwnerSingleStringArg(payload, peer, "agentId");
+}
+
+async function deferColdForgePanelFollow(
+  ctx: Context,
+  payload: unknown,
+  uplink: AsyncIterable<unknown>,
+  peer: GatewayPeerLike,
+  signal: AbortSignal,
+  control: AbortController,
+  uplinkWindow: unknown,
+  originalOpenWireStream: NonNullable<GatewayLike["openWireStream"]>,
+): Promise<AsyncIterable<unknown> | undefined> {
+  const sessionId = extractOwnerSingleStringArg(payload, peer, "sessionId");
+  if (sessionId === undefined) return undefined;
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+  const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
+  if (agents?.get(sessionId) !== undefined) return undefined;
+  if (ctx.get("forgePanel" as never) === undefined) return undefined;
+  const persistence = ctx.get("sessionPersistence");
+  if (persistence === undefined) return undefined;
+
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return undefined;
+  signal.throwIfAborted();
+  // Re-check after await in case the Session activated concurrently.
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+
+  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
+  const cached = cache?.cachedSnapshot(snapshot.header, [
+    "workingDirectory",
+    "forgeChangeRequests",
+  ]);
+  const workingDirectory = ctx.get("workingDirectory" as never) as
+    | { defaultDirectory: string }
+    | undefined;
+  const directory =
+    (typeof cached?.values.workingDirectory === "string"
+      ? cached.values.workingDirectory
+      : undefined) ??
+    snapshot.header.cwd ??
+    workingDirectory?.defaultDirectory ??
+    process.cwd();
+  const rawChangeRequests = Array.isArray(cached?.values.forgeChangeRequests)
+    ? (cached.values.forgeChangeRequests as readonly Record<string, unknown>[])
+    : [];
+
+  const coldInitialState = {
+    directory,
+    checkout: { state: "pending" as const },
+    repository: null,
+    readiness: null,
+    changeRequests: rawChangeRequests.map((entry) => ({ ...entry, snapshot: null })),
+    worktree: {
+      editable: false,
+      blocker: null,
+      request: null,
+      created: null,
+      creation: null,
+      failure: null,
+      missing: null,
+      restoration: null,
+      waiting: null,
+    },
+    local: null,
+  };
+
+  return (async function* (): AsyncIterable<unknown> {
+    yield coldInitialState;
+    if (signal.aborted) return;
+
+    // Wait quietly until either the follower disconnects or the Session
+    // activates (`session/created`), then hand off seamlessly to the live
+    // ForgePanel stream without ever activating cold history Sessions.
+    let wake: (() => void) | undefined;
+    const onWake = () => {
+      wake?.();
+    };
+    const offCreated = ctx.on("session/created", (created: Session) => {
+      if (created.id === sessionId) onWake();
+    });
+    signal.addEventListener("abort", onWake, { once: true });
+    try {
+      while (!signal.aborted && ctx.sessions.get(sessionId) === undefined) {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+        wake = undefined;
+      }
+    } finally {
+      offCreated();
+      signal.removeEventListener("abort", onWake);
+    }
+
+    if (signal.aborted) return;
+    const liveStream = await originalOpenWireStream(
+      "forgePanel/follow",
+      payload,
+      uplink,
+      peer,
+      signal,
+      control,
+      uplinkWindow,
+    );
+    yield* liveStream;
+  })();
 }
 
 interface GoalProjectionLike {

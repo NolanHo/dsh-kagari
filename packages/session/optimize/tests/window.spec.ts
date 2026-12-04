@@ -410,9 +410,11 @@ describe("HistoryWindow", () => {
     const file = await fixture();
     let originalSkillsCalls = 0;
     let originalGatewayCalls = 0;
+    let originalStreamCalls = 0;
     let acquiredPreset: string | undefined;
     let leasedDisposed = false;
     const presetScopeKey = { preset: "kagari" };
+    const sessionCreatedListeners = new Set<(session: { id: string }) => void>();
 
     const skillCatalog = {
       async list() {
@@ -424,6 +426,12 @@ describe("HistoryWindow", () => {
       async invokeRpc() {
         originalGatewayCalls += 1;
         return { ok: true, value: ["fallback"] };
+      },
+      async openWireStream() {
+        originalStreamCalls += 1;
+        return (async function* () {
+          yield { checkout: { state: "ready" } };
+        })();
       },
     };
     const services: Record<string, unknown> = {
@@ -499,6 +507,15 @@ describe("HistoryWindow", () => {
       },
       effect(run: () => () => void) {
         cleanups.push(run());
+      },
+      on(event: string, listener: (session: { id: string }) => void) {
+        if (event === "session/created") {
+          sessionCreatedListeners.add(listener);
+          return () => {
+            sessionCreatedListeners.delete(listener);
+          };
+        }
+        return () => {};
       },
       logger: { debug() {}, warn() {} },
     };
@@ -610,6 +627,36 @@ describe("HistoryWindow", () => {
     );
     expect(originalGatewayCalls).toBe(3);
     expect(liveGoalRes).toEqual({ ok: true, value: ["fallback"] });
+
+    // Cold forgePanel/follow yields initial pending state without activating Session,
+    // then hands off seamlessly to upstream once `session/created` fires.
+    services.agents = { get: () => undefined };
+    services.forgePanel = {};
+    const forgeAc = new AbortController();
+    const forgeStream = await gateway.openWireStream(
+      "forgePanel/follow",
+      { args: { sessionId: "session-test" } },
+      (async function* () {})(),
+      { principal: { kind: "owner" } },
+      forgeAc.signal,
+      new AbortController(),
+    );
+    const iter = forgeStream[Symbol.asyncIterator]();
+    const firstFrame = await iter.next();
+    expect(originalStreamCalls).toBe(0);
+    expect(firstFrame.done).toBe(false);
+    expect((firstFrame.value as { checkout: { state: string } }).checkout.state).toBe("pending");
+
+    // Simulate Session activation: stream transitions seamlessly to upstream live stream.
+    let liveSession: { id: string } | undefined = { id: "session-test" };
+    services.sessions = { get: (id: string) => (id === "session-test" ? liveSession : undefined) };
+    (ctx as { sessions: unknown }).sessions = services.sessions;
+    for (const listener of sessionCreatedListeners) listener(liveSession);
+    const secondFrame = await iter.next();
+    expect(originalStreamCalls).toBe(1);
+    expect(secondFrame.value).toEqual({ checkout: { state: "ready" } });
+    liveSession = undefined;
+    forgeAc.abort();
 
     for (const fn of cleanups) fn();
   });
