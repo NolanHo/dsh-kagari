@@ -5,7 +5,7 @@ description: "远程主机、长后台作业与交互式 PTY 操作指南：`bas
 
 # Remote Ops — 远程执行、后台作业与交互式 PTY
 
-远程安全门禁见宪法 `## Remote execution`，前景 60s 预算与调度器限制见纪律 `## Background work`。本技能给出工具选型与实操模式。
+远程安全门禁见宪法 `## Remote execution`，前景 60s 预算与调度器限制见宪法 `## Execution & runtime discipline`。本技能给出工具选型与实操模式。
 
 ## 1. 载体选型
 

@@ -236,22 +236,42 @@ test("rejects when the reviewer has no valid decision", async () => {
   assert.match(decision.reason, /no valid decision/);
 });
 
-test("hard-blocks all tools during pause review and mutating tools during complete review", async () => {
+test("Inspector Sidecar allows bounded fast read-only checks on pause and strict read-only tools on complete", async () => {
   const h = harness();
   const pauseAgent = { id: "rev-pause" };
   const completeAgent = { id: "rev-complete" };
   markReviewChild("rev-pause", "pause");
   markReviewChild("rev-complete", "complete");
   try {
-    const pauseRead = await h.handler({ name: "read", agent: pauseAgent, arguments: {} }, h.next);
-    assert.equal(pauseRead.kind, "deny");
-    assert.equal(pauseRead.info.code, "KAGARI_GOAL_PAUSE_REVIEW_NO_TOOLS");
+    // Pause allows up to 3 quick read-only checks, then hard-caps at the budget.
+    for (let i = 0; i < 3; i += 1) {
+      const pauseRead = await h.handler({ name: "read", agent: pauseAgent, arguments: {} }, h.next);
+      assert.equal(pauseRead.kind, "accept");
+    }
+    const pauseOverBudget = await h.handler(
+      { name: "grep", agent: pauseAgent, arguments: {} },
+      h.next,
+    );
+    assert.equal(pauseOverBudget.kind, "deny");
+    assert.equal(pauseOverBudget.info.code, "KAGARI_GOAL_PAUSE_REVIEW_BUDGET");
+
+    // Mutating tools and bash are strictly denied on both pause and complete.
+    const pauseBash = await h.handler({ name: "bash", agent: pauseAgent, arguments: {} }, h.next);
+    assert.equal(pauseBash.kind, "deny");
+    assert.equal(pauseBash.info.code, "KAGARI_GOAL_PAUSE_REVIEW_READ_ONLY");
 
     const completeRead = await h.handler(
       { name: "read", agent: completeAgent, arguments: {} },
       h.next,
     );
     assert.equal(completeRead.kind, "accept");
+
+    const completeBash = await h.handler(
+      { name: "bash", agent: completeAgent, arguments: {} },
+      h.next,
+    );
+    assert.equal(completeBash.kind, "deny");
+    assert.equal(completeBash.info.code, "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY");
 
     const completeEdit = await h.handler(
       { name: "edit", agent: completeAgent, arguments: {} },

@@ -149,19 +149,29 @@ test("loads the kagari preset definition from the YAML sources", () => {
   assert.ok(persona, "persona row is required");
   assert.match(persona.config.prefix, /kagari/);
   assert.match(persona.config.prefix, /open-ended time and free token budget with no deadline/);
-  assert.match(persona.config.prefix, /Reversible operations needed for your goal.*pre-authorized/);
+  assert.match(persona.config.prefix, /reversible setup needed for the goal is pre-authorized/);
+  assert.ok(
+    Buffer.byteLength(persona.config.prefix) <= 600,
+    `base persona.prefix grew to ${Buffer.byteLength(persona.config.prefix)} bytes (anti-rot cap 600 B)`,
+  );
 
   const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
   assert.ok(spawn);
   assert.match(spawn.name, /plugins\/spawn\/index\.js$/);
   assert.equal(spawn.config.maxDepth, 3);
   assert.deepEqual(spawn.config.delegation, { waitByDefault: true });
+  assert.match(spawn.config.externalAppendSystemPrompt, /L2 \(Leaf Worker\) teammate/);
   assert.match(
     spawn.config.externalAppendSystemPrompt,
     /never a reason to trade the task for an easier substitute/,
   );
-  const discipline = preset.plugins.find((row) => row.id === "kagari-discipline");
-  assert.equal("config" in discipline, false, "the posture lives on the spawn row only");
+  assert.match(spawn.config.externalAppendSystemPrompt, /PARALLEL_SUGGESTION:/);
+  assert.equal(spawn.config.roles.coordinator.tier, "coordinator");
+  assert.equal(
+    preset.plugins.some((row) => row.id === "kagari-discipline"),
+    false,
+    "kagari-discipline was merged into kagari-constitution",
+  );
 
   const ids = preset.plugins.map((row) => row.id);
   // The goal domain is host-plane (dsh-better-goal): the preset contributes no
@@ -223,7 +233,11 @@ test("resolves the local constitution, discipline, and scheduler plugins to exis
   assert.equal(new Set(local).size, local.length, "a plugin row is listed twice");
   for (const url of local) assert.ok(existsSync(fileURLToPath(url)), url);
   assert.ok(local.some((url) => url.endsWith("/plugins/constitution/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/discipline/index.js")));
+  assert.equal(
+    local.some((url) => url.endsWith("/plugins/discipline/index.js")),
+    false,
+    "discipline plugin was merged into constitution",
+  );
   assert.ok(local.some((url) => url.endsWith("/plugins/team-compaction/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-review/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/jobs/index.js")));
@@ -265,9 +279,9 @@ test("evaluates !!js scalars in the preset source", () => {
 });
 
 test("local plugins import and declare their names", async () => {
-  const discipline = await import("../presets/kagari/plugins/discipline/index.js");
-  assert.equal(discipline.name, "kagari-discipline");
-  assert.deepEqual(discipline.inject, ["systemPrompt"]);
+  const constitution = await import("../presets/kagari/plugins/constitution/index.js");
+  assert.equal(constitution.name, "kagari-constitution");
+  assert.deepEqual(constitution.inject, ["systemPrompt"]);
   const agentWait = await import("../presets/kagari/plugins/agent-wait/index.js");
   assert.equal(agentWait.name, "kagari-agent-wait");
   assert.ok(agentWait.inject.includes("subagents"));
@@ -310,7 +324,7 @@ test("repository text carries no derived-package references", () => {
     "cordis.patch.yml",
     "presets/kagari/agent.cordis.yml",
     "presets/kagari/preset.yml",
-    "presets/kagari/plugins/discipline/index.js",
+    "presets/kagari/plugins/constitution/index.js",
     "presets/kagari/plugins/agent-wait/index.js",
     "presets/kagari/plugins/bash/index.js",
     "presets/kagari/plugins/jobs/index.js",

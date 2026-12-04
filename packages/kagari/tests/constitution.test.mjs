@@ -9,12 +9,15 @@ import {
   inject,
   name,
 } from "../presets/kagari/plugins/constitution/index.js";
+import { INTERACTION_GUIDANCE } from "../presets/kagari/plugins/lib/brief.js";
+import { resetWaitByDefault, setWaitByDefault } from "../presets/kagari/plugins/lib/delegation.js";
 import {
-  apply as applyDiscipline,
-  disciplineText,
-} from "../presets/kagari/plugins/discipline/index.js";
-import { skillsDir } from "../presets/kagari/plugins/skills/index.js";
+  clearReviewChild,
+  markReviewChild,
+} from "../presets/kagari/plugins/lib/review-children.js";
 import { SECTION_ORDER } from "../presets/kagari/plugins/lib/sections.js";
+import { clearAgentTier, markAgentTier } from "../presets/kagari/plugins/lib/tier.js";
+import { skillsDir } from "../presets/kagari/plugins/skills/index.js";
 
 function section(register) {
   let registered;
@@ -32,7 +35,7 @@ function section(register) {
   return registered;
 }
 
-/** Split the prompt text into heading → body blocks. */
+/** Split the prompt text into heading -> body blocks. */
 function blocks(source) {
   const found = new Map();
   const headings = [...source.matchAll(/^(#{1,2}) (.+)$/gm)].filter(
@@ -46,7 +49,7 @@ function blocks(source) {
   return found;
 }
 
-/** Parse the routing table into trigger → skill rows. */
+/** Parse the routing table into trigger -> skill rows. */
 function routes(source) {
   const rows = new Map();
   for (const line of source.split("\n")) {
@@ -65,79 +68,67 @@ function routes(source) {
 function routedSkills(source) {
   const found = new Set();
   for (const skill of routes(source).values()) {
-    for (const [, name] of skill.matchAll(/`([a-z][a-z-]*)`/g)) found.add(name);
+    for (const [, skillName] of skill.matchAll(/`([a-z][a-z-]*)`/g)) found.add(skillName);
   }
   return [...found];
 }
 
-/**
- * Every language name the platform can display.
- *
- * The two-letter codes cover the common BCP-47 tags; filtering out codes the
- * platform echoes back keeps the list to real names.
- */
+/** Every language name the platform can display. */
 function languageNames() {
   const display = new Intl.DisplayNames(["en"], { type: "language" });
   const names = new Set();
   for (let first = 97; first <= 122; first += 1) {
     for (let second = 97; second <= 122; second += 1) {
       const code = String.fromCharCode(first, second);
-      const name = display.of(code);
-      if (name === undefined || name.toLowerCase() === code) continue;
-      if (!/^[A-Za-z][A-Za-z -]*$/.test(name)) continue;
-      names.add(name.toLowerCase());
+      const label = display.of(code);
+      if (label === undefined || label.toLowerCase() === code) continue;
+      if (!/^[A-Za-z][A-Za-z -]*$/.test(label)) continue;
+      names.add(label.toLowerCase());
     }
   }
   return [...names];
 }
 
-const text = constitutionText();
+resetWaitByDefault();
+const text = constitutionText({ waitByDefault: true });
 
-test("registers the constitution ahead of the scheduler discipline", () => {
+test("registers one unified constitution section as the sole preset policy/discipline layer", () => {
+  resetWaitByDefault();
   const registered = section(apply);
   assert.equal(name, "kagari-constitution");
   assert.deepEqual(inject, ["systemPrompt"]);
   assert.equal(registered.name, "kagari:constitution");
   assert.equal(registered.order, SECTION_ORDER.constitution);
   assert.equal(typeof registered.text, "function", "the section reads the live text");
-  assert.equal(registered.text(), constitutionText());
-
-  const discipline = section(applyDiscipline);
-  assert.equal(discipline.order, SECTION_ORDER.discipline);
-  assert.ok(
-    SECTION_ORDER.constitution < SECTION_ORDER.discipline,
-    "policy precedes the scheduler mechanics it constrains",
-  );
+  assert.equal(registered.text(), constitutionText({ waitByDefault: true }));
 });
 
 /**
  * Digest of the persistence section as reviewed.
- *
- * The anchors and the mutation table show which rule a diff touches; this
- * constant pins the text itself. The body is hashed after its outer whitespace
- * is trimmed, so internal indentation and line breaks count. An edit that does
- * not come with an updated constant fails the test; whether the edit is right is
- * a reviewer's call, and text outside the section is outside this guard.
+ * Must stay verbatim byte-for-byte unless intentionally re-reviewed.
  */
 const PERSISTENCE_SHA256 = "c5163bbcfbeaf18636b82a919fd5e680acb79b39dba41dee0e53b3ff6f5b60f2";
 
-/**
- * The load-bearing rule of each section.
- *
- * An anchor is a tripwire, not a proof: deleting a phrase a rule depends on
- * fails the suite, but an edit that keeps the phrase and changes what it means
- * does not — that needs a reviewer, and the same goes for a harmless paraphrase,
- * which the anchors reject too. The mutation test below records the weakenings
- * this table has been shown to catch.
- */
+/** Load-bearing rule anchors for every top-level section in the L0 view. */
 const ANCHORS = {
-  "kagari constitution": [/ships with the preset/i, /portable layer/i],
-  "Scope and precedence": [/Host-enforced policy/i, /never repeal a rule/i],
+  "kagari constitution": [/ships with the preset/i, /single portable layer/i],
+  "Hierarchy and your role": [
+    /L0 \(Root Lead\)/i,
+    /L1 \(Coordinator\)/i,
+    /L2 \(Leaf Worker\)/i,
+    /Sidecar \(inspector \/ infra\)/i,
+    /Your active role — L0 \(Root Lead\)/i,
+  ],
+  "Scope and precedence": [
+    /Host-enforced policy/i,
+    /never repeal a rule/i,
+    /`CONFLICT:` with both sources/i,
+  ],
   "Evidence and honesty": [
     /passing linter is not runtime behavior/i,
+    /Output is evidence/i,
     /token usage or context pressure/i,
     /estimate human time/i,
-    // Records and reports: the portable half of what `secretary` used to carry.
     /how a human reads the work/i,
     /the difficulty and its resolution/i,
     /the lessons that stay useful/i,
@@ -161,7 +152,11 @@ const ANCHORS = {
     /the user, or the session that spawned a child/i,
     /cheaper than a silent wrong turn/i,
   ],
-  "Before you act": [/Inspect, then judge/i, /"undecidable" into "decidable"/i],
+  "Before you act": [
+    /Inspect, then judge/i,
+    /"undecidable" into "decidable"/i,
+    /Break debug spirals/i,
+  ],
   "Editing and artifacts": [
     /editing tools, not with a script/i,
     /`edit` with its diff hidden/i,
@@ -178,14 +173,25 @@ const ANCHORS = {
   ],
   "Collaboration & delegation": [
     /enters collaboration mode/i,
+    /Durable teammates, not disposable scripts/i,
+    /PARALLEL_SUGGESTION:/i,
     /questions never reach the user verbatim/i,
+    /Model economics and handoff boundaries/i,
+    /default unlimited model pool/i,
+    /scarce strong model pool/i,
+    /Anti-lossy-handoff/i,
     /Choose the carrier before writing a prompt/i,
     /Multi-tier delegation follows the session hierarchy/i,
+    /Same-turn fan-out/i,
     /Heavy shared resources/i,
     /persona and skill text are not loaded automatically/i,
     /git-workflow\/pr-review\.md/i,
+    /Agent Teams stays enabled on L0 and L1/i,
+    /In plan mode, write the task graph into the spec/i,
+    /subagent\(\{ prompt, task_id \}\)/i,
+    /expected_revision` from the `subagent` result/i,
+    /write_scopes` is advisory, not a filesystem lock/i,
     /Review is a separate carrier by construction/i,
-    // The review gate's criteria are the constitution's alone.
     /touches more than one file/i,
     /changes a test or a contract/i,
     /cannot be undone by one command/i,
@@ -196,13 +202,32 @@ const ANCHORS = {
     /single-model twin/i,
     /never reported as the gate passed/i,
   ],
+  "Execution & runtime discipline": [
+    /Goal pause & complete gates/i,
+    /read-only Sidecar reviewer/i,
+    /job_output` waits \(`wait: true` or `match`\) default to 120000ms/i,
+    /wait_agent` defaults to 300000ms and accepts 10000-600000ms/i,
+    /job_output\(\{ job_id, match \}\)/i,
+    /foreground budget is fixed at 60 seconds/i,
+    /`promoted` result is your own mistake/i,
+    /Never wrap commands in `timeout`/i,
+    /tool_search/i,
+  ],
   "Language and expression": [
     /Reply in Chinese by default/i,
     /Reason in English whatever the reply language/i,
     /Answer or act first/i,
+    /State a failure matter-of-factly/i,
+  ],
+  Expression: [
+    /Understand the reader/i,
+    /make completed wins visible/i,
+    /Suppress tangents/i,
+    /Cap final-response lists to ~5 ranked items/i,
+    /Question shape/i,
+    /Before sending/i,
   ],
   "Hard gates": [/explicit authorization/i, /`rm -rf \/`/i, /`killall`/i],
-  Expression: [/Understand the reader/i, /Question shape/i, /Before sending/i],
   "Project scope": [/repository root, toolchain, package manager/i, /never overrides/i],
   "Shell and processes": [
     /non-interactive commands/i,
@@ -219,12 +244,10 @@ const ANCHORS = {
   "Workflow routing": [/Load the skill before acting/i, /not a blocker/i],
 };
 
-/** One section's body as a single-line projection. */
 function bodyOf(source, heading) {
   return blocks(source).get(heading).replace(/\s+/g, " ");
 }
 
-/** The sha256 of one section's reviewed text, after its outer whitespace is trimmed. */
 function sectionDigest(source, heading) {
   return createHash("sha256").update(blocks(source).get(heading)).digest("hex");
 }
@@ -238,22 +261,17 @@ test("every section carries its load-bearing rule", () => {
     "every heading needs an anchor set, and every anchor set needs its heading",
   );
   for (const [heading, patterns] of Object.entries(ANCHORS)) {
-    // Prompt lines are hard-wrapped, so match against a single-line projection.
     const body = bodyOf(text, heading);
     for (const pattern of patterns) {
       assert.match(body, pattern, `section "${heading}" lost its rule: ${pattern}`);
     }
   }
+  assert.ok(text.replace(/\s+/g, " ").includes(INTERACTION_GUIDANCE.replace(/\s+/g, " ")));
 });
 
-// The digest above is the tripwire for an edit to the section's text; the anchors
-// are the readable map of what it says. They have to fail when a rule is weakened, not
-// merely when it disappears, so the table below records the weakenings this gate
-// has been shown to catch — a string match cannot decide meaning, so a sentence
-// that reads differently here needs a reviewer, not another anchor.
 test("the persistence anchors fail on a weakened rule", () => {
-  const section = "Persistence and budget";
-  const body = bodyOf(text, section);
+  const sec = "Persistence and budget";
+  const body = bodyOf(text, sec);
   const weakenings = [
     ["Neither justifies trading", "Consider", "the prohibition becomes a suggestion"],
     [
@@ -306,37 +324,40 @@ test("the persistence anchors fail on a weakened rule", () => {
     assert.ok(body.includes(from), `the section no longer says "${from}"; revisit this table`);
     const weakened = body.replace(from, to);
     assert.ok(
-      !ANCHORS[section].every((pattern) => pattern.test(weakened)),
+      !ANCHORS[sec].every((pattern) => pattern.test(weakened)),
       `the anchors accept a weakened rule: ${why}`,
     );
   }
 });
 
 test("the persistence section matches the digest it was reviewed at", () => {
-  const section = "Persistence and budget";
+  const sec = "Persistence and budget";
   assert.equal(
-    sectionDigest(text, section),
+    sectionDigest(text, sec),
     PERSISTENCE_SHA256,
     "the section text changed; review the diff, then update PERSISTENCE_SHA256",
   );
-
-  // Indenting the section turns its policy into a code block. The probe
-  // re-indents it inside the whole text, so a helper that collapsed whitespace
-  // would fail this assertion instead of hiding the change.
-  const raw = blocks(text).get(section);
+  const raw = blocks(text).get(sec);
   const indented = raw.replace(/^(?=.)/gm, "    ");
   const mutated = text.replace(raw, indented);
-  assert.notEqual(mutated, text, "the probe must change the section");
-  assert.equal(
-    bodyOf(mutated, section),
-    bodyOf(text, section),
-    "collapsing whitespace hides the change, which is why the digest cannot collapse",
+  assert.notEqual(mutated, text);
+  assert.equal(bodyOf(mutated, sec), bodyOf(text, sec));
+  assert.notEqual(sectionDigest(mutated, sec), PERSISTENCE_SHA256);
+});
+
+test("wait posture is advisory and switches with waitByDefault", () => {
+  const waiting = constitutionText({ waitByDefault: true }).replace(/\s+/g, " ");
+  const async = constitutionText({ waitByDefault: false }).replace(/\s+/g, " ");
+  assert.match(
+    waiting,
+    /when a spawn leaves no independent work to advance, wait with `wait_agent`/i,
   );
-  assert.notEqual(
-    sectionDigest(mutated, section),
-    PERSISTENCE_SHA256,
-    "a structure-only change must not keep the reviewed digest",
-  );
+  assert.match(async, /after a spawn, continue independent work immediately/i);
+  assert.doesNotMatch(waiting, /after a spawn, continue independent work immediately/i);
+  assert.doesNotMatch(async, /when a spawn leaves no independent work to advance/i);
+  setWaitByDefault(true);
+  assert.equal(section(apply).text(), constitutionText({ waitByDefault: true }));
+  resetWaitByDefault();
 });
 
 test("keeps the hard gates enforceable", () => {
@@ -363,16 +384,6 @@ test("routes each trigger to its skill, one row per pair", () => {
   });
 });
 
-test("the review gate keeps one home and the schedule points at it", () => {
-  const discipline = disciplineText(false).replace(/\s+/g, " ");
-  assert.match(discipline, /constitution's `### Review gate`/, "the schedule must name the home");
-  assert.doesNotMatch(
-    discipline,
-    /disagreement is a finding|two independent reviews, not one/i,
-    "the gate's criteria moved back into the schedule",
-  );
-});
-
 test("default workflow routes resolve exclusively to bundled skills", () => {
   const skills = routedSkills(text);
   assert.ok(skills.length > 0);
@@ -384,14 +395,13 @@ test("default workflow routes resolve exclusively to bundled skills", () => {
   }
 });
 
-test("optional workflow routes appear only when the runtime reports them installed", async () => {
+test("strips harness:identity, isolates sidecar:infra, preserves L0 prefix for sidecar:inspector, and resolves optional routes", async () => {
   assert.equal(routes(text).has("Credentials or secrets in a command"), false);
-  const withSecrets = constitutionText({ availableSkills: new Set(["secrets"]) });
+  const withSecrets = constitutionText({
+    availableSkills: new Set(["secrets"]),
+    waitByDefault: false,
+  });
   assert.equal(routes(withSecrets).get("Credentials or secrets in a command"), "`secrets`");
-  assert.ok(
-    Buffer.byteLength(withSecrets) <= 21504,
-    `constitution with optional routes grew to ${Buffer.byteLength(withSecrets)} bytes`,
-  );
 
   let assembleHandler;
   let registered;
@@ -421,20 +431,59 @@ test("optional workflow routes appear only when the runtime reports them install
     },
   });
   assert.equal(typeof assembleHandler, "function");
-  const assembled = await assembleHandler(
-    { sections: [{ name: registered.name, order: registered.order, text: registered.text() }] },
-    {},
-    async () => ({
-      sections: [{ name: registered.name, order: registered.order, text: registered.text() }],
-    }),
+
+  const baseSections = [
+    {
+      name: "harness:identity",
+      order: -1000,
+      text: "You are an AI agent powered by DeepSeek Harness.",
+    },
+    { name: "deployment:persona-prefix", order: 0, text: "You are kagari." },
+    { name: registered.name, order: registered.order, text: registered.text() },
+  ];
+
+  // L0 root: strips harness:identity, keeps persona-prefix & constitution with optional route.
+  const rootAssembled = await assembleHandler({ sections: baseSections }, {}, async () => ({
+    sections: baseSections,
+  }));
+  assert.equal(
+    rootAssembled.sections.some((s) => s.name === "harness:identity"),
+    false,
+    "harness:identity must be stripped in kagari sessions",
   );
   assert.equal(
-    routes(assembled.sections[0].text).get("Credentials or secrets in a command"),
-    "`secrets`",
+    rootAssembled.sections.some((s) => s.name === "deployment:persona-prefix"),
+    true,
   );
+  const rootConst = rootAssembled.sections.find((s) => s.name === "kagari:constitution");
+  assert.equal(routes(rootConst.text).get("Credentials or secrets in a command"), "`secrets`");
+
+  // Sidecar infra (mnemon-*): drops harness:identity, persona-prefix, and kagari:constitution.
+  const infraAssembled = await assembleHandler(
+    { sections: baseSections },
+    { agent: { id: "mnemon-review-v1-abc", session: { header: {} } } },
+    async () => ({ sections: baseSections }),
+  );
+  assert.deepEqual(infraAssembled.sections, []);
+
+  // Sidecar inspector (goal-review): keeps L0 prefix verbatim for prompt KV-Cache reuse.
+  markReviewChild("inspector-1", "pause");
+  try {
+    const inspectorAssembled = await assembleHandler(
+      { sections: baseSections },
+      { agent: { id: "inspector-1", session: { header: { parentSession: "root-1" } } } },
+      async () => ({ sections: baseSections }),
+    );
+    const inspectorConst = inspectorAssembled.sections.find(
+      (s) => s.name === "kagari:constitution",
+    );
+    assert.equal(inspectorConst.text, rootConst.text);
+  } finally {
+    clearReviewChild("inspector-1");
+  }
 });
 
-test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
+test("stays portable: no absolute paths, endpoints, accounts, vendor names, or CJK", () => {
   assert.doesNotMatch(
     text,
     /(?:^|[\s`(])\/(?:root|home|data|etc|usr|opt|srv|var|tmp|mnt|Users)\//m,
@@ -448,14 +497,8 @@ test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
   assert.doesNotMatch(text, /:\d{2,5}\b/, "a concrete port leaked");
   assert.doesNotMatch(text, /\bport\s+\d{2,5}\b/i, "a concrete port leaked");
   assert.doesNotMatch(text, /[\u4e00-\u9fff]/, "prompt text must not carry CJK characters");
+  assert.doesNotMatch(text, /subagents\/README\.md/, "unreadable sibling path leaked");
 
-  // Ask the platform for every language name instead of enumerating a few: a
-  // hand-picked list passes the next language somebody injects (Arabic, Hindi,
-  // Finnish, Latin …) and the gate would be decorative.
-  //
-  // The expression section is the one place allowed to name a language: it
-  // declares the reply language. Scan the rest of the text, then require that
-  // the section names exactly that one language and nothing else.
   const expression = blocks(text).get("Language and expression") ?? "";
   const elsewhere = text.replace(expression, "");
   for (const language of languageNames()) {
@@ -472,9 +515,6 @@ test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
     "the expression section names only the reply language and the artifact language",
   );
 
-  // Owner accounts, private services, and machine-specific toolchains stay in
-  // the workspace instructions, so the case-insensitive match covers both the
-  // capitalized name and any lowercase route.
   const lowered = text.toLowerCase();
   for (const token of [
     "kanon",
@@ -495,53 +535,53 @@ test("stays portable: no absolute paths, endpoints, accounts, or CJK", () => {
   }
 });
 
-// The budget tracks the portable policy set, not a ceiling to grow into: it
-// moves only when a rule belongs in the always-on layer, and 17408 (17 KiB)
-// locks in the tightened always-on budget with ~1 KiB headroom.
-test("keeps a byte budget so workspace rules cannot creep back in", () => {
-  const bytes = Buffer.byteLength(text);
-  assert.ok(bytes <= 17408, `constitution grew to ${bytes} bytes; move detail into a skill`);
+// Anti-rot per-tier byte ceilings (PROMPT_ARCHITECTURE.md).
+// Merged constitution + discipline must remain well below the previous combined
+// 17408 + 7168 = 24576 B budget.
+test("enforces anti-rot per-tier byte ceilings for L0, L1, and L2", () => {
+  const rootBytes = Buffer.byteLength(constitutionText({ tier: "L0", waitByDefault: false }));
+  const coordBytes = Buffer.byteLength(constitutionText({ tier: "L1", waitByDefault: false }));
+  const workerBytes = Buffer.byteLength(constitutionText({ tier: "L2", waitByDefault: false }));
+  assert.ok(
+    rootBytes <= 23552,
+    `L0 unified constitution grew to ${rootBytes} bytes (cap 23552); trim redundancy or move detail into a skill`,
+  );
+  assert.ok(
+    coordBytes <= 20480,
+    `L1 coordinator constitution grew to ${coordBytes} bytes (cap 20480)`,
+  );
+  assert.ok(
+    workerBytes <= 13312,
+    `L2 worker constitution grew to ${workerBytes} bytes (cap 13312)`,
+  );
+  assert.ok(workerBytes < rootBytes * 0.65, "L2 view should save substantial bytes vs L0");
 });
 
-test("assembled preset sections name only references the deployment resolves", () => {
-  for (const [label, body] of [
-    ["constitution", text],
-    ["discipline", disciplineText(false)],
-  ]) {
-    // Role bodies live in the harness generator repository, not in the deployed
-    // skill tree, so a bare `subagents/...` path cannot be opened at runtime.
-    assert.doesNotMatch(body, /subagents\/README\.md/, `${label} points at an unreadable path`);
-  }
-});
+test("explicit L0 / L1 / L2 / Sidecar tiering isolates views and identity banners", () => {
+  resetWaitByDefault();
+  const rootText = constitutionText({ tier: "root", waitByDefault: true });
+  const coordText = constitutionText({ tier: "coordinator", waitByDefault: true });
+  const workerText = constitutionText({ tier: "worker", waitByDefault: true });
 
-test("runtime-derived prompt tiering filters root, coordinator, and worker views", async () => {
-  const rootText = constitutionText({ tier: "root" });
-  const coordText = constitutionText({ tier: "coordinator" });
-  const workerText = constitutionText({ tier: "worker" });
-
-  // Root matches default byte-for-byte.
   assert.equal(rootText, text);
+  assert.equal(constitutionText({ tier: "L0", waitByDefault: true }), rootText);
+  assert.equal(constitutionText({ tier: "L1", waitByDefault: true }), coordText);
+  assert.equal(constitutionText({ tier: "L2", waitByDefault: true }), workerText);
+  assert.equal(constitutionText({ tier: "sidecar:inspector", waitByDefault: true }), rootText);
+  assert.equal(constitutionText({ tier: "sidecar:infra", waitByDefault: true }), "");
 
-  // Worker keeps core invariants (including verbatim Persistence and budget)
+  // Active role identity banners differ accurately per tier.
+  assert.match(rootText, /Your active role — L0 \(Root Lead\)/);
+  assert.match(coordText, /Your active role — L1 \(Coordinator\)/);
+  assert.match(workerText, /Your active role — L2 \(Leaf Worker\)/);
+
+  // Worker keeps core invariants + Upward collaboration (with PARALLEL_SUGGESTION)
   // and drops root/lead-only sections.
   const workerBlocks = blocks(workerText);
   assert.equal(sectionDigest(workerText, "Persistence and budget"), PERSISTENCE_SHA256);
-  for (const kept of [
-    "Scope and precedence",
-    "Evidence and honesty",
-    "Persistence and budget",
-    "Before you act",
-    "Editing and artifacts",
-    "Hard gates",
-    "Project scope",
-    "Shell and processes",
-    "Remote execution",
-    "Currency",
-    "Language and expression",
-    "Workflow routing",
-  ]) {
-    assert.ok(workerBlocks.has(kept), `worker must keep "${kept}"`);
-  }
+  assert.ok(workerBlocks.has("Upward collaboration"));
+  assert.match(workerBlocks.get("Upward collaboration"), /PARALLEL_SUGGESTION:/);
+  assert.match(workerBlocks.get("Upward collaboration"), /Durable teammate, not a one-shot script/);
   for (const dropped of [
     "Working with the user",
     "Collaboration & delegation",
@@ -554,35 +594,39 @@ test("runtime-derived prompt tiering filters root, coordinator, and worker views
     routes(workerText).has("Dispatching, delivery chains, or staged collaboration"),
     false,
   );
-  assert.ok(
-    Buffer.byteLength(workerText) < Buffer.byteLength(rootText) * 0.65,
-    "worker constitution should save substantial prompt bytes",
-  );
 
-  // Coordinator keeps Collaboration & delegation while omitting root-only sections.
+  // Coordinator keeps Collaboration & delegation + Team coordination while omitting root-only sections.
   const coordBlocks = blocks(coordText);
   assert.ok(coordBlocks.has("Collaboration & delegation"));
+  assert.equal(coordBlocks.has("Upward collaboration"), false);
   assert.equal(coordBlocks.has("Working with the user"), false);
   assert.equal(coordBlocks.has("Expression"), false);
   assert.equal(coordBlocks.has("Deployment verification and test isolation"), false);
 
-  // Live section registration derives tier from agent header + toolSet.
+  // Explicit tier marks override ambient maxDepth / toolSet ambiguity.
   const registered = section(apply);
-  const workerContext = {
-    agent: { session: { header: { parentSession: "root-1", delegationDepth: 1 } } },
-    toolSet: { view: () => new Map([["bash", {}]]) },
-  };
-  const coordContext = {
-    agent: { session: { header: { parentSession: "root-1", delegationDepth: 1 } } },
-    toolSet: {
-      view: () =>
-        new Map([
-          ["bash", {}],
-          ["subagent", {}],
-        ]),
-    },
-  };
-  assert.equal(registered.text(workerContext), workerText);
-  assert.equal(registered.text(coordContext), coordText);
-  assert.equal(registered.text({ agent: { session: { header: {} } } }), rootText);
+  markAgentTier("explicit-l2", "worker");
+  markAgentTier("explicit-l1", "coordinator");
+  try {
+    // Even if a stale toolSet happens to include `subagent`, an explicitly marked L2 stays L2!
+    const markedWorkerCtx = {
+      agent: {
+        id: "explicit-l2",
+        session: { header: { parentSession: "root-1", delegationDepth: 1 } },
+      },
+      toolSet: { view: () => new Map([["subagent", {}]]) },
+    };
+    const markedCoordCtx = {
+      agent: {
+        id: "explicit-l1",
+        session: { header: { parentSession: "root-1", delegationDepth: 1 } },
+      },
+    };
+    assert.equal(registered.text(markedWorkerCtx), workerText);
+    assert.equal(registered.text(markedCoordCtx), coordText);
+    assert.equal(registered.text({ agent: { session: { header: {} } } }), rootText);
+  } finally {
+    clearAgentTier("explicit-l2");
+    clearAgentTier("explicit-l1");
+  }
 });

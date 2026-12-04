@@ -1,13 +1,14 @@
 /**
- * `kagari-goal-review` — require a forked reviewer before the model can pause
- * or complete its persistent goal.
+ * `kagari-goal-review` — Inspector Sidecar (`sidecar:inspector`) requiring an
+ * independent read-only verification before L0 can pause or complete its goal.
  *
- * Pause is a fast policy check: only a user-owned dependency is valid. Complete
- * is an evidence check: the reviewer may inspect the spec, user history, files,
- * and tests read-only, and only allows completion when every requirement is
- * proven. The review runs as an ephemeral, untracked Agent seeded with the
- * parent's completed-turn prefix: it reuses the prompt cache, but never enters
- * `subagent/catalog` or the wake ledger.
+ * 中文说明：只读监察型 Sidecar（当前用于 goal 暂停/完成监察，未来可扩展其他监察器）。
+ * 以 fork L0 完成回合前缀的方式启动以吃满 KV-Cache，不进入 `subagent/catalog`；
+ * 工具面采用**严格只读白名单**（阻断一切写入、bash、派发、goal 变更与写记忆工具）：
+ * - `pause`：允许最多 3 次快速只读核查（120 秒上限），核实父会话是否真的缺凭据或无独立
+ *   工作可做，严禁拖慢主循环；
+ * - `complete`：允许只读检查 spec、代码、测试产物与任务状态（600 秒上限），仅在全部
+ *   验收条件均有实证时放行。
  */
 
 export const name = "kagari-goal-review";
@@ -15,6 +16,7 @@ export const name = "kagari-goal-review";
 import { randomUUID } from "node:crypto";
 import {
   clearReviewChild,
+  incrementReviewToolCalls,
   isReviewChild,
   markReviewChild,
   reviewChildAction,
@@ -22,45 +24,46 @@ import {
 
 export const inject = ["agents"];
 
-/** Mutating and delegation tools hard-blocked during read-only `complete` goal review. */
-const COMPLETE_REVIEW_DENIED_TOOLS = new Set([
-  "write",
-  "edit",
-  "apply_patch",
-  "subagent",
-  "send_message",
-  "interrupt_agent",
-  "job_kill",
-  "job_bypass",
-  "job_spawn",
-  "job_input",
-  "goal",
-  "todo_write",
-  "team_task_create",
-  "team_task_update",
-  "schedule_create",
-  "schedule_edit",
-  "mnemon_remember",
-  "mnemon_runtime_memory",
-  "mnemon_view_action",
-  "mnemon_link",
-  "mnemon_forget",
-  "mnemon_memory_body_create",
-  "mnemon_memory_body_update",
-  "mnemon_memory_body_merge",
-]);
+/**
+ * Strict read-only tool allowlist for Inspector Sidecars (`pause` and `complete`).
+ * Any tool outside this set (including `bash`, file writers, delegation, `goal`,
+ * and memory writers) is hard-denied so an inspector can never mutate state.
+ */
+export const INSPECTOR_READ_ONLY_TOOLS = Object.freeze(
+  new Set([
+    "read",
+    "glob",
+    "grep",
+    "code_structure",
+    "lsp",
+    "list_agents",
+    "job_output",
+    "team_task_list",
+    "team_task_get",
+    "session_recall",
+    "mnemon_recall",
+    "kanon_search",
+    "kanon_read",
+    "skill_index",
+  ]),
+);
+
+/** Maximum fast read-only checks permitted during a `pause` inspection. */
+export const PAUSE_MAX_TOOL_CALLS = 3;
 
 /** Per-action review policy. */
 const REVIEWS = {
   pause: {
-    timeoutMs: 60_000,
+    timeoutMs: 120_000,
+    maxToolCalls: PAUSE_MAX_TOOL_CALLS,
     code: "KAGARI_GOAL_PAUSE_REJECTED",
-    rule: "ALLOW only when progress is blocked by an unclear goal or core-intent divergence, a verified missing owner-only secret/credential/account (already checked against local env/secret stores, runtime memory, and past session recall), or a truly irreversible external/destructive/production action — and zero independent work remains. REJECT when the parent is asking permission for reversible work needed for the goal (installing packages, toolchains, SDKs, runtimes, or rollback-capable config changes are pre-authorized), when claiming a missing secret/input without first searching local env/secret files, memory, and session recall, when independent work or inspection remains, or when citing context pressure, effort, an unfinished implementation, or wanting to continue later. Do not use tools; answer directly.",
+    rule: "ALLOW only when progress is blocked by an unclear goal or core-intent divergence, a verified missing owner-only secret/credential/account (already checked against local env/secret stores, runtime memory, and past session recall), or a truly irreversible external/destructive/production action — and zero independent work remains. REJECT when the parent is asking permission for reversible work needed for the goal (installing packages, toolchains, SDKs, runtimes, or rollback-capable config changes are pre-authorized), when claiming a missing secret/input without first searching local env/secret files, memory, and session recall, when independent work or inspection remains, or when citing context pressure, effort, an unfinished implementation, or wanting to continue later. Keep this audit fast: answer directly when history is sufficient, or run at most 2-3 quick read-only checks (read/grep/glob/list_agents/team_task_list/mnemon_recall/session_recall) to verify a disputed fact, then emit your verdict immediately.",
   },
   complete: {
     timeoutMs: 600_000,
+    maxToolCalls: Infinity,
     code: "KAGARI_GOAL_COMPLETE_REJECTED",
-    rule: "ALLOW only when current evidence proves every requirement in the objective, including the spec and decisions in the parent/user history. You may inspect read-only: read files, grep, git status/diff, inspect tests and artifacts. Do not modify files, run mutating commands, spawn agents, or narrow scope. REJECT if a requirement is missing, unverified, only asserted by the parent, contradicted by the spec, or depends on a user decision.",
+    rule: "ALLOW only when current evidence proves every requirement in the objective, including the spec and decisions in the parent/user history. You are strictly read-only: inspect files, grep, code structure, artifacts, agent/job outputs, and task status. Do not modify files, run mutating commands, spawn agents, or narrow scope. REJECT if a requirement is missing, unverified, only asserted by the parent, contradicted by the spec, or depends on a user decision.",
   },
 };
 
@@ -81,7 +84,7 @@ function goalObjective(ctx, agent) {
 }
 
 /**
- * Extract the latest assistant text so the reviewer sees the parent's stated
+ * Extract the latest assistant text so the inspector sees the parent's stated
  * evidence/reason, including the in-flight turn outside the fork seed.
  * @param {object} agent
  * @param {number} [from] - first event index that belongs to this agent's own output
@@ -103,15 +106,15 @@ function latestAssistantText(agent, from = 0) {
       if (text !== "") return text;
     }
   } catch {
-    // The reviewer can still judge from the objective and tool facts.
+    // The inspector can still judge from the objective and tool facts.
   }
   return "(no current assistant text available)";
 }
 
 /**
- * The parent's last balanced completed-turn prefix. The direct review agent
- * must see the same context a fork child would, without being registered as a
- * subagent/catalog child.
+ * The parent's last balanced completed-turn prefix. The inspector sees the same
+ * context a fork child would, preserving prompt KV-Cache without registering as
+ * a cataloged subagent.
  * @param {object} agent
  * @returns {Array<object>}
  */
@@ -122,9 +125,8 @@ function completedTurnPrefix(agent) {
 }
 
 /**
- * Durable session metadata for the internal review execution. It keeps the
- * parent lineage for workspace hiding and preset composition, but no
- * `subagent/catalog` event is appended.
+ * Durable session metadata for the Inspector Sidecar execution. Keeps parent
+ * lineage for workspace hiding and preset composition without `subagent/catalog`.
  * @param {object} agent
  * @param {boolean} seeded
  * @param {string | undefined} preset - parent preset to stamp on the child
@@ -142,11 +144,12 @@ function reviewChildMeta(agent, seeded, preset) {
   };
 }
 
-/** Build the strict action-specific review prompt. */
+/** Build the strict action-specific Inspector Sidecar prompt. */
 function reviewPrompt(action, objective, assistantText, args) {
   const policy = REVIEWS[action];
   return [
-    "You are the goal reviewer for a DeepSeek Harness session.",
+    "You are a read-only Inspector Sidecar (`sidecar:inspector`) for a DeepSeek Harness session (purpose: goal oversight).",
+    "You are strictly read-only: verify facts with read-only tools only and never modify files, state, goals, jobs, or subagents.",
     `The parent model requested goal(action: "${action}").`,
     "",
     policy.rule,
@@ -168,7 +171,7 @@ function reviewPrompt(action, objective, assistantText, args) {
 }
 
 /**
- * Parse the reviewer's final line as the only accepted verdict.
+ * Parse the inspector's final line as the only accepted verdict.
  * @param {object} result
  * @returns {{allow: boolean, reason: string} | undefined}
  */
@@ -195,38 +198,45 @@ function parseReview(result) {
   }
 }
 
-/** Register the pause/complete gate. */
+/** Register the Inspector Sidecar pause/complete gate. */
 export function apply(ctx) {
   ctx.effect(
     () =>
       ctx.on("tools/pre-execute", async (exec, next) => {
         const agent = exec.agent;
         if (agent !== undefined && isReviewChild(agent.id)) {
-          const mode = reviewChildAction(agent.id);
-          if (mode === "pause") {
-            return {
-              kind: "deny",
-              reason:
-                "KAGARI_GOAL_PAUSE_REVIEW_NO_TOOLS: pause goal review must answer directly without calling tools.",
-              info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_PAUSE_REVIEW_NO_TOOLS" },
-            };
-          }
+          const mode = reviewChildAction(agent.id) ?? "complete";
           if (exec.name === "goal") {
             return {
               kind: "deny",
-              reason: "KAGARI_GOAL_REVIEW_REJECTED: the goal reviewer cannot operate a goal.",
+              reason: "KAGARI_GOAL_REVIEW_REJECTED: the Inspector Sidecar cannot operate a goal.",
               info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_REVIEW_REJECTED" },
             };
           }
-          if (COMPLETE_REVIEW_DENIED_TOOLS.has(exec.name)) {
+          if (!INSPECTOR_READ_ONLY_TOOLS.has(exec.name)) {
+            const code =
+              mode === "pause"
+                ? "KAGARI_GOAL_PAUSE_REVIEW_READ_ONLY"
+                : "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY";
             return {
               kind: "deny",
-              reason: `KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY: complete goal review is read-only and cannot invoke "${exec.name}".`,
-              info: {
-                name: "KagariGoalReviewError",
-                code: "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY",
-              },
+              reason: `${code}: Inspector Sidecar (${mode}) is strictly read-only and cannot invoke "${exec.name}".`,
+              info: { name: "KagariGoalReviewError", code },
             };
+          }
+          const policy = REVIEWS[mode];
+          if (policy !== undefined && Number.isFinite(policy.maxToolCalls)) {
+            const count = incrementReviewToolCalls(agent.id);
+            if (count > policy.maxToolCalls) {
+              return {
+                kind: "deny",
+                reason: `KAGARI_GOAL_PAUSE_REVIEW_BUDGET: pause inspection budget (${policy.maxToolCalls} fast read-only checks) reached; emit your final JSON verdict now.`,
+                info: {
+                  name: "KagariGoalReviewError",
+                  code: "KAGARI_GOAL_PAUSE_REVIEW_BUDGET",
+                },
+              };
+            }
           }
           return next();
         }
@@ -267,10 +277,6 @@ export function apply(ctx) {
             },
             signal,
             setup: async (childCtx) => {
-              // Mount the parent preset before publication. `composeFrom` alone
-              // leaves a directly-created child without the preset's
-              // systemPrompt service on this host, and dsh-better-goal's
-              // agent/created hook fails on that missing service.
               const presets = childCtx.get("agentPresets");
               if (typeof presets?.mount === "function") {
                 await presets.mount(childCtx, preset);

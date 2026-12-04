@@ -22,6 +22,8 @@ const PRESET_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 /** Prompt channels a role may render into. */
 export const ROLE_CHANNELS = Object.freeze(["user", "system", "appendSystem"]);
+/** Task tiers a spawned role may declare (`worker` = L2 default, `coordinator` = L1). */
+export const ROLE_TIERS = Object.freeze(["coordinator", "worker"]);
 
 /**
  * Base directory that relative role sources resolve against.
@@ -119,6 +121,10 @@ export function loadRoles(raw, options = {}) {
     if (maxDepth !== undefined && (!Number.isSafeInteger(maxDepth) || maxDepth < 0)) {
       throw roleError(id, '"maxDepth" must be a non-negative safe integer');
     }
+    const tier = spec.tier ?? "worker";
+    if (!ROLE_TIERS.includes(tier)) {
+      throw roleError(id, `"tier" must be one of ${ROLE_TIERS.join(", ")}`);
+    }
     if (spec.skillFilter !== undefined) {
       // The host has no per-child skill filter: the start request carries none
       // and the child inherits the preset's skill surface. Accepting the field
@@ -138,6 +144,7 @@ export function loadRoles(raw, options = {}) {
         id,
         prompt: readRolePrompt(id, spec, root),
         channel,
+        tier,
         ...(cwd === undefined ? {} : { cwd }),
         ...(preset === undefined ? {} : { preset }),
         ...(description === undefined ? {} : { description }),
@@ -183,7 +190,8 @@ export function describeRoles(roles) {
   if (roles.size === 0) return "No roles are configured.";
   const rows = [...roles.values()].map((role) => {
     const cwd = role.cwd === undefined ? "" : `, cwd ${role.cwd}`;
-    return `${role.id} — persona via ${role.channel}${cwd}`;
+    const tierTag = role.tier === "coordinator" ? " [L1]" : "";
+    return `${role.id}${tierTag} — persona via ${role.channel}${cwd}`;
   });
   // 中文：角色清单只列事实（persona 走哪个 channel、cwd）。「role 不定路由」那句
   // 已经写在工具描述里，这里不再重复。

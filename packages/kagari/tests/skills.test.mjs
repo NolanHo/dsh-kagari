@@ -7,7 +7,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { constitutionText } from "../presets/kagari/plugins/constitution/index.js";
-import { disciplineText } from "../presets/kagari/plugins/discipline/index.js";
 import {
   apply,
   listSkills,
@@ -171,11 +170,9 @@ test("bundled skills, roles, and assembled prompts stay portable and free of ret
 
   // Rendered model-visible prompt sections must stay equally clean.
   for (const [label, rendered] of [
-    ["constitution(root)", constitutionText({ tier: "root" })],
-    ["constitution(coordinator)", constitutionText({ tier: "coordinator" })],
-    ["constitution(worker)", constitutionText({ tier: "worker" })],
-    ["discipline(root,team)", disciplineText(true, true, { tier: "root" })],
-    ["discipline(worker)", disciplineText(false, false, { tier: "worker" })],
+    ["constitution(root,wait)", constitutionText({ tier: "root", waitByDefault: true })],
+    ["constitution(coordinator)", constitutionText({ tier: "coordinator", waitByDefault: false })],
+    ["constitution(worker)", constitutionText({ tier: "worker", waitByDefault: false })],
   ]) {
     assert.doesNotMatch(rendered, RETIRED_SURFACES_RE, `${label} names a retired surface`);
     assert.doesNotMatch(rendered, DEPLOYMENT_LEAK_RE, `${label} leaks a private deployment name`);
@@ -202,8 +199,8 @@ test("every relative skill link and constitution reference resolves cleanly", as
     );
   }
 
-  // Preset section headings (constitution + discipline) referenced by bundled skills.
-  const presetText = `${constitutionText()}\n${disciplineText(false, true)}`;
+  // Preset section headings referenced by bundled skills.
+  const presetText = constitutionText();
   const headings = new Set(
     [...presetText.matchAll(/^#{2,3} (.+)$/gm)].map((match) => match[1].trim().toLowerCase()),
   );

@@ -31,6 +31,7 @@ import { appendChildName } from "../lib/name.js";
 import { describeRoles, loadRoles, renderRolePrompt } from "./roles.js";
 import { childStatus, directChildren, resolveChildRef, startActivation } from "../lib/subagents.js";
 import { isReviewChild } from "../lib/review-children.js";
+import { isLeadTier, isWorkerTier, markAgentTier, resolvePromptTier } from "../lib/tier.js";
 import { recordChildStarted } from "../lib/turn-wait-state.js";
 
 export const name = "kagari-spawn";
@@ -40,25 +41,82 @@ export const inject = ["tools", "subagents", "agents", "sessionTitle"];
 const DEFAULT_MAX_DEPTH = 3;
 
 /**
- * Model families that only the host's own providers serve.
+ * Default per-model-family execution harness mapping.
  *
- * An AgentPort provider is a different product behind an adapter; it has its
- * own model lineup and no route to these ids. The list is data, not a rule: a
- * prefix here says "this family is host-only", nothing more.
- *
- * A gateway may namespace its ids (`group/deepseek-flash` names a routing group
- * with automatic fallback), so the prefix is matched against the bare id.
+ * 中文：模型族默认 harness 映射表——不写 `provider` 时，不同模型族自动落到最匹配的
+ * 执行后端（例如 `deepseek-*` 走原生 DSH，`gpt-*` 在宿主已挂载 `agentport:codex` 时
+ * 自动走 codex）。调用方显式传 `provider` 或部署在 `modelRoutes` 里显式指定时仍可覆盖。
  */
-const NATIVE_ONLY_PREFIXES = ["deepseek-"];
+const DEFAULT_MODEL_HARNESS_DEFAULTS = Object.freeze({
+  "deepseek-": "native",
+  "gpt-": "agentport:codex",
+});
 
 /**
- * Whether a model id names a family only the host serves.
- * @param {string} model - the product model id, possibly group-namespaced.
- * @returns {boolean} true when no external adapter can serve it.
+ * Known AgentPort adapters that accept `appendSystemPrompt` natively.
+ * Unknown or capability-false external providers fall back to prepending the
+ * instructions into the user prompt so persona/philosophy is never dropped.
  */
-function isNativeOnlyModel(model) {
+const SYSTEM_INJECTION_ADAPTERS = Object.freeze(new Set(["codex", "omp", "claude"]));
+
+/**
+ * Validate optional `modelHarnessDefaults` map (`prefix -> "native" | "agentport:<adapter>"`).
+ * @param {unknown} raw
+ * @returns {Readonly<Record<string, string>>}
+ */
+function loadModelHarnessDefaults(raw) {
+  if (raw === undefined) return DEFAULT_MODEL_HARNESS_DEFAULTS;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error('kagari-spawn: "modelHarnessDefaults" must be a map of prefix to harness');
+  }
+  const merged = { ...DEFAULT_MODEL_HARNESS_DEFAULTS };
+  for (const [prefix, target] of Object.entries(raw)) {
+    if (prefix.trim() === "") {
+      throw new Error('kagari-spawn: "modelHarnessDefaults" has an empty prefix');
+    }
+    if (target === null || target === false) {
+      delete merged[prefix];
+      continue;
+    }
+    if (
+      typeof target !== "string" ||
+      (target.trim() !== "native" && !target.trim().startsWith("agentport:"))
+    ) {
+      throw new Error(
+        `kagari-spawn: "modelHarnessDefaults.${prefix}" must be "native" or "agentport:<adapter>"`,
+      );
+    }
+    merged[prefix.trim()] = target.trim();
+  }
+  return Object.freeze(merged);
+}
+
+/**
+ * Match a product model id against `modelHarnessDefaults`.
+ * @param {string} model
+ * @param {Readonly<Record<string, string>>} table
+ * @returns {string | undefined}
+ */
+function matchModelHarnessDefault(model, table) {
   const bare = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
-  return NATIVE_ONLY_PREFIXES.some((prefix) => bare.startsWith(prefix));
+  for (const [prefix, target] of Object.entries(table)) {
+    if (target === "native" && bare.startsWith(prefix)) return "native";
+    if (target.startsWith("agentport:") && !model.includes("/") && model.startsWith(prefix)) {
+      return target;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Validate `externalPromptInjection` mode (`"system-first"` default or `"user"`).
+ * @param {unknown} raw
+ * @returns {"system-first" | "user"}
+ */
+function loadExternalPromptInjection(raw) {
+  if (raw === undefined) return "system-first";
+  if (raw === "system-first" || raw === "user") return raw;
+  throw new Error('kagari-spawn: "externalPromptInjection" must be "system-first" or "user"');
 }
 const DEFAULT_PROVIDER_PREFERENCE = Object.freeze(["agentport", "native"]);
 const PROVIDER_FAMILIES = Object.freeze(["agentport", "native"]);
@@ -172,23 +230,74 @@ function resolveProvider(ctx, route, requestedMode, policy) {
 }
 
 /**
- * Build AgentPort's per-call options for an external dispatch.
+ * Combine base external instructions and role persona for an AgentPort child,
+ * honoring system-first / user-fallback delivery so NO role channel (`system`,
+ * `appendSystem`, or `user`) is ever silently dropped.
  *
- * AgentPort reads `agentOptions.agentport`; the prompt channels, harness,
- * label, adapter model, and reasoning effort ride there. The provider's
- * adapter/harness validates every field before the external process starts.
- * The top-level `agentOptions.reasoningEffort` is native-only, so effort must
- * travel inside the AgentPort envelope.
- * @param {{model: string, reasoningEffort?: string, harness?: string}} route - the resolved route.
- * @param {{appendSystemPrompt?: string}} rendered - rendered prompt channels.
- * @param {string | undefined} label - child label.
- * @returns {object | undefined} the agentOptions envelope.
+ * 中文：外部 AgentPort 子代理的 prompt 注入规则——能走 system（`appendSystemPrompt`）
+ * 就走 system，adapter 不支持或配置强制 `user` 时自动拼到 user prompt 顶部；无论角色
+ * 声明的是 `system`、`appendSystem` 还是 `user`，其 PERSONA.md 都会完整送达，绝不静默丢弃。
+ * @param {{provider: string, model: string, reasoningEffort?: string, harness?: string}} route
+ * @param {Readonly<object> | undefined} role
+ * @param {string} promptText
+ * @param {string | undefined} baseAppendSystemPrompt
+ * @param {object | undefined} provider
+ * @param {"system-first" | "user"} injectionMode
+ * @returns {{
+ *   prompt: string,
+ *   appendSystemPrompt?: string,
+ *   injection: "appendSystem" | "user" | "none",
+ *   agentOptions: object | undefined,
+ * }}
  */
-function externalAgentOptions(route, rendered, label, baseAppendSystemPrompt) {
-  const appendParts = [baseAppendSystemPrompt, rendered.appendSystemPrompt].filter(
-    (part) => typeof part === "string" && part.trim() !== "",
-  );
-  const appendSystemPrompt = appendParts.length === 0 ? undefined : appendParts.join("\n\n");
+function buildExternalDispatchPayload(
+  route,
+  role,
+  promptText,
+  baseAppendSystemPrompt,
+  provider,
+  injectionMode,
+  label,
+) {
+  const { adapter } = splitExternalProvider(route.provider);
+  const supportsSystem =
+    injectionMode !== "user" &&
+    provider?.capabilities?.appendSystemPrompt !== false &&
+    (provider?.capabilities?.appendSystemPrompt === true || SYSTEM_INJECTION_ADAPTERS.has(adapter));
+
+  // Collect all system-intended pieces (base L2 philosophy + role persona unless role pinned `user`).
+  const systemParts = [];
+  if (typeof baseAppendSystemPrompt === "string" && baseAppendSystemPrompt.trim() !== "") {
+    systemParts.push(baseAppendSystemPrompt.trim());
+  }
+  const rolePrompt =
+    role !== undefined && typeof role.prompt === "string" && role.prompt.trim() !== ""
+      ? role.prompt.trim()
+      : undefined;
+  const userParts = [];
+  if (rolePrompt !== undefined) {
+    if (role.channel === "user") userParts.push(rolePrompt);
+    else systemParts.push(rolePrompt);
+  }
+
+  let appendSystemPrompt;
+  /** @type {"appendSystem" | "user" | "none"} */
+  let injection = "none";
+  if (systemParts.length > 0) {
+    if (supportsSystem) {
+      appendSystemPrompt = systemParts.join("\n\n");
+      injection = "appendSystem";
+    } else {
+      userParts.unshift(...systemParts);
+      injection = "user";
+    }
+  } else if (userParts.length > 0) {
+    injection = "user";
+  }
+
+  const finalPrompt =
+    userParts.length === 0 ? promptText : `${userParts.join("\n\n")}\n\n${promptText}`;
+
   const agentport = {
     ...(appendSystemPrompt === undefined ? {} : { appendSystemPrompt }),
     ...(route.harness === undefined ? {} : { harness: route.harness }),
@@ -196,7 +305,13 @@ function externalAgentOptions(route, rendered, label, baseAppendSystemPrompt) {
     model: route.model,
     ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
   };
-  return Object.keys(agentport).length === 0 ? undefined : { agentport };
+
+  return {
+    prompt: finalPrompt,
+    appendSystemPrompt,
+    injection,
+    agentOptions: Object.keys(agentport).length === 0 ? undefined : { agentport },
+  };
 }
 
 /**
@@ -297,7 +412,7 @@ function parentDefaults(parent) {
   return { provider, model, reasoningEffort };
 }
 
-function resolveRoute(role, args, defaults = {}) {
+function resolveRoute(role, args, defaults = {}, registeredProviders = undefined) {
   const callerProvider =
     typeof args.provider === "string" && args.provider.trim() !== ""
       ? args.provider.trim()
@@ -312,17 +427,23 @@ function resolveRoute(role, args, defaults = {}) {
   if (model === undefined) {
     throw new Error('subagent: pass "model" (product model id), or configure defaultModel');
   }
-  // 中文：模型自己的默认后端。同一个模型可能在不同 harness 上都有，默认值按模型挑过，
-  // 所以「只写 model」就已经是最优组合；调用方写 provider 仍然可以覆盖。
+  // 中文：模型自己的默认后端。优先级：调用方显式 provider > 部署 modelRoutes 表 >
+  // 模型族默认 harness（如 deepseek-* -> native，gpt-* -> agentport:codex）> 环境默认。
   const route = defaults.modelRoutes?.[model];
-  // 中文：原生模型族（deepseek-*）不写 provider 时**默认**落原生路由，不被表或配置
-  // 拽去 AgentPort；但调用方显式写了 provider 就照办——「默认最好」不等于「不许改」，
-  // 部署里 omp 确实服务 deepseek-flash。provider 必须始终有值：宿主对原生子会话要求
-  // 明确的 provider，留空会让会话在第一步就报 no provider/model。
-  const nativeOnlyModel = isNativeOnlyModel(model);
+  const familyDefault = matchModelHarnessDefault(
+    model,
+    defaults.modelHarnessDefaults ?? DEFAULT_MODEL_HARNESS_DEFAULTS,
+  );
+  const nativeOnlyModel = familyDefault === "native";
+  const familyExternal =
+    familyDefault !== undefined &&
+    familyDefault.startsWith("agentport:") &&
+    (registeredProviders === undefined || registeredProviders.has(familyDefault))
+      ? familyDefault
+      : undefined;
   // A caller's provider and the table's entry are both explicit statements; only
   // the ambient default is "nobody said anything".
-  const declared = callerProvider ?? route?.provider;
+  const declared = callerProvider ?? route?.provider ?? familyExternal;
   const provider = declared ?? defaults.provider;
   if (provider === undefined) {
     throw new Error('subagent: pass "provider", or configure defaultProvider');
@@ -367,7 +488,9 @@ export function apply(ctx, config = {}) {
     model: defaultFor("defaultModel"),
     reasoningEffort: defaultFor("defaultReasoningEffort"),
     modelRoutes: loadModelRoutes(config.modelRoutes),
+    modelHarnessDefaults: loadModelHarnessDefaults(config.modelHarnessDefaults),
   };
+  const externalPromptInjection = loadExternalPromptInjection(config.externalPromptInjection);
   if ((defaults.provider === undefined) !== (defaults.model === undefined)) {
     throw new Error('kagari-spawn: "defaultProvider" and "defaultModel" must be set together');
   }
@@ -390,320 +513,353 @@ export function apply(ctx, config = {}) {
   if (delegation.waitByDefault !== undefined) setWaitByDefault(delegation.waitByDefault);
   const externalAppendSystemPrompt = defaultFor("externalAppendSystemPrompt");
 
-  ctx.tools.register({
-    name: "subagent",
-    description:
-      // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
-      // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
-      // 绑定 Team 任务直接传 `task_id` 一步完成，不再引导手动 reassign。
-      "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
-      "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
-      "With a Team task, create it first and pass `task_id` to bind it in one call (only the Lead may reassign), then complete it after collecting the settlement. " +
-      "When the review gate applies, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge the two results per the review gate. " +
-      describeRoles(roles),
-    parameters: {
-      type: "object",
-      properties: {
-        prompt: {
-          type: "string",
-          description: "First user message for the child. Role personas are prepended by the tool.",
-        },
-        role: {
-          type: "string",
-          description:
-            "Configured role id. It supplies the persona, its channel, cwd and spawn defaults; the provider and model come from the call.",
-        },
-        description: { type: "string", description: "Short display label for the child." },
-        // 中文：绑任务。传了就校验「ready 且无 owner」，建完子会话立刻 reassign，
-        // 结果里带回新的 revision，于是 complete 可以直接一次调用、不用先 get。
-        task_id: {
-          type: "string",
-          description:
-            "Team task to bind this child to. The task must be ready and unowned; the call reassigns it to the child, so no separate team_task_update is needed. The result carries the task revision for a single-call complete.",
-        },
-        name: {
-          type: "string",
-          description:
-            "Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.",
-        },
-        preset: {
-          type: "string",
-          description:
-            "Preset id for an internal child composition; omission joins the parent preset. External roles reject it.",
-        },
-        provider: {
-          type: "string",
-          description:
-            // 中文：provider 是覆盖手段而不是必填项。默认后端按模型选过，写它等于换人，
-            // 只有在默认那条路出故障、或要做 A/B 时才该用；role 不再锁定 provider。
-            "Host provider name: a native LLM provider or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend (or inherits the parent session's provider), and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends.",
-        },
-        model: {
-          type: "string",
-          description:
-            // 中文：只写 model 就用该模型的默认后端——推荐用法。原生家族（deepseek-*）
-            // 自带原生路由；写外部 provider 配原生模型是自相矛盾，会被拒。
-            "Product model id. Omitting `provider` uses this model's own default backend, which is the recommended call. A native-only family (`deepseek-*`) always routes native; an explicit external provider with such a model is refused.",
-        },
-        reasoning_effort: {
-          type: "string",
-          description:
-            "Reasoning effort for this child, overriding the role's effort. The provider validates the value.",
-        },
-        cwd: { type: "string", description: "Absolute working directory for the child." },
-        mode: {
-          type: "string",
-          enum: ["spawn", "fork"],
-          description:
-            "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.",
-        },
-      },
-      required: [],
-    },
-    output: {
-      schema: {
+  ctx.tools.register(
+    {
+      name: "subagent",
+      description:
+        // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
+        // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
+        // 绑定 Team 任务直接传 `task_id` 一步完成，不再引导手动 reassign。
+        "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
+        "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
+        "With a Team task, create it first and pass `task_id` to bind it in one call (only the Lead may reassign), then complete it after collecting the settlement. " +
+        "When the review gate applies, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge the two results per the review gate. " +
+        describeRoles(roles),
+      parameters: {
         type: "object",
-        additionalProperties: false,
-        required: ["childId"],
         properties: {
-          childId: { type: "string" },
-          external: { type: "boolean" },
-          name: { type: "string" },
-          messageId: { type: "string" },
-          backend: { type: "string" },
-          provider: { type: "string" },
-          model: { type: "string" },
-          reasoningEffort: { type: "string" },
-          taskId: { type: "string" },
-          taskRevision: { type: "number" },
-          taskBindError: { type: "string" },
-          briefComplete: {
-            type: "object",
-            additionalProperties: false,
-            properties: {
-              goal: { type: "boolean" },
-              acceptance: { type: "boolean" },
-              constraints: { type: "boolean" },
-              scope: { type: "boolean" },
-              interaction: { type: "boolean" },
+          prompt: {
+            type: "string",
+            description:
+              "First user message for the child. Role personas are prepended by the tool.",
+          },
+          role: {
+            type: "string",
+            description:
+              "Configured role id. It supplies the persona, its channel, cwd and spawn defaults; the provider and model come from the call.",
+          },
+          description: { type: "string", description: "Short display label for the child." },
+          // 中文：绑任务。传了就校验「ready 且无 owner」，建完子会话立刻 reassign，
+          // 结果里带回新的 revision，于是 complete 可以直接一次调用、不用先 get。
+          task_id: {
+            type: "string",
+            description:
+              "Team task to bind this child to. The task must be ready and unowned; the call reassigns it to the child, so no separate team_task_update is needed. The result carries the task revision for a single-call complete.",
+          },
+          name: {
+            type: "string",
+            description:
+              "Durable independent name; internal children store it in the title log, external AgentPort children use it as the label.",
+          },
+          preset: {
+            type: "string",
+            description:
+              "Preset id for an internal child composition; omission joins the parent preset. External roles reject it.",
+          },
+          provider: {
+            type: "string",
+            description:
+              // 中文：provider 是覆盖手段而不是必填项。默认后端按模型选过，写它等于换人，
+              // 只有在默认那条路出故障、或要做 A/B 时才该用；role 不再锁定 provider。
+              "Host provider name: a native LLM provider or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend (or inherits the parent session's provider), and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends.",
+          },
+          model: {
+            type: "string",
+            description:
+              // 中文：只写 model 就用该模型的默认后端——推荐用法。原生家族（deepseek-*）
+              // 自带原生路由；写外部 provider 配原生模型是自相矛盾，会被拒。
+              "Product model id. Omitting `provider` uses this model's own default backend, which is the recommended call. A native-only family (`deepseek-*`) always routes native; an explicit external provider with such a model is refused.",
+          },
+          reasoning_effort: {
+            type: "string",
+            description:
+              "Reasoning effort for this child, overriding the role's effort. The provider validates the value.",
+          },
+          cwd: { type: "string", description: "Absolute working directory for the child." },
+          tier: {
+            type: "string",
+            enum: ["coordinator", "worker"],
+            description:
+              "Explicit task tier for a native child: worker (L2, default) or coordinator (L1, allows further delegation and shared Team coordination). External children are always L2.",
+          },
+          mode: {
+            type: "string",
+            enum: ["spawn", "fork"],
+            description:
+              "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it.",
+          },
+        },
+        required: [],
+      },
+      output: {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          required: ["childId"],
+          properties: {
+            childId: { type: "string" },
+            external: { type: "boolean" },
+            tier: { type: "string" },
+            name: { type: "string" },
+            messageId: { type: "string" },
+            backend: { type: "string" },
+            provider: { type: "string" },
+            model: { type: "string" },
+            reasoningEffort: { type: "string" },
+            promptInjection: { type: "string" },
+            taskId: { type: "string" },
+            taskRevision: { type: "number" },
+            taskBindError: { type: "string" },
+            briefComplete: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                goal: { type: "boolean" },
+                acceptance: { type: "boolean" },
+                constraints: { type: "boolean" },
+                scope: { type: "boolean" },
+                interaction: { type: "boolean" },
+              },
             },
           },
         },
+        presentationMeta(args, value) {
+          return {
+            childId: value.childId,
+            ...(value.name === undefined ? {} : { name: value.name }),
+            ...(value.backend === undefined ? {} : { backend: value.backend }),
+            ...(value.provider === undefined ? {} : { provider: value.provider }),
+            ...(typeof args?.role === "string" ? { role: args.role } : {}),
+            ...(value.model === undefined ? {} : { model: value.model }),
+            ...(value.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: value.reasoningEffort }),
+            ...(typeof args?.description === "string" ? { label: args.description } : {}),
+          };
+        },
+        render: (_args, value) => {
+          const facts = [
+            value.backend === undefined ? undefined : `backend ${value.backend}`,
+            value.model === undefined ? undefined : `model ${value.model}`,
+            value.reasoningEffort === undefined ? undefined : `effort ${value.reasoningEffort}`,
+          ].filter((fact) => fact !== undefined);
+          const taskNote =
+            value.taskId === undefined
+              ? ""
+              : value.taskBindError !== undefined
+                ? `, Team task ${value.taskId} bind FAILED (${value.taskBindError} — retry team_task_update reassign)`
+                : `, Team task ${value.taskId}${value.taskRevision === undefined ? "" : ` (revision ${value.taskRevision})`}`;
+          return [
+            {
+              type: "text",
+              text:
+                `spawned ${value.childId} (${facts.join(", ")})` +
+                taskNote +
+                "; a settlement notice will arrive with its closing text",
+            },
+          ];
+        },
       },
-      presentationMeta(args, value) {
+      presentCall(args) {
+        const name =
+          typeof args?.name === "string" && args.name.trim() !== ""
+            ? args.name.trim()
+            : typeof args?.role === "string"
+              ? args.role
+              : undefined;
+        const prompt =
+          typeof args?.prompt === "string" && args.prompt !== ""
+            ? [
+                {
+                  type: "text",
+                  text: args.prompt.length > 600 ? `${args.prompt.slice(0, 600)}…` : args.prompt,
+                },
+              ]
+            : undefined;
         return {
-          childId: value.childId,
-          ...(value.name === undefined ? {} : { name: value.name }),
-          ...(value.backend === undefined ? {} : { backend: value.backend }),
-          ...(value.provider === undefined ? {} : { provider: value.provider }),
-          ...(typeof args?.role === "string" ? { role: args.role } : {}),
-          ...(value.model === undefined ? {} : { model: value.model }),
-          ...(value.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: value.reasoningEffort }),
-          ...(typeof args?.description === "string" ? { label: args.description } : {}),
+          card: "generic",
+          title: name === undefined ? "Spawn subagent" : `Spawn ${name}`,
+          ...(prompt === undefined ? {} : { content: prompt }),
         };
       },
-      render: (_args, value) => {
-        const facts = [
-          value.backend === undefined ? undefined : `backend ${value.backend}`,
-          value.model === undefined ? undefined : `model ${value.model}`,
-          value.reasoningEffort === undefined ? undefined : `effort ${value.reasoningEffort}`,
-        ].filter((fact) => fact !== undefined);
-        const taskNote =
-          value.taskId === undefined
-            ? ""
-            : value.taskBindError !== undefined
-              ? `, Team task ${value.taskId} bind FAILED (${value.taskBindError} — retry team_task_update reassign)`
-              : `, Team task ${value.taskId}${value.taskRevision === undefined ? "" : ` (revision ${value.taskRevision})`}`;
-        return [
-          {
-            type: "text",
-            text:
-              `spawned ${value.childId} (${facts.join(", ")})` +
-              taskNote +
-              "; a settlement notice will arrive with its closing text",
-          },
-        ];
+      presentResult(_args, result) {
+        if (result.isError) return undefined;
+        const meta = result.meta ?? {};
+        const childId = typeof meta.childId === "string" ? meta.childId : "unknown";
+        const lines = [`child: ${childId}`];
+        if (typeof meta.name === "string") lines.push(`name: ${meta.name}`);
+        if (typeof meta.label === "string") lines.push(`label: ${meta.label}`);
+        if (typeof meta.role === "string") lines.push(`role: ${meta.role}`);
+        if (typeof meta.backend === "string") lines.push(`backend: ${meta.backend}`);
+        if (typeof meta.model === "string") lines.push(`model: ${meta.model}`);
+        if (typeof meta.reasoningEffort === "string") lines.push(`effort: ${meta.reasoningEffort}`);
+        return {
+          card: "generic",
+          title: typeof meta.name === "string" ? `Spawned ${meta.name}` : `Spawned ${childId}`,
+          content: [{ type: "text", text: lines.join("\n") }],
+        };
       },
-    },
-    presentCall(args) {
-      const name =
-        typeof args?.name === "string" && args.name.trim() !== ""
-          ? args.name.trim()
-          : typeof args?.role === "string"
-            ? args.role
-            : undefined;
-      const prompt =
-        typeof args?.prompt === "string" && args.prompt !== ""
-          ? [
-              {
-                type: "text",
-                text: args.prompt.length > 600 ? `${args.prompt.slice(0, 600)}…` : args.prompt,
-              },
-            ]
-          : undefined;
-      return {
-        card: "generic",
-        title: name === undefined ? "Spawn subagent" : `Spawn ${name}`,
-        ...(prompt === undefined ? {} : { content: prompt }),
-      };
-    },
-    presentResult(_args, result) {
-      if (result.isError) return undefined;
-      const meta = result.meta ?? {};
-      const childId = typeof meta.childId === "string" ? meta.childId : "unknown";
-      const lines = [`child: ${childId}`];
-      if (typeof meta.name === "string") lines.push(`name: ${meta.name}`);
-      if (typeof meta.label === "string") lines.push(`label: ${meta.label}`);
-      if (typeof meta.role === "string") lines.push(`role: ${meta.role}`);
-      if (typeof meta.backend === "string") lines.push(`backend: ${meta.backend}`);
-      if (typeof meta.model === "string") lines.push(`model: ${meta.model}`);
-      if (typeof meta.reasoningEffort === "string") lines.push(`effort: ${meta.reasoningEffort}`);
-      return {
-        card: "generic",
-        title: typeof meta.name === "string" ? `Spawned ${meta.name}` : `Spawned ${childId}`,
-        content: [{ type: "text", text: lines.join("\n") }],
-      };
-    },
-    isConcurrencySafe: () => true,
-    async execute(args, exec) {
-      const parent = exec.agent;
-      if (parent === undefined) throw new Error("subagent requires a calling agent");
-      if (isReviewChild(parent.id)) {
-        throw new Error("subagent: the goal reviewer is read-only and cannot spawn children");
-      }
-      const promptText =
-        typeof args.prompt === "string" && args.prompt.trim() !== "" ? args.prompt : undefined;
-      if (promptText === undefined) {
-        throw new Error("subagent requires a non-empty prompt");
-      }
-      const role = args.role === undefined ? undefined : roles.get(args.role);
-      if (args.role !== undefined && role === undefined) {
-        const available = [...roles.keys()].join(", ");
-        throw new Error(
-          `subagent: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
-        );
-      }
-      const childName =
-        typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
-      const inherited = parentDefaults(parent);
-      const effectiveDefaults = {
-        ...defaults,
-        provider: defaults.provider ?? inherited.provider,
-        model: defaults.model ?? inherited.model,
-        reasoningEffort: defaults.reasoningEffort ?? inherited.reasoningEffort,
-      };
-      const route = resolveRoute(role, args, effectiveDefaults);
-      const external = route.external;
-      // 中文：不写 provider 时原生族走原生路由（见 resolveRoute）；写了就照办——
-      // 拒绝会把「部署里 omp 确实服务 deepseek-flash」这种合法组合也挡掉。真跑不动的
-      // 组合由 provider 自己的 model 白名单报错，那是它该说的话。
-      // Bind before creating the child: a task that is not ready must fail the
-      // call, not leave a running child holding work someone else owns.
-      let task;
-      const team = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
-      if (args.task_id !== undefined) {
-        if (team === undefined) {
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const parent = exec.agent;
+        if (parent === undefined) throw new Error("subagent requires a calling agent");
+        if (isReviewChild(parent.id)) {
+          throw new Error("subagent: the Inspector Sidecar is read-only and cannot spawn children");
+        }
+        const callerTier = resolvePromptTier({ agent: parent });
+        if (isWorkerTier(callerTier)) {
           throw new Error(
-            'subagent: "task_id" needs the Agent Teams board (agent-team is not mounted in this composition)',
+            "subagent: L2 leaf workers cannot spawn subagents; send PARALLEL_SUGGESTION: to your superior via send_message instead",
           );
         }
-        const parentOfCaller = parent.session?.header?.parentSession;
-        if (typeof parentOfCaller === "string" && parentOfCaller !== "") {
+        const promptText =
+          typeof args.prompt === "string" && args.prompt.trim() !== "" ? args.prompt : undefined;
+        if (promptText === undefined) {
+          throw new Error("subagent requires a non-empty prompt");
+        }
+        const role = args.role === undefined ? undefined : roles.get(args.role);
+        if (args.role !== undefined && role === undefined) {
+          const available = [...roles.keys()].join(", ");
           throw new Error(
-            "subagent: only the Team Lead (root session) may bind a Team task to a new child",
+            `subagent: unknown role "${args.role}" (configured: ${available === "" ? "(none)" : available})`,
           );
         }
-        task = team.getTask(parent, args.task_id);
-        if (task.ownerId !== undefined || task.status !== "pending") {
-          throw new Error(
-            `subagent: task ${task.id} is ${task.status}${task.ownerId === undefined ? "" : " and already owned"}; only a ready, unowned task can be bound`,
-          );
+        if (args.tier !== undefined && args.tier !== "coordinator" && args.tier !== "worker") {
+          throw new Error('subagent: "tier" must be "coordinator" or "worker"');
         }
-        if (!task.ready) {
-          throw new Error(
-            `subagent: task ${task.id} is blocked by ${task.blockedBy.length === 0 ? "an unfinished dependency" : task.blockedBy.join(", ")}`,
-          );
+        const childName =
+          typeof args.name === "string" && args.name.trim() !== "" ? args.name.trim() : undefined;
+        const inherited = parentDefaults(parent);
+        const effectiveDefaults = {
+          ...defaults,
+          provider: defaults.provider ?? inherited.provider,
+          model: defaults.model ?? inherited.model,
+          reasoningEffort: defaults.reasoningEffort ?? inherited.reasoningEffort,
+        };
+        const registeredProviders =
+          typeof ctx.subagents.list === "function" ? new Set(ctx.subagents.list()) : undefined;
+        const route = resolveRoute(role, args, effectiveDefaults, registeredProviders);
+        const external = route.external;
+        const childTier = external ? "worker" : (args.tier ?? role?.tier ?? "worker");
+        // Bind before creating the child: a task that is not ready must fail the
+        // call, not leave a running child holding work someone else owns.
+        let task;
+        const team = typeof ctx.get === "function" ? ctx.get("agentTeams") : undefined;
+        const isRootCaller = callerTier === "root";
+        if (args.task_id !== undefined) {
+          if (team === undefined) {
+            throw new Error(
+              'subagent: "task_id" needs the Agent Teams board (agent-team is not mounted in this composition)',
+            );
+          }
+          if (!isLeadTier(callerTier)) {
+            throw new Error(
+              "subagent: only L0 Root Lead or L1 Coordinator may bind a Team task to a new child",
+            );
+          }
+          task = team.getTask(parent, args.task_id);
+          if (task.ownerId !== undefined || task.status !== "pending") {
+            throw new Error(
+              `subagent: task ${task.id} is ${task.status}${task.ownerId === undefined ? "" : " and already owned"}; only a ready, unowned task can be bound`,
+            );
+          }
+          if (!task.ready) {
+            throw new Error(
+              `subagent: task ${task.id} is blocked by ${task.blockedBy.length === 0 ? "an unfinished dependency" : task.blockedBy.join(", ")}`,
+            );
+          }
         }
-      }
-      if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
-        throw new Error('subagent: "mode" must be "spawn" or "fork"');
-      }
-      if (external && role !== undefined && role.channel === "system") {
-        throw new Error(
-          `subagent: role "${role.id}" renders into the child system prompt, which an external child cannot replace; ` +
-            'give the role channel "appendSystem" or "user".',
-        );
-      }
-      if (external && args.preset !== undefined) {
-        const owner = role === undefined ? "an external provider" : `role "${role.id}"`;
-        throw new Error(`subagent: ${owner} is external; "preset" is not supported`);
-      }
-      const resolved = resolveProvider(ctx, route, args.mode, providerPolicy);
-      const providerName = resolved.providerName;
-      const provider = resolved.provider;
-      // A native provider without the requested start-time channel gets the
-      // role prompt joined into the user message instead of a failed spawn.
-      // The fork provider never has either channel (it inherits the parent's
-      // system prompt and seeds only history), so it always takes this path.
-      const roleCapability =
-        role?.channel === "system"
-          ? "systemPrompt"
-          : role?.channel === "appendSystem"
-            ? "appendSystemPrompt"
-            : undefined;
-      const nativeRoleFallback =
-        !external &&
-        role !== undefined &&
-        role.channel !== "user" &&
-        (resolved.mode === "fork" || (provider?.capabilities ?? {})[roleCapability] !== true);
-      const rendered =
-        role === undefined
-          ? { prompt: promptText }
-          : nativeRoleFallback
-            ? { prompt: `${role.prompt}\n\n${promptText}` }
-            : renderRolePrompt(
-                role,
-                promptText,
-                // The AgentPort provider carries both channels through agentOptions.agentport;
-                // its adapter/harness validates support before the external process starts.
-                external
-                  ? { systemPrompt: true, appendSystemPrompt: true }
-                  : (provider?.capabilities ?? {}),
-              );
-      const requestedLabel =
-        args.description ?? role?.description ?? role?.name ?? childName ?? role?.id;
-      const label =
-        external && childName !== undefined
-          ? childName
-          : typeof requestedLabel === "string" && requestedLabel.trim() !== ""
-            ? requestedLabel.trim()
-            : "kagari child";
-      const selectedPreset = external ? undefined : (args.preset ?? role?.preset);
-      const selectedCwd = args.cwd ?? role?.cwd;
-      // A role may tighten the deployment depth cap, never raise it.
-      const selectedMaxDepth =
-        role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
-      const agentOptions = external
-        ? externalAgentOptions(route, rendered, childName, externalAppendSystemPrompt)
-        : {
+        if (args.mode !== undefined && args.mode !== "spawn" && args.mode !== "fork") {
+          throw new Error('subagent: "mode" must be "spawn" or "fork"');
+        }
+        if (external && args.preset !== undefined) {
+          const owner = role === undefined ? "an external provider" : `role "${role.id}"`;
+          throw new Error(`subagent: ${owner} is external; "preset" is not supported`);
+        }
+        const resolved = resolveProvider(ctx, route, args.mode, providerPolicy);
+        const providerName = resolved.providerName;
+        const provider = resolved.provider;
+
+        const requestedLabel =
+          args.description ?? role?.description ?? role?.name ?? childName ?? role?.id;
+        const label =
+          external && childName !== undefined
+            ? childName
+            : typeof requestedLabel === "string" && requestedLabel.trim() !== ""
+              ? requestedLabel.trim()
+              : "kagari child";
+        const selectedPreset = external ? undefined : (args.preset ?? role?.preset);
+        const selectedCwd = args.cwd ?? role?.cwd;
+        // A role may tighten the deployment depth cap, never raise it.
+        const selectedMaxDepth =
+          role?.maxDepth === undefined ? maxDepth : Math.min(role.maxDepth, maxDepth);
+
+        // For L1 coordinator spawning against a Team task, prepend the task reference
+        // so the child knows which board item it owns while L1 tracks claim/completion.
+        const effectivePromptText =
+          !isRootCaller && task !== undefined
+            ? `[TEAM TASK ${task.id}: ${task.subject ?? "assigned by L1 coordinator"}]\n\n${promptText}`
+            : promptText;
+
+        let rendered;
+        let agentOptions;
+        /** @type {"appendSystem" | "user" | "none" | undefined} */
+        let promptInjection;
+        if (external) {
+          const externalPayload = buildExternalDispatchPayload(
+            route,
+            role,
+            effectivePromptText,
+            externalAppendSystemPrompt,
+            provider,
+            externalPromptInjection,
+            childName,
+          );
+          rendered = { prompt: externalPayload.prompt };
+          agentOptions = externalPayload.agentOptions;
+          promptInjection = externalPayload.injection;
+        } else {
+          // A native provider without the requested start-time channel gets the
+          // role prompt joined into the user message instead of a failed spawn.
+          // The fork provider never has either channel (it inherits the parent's
+          // system prompt and seeds only history), so it always takes this path.
+          const roleCapability =
+            role?.channel === "system"
+              ? "systemPrompt"
+              : role?.channel === "appendSystem"
+                ? "appendSystemPrompt"
+                : undefined;
+          const nativeRoleFallback =
+            role !== undefined &&
+            role.channel !== "user" &&
+            (resolved.mode === "fork" || (provider?.capabilities ?? {})[roleCapability] !== true);
+          rendered =
+            role === undefined
+              ? { prompt: effectivePromptText }
+              : nativeRoleFallback
+                ? { prompt: `${role.prompt}\n\n${effectivePromptText}` }
+                : renderRolePrompt(role, effectivePromptText, provider?.capabilities ?? {});
+          agentOptions = {
             provider: route.provider,
             model: route.model,
             ...(route.reasoningEffort === undefined
               ? {}
               : { reasoningEffort: route.reasoningEffort }),
           };
-      let started;
-      {
-        const prompt = [
-          { type: "text", text: rendered === undefined ? promptText : rendered.prompt },
-        ];
-        const request = {
-          prompt,
+        }
+
+        const hostValidName =
+          !external &&
+          childName !== undefined &&
+          childName !== "lead" &&
+          /^[a-z][a-z0-9-]{0,31}$/.test(childName)
+            ? childName
+            : undefined;
+        const buildRequest = (promptBody, optionsEnvelope) => ({
+          prompt: [{ type: "text", text: promptBody }],
           parent,
           ...(selectedPreset === undefined ? {} : { agentPreset: selectedPreset }),
-          ...(agentOptions === undefined ? {} : { agentOptions }),
+          ...(optionsEnvelope === undefined ? {} : { agentOptions: optionsEnvelope }),
           ...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
           ...(external || rendered.systemPrompt === undefined
             ? {}
@@ -712,73 +868,124 @@ export function apply(ctx, config = {}) {
             ? {}
             : { appendSystemPrompt: rendered.appendSystemPrompt }),
           ...(external ? {} : { maxDepth: selectedMaxDepth }),
-        };
-        const hostValidName =
-          !external &&
-          childName !== undefined &&
-          childName !== "lead" &&
-          /^[a-z][a-z0-9-]{0,31}$/.test(childName)
-            ? childName
-            : undefined;
-        started = await startActivation(ctx, {
-          provider: providerName,
-          label,
-          ...(hostValidName === undefined ? {} : { name: hostValidName }),
-          request,
-          signal: exec.signal,
-          delivery: "parent",
         });
-      }
-      recordChildStarted(ctx.agents, parent.id, started.childId);
-      // The manager owns settlement notification through parent delivery; the
-      // activation result must not surface as an unhandled rejection. A host that
-      // reports settlement only through the watch ledger returns no result promise.
-      started.result?.then(
-        () => {},
-        () => {},
-      );
-      let bound;
-      let bindError;
-      if (task !== undefined) {
+
+        let started;
         try {
-          bound = await team.updateTask(parent, {
-            taskId: task.id,
-            expectedRevision: task.revision,
-            action: "reassign",
-            owner: started.childId,
+          started = await startActivation(ctx, {
+            provider: providerName,
+            label,
+            ...(hostValidName === undefined ? {} : { name: hostValidName }),
+            request: buildRequest(rendered.prompt, agentOptions),
+            signal: exec.signal,
+            delivery: "parent",
           });
         } catch (error) {
-          // The child is real and its id must not be lost: report the failed
-          // bind so the Lead can retry the reassign with the current revision.
-          bindError = error instanceof Error ? error.message : String(error);
+          // System-first, user-fallback: if an external adapter refuses appendSystemPrompt
+          // at start time, automatically retry once by prepending instructions to user prompt.
+          const msg = error instanceof Error ? error.message : String(error);
+          if (
+            external &&
+            promptInjection === "appendSystem" &&
+            /appendSystemPrompt|harness-unsupported/i.test(msg)
+          ) {
+            const fallbackPayload = buildExternalDispatchPayload(
+              route,
+              role,
+              effectivePromptText,
+              externalAppendSystemPrompt,
+              provider,
+              "user",
+              childName,
+            );
+            promptInjection = fallbackPayload.injection;
+            started = await startActivation(ctx, {
+              provider: providerName,
+              label,
+              request: buildRequest(fallbackPayload.prompt, fallbackPayload.agentOptions),
+              signal: exec.signal,
+              delivery: "parent",
+            });
+          } else {
+            throw error;
+          }
         }
-      }
-      const audit = briefAudit(promptText);
-      setBrief(started.childId, audit);
-      const persistedName =
-        childName === undefined || external
-          ? undefined
-          : appendChildName(ctx, ctx.agents.get(started.childId), childName);
-      const reportedName = external ? childName : persistedName;
-      // Every field must be lossless JSON: an explicit `undefined` is rejected
-      // by the tool-result guard, and for an external provider `provider` is
-      // genuinely absent (the route is `agentport:*`, which `backend` carries).
-      return {
-        childId: started.childId,
-        external,
-        ...(reportedName === undefined ? {} : { name: reportedName }),
-        ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
-        backend: route.external ? route.provider : "internal",
-        ...(route.external || route.provider === undefined ? {} : { provider: route.provider }),
-        ...(route.model === undefined ? {} : { model: route.model }),
-        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-        ...(task === undefined ? {} : { taskId: String(task.id) }),
-        ...(bound === undefined ? {} : { taskRevision: bound.revision }),
-        ...(bindError === undefined ? {} : { taskBindError: bindError }),
-        briefComplete: audit,
-      };
+        if (!external) {
+          markAgentTier(started.childId, childTier);
+        }
+        recordChildStarted(ctx.agents, parent.id, started.childId);
+        // The manager owns settlement notification through parent delivery; the
+        // activation result must not surface as an unhandled rejection. A host that
+        // reports settlement only through the watch ledger returns no result promise.
+        started.result?.then(
+          () => {},
+          () => {},
+        );
+        let bound;
+        let bindError;
+        if (task !== undefined) {
+          try {
+            if (isRootCaller) {
+              bound = await team.updateTask(parent, {
+                taskId: task.id,
+                expectedRevision: task.revision,
+                action: "reassign",
+                owner: started.childId,
+              });
+            } else {
+              // DSH agent-team restricts `reassign` to root; L1 Coordinator claims
+              // ownership on the shared board and tracks its L2 child's completion.
+              bound = await team.updateTask(parent, {
+                taskId: task.id,
+                expectedRevision: task.revision,
+                action: "claim",
+              });
+            }
+          } catch (error) {
+            // The child is real and its id must not be lost: report the failed
+            // bind so the caller can retry with the current revision.
+            bindError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        const audit = briefAudit(promptText);
+        setBrief(started.childId, audit);
+        const persistedName =
+          childName === undefined || external
+            ? undefined
+            : appendChildName(ctx, ctx.agents.get(started.childId), childName);
+        const reportedName = external ? childName : persistedName;
+        // Every field must be lossless JSON: an explicit `undefined` is rejected
+        // by the tool-result guard, and for an external provider `provider` is
+        // genuinely absent (the route is `agentport:*`, which `backend` carries).
+        return {
+          childId: started.childId,
+          external,
+          tier: childTier,
+          ...(reportedName === undefined ? {} : { name: reportedName }),
+          ...(started.messageId === undefined ? {} : { messageId: started.messageId }),
+          backend: route.external ? route.provider : "internal",
+          ...(route.external || route.provider === undefined ? {} : { provider: route.provider }),
+          ...(route.model === undefined ? {} : { model: route.model }),
+          ...(route.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: route.reasoningEffort }),
+          ...(promptInjection === undefined ? {} : { promptInjection }),
+          ...(task === undefined ? {} : { taskId: String(task.id) }),
+          ...(bound === undefined ? {} : { taskRevision: bound.revision }),
+          ...(bindError === undefined ? {} : { taskBindError: bindError }),
+          briefComplete: audit,
+        };
+      },
     },
-  });
+    {
+      // Hide `subagent` from L2 Leaf Workers so delegation strictly follows L0/L1 -> L2.
+      when: (actCtx) => {
+        const agent = actCtx?.agent;
+        if (agent === undefined) return true;
+        return isLeadTier(resolvePromptTier({ agent }));
+      },
+    },
+  );
 
   ctx.tools.register({
     name: "interrupt_agent",

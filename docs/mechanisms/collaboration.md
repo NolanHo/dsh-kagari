@@ -6,13 +6,12 @@
 
 切分只有一个分界：**每轮都要用的判断**留在常驻层，**任务到了才用的操作形态**留在按需技能里。
 
-| 层                      | 文件                                                                                    | 管什么                                                                                                | 不管什么                                   |
-| ----------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| **常驻 · 政策**（宪法） | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、持久与预算、硬 Gate、合并后的 `## Collaboration & delegation`（载体/委派/审查门）、路由表       | 具体工具参数、具体交付形态                 |
-| **常驻 · 机制**（纪律） | `packages/kagari/presets/kagari/plugins/discipline/index.js`（`kagari:discipline`）     | 调度工具机制：等待窗口、后台作业、`## Dispatch mechanics`（brief 兜底/同 turn 并发/复用）、任务板驱动 | 政策判断（它只服从宪法）                   |
-| **按需 · 交付**（技能） | 随包：[delivery](../../packages/kagari/presets/kagari/skills/delivery/SKILL.md)         | 载体选型与 `L0 → L1 → L2` 编排、六字段 brief、10m 进度巡检、双轴审查形态、spec/波次、会诊             | 改码细则、git 操作                         |
-| **按需 · 开发**（技能） | 随包：[dev-sop](../../packages/kagari/presets/kagari/skills/dev-sop/SKILL.md)           | 扁平 5 文件：选路、通用工程纪律、`engineering` / `tdd` / `debugging` / `evidence`                     | 审查判据（宪法）、派发形态（`delivery`）   |
-| **按需 · 远程**（技能） | 随包：[remote-ops](../../packages/kagari/presets/kagari/skills/remote-ops/SKILL.md)     | `bash` 本地/远端/tmux/单脚本、`job_spawn`+`job_input` PTY、`job_output(wait/match)`、断线恢复         | 远程安全门禁（宪法 `## Remote execution`） |
+| 层                            | 文件                                                                                    | 管什么                                                                                                                                                                                        | 不管什么                                      |
+| ----------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| **常驻 · 统一宪法与调度纪律** | `packages/kagari/presets/kagari/plugins/constitution/index.js`（`kagari:constitution`） | 原则、四类拓扑（L0/L1/L2 + Sidecar）、持久与预算、硬 Gate、`## Collaboration & delegation`（队友协作/强弱模型经济性/载体/委派/Team 驱动/审查门）、`## Execution & runtime discipline`、路由表 | 具体工具参数、具体交付形态、本机私有模型/路径 |
+| **按需 · 交付**（技能）       | 随包：[delivery](../../packages/kagari/presets/kagari/skills/delivery/SKILL.md)         | 载体选型与 `L0 → L1 → L2` 编排、六字段 brief、10m 进度巡检、双轴审查形态、spec/波次、会诊                                                                                                     | 改码细则、git 操作                            |
+| **按需 · 开发**（技能）       | 随包：[dev-sop](../../packages/kagari/presets/kagari/skills/dev-sop/SKILL.md)           | 扁平 5 文件：选路、通用工程纪律、`engineering` / `tdd` / `debugging` / `evidence`                                                                                                             | 审查判据（宪法）、派发形态（`delivery`）      |
+| **按需 · 远程**（技能）       | 随包：[remote-ops](../../packages/kagari/presets/kagari/skills/remote-ops/SKILL.md)     | `bash` 本地/远端/tmux/单脚本、`job_spawn`+`job_input` PTY、`job_output(wait/match)`、断线恢复                                                                                                 | 远程安全门禁（宪法 `## Remote execution`）    |
 
 **为什么宪法与纪律分开**：政策可移植，机制随工具面演进。宪法里的「什么时候该用任务板、什么时候必须过双轴审查」对任何部署都成立；纪律里的「`job_output` 等待窗口 `1000..180000ms`、`wait_agent` 窗口 `10000..600000ms`」属于当前工具面事实。分开后调整工具参数不必动政策文。
 
@@ -79,13 +78,12 @@ kagari 的 bundle 在会话创建时打开 Agent Teams（`defaultEnabled: true`�
 
 ## 改哪一层、跑什么门禁
 
-| 想改的东西                                      | 改这里                                                                      | 门禁                                                         |
-| ----------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| 原则、硬 Gate、协作与委派政策、审查判据、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
-| 调度机制、等待窗口、派发机制、任务板驱动        | `packages/kagari/presets/kagari/plugins/discipline/index.js`                | 同上                                                         |
-| 交付形态、brief、波次、会诊                     | `packages/kagari/presets/kagari/skills/delivery/`                           | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
-| 开发流程与 4 份工程/TDD/排障/证据指南           | `packages/kagari/presets/kagari/skills/dev-sop/`                            | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
-| 远程执行、后台作业与交互式 PTY 指南             | `packages/kagari/presets/kagari/skills/remote-ops/`                         | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
-| 等待状态、三阶段监护、回合守卫                  | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 想改的东西                                                                    | 改这里                                                                      | 门禁                                                         |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 原则、四类拓扑、硬 Gate、协作/模型经济性/审查门、调度机制、任务板驱动、路由表 | `packages/kagari/presets/kagari/plugins/constitution/index.js`              | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 交付形态、brief、波次、会诊                                                   | `packages/kagari/presets/kagari/skills/delivery/`                           | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 开发流程与 4 份工程/TDD/排障/证据指南                                         | `packages/kagari/presets/kagari/skills/dev-sop/`                            | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 远程执行、后台作业与交互式 PTY 指南                                           | `packages/kagari/presets/kagari/skills/remote-ops/`                         | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
+| 等待状态、三阶段监护、回合守卫                                                | `packages/kagari/presets/kagari/plugins/agent-wait/`、`plugins/turn-guard/` | `pnpm --filter dsh-kagari test`、`node tools/check-repo.mjs` |
 
-宪法、纪律与随包技能均有自动化锚点、字节预算、退休名称与断链门禁（`packages/kagari/tests/constitution.test.mjs`、`packages/kagari/tests/discipline.test.mjs`、`packages/kagari/tests/skills.test.mjs`）。
+统一宪法与随包技能均有自动化锚点、分层字节预算、防腐败门禁、退休名称与断链检查（`packages/kagari/tests/constitution.test.mjs`、`packages/kagari/tests/skills.test.mjs`、`packages/kagari/PROMPT_ARCHITECTURE.md`）。
