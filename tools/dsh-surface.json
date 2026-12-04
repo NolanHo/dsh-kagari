@@ -59,6 +59,7 @@
     "agent-instructions",
     "bash-local",
     "bash-sandbox",
+    "better-sidebar",
     "command-compact",
     "command-goal",
     "compaction-basic",

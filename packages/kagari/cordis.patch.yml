@@ -31,6 +31,10 @@
       name: "dsh-kagari"
     - id: kagari-compaction
       name: "dsh-better-compact/engine"
+    - id: dsh-better-compact
+      name: "dsh-better-compact"
+      config:
+        mode: goal
 
 # ── goals: dsh-better-goal owns the domain ──────────────────────────────────
 # One `goal` tool, one round driver, one GoalBar — a single owner for the goal

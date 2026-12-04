@@ -1,4 +1,8 @@
 {
+  "packages/kagari/patches/agentport.cordis.patch.yml": {
+    "disabled": [],
+    "insert": ["agentport"]
+  },
   "packages/kagari/cordis.patch.yml": {
     "disabled": [
       "compaction-basic",
@@ -8,7 +12,34 @@
       "tool-goal",
       "ui-goal"
     ],
-    "insert": ["kagari", "kagari-compaction", "dsh-better-goal"]
+    "insert": ["kagari", "kagari-compaction", "dsh-better-compact", "dsh-better-goal"]
+  },
+  "packages/kagari/patches/workspace.cordis.patch.yml": {
+    "disabled": [],
+    "insert": [
+      "mnemon-bundle",
+      "hub",
+      "hub-session",
+      "hub-github",
+      "dsh-session-recall",
+      "dsh-session-snooze",
+      "chrome-tidy",
+      "web-personal",
+      "pwa-push",
+      "web-search-academic",
+      "web-search-brave",
+      "web-search-zhihu"
+    ]
+  },
+  "packages/kagari/patches/community.cordis.patch.yml": {
+    "disabled": [],
+    "insert": [
+      "cost-meter",
+      "dsh-context",
+      "dsh-rewind-plugin",
+      "better-sidebar",
+      "ui-neartoken-provider"
+    ]
   },
   "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [

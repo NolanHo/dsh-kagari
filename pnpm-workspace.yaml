@@ -4,6 +4,16 @@ packages:
   - packages/memory
   - packages/*/*
 
+# Community plugins declare prerelease peer ranges (e.g. >=0.2.2-rc.1 <0.3.0-0)
+# that pnpm's peer-intersection narrows to >=0.2.2 <0.3.0-0; pin the tested DSH
+# host prerelease so workspace auto-installed peers resolve cleanly.
+overrides:
+  "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5"
+
+peerDependencyRules:
+  ignoreMissing:
+    - "@deepseek-ai/dsh-credentials"
+
 allowBuilds:
   esbuild: true
   # The JSONL persistence backend imports koffi's native binding.
