@@ -339,3 +339,240 @@ test("ignores mnemon-* background children so internal memory reviews never aler
   assert.equal(h.delivered.length, 0);
   assert.equal(h.cancels.length, 0);
 });
+
+test("W13 suppresses duplicate reminders while previous notice is unclaimed and grants a fresh window on claim", async (t) => {
+  enableClock(t);
+  const h = harness();
+  h.parent.status = "running";
+  h.edge(h.child, "running");
+
+  // First 10m reminder injected while parent is busy.
+  mock.timers.tick(REMIND_MS);
+  await h.api.check();
+  assert.equal(h.delivered.length, 1);
+  assert.equal(h.delivered[0][0], "inject");
+  const firstMsg = h.delivered[0][1];
+
+  // Simulate 100 minutes (10 reminder windows) with parent never claiming inbox:
+  // MUST stay at 1 notice total (never stack 10+ duplicates).
+  for (let i = 0; i < 10; i += 1) {
+    mock.timers.tick(REMIND_MS);
+    await h.api.check();
+  }
+  assert.equal(h.delivered.length, 1);
+
+  // Parent finally claims the notice -> unlocks suppression AND refreshes cooldown.
+  h.fire("agent/inbox/claimed", { agent: h.parent, message: firstMsg, turn: 2 });
+
+  // 15s later: must NOT immediately bounce back a second notice.
+  mock.timers.tick(15_000);
+  await h.api.check();
+  assert.equal(h.delivered.length, 1);
+
+  // Full 10m after claim -> sends 2nd reminder cleanly.
+  mock.timers.tick(REMIND_MS - 15_000);
+  await h.api.check();
+  assert.equal(h.delivered.length, 2);
+  const secondMsg = h.delivered[1][1];
+
+  // Discarding a pending notice from inbox also unlocks suppression.
+  h.fire("agent/inbox/discarded", { agent: h.parent, message: secondMsg });
+  mock.timers.tick(REMIND_MS);
+  await h.api.check();
+  assert.equal(h.delivered.length, 3);
+});
+
+test("coalesces many due children for one parent into a single bounded summary and caps per-parent cadence", async (t) => {
+  enableClock(t);
+  const h = harness();
+  const children = [];
+  for (let i = 1; i <= 15; i += 1) {
+    const id = `worker-${String(i).padStart(2, "0")}`;
+    const c = {
+      id,
+      status: "idle",
+      options: {},
+      session: { id, header: { id, parentSession: PARENT_ID }, append() {} },
+    };
+    h.agents.set(id, c);
+    children.push(c);
+    h.edge(c, "running");
+  }
+
+  // Spawn a 16th child 30s later so it crosses 10m shortly after the first batch.
+  mock.timers.tick(30_000);
+  const late = {
+    id: "worker-16",
+    status: "idle",
+    options: {},
+    session: {
+      id: "worker-16",
+      header: { id: "worker-16", parentSession: PARENT_ID },
+      append() {},
+    },
+  };
+  h.agents.set(late.id, late);
+  h.edge(late, "running");
+
+  mock.timers.tick(REMIND_MS - 30_000);
+  await h.api.check();
+  assert.equal(h.delivered.length, 1, "15 due children must coalesce into 1 notice");
+  const first = h.delivered[0][1];
+  assert.equal(first.source.summary, "kagari monitor: 15 children still running");
+  const body = textOf(first);
+  assert.match(body, /15 children are still running — not cancelled/);
+  assert.match(body, /\.\.\. and 3 more running children/);
+
+  // Parent claims the notice; 30s later worker-16 crosses 10m, but per-parent
+  // cadence cap suppresses an immediate back-to-back wakeup storm.
+  h.fire("agent/inbox/claimed", { agent: h.parent, message: first, turn: 1 });
+  mock.timers.tick(30_000);
+  await h.api.check();
+  assert.equal(h.delivered.length, 1);
+
+  // After a full 10m window from claim, all 16 children coalesce into 1 fresh notice.
+  mock.timers.tick(REMIND_MS - 30_000);
+  await h.api.check();
+  assert.equal(h.delivered.length, 2);
+  assert.equal(h.delivered[1][1].source.summary, "kagari monitor: 16 children still running");
+});
+
+test("deduplicates multi-preset mounts across Cordis traceable proxies and hands off leadership on dispose", async (t) => {
+  enableClock(t);
+  const origSym = Symbol.for("cordis.original");
+  const scopeSym = Symbol("dsh.scope");
+  const delivered = [];
+  const parent = {
+    id: PARENT_ID,
+    status: "running",
+    followup(m) {
+      delivered.push(["followup", m]);
+    },
+    inject(m) {
+      delivered.push(["inject", m]);
+    },
+  };
+  const child = {
+    id: "ptc-child-1",
+    status: "idle",
+    options: {},
+    session: {
+      id: "ptc-child-1",
+      header: { id: "ptc-child-1", parentSession: PARENT_ID },
+      append() {},
+    },
+  };
+  const agentsMap = new Map([
+    [PARENT_ID, parent],
+    [child.id, child],
+  ]);
+  const rawAgents = {
+    get: (id) => agentsMap.get(id),
+    list: () => [...agentsMap.values()],
+  };
+  // Mimic real Cordis: every `.agents` getter read returns a fresh Proxy with `[cordis.original]`.
+  const wrapAgents = () =>
+    new Proxy(rawAgents, {
+      get(target, prop, receiver) {
+        if (prop === origSym) return target;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+  const makeScopedCtx = () => {
+    const scopeKey = {};
+    const handlers = new Map();
+    const cleanups = [];
+    const ctx = {
+      [scopeSym]: scopeKey,
+      get agents() {
+        return wrapAgents();
+      },
+      on(eventName, fn) {
+        const list = handlers.get(eventName) ?? [];
+        list.push(fn);
+        handlers.set(eventName, list);
+        return () =>
+          handlers.set(
+            eventName,
+            (handlers.get(eventName) ?? []).filter((entry) => entry !== fn),
+          );
+      },
+      effect(run) {
+        const off = run();
+        if (typeof off === "function") cleanups.push(off);
+        return () => {};
+      },
+    };
+    return {
+      ctx,
+      fire(eventName, ...args) {
+        for (const fn of Array.from(handlers.get(eventName) ?? [])) fn(...args);
+      },
+      dispose() {
+        for (const fn of cleanups.splice(0)) fn();
+      },
+    };
+  };
+
+  const preset1 = makeScopedCtx();
+  const preset2 = makeScopedCtx();
+  assert.notEqual(preset1.ctx.agents, preset1.ctx.agents, "proxy must allocate fresh identity");
+
+  const api1 = apply(preset1.ctx, { managedTimer: false });
+  const api2 = apply(preset2.ctx, { managedTimer: false });
+
+  // Child runs in preset2's scope (`kagari-ptc`).
+  child.status = "running";
+  preset2.fire("agent/status", { agent: child, status: "running" });
+
+  mock.timers.tick(REMIND_MS);
+  await api1.check();
+  await api2.check();
+  assert.equal(delivered.length, 1, "only the host leader must emit the notice");
+
+  // Parent claims the notice in preset2's scope; preset1 then disposes and hands leadership to preset2.
+  preset2.fire("agent/inbox/claimed", { agent: parent, message: delivered[0][1], turn: 1 });
+  preset1.dispose();
+
+  mock.timers.tick(REMIND_MS);
+  await api2.check();
+  assert.equal(delivered.length, 2, "second mount must take over leadership after leader disposes");
+  preset2.dispose();
+});
+
+test("never reports running 0s when liveChildProgress synthesizes a fresh empty snapshot", async (t) => {
+  enableClock(t);
+  const h = harness(
+    {},
+    {
+      agentport: true,
+      liveProgress: () => ({
+        turn: 1,
+        turnStartedAt: Date.now(),
+        phase: "llm-wait",
+        phaseStartedAt: Date.now(),
+        lastActivityAt: Date.now(),
+        textChars: 0,
+        reasoningChars: 0,
+        toolCallCount: 0,
+        toolErrorCount: 0,
+        eventCount: 0,
+        recentTools: [],
+        textTail: "",
+        reasoningTail: "",
+      }),
+    },
+  );
+  h.edge(h.child, "running");
+
+  mock.timers.tick(REMIND_MS);
+  await h.api.check();
+  assert.equal(h.delivered.length, 1);
+  assert.equal(
+    h.delivered[0][1].source.summary,
+    "kagari monitor: child-1 running 10m 0s (llm-wait)",
+  );
+  assert.match(textOf(h.delivered[0][1]), /still running after 10m 0s/);
+  assert.match(textOf(h.delivered[0][1]), /last activity 10m 0s ago/);
+});

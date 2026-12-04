@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   attachChildProgress,
   inspectLiveChild,
+  lastChildCheckedAt,
   liveChildProgress,
+  markChildChecked,
 } from "../presets/kagari/plugins/lib/child-progress.js";
 
 function makeRig() {
@@ -203,4 +205,77 @@ test("zero-copy TailBuffer preserves exact tail and incremental deltas under 21-
   const second = inspectLiveChild(c1, "root-docs", "u0-report");
   assert.equal(second.delta.textChars, 10);
   assert.equal(second.newText, "FINAL_LINE");
+});
+
+test("unwraps Cordis traceable ctx.agents proxies so store, listeners, and check timestamps persist", () => {
+  const origSym = Symbol.for("cordis.original");
+  const scopeSym = Symbol("dsh.scope");
+  const presetKey = {};
+  const hooks = new Map();
+  const agentsMap = new Map();
+  const rawAgents = {
+    list: () => [...agentsMap.values()],
+    get: (id) => agentsMap.get(id),
+  };
+  const wrapAgents = () =>
+    new Proxy(rawAgents, {
+      get(target, prop, receiver) {
+        if (prop === origSym) return target;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  const makeCtx = () => ({
+    [scopeSym]: presetKey,
+    get agents() {
+      return wrapAgents();
+    },
+    on(event, fn) {
+      let set = hooks.get(event);
+      if (set === undefined) {
+        set = new Set();
+        hooks.set(event, set);
+      }
+      set.add(fn);
+      return () => set.delete(fn);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+  });
+
+  const c1 = makeCtx();
+  const c2 = makeCtx();
+  assert.notEqual(c1.agents, c1.agents, "each Cordis service read yields a new Proxy");
+
+  attachChildProgress(c1);
+  attachChildProgress(c2);
+  assert.equal(hooks.get("agent/status")?.size ?? 0, 1);
+
+  const child = {
+    id: "proxy-child",
+    status: "running",
+    session: { id: "proxy-child", header: { parentSession: "root" } },
+  };
+  agentsMap.set(child.id, child);
+  for (const fn of Array.from(hooks.get("agent/status") ?? [])) {
+    fn({ agent: child, status: "running" });
+  }
+  assert.equal(hooks.get("agent/assistant-stream")?.size ?? 0, 1);
+
+  for (const fn of Array.from(hooks.get("agent/assistant-stream") ?? [])) {
+    fn({
+      agent: child,
+      frame: { sessionId: "proxy-child", chunk: { type: "text-delta", text: "hello" } },
+    });
+  }
+
+  const snap = liveChildProgress(c2, "proxy-child");
+  assert.ok(snap);
+  assert.equal(snap.phase, "llm-stream");
+  assert.equal(snap.textChars, 5);
+  assert.equal(snap.textTail, "hello");
+
+  markChildChecked(c1, "root", "proxy-child", 123_456);
+  assert.equal(lastChildCheckedAt(c2, "root", "proxy-child"), 123_456);
 });

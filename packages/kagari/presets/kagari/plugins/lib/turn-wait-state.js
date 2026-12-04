@@ -16,6 +16,8 @@
  * @property {Map<string, number>} lastJobStartedAt - ownerId -> epoch ms of the latest background job start.
  */
 
+import { unwrapService } from "./cordis-identity.js";
+
 /** @type {WeakMap<object, ScopedState>} */
 const stores = new WeakMap();
 
@@ -39,11 +41,12 @@ function createStore() {
  * @returns {ScopedState}
  */
 function storeFor(scope) {
-  if (scope === undefined || scope === null || typeof scope !== "object") return fallbackStore;
-  let store = stores.get(scope);
+  const key = unwrapService(scope);
+  if (key === undefined) return fallbackStore;
+  let store = stores.get(key);
   if (store === undefined) {
     store = createStore();
-    stores.set(scope, store);
+    stores.set(key, store);
   }
   return store;
 }

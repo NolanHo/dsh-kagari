@@ -8,6 +8,8 @@
  * @module lib/held-jobs
  */
 
+import { unwrapService } from "./cordis-identity.js";
+
 /** @type {WeakMap<object, Set<string>>} */
 const stores = new WeakMap();
 
@@ -17,11 +19,12 @@ const stores = new WeakMap();
  * @returns {Set<string> | undefined}
  */
 function setFor(scope) {
-  if (scope === undefined || scope === null || typeof scope !== "object") return undefined;
-  let set = stores.get(scope);
+  const key = unwrapService(scope);
+  if (key === undefined) return undefined;
+  let set = stores.get(key);
   if (set === undefined) {
     set = new Set();
-    stores.set(scope, set);
+    stores.set(key, set);
   }
   return set;
 }
@@ -43,8 +46,9 @@ export function markHeldJob(scope, jobId) {
  */
 export function clearHeldJob(scope, jobId) {
   if (typeof jobId !== "string" || jobId === "") return;
-  if (scope === undefined || scope === null || typeof scope !== "object") return;
-  stores.get(scope)?.delete(jobId);
+  const key = unwrapService(scope);
+  if (key === undefined) return;
+  stores.get(key)?.delete(jobId);
 }
 
 /**
@@ -55,6 +59,7 @@ export function clearHeldJob(scope, jobId) {
  */
 export function isHeldJob(scope, jobId) {
   if (typeof jobId !== "string" || jobId === "") return false;
-  if (scope === undefined || scope === null || typeof scope !== "object") return false;
-  return stores.get(scope)?.has(jobId) === true;
+  const key = unwrapService(scope);
+  if (key === undefined) return false;
+  return stores.get(key)?.has(jobId) === true;
 }
