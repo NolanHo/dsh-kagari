@@ -36,12 +36,14 @@ import {
 import { z } from "zod";
 import { FrameIndex, type FrameRow } from "./frames.ts";
 
-/** Messages read beyond the page budget before the window is widened. */
+/** Messages read beyond a turn-window stop rule before widening. */
+const TURN_WINDOW_MARGIN_MESSAGES = 16;
+/** Messages read beyond a plain message budget before the window is widened. */
 const PAGE_MARGIN_MESSAGES = 64;
 /** Turn starts read beyond the page budget before the window is widened. */
-const PAGE_MARGIN_TURNS = 2;
+const PAGE_MARGIN_TURNS = 1;
 /** Upper bound on decoded events for one fast read. */
-const DEFAULT_MAX_WINDOW_EVENTS = 20_000;
+const DEFAULT_MAX_WINDOW_EVENTS = 40_000;
 /** Upper bound on decoded plaintext for one fast read. */
 const DEFAULT_MAX_WINDOW_BYTES = 64 * 1024 * 1024;
 /** Initial reverse tail-chunk size when no persisted frame index exists. */
@@ -467,11 +469,7 @@ export class HistoryWindow {
       }
       if (endIndex < 0) return undefined;
     }
-    const needMessages =
-      request === undefined
-        ? Number.POSITIVE_INFINITY
-        : (request.maxMessages ?? 50) + PAGE_MARGIN_MESSAGES;
-    const needTurns = (request?.turnWindow?.minTurns ?? 0) + PAGE_MARGIN_TURNS;
+    const { needMessages, needTurns } = decodeBudgets(request);
     const floor = checkpoint?.floor;
 
     const handle = await open(path, "r");
@@ -582,11 +580,7 @@ export class HistoryWindow {
     signal: AbortSignal,
   ): Promise<TailRead | undefined> {
     if (fileSize <= 0) return undefined;
-    const needMessages =
-      request === undefined
-        ? Number.POSITIVE_INFINITY
-        : (request.maxMessages ?? 50) + PAGE_MARGIN_MESSAGES;
-    const needTurns = (request?.turnWindow?.minTurns ?? 0) + PAGE_MARGIN_TURNS;
+    const { needMessages, needTurns } = decodeBudgets(request);
     const floor = checkpoint?.floor;
 
     // Never read more compressed bytes in the reverse-tail fast path than the
@@ -927,4 +921,31 @@ function tailBoundary(events: readonly SessionEvent[]): "turn/end" | "turn/start
     if (type === "turn/end" || type === "turn/start") return type;
   }
   return undefined;
+}
+
+/**
+ * Compute message and turn decode stop thresholds for reverse frame reads.
+ * When `turnWindow` is supplied, `paginateSuffix` stops once both `minMessages`
+ * and `minTurns` are met at a `turn/start`, so decoding `maxMessages + 64`
+ * frames wastes 3-4x Zstandard work and risks hitting the event budget.
+ */
+function decodeBudgets(request: WindowOpeningRequest | undefined): {
+  readonly needMessages: number;
+  readonly needTurns: number;
+} {
+  if (request === undefined) {
+    return { needMessages: Number.POSITIVE_INFINITY, needTurns: PAGE_MARGIN_TURNS };
+  }
+  const maxMessages = request.maxMessages ?? 50;
+  if (request.turnWindow !== undefined) {
+    return {
+      needMessages:
+        Math.min(maxMessages, request.turnWindow.minMessages) + TURN_WINDOW_MARGIN_MESSAGES,
+      needTurns: request.turnWindow.minTurns + PAGE_MARGIN_TURNS,
+    };
+  }
+  return {
+    needMessages: maxMessages + PAGE_MARGIN_MESSAGES,
+    needTurns: PAGE_MARGIN_TURNS,
+  };
 }

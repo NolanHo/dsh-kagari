@@ -283,6 +283,10 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
           rows.set(id, snapshot);
           identities.set(id, identity);
         } catch (error) {
+          // Never poison an index entry or spam logs when a caller cancels the listing.
+          if (signal?.aborted || (error as { name?: string } | null)?.name === "AbortError") {
+            throw error;
+          }
           // An unreadable Session keeps its previous row and is not re-read until its
           // artifact changes; otherwise a handful of broken logs cost every listing.
           const known = identities.get(id);
