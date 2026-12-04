@@ -214,7 +214,7 @@ export function apply(ctx, config = {}) {
           state.toolErrorCount += 1;
           if (shouldRemind(state.toolErrorCount, toolErrorThreshold)) {
             reminders.push(
-              `[thrash-guard] ${state.toolErrorCount} consecutive tool errors (latest: \`${exec.name}\`). Stop retrying the same shape — re-read the exact error, inspect the target file/schema, or change approach.`,
+              `[thrash-guard] ${state.toolErrorCount} consecutive tool errors (latest: \`${exec.name}\`). Stop retrying the same shape — re-read the exact error, inspect the target file/schema, or change approach without shrinking the goal.`,
             );
           }
         } else {
@@ -252,7 +252,7 @@ export function apply(ctx, config = {}) {
 
             if (shouldRemind(state.cmdFailCount, cmdFailThreshold)) {
               reminders.push(
-                `[thrash-guard] \`${family}\` failed ${state.cmdFailCount} times in a row${repeatedSig ? " with a similar error" : ""}. Step back, verify your root hypothesis from primary evidence, or escalate to the user/parent if blocked.`,
+                `[thrash-guard] \`${family}\` failed ${state.cmdFailCount} times in a row${repeatedSig ? " with a similar error" : ""}. Failure is expected in exploratory work and your time/token budget is open-ended — step back, test a new root hypothesis from primary evidence, or consult, never trade the goal for an easier substitute; stop and ask your superior only on a clear divergence or external blocker.`,
               );
             }
 
@@ -261,7 +261,7 @@ export function apply(ctx, config = {}) {
               if (count >= editFailThreshold && !state.remindedFiles.has(filePath)) {
                 state.remindedFiles.add(filePath);
                 reminders.push(
-                  `[thrash-guard] \`${filePath}\` has been edited ${count} times without a passing check. Avoid blind incremental tweaks — re-read the whole failing section and its contract before the next edit.`,
+                  `[thrash-guard] \`${filePath}\` has been edited ${count} times without a passing check. Avoid blind incremental tweaks — re-read the whole failing section and its contract before the next edit; pivot your approach rather than relaxing acceptance or shrinking scope.`,
                 );
               }
             }

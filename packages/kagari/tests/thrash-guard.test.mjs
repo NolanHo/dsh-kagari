@@ -42,6 +42,10 @@ test("thrash-guard reminds on repeated command-family failures and resets on suc
   assert.equal(third.kind, "accept");
   assert.equal(third.additionalContexts?.length, 1);
   assert.match(third.additionalContexts[0].content[0].text, /pnpm test.*failed 3 times/);
+  assert.match(
+    third.additionalContexts[0].content[0].text,
+    /never trade the goal for an easier substitute/,
+  );
 
   // Passing command resets the streak.
   await h.post(
