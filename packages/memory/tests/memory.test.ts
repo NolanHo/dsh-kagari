@@ -423,26 +423,23 @@ describe("createKanonMemorySource & kanon_search tool", () => {
     }
   });
 
-  it("mounts into Cordis ctx with optional mnemonMemory service", () => {
+  it("mounts into Cordis ctx reactively via ctx.inject for optional mnemonMemory", () => {
     const installed: unknown[] = [];
     const registered: string[] = [];
-    const ctx = {
-      get(service: string) {
-        if (service === "mnemonMemory") {
-          return {
-            installContributions(contrib: unknown) {
-              installed.push(contrib);
-              return () => {};
-            },
-          };
-        }
-        return undefined;
+    let deferredCallback: ((scope: unknown) => void) | undefined;
+    const mnemonService = {
+      installContributions(contrib: unknown) {
+        installed.push(contrib);
+        return () => {};
       },
-      mnemonMemory: {
-        installContributions(contrib: unknown) {
-          installed.push(contrib);
-          return () => {};
-        },
+    };
+    const ctx = {
+      inject(services: readonly string[], callback: (scope: unknown) => void) {
+        expect(services).toEqual(["mnemonMemory"]);
+        deferredCallback = callback;
+      },
+      get() {
+        return undefined;
       },
       tools: {
         register(def: { name: string }) {
@@ -455,7 +452,14 @@ describe("createKanonMemorySource & kanon_search tool", () => {
       },
     };
     apply(ctx as never, { endpoint: "http://127.0.0.1:39090" });
-    expect(installed).toHaveLength(1);
+    expect(installed).toHaveLength(0);
     expect(registered).toEqual(["kanon_search"]);
+    // Simulate dsh-mnemon starting asynchronously after kagari-memory.
+    deferredCallback?.({
+      get: (service: string) => (service === "mnemonMemory" ? mnemonService : undefined),
+      mnemonMemory: mnemonService,
+      effect: (fn: () => () => void) => fn(),
+    });
+    expect(installed).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 /**
- * DOM decorator that appends a live elapsed timer to the Host's `job_output`
- * disclosure row while a blocking wait (`wait: true` or `match`) is active.
+ * DOM decorator that appends a live elapsed timer to the Host's blocking wait
+ * tool disclosure rows (`job_output` when waiting/matching and `wait_agent`)
+ * while preserving the Host's native structured `DetailsRow` presentation.
  * @module client/job-timers
  */
 
@@ -14,10 +15,20 @@ import type {
   TranslateFn,
 } from "./types.ts";
 
-const WAIT_DEFAULT_MS = 120_000;
-const WAIT_LIMIT_MS = 180_000;
+const JOB_WAIT_DEFAULT_MS = 120_000;
+const JOB_WAIT_LIMIT_MS = 180_000;
+/**
+ * `wait_agent`'s window, mirrored from `src/plugins/agent-wait/index.ts`:
+ * 300_000 ms default, clamped to 10_000..600_000 ms (10s..10m).
+ */
+const AGENT_WAIT_DEFAULT_MS = 300_000;
+const AGENT_WAIT_MIN_MS = 10_000;
+const AGENT_WAIT_MAX_MS = 600_000;
 const TIMER_ATTR = "data-kagari-wait-timer";
 const JOB_TOOL = "job_output";
+const WAIT_AGENT_TOOL = "wait_agent";
+const DECORATED_TOOLS = [JOB_TOOL, WAIT_AGENT_TOOL] as const;
+type DecoratedTool = (typeof DECORATED_TOOLS)[number];
 
 interface ActiveJobTimer {
   readonly el: HTMLElement;
@@ -26,10 +37,11 @@ interface ActiveJobTimer {
 }
 
 /** Read the paired tool/call event from the Session's loaded window. */
-function findJobCall(
+function findToolCall(
   sessions: ClientSessionsService | undefined,
   sessionId: string,
   callId: string,
+  toolName: DecoratedTool,
 ): SessionLogEvent | undefined {
   try {
     const binding = sessions?.binding?.(sessionId);
@@ -41,7 +53,7 @@ function findJobCall(
       if (
         event?.type === "tool/call" &&
         String(event.data?.callId) === callId &&
-        event.data?.name === JOB_TOOL
+        event.data?.name === toolName
       ) {
         return event;
       }
@@ -52,7 +64,9 @@ function findJobCall(
   return undefined;
 }
 
-function jobWaitArguments(call: SessionLogEvent | undefined): Record<string, unknown> | undefined {
+function parseCallArguments(
+  call: SessionLogEvent | undefined,
+): Record<string, unknown> | undefined {
   if (call === undefined) return undefined;
   try {
     const raw = call.data?.arguments;
@@ -66,17 +80,25 @@ function jobWaitArguments(call: SessionLogEvent | undefined): Record<string, unk
   }
 }
 
-function jobTimeout(args: Record<string, unknown>): number | null {
+function waitTimeout(toolName: DecoratedTool, args: Record<string, unknown>): number | null {
+  if (toolName === WAIT_AGENT_TOOL) {
+    const requested = args.timeout_ms;
+    if (typeof requested !== "number" || !Number.isFinite(requested)) {
+      return AGENT_WAIT_DEFAULT_MS;
+    }
+    return Math.min(AGENT_WAIT_MAX_MS, Math.max(AGENT_WAIT_MIN_MS, Math.trunc(requested)));
+  }
   const waiting = args.wait === true || (typeof args.match === "string" && args.match.length > 0);
   if (!waiting) return null;
   const timeout = args.timeout_ms;
   return typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0
-    ? Math.min(timeout, WAIT_LIMIT_MS)
-    : WAIT_DEFAULT_MS;
+    ? Math.min(timeout, JOB_WAIT_LIMIT_MS)
+    : JOB_WAIT_DEFAULT_MS;
 }
 
 /**
- * Keep the Host's `job_output` card and append a timer to its row.
+ * Keep the Host's structured `job_output` and `wait_agent` cards and append a
+ * live elapsed timer to each running row's disclosure header.
  * Any unavailable input leaves the card untouched and warns once per call.
  */
 export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisposer {
@@ -101,23 +123,33 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     console.warn(`kagari wait timer: ${message}`);
   }
 
-  function cachedCall(sessionId: string, callId: string): SessionLogEvent | undefined {
-    const key = `${sessionId}\u0000${callId}`;
+  function cachedCall(
+    sessionId: string,
+    callId: string,
+    toolName: DecoratedTool,
+  ): SessionLogEvent | undefined {
+    const key = `${sessionId}\u0000${toolName}\u0000${callId}`;
     if (callCache.has(key)) return callCache.get(key);
-    const call = findJobCall(ctx.sessions, sessionId, callId);
+    const call = findToolCall(ctx.sessions, sessionId, callId, toolName);
     if (call !== undefined) callCache.set(key, call);
     return call;
   }
 
   function timerTarget(
     row: Element,
-  ): { readonly tool: Element; readonly host: Element | null } | undefined {
-    const tool = row.querySelector(`[data-tool="${JOB_TOOL}"]`);
-    if (tool === null) return undefined;
-    return { tool, host: tool.querySelector("[data-disclosure-header]") };
+  ):
+    | { readonly toolName: DecoratedTool; readonly tool: Element; readonly host: Element | null }
+    | undefined {
+    for (const toolName of DECORATED_TOOLS) {
+      const tool = row.querySelector(`[data-tool="${toolName}"]`);
+      if (tool !== null) {
+        return { toolName, tool, host: tool.querySelector("[data-disclosure-header]") };
+      }
+    }
+    return undefined;
   }
 
-  function appendTimer(host: Element, callId: string): HTMLElement | null {
+  function appendTimer(host: Element, callId: string, toolName: DecoratedTool): HTMLElement | null {
     const existing = host.querySelector(`[${TIMER_ATTR}]`);
     if (existing !== null) return existing as HTMLElement;
     try {
@@ -128,7 +160,7 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
       host.append(timer);
       return timer;
     } catch {
-      warnOnce(callId, "could not append the job_output timer; leaving the Host card unchanged");
+      warnOnce(callId, `could not append the ${toolName} timer; leaving the Host card unchanged`);
       return null;
     }
   }
@@ -184,9 +216,9 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
         warnOnce(callId, "no conversation session marker; leaving the Host card unchanged");
         continue;
       }
-      const call = cachedCall(sessionId, callId);
-      const args = jobWaitArguments(call);
-      const resolvedLimit = args === undefined ? undefined : jobTimeout(args);
+      const call = cachedCall(sessionId, callId, target.toolName);
+      const args = parseCallArguments(call);
+      const resolvedLimit = args === undefined ? undefined : waitTimeout(target.toolName, args);
       if (resolvedLimit === null) {
         removeTimer(callId);
         continue;
@@ -199,7 +231,9 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
       } else {
         const previous = timers.get(callId);
         startedAt = previous?.startedAt ?? Date.now();
-        limit = previous?.limit;
+        limit =
+          previous?.limit ??
+          (target.toolName === WAIT_AGENT_TOOL ? AGENT_WAIT_DEFAULT_MS : undefined);
         warnOnce(
           callId,
           "call event is outside the loaded window; timing starts at first observation",
@@ -209,7 +243,7 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
         warnOnce(callId, "call start time is unavailable; leaving the Host card unchanged");
         continue;
       }
-      const timer = appendTimer(target.host, callId);
+      const timer = appendTimer(target.host, callId, target.toolName);
       if (timer === null) continue;
       timers.set(callId, { el: timer, startedAt, limit });
       present.add(callId);
@@ -244,7 +278,8 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
       return [...mutation.addedNodes, ...mutation.removedNodes].some((node) => {
         if (node.nodeType !== 1) return false;
         const element = node as Element;
-        const selector = '[data-chat-call-id],[data-tool="job_output"],[data-kagari-wait-timer]';
+        const selector =
+          '[data-chat-call-id],[data-tool="job_output"],[data-tool="wait_agent"],[data-kagari-wait-timer]';
         return element.matches(selector) || element.querySelector(selector) !== null;
       });
     });

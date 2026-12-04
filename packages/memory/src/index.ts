@@ -81,16 +81,23 @@ export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
     client,
   });
 
-  // Register Kanon as `dsh-mnemon`'s sole `narrative` Source whenever `mnemonMemory` is live.
-  if (ctx.get("mnemonMemory") !== undefined) {
+  // Register Kanon as `dsh-mnemon`'s sole `narrative` Source reactively whenever `mnemonMemory` is live.
+  const mountSource = (scope: Context): void => {
     installMemory(
-      ctx,
+      scope,
       {
         plugin: KANON_MEMORY_PLUGIN_DESCRIPTOR,
         sources: [source],
       },
       { instanceId: "kagari-kanon-source" },
     );
+  };
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["mnemonMemory"], (scope) => {
+      mountSource(scope);
+    });
+  } else if (ctx.get("mnemonMemory") !== undefined) {
+    mountSource(ctx);
   }
 
   if (registerSearch) {

@@ -51,6 +51,10 @@
     "typescript": "^5.9.0"
   },
   "peerDependencies": {
+    "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-workspace": ">=0.2.2-rc.5 <0.2.3",
     "dsh-agentport": "workspace:^",
     "dsh-better-compact": "^0.4.2",
     "react": "^18.2.0"
@@ -69,7 +73,13 @@
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web"
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
     }
   }
 }

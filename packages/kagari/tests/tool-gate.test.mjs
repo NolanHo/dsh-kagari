@@ -247,10 +247,25 @@ test("tool-gate restricts late-registered MCP tools on tools/change and trims L2
   );
 
   // Late MCP server finishes handshake AFTER agent/created -> tools/change must restrict it.
-  globalTools.push("mcp__siyuan__search", "mcp__playwright__click");
+  globalTools.push(
+    "mcp__siyuan__search",
+    "mcp__playwright__click",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+  );
   await h.emit("tools/change", {});
   assert.equal(rootDenied.has("mcp__siyuan__search"), true);
   assert.equal(rootDenied.has("mcp__playwright__click"), true);
+  assert.equal(rootDenied.has("list_mcp_resources"), true);
+  assert.equal(rootDenied.has("list_mcp_resource_templates"), true);
+  assert.equal(rootDenied.has("read_mcp_resource"), true);
+
+  // Activating mcp:resources unlocks all three MCP resource tools together.
+  await searchTool.execute({ query: "mcp:resources" }, { agent: rootAgent });
+  assert.equal(rootDenied.has("list_mcp_resources"), false);
+  assert.equal(rootDenied.has("list_mcp_resource_templates"), false);
+  assert.equal(rootDenied.has("read_mcp_resource"), false);
 
   // Activate mcp:playwright, then simulate a new tool arriving on that already-active server.
   await searchTool.execute({ query: "mcp:playwright" }, { agent: rootAgent });
