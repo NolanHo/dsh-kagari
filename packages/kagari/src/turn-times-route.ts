@@ -43,14 +43,21 @@ interface PersistenceStatLike {
 
 interface OpenedSessionLike {
   readonly events?: readonly RawSessionEvent[];
-  read?(): AsyncIterable<RawSessionEvent> | Iterable<RawSessionEvent>;
+  read?():
+    | Promise<{ readonly events?: readonly RawSessionEvent[] } | readonly RawSessionEvent[]>
+    | AsyncIterable<RawSessionEvent>
+    | Iterable<RawSessionEvent>;
+  close?(): Promise<void> | void;
   [Symbol.asyncIterator]?(): AsyncIterator<RawSessionEvent>;
   [Symbol.iterator]?(): Iterator<RawSessionEvent>;
 }
 
 interface PersistenceServiceLike {
   stat?(sessionId: string): Promise<PersistenceStatLike | undefined>;
-  open?(sessionId: string): Promise<OpenedSessionLike | undefined>;
+  open?(
+    sessionId: string,
+    options?: { readonly access?: "read" | "write" },
+  ): Promise<OpenedSessionLike | undefined>;
   read?(sessionId: string): Promise<readonly RawSessionEvent[] | undefined>;
 }
 
@@ -228,21 +235,30 @@ export function collectTurnTimesFromEvents(
 async function readEventsFromOpened(
   opened: OpenedSessionLike,
 ): Promise<readonly RawSessionEvent[]> {
-  if (Array.isArray(opened.events)) return opened.events;
-  const source = typeof opened.read === "function" ? opened.read() : opened;
-  if (source !== null && typeof source === "object") {
-    if (Symbol.asyncIterator in source && typeof source[Symbol.asyncIterator] === "function") {
-      const list: RawSessionEvent[] = [];
-      for await (const item of source as AsyncIterable<RawSessionEvent>) {
-        list.push(item);
+  try {
+    if (Array.isArray(opened.events)) return opened.events;
+    const source = typeof opened.read === "function" ? await opened.read() : opened;
+    if (Array.isArray(source)) return source;
+    if (source !== null && typeof source === "object") {
+      const maybeResult = source as { readonly events?: unknown };
+      if (Array.isArray(maybeResult.events)) {
+        return maybeResult.events as readonly RawSessionEvent[];
       }
-      return list;
+      if (Symbol.asyncIterator in source && typeof source[Symbol.asyncIterator] === "function") {
+        const list: RawSessionEvent[] = [];
+        for await (const item of source as AsyncIterable<RawSessionEvent>) {
+          list.push(item);
+        }
+        return list;
+      }
+      if (Symbol.iterator in source && typeof source[Symbol.iterator] === "function") {
+        return [...(source as Iterable<RawSessionEvent>)];
+      }
     }
-    if (Symbol.iterator in source && typeof source[Symbol.iterator] === "function") {
-      return [...(source as Iterable<RawSessionEvent>)];
-    }
+    return [];
+  } finally {
+    await opened.close?.();
   }
-  return [];
 }
 
 function writeJson(response: ServerResponse, status: number, payload: unknown): void {
@@ -319,12 +335,12 @@ export function installTurnTimesRoute(ctx: KagariContext): void {
         }
 
         let events: readonly RawSessionEvent[] = [];
-        if (typeof persistence.read === "function") {
+        if (typeof persistence.open === "function") {
+          const opened = await persistence.open(sessionId, { access: "read" });
+          if (opened !== undefined) events = await readEventsFromOpened(opened);
+        } else if (typeof persistence.read === "function") {
           const raw = await persistence.read(sessionId);
           if (Array.isArray(raw)) events = raw;
-        } else if (typeof persistence.open === "function") {
-          const opened = await persistence.open(sessionId);
-          if (opened !== undefined) events = await readEventsFromOpened(opened);
         }
 
         const turns = collectTurnTimesFromEvents(events);

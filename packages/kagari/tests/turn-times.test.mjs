@@ -64,6 +64,8 @@ test("collectTurnTimesFromEvents records send and final reply timestamps per tur
 test("installTurnTimesRoute serves live sessions, caches cold reads, and enforces trust fence", async () => {
   let registeredRoute;
   let openCalls = 0;
+  let closeCalls = 0;
+  let lastOpenOptions;
   const liveEvents = [
     { type: "turn/start", time: 1_700_000_000_000, data: { turn: 1 } },
     {
@@ -88,9 +90,18 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
       async stat(id) {
         return id === "session-cold" ? { size: 123, mtimeMs: 456 } : undefined;
       },
-      async open(id) {
+      async open(id, options) {
         openCalls += 1;
-        return id === "session-cold" ? { events: coldEvents } : undefined;
+        lastOpenOptions = options;
+        if (id !== "session-cold") return undefined;
+        return {
+          async read() {
+            return { eventState: "frozen", events: coldEvents };
+          },
+          async close() {
+            closeCalls += 1;
+          },
+        };
       },
     },
     sessions: {
@@ -176,6 +187,8 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
   });
   assert.deepEqual(cold2.json, cold1.json);
   assert.equal(openCalls, 1);
+  assert.equal(closeCalls, 1);
+  assert.deepEqual(lastOpenOptions, { access: "read" });
 });
 
 test("client bundle injects final-assistant timestamp CSS and decorates TurnNavigator preview tooltips (loaded & unloaded)", async () => {
