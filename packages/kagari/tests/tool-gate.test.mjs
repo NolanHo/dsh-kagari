@@ -449,3 +449,125 @@ test("tool-gate grants team_task_* to explicit L1 coordinators while restricting
     clearAgentTier("worker-l2");
   }
 });
+
+test("tool-gate does not recurse when tools.restrict() synchronously emits tools/change and ignores non-preset agents", async () => {
+  const globalTools = [
+    "read",
+    "bash",
+    "exa_search",
+    "exa_fetch",
+    "session_recall",
+    "mcp__playwright__click",
+  ];
+  const listeners = new Map();
+  const registered = new Map();
+  const liveAgents = [];
+
+  function emitSync(event, payload) {
+    for (const fn of listeners.get(event) ?? []) {
+      fn(payload);
+    }
+  }
+
+  function makeLiveAgent(id) {
+    const activeRestrictions = [];
+    let restrictCalls = 0;
+    const agent = {
+      id,
+      session: { header: {} },
+      ctx: {
+        tools: {
+          restrict({ deny = [] }) {
+            restrictCalls += 1;
+            const entry = new Set(deny);
+            activeRestrictions.push(entry);
+            // Match real DSH ToolsService.restrict(): emit tools/change synchronously BEFORE returning dispose.
+            emitSync("tools/change", {});
+            return () => {
+              const idx = activeRestrictions.indexOf(entry);
+              if (idx !== -1) activeRestrictions.splice(idx, 1);
+              emitSync("tools/change", {});
+            };
+          },
+        },
+      },
+    };
+    liveAgents.push(agent);
+    return {
+      agent,
+      isDenied: (name) => activeRestrictions.some((set) => set.has(name)),
+      getRestrictCalls: () => restrictCalls,
+      getRestrictionCount: () => activeRestrictions.length,
+    };
+  }
+
+  const ctx = {
+    provide: () => {},
+    get: () => undefined,
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    agents: { list: () => [...liveAgents] },
+    tools: {
+      definitions: () => globalTools.map((name) => ({ name })),
+      register(def, options = {}) {
+        registered.set(def.name, { def, options });
+        return () => registered.delete(def.name);
+      },
+    },
+  };
+
+  // Pre-existing non-preset (e.g. standard) agent already live before kagari mounts.
+  const standardBefore = makeLiveAgent("standard-before");
+  applyToolGate(ctx);
+  assert.equal(
+    standardBefore.getRestrictCalls(),
+    0,
+    "must not restrict pre-existing non-preset agents on mount",
+  );
+
+  // Kagari agent created via scoped agent/created.
+  const kagari = makeLiveAgent("kagari-1");
+  for (const fn of listeners.get("agent/created") ?? []) {
+    await fn({ agent: kagari.agent, source: "user" });
+  }
+
+  // Exactly 4 deferred tools (exa_search, exa_fetch, session_recall, mcp__playwright__click) -> exactly 4 restrict() calls, zero recursion!
+  assert.equal(kagari.getRestrictCalls(), 4);
+  assert.equal(kagari.getRestrictionCount(), 4);
+  assert.equal(kagari.isDenied("exa_search"), true);
+  assert.equal(kagari.isDenied("mcp__playwright__click"), true);
+  assert.equal(kagari.isDenied("read"), false);
+
+  // Another non-preset agent created later triggers a global tools/change event; must stay untouched.
+  const standardAfter = makeLiveAgent("standard-after");
+  emitSync("tools/change", {});
+  assert.equal(standardBefore.getRestrictCalls(), 0);
+  assert.equal(standardAfter.getRestrictCalls(), 0);
+  assert.equal(kagari.getRestrictCalls(), 4);
+
+  // tool_search cleanly lifts the single restriction (no leaked duplicate restrictions left behind!).
+  const searchTool = registered.get("tool_search").def;
+  const res = await searchTool.execute({ query: "mcp:playwright" }, { agent: kagari.agent });
+  assert.deepEqual(res.activated, ["mcp__playwright__click"]);
+  assert.equal(kagari.isDenied("mcp__playwright__click"), false);
+  assert.equal(kagari.getRestrictionCount(), 3);
+
+  // Late MCP tool registered later still gets restricted once on tracked kagari agent only.
+  globalTools.push("mcp__siyuan__search");
+  emitSync("tools/change", {});
+  assert.equal(kagari.isDenied("mcp__siyuan__search"), true);
+  assert.equal(kagari.getRestrictCalls(), 5);
+  assert.equal(standardBefore.getRestrictCalls(), 0);
+  assert.equal(standardAfter.getRestrictCalls(), 0);
+});
