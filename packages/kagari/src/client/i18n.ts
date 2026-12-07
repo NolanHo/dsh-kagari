@@ -21,6 +21,8 @@ const zh = {
   output: "输出",
   failed: "失败",
   running: "运行中",
+  sent: "发送",
+  reply: "回复",
 };
 
 const en = {
@@ -33,6 +35,8 @@ const en = {
   output: "OUT",
   failed: "Failed",
   running: "running",
+  sent: "Sent",
+  reply: "Reply",
 };
 
 export { en, zh };

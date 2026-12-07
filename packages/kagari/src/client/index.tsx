@@ -15,6 +15,7 @@ import { installExternalChildLinks, installExternalChildStates } from "./externa
 import { NS, en, zh } from "./i18n.ts";
 import { installJobTimers } from "./job-timers.ts";
 import { installComposerStyles, installStyles } from "./styles.ts";
+import { installTurnNavigatorTimestamps } from "./turn-timestamps.ts";
 import type { ClientContext } from "./types.ts";
 
 export const name = "dsh-kagari";
@@ -33,6 +34,10 @@ export function apply(ctx: ClientContext): void {
   }, "kagari: composer keyboard and mobile layout");
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
   ctx.effect(() => installJobTimers(ctx, ctx.locale.bind(NS)), "kagari: blocking wait timers");
+  ctx.effect(
+    () => installTurnNavigatorTimestamps(ctx, ctx.locale.bind(NS)),
+    "kagari: turn navigator timestamps",
+  );
   // 中文：外部（AgentPort）子会话在宿主列表里是 mode: external，宿主拒绝对它
   // 的点击；但它的 Session 是真实落盘的，所以这里补一个入口把它打开。
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {

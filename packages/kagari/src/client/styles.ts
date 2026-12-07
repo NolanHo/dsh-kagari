@@ -33,6 +33,15 @@ export function installStyles(): void {
       ".kagari-wait-text{min-width:0;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary)}",
       ".kagari-wait-text[data-error]{color:var(--dsw-alias-state-error-primary)}",
       ".kagari-wait-divider{flex:none;height:.5px;background:var(--dsw-alias-border-l2)}",
+      // 中文：右侧 TurnNavigator 预览卡片顶部的时间栏（发送 / 回复时间），并适当增高卡片上限避免裁掉回复预览。
+      '[role="tooltip"][data-kagari-turn-preview]{--turn-preview-height:124px}',
+      ".kagari-turn-preview-time{margin-bottom:4px;font-size:11px;line-height:16px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-caption);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+      // 中文：每轮 final assistant message 底栏的时间戳保持常驻可见，避免历史轮次被 hover 隐藏。
+      "@media (hover: hover){",
+      '[data-turn-tail][data-actions-reveal="hover"] [data-clock="end"]{opacity:1}',
+      '[data-turn-tail][data-actions-reveal="hover"] [data-clock="end"]>:not(:last-child){opacity:.4;transition:opacity 80ms ease}',
+      '[data-turn-tail][data-actions-reveal="hover"]:hover [data-clock="end"]>:not(:last-child),[data-turn-tail][data-actions-reveal="hover"]:focus-within [data-clock="end"]>:not(:last-child){opacity:1}',
+      "}",
     ].join("");
     document.head.append(style);
   } catch (error) {
