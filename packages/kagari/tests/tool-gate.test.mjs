@@ -530,7 +530,11 @@ test("tool-gate does not recurse when tools.restrict() synchronously emits tools
   // Pre-existing non-preset (e.g. standard) agent already live before kagari mounts.
   const standardBefore = makeLiveAgent("standard-before");
   applyToolGate(ctx);
-  assert.equal(standardBefore.getRestrictCalls(), 0, "must not restrict pre-existing non-preset agents on mount");
+  assert.equal(
+    standardBefore.getRestrictCalls(),
+    0,
+    "must not restrict pre-existing non-preset agents on mount",
+  );
 
   // Kagari agent created via scoped agent/created.
   const kagari = makeLiveAgent("kagari-1");
