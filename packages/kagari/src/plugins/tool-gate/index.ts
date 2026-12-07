@@ -9,7 +9,7 @@
  * @module plugins/tool-gate
  */
 
-import { readdirSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type {
   AgentLike,
@@ -135,7 +135,10 @@ const WORKER_RESTRICTED_TOOLS = new Set(["goal", "subagent"]);
  * Shallow bounded scan checking whether `rootDir` contains any file matching `extensions`.
  * Runs at depth <= 2 and visits at most `MAX_SCAN_ENTRIES` directory entries.
  */
-function workspaceHasExtension(rootDir: string, extensions: ReadonlySet<string>): boolean {
+async function workspaceHasExtension(
+  rootDir: string,
+  extensions: ReadonlySet<string>,
+): Promise<boolean> {
   let visited = 0;
   const queue: { dir: string; depth: number }[] = [{ dir: rootDir, depth: 0 }];
   while (queue.length > 0 && visited < MAX_SCAN_ENTRIES) {
@@ -143,7 +146,7 @@ function workspaceHasExtension(rootDir: string, extensions: ReadonlySet<string>)
     if (current === undefined) break;
     let entries;
     try {
-      entries = readdirSync(current.dir, { withFileTypes: true });
+      entries = await readdir(current.dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -246,8 +249,17 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
   /** Workspace -> { matched: boolean, checkedAt: number }. */
   const lspScanCache = new Map<string, { readonly matched: boolean; readonly checkedAt: number }>();
 
-  /** Live agents tracked for dynamic `tools/change` restriction passes (cleaned up on `agent/disposed`). */
+  /** Live preset-owned agents tracked for dynamic `tools/change` restriction passes (cleaned up on `agent/disposed`). */
   const trackedAgents = new Set<AgentLike>();
+
+  /** Re-entrancy depth for our own `tools.restrict()` / disposer calls (which synchronously emit `tools/change`). */
+  let selfMutationDepth = 0;
+
+  /** Agents currently running `syncDeferredGlobalTools` (prevents recursive restriction loops). */
+  const syncingAgents = new WeakSet<AgentLike>();
+
+  /** Global tool name list last synced by `tools/change`, to skip unrelated scope restrictions. */
+  let lastToolsChangeGlobalKey: string | undefined;
 
   /**
    * Release one host tool's restriction and mark it activated monotonically.
@@ -260,10 +272,13 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
     const dispose = state.disposers.get(toolName);
     if (dispose !== undefined) {
       state.disposers.delete(toolName);
+      selfMutationDepth += 1;
       try {
         dispose();
       } catch {
         // Already disposed when agent scope closed.
+      } finally {
+        selfMutationDepth -= 1;
       }
     }
     return !wasActive;
@@ -295,41 +310,54 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
    * and register preset deferred names. Safe to invoke on `agent/created`, `agent/pre-step`,
    * and `tools/change` so late-starting or reconnected MCP servers can never bypass the gate.
    */
-  function syncDeferredGlobalTools(agent: AgentLike | undefined): void {
+  function syncDeferredGlobalTools(
+    agent: AgentLike | undefined,
+    precomputedGlobals?: readonly string[],
+  ): void {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
     if (isMnemonManagedAgent(agent)) return;
-    trackedAgents.add(agent);
-    const state = ensureGateState(agent);
-    state.initialized = true;
-    for (const presetTool of presetDeferredNames) {
-      registerDeferredToolForAgent(agent, presetTool);
-    }
-
-    const agentTools = agent.ctx?.tools;
-    if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
-
-    for (const toolName of globalToolNames()) {
-      if (!shouldRestrictGlobal(toolName, agent)) continue;
-      if (state.activatedTools.has(toolName)) continue;
-
-      // If the tool belongs to an MCP server group already activated in this session
-      // (e.g. an MCP server reconnected mid-session), honor the prior activation.
-      const mcpGroup = mcpGroupOf(toolName);
-      if (mcpGroup !== undefined && state.activatedGroups.has(mcpGroup.id)) {
-        state.activatedTools.add(toolName);
-        continue;
+    if (syncingAgents.has(agent)) return;
+    syncingAgents.add(agent);
+    try {
+      trackedAgents.add(agent);
+      const state = ensureGateState(agent);
+      state.initialized = true;
+      for (const presetTool of presetDeferredNames) {
+        registerDeferredToolForAgent(agent, presetTool);
       }
 
-      if (state.disposers.has(toolName)) continue;
-      if (!mnemonHiddenSet.has(toolName)) {
-        state.deferredTools.add(toolName);
+      const agentTools = agent.ctx?.tools;
+      if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
+
+      const globals = precomputedGlobals ?? globalToolNames();
+      for (const toolName of globals) {
+        if (!shouldRestrictGlobal(toolName, agent)) continue;
+        if (state.activatedTools.has(toolName)) continue;
+
+        // If the tool belongs to an MCP server group already activated in this session
+        // (e.g. an MCP server reconnected mid-session), honor the prior activation.
+        const mcpGroup = mcpGroupOf(toolName);
+        if (mcpGroup !== undefined && state.activatedGroups.has(mcpGroup.id)) {
+          state.activatedTools.add(toolName);
+          continue;
+        }
+
+        if (state.disposers.has(toolName)) continue;
+        if (!mnemonHiddenSet.has(toolName)) {
+          state.deferredTools.add(toolName);
+        }
+        selfMutationDepth += 1;
+        try {
+          const dispose = agentTools.restrict({ deny: [toolName] });
+          if (typeof dispose === "function") state.disposers.set(toolName, dispose);
+        } catch {
+          // Tool may be scoped or absent in this composition; skip cleanly.
+        } finally {
+          selfMutationDepth -= 1;
+        }
       }
-      try {
-        const dispose = agentTools.restrict({ deny: [toolName] });
-        if (typeof dispose === "function") state.disposers.set(toolName, dispose);
-      } catch {
-        // Tool may be scoped or absent in this composition; skip cleanly.
-      }
+    } finally {
+      syncingAgents.delete(agent);
     }
   }
 
@@ -367,7 +395,7 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
           const now = Date.now();
           let cached = lspScanCache.get(dir);
           if (cached === undefined || now - cached.checkedAt > WORKSPACE_CACHE_TTL_MS) {
-            cached = { matched: workspaceHasExtension(dir, lspExtensions), checkedAt: now };
+            cached = { matched: await workspaceHasExtension(dir, lspExtensions), checkedAt: now };
             lspScanCache.set(dir, cached);
           }
           if (cached.matched) activateTool(agent, "lsp");
@@ -444,14 +472,17 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
 
   // Catch MCP servers / global tools registered asynchronously after `agent/created`
   // (e.g. slow stdio startup or mid-session reconnect) before the next step's `resolve()`.
+  // Scoped strictly to `trackedAgents` (preset-owned agents); never iterate global
+  // `ctx.agents.list()`, which includes agents bound to other presets (e.g. `standard`).
   ctx.effect?.((): Disposer | void => {
     if (typeof ctx.on !== "function") return undefined;
     return ctx.on("tools/change", () => {
-      const allAgents = new Set<AgentLike>(trackedAgents);
-      if (typeof ctx.agents?.list === "function") {
-        for (const agent of ctx.agents.list()) allAgents.add(agent);
-      }
-      for (const agent of allAgents) syncDeferredGlobalTools(agent);
+      if (selfMutationDepth > 0 || trackedAgents.size === 0) return;
+      const globals = globalToolNames();
+      const key = globals.join("\0");
+      if (key === lastToolsChangeGlobalKey) return;
+      lastToolsChangeGlobalKey = key;
+      for (const agent of trackedAgents) syncDeferredGlobalTools(agent, globals);
     });
   }, "kagari-tool-gate.tools-change");
 
@@ -469,11 +500,6 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
       },
     );
   }, "kagari-tool-gate.pre-step");
-
-  // Also initialize any already-live agents in this scope.
-  if (typeof ctx.agents?.list === "function") {
-    for (const agent of ctx.agents.list()) syncDeferredGlobalTools(agent);
-  }
 
   const groupIndexHint = staticGroupSummary(groups);
 
