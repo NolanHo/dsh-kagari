@@ -184,9 +184,6 @@ importers:
       dsh-hub:
         specifier: workspace:*
         version: link:../hub/host
-      dsh-hub-github:
-        specifier: workspace:*
-        version: link:../hub/github
       dsh-kagari-memory:
         specifier: workspace:*
         version: link:../memory

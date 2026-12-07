@@ -53,8 +53,13 @@ export const DEFAULT_DEFERRED_GROUPS: readonly DeferredGroupDef[] = Object.freez
   }),
   Object.freeze({
     id: "git",
-    summary: "Git worktree creation and session working directory switching",
-    tools: Object.freeze(["create_worktree", "working_directory"]),
+    summary: "Git worktree management and session working directory switching",
+    tools: Object.freeze([
+      "create_worktree",
+      "enter_worktree",
+      "exit_worktree",
+      "working_directory",
+    ]),
   }),
   Object.freeze({
     id: "recall",

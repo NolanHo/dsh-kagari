@@ -31,12 +31,14 @@ interface OuterToolsLike extends ToolsServiceLike {
   restrict?(...args: unknown[]): Disposer | undefined;
   guard?(...args: unknown[]): unknown;
   get?(...args: unknown[]): unknown;
+  getAll?(...args: unknown[]): readonly ToolDefinitionLike[];
   definitions?(...args: unknown[]): readonly ToolDefinitionLike[];
   schemas?(...args: unknown[]): unknown;
   executable?(...args: unknown[]): unknown;
   resolve?(...args: unknown[]): unknown;
   execute?(...args: unknown[]): unknown;
   setExecutor?(...args: unknown[]): unknown;
+  setRoot?(...args: unknown[]): unknown;
   readonly supportsHeldDecision?: unknown;
 }
 
@@ -58,12 +60,18 @@ export function apply(ctx: DeferredToolsContext): void {
     restrict: (...args: unknown[]) => outer.restrict?.(...args),
     guard: (...args: unknown[]) => outer.guard?.(...args),
     get: (...args: unknown[]) => outer.get?.(...args),
+    ...(typeof outer.getAll === "function"
+      ? { getAll: (...args: unknown[]) => outer.getAll?.(...args) }
+      : {}),
     definitions: (...args: unknown[]) => outer.definitions?.(...args),
     schemas: (...args: unknown[]) => outer.schemas?.(...args),
     executable: (...args: unknown[]) => outer.executable?.(...args),
     resolve: (...args: unknown[]) => outer.resolve?.(...args),
     execute: (...args: unknown[]) => outer.execute?.(...args),
     setExecutor: (...args: unknown[]) => outer.setExecutor?.(...args),
+    ...(typeof outer.setRoot === "function"
+      ? { setRoot: (...args: unknown[]) => outer.setRoot?.(...args) }
+      : {}),
     get supportsHeldDecision() {
       return outer.supportsHeldDecision;
     },

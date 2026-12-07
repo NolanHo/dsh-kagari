@@ -48,7 +48,7 @@
     "@deepseek-ai/cordis": "^4.0.1",
     "@deepseek-ai/dsh-client-ui-conversation": ">=0.2.2-rc.5 <0.2.3",
     "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.5 <0.2.3",
-    "react": "^18.3.1"
+    "react": "^18.3.1 || ^19.0.0"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.2.3",

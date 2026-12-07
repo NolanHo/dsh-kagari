@@ -242,8 +242,10 @@ export interface ToolDefinitionLike {
 
 export interface ToolsServiceLike {
   register(definition: ToolDefinitionLike): Disposer;
+  getAll?(): readonly ToolDefinitionLike[];
   definitions?(): readonly ToolDefinitionLike[];
   restrict?(...args: unknown[]): Disposer | undefined;
+  setRoot?(...args: unknown[]): unknown;
   [key: string]: unknown;
 }
 
