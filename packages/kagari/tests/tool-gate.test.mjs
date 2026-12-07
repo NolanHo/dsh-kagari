@@ -571,3 +571,65 @@ test("tool-gate does not recurse when tools.restrict() synchronously emits tools
   assert.equal(standardBefore.getRestrictCalls(), 0);
   assert.equal(standardAfter.getRestrictCalls(), 0);
 });
+
+test("tool-gate supports 0.2.3 getAll() tool listing and enter_worktree/exit_worktree in git group", async () => {
+  const globalTools = ["read", "enter_worktree", "exit_worktree"];
+  const listeners = new Map();
+  const registered = new Map();
+  const ctx = {
+    provide: () => {},
+    get: () => undefined,
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    agents: { list: () => [] },
+    tools: {
+      // Simulate DSH 0.2.3+ ToolsService which exposes getAll() without definitions().
+      getAll: () => globalTools.map((name) => ({ name })),
+      register(def, options = {}) {
+        registered.set(def.name, { def, options });
+        return () => registered.delete(def.name);
+      },
+    },
+  };
+
+  applyToolGate(ctx);
+  const denied = new Set();
+  const agent = {
+    id: "root-023",
+    session: { header: {} },
+    ctx: {
+      tools: {
+        restrict({ deny = [] }) {
+          for (const name of deny) denied.add(name);
+          return () => {
+            for (const name of deny) denied.delete(name);
+          };
+        },
+      },
+    },
+  };
+  for (const fn of listeners.get("agent/created") ?? []) {
+    await fn({ agent, source: "user" });
+  }
+
+  assert.equal(denied.has("read"), false);
+  assert.equal(denied.has("enter_worktree"), true);
+  assert.equal(denied.has("exit_worktree"), true);
+
+  const searchTool = registered.get("tool_search").def;
+  const res = await searchTool.execute({ query: "git" }, { agent });
+  assert.deepEqual(res.activated, ["enter_worktree", "exit_worktree"]);
+  assert.equal(denied.has("enter_worktree"), false);
+  assert.equal(denied.has("exit_worktree"), false);
+});

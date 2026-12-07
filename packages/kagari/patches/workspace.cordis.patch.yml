@@ -92,8 +92,6 @@
       name: "dsh-hub"
     - id: hub-session
       name: "dsh-hub/session"
-    - id: hub-github
-      name: "dsh-hub-github"
     - id: dsh-session-recall
       name: "dsh-session-recall"
     - id: dsh-session-snooze

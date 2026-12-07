@@ -20,7 +20,6 @@
       "mnemon-bundle",
       "hub",
       "hub-session",
-      "hub-github",
       "dsh-session-recall",
       "dsh-session-snooze",
       "chrome-tidy",

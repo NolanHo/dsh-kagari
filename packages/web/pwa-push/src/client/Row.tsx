@@ -7,6 +7,7 @@
  * `use<Name>` hook over that snapshot source — so the row re-renders when the
  * push state changes without holding any subscription of its own.
  */
+import type { ReactElement } from "react";
 import type { PushState } from "./state.ts";
 
 /** The actions the row's control runs. */
@@ -41,7 +42,7 @@ const noticeStyle = { color: "var(--dsh-danger, #c0392b)", fontSize: 12 };
  * @param props - the slot's runtime props plus the plugin's inject face.
  * @returns the row element.
  */
-export function PushNotificationRow({ usePush, enable, disable, t }: PushRowProps): JSX.Element {
+export function PushNotificationRow({ usePush, enable, disable, t }: PushRowProps): ReactElement {
   const status = usePush((state) => state.status);
   const error = usePush((state) => state.error);
 

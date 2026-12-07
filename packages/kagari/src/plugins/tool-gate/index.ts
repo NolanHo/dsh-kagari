@@ -284,11 +284,16 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
     return !wasActive;
   }
 
-  /** List global tool names currently registered on `ctx.tools`. */
+  /** List global tool names currently registered on `ctx.tools` (0.2.3 `getAll()` or 0.2.2 `definitions()`). */
   function globalToolNames(): string[] {
-    if (typeof ctx.tools?.definitions !== "function") return [];
-    return ctx.tools
-      .definitions()
+    const raw =
+      typeof ctx.tools?.getAll === "function"
+        ? ctx.tools.getAll()
+        : typeof ctx.tools?.definitions === "function"
+          ? ctx.tools.definitions()
+          : undefined;
+    if (!Array.isArray(raw)) return [];
+    return raw
       .map((def) => def?.name)
       .filter((toolName): toolName is string => typeof toolName === "string");
   }
