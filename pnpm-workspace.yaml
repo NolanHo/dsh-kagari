@@ -19,3 +19,8 @@ allowBuilds:
   # The JSONL persistence backend imports koffi's native binding.
   koffi: true
   protobufjs: false
+
+minimumReleaseAgeExclude:
+  - dsh-cost-meter@1.9.105
+  - dsh-mnemon-source-memory-spaces@0.5.38
+  - dsh-mnemon@0.5.62

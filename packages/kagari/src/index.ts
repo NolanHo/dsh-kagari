@@ -1,5 +1,6 @@
 import type { KagariContext } from "./types/dsh.ts";
 import { loadPresets, type KagariDeploymentConfig } from "./preset.ts";
+import { installTurnTimesRoute } from "./turn-times-route.ts";
 
 /** Bundle row id; also the preset's stable agent-preset id. */
 export const name = "kagari";
@@ -27,4 +28,5 @@ export async function* apply(
   for (const definition of loadPresets(config)) {
     yield await registry.register(definition as unknown as Record<string, unknown>);
   }
+  installTurnTimesRoute(ctx);
 }

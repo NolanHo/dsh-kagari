@@ -26,9 +26,17 @@ export interface SessionStatusLike {
   readonly running?: boolean | undefined;
 }
 
+export interface TurnOutlineEntryLike {
+  readonly turn: number;
+  readonly seq?: number;
+  readonly prompt?: string;
+  readonly response?: string;
+}
+
 export interface SessionProjectionLike {
   readonly values?: {
     readonly subagentCatalog?: readonly SubagentCatalogEntry[];
+    readonly turnOutline?: readonly TurnOutlineEntryLike[];
   };
 }
 
