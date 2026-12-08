@@ -321,6 +321,7 @@ pnpm install
 pnpm build
 pnpm test
 pnpm typecheck
+pnpm run telemetry -- --days 14   # 只读分析本地 DSH JSONL / .jsonl.zstd 会话遥测（零 PII 输出）
 ```
 
 代码在 `src/`（preset 注册、`src/plugins/` 本地插件与 `src/client/` 浏览器入口，经 `pnpm --filter dsh-kagari build` 输出到 `lib/`）、`presets/kagari/`（YAML 组合、随包角色正文与随包技能）与 `../agentport/`（external 子会话 provider，TypeScript）；`src/client/index.tsx` 打包为 `dsh.client` 浏览器入口，负责长等待计时、composer 快捷键与外部子会话导航；历史残余收口规格已归档至 [20261020-kagari-residual-spec.md](../../.agents/archive/20261020-kagari-residual-spec.md)。
