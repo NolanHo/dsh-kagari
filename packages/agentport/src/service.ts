@@ -77,8 +77,10 @@ interface LiveChild {
   /** Admission/LRU clock: wall time of the last start, send, or settled turn. */
   lastActivityAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
-  /** A managed run asked for release before the deferred publication landed. */
+  /** A managed run or explicit release asked to stop the process once settled. */
   releaseRequested?: boolean;
+  /** A managed run was disposed before its deferred publication landed. */
+  disposedBeforePublish?: boolean;
 }
 
 /**
@@ -118,6 +120,8 @@ export class AgentPortService {
   readonly #capacityHint: () => string;
   /** In-flight releases; a resume must not touch the product session first. */
   readonly #releasing = new Map<string, Promise<void>>();
+  /** In-flight starts, awaited by disposeAll() so teardown leaves no orphans. */
+  readonly #starting = new Set<Promise<unknown>>();
   /** In-flight cold resumes, so concurrent send/wait share one product start. */
   readonly #restoring = new Map<string, Promise<LiveChild>>();
   /** Per-child count of sends that have not cleared the previous terminal yet. */
@@ -167,11 +171,21 @@ export class AgentPortService {
   }
 
   async start(request: AgentPortStartRequest): Promise<AgentPortStartResult> {
-    const reservation = await this.#admit(request.adapter.id);
+    if (this.#disposed) throw new Error("agentport: service is disposed");
+    const starting = (async () => {
+      const reservation = await this.#admit(request.adapter.id);
+      try {
+        if (this.#disposed) throw new Error("agentport: service is disposed");
+        return await this.#start(request, reservation);
+      } finally {
+        this.#releaseReservation(reservation);
+      }
+    })();
+    this.#starting.add(starting);
     try {
-      return await this.#start(request, reservation);
+      return await starting;
     } finally {
-      this.#releaseReservation(reservation);
+      this.#starting.delete(starting);
     }
   }
 
@@ -181,6 +195,7 @@ export class AgentPortService {
    * start never holds the admission lock.
    */
   async #start(request: AgentPortStartRequest, reservation: number): Promise<AgentPortStartResult> {
+    if (this.#disposed) throw new Error("agentport: service is disposed");
     const parentCwd = request.parent.session.header.cwd;
     const cwd = resolveCwd(request.cwd ?? parentCwd, "agentport");
     const session = this.#createChildSession(request.parent, cwd);
@@ -205,12 +220,21 @@ export class AgentPortService {
           });
 
     const stored = await this.#ctx.sessionPersistence.create(session.header);
+    if (this.#disposed) {
+      await stored.close().catch(() => undefined);
+      throw new Error("agentport: service is disposed");
+    }
     const remote = await request.adapter
       .start(request.runtime, cwd)
       .catch(async (error: unknown) => {
         await stored.close().catch(() => undefined);
         throw error;
       });
+    if (this.#disposed) {
+      await request.adapter.dispose(remote).catch(() => undefined);
+      await stored.close().catch(() => undefined);
+      throw new Error("agentport: service is disposed");
+    }
     let agent: BridgeAgent;
     try {
       agent = new BridgeAgent(
@@ -256,18 +280,47 @@ export class AgentPortService {
       published: false,
       lastActivityAt: Date.now(),
     };
-    this.#children.set(session.id, live);
-    // The child now counts as resident; the admission slot is redundant.
-    this.#releaseReservation(reservation);
-    if (request.appendCatalog !== false) {
-      this.#appendCatalog(request.parent.session, session, label, mode);
+
+    const fail = async (error: unknown): Promise<void> => {
+      void ready.promise.catch(() => undefined);
+      ready.reject(error instanceof Error ? error : new Error(String(error)));
+      if (this.#children.get(session.id) === live) {
+        this.#children.delete(session.id);
+      }
+      this.#clearIdleTimer(live);
+      await agent.dispose().catch(() => undefined);
+      live.detachAgent();
+      live.detachSession();
+      await stored.close().catch(() => undefined);
+      await this.#registry.delete(session.id).catch(() => undefined);
+    };
+
+    try {
+      this.#children.set(session.id, live);
+      // The child now counts as resident; the admission slot is redundant.
+      this.#releaseReservation(reservation);
+      await this.#registry.set(record);
+      if (this.#disposed) {
+        throw new Error("agentport: service is disposed");
+      }
+      if (request.appendCatalog !== false) {
+        this.#appendCatalog(request.parent.session, session, label, mode);
+      }
+    } catch (error) {
+      await fail(error);
+      throw error;
     }
-    await this.#registry.set(record);
 
     const publish = async (): Promise<void> => {
       if (live.published) return;
+      if (this.#disposed) {
+        throw new Error(`agentport: service disposed before child "${session.id}" published`);
+      }
       if (request.signal?.aborted) {
         throw new Error(`agentport: child "${session.id}" was aborted before publication`);
+      }
+      if (live.disposedBeforePublish === true) {
+        throw new Error(`agentport: child "${session.id}" was disposed before publication`);
       }
       if (this.#children.get(session.id) !== live) {
         throw new Error(`agentport: child "${session.id}" was disposed before publication`);
@@ -307,16 +360,6 @@ export class AgentPortService {
         .catch((error: unknown) => {
           this.#warn(`agentport: settlement handler for "${session.id}" failed`, error);
         });
-    };
-
-    const fail = async (error: unknown): Promise<void> => {
-      void ready.promise.catch(() => undefined);
-      ready.reject(error instanceof Error ? error : new Error(String(error)));
-      this.#children.delete(session.id);
-      await agent.dispose().catch(() => undefined);
-      await stored.close().catch(() => undefined);
-      await this.#registry.delete(session.id).catch(() => undefined);
-      await request.adapter.dispose(remote).catch(() => undefined);
     };
 
     if (request.deferPublication === true) {
@@ -393,9 +436,11 @@ export class AgentPortService {
         const child = this.#children.get(started.childId);
         if (child === undefined) return;
         if (!child.published) {
-          // The deferred publication has not landed yet; the first
-          // settlement releases the process once it does.
+          // The deferred publication has not landed yet; abort publication
+          // instead of starting a turn on an already-disposed managed run.
           child.releaseRequested = true;
+          child.disposedBeforePublish = true;
+          void result.catch(() => undefined);
           return;
         }
         void this.#releaseWhenSettled(child).catch((error: unknown) => {
@@ -604,16 +649,37 @@ export class AgentPortService {
     const child = this.#authorize(parent, childId);
     this.#clearIdleTimer(child);
     this.#children.delete(childId);
-    await child.agent.dispose();
-    child.detachAgent();
-    child.detachSession();
-    await child.stored?.close().catch(() => undefined);
-    await this.#registry.delete(childId);
+    const disposing = (async () => {
+      let registryError: unknown;
+      try {
+        await this.#registry.delete(childId);
+      } catch (error) {
+        registryError = error;
+      }
+      try {
+        await child.agent.dispose();
+      } finally {
+        child.detachAgent();
+        child.detachSession();
+        await child.stored?.close().catch(() => undefined);
+      }
+      if (registryError !== undefined) throw registryError;
+    })();
+    this.#releasing.set(childId, disposing);
+    try {
+      await disposing;
+    } finally {
+      if (this.#releasing.get(childId) === disposing) this.#releasing.delete(childId);
+    }
   }
 
   async disposeAll(): Promise<void> {
     this.#disposed = true;
-    await Promise.allSettled([...this.#releasing.values(), ...this.#restoring.values()]);
+    await Promise.allSettled([
+      ...this.#starting,
+      ...this.#releasing.values(),
+      ...this.#restoring.values(),
+    ]);
     const children = [...this.#children.values()];
     this.#children.clear();
     for (const child of children) {
@@ -1057,7 +1123,7 @@ export class AgentPortService {
         agent.ctx.sessions.announce(session);
         detachAgent = this.#ctx.agents.register(agent);
       } catch (error) {
-        await adapter.dispose(remote).catch(() => undefined);
+        await agent.dispose().catch(() => undefined);
         await stored.close().catch(() => undefined);
         detachSession();
         throw error;
@@ -1079,6 +1145,8 @@ export class AgentPortService {
       agent.setTerminalFact(restoredRecord.terminal);
       this.#children.set(childId, restored);
       this.#releaseReservation(admitted);
+      this.#watchActivity(restored);
+      this.#scheduleIdleRelease(restored);
       if (this.#releaseAfterRestore.delete(childId)) {
         // Release was requested while the product session was still resuming;
         // honour it when the pending turn settles.

@@ -1,6 +1,12 @@
 import type { Readable, Writable } from "node:stream";
 import { AgentPortError } from "./error.ts";
 
+type JsonRpcId = string | number;
+
+function isJsonRpcId(value: unknown): value is JsonRpcId {
+  return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+}
+
 interface Pending {
   readonly method: string;
   readonly label?: string;
@@ -33,7 +39,7 @@ export interface JsonRpcTransport {
 export class JsonRpcPeer {
   readonly #transport: JsonRpcTransport;
   readonly #stdin: Writable;
-  readonly #pending = new Map<string, Pending>();
+  readonly #pending = new Map<JsonRpcId, Pending>();
   readonly #notifications = new Set<NotificationHandler>();
   readonly #requests = new Map<string, RequestHandler>();
   #nextId = 0;
@@ -43,6 +49,22 @@ export class JsonRpcPeer {
   constructor(transport: JsonRpcTransport) {
     this.#transport = transport;
     this.#stdin = transport.stdin;
+    const onStreamError =
+      (stream: "stdin" | "stdout") =>
+      (error: Error): void => {
+        if (this.#closed) return;
+        this.#closed = true;
+        this.#failPending(
+          new AgentPortError(
+            "AGENTPORT_PROTOCOL_ERROR",
+            `JSON-RPC peer ${stream} error: ${error.message}`,
+            { stage: "peer", cause: error },
+          ),
+        );
+        this.#transport.close();
+      };
+    transport.stdin.on("error", onStreamError("stdin"));
+    transport.stdout.on("error", onStreamError("stdout"));
     transport.stdout.setEncoding("utf8");
     transport.stdout.on("data", (chunk: string) => this.#onData(chunk));
     transport.done.then(
@@ -79,7 +101,9 @@ export class JsonRpcPeer {
   ): Promise<unknown> {
     const settings: JsonRpcRequestOptions = "aborted" in options ? { signal: options } : options;
     const { signal, timeoutMs, label } = settings;
-    if (this.#closed) return Promise.reject(new Error("JSON-RPC peer is closed"));
+    if (this.#closed || this.#stdin.destroyed || this.#stdin.writableEnded) {
+      return Promise.reject(new Error("JSON-RPC peer is closed"));
+    }
     if (signal?.aborted) {
       return Promise.reject(new Error(`JSON-RPC request "${method}" aborted`));
     }
@@ -179,11 +203,11 @@ export class JsonRpcPeer {
       result?: unknown;
       error?: unknown;
     };
-    if (typeof candidate.id === "string" && typeof candidate.method === "string") {
+    if (isJsonRpcId(candidate.id) && typeof candidate.method === "string") {
       void this.#onServerRequest(candidate.id, candidate.method, candidate.params);
       return;
     }
-    if (typeof candidate.id === "string") {
+    if (isJsonRpcId(candidate.id)) {
       const pending = this.#pending.get(candidate.id);
       if (pending === undefined) return;
       this.#pending.delete(candidate.id);
@@ -201,7 +225,7 @@ export class JsonRpcPeer {
     }
   }
 
-  async #onServerRequest(id: string, method: string, params: unknown): Promise<void> {
+  async #onServerRequest(id: JsonRpcId, method: string, params: unknown): Promise<void> {
     const handler = this.#requests.get(method);
     if (handler === undefined) {
       this.#write({
@@ -227,6 +251,7 @@ export class JsonRpcPeer {
   }
 
   #write(frame: object): void {
+    if (this.#closed || this.#stdin.destroyed || this.#stdin.writableEnded) return;
     this.#stdin.write(`${JSON.stringify(frame)}\n`);
   }
 

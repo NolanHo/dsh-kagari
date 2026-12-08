@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
 import type { SubprocessOutcome } from "@deepseek-ai/dsh-subprocess";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CodexAdapter } from "../src/adapters/codex.ts";
 import { Config, resolveProviderOptions } from "../src/config.ts";
 import { isAgentPortError } from "../src/error.ts";
@@ -129,6 +129,14 @@ const afterTurnStart = (threadId) => {
     serverRequests.set(id, { threadId, label, mode });
     send({ jsonrpc: "2.0", id, method: "execCommandApproval", params: {
       conversationId: threadId, callId: "call-1", command: ["ls"], cwd: "/tmp",
+    } });
+    return;
+  }
+  if (mode === "numeric-approval") {
+    const id = ++serverCounter;
+    serverRequests.set(id, { threadId, label, mode: "permission" });
+    send({ jsonrpc: "2.0", id, method: "item/commandExecution/requestApproval", params: {
+      threadId, itemId: "item-1", command: "echo hi",
     } });
     return;
   }
@@ -969,6 +977,116 @@ describe("Codex lifecycle failures", () => {
       expect(log).toContain(' reject {"decision":"decline"}');
       await adapter.dispose(allow);
       await adapter.dispose(reject);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("isolates v1 legacy approvals per session with no singleton permission cross-talk", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const allowOptions = optionsFor(h, "legacy-approval", {
+        permissionMode: "allow",
+        env: { FAKE_CODEX_MODE: "legacy-approval", FAKE_CODEX_LABEL: "legacy-allow" },
+      });
+      const rejectOptions = optionsFor(h, "legacy-approval", {
+        permissionMode: "reject",
+        env: { FAKE_CODEX_MODE: "legacy-approval", FAKE_CODEX_LABEL: "legacy-reject" },
+      });
+      // Start allow first, then reject second: a singleton defaultPermission would
+      // flip allow's legacy approval to "denied".
+      const allow = await adapter.start(allowOptions, h.dir);
+      const reject = await adapter.start(rejectOptions, h.dir);
+      const signal = new AbortController().signal;
+      await Promise.all([
+        collect(adapter.prompt(allow, PROMPT, signal, allowOptions)),
+        collect(adapter.prompt(reject, PROMPT, signal, rejectOptions)),
+      ]);
+      const log = await readLog(h);
+      expect(log).toContain(' legacy-allow {"decision":"approved"}');
+      expect(log).toContain(' legacy-reject {"decision":"denied"}');
+      await adapter.dispose(allow);
+      await adapter.dispose(reject);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("answers numeric-id server approval requests without deadlocking", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "numeric-approval", {
+        permissionMode: "allow",
+        env: { FAKE_CODEX_MODE: "numeric-approval", FAKE_CODEX_LABEL: "num" },
+      });
+      const session = await adapter.start(options, h.dir);
+      const result = await within(
+        collect(adapter.prompt(session, PROMPT, new AbortController().signal, options)),
+        2_000,
+        "numeric-id approval turn",
+      );
+      expect(result.error).toBeUndefined();
+      expect(await readLog(h)).toContain(' num {"decision":"accept"}');
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("returns promptly on abort while turn/start is stalled instead of waiting for turnStartTimeoutMs", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "stall-turn", {
+        timeoutMs: 10_000,
+        turnStartTimeoutMs: 15_000,
+      });
+      const session = await adapter.start(options, h.dir);
+      const controller = new AbortController();
+      const resultPromise = collect(adapter.prompt(session, PROMPT, controller.signal, options));
+      await waitForLog(h, "request turn/start");
+      const startedAbort = Date.now();
+      controller.abort();
+      const result = await within(resultPromise, 1_500, "aborted stalled turn/start");
+      expect(Date.now() - startedAbort).toBeLessThan(1_500);
+      expect(result.error).toBeUndefined();
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("disposes the previous app-server process when resume() overwrites a live session", async () => {
+    const h = await harness();
+    try {
+      const terminated: number[] = [];
+      const originalSpawn = h.ctx.subprocess.spawn.bind(h.ctx.subprocess);
+      let spawnCount = 0;
+      vi.spyOn(h.ctx.subprocess, "spawn").mockImplementation((spec) => {
+        const id = ++spawnCount;
+        const handle = originalSpawn(spec);
+        const originalTerminate = handle.terminate.bind(handle);
+        return {
+          ...handle,
+          terminate: () => {
+            terminated.push(id);
+            originalTerminate();
+          },
+        };
+      });
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "completed");
+      const session = await adapter.start(options, h.dir);
+      expect(spawnCount).toBe(1);
+      expect(terminated).toEqual([]);
+      // Resuming the same remoteId while live must dispose the prior process (id 1).
+      await adapter.resume(options, session.remoteId, h.dir);
+      expect(spawnCount).toBe(2);
+      expect(terminated).toContain(1);
+      await adapter.dispose(session);
+      expect(terminated).toContain(2);
     } finally {
       await h.cleanup();
     }

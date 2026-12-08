@@ -95,6 +95,7 @@ class FakeAdapter implements ExternalAdapter {
 }
 
 interface Harness {
+  readonly ctx: Context;
   readonly service: AgentPortService;
   readonly adapter: FakeAdapter;
   readonly parent: Agent;
@@ -193,7 +194,7 @@ async function harness(
     { idleTimeoutMs, capacityHint, adapterLimits },
   );
   await service.init();
-  return { service, adapter, parent, registry, sessions };
+  return { ctx, service, adapter, parent, registry, sessions };
 }
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
@@ -373,7 +374,7 @@ describe("AgentPortService residency", () => {
     await h.service.disposeAll();
   });
 
-  it("releases a managed run disposed before its deferred publication lands", async () => {
+  it("aborts deferred publication when a managed run is disposed before publication lands", async () => {
     const h = await harness(2, 0);
     const started = await h.service.startManaged({
       adapter: h.adapter,
@@ -383,10 +384,12 @@ describe("AgentPortService residency", () => {
       label: "managed-early",
     });
     await started.dispose();
+    await expect(started.result).rejects.toThrow(/disposed before publication/);
     expect(await until(() => h.service.get(started.childId) === undefined)).toBe(true);
     expect(await until(() => h.adapter.disposeCalls.length === 1)).toBe(true);
+    expect(await until(() => h.registry.get(started.childId) === undefined)).toBe(true);
     expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
-    expect(h.registry.get(started.childId)?.terminal?.output === "done").toBe(true);
+    expect(h.adapter.prompts).toEqual([]);
     await h.service.disposeAll();
   });
 
@@ -729,6 +732,119 @@ describe("standing release on a read-only wait", () => {
     expect(h.service.get(childId)).toBeUndefined();
     expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
     expect(h.registry.get(childId)?.terminal?.output).toBe("done");
+    await h.service.disposeAll();
+  });
+});
+
+describe("AgentPortService lifecycle race hardening", () => {
+  it("awaits in-flight start in disposeAll and disposes the late remote without leaking", async () => {
+    const h = await harness(2, 0);
+    const startGate = Promise.withResolvers<void>();
+    const startEntered = Promise.withResolvers<void>();
+    const slowAdapter: ExternalAdapter = {
+      id: "fake",
+      label: "Fake",
+      async available() {
+        return true;
+      },
+      async start() {
+        startEntered.resolve();
+        await startGate.promise;
+        return { remoteId: "remote-slow", cwd: "/tmp" };
+      },
+      async *prompt() {
+        yield { kind: "turn_end", stopReason: "end_turn" };
+      },
+      async cancel() {},
+      async dispose(session) {
+        h.adapter.disposeCalls.push(session.remoteId);
+      },
+    };
+    const startPromise = h.service.start({
+      adapter: slowAdapter,
+      runtime,
+      parent: h.parent,
+      task: "slow-start",
+      label: "slow-start",
+    });
+    await startEntered.promise;
+    const disposeAllPromise = h.service.disposeAll();
+    startGate.resolve();
+
+    await expect(startPromise).rejects.toThrow(/service is disposed/);
+    await disposeAllPromise;
+    expect(h.adapter.disposeCalls).toEqual(["remote-slow"]);
+  });
+
+  it("rolls back child, concurrency slot, adapter process, and stored session when registry.set fails", async () => {
+    const h = await harness(1, 0);
+    const setSpy = vi.spyOn(h.registry, "set").mockRejectedValueOnce(new Error("disk full"));
+    await expect(delegate(h, "boom")).rejects.toThrow("disk full");
+    setSpy.mockRestore();
+
+    expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+    // Concurrency slot (cap=1) must be free for the next start.
+    const nextId = await delegate(h, "recovered");
+    expect(h.service.get(nextId)).toBeDefined();
+    await h.service.disposeAll();
+  });
+
+  it("blocks concurrent send() from cold-resuming a child while dispose() is in flight", async () => {
+    const h = await harness(2, 0);
+    const childId = await delegate(h, "to-dispose");
+    await h.service.get(childId)!.agent.whenIdle();
+
+    const disposeGate = Promise.withResolvers<void>();
+    const disposeEntered = Promise.withResolvers<void>();
+    const originalDispose = h.adapter.dispose.bind(h.adapter);
+    vi.spyOn(h.adapter, "dispose").mockImplementationOnce(async (session) => {
+      disposeEntered.resolve();
+      await disposeGate.promise;
+      await originalDispose(session);
+    });
+
+    const disposePromise = h.service.dispose(h.parent, childId);
+    await disposeEntered.promise;
+    const sendPromise = h.service.send(h.parent, childId, [{ type: "text", text: "late" }]);
+    disposeGate.resolve();
+
+    await disposePromise;
+    await expect(sendPromise).rejects.toThrow(/unknown or inactive child/);
+    expect(h.adapter.resumeCalls).toEqual([]);
+    await h.service.disposeAll();
+  });
+
+  it("watches activity and schedules idle release after cold restore, and disposes agent if register throws", async () => {
+    const h = await harness(2, 80);
+    const childId = await delegate(h, "idle-after-restore");
+    await h.service.get(childId)!.agent.whenIdle();
+    expect(await until(() => h.service.get(childId) === undefined, 2_000)).toBe(true);
+    expect(h.adapter.disposeCalls).toEqual(["remote-1"]);
+
+    // Cold-resume via send() and verify restored child watches activity and auto-releases on idle.
+    await h.service.send(h.parent, childId, [{ type: "text", text: "after-restore" }]);
+    expect(h.service.get(childId)).toBeDefined();
+    expect(await until(() => h.service.get(childId) === undefined, 2_000)).toBe(true);
+    expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1"]);
+
+    // Also verify cold-resume via wait() (when terminal is absent) arms the idle timer without a send turn.
+    const rec = h.registry.get(childId)!;
+    const { terminal: _t, ...withoutTerminal } = rec;
+    await h.registry.set(withoutTerminal);
+    await h.service.wait(h.parent, childId, 0);
+    expect(h.service.get(childId)).toBeDefined();
+    expect(await until(() => h.service.get(childId) === undefined, 2_000)).toBe(true);
+    expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1", "remote-1"]);
+
+    // If ctx.agents.register throws during #restore(), agent.dispose() must run.
+    const regSpy = vi.spyOn(h.ctx.agents, "register").mockImplementationOnce(() => {
+      throw new Error("register failed");
+    });
+    await expect(
+      h.service.send(h.parent, childId, [{ type: "text", text: "fail-restore" }]),
+    ).rejects.toThrow("register failed");
+    regSpy.mockRestore();
+    expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1", "remote-1", "remote-1"]);
     await h.service.disposeAll();
   });
 });

@@ -13,7 +13,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
-import { resolvePromptParts } from "../attachments.ts";
+import { resolvePromptParts, stagedAttachmentPath } from "../attachments.ts";
 import { claudeSpawnSpec, ManagedClaudeCodeProcess } from "../claude-process.ts";
 import type {
   ExternalAdapter,
@@ -87,6 +87,7 @@ export class ClaudeAdapter implements ExternalAdapter {
     if (live === undefined) {
       throw new Error(`agentport/claude: session "${session.remoteId}" is not live`);
     }
+    if (signal.aborted) return;
     const promptInput = await claudePromptInput(
       await resolvePromptParts(this.#ctx, content, signal),
     );
@@ -95,50 +96,61 @@ export class ClaudeAdapter implements ExternalAdapter {
       abort.abort(signal.reason);
       void live.query?.interrupt().catch(() => undefined);
     };
-    signal.addEventListener("abort", onAbort, { once: true });
-    const bypass = claudePermission(options.permissionMode) === "bypassPermissions";
-    const systemPrompt = claudeSystemPrompt(options);
-    const queryOptions: Options = {
-      cwd: session.cwd,
-      abortController: abort,
-      env: { ...scrubbedParentEnv(), ...options.env },
-      persistSession: true,
-      permissionMode: claudePermission(options.permissionMode),
-      disallowedTools:
-        claudePermission(options.permissionMode) === "plan"
-          ? ["AskUserQuestion", "ExitPlanMode"]
-          : ["AskUserQuestion"],
-      includePartialMessages: false,
-      supportedDialogKinds: ["refusal_fallback_prompt"],
-      onElicitation: () => Promise.resolve({ action: "decline" as const }),
-      onUserDialog: () => Promise.resolve({ behavior: "cancelled" as const }),
-      ...(bypass
-        ? { allowDangerouslySkipPermissions: true }
-        : {
-            canUseTool: () =>
-              Promise.resolve({
-                behavior: "deny" as const,
-                message: "AgentPort's unattended Claude child cannot request human approval.",
-              }),
-          }),
-      ...(options.model === undefined ? {} : { model: options.model }),
-      ...(systemPrompt === undefined ? {} : { systemPrompt }),
-      ...(options.reasoningEffort === undefined
-        ? {}
-        : { effort: options.reasoningEffort as Options["effort"] }),
-      ...(live.realSessionId === undefined ? {} : { resume: live.realSessionId }),
-      spawnClaudeCodeProcess: (spawnOptions) => {
-        const child = this.#ctx.subprocess.spawn(
-          claudeSpawnSpec(spawnOptions, options.disposeGraceMs ?? 3_000),
-        );
-        live.child = child;
-        return new ManagedClaudeCodeProcess(child);
-      },
-    };
-    const running = query({ prompt: promptInput.prompt, options: queryOptions });
-    live.query = running;
-    live.abort = abort;
+    let running: Query | undefined;
+    let listenerAttached = false;
     try {
+      if (signal.aborted || this.#live.get(session.remoteId) !== live) return;
+      signal.addEventListener("abort", onAbort, { once: true });
+      listenerAttached = true;
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      const bypass = claudePermission(options.permissionMode) === "bypassPermissions";
+      const systemPrompt = claudeSystemPrompt(options);
+      const queryOptions: Options = {
+        cwd: session.cwd,
+        abortController: abort,
+        env: { ...scrubbedParentEnv(), ...options.env },
+        persistSession: true,
+        permissionMode: claudePermission(options.permissionMode),
+        disallowedTools:
+          claudePermission(options.permissionMode) === "plan"
+            ? ["AskUserQuestion", "ExitPlanMode"]
+            : ["AskUserQuestion"],
+        includePartialMessages: false,
+        supportedDialogKinds: ["refusal_fallback_prompt"],
+        onElicitation: () => Promise.resolve({ action: "decline" as const }),
+        onUserDialog: () => Promise.resolve({ behavior: "cancelled" as const }),
+        ...(bypass
+          ? { allowDangerouslySkipPermissions: true }
+          : {
+              canUseTool: () =>
+                Promise.resolve({
+                  behavior: "deny" as const,
+                  message: "AgentPort's unattended Claude child cannot request human approval.",
+                }),
+            }),
+        ...(options.model === undefined ? {} : { model: options.model }),
+        ...(systemPrompt === undefined ? {} : { systemPrompt }),
+        ...(options.reasoningEffort === undefined
+          ? {}
+          : { effort: options.reasoningEffort as Options["effort"] }),
+        ...(live.realSessionId === undefined ? {} : { resume: live.realSessionId }),
+        spawnClaudeCodeProcess: (spawnOptions) => {
+          const child = this.#ctx.subprocess.spawn(
+            claudeSpawnSpec(spawnOptions, options.disposeGraceMs ?? 3_000),
+          );
+          live.child = child;
+          return new ManagedClaudeCodeProcess(child);
+        },
+      };
+      running = query({ prompt: promptInput.prompt, options: queryOptions });
+      live.query = running;
+      live.abort = abort;
+      if (signal.aborted) {
+        onAbort();
+      }
       for await (const message of running) {
         const previous = session.remoteId;
         const events = mapClaudeMessage(message, live);
@@ -153,14 +165,16 @@ export class ClaudeAdapter implements ExternalAdapter {
         }
       }
     } finally {
-      signal.removeEventListener("abort", onAbort);
-      try {
-        running.close();
-      } catch {
-        // the SDK may already have closed its transport
+      if (listenerAttached) signal.removeEventListener("abort", onAbort);
+      if (running !== undefined) {
+        try {
+          running.close();
+        } catch {
+          // the SDK may already have closed its transport
+        }
       }
-      live.query = undefined;
-      live.abort = undefined;
+      if (live.query === running) live.query = undefined;
+      if (live.abort === abort) live.abort = undefined;
       const child = live.child;
       live.child = undefined;
       if (child !== undefined) {
@@ -214,25 +228,32 @@ async function claudePromptInput(parts: readonly ResolvedPromptPart[]): Promise<
     | { type: "image"; source: { type: "base64"; media_type: string; data: string } };
   const blocks: PromptBlock[] = [];
   let tempDir: string | undefined;
-  for (const part of parts) {
-    if (part.type === "text") {
-      blocks.push({ type: "text", text: part.text });
-    } else if (part.type === "image") {
-      // The pinned SDK narrows this union to text; it still accepts image
-      // blocks at runtime and the CLI is given them below.
-      blocks.push({
-        type: "image",
-        source: { type: "base64", media_type: part.mediaType, data: part.data },
-      });
-    } else {
-      tempDir ??= await mkdtemp(join(tmpdir(), "agentport-claude-"));
-      const path = join(tempDir, part.name);
-      await writeFile(path, part.data);
-      blocks.push({
-        type: "text",
-        text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
-      });
+  try {
+    let stagedIndex = 0;
+    for (const part of parts) {
+      if (part.type === "text") {
+        blocks.push({ type: "text", text: part.text });
+      } else if (part.type === "image") {
+        // The pinned SDK narrows this union to text; it still accepts image
+        // blocks at runtime and the CLI is given them below.
+        blocks.push({
+          type: "image",
+          source: { type: "base64", media_type: part.mediaType, data: part.data },
+        });
+      } else {
+        tempDir ??= await mkdtemp(join(tmpdir(), "agentport-claude-"));
+        const path = stagedAttachmentPath(tempDir, stagedIndex++, part.name);
+        await writeFile(path, part.data);
+        blocks.push({
+          type: "text",
+          text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
+        });
+      }
     }
+  } catch (error) {
+    if (tempDir !== undefined)
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
   const message: SDKUserMessage = {
     type: "user",

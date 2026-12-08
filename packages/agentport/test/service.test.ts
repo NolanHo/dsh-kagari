@@ -879,6 +879,61 @@ describe("AgentPortService turn watchdog", () => {
     expect(result.terminal?.failure?.message).toMatch(/watchdog/i);
     await h.service.disposeAll();
   });
+
+  it("aborts the turn signal, calls adapter.cancel(), runs adapter finally, and records TURN_WATCHDOG", async () => {
+    let signalAborted = false;
+    let cancelCalls = 0;
+    let finallyRan = false;
+    const adapter: ExternalAdapter = {
+      id: "stalled-abortable",
+      label: "Stalled abortable",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-abortable", cwd: "/tmp" };
+      },
+      async *prompt(_session, _content, signal) {
+        try {
+          yield { kind: "text_delta", text: "working..." };
+          await new Promise<void>((_resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                signalAborted = true;
+                reject(new Error("adapter observed abort"));
+              },
+              { once: true },
+            );
+          });
+        } finally {
+          finallyRan = true;
+        }
+      },
+      async cancel() {
+        cancelCalls += 1;
+      },
+      async dispose() {},
+    };
+    const h = await isolatedService(adapter, { turnWatchdogMs: 60 });
+    const childId = await h.start(adapter);
+    const child = h.service.get(childId)!;
+
+    await within(child.agent.whenIdle(), "the watchdog to cancel and close the stalled turn");
+    await waitFor(() => finallyRan, "the adapter prompt finally block to run");
+
+    expect(signalAborted).toBe(true);
+    expect(cancelCalls).toBe(1);
+    expect(finallyRan).toBe(true);
+
+    const reasons = turnEndReasons(h.childSession);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatchObject({
+      kind: "error",
+      error: { code: "TURN_WATCHDOG", message: expect.stringMatching(/watchdog/i) },
+    });
+    await h.service.disposeAll();
+  });
 });
 
 describe("AgentPortService activity and turn causes", () => {

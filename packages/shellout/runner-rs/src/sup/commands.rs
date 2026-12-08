@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ffi::{CString, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -170,6 +170,15 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
             ),
         );
     }
+    if let Err(err) = fs::set_permissions(&ctx.jobs, fs::Permissions::from_mode(0o700)) {
+        return fail(
+            IO_ERROR,
+            &format!(
+                "phase: start, error: cannot secure {}: {err}",
+                ctx.jobs.display()
+            ),
+        );
+    }
     let jobdir = ctx.job_dir(&name);
     if jobdir.exists() {
         if stale_start(&jobdir, &name) {
@@ -191,12 +200,13 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
     };
 
     let staging = fsutil::staging_dir(&ctx.jobs, &name);
-    if let Err(err) = fs::create_dir(&staging) {
+    if let Err(err) = fs::DirBuilder::new().mode(0o700).create(&staging) {
         return fail(
             IO_ERROR,
             &format!("phase: start, error: cannot create staging directory: {err}"),
         );
     }
+    let _ = fs::set_permissions(&staging, fs::Permissions::from_mode(0o700));
     let mut guard = StagingGuard(Some(staging.clone()));
 
     // The env file is written before the command so a crash can never expose a
@@ -209,7 +219,7 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
             );
         }
     }
-    if let Err(err) = fsutil::write_atomic_mode(&staging, "cmd", &payload.script, 0o755) {
+    if let Err(err) = fsutil::write_atomic_mode(&staging, "cmd", &payload.script, 0o700) {
         return fail(
             IO_ERROR,
             &format!("phase: start, error: cannot write command: {err}"),

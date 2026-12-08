@@ -15,11 +15,12 @@
 //! a write that closes its handle does not look like EOF to the program — the
 //! caller decides when to send `\u{4}` (Ctrl-D) instead.
 
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::io::{IntoRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, IntoRawFd, RawFd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -28,11 +29,15 @@ use crate::sup::process::{close_fd, KILL_GRACE_MS};
 
 /// Poll interval for the supervisor loop.
 const POLL_MS: libc::c_int = 25;
+/// Maximum bytes buffered between the control FIFO and a slow PTY master.
+const MAX_PENDING_INPUT: usize = 256 * 1024;
+/// Upper bound for draining remaining PTY master bytes after the child exits.
+const POST_EXIT_DRAIN_MS: u64 = 200;
 /// Default terminal size; the caller can change it with `sup resize`.
 pub const DEFAULT_COLS: u16 = 120;
 pub const DEFAULT_ROWS: u16 = 30;
 
-/// Allocate a pty pair sized to the defaults.
+/// Allocate a pty pair sized to the defaults, with `O_NONBLOCK` on `master`.
 pub fn open_pair(cols: u16, rows: u16) -> std::io::Result<(RawFd, RawFd)> {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
@@ -55,6 +60,13 @@ pub fn open_pair(cols: u16, rows: u16) -> std::io::Result<(RawFd, RawFd)> {
     };
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
+    }
+    let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        let err = std::io::Error::last_os_error();
+        close_fd(master);
+        close_fd(slave);
+        return Err(err);
     }
     Ok((master, slave))
 }
@@ -114,11 +126,41 @@ fn apply_size(master: RawFd, jobdir: &Path) {
     }
 }
 
+/// Drain buffered control bytes into the non-blocking PTY master without
+/// ever blocking the supervisor loop.
+unsafe fn flush_pending_input(
+    master: RawFd,
+    pending_input: &mut VecDeque<u8>,
+    master_writable: &mut bool,
+) {
+    while !pending_input.is_empty() && *master_writable {
+        let (front, _) = pending_input.as_slices();
+        let put = libc::write(master, front.as_ptr().cast(), front.len());
+        if put > 0 {
+            pending_input.drain(..put as usize);
+        } else if put == 0 {
+            break;
+        } else {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                break;
+            }
+            // EIO / EPIPE when the slave side has closed.
+            *master_writable = false;
+            pending_input.clear();
+            break;
+        }
+    }
+}
+
 /// Forward the master's output into `stdout` and the control stream into the
 /// master, until the command exits.
 ///
 /// Runs in the supervisor, so it must not allocate unboundedly: one read buffer
-/// is reused for the whole run.
+/// and one bounded input queue are reused for the whole run.
 pub unsafe fn supervise(
     jobdir: &Path,
     name: &str,
@@ -154,19 +196,34 @@ pub unsafe fn supervise(
 
     let deadline = (deadline_ms > 0).then(|| Instant::now() + Duration::from_millis(deadline_ms));
     let mut buffer = vec![0u8; 64 * 1024];
+    let mut pending_input: VecDeque<u8> = VecDeque::new();
+    let mut master_readable = true;
+    let mut master_writable = true;
     let mut status: libc::c_int = 0;
     let mut timed_out = false;
     let mut size_tick: u32 = 0;
 
     'wait: loop {
+        let mut master_events: libc::c_short = 0;
+        if master_readable {
+            master_events |= libc::POLLIN;
+        }
+        if !pending_input.is_empty() && master_writable {
+            master_events |= libc::POLLOUT;
+        }
+        let control_fd = if pending_input.len() < MAX_PENDING_INPUT && master_writable {
+            control_read
+        } else {
+            -1
+        };
         let mut fds = [
             libc::pollfd {
-                fd: master,
-                events: libc::POLLIN,
+                fd: if master_events != 0 { master } else { -1 },
+                events: master_events,
                 revents: 0,
             },
             libc::pollfd {
-                fd: control_read,
+                fd: control_fd,
                 events: libc::POLLIN,
                 revents: 0,
             },
@@ -174,32 +231,60 @@ pub unsafe fn supervise(
         let ready = libc::poll(fds.as_mut_ptr(), 2, POLL_MS);
         if ready < 0 {
             let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::EINTR) {
+            if err.kind() != std::io::ErrorKind::Interrupted {
                 break 'wait;
             }
         }
-        if fds[0].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
-            let read = libc::read(master, buffer.as_mut_ptr().cast(), buffer.len());
-            if read > 0 {
-                let _ = output.write_all(&buffer[..read as usize]);
-                let _ = output.flush();
-            }
-        }
-        if fds[1].revents & libc::POLLIN != 0 {
-            let read = libc::read(control_read, buffer.as_mut_ptr().cast(), buffer.len());
-            if read > 0 {
-                let mut written = 0usize;
-                let chunk = &buffer[..read as usize];
-                while written < chunk.len() {
-                    let put = libc::write(
-                        master,
-                        chunk[written..].as_ptr().cast(),
-                        chunk.len() - written,
-                    );
-                    if put <= 0 {
+        if ready > 0 {
+            if master_readable
+                && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+            {
+                loop {
+                    let read = libc::read(master, buffer.as_mut_ptr().cast(), buffer.len());
+                    if read > 0 {
+                        let _ = output.write_all(&buffer[..read as usize]);
+                        let _ = output.flush();
                         break;
                     }
-                    written += put as usize;
+                    if read == 0 {
+                        master_readable = false;
+                        break;
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    if err.kind() == std::io::ErrorKind::WouldBlock {
+                        // Once POLLHUP is raised with no readable bytes, stop
+                        // polling master for POLLIN so poll() cannot busy-spin.
+                        if fds[0].revents & libc::POLLHUP != 0 {
+                            master_readable = false;
+                        }
+                        break;
+                    }
+                    // EIO or another terminal read error once the slave closes.
+                    master_readable = false;
+                    break;
+                }
+            }
+            if fds[0].revents & libc::POLLOUT != 0 {
+                flush_pending_input(master, &mut pending_input, &mut master_writable);
+            } else if fds[0].revents & (libc::POLLERR | libc::POLLNVAL) != 0
+                && !pending_input.is_empty()
+            {
+                master_writable = false;
+                pending_input.clear();
+            }
+            if fds[1].revents & libc::POLLIN != 0 {
+                let room = MAX_PENDING_INPUT
+                    .saturating_sub(pending_input.len())
+                    .min(buffer.len());
+                if room > 0 {
+                    let read = libc::read(control_read, buffer.as_mut_ptr().cast(), room);
+                    if read > 0 {
+                        pending_input.extend(&buffer[..read as usize]);
+                        flush_pending_input(master, &mut pending_input, &mut master_writable);
+                    }
                 }
             }
         }
@@ -241,13 +326,58 @@ pub unsafe fn supervise(
         }
     }
 
-    // Drain what the command wrote before it exited; a slave close reports EIO.
-    loop {
-        let read = libc::read(master, buffer.as_mut_ptr().cast(), buffer.len());
-        if read <= 0 {
-            break;
+    // Signal any surviving members of the job's process group (and DSH_JOB_ID
+    // escapees) before draining, so a lingering grandchild cannot hold the
+    // slave fd open indefinitely. Only signal the process group (`-pid`), never
+    // bare `pid`, since the leader has already been reaped.
+    libc::kill(-pid, libc::SIGTERM);
+    crate::sup::process::terminate_survivors(name);
+
+    // Bounded post-exit drain of remaining buffered PTY output; always finishes
+    // within POST_EXIT_DRAIN_MS even if a grandchild ignores SIGTERM while
+    // holding the slave fd open.
+    if master_readable {
+        let drain_deadline = Instant::now() + Duration::from_millis(POST_EXIT_DRAIN_MS);
+        loop {
+            let remaining = drain_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let mut pfd = libc::pollfd {
+                fd: master,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait_ms = remaining.as_millis().min(50) as libc::c_int;
+            let ready = libc::poll(&mut pfd, 1, wait_ms);
+            if ready < 0 {
+                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if ready == 0 {
+                continue;
+            }
+            let read = libc::read(master, buffer.as_mut_ptr().cast(), buffer.len());
+            if read > 0 {
+                let _ = output.write_all(&buffer[..read as usize]);
+            } else if read == 0 {
+                break;
+            } else {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    if pfd.revents & libc::POLLHUP != 0 {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
         }
-        let _ = output.write_all(&buffer[..read as usize]);
     }
     let _ = output.flush();
     close_fd(control_read);
@@ -267,11 +397,32 @@ pub unsafe fn supervise(
 
 /// Push bytes into a run's control FIFO.
 ///
-/// Opens blocking: the supervisor holds the read end for the run's lifetime, so
-/// there is always a reader once the run exists.
+/// Opens non-blocking so a dead supervisor fails immediately with a clear error
+/// instead of blocking until the control timeout expires; once connected, clears
+/// `O_NONBLOCK` so multi-chunk writes back-pressure cleanly.
 pub fn write_control(jobdir: &Path, mut input: impl Read) -> std::io::Result<u64> {
     let path = jobdir.join("control");
-    let mut handle = OpenOptions::new().write(true).open(&path)?;
+    let mut handle = match OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(err) if err.raw_os_error() == Some(libc::ENXIO) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "job is no longer running",
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+    let fd = handle.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags >= 0 {
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+        }
+    }
     let mut buffer = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
@@ -279,7 +430,13 @@ pub fn write_control(jobdir: &Path, mut input: impl Read) -> std::io::Result<u64
         if read == 0 {
             return Ok(total);
         }
-        handle.write_all(&buffer[..read])?;
+        handle.write_all(&buffer[..read]).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::BrokenPipe {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "job is no longer running")
+            } else {
+                err
+            }
+        })?;
         total += read as u64;
     }
 }

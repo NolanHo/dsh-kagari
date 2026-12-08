@@ -4,7 +4,7 @@ import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
-import { resolvePromptParts } from "../attachments.ts";
+import { resolvePromptParts, stagedAttachmentPath } from "../attachments.ts";
 import { AgentPortError, isAgentPortError } from "../error.ts";
 import { EventQueue } from "../event-queue.ts";
 import { JsonRpcPeer, type JsonRpcRequestOptions } from "../json-rpc.ts";
@@ -74,8 +74,6 @@ export class CodexAdapter implements ExternalAdapter {
   readonly #sinks = new Map<string, CodexSink>();
   /** Terminal turn ids retained per thread so late notifications cannot hit a new sink. */
   readonly #closedTurns = new Map<string, Set<string>>();
-  /** Fallback for an approval request that names no live thread. */
-  #defaultPermission: "allow" | "reject" = "reject";
 
   constructor(ctx: Context) {
     this.#ctx = ctx;
@@ -91,9 +89,8 @@ export class CodexAdapter implements ExternalAdapter {
 
   async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
     const permission = readPermission(options.permissionMode);
-    this.#defaultPermission = permission;
     const requestTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
-    const launched = await this.#launch(options, cwd, requestTimeoutMs);
+    const launched = await this.#launch(options, cwd, requestTimeoutMs, permission);
     const developerInstructions = codexDeveloperInstructions(options);
     try {
       const response = await launched.peer.request(
@@ -119,7 +116,7 @@ export class CodexAdapter implements ExternalAdapter {
         turnStartTimeoutMs: readTimeout(options.turnStartTimeoutMs, DEFAULT_TURN_START_TIMEOUT_MS),
         turnIdleTimeoutMs: readIdleTimeout(options.turnIdleTimeoutMs, DEFAULT_TURN_IDLE_TIMEOUT_MS),
       };
-      this.#live.set(threadId, live);
+      await this.#replaceLive(threadId, live);
       this.#watchExit(live);
       return { remoteId: threadId, cwd };
     } catch (error) {
@@ -133,9 +130,8 @@ export class CodexAdapter implements ExternalAdapter {
     cwd: string,
   ): Promise<ExternalSession> {
     const permission = readPermission(options.permissionMode);
-    this.#defaultPermission = permission;
     const requestTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
-    const launched = await this.#launch(options, cwd, requestTimeoutMs);
+    const launched = await this.#launch(options, cwd, requestTimeoutMs, permission);
     const developerInstructions = codexDeveloperInstructions(options);
     try {
       await launched.peer.request(
@@ -160,7 +156,7 @@ export class CodexAdapter implements ExternalAdapter {
         turnStartTimeoutMs: readTimeout(options.turnStartTimeoutMs, DEFAULT_TURN_START_TIMEOUT_MS),
         turnIdleTimeoutMs: readIdleTimeout(options.turnIdleTimeoutMs, DEFAULT_TURN_IDLE_TIMEOUT_MS),
       };
-      this.#live.set(remoteId, live);
+      await this.#replaceLive(remoteId, live);
       this.#watchExit(live);
       return { remoteId, cwd };
     } catch (error) {
@@ -243,7 +239,9 @@ export class CodexAdapter implements ExternalAdapter {
         if (next.done) break;
         yield next.value;
       }
-      await running;
+      if (!sink.cancelRequested && !signal.aborted) {
+        await running;
+      }
     } finally {
       signal.removeEventListener("abort", onAbort);
       // A consumer may stop early: `for await` + `break` returns this generator
@@ -262,7 +260,22 @@ export class CodexAdapter implements ExternalAdapter {
     const live = this.#live.get(session.remoteId);
     const sink = this.#sinks.get(session.remoteId);
     if (live === undefined || sink === undefined) return;
+    sink.cancelRequested = true;
     this.#interrupt(live, sink);
+  }
+
+  async #replaceLive(id: string, live: LiveCodex): Promise<void> {
+    const existing = this.#live.get(id);
+    this.#live.set(id, live);
+    if (existing !== undefined && existing !== live) {
+      const sink = this.#sinks.get(id);
+      if (sink !== undefined) {
+        this.#sinks.delete(id);
+        this.#finishSink(sink);
+      }
+      existing.peer.close();
+      await disposeManaged(existing.process).catch(() => undefined);
+    }
   }
 
   async dispose(session: ExternalSession): Promise<void> {
@@ -281,6 +294,7 @@ export class CodexAdapter implements ExternalAdapter {
     options: ProviderRuntimeOptions,
     cwd: string,
     requestTimeoutMs: number,
+    permission: "allow" | "reject",
   ): Promise<LaunchedCodex> {
     const command = options.codexPath ?? process.env.CODEX_BIN ?? options.command;
     const argv = [command, ...options.args];
@@ -318,11 +332,13 @@ export class CodexAdapter implements ExternalAdapter {
       close: () => managed.handle.terminate(),
     });
     peer.onNotification((method, params) => this.#onNotification(method, params));
+    const decisionFor = (params: unknown): { decision: "accept" | "decline" } =>
+      this.#approvalDecision(params, permission);
     peer.onRequest("item/commandExecution/requestApproval", (_method, params) =>
-      Promise.resolve(this.#approvalDecision(params)),
+      Promise.resolve(decisionFor(params)),
     );
     peer.onRequest("item/fileChange/requestApproval", (_method, params) =>
-      Promise.resolve(this.#approvalDecision(params)),
+      Promise.resolve(decisionFor(params)),
     );
     peer.onRequest("item/permissions/requestApproval", () =>
       Promise.resolve({ permissions: {}, scope: "turn" }),
@@ -350,11 +366,15 @@ export class CodexAdapter implements ExternalAdapter {
     // (`approved` / `denied`), not the v2 `accept` / `decline`, so the answer is
     // translated rather than reused. Answering both keeps a version skew from
     // turning a permission prompt into a protocol error.
-    const legacyApproval = (): { decision: "approved" | "denied" } => ({
-      decision: this.#approvalDecision(undefined).decision === "accept" ? "approved" : "denied",
+    const legacyApproval = (params: unknown): { decision: "approved" | "denied" } => ({
+      decision: decisionFor(params).decision === "accept" ? "approved" : "denied",
     });
-    peer.onRequest("execCommandApproval", () => Promise.resolve(legacyApproval()));
-    peer.onRequest("applyPatchApproval", () => Promise.resolve(legacyApproval()));
+    peer.onRequest("execCommandApproval", (_method, params) =>
+      Promise.resolve(legacyApproval(params)),
+    );
+    peer.onRequest("applyPatchApproval", (_method, params) =>
+      Promise.resolve(legacyApproval(params)),
+    );
     try {
       await peer.request(
         "initialize",
@@ -400,11 +420,14 @@ export class CodexAdapter implements ExternalAdapter {
     );
   }
 
-  #approvalDecision(params: unknown): { decision: "accept" | "decline" } {
+  #approvalDecision(
+    params: unknown,
+    fallbackPermission: "allow" | "reject",
+  ): { decision: "accept" | "decline" } {
     const threadId = isObject(params) ? readString(params, "threadId") : undefined;
     const permission =
       (threadId === undefined ? undefined : this.#live.get(threadId)?.permission) ??
-      this.#defaultPermission;
+      fallbackPermission;
     return { decision: permission === "allow" ? "accept" : "decline" };
   }
 
@@ -884,23 +907,30 @@ interface CodexPromptInput {
 async function codexPromptInput(parts: readonly ResolvedPromptPart[]): Promise<CodexPromptInput> {
   const input: JsonObject[] = [];
   let tempDir: string | undefined;
-  for (const part of parts) {
-    if (part.type === "text") {
-      input.push({ type: "text", text: part.text, text_elements: [] });
-      continue;
+  try {
+    let stagedIndex = 0;
+    for (const part of parts) {
+      if (part.type === "text") {
+        input.push({ type: "text", text: part.text, text_elements: [] });
+        continue;
+      }
+      tempDir ??= await mkdtemp(join(tmpdir(), "agentport-codex-"));
+      const path = stagedAttachmentPath(tempDir, stagedIndex++, part.name);
+      await writeFile(path, part.type === "image" ? Buffer.from(part.data, "base64") : part.data);
+      if (part.type === "image") {
+        input.push({ type: "localImage", path });
+      } else {
+        input.push({
+          type: "text",
+          text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
+          text_elements: [],
+        });
+      }
     }
-    tempDir ??= await mkdtemp(join(tmpdir(), "agentport-codex-"));
-    const path = join(tempDir, part.name ?? "attachment");
-    await writeFile(path, part.type === "image" ? Buffer.from(part.data, "base64") : part.data);
-    if (part.type === "image") {
-      input.push({ type: "localImage", path });
-    } else {
-      input.push({
-        type: "text",
-        text: `[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`,
-        text_elements: [],
-      });
-    }
+  } catch (error) {
+    if (tempDir !== undefined)
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
   if (input.length === 0) {
     input.push({ type: "text", text: "", text_elements: [] });
