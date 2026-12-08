@@ -14,11 +14,13 @@ import type {
   ContentBlockLike,
   Disposer,
   KagariContext,
+  SessionEventLike,
   SubagentEntry,
   ToolExecLike,
+  ToolResultLike,
   ToolsServiceLike,
 } from "../../types/dsh.ts";
-import { peekActivity, rowActivity, usageBrief } from "../lib/activity.ts";
+import { foldActivity, rowActivity, usageBrief } from "../lib/activity.ts";
 import { briefAudit, getBrief, type BriefAudit } from "../lib/brief.ts";
 import {
   attachChildProgress,
@@ -26,10 +28,11 @@ import {
   liveChildProgress,
   type LiveProgressInspection,
 } from "../lib/child-progress.ts";
+import { scopeKeyOf } from "../lib/cordis-identity.ts";
 import { formatDuration } from "../lib/duration.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { isMnemonAgentId } from "../lib/mnemon.ts";
-import { readChildName } from "../lib/name.ts";
+import { extractChildName } from "../lib/name.ts";
 import { readSessionLog } from "../lib/session-read.ts";
 import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.ts";
 
@@ -106,16 +109,11 @@ function statusOf(ctx: KagariContext, entry: SubagentEntry): "running" | "inacti
   return childStatus(ctx, entry);
 }
 
-/** Extract tail text of the last assistant message from a persisted session log. */
-async function readSettledTail(
-  ctx: KagariContext,
-  childId: string,
+/** Extract tail text of the last assistant message from an already-read session log. */
+function extractSettledTail(
+  events: readonly SessionEventLike[],
   tailChars: number,
-  signal: AbortSignal | undefined,
-): Promise<string | undefined> {
-  const log = await readSessionLog(ctx, childId, signal);
-  if (log === undefined) return undefined;
-  const { events } = log;
+): string | undefined {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const event = events[i];
     if (event?.type !== "assistant/message") continue;
@@ -138,6 +136,7 @@ async function readSettledTail(
 
 async function project(
   ctx: KagariContext,
+  briefScope: object,
   entry: SubagentEntry,
   position: SubagentEntry | undefined,
   signal: AbortSignal | undefined,
@@ -153,16 +152,19 @@ async function project(
   }
   const external = isExternal(entry);
   if (!external && entry.mode !== "continuable") return undefined;
+  const log = await readSessionLog(ctx, entry.id, signal);
   const childName = external
     ? (entry.name ?? entry.label)
-    : await readChildName(ctx, entry.id, signal);
-  const activity = await peekActivity(ctx, entry.id, signal);
+    : log === undefined
+      ? undefined
+      : extractChildName(log.events);
+  const activity = log === undefined ? undefined : foldActivity(log.events, log.inherited);
   const row = rowActivity(entry);
   const lastActivityAt = row.lastActivityAt ?? activity?.lastActivityAt;
   const lastActivityKind = row.lastActivityKind ?? activity?.lastActivityKind;
   const brief =
     (activity?.firstUserText === undefined ? undefined : briefAudit(activity.firstUserText)) ??
-    getBrief(entry.id);
+    getBrief(entry.id, briefScope);
   const briefText = usageBrief(activity);
   const status = statusOf(ctx, entry);
   let phase = typeof entry.phase === "string" ? entry.phase : undefined;
@@ -381,6 +383,13 @@ function resultCard(title: string, text: string) {
   return { card: "generic", title, content: [{ type: "text", text }] };
 }
 
+function resultText(result: ToolResultLike): string {
+  return (result.content ?? [])
+    .map((block) => (typeof block?.text === "string" ? block.text : ""))
+    .filter((chunk) => chunk !== "")
+    .join("\n");
+}
+
 const ADJACENT_SEND_MESSAGE = Symbol.for("dsh.subagent.adjacentAgentSendMessageTool");
 
 function withAdjacentMarker<T extends object>(definition: T): T {
@@ -403,6 +412,7 @@ function matchesStatusFilter(entry: RosterEntry, statusFilter: unknown): boolean
  */
 export function apply(ctx: KagariContext): void {
   attachChildProgress(ctx);
+  const briefScope = scopeKeyOf(ctx);
 
   const tools = ctx.tools as ExtendedToolsService | undefined;
   if (tools === undefined) throw new Error("kagari-control: tools service is unavailable");
@@ -436,12 +446,29 @@ export function apply(ctx: KagariContext): void {
         render: (args: Record<string, unknown>, value: SendMessageOutput) => [
           { type: "text", text: `message ${value.messageId} delivered to ${String(args.agent)}` },
         ],
+        presentationMeta: (args: Record<string, unknown>, value: SendMessageOutput) => ({
+          messageId: value.messageId,
+          agent: String(args.agent ?? ""),
+        }),
       },
       presentCall(args: Record<string, unknown>) {
         return { card: "generic", title: `Send to ${String(args.agent)}` };
       },
-      presentResult(args: Record<string, unknown>, value: SendMessageOutput) {
-        return resultCard("Message delivered", `${value.messageId} → ${String(args.agent)}`);
+      presentResult(args: Record<string, unknown> | undefined, result: ToolResultLike) {
+        if (result.isError) return undefined;
+        const meta = result.meta as Record<string, unknown> | undefined;
+        const messageId = typeof meta?.messageId === "string" ? meta.messageId : undefined;
+        const target =
+          typeof args?.agent === "string" && args.agent !== ""
+            ? args.agent
+            : typeof meta?.agent === "string" && meta.agent !== ""
+              ? meta.agent
+              : undefined;
+        const text =
+          messageId !== undefined && target !== undefined
+            ? `${messageId} → ${target}`
+            : resultText(result);
+        return resultCard("Message delivered", text);
       },
       isConcurrencySafe: () => true,
       async execute(args: Record<string, unknown>, exec: ToolExecLike): Promise<SendMessageOutput> {
@@ -534,12 +561,13 @@ export function apply(ctx: KagariContext): void {
             : "List sessions",
       };
     },
-    presentResult(args: Record<string, unknown> | undefined, value: ListAgentsOutput) {
+    presentResult(args: Record<string, unknown> | undefined, result: ToolResultLike) {
+      if (result.isError) return undefined;
       return resultCard(
         typeof args?.agent === "string" && args.agent !== ""
           ? `Progress: ${args.agent}`
           : "Sessions",
-        renderOutput(value),
+        resultText(result),
       );
     },
     isConcurrencySafe: () => true,
@@ -553,12 +581,6 @@ export function apply(ctx: KagariContext): void {
         const resolvedId = (await resolveChildRef(ctx, parent, ref, entries, exec.signal)) ?? ref;
         const entry = entries.find((candidate) => candidate.id === resolvedId);
         const external = entry !== undefined && isExternal(entry);
-        const childName =
-          entry === undefined
-            ? undefined
-            : external
-              ? (entry.name ?? entry.label)
-              : await readChildName(ctx, entry.id, exec.signal);
         const tailChars =
           typeof args.tail_chars === "number" && Number.isFinite(args.tail_chars)
             ? args.tail_chars
@@ -569,6 +591,15 @@ export function apply(ctx: KagariContext): void {
           advanceWatermark: true,
         });
         if (live !== undefined) {
+          let childName: string | undefined;
+          if (entry !== undefined) {
+            if (external) {
+              childName = entry.name ?? entry.label;
+            } else {
+              const log = await readSessionLog(ctx, entry.id, exec.signal);
+              childName = log === undefined ? undefined : extractChildName(log.events);
+            }
+          }
           return {
             kind: "inspection",
             id: resolvedId,
@@ -580,9 +611,18 @@ export function apply(ctx: KagariContext): void {
             ...live,
           };
         }
-        const activity = await peekActivity(ctx, resolvedId, exec.signal);
+        const log = await readSessionLog(ctx, resolvedId, exec.signal);
+        const childName =
+          entry === undefined
+            ? undefined
+            : external
+              ? (entry.name ?? entry.label)
+              : log === undefined
+                ? undefined
+                : extractChildName(log.events);
+        const activity = log === undefined ? undefined : foldActivity(log.events, log.inherited);
         const briefText = usageBrief(activity);
-        const textTail = await readSettledTail(ctx, resolvedId, tailChars, exec.signal);
+        const textTail = log === undefined ? undefined : extractSettledTail(log.events, tailChars);
         return {
           kind: "inspection",
           id: resolvedId,
@@ -613,13 +653,19 @@ export function apply(ctx: KagariContext): void {
           return false;
         };
         const visible = entries.filter((entry) => !hasMnemonAncestor(entry));
-        return (await Promise.all(visible.map((entry) => project(ctx, entry, entry, exec.signal))))
+        return (
+          await Promise.all(
+            visible.map((entry) => project(ctx, briefScope, entry, entry, exec.signal)),
+          )
+        )
           .filter((entry): entry is RosterEntry => entry !== undefined)
           .filter((entry) => matchesStatusFilter(entry, args.status));
       }
       const entries = await directChildren(ctx, parent.id, exec.signal);
       return (
-        await Promise.all(entries.map((entry) => project(ctx, entry, undefined, exec.signal)))
+        await Promise.all(
+          entries.map((entry) => project(ctx, briefScope, entry, undefined, exec.signal)),
+        )
       )
         .filter((entry): entry is RosterEntry => entry !== undefined)
         .filter((entry) => matchesStatusFilter(entry, args.status));

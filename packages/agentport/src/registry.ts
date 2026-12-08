@@ -8,6 +8,10 @@ interface RegistryFile {
   readonly children: Record<string, AgentPortChildRecord>;
 }
 
+export interface RegistryLoggerLike {
+  warn?(message: string): void;
+}
+
 /**
  * Durable childId -> product-session mapping. The child Session log is the
  * conversation's source of truth; this registry only remembers which product
@@ -15,12 +19,14 @@ interface RegistryFile {
  */
 export class AgentPortRegistry {
   readonly #path: string;
+  readonly #logger?: RegistryLoggerLike;
   readonly #records = new Map<string, AgentPortChildRecord>();
   #writing: Promise<void> = Promise.resolve();
 
-  constructor(path?: string) {
+  constructor(path?: string, logger?: RegistryLoggerLike) {
     const home = process.env.DSH_HOME ?? join(homedir(), ".dsh");
     this.#path = path ?? join(home, "agentport", "sessions.json");
+    this.#logger = logger;
   }
 
   get path(): string {
@@ -38,13 +44,41 @@ export class AgentPortRegistry {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
-    } catch {
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      await this.#backupCorrupt(`invalid JSON: ${detail}`);
       return;
     }
-    if (!isRegistryFile(parsed)) return;
+    if (!isRegistryFile(parsed)) {
+      await this.#backupCorrupt("invalid registry schema");
+      return;
+    }
     for (const [childId, record] of Object.entries(parsed.children)) {
       if (record.childId !== childId) continue;
       this.#records.set(childId, record);
+    }
+  }
+
+  async #backupCorrupt(reason: string): Promise<void> {
+    const backupPath = `${this.#path}.corrupt-${Date.now()}`;
+    try {
+      await rename(this.#path, backupPath);
+      this.#warn(
+        `agentport: registry "${this.#path}" is corrupt (${reason}); backed up to "${backupPath}"`,
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.#warn(
+        `agentport: registry "${this.#path}" is corrupt (${reason}); failed to back up to "${backupPath}": ${detail}`,
+      );
+    }
+  }
+
+  #warn(message: string): void {
+    if (typeof this.#logger?.warn === "function") {
+      this.#logger.warn(message);
+    } else {
+      console.warn(message);
     }
   }
 

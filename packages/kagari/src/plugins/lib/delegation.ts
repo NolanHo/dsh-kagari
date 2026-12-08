@@ -22,13 +22,19 @@ export function setWaitByDefault(value: unknown, scope?: unknown): void {
     throw new Error('kagari: "delegation.waitByDefault" must be a boolean');
   }
   const key = unwrapService(scope);
-  if (key !== undefined) scopedPosture.set(key, value);
+  if (key !== undefined) {
+    scopedPosture.set(key, value);
+    return;
+  }
   fallbackWaitByDefault = value;
 }
 
 /** Test seam: restore the deployment default between plugin mounts. */
 export function resetWaitByDefault(scope?: unknown): void {
   const key = unwrapService(scope);
-  if (key !== undefined) scopedPosture.delete(key);
+  if (key !== undefined) {
+    scopedPosture.delete(key);
+    return;
+  }
   fallbackWaitByDefault = DEFAULT_WAIT_BY_DEFAULT;
 }

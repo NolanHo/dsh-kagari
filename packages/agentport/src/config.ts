@@ -5,11 +5,7 @@ export type HarnessAdapter = "omp" | "codex" | "claude";
 
 export interface HarnessConfig {
   adapter: HarnessAdapter;
-  systemPrompt?: string;
   appendSystemPrompt?: string;
-  persona?: string;
-  skills?: string[];
-  tools?: string[];
   model?: string;
   reasoningEffort?: string;
 }
@@ -23,7 +19,6 @@ export interface ProviderConfig {
   model?: string;
   reasoningEffort?: string;
   allowedModels?: string[];
-  allowedReasoningEfforts?: string[];
   permissionMode?: string;
   /** Startup and control-request deadline; adapters apply their own default. */
   timeoutMs?: number;
@@ -75,7 +70,6 @@ export const Config: z<Config> = z.object({
         model: z.string(),
         reasoningEffort: z.string(),
         allowedModels: z.array(z.string()),
-        allowedReasoningEfforts: z.array(z.string()),
         permissionMode: z.string(),
         timeoutMs: z.number(),
         turnStartTimeoutMs: z.number().min(1),

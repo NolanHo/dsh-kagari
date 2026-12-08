@@ -5,6 +5,7 @@
 import type {
   CancellationSignal,
   KagariContext,
+  SessionEventLike,
   SessionLike,
   SessionTitleServiceLike,
 } from "../../types/dsh.ts";
@@ -73,6 +74,17 @@ export function appendChildName(
   }
 }
 
+/** Extract the latest durable name from an already-read session event slice. */
+export function extractChildName(events: readonly SessionEventLike[]): string | undefined {
+  let name: string | undefined;
+  for (const event of events) {
+    if (event.type === KAGARI_NAME_EVENT && typeof event.data?.title === "string") {
+      name = event.data.title;
+    }
+  }
+  return name;
+}
+
 /** Read the latest durable name from one child's persisted log. */
 export async function readChildName(
   ctx: Pick<KagariContext, "sessionPersistence">,
@@ -81,12 +93,6 @@ export async function readChildName(
 ): Promise<string | undefined> {
   return withSessionRead(ctx, id, signal, async (handle) => {
     const { events } = await handle.read(0, undefined, { signal });
-    let name: string | undefined;
-    for (const event of events) {
-      if (event.type === KAGARI_NAME_EVENT && typeof event.data?.title === "string") {
-        name = event.data.title;
-      }
-    }
-    return name;
+    return extractChildName(events);
   });
 }

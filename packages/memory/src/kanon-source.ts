@@ -465,7 +465,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
           }
 
           await mkdir(dirname(absPath), { recursive: true });
-          const tmpPath = `${absPath}.tmp-${process.pid}-${Date.now()}`;
+          const tmpPath = `${absPath}.tmp-${process.pid}-${randomUUID()}`;
           await writeFile(tmpPath, finalText, "utf8");
           await rename(tmpPath, absPath);
 

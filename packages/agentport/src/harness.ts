@@ -40,7 +40,6 @@ export function applyRunOptions(
   const capabilities = HARNESS_CAPABILITIES[adapter.id as HarnessAdapter];
   for (const field of ["appendSystemPrompt", "model", "reasoningEffort"] as const) {
     const value = options[field];
-    if (Array.isArray(value) && value.length === 0) continue;
     if (value !== undefined && !capabilities[field]) {
       throw new Error(
         `agentport/harness-unsupported: "${field}" is not supported by adapter "${adapter.id}"`,

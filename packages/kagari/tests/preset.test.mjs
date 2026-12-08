@@ -159,6 +159,10 @@ test("loads the kagari preset definition from the YAML sources", () => {
   assert.ok(spawn);
   assert.match(spawn.name, /plugins\/spawn\/index\.js$/);
   assert.equal(spawn.config.maxDepth, 3);
+
+  const jobsRow = preset.plugins.find((row) => row.id === "kagari-jobs");
+  assert.ok(jobsRow);
+  assert.equal(jobsRow.config.maxConsecutiveWakes, 8);
   assert.deepEqual(spawn.config.delegation, { waitByDefault: true });
   assert.match(spawn.config.externalAppendSystemPrompt, /L2 \(Leaf Worker\) teammate/);
   assert.match(

@@ -5,13 +5,15 @@ import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
-import type { Context } from "@deepseek-ai/cordis";
+import { Context } from "@deepseek-ai/cordis";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session";
 import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import { pageRecords, paginate } from "@deepseek-ai/dsh-api-session-controller/src/history.ts";
 import { afterEach, describe, expect, it } from "vitest";
 import { FrameIndex } from "../src/frames.ts";
 import { apply as applyHistory } from "../src/history.ts";
+import IndexedJsonlPersistence from "../src/persistence.ts";
+import { stateFor } from "../src/store.ts";
 import { HistoryWindow, paginateSuffix } from "../src/window.ts";
 
 const roots: string[] = [];
@@ -918,5 +920,164 @@ describe("HistoryWindow", () => {
     expect(r3).toEqual({ items: [{ id: "s-3-root", extra: { untouched: true } }] });
 
     for (const fn of cleanups) fn();
+  });
+
+  it("keys inflight session/list on full request and aborts underlying call when all waiters cancel", async () => {
+    const observed: Array<{ request: Record<string, unknown>; signal: AbortSignal }> = [];
+    const gates: Array<() => void> = [];
+    const controller = {
+      follow: async function* () {},
+      page: async () => ({ cursor: -1, records: [], hasMore: false }),
+      projections: async () => ({ kind: "sequenced", asOfSeq: -1, values: {} }),
+      list(request: Record<string, unknown>, signal: AbortSignal) {
+        const index = observed.length;
+        observed.push({ request, signal });
+        return new Promise((resolve, reject) => {
+          const onAbort = () => reject(signal.reason ?? new Error("aborted"));
+          signal.addEventListener("abort", onAbort, { once: true });
+          gates.push(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve({ items: [{ id: `call-${index}`, request }] });
+          });
+        });
+      },
+    };
+    const services: Record<string, unknown> = {
+      sessionController: controller,
+      sessionPersistence: {},
+      sessionProjections: {},
+      sessions: { get: () => undefined },
+    };
+    const cleanups: Array<() => void> = [];
+    const ctx = {
+      get(name: string) {
+        return services[name];
+      },
+      sessionController: controller,
+      sessions: services.sessions,
+      inject(deps: string[], cb: (branch: Context) => void) {
+        if (deps.every((d) => services[d] !== undefined)) cb(ctx as unknown as Context);
+      },
+      effect(run: () => () => void) {
+        cleanups.push(run());
+      },
+      on() {
+        return () => {};
+      },
+      logger: { debug() {}, warn() {} },
+    };
+
+    applyHistory(ctx as unknown as Context, { activation: "on-prompt" });
+    const listFn = controller.list as (
+      r: Record<string, unknown>,
+      s: AbortSignal,
+    ) => Promise<{ items: Array<{ id: string; request: Record<string, unknown> }> }>;
+
+    // Requests with the same cursor but different non-cursor fields must NOT collide.
+    const acA1 = new AbortController();
+    const acA2 = new AbortController();
+    const acB = new AbortController();
+    const pA1 = listFn({ limit: 10, includeSubagents: false }, acA1.signal);
+    const pA2 = listFn({ includeSubagents: false, limit: 10 }, acA2.signal);
+    const pB = listFn({ limit: 50, includeSubagents: true }, acB.signal);
+    expect(observed).toHaveLength(2);
+
+    // Aborting 1 of 2 waiters keeps the underlying signal un-aborted.
+    acA1.abort(new Error("waiter-1-cancelled"));
+    await expect(pA1).rejects.toThrow("waiter-1-cancelled");
+    expect(observed[0]?.signal.aborted).toBe(false);
+
+    // Aborting the final waiter cancels the underlying AbortController immediately.
+    acA2.abort(new Error("waiter-2-cancelled"));
+    await expect(pA2).rejects.toThrow("waiter-2-cancelled");
+    expect(observed[0]?.signal.aborted).toBe(true);
+
+    // Independent request B is unaffected and resolves normally.
+    expect(observed[1]?.signal.aborted).toBe(false);
+    gates[1]?.();
+    const resB = await pB;
+    expect(resB.items[0]?.id).toBe("call-1");
+
+    for (const fn of cleanups) fn();
+  });
+
+  it("invalidates persistence check timestamps on create/stat and cleans up bucket on dispose", async () => {
+    const root = await mkdtemp(join(tmpdir(), "session-optimize-persist-"));
+    roots.push(root);
+    const corpusRoot = join(root, "sessions");
+    const indexPath = join(root, "index.sqlite");
+    await mkdir(corpusRoot, { recursive: true });
+
+    const ctx = new Context();
+    const fiber = ctx.plugin(IndexedJsonlPersistence, {
+      root: corpusRoot,
+      compression: "none",
+      indexPath,
+      corpusRoot,
+    });
+    await fiber.await();
+    const persistence = ctx.get("sessionPersistence") as unknown as IndexedJsonlPersistence;
+
+    // Create an initial session through the persistence wrapper.
+    const h1 = await persistence.create({
+      version: 4,
+      id: SessionId("s-1"),
+      createdAt: 1,
+      cwd: "/tmp/work",
+      isSeeded: false,
+      delegationDepth: 0,
+    });
+    await h1.flush();
+    await h1.close();
+
+    // Populate list and catalog check timestamps.
+    const initial = await persistence.list();
+    expect(initial).toHaveLength(1);
+    const catalog = await persistence.listCatalog();
+    expect(catalog).toHaveLength(1);
+    expect(stateFor(indexPath).listCheckedAt).toBeTypeOf("number");
+    expect(stateFor(indexPath).catalogCheckedAt).toBeTypeOf("number");
+
+    // create() invalidates both timestamps so a newly created session is visible immediately.
+    const h2 = await persistence.create({
+      version: 4,
+      id: SessionId("s-2"),
+      createdAt: 2,
+      cwd: "/tmp/work",
+      isSeeded: false,
+      delegationDepth: 0,
+    });
+    await h2.flush();
+    await h2.close();
+    expect(stateFor(indexPath).listCheckedAt).toBeUndefined();
+    expect(stateFor(indexPath).catalogCheckedAt).toBeUndefined();
+    const afterCreate = await persistence.list();
+    expect(afterCreate).toHaveLength(2);
+    await persistence.listCatalog();
+    expect(stateFor(indexPath).listCheckedAt).toBeTypeOf("number");
+    expect(stateFor(indexPath).catalogCheckedAt).toBeTypeOf("number");
+
+    // stat() on a changed file invalidates both timestamps.
+    const row1 = afterCreate.find((entry: { header: { id: string } }) => entry.header.id === "s-1");
+    const logPath1 = (row1 as { location?: { path?: string } })?.location?.path;
+    expect(typeof logPath1).toBe("string");
+    await appendFile(
+      logPath1!,
+      `${JSON.stringify({ type: "turn/start", seq: 0, time: 10, data: { turn: 0 } })}\n`,
+      "utf8",
+    );
+    await persistence.stat(SessionId("s-1"));
+    expect(stateFor(indexPath).listCheckedAt).toBeUndefined();
+    expect(stateFor(indexPath).catalogCheckedAt).toBeUndefined();
+
+    // Disposing clears timestamps and removes the bucket from STATES.
+    await persistence.list();
+    await persistence.listCatalog();
+    const stateBeforeDispose = stateFor(indexPath);
+    expect(stateBeforeDispose.listCheckedAt).toBeTypeOf("number");
+    await fiber.dispose();
+    expect(stateBeforeDispose.listCheckedAt).toBeUndefined();
+    expect(stateBeforeDispose.catalogCheckedAt).toBeUndefined();
+    expect(stateFor(indexPath)).not.toBe(stateBeforeDispose);
   });
 });

@@ -167,8 +167,9 @@ test("list carries a durable name beside the label", async () => {
       settled: false,
     },
   ]);
-  assert.match(h.tools.get("list_agents").output.render({}, out)[0].text, /worker-a \(worker\)/);
-  const card = h.tools.get("list_agents").presentResult({}, out);
+  const rendered = h.tools.get("list_agents").output.render({}, out);
+  assert.match(rendered[0].text, /worker-a \(worker\)/);
+  const card = h.tools.get("list_agents").presentResult({}, { content: rendered, isError: false });
   assert.equal(card.card, "generic");
   assert.equal(card.title, "Sessions");
   assert.match(card.content[0].text, /worker-a \(worker\)/);
@@ -831,4 +832,118 @@ test("list_agents hides internal mnemon-* background agents in children and desc
   // Label resolution in send_message also ignores mnemon-* so "worker" stays unambiguous.
   await h.tools.get("send_message").execute({ agent: "worker", message: "status?" }, exec());
   assert.equal(h.getSent().id, "child-1");
+});
+
+test("send_message and list_agents presentResult consume ToolResult without rendering undefined", async () => {
+  const h = harness({ names: { "child-1": "worker-a" } });
+
+  const sendTool = h.tools.get("send_message");
+  const sendOut = await sendTool.execute({ agent: "child-1", message: "hi" }, exec());
+  const sendMeta = sendTool.output.presentationMeta({ agent: "child-1" }, sendOut);
+  const sendContent = sendTool.output.render({ agent: "child-1" }, sendOut);
+  const sendCard = sendTool.presentResult(
+    { agent: "child-1" },
+    { content: sendContent, isError: false, meta: sendMeta },
+  );
+  assert.equal(sendCard.card, "generic");
+  assert.equal(sendCard.title, "Message delivered");
+  assert.equal(sendCard.content[0].text, "message-1 → child-1");
+  assert.doesNotMatch(sendCard.content[0].text, /undefined/);
+
+  // Content-only ToolResult fallback (no meta) also avoids "undefined".
+  const sendContentOnly = sendTool.presentResult(
+    { agent: "child-1" },
+    { content: sendContent, isError: false },
+  );
+  assert.match(sendContentOnly.content[0].text, /message message-1 delivered to child-1/);
+  assert.doesNotMatch(sendContentOnly.content[0].text, /undefined/);
+  assert.equal(
+    sendTool.presentResult({ agent: "child-1" }, { content: [], isError: true }),
+    undefined,
+  );
+
+  const listTool = h.tools.get("list_agents");
+  const listOut = await listTool.execute({}, exec());
+  const listContent = listTool.output.render({}, listOut);
+  const listCard = listTool.presentResult({}, { content: listContent, isError: false });
+  assert.equal(listCard.card, "generic");
+  assert.equal(listCard.title, "Sessions");
+  assert.match(listCard.content[0].text, /child-1 \[running\] — worker-a \(worker\)/);
+  assert.doesNotMatch(listCard.content[0].text, /undefined/);
+
+  const inspectContent = [{ type: "text", text: "child-1 (worker) [running · native]" }];
+  const inspectCard = listTool.presentResult(
+    { agent: "child-1" },
+    { content: inspectContent, isError: false },
+  );
+  assert.equal(inspectCard.title, "Progress: child-1");
+  assert.equal(inspectCard.content[0].text, "child-1 (worker) [running · native]");
+  assert.doesNotMatch(inspectCard.content[0].text, /undefined/);
+  assert.equal(listTool.presentResult({}, { content: [], isError: true }), undefined);
+});
+
+test("list_agents reads each child session log at most once in roster and settled inspection", async () => {
+  const openCounts = new Map();
+  const tools = new Map();
+  const ctx = {
+    tools: {
+      register(definition) {
+        tools.set(definition.name, definition);
+      },
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    on() {
+      return () => {};
+    },
+    subagents: {
+      async listChildren() {
+        return [
+          { id: "child-a", mode: "continuable", label: "scout" },
+          { id: "child-b", mode: "continuable", label: "impl" },
+        ];
+      },
+    },
+    agents: { get: () => undefined },
+    sessionPersistence: {
+      async open(id) {
+        openCounts.set(id, (openCounts.get(id) ?? 0) + 1);
+        return {
+          read: async () => ({
+            events: [
+              { type: "session/title", data: { title: `name-${id}` } },
+              {
+                type: "assistant/message",
+                time: 5_000,
+                data: {
+                  usage: { inputTokens: 12_000, outputTokens: 2_000 },
+                  message: { content: [{ type: "text", text: `tail-${id}` }] },
+                },
+              },
+            ],
+          }),
+          close: async () => {},
+        };
+      },
+    },
+  };
+  apply(ctx);
+  const list = tools.get("list_agents");
+
+  const roster = await list.execute({}, exec());
+  assert.equal(roster.length, 2);
+  assert.equal(roster[0].name, "name-child-a");
+  assert.equal(roster[1].name, "name-child-b");
+  assert.equal(openCounts.get("child-a"), 1, "roster must open child-a log once");
+  assert.equal(openCounts.get("child-b"), 1, "roster must open child-b log once");
+
+  openCounts.clear();
+  const detail = await list.execute({ agent: "child-a" }, exec());
+  assert.equal(detail.kind, "inspection");
+  assert.equal(detail.name, "name-child-a");
+  assert.equal(detail.usageBrief, "ctx12k out2k");
+  assert.equal(detail.textTail, "tail-child-a");
+  assert.equal(openCounts.get("child-a"), 1, "settled inspection must open child-a log once");
 });

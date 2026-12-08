@@ -136,7 +136,7 @@ export class AgentPortService {
     maxConcurrent: number,
     adapters: ReadonlyMap<string, ExternalAdapter>,
     runtimeFor: (id: string, harness?: string) => ProviderRuntimeOptions,
-    registry = new AgentPortRegistry(),
+    registry = new AgentPortRegistry(undefined, ctx.logger),
     lifecycle: AgentPortLifecycleOptions = {},
   ) {
     this.#ctx = ctx;

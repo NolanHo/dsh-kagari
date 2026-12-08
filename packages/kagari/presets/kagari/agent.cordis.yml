@@ -87,6 +87,7 @@
     waitTimeoutMs: 120000
     minWaitTimeoutMs: 1000
     maxWaitTimeoutMs: 180000
+    maxConsecutiveWakes: 8
 
 # Scheduled follow-ups, rich presentation, skill-index, and workflows are mounted
 # inside `tool-gate` -> `deferred-tools` below so they activate on demand via `tool_search`.

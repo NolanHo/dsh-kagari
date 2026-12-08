@@ -22,6 +22,7 @@
  */
 
 import type { KagariContext } from "../../types/dsh.ts";
+import { scopeKeyOf } from "../lib/cordis-identity.ts";
 import { getWaitByDefault } from "../lib/delegation.ts";
 import { SECTION_ORDER } from "../lib/sections.ts";
 import { normalizePromptTier, resolvePromptTier, type PromptTier } from "../lib/tier.ts";
@@ -125,6 +126,7 @@ async function resolveAvailableSkills(
  * @param ctx - plugin context.
  */
 export function apply(ctx: KagariContext): void {
+  const postureScope = scopeKeyOf(ctx);
   ctx.effect?.(
     () =>
       ctx.systemPrompt?.section({
@@ -133,7 +135,7 @@ export function apply(ctx: KagariContext): void {
         text: (context: PromptAssemblyContext = {}) =>
           constitutionText({
             tier: resolvePromptTier(context),
-            waitByDefault: getWaitByDefault(),
+            waitByDefault: getWaitByDefault(postureScope),
           }),
       }),
     "kagari-constitution.section()",
@@ -173,7 +175,7 @@ export function apply(ctx: KagariContext): void {
         const nextText = constitutionText({
           tier,
           availableSkills,
-          waitByDefault: getWaitByDefault(),
+          waitByDefault: getWaitByDefault(postureScope),
         });
         let changed = false;
         const sections: PromptSectionRecord[] = [];

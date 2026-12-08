@@ -20,11 +20,18 @@ export const PROMPT_TIERS = Object.freeze([
   "sidecar:infra",
 ] as const);
 
+const MAX_MARKED_TIERS = 2_000;
 const markedTiers = new Map<string, "coordinator" | "worker">();
 
 export function markAgentTier(sessionId: unknown, tier: "coordinator" | "worker"): void {
   if (typeof sessionId !== "string" || sessionId === "") return;
   if (tier === "coordinator" || tier === "worker") {
+    if (markedTiers.has(sessionId)) {
+      markedTiers.delete(sessionId);
+    } else if (markedTiers.size >= MAX_MARKED_TIERS) {
+      const oldest = markedTiers.keys().next().value;
+      if (oldest !== undefined) markedTiers.delete(oldest);
+    }
     markedTiers.set(sessionId, tier);
   }
 }

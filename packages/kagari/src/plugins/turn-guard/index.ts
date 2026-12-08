@@ -41,6 +41,7 @@ import { isMnemonAgentId, isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { createNoticeMessage, deliverNotice } from "../lib/notice.ts";
 import { childStatus, directChildren } from "../lib/subagents.ts";
 import {
+  clearAgentWaitState,
   clearChildStarted,
   clearJobWaitTimedOut,
   clearWaitTimedOut,
@@ -499,6 +500,22 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
         }
       },
     );
+    const offDisposed = ctx.on("agent/disposed", (payload: unknown) => {
+      const record =
+        payload !== null && payload !== undefined && typeof payload === "object"
+          ? (payload as { readonly agent?: AgentLike; readonly id?: unknown })
+          : undefined;
+      const disposedId =
+        typeof record?.agent?.id === "string"
+          ? record.agent.id
+          : typeof record?.id === "string"
+            ? record.id
+            : undefined;
+      if (disposedId === undefined) return;
+      nudged.delete(disposedId);
+      inboxWaiters.delete(disposedId);
+      clearAgentWaitState(ctx.agents, disposedId);
+    });
     return () => {
       offStopping?.();
       offStart?.();
@@ -506,6 +523,7 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
       offJobs?.();
       offInbox?.();
       offStatus?.();
+      offDisposed?.();
       nudged.clear();
       childEndWaiters.clear();
       jobEndWaiters.clear();

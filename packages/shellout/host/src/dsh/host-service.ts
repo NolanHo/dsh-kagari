@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 
 import type {
   StreamName,
@@ -151,7 +151,7 @@ class WatchQueue<T> implements AsyncIterable<T> {
 function envFilePath(value: string): string {
   if (value === "~") return homedir();
   if (value.startsWith("~/")) return join(homedir(), value.slice(2));
-  return isAbsolute(value) ? value : value;
+  return value;
 }
 
 /**

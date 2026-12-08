@@ -41,8 +41,9 @@ export function unwrapService(value: unknown): object | undefined {
  */
 export function hostKeyOf(ctx: unknown): object | undefined {
   if (ctx === null || typeof ctx !== "object") return undefined;
-  const record = ctx as { agents?: unknown; root?: unknown };
-  return unwrapService(record.agents) ?? unwrapService(record.root) ?? unwrapService(ctx);
+  const record = ctx as { get?: (name: string) => unknown; agents?: unknown; root?: unknown };
+  const agents = typeof record.get === "function" ? record.get("agents") : record.agents;
+  return unwrapService(agents) ?? unwrapService(record.root) ?? unwrapService(ctx);
 }
 
 /**

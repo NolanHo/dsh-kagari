@@ -103,6 +103,58 @@ interface JobRegistry {
   }): string;
 }
 
+/** Default per-channel retained tail cap (1 MiB of characters). */
+export const MAX_STREAM_BUFFER_CHARS = 1024 * 1024;
+
+/** Bounded tail ring buffer for streaming remote job output. */
+export class BoundedStreamBuffer {
+  readonly #maxChars: number;
+  #text = "";
+  #baseOffset = 0;
+
+  constructor(maxChars = MAX_STREAM_BUFFER_CHARS) {
+    this.#maxChars = maxChars;
+  }
+
+  /** Total logical characters appended since creation. */
+  get totalChars(): number {
+    return this.#baseOffset + this.#text.length;
+  }
+
+  /** Append decoded text, retaining at most `maxChars` trailing characters. */
+  append(chunk: string): void {
+    if (chunk.length === 0) return;
+    const combinedLen = this.#text.length + chunk.length;
+    if (combinedLen <= this.#maxChars) {
+      this.#text += chunk;
+      return;
+    }
+    const dropped = combinedLen - this.#maxChars;
+    this.#baseOffset += dropped;
+    if (chunk.length >= this.#maxChars) {
+      this.#text = chunk.slice(chunk.length - this.#maxChars);
+    } else {
+      this.#text = this.#text.slice(dropped) + chunk;
+    }
+  }
+
+  /** Read unread output from logical character offset `from`. */
+  read(from: number): {
+    readonly text: string;
+    readonly nextOffset: number;
+    readonly lossy: boolean;
+  } {
+    const endOffset = this.#baseOffset + this.#text.length;
+    const lossy = from < this.#baseOffset;
+    const start = Math.max(0, from - this.#baseOffset);
+    return {
+      text: this.#text.slice(start),
+      nextOffset: endOffset,
+      lossy,
+    };
+  }
+}
+
 /** Human byte size for the progress line. */
 function bytes(value: number): string {
   if (value < 1024) return `${value} B`;
@@ -145,16 +197,15 @@ async function startBackground(
     throw new Error("shell: background requires the job registry");
   }
   const owner = exec.agent?.id;
-  /** Both streams, appended as polls return them. Offsets are character offsets. */
-  const streams = { stdout: "", stderr: "" };
+  /** Both streams, bounded to a trailing ring window. Offsets are character offsets. */
+  const streams = {
+    stdout: new BoundedStreamBuffer(),
+    stderr: new BoundedStreamBuffer(),
+  };
   let cancelled = false;
   const startedAt = Date.now();
 
-  const readJobStream = (from: number, channel: "stdout" | "stderr") => ({
-    text: streams[channel].slice(from),
-    nextOffset: streams[channel].length,
-    lossy: false,
-  });
+  const readJobStream = (from: number, channel: "stdout" | "stderr") => streams[channel].read(from);
 
   const jobId = jobs.start({
     kind: "shell",
@@ -217,13 +268,13 @@ async function startBackground(
                 signal: watchAbort.signal,
               })) {
                 if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
-                streams[event.stream] += decode(event.stream, event);
+                streams[event.stream].append(decode(event.stream, event));
                 offsets[event.stream] = event.nextOffset;
                 if (event.settled) {
                   settled.add(event.stream);
                   final ??= event;
                 }
-                const total = streams.stdout.length + streams.stderr.length;
+                const total = streams.stdout.totalChars + streams.stderr.totalChars;
                 job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
                 if (settled.size === 2) break;
               }

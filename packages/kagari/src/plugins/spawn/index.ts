@@ -34,14 +34,21 @@ import type {
   ToolExecLike,
   ToolsServiceLike,
 } from "../../types/dsh.ts";
-import { briefAudit, setBrief, type BriefAudit } from "../lib/brief.ts";
-import { setWaitByDefault } from "../lib/delegation.ts";
+import { briefAudit, clearBrief, setBrief, type BriefAudit } from "../lib/brief.ts";
+import { scopeKeyOf } from "../lib/cordis-identity.ts";
+import { resetWaitByDefault, setWaitByDefault } from "../lib/delegation.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { appendChildName } from "../lib/name.ts";
 import { isReviewChild } from "../lib/review-children.ts";
 import { childStatus, directChildren, resolveChildRef, startActivation } from "../lib/subagents.ts";
-import { isLeadTier, isWorkerTier, markAgentTier, resolvePromptTier } from "../lib/tier.ts";
-import { recordChildStarted } from "../lib/turn-wait-state.ts";
+import {
+  clearAgentTier,
+  isLeadTier,
+  isWorkerTier,
+  markAgentTier,
+  resolvePromptTier,
+} from "../lib/tier.ts";
+import { clearAgentWaitState, recordChildStarted } from "../lib/turn-wait-state.ts";
 import { resolveSpawnConfig, type SpawnConfig } from "./config.ts";
 import { buildExternalDispatchPayload, type PromptInjectionDelivery } from "./external-payload.ts";
 import {
@@ -151,7 +158,30 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
     waitByDefault,
     externalAppendSystemPrompt,
   } = resolveSpawnConfig(config);
-  if (waitByDefault !== undefined) setWaitByDefault(waitByDefault);
+  const pluginScope = scopeKeyOf(ctx);
+  if (waitByDefault !== undefined) {
+    setWaitByDefault(waitByDefault, pluginScope);
+    ctx.effect?.(() => () => resetWaitByDefault(pluginScope), "kagari-spawn.wait-posture");
+  }
+  ctx.effect?.(() => {
+    if (typeof ctx.on !== "function") return undefined;
+    return ctx.on("agent/disposed", (payload: unknown) => {
+      const record =
+        payload !== null && payload !== undefined && typeof payload === "object"
+          ? (payload as { readonly agent?: AgentLike; readonly id?: unknown })
+          : undefined;
+      const disposedId =
+        typeof record?.agent?.id === "string"
+          ? record.agent.id
+          : typeof record?.id === "string"
+            ? record.id
+            : undefined;
+      if (disposedId === undefined) return;
+      clearAgentTier(disposedId);
+      clearBrief(disposedId, pluginScope);
+      clearAgentWaitState(ctx.agents, disposedId);
+    });
+  }, "kagari-spawn.agent-disposed");
 
   const tools = ctx.tools as ExtendedToolsService | undefined;
   if (tools === undefined) throw new Error("kagari-spawn: tools service is unavailable");
@@ -615,7 +645,7 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
           }
         }
         const audit = briefAudit(promptText);
-        setBrief(started.childId, audit);
+        setBrief(started.childId, audit, pluginScope);
         const persistedName =
           childName === undefined || external
             ? undefined

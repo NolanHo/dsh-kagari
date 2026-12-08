@@ -13,8 +13,19 @@ export interface ScopedState {
   readonly lastJobStartedAt: Map<string, number>;
 }
 
+const MAX_ENTRIES_PER_MAP = 2_000;
 const stores = new WeakMap<object, ScopedState>();
 const fallbackStore = createStore();
+
+function setBounded(map: Map<string, number>, key: string, value: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_ENTRIES_PER_MAP) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 function createStore(): ScopedState {
   return {
@@ -39,7 +50,7 @@ function storeFor(scope: unknown): ScopedState {
 
 export function recordWaitTimedOut(scope: unknown, parentId: string, at = Date.now()): void {
   if (typeof parentId !== "string" || parentId === "") return;
-  storeFor(scope).waitTimedOutAt.set(parentId, at);
+  setBounded(storeFor(scope).waitTimedOutAt, parentId, at);
 }
 
 export function getWaitTimedOutAt(scope: unknown, parentId: string): number | undefined {
@@ -60,10 +71,10 @@ export function recordChildStarted(
 ): void {
   const store = storeFor(scope);
   if (typeof childId === "string" && childId !== "") {
-    store.childStartedAt.set(childId, at);
+    setBounded(store.childStartedAt, childId, at);
   }
   if (typeof parentId === "string" && parentId !== "") {
-    store.lastSpawnAt.set(parentId, at);
+    setBounded(store.lastSpawnAt, parentId, at);
     store.waitTimedOutAt.delete(parentId);
   }
 }
@@ -89,7 +100,7 @@ export function recordJobWaitTimedOut(
   at = Date.now(),
 ): void {
   if (typeof ownerId !== "string" || ownerId === "") return;
-  storeFor(scope).jobWaitTimedOutAt.set(ownerId, at);
+  setBounded(storeFor(scope).jobWaitTimedOutAt, ownerId, at);
 }
 
 export function getJobWaitTimedOutAt(
@@ -112,7 +123,7 @@ export function recordJobStarted(
 ): void {
   if (typeof ownerId !== "string" || ownerId === "") return;
   const store = storeFor(scope);
-  store.lastJobStartedAt.set(ownerId, at);
+  setBounded(store.lastJobStartedAt, ownerId, at);
   store.jobWaitTimedOutAt.delete(ownerId);
 }
 
@@ -122,4 +133,15 @@ export function getLastJobStartedAt(
 ): number | undefined {
   if (typeof ownerId !== "string" || ownerId === "") return undefined;
   return storeFor(scope).lastJobStartedAt.get(ownerId);
+}
+
+/** Evict every per-agent timestamp entry for a disposed agent. */
+export function clearAgentWaitState(scope: unknown, agentId: string | undefined): void {
+  if (typeof agentId !== "string" || agentId === "") return;
+  const store = storeFor(scope);
+  store.waitTimedOutAt.delete(agentId);
+  store.childStartedAt.delete(agentId);
+  store.lastSpawnAt.delete(agentId);
+  store.jobWaitTimedOutAt.delete(agentId);
+  store.lastJobStartedAt.delete(agentId);
 }
