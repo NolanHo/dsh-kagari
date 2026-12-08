@@ -39,6 +39,7 @@ interface SurfaceEventLike {
   readonly time?: number;
   readonly data?: {
     readonly turn?: number;
+    readonly step?: number;
     readonly callId?: string;
     readonly id?: string;
     readonly name?: string;
@@ -62,10 +63,13 @@ export interface MicroCompactSessionLike {
 
 export interface TokenMeterLike {
   estimateMessage(message: SurfaceMessageLike): number;
+  measure?(session: MicroCompactSessionLike): { readonly totalTokens?: number } | undefined;
   estimateSession?(session: MicroCompactSessionLike): number;
 }
 
 export interface MicroCompactConfig extends Partial<SemanticPruneConfig> {
+  readonly keepRecentSteps?: number;
+  readonly keepRecentErrorSteps?: number;
   readonly keepRecentTurns?: number;
   readonly keepRecentErrorTurns?: number;
   readonly idleMicroCompactMs?: number;
@@ -104,6 +108,8 @@ export const name = "kagari-micro-compact";
 
 export const inject = ["tokenMeter"];
 
+const DEFAULT_KEEP_RECENT_STEPS = 6;
+const DEFAULT_KEEP_RECENT_ERROR_STEPS = 10;
 const DEFAULT_KEEP_RECENT_TURNS = 3;
 const DEFAULT_KEEP_RECENT_ERROR_TURNS = 5;
 const DEFAULT_MIN_TOKENS_IDLE = 30_000;
@@ -164,6 +170,20 @@ function lastDurableActivityTime(session: MicroCompactSessionLike): number | und
 }
 
 export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {}): void {
+  const hasStepConfig =
+    config.keepRecentSteps !== undefined || config.keepRecentErrorSteps !== undefined;
+  const hasLegacyTurnConfig =
+    config.keepRecentTurns !== undefined || config.keepRecentErrorTurns !== undefined;
+  const useTurnRecencyOnly = !hasStepConfig && hasLegacyTurnConfig;
+
+  const keepRecentSteps =
+    typeof config.keepRecentSteps === "number" && config.keepRecentSteps >= 0
+      ? Math.floor(config.keepRecentSteps)
+      : DEFAULT_KEEP_RECENT_STEPS;
+  const keepRecentErrorSteps =
+    typeof config.keepRecentErrorSteps === "number" && config.keepRecentErrorSteps >= 0
+      ? Math.floor(config.keepRecentErrorSteps)
+      : DEFAULT_KEEP_RECENT_ERROR_STEPS;
   const keepRecentTurns =
     typeof config.keepRecentTurns === "number" && config.keepRecentTurns >= 0
       ? Math.floor(config.keepRecentTurns)
@@ -186,6 +206,10 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
       typeof config.thresholdChars === "number" && config.thresholdChars >= 256
         ? Math.floor(config.thresholdChars)
         : DEFAULT_PRUNE_CONFIG.thresholdChars,
+    minSavingsChars:
+      typeof config.minSavingsChars === "number" && config.minSavingsChars >= 0
+        ? Math.floor(config.minSavingsChars)
+        : DEFAULT_PRUNE_CONFIG.minSavingsChars,
     searchHeadChars:
       typeof config.searchHeadChars === "number" && config.searchHeadChars >= 128
         ? Math.floor(config.searchHeadChars)
@@ -215,10 +239,43 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
     const surfaceNodes = [...(session?.surface?.nodes ?? [])];
     const callMeta = new Map<
       string,
-      { name?: string; args?: Record<string, unknown>; turn?: number }
+      { name?: string; args?: Record<string, unknown>; turn?: number; stepOrdinal?: number }
     >();
-    const candidates: Array<{ seq: number; event: SurfaceEventLike }> = [];
+    const candidates: Array<{ seq: number; event: SurfaceEventLike; stepOrdinal: number }> = [];
+    const stepOrdinals = new Map<string, number>();
     let latestTurn = 0;
+    let currentStep = 0;
+    let lastSyntheticTurn: number | undefined;
+    let lastEventType: string | undefined;
+
+    const resolveStepOrdinal = (event: SurfaceEventLike): number => {
+      const turn = typeof event.data?.turn === "number" ? event.data.turn : undefined;
+      const step = typeof event.data?.step === "number" ? event.data.step : undefined;
+      if (turn !== undefined && step !== undefined) {
+        const key = `${turn}:${step}`;
+        let ordinal = stepOrdinals.get(key);
+        if (ordinal === undefined) {
+          currentStep += 1;
+          ordinal = currentStep;
+          stepOrdinals.set(key, ordinal);
+        }
+        return ordinal;
+      }
+      if (
+        event.type === "assistant/message" ||
+        (event.type === "tool/call" &&
+          (currentStep === 0 ||
+            lastEventType === "tool/result" ||
+            (turn !== undefined && turn !== lastSyntheticTurn)))
+      ) {
+        currentStep += 1;
+        lastSyntheticTurn = turn;
+      } else if (event.type === "tool/result" && currentStep === 0) {
+        currentStep = 1;
+        lastSyntheticTurn = turn;
+      }
+      return currentStep;
+    };
 
     for (const seq of surfaceNodes) {
       const event = session.eventAt(seq);
@@ -226,6 +283,8 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
       if (typeof event.data?.turn === "number" && event.data.turn > latestTurn) {
         latestTurn = event.data.turn;
       }
+      const stepOrdinal = resolveStepOrdinal(event);
+      lastEventType = event.type;
       if (event.type === "assistant/message") {
         // DSH surface nodes never include log-only `tool/call` events; tool call names
         // and JSON arguments live in `assistant/message` `tool-call` content blocks.
@@ -240,6 +299,7 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
             name: typeof block.name === "string" ? block.name : undefined,
             args: parseToolArgs(block.arguments),
             turn: typeof event.data?.turn === "number" ? event.data.turn : undefined,
+            stepOrdinal,
           });
         }
       } else if (event.type === "tool/call") {
@@ -250,17 +310,19 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
             name: typeof event.data?.name === "string" ? event.data.name : undefined,
             args: parseToolArgs(event.data?.arguments),
             turn: typeof event.data?.turn === "number" ? event.data.turn : undefined,
+            stepOrdinal,
           });
         }
       } else if (event.type === "tool/result") {
-        candidates.push({ seq, event });
+        candidates.push({ seq, event, stepOrdinal });
       }
     }
 
+    const latestStep = currentStep;
     const pruned: PrunedToolResultEntry[] = [];
     let charsRemoved = 0;
 
-    for (const { seq, event } of candidates) {
+    for (const { seq, event, stepOrdinal } of candidates) {
       const original =
         typeof session.deriveEventMessage === "function"
           ? session.deriveEventMessage(event)
@@ -276,10 +338,19 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
       const isError = original.isError === true || event.data?.isError === true;
 
       // Protect recent working set and recent error diagnostics from premature folding.
-      if (turn !== undefined && latestTurn > 0) {
-        const age = latestTurn - turn;
-        if (age < keepRecentTurns) continue;
-        if (isError && age < keepRecentErrorTurns) continue;
+      if (useTurnRecencyOnly) {
+        if (turn !== undefined && latestTurn > 0) {
+          const age = latestTurn - turn;
+          if (age < keepRecentTurns) continue;
+          if (isError && age < keepRecentErrorTurns) continue;
+        }
+      } else {
+        const candidateStep = meta?.stepOrdinal ?? stepOrdinal;
+        if (candidateStep > 0 && latestStep > 0) {
+          const stepAge = latestStep - candidateStep;
+          if (stepAge < keepRecentSteps) continue;
+          if (isError && stepAge < keepRecentErrorSteps) continue;
+        }
       }
 
       const content = pruneContentByTool(
@@ -295,6 +366,7 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
 
       const charsBefore = measureContent(original.content);
       const charsAfter = measureContent(content);
+      if (charsBefore - charsAfter < pruneConfig.minSavingsChars) continue;
       const message = freezeReplacement({ ...original, content });
 
       session.append("compaction/prune", {
@@ -329,6 +401,8 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
   const service = Object.freeze({
     config: Object.freeze({
       ...pruneConfig,
+      keepRecentSteps,
+      keepRecentErrorSteps,
       keepRecentTurns,
       keepRecentErrorTurns,
       idleMicroCompactMs,
@@ -357,17 +431,27 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
           const lastAt = lastDurableActivityTime(session);
           if (lastAt === undefined || Date.now() - lastAt < idleMicroCompactMs) return decision;
 
-          let estimated = 0;
-          if (typeof ctx.tokenMeter?.estimateSession === "function") {
+          let estimated: number | undefined;
+          if (typeof ctx.tokenMeter?.measure === "function") {
+            const measured = ctx.tokenMeter.measure(session)?.totalTokens;
+            if (typeof measured === "number" && Number.isFinite(measured)) {
+              estimated = measured;
+            }
+          }
+          if (estimated === undefined && typeof ctx.tokenMeter?.estimateSession === "function") {
             estimated = ctx.tokenMeter.estimateSession(session);
-          } else if (
-            Array.isArray(session.surface?.nodes) &&
-            typeof session.eventAt === "function"
-          ) {
-            for (const seq of session.surface.nodes) {
-              const ev = session.eventAt(seq);
-              if (ev?.type === "tool/result" && typeof session.deriveEventMessage === "function") {
-                estimated += ctx.tokenMeter.estimateMessage(session.deriveEventMessage(ev));
+          }
+          if (estimated === undefined) {
+            estimated = 0;
+            if (Array.isArray(session.surface?.nodes) && typeof session.eventAt === "function") {
+              for (const seq of session.surface.nodes) {
+                const ev = session.eventAt(seq);
+                if (
+                  ev?.type === "tool/result" &&
+                  typeof session.deriveEventMessage === "function"
+                ) {
+                  estimated += ctx.tokenMeter.estimateMessage(session.deriveEventMessage(ev));
+                }
               }
             }
           }

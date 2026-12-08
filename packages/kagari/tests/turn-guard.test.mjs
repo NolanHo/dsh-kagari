@@ -534,3 +534,90 @@ test("verification-first finish gate nudges once per unverified code-edit cycle 
   await stop(lead, 5);
   assert.equal(steered.length, 1);
 });
+
+test("turn-guard verifies inbox.nextStep without target, reads parentSessionId on subagent/start, and checks verifyEdits on smart-bypass", async () => {
+  const { getChildStartedAt, getLastSpawnAt } =
+    await import("../lib/plugins/lib/turn-wait-state.js");
+  const nextStep = [];
+  const nextTurn = [];
+  const listeners = new Map();
+  const steered = [];
+  const warnings = [];
+  const live = { "child-1": { status: "running" } };
+  const agent = {
+    id: parent.id,
+    inbox: { nextStep, nextTurn },
+    steer(message) {
+      steered.push(message);
+    },
+  };
+  const ctx = {
+    on(name, handler) {
+      const set = listeners.get(name) ?? new Set();
+      set.add(handler);
+      listeners.set(name, set);
+      return () => set.delete(handler);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    subagents: {
+      async listDescendants() {
+        return [child("child-1")];
+      },
+    },
+    agents: { get: (id) => live[id] },
+    logger: { warn: (message) => warnings.push(message) },
+  };
+  const fire = (name, ...args) => {
+    for (const handler of listeners.get(name) ?? []) handler(...args);
+  };
+  const stop = async (turn) => {
+    for (const handler of listeners.get("agent/turn-stopping") ?? []) {
+      await handler({ agent, turn, signal: new AbortController().signal });
+    }
+  };
+
+  apply(ctx, { graceMs: 60, verifyEdits: true });
+
+  // 1. subagent/start with DSH `parentSessionId` records child start & lastSpawnAt.
+  fire("subagent/start", { id: "child-1", parentSessionId: parent.id });
+  assert.equal(typeof getChildStartedAt(ctx.agents, "child-1"), "number");
+  assert.equal(typeof getLastSpawnAt(ctx.agents, parent.id), "number");
+
+  // 2. Grace wait ignores nextTurn insertion when `target` is omitted (real DSH payload)
+  //    and steers once grace expires.
+  const pending1 = stop(1);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const turnMsg = { id: "m-turn-only" };
+  nextTurn.push(turnMsg);
+  fire("agent/inbox/inserted", { agent, message: turnMsg });
+  await pending1;
+  assert.equal(steered.length, 1, "nextTurn insertion must not cancel grace wait");
+
+  // 3. Grace wait DOES exit cleanly when message.id is in recipient.inbox.nextStep.
+  const pending2 = stop(2);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stepMsg = { id: "m-next-step" };
+  nextStep.push(stepMsg);
+  fire("agent/inbox/inserted", { agent, message: stepMsg });
+  await pending2;
+  assert.equal(steered.length, 1, "nextStep insertion ends grace wait without guard steer");
+
+  // 4. Smart-bypass path (timed-out wait_agent) still evaluates verifyEdits on unverified code edits.
+  recordWaitTimedOut(ctx.agents, parent.id);
+  fire(
+    "tools/result",
+    { name: "edit", arguments: { path: "src/bypass.ts" }, agent },
+    { isError: false },
+  );
+  await stop(3);
+  assert.equal(steered.length, 2, "unverified edit must still nudge on smart-bypass path");
+  assert.match(steered[1].content[0].text, /unverified code edit\(s\)/);
+  assert.match(steered[1].content[0].text, /src\/bypass\.ts/);
+
+  // Second stop in same turn allows turn to close without looping.
+  await stop(3);
+  assert.equal(steered.length, 2);
+});

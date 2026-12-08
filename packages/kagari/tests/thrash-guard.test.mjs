@@ -256,3 +256,61 @@ test("thrash-guard escalates to consult subagent on sustained L0/L1 failure stre
   const noEscText = (noEsc.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
   assert.doesNotMatch(noEscText, /subagent\(/);
 });
+
+test("thrash-guard does not reset failure or edit streaks on background, promoted, or held bash results", async () => {
+  const h = makeHarness({ cmdFailStreak: 3, editFailStreak: 3 });
+  const agent = { id: "a6" };
+  const failTest = () =>
+    h.post(
+      { name: "bash", arguments: { command: "pnpm test" }, agent },
+      {
+        isError: false,
+        value: { kind: "foreground", exitCode: 1 },
+        content: [{ type: "text", text: "AssertionError: still failing" }],
+      },
+    );
+  const editFile = () =>
+    h.post(
+      { name: "edit", arguments: { path: "src/core.ts" }, agent },
+      { isError: false, content: [{ type: "text", text: "edited" }] },
+    );
+
+  await editFile();
+  await failTest();
+  // Background launch must NOT reset streaks.
+  await h.post(
+    { name: "bash", arguments: { command: "pnpm test", run_in_background: true }, agent },
+    { isError: false, value: { kind: "background", jobId: "j1", cwd: "/w" }, content: [] },
+  );
+  await editFile();
+  await failTest();
+  // Promoted and held results must NOT reset streaks either.
+  await h.post(
+    { name: "bash", arguments: { command: "pnpm test" }, agent },
+    {
+      isError: false,
+      value: { kind: "promoted", jobId: "j2", cwd: "/w", timeoutMs: 60000, output: "" },
+      content: [],
+    },
+  );
+  await h.post(
+    { name: "bash", arguments: { command: "rm -rf tmp" }, agent },
+    { isError: false, value: { kind: "held", jobId: "j3" }, content: [] },
+  );
+  await editFile();
+  const third = await failTest();
+  const texts = (third.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
+  assert.match(texts, /pnpm test.*failed 3 times/);
+  assert.match(texts, /src\/core\.ts.*edited 3 times without a passing check/);
+
+  // Explicit foreground exitCode === 0 resets cleanly.
+  await h.post(
+    { name: "bash", arguments: { command: "pnpm test" }, agent },
+    {
+      isError: false,
+      value: { kind: "foreground", exitCode: 0 },
+      content: [{ type: "text", text: "pass" }],
+    },
+  );
+  assert.equal((await failTest()).additionalContexts, undefined);
+});

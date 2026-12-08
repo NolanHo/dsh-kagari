@@ -170,10 +170,14 @@ export function resolveRoute(
   if (provider === undefined) {
     throw new Error('subagent: pass "provider", or configure defaultProvider');
   }
-  // 中文：原生族靠默认值落原生；如果默认值是外部家族，那说明没人给这条模型配过
-  // 原生后端。悄悄用外部后端跑等于把「默认原生」反着实现，留空又会让宿主在第一步
-  // 报 no provider/model —— 所以直接要一个明确的 provider。
-  if (nativeOnlyModel && declared === undefined && provider.startsWith("agentport:")) {
+  // 中文：原生族模型（如 deepseek-*）始终走原生后端；无论来自显式 provider / modelRoutes
+  // 还是环境 defaultProvider，指向外部 agentport:* 后端都直接拒绝并给出明确区分的错误。
+  if (nativeOnlyModel && provider.startsWith("agentport:")) {
+    if (declared !== undefined) {
+      throw new Error(
+        `subagent: ${model} belongs to a native-only model family and cannot run through external provider "${provider}"; omit "provider" or pass a native provider`,
+      );
+    }
     throw new Error(
       `subagent: ${model} belongs to a native model family, but the default route is ${provider}; pass a native "provider" (or fix defaultProvider)`,
     );

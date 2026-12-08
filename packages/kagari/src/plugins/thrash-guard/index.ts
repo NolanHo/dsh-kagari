@@ -127,6 +127,29 @@ function isFailedBash(result: ToolResultLike | undefined): boolean {
   return false;
 }
 
+/**
+ * Whether a `bash` / `pwsh` call actually ran and exited cleanly.
+ * Background launches, promoted commands, and admission-held commands have not
+ * produced a passing exit status and must never clear failure or edit streaks.
+ */
+function isSucceededBash(result: ToolResultLike | undefined): boolean {
+  if (result?.isError === true) return false;
+  const val = result?.value;
+  if (val === null || val === undefined || typeof val !== "object") return false;
+  const record = val as {
+    readonly kind?: unknown;
+    readonly exitCode?: unknown;
+    readonly timedOut?: unknown;
+    readonly aborted?: unknown;
+  };
+  if (record.kind === "background" || record.kind === "promoted" || record.kind === "held") {
+    return false;
+  }
+  if (record.timedOut === true || record.aborted === true) return false;
+  if (typeof record.exitCode === "number") return record.exitCode === 0;
+  return record.kind === "foreground";
+}
+
 export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): void {
   const editFailThreshold =
     typeof config.editFailStreak === "number" && config.editFailStreak >= 2
@@ -331,7 +354,7 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
                   );
                 }
               }
-            } else {
+            } else if (isSucceededBash(result)) {
               // Pure read-only inspection commands (`git status`, `git diff`, `ls`, `cat`, ...)
               // should not clear an active edit-fail or test-fail streak unless they match the
               // exact failing command family itself.

@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { apply } from "../lib/plugins/code-structure/index.js";
+import { apply, batchFileArgs } from "../lib/plugins/code-structure/index.js";
 import { buildAstTree, formatFileOutline, langByAlias } from "../lib/plugins/lib/ast-outline.js";
 
 const AST_GREP_PRESENT =
@@ -248,3 +257,75 @@ test(
     }
   },
 );
+
+test("batchFileArgs keeps batches under the argv budget and always emits at least one file per batch", () => {
+  assert.deepEqual(batchFileArgs([]), []);
+  const batches = batchFileArgs(["a.ts", "b.ts", "c.ts", "d.ts"], 16);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches, [
+    ["a.ts", "b.ts"],
+    ["c.ts", "d.ts"],
+  ]);
+  const singleLong = batchFileArgs(["very/long/path/that/exceeds/budget.ts"], 10);
+  assert.deepEqual(singleLong, [["very/long/path/that/exceeds/budget.ts"]]);
+});
+
+test("code_structure passes cwd-relative paths, parallelizes per-language scans, and excludes git-deleted files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kagari-cs-mock-"));
+  const logFile = join(dir, "invocations.jsonl");
+  const mockBin = join(dir, "mock-ast-grep.mjs");
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "keep.ts"), "export function keep() {}\n");
+    writeFileSync(join(dir, "src", "gone.ts"), "export function gone() {}\n");
+    writeFileSync(join(dir, "src", "helper.py"), "def helper():\n  pass\n");
+    execFileSync("git", ["add", "src/keep.ts", "src/gone.ts", "src/helper.py"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+    // Delete a tracked file on disk without staging the deletion (`git ls-files --deleted`).
+    unlinkSync(join(dir, "src", "gone.ts"));
+
+    writeFileSync(
+      mockBin,
+      [
+        `#!${process.execPath}`,
+        'import { appendFileSync } from "node:fs";',
+        "const args = process.argv.slice(2);",
+        "const files = args.slice(4);",
+        `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ files }) + "\\n");`,
+        "const matches = files.map((file) => ({",
+        '  file, ruleId: "fn", text: "export function x() {}", lines: "export function x() {}",',
+        "  range: { byteOffset: { start: 0, end: 20 }, start: { line: 0, column: 0 }, end: { line: 0, column: 20 } },",
+        "}));",
+        "process.stdout.write(JSON.stringify(matches));",
+      ].join("\n"),
+    );
+    chmodSync(mockBin, 0o755);
+
+    const tool = makeTool(dir, { binary: mockBin });
+    const out = await tool.execute(
+      { action: "outline", path: "src", depth: 2 },
+      { agent: { id: "a1" } },
+    );
+    assert.match(out.text, /src\/keep\.ts/);
+    assert.match(out.text, /src\/helper\.py/);
+    assert.doesNotMatch(out.text, /src\/gone\.ts/);
+
+    const invocations = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(invocations.length, 2, "one scan per language (ts + py)");
+    const allPassedFiles = invocations.flatMap((entry) => entry.files);
+    assert.ok(allPassedFiles.includes("src/keep.ts"));
+    assert.ok(allPassedFiles.includes("src/helper.py"));
+    assert.ok(!allPassedFiles.includes("src/gone.ts"), "deleted tracked file must be excluded");
+    for (const fileArg of allPassedFiles) {
+      assert.ok(!fileArg.startsWith("/"), `expected cwd-relative path, got ${fileArg}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

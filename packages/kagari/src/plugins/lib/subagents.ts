@@ -9,6 +9,7 @@ import type {
   SubagentEntry,
 } from "../../types/dsh.ts";
 import { isMnemonAgentId } from "./mnemon.ts";
+import { readChildName } from "./name.ts";
 
 export type { SubagentEntry };
 
@@ -73,9 +74,9 @@ export async function directChildren(
   return [];
 }
 
-/** Resolve one caller-supplied child reference (id, host agent name, or unique catalog name/label). */
+/** Resolve one caller-supplied child reference (id, host agent name, catalog name/label, or durable session title). */
 export async function resolveChildRef(
-  ctx: Pick<KagariContext, "subagents">,
+  ctx: Pick<KagariContext, "subagents" | "sessionPersistence">,
   caller: AgentLike,
   ref: string,
   entries: readonly SubagentEntry[],
@@ -90,7 +91,7 @@ export async function resolveChildRef(
       const resolved = await ctx.subagents.resolveName(caller, trimmed, signal);
       if (typeof resolved === "string" && known.has(resolved)) return resolved;
     } catch {
-      // Fall back to catalog name/label matching below.
+      // Fall back to catalog name/label/title matching below.
     }
   }
   const byName = entries.filter((entry) => entry.name === trimmed || entry.path === trimmed);
@@ -102,6 +103,24 @@ export async function resolveChildRef(
   if (byLabel.length === 1) return byLabel[0]?.id;
   if (byLabel.length > 1) {
     throw new Error(`ambiguous child label "${trimmed}" matches multiple direct children`);
+  }
+  if (ctx.sessionPersistence !== undefined && entries.length > 0) {
+    const nativeEntries = entries.filter(
+      (entry) => entry.mode !== "external" && entry.source !== "external",
+    );
+    if (nativeEntries.length > 0) {
+      const titled = await Promise.all(
+        nativeEntries.map(async (entry) => ({
+          id: entry.id,
+          title: await readChildName(ctx, entry.id, signal),
+        })),
+      );
+      const byTitle = titled.filter((item) => item.title === trimmed);
+      if (byTitle.length === 1) return byTitle[0]?.id;
+      if (byTitle.length > 1) {
+        throw new Error(`ambiguous child title "${trimmed}" matches multiple direct children`);
+      }
+    }
   }
   return undefined;
 }

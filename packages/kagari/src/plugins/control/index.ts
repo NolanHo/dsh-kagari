@@ -470,25 +470,48 @@ export function apply(ctx: KagariContext): void {
             : resultText(result);
         return resultCard("Message delivered", text);
       },
-      isConcurrencySafe: () => true,
+      isConcurrencySafe: () => false,
       async execute(args: Record<string, unknown>, exec: ToolExecLike): Promise<SendMessageOutput> {
         const sender = exec.agent;
         if (sender === undefined) throw new Error("send_message requires a calling agent");
-        let targetId = typeof args.agent === "string" ? args.agent : String(args.agent ?? "");
+        let targetId = (
+          typeof args.agent === "string" ? args.agent : String(args.agent ?? "")
+        ).trim();
         if (targetId === "parent") {
           const parentId = sender.session?.header?.parentSession;
           if (typeof parentId !== "string" || parentId === "") {
             throw new Error("send_message: this session has no parent to address");
           }
           targetId = parentId;
-        } else {
-          try {
-            const entries = await directChildren(ctx, sender.id, exec.signal);
-            const resolved = await resolveChildRef(ctx, sender, targetId, entries, exec.signal);
-            if (resolved !== undefined) targetId = resolved;
-          } catch (error) {
-            if (error instanceof Error && errorMessage(error).startsWith("ambiguous child")) {
-              throw error;
+        } else if (targetId !== "") {
+          let resolved: string | undefined;
+          if (typeof ctx.subagents?.resolveName === "function") {
+            try {
+              const candidate = await ctx.subagents.resolveName(sender, targetId, exec.signal);
+              if (typeof candidate === "string" && candidate !== "") {
+                resolved = candidate;
+              }
+            } catch {
+              // Fall back to direct-child catalog/title resolution below.
+            }
+          }
+          if (resolved !== undefined) {
+            targetId = resolved;
+          } else {
+            try {
+              const entries = await directChildren(ctx, sender.id, exec.signal);
+              const childResolved = await resolveChildRef(
+                ctx,
+                sender,
+                targetId,
+                entries,
+                exec.signal,
+              );
+              if (childResolved !== undefined) targetId = childResolved;
+            } catch (error) {
+              if (error instanceof Error && errorMessage(error).startsWith("ambiguous child")) {
+                throw error;
+              }
             }
           }
         }

@@ -111,6 +111,32 @@ interface TurnStoppingPayload {
   readonly signal?: AbortSignal;
 }
 
+interface InboxInsertedPayload {
+  readonly agent?: AgentLike;
+  readonly target?: string;
+  readonly message?: { readonly id?: unknown };
+}
+
+/**
+ * Determine whether an `agent/inbox/inserted` event landed in `nextStep`.
+ * Real DSH omits `payload.target` and exposes `recipient.inbox.nextStep`;
+ * fall back to `payload.target` only for minimal mocks lacking `inbox.nextStep`.
+ */
+function isNextStepInsertion(payload: InboxInsertedPayload): boolean {
+  const recipient = payload.agent;
+  if (recipient === undefined) return false;
+  const nextStep = recipient.inbox?.nextStep;
+  if (Array.isArray(nextStep)) {
+    const messageId = payload.message?.id;
+    if (typeof messageId === "string" && messageId !== "") {
+      return nextStep.some((item) => item?.id === messageId);
+    }
+    if (payload.target !== undefined) return payload.target === "next-step";
+    return nextStep.length > 0;
+  }
+  return payload.target === undefined || payload.target === "next-step";
+}
+
 /**
  * Format elapsed runtime compactly (`42s`, `3m12s`).
  * @param ms - duration in milliseconds.
@@ -408,6 +434,36 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
     return true;
   };
 
+  const checkUnverifiedEdits = (
+    agent: AgentLike & { steer?: (message: PluginNoticeMessage) => void },
+    turn: number | undefined,
+  ): boolean => {
+    if (settings.verifyEdits !== true) return false;
+    if (settings.verifyWorkers === false && isWorkerTier(resolvePromptTier({ agent }))) {
+      return false;
+    }
+    const verifyState = editVerify.get(agent.id);
+    if (verifyState === undefined || verifyState.editedFiles.size === 0) return false;
+    if (verifyState.nudgedForTurn === turn || verifyState.nudgedThisCycle) {
+      ctx.logger?.warn?.(
+        `kagari turn guard: ${verifyState.editedFiles.size} unverified code edit(s) remain after nudge; allowing turn ${turn} to end`,
+      );
+      return false;
+    }
+    const notice = buildUnverifiedEditNotice(
+      [...verifyState.editedFiles],
+      settings.maxEditedFilesInNotice,
+    );
+    if (typeof agent.steer === "function") {
+      agent.steer(notice);
+    } else {
+      deliverNotice(agent, notice);
+    }
+    verifyState.nudgedForTurn = turn;
+    verifyState.nudgedThisCycle = true;
+    return true;
+  };
+
   const guard = async (payload: TurnStoppingPayload | undefined): Promise<void> => {
     if (settings.enabled !== true || payload === undefined) return;
     const agent = payload.agent;
@@ -419,30 +475,7 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
     const runningJobs = activeJobs(ctx, agent.id);
     if (running.length === 0 && runningJobs.length === 0) {
       nudged.delete(agent.id);
-      if (settings.verifyEdits === true) {
-        if (settings.verifyWorkers === false && isWorkerTier(resolvePromptTier({ agent }))) {
-          return;
-        }
-        const verifyState = editVerify.get(agent.id);
-        if (verifyState === undefined || verifyState.editedFiles.size === 0) return;
-        if (verifyState.nudgedForTurn === payload.turn || verifyState.nudgedThisCycle) {
-          ctx.logger?.warn?.(
-            `kagari turn guard: ${verifyState.editedFiles.size} unverified code edit(s) remain after nudge; allowing turn ${payload.turn} to end`,
-          );
-          return;
-        }
-        const notice = buildUnverifiedEditNotice(
-          [...verifyState.editedFiles],
-          settings.maxEditedFilesInNotice,
-        );
-        if (typeof agent.steer === "function") {
-          agent.steer(notice);
-        } else {
-          deliverNotice(agent, notice);
-        }
-        verifyState.nudgedForTurn = payload.turn;
-        verifyState.nudgedThisCycle = true;
-      }
+      checkUnverifiedEdits(agent, payload.turn);
       return;
     }
 
@@ -463,6 +496,7 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
     const jobsBypassed = runningJobs.length === 0 || jobTimedOut || jobLongRunning;
 
     if (childrenBypassed && jobsBypassed) {
+      if (checkUnverifiedEdits(agent, payload.turn)) return;
       const reasons: string[] = [];
       if (childTimedOut) reasons.push("timed-out wait_agent");
       else if (childLongRunning) reasons.push("long-running children");
@@ -537,9 +571,13 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
     );
     const offStart = ctx.on(
       "subagent/start",
-      (info?: { readonly id?: string; readonly parentId?: string }) => {
+      (info?: {
+        readonly id?: string;
+        readonly parentSessionId?: string;
+        readonly parentId?: string;
+      }) => {
         if (typeof info?.id !== "string" || isMnemonAgentId(info.id)) return;
-        recordChildStarted(ctx.agents, info.parentId, info.id);
+        recordChildStarted(ctx.agents, info.parentSessionId ?? info.parentId, info.id);
       },
     );
     const offEnd = ctx.on("subagent/end", (info?: { readonly id?: string }) => {
@@ -561,17 +599,12 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
         for (const notify of Array.from(jobEndWaiters)) notify(event.job.id);
       }
     });
-    const offInbox = ctx.on(
-      "agent/inbox/inserted",
-      ({
-        agent: recipient,
-        target,
-      }: { readonly agent?: AgentLike; readonly target?: string } = {}) => {
-        if (recipient === undefined || typeof recipient.id !== "string") return;
-        if (target !== undefined && target !== "next-step") return;
-        for (const notify of Array.from(inboxWaiters.get(recipient.id) ?? [])) notify();
-      },
-    );
+    const offInbox = ctx.on("agent/inbox/inserted", (payload: InboxInsertedPayload = {}) => {
+      const recipient = payload.agent;
+      if (recipient === undefined || typeof recipient.id !== "string") return;
+      if (!isNextStepInsertion(payload)) return;
+      for (const notify of Array.from(inboxWaiters.get(recipient.id) ?? [])) notify();
+    });
     const offToolResult = ctx.on(
       "tools/result",
       (exec: ToolExecLike | undefined, result: ToolResultLike | undefined) => {

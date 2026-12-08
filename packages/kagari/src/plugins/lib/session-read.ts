@@ -31,7 +31,8 @@ export async function withSessionRead<T>(
     try {
       return await reader(handle);
     } finally {
-      await handle.close();
+      if (typeof handle.close === "function") await handle.close();
+      else await (handle as { dispose?: () => Promise<void> | void }).dispose?.();
     }
   } catch {
     return undefined;

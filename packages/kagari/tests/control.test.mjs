@@ -34,6 +34,7 @@ function harness(options = {}) {
         sent = { sender, id, content, options };
         return "message-1";
       },
+      ...(options.resolveName === undefined ? {} : { resolveName: options.resolveName }),
       async listChildren() {
         return children;
       },
@@ -957,4 +958,81 @@ test("list_agents reads each child session log at most once in roster and settle
   assert.equal(detail.usageBrief, "ctx12k out2k");
   assert.equal(detail.textTail, "tail-child-a");
   assert.equal(openCounts.get("child-a"), 1, "settled inspection must open child-a log once");
+});
+
+test("send_message is non-concurrent-safe to prevent send_message + wait_agent races", () => {
+  const h = harness();
+  assert.equal(h.tools.get("send_message").isConcurrencySafe(), false);
+});
+
+test("send_message trims target and resolves lead, sibling, and grandchild paths via resolveName without direct-child filtering", async () => {
+  const h = harness({
+    children: [{ id: "child-1", mode: "continuable", label: "worker" }],
+    resolveName: async (_sender, name) => {
+      const table = {
+        lead: "root-lead-id",
+        sibling: "sibling-session-id",
+        "coord/worker": "grandchild-session-id",
+      };
+      if (table[name] !== undefined) return table[name];
+      throw new Error(`unknown agent ${name}`);
+    },
+  });
+  const send = h.tools.get("send_message");
+
+  await send.execute({ agent: "  lead  ", message: "status" }, exec());
+  assert.equal(h.getSent().id, "root-lead-id");
+
+  await send.execute({ agent: " sibling ", message: "sync" }, exec());
+  assert.equal(h.getSent().id, "sibling-session-id");
+
+  await send.execute({ agent: "coord/worker", message: "hello grandchild" }, exec());
+  assert.equal(h.getSent().id, "grandchild-session-id");
+
+  // Trimmed " parent " still resolves to parentSession.
+  const child = { id: "child-1", session: { header: { parentSession: "parent-1" } } };
+  await send.execute(
+    { agent: " parent ", message: "question" },
+    { agent: child, signal: new AbortController().signal },
+  );
+  assert.equal(h.getSent().id, "parent-1");
+});
+
+test("resolveChildRef matches durable session/title non-slug names and rejects ambiguous titles", async () => {
+  const h = harness({
+    children: [
+      { id: "child-1", mode: "continuable", label: "worker" },
+      { id: "child-2", mode: "continuable", label: "worker" },
+    ],
+    names: {
+      "child-1": "代码审查",
+      "child-2": "架构设计",
+    },
+    resolveName: async () => {
+      throw new Error("not a slug");
+    },
+  });
+
+  await h.tools.get("send_message").execute({ agent: "代码审查", message: "check PR" }, exec());
+  assert.equal(h.getSent().id, "child-1");
+
+  const inspected = await h.tools.get("list_agents").execute({ agent: "架构设计" }, exec());
+  assert.equal(inspected.kind, "inspection");
+  assert.equal(inspected.id, "child-2");
+
+  // Duplicate durable titles must fail loud as ambiguous.
+  const dup = harness({
+    children: [
+      { id: "child-1", mode: "continuable", label: "worker" },
+      { id: "child-2", mode: "continuable", label: "worker" },
+    ],
+    names: {
+      "child-1": "Same Title",
+      "child-2": "Same Title",
+    },
+  });
+  await assert.rejects(
+    () => dup.tools.get("send_message").execute({ agent: "Same Title", message: "hi" }, exec()),
+    /ambiguous child title/,
+  );
 });

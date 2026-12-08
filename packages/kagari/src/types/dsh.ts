@@ -92,6 +92,21 @@ export interface LiveProgressSnapshotLike {
   readonly lastNote?: { readonly message: string; readonly at: number };
 }
 
+export interface InboxMessageLike {
+  readonly id?: unknown;
+  readonly source?: {
+    readonly kind?: unknown;
+    readonly [key: string]: unknown;
+  };
+  readonly [key: string]: unknown;
+}
+
+export interface AgentInboxLike {
+  readonly nextStep?: readonly InboxMessageLike[];
+  readonly nextTurn?: readonly InboxMessageLike[];
+  remove?(messageId: string): boolean | void;
+}
+
 export interface AgentLike {
   readonly id: string;
   status?: string;
@@ -99,6 +114,7 @@ export interface AgentLike {
   readonly options?: Record<string, unknown>;
   readonly adapter?: { readonly id?: string };
   readonly ctx?: KagariContext;
+  readonly inbox?: AgentInboxLike;
   liveProgress?(): LiveProgressSnapshotLike | undefined;
   followup?(message: unknown): unknown;
   inject?(message: unknown): unknown;

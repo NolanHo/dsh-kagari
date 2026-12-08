@@ -339,8 +339,17 @@ function handleSessionEvent(
       break;
     }
     case "tool/result": {
-      const msg = event.data?.message as { callId?: unknown; isError?: unknown } | undefined;
-      const callId = String(msg?.callId ?? event.data?.callId ?? "");
+      const msg = event.data?.message as
+        | {
+            readonly toolCallId?: unknown;
+            readonly source?: { readonly callId?: unknown };
+            readonly callId?: unknown;
+            readonly isError?: unknown;
+          }
+        | undefined;
+      const callId = String(
+        msg?.toolCallId ?? msg?.source?.callId ?? msg?.callId ?? event.data?.callId ?? "",
+      );
       const isError = msg?.isError === true || event.data?.error !== undefined;
       if (isError) state.toolErrorCount += 1;
       state.activeTools.delete(callId);

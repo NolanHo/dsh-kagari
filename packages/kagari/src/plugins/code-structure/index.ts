@@ -125,8 +125,41 @@ const MAX_DEPTH = 4;
 const DEFAULT_MAX_MATCHES = 50;
 const MAX_MAX_MATCHES = 200;
 const MAX_SCANNED_FILES = 400;
+/** Per-invocation file-path argv budget, well below Windows' 32KB CreateProcess limit. */
+const MAX_FILE_ARGV_CHARS = 16_000;
 const EXEC_TIMEOUT_MS = 15_000;
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Split file arguments into batches whose combined argv length stays within `maxChars`.
+ * Always emits at least one file per batch so a single long path still runs.
+ */
+export function batchFileArgs(
+  files: readonly string[],
+  maxChars = MAX_FILE_ARGV_CHARS,
+): string[][] {
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let chars = 0;
+  for (const file of files) {
+    const cost = file.length + 3;
+    if (current.length > 0 && chars + cost > maxChars) {
+      batches.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(file);
+    chars += cost;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+/** Normalize an ast-grep match file path relative to `cwd` whether absolute or cwd-relative. */
+function normalizeMatchPath(cwd: string, file: string): string {
+  const abs = isAbsolute(file) ? file : resolve(cwd, file);
+  return relative(cwd, abs) || file;
+}
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -229,16 +262,27 @@ async function collectFilesByLang(
   signal?: AbortSignal,
 ): Promise<CollectedFiles> {
   try {
-    const { stdout } = await execFileAsync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      { cwd: dir, timeout: 5_000, maxBuffer: 8 * 1024 * 1024, signal },
-    );
+    const [listed, deletedResult] = await Promise.all([
+      execFileAsync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+        cwd: dir,
+        timeout: 5_000,
+        maxBuffer: 8 * 1024 * 1024,
+        signal,
+      }),
+      execFileAsync("git", ["ls-files", "-z", "--deleted"], {
+        cwd: dir,
+        timeout: 5_000,
+        maxBuffer: 8 * 1024 * 1024,
+        signal,
+      }),
+    ]);
+    const deleted = new Set(deletedResult.stdout.split("\0").filter(Boolean));
     const byLang = new Map<LangSpec, string[]>();
     let total = 0;
     let capped = false;
-    const entries = stdout.split("\0").filter(Boolean).sort();
+    const entries = listed.stdout.split("\0").filter(Boolean).sort();
     for (const relPath of entries) {
+      if (deleted.has(relPath)) continue;
       const segments = relPath.split("/");
       const dirDepth = segments.length - 1;
       if (dirDepth > maxDepth) continue;
@@ -247,8 +291,6 @@ async function collectFilesByLang(
       }
       const spec = langByExtension(extname(relPath));
       if (spec === undefined) continue;
-      const abs = join(dir, relPath);
-      if (!existsSync(abs)) continue;
       total += 1;
       if (total > MAX_SCANNED_FILES) {
         capped = true;
@@ -259,7 +301,7 @@ async function collectFilesByLang(
         bucket = [];
         byLang.set(spec, bucket);
       }
-      bucket.push(abs);
+      bucket.push(join(dir, relPath));
     }
     return { byLang, total, capped };
   } catch {
@@ -492,6 +534,23 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
           };
         }
 
+        const scanTasks: Array<{ readonly spec: LangSpec; readonly batch: readonly string[] }> = [];
+        for (const [spec, files] of byLang) {
+          const relFiles = files.map((absFile) => relative(cwd, absFile) || ".");
+          for (const batch of batchFileArgs(relFiles)) {
+            scanTasks.push({ spec, batch });
+          }
+        }
+        const scanResults = await Promise.all(
+          scanTasks.map(async ({ spec, batch }) => ({
+            spec,
+            matches: await runAstGrepJson(
+              binary,
+              ["scan", "--inline-rules", spec.inlineRules, "--json=compact", ...batch],
+              { cwd, signal: exec.signal },
+            ),
+          })),
+        );
         const fileMap = new Map<
           string,
           {
@@ -500,20 +559,15 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
             readonly nodes: readonly OutlineNode[];
           }
         >();
-        for (const [spec, files] of byLang) {
-          const matches = await runAstGrepJson(
-            binary,
-            ["scan", "--inline-rules", spec.inlineRules, "--json=compact", ...files],
-            { cwd, signal: exec.signal },
-          );
+        for (const { spec, matches } of scanResults) {
           const grouped = new Map<string, AstMatchLike[]>();
           for (const m of matches) {
-            const list = grouped.get(m.file) ?? [];
+            const rel = normalizeMatchPath(cwd, m.file);
+            const list = grouped.get(rel) ?? [];
             list.push(m);
-            grouped.set(m.file, list);
+            grouped.set(rel, list);
           }
-          for (const [file, list] of grouped) {
-            const rel = relative(cwd, file) || file;
+          for (const [rel, list] of grouped) {
             const tree = buildAstTree(list, spec.id, { kind, maxDepth: 2 });
             if (tree.length > 0) {
               fileMap.set(rel, { relPath: rel, langId: spec.id, nodes: tree });
@@ -601,7 +655,7 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
         `${matches.length} AST match${matches.length === 1 ? "" : "es"} for ${queryDesc} (${spec.id}) in ${displayTarget}${truncated ? ` (showing first ${maxMatches})` : ""}:`,
       ];
       for (const m of shown) {
-        const rel = relative(cwd, m.file) || m.file;
+        const rel = normalizeMatchPath(cwd, m.file);
         const startLine = m.range.start.line + 1;
         const endLine = m.range.end.line + 1;
         const loc =

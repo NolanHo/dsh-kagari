@@ -325,6 +325,23 @@ function mountScopeListeners(
     },
   );
 
+  register("agent/disposed", (rawPayload: unknown) => {
+    const rec =
+      rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
+        ? (rawPayload as { readonly agent?: { readonly id?: unknown }; readonly id?: unknown })
+        : undefined;
+    const disposedId =
+      typeof rec?.agent?.id === "string"
+        ? rec.agent.id
+        : typeof rec?.id === "string"
+          ? rec.id
+          : undefined;
+    if (disposedId === undefined) return;
+    disarm(hostState, disposedId);
+    hostState.pendingReminderByParent.delete(disposedId);
+    hostState.lastRemindedAtByParent.delete(disposedId);
+  });
+
   binding.disposers = disposers;
 }
 
@@ -633,7 +650,19 @@ export function apply(
         if (typeof parentId !== "string" || parentId === "") continue;
         const checked = lastChildCheckedAt(ctx, parentId, agentId);
         const baseline = Math.max(turn.startedAt, turn.lastRemindedAt ?? 0, checked ?? 0);
-        if (now - baseline < settings.remindEveryMs) continue;
+        const sinceBaseline = now - baseline;
+        if (sinceBaseline < settings.remindEveryMs) continue;
+        const silentMs = now - lastActivityAt;
+        // Active-child awareness: if the child had recent activity within
+        // `remindEveryMs`, suppress routine 10m reminders and never wake an
+        // idle parent; only emit a longer 3x check-in when the parent is
+        // already running.
+        if (silentMs < settings.remindEveryMs) {
+          const parent = ctx.agents?.get(parentId);
+          if (parent?.status !== "running" || sinceBaseline < settings.remindEveryMs * 3) {
+            continue;
+          }
+        }
         let bucket = dueRemindersByParent.get(parentId);
         if (bucket === undefined) {
           bucket = [];

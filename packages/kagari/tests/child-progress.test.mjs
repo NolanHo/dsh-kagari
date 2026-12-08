@@ -279,3 +279,55 @@ test("unwraps Cordis traceable ctx.agents proxies so store, listeners, and check
   markChildChecked(c1, "root", "proxy-child", 123_456);
   assert.equal(lastChildCheckedAt(c2, "root", "proxy-child"), 123_456);
 });
+
+test("tool/result resolves DSH msg.toolCallId and msg.source.callId to transition phase back to llm-wait", () => {
+  const rig = makeRig();
+  const child = rig.addAgent("native-tools", { parentSession: "root-1", status: "running" });
+  const ctx = rig.makePluginCtx();
+  attachChildProgress(ctx);
+
+  // 1. DSH ToolMessage with `toolCallId`.
+  rig.fire("session/event", child.session, {
+    type: "tool/call",
+    data: { callId: "call-1", name: "bash" },
+  });
+  assert.equal(liveChildProgress(ctx, child.id).phase, "tool:bash");
+
+  rig.fire("session/event", child.session, {
+    type: "tool/result",
+    data: {
+      message: {
+        role: "tool",
+        toolCallId: "call-1",
+        isError: false,
+        content: [{ type: "text", text: "ok" }],
+      },
+    },
+  });
+  let snap = liveChildProgress(ctx, child.id);
+  assert.equal(snap.phase, "llm-wait");
+  assert.equal(snap.recentTools[0].status, "ok");
+
+  // 2. DSH ToolMessage with `source.callId` and `isError: true`.
+  rig.fire("session/event", child.session, {
+    type: "tool/call",
+    data: { callId: "call-2", name: "edit" },
+  });
+  assert.equal(liveChildProgress(ctx, child.id).phase, "tool:edit");
+
+  rig.fire("session/event", child.session, {
+    type: "tool/result",
+    data: {
+      message: {
+        role: "tool",
+        source: { kind: "tool", callId: "call-2" },
+        isError: true,
+        content: [{ type: "text", text: "failed" }],
+      },
+    },
+  });
+  snap = liveChildProgress(ctx, child.id);
+  assert.equal(snap.phase, "llm-wait");
+  assert.equal(snap.recentTools[1].status, "error");
+  assert.equal(snap.toolErrorCount, 1);
+});
