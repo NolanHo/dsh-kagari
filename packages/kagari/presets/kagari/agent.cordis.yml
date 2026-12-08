@@ -299,6 +299,7 @@
     maxChildrenInNotice: 8
     graceMs: 10000
     longRunningMs: 600000
+    verifyEdits: true
 
 # 中文：远端 run 的收养。后台 bash/interactive 作业属于发起它的会话，而 run 活在目标机或本机 supervisor 上；
 # 新会话开始时把属于自己的 run 重新登记成作业，已结束但没送达的直接结算。

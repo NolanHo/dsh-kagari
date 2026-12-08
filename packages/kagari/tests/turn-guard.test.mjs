@@ -412,3 +412,125 @@ test("turn-guard ignores unexecuted held admission jobs (native held flag and fa
   assert.equal(steered.length, 1, "a released job is guarded normally");
   assert.match(steered[0].content[0].text, /job-fallback-held/);
 });
+
+test("verification-first finish gate nudges once per unverified code-edit cycle and skips docs/verified/disabled", async () => {
+  const listeners = new Map();
+  const steered = [];
+  const warnings = [];
+  const makeAgent = (id, parentSession) => ({
+    id,
+    session: { header: parentSession ? { parentSession } : {} },
+    steer(message) {
+      steered.push({ agentId: id, message });
+    },
+  });
+  const ctx = {
+    on(event, fn) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(fn);
+      listeners.set(event, set);
+      return () => set.delete(fn);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    agents: { get: () => undefined },
+    subagents: { listDescendants: async () => [] },
+    logger: { warn: (msg) => warnings.push(msg) },
+  };
+  const emit = (event, ...args) => {
+    for (const fn of listeners.get(event) ?? []) fn(...args);
+  };
+  const stop = async (agent, turn) => {
+    for (const fn of listeners.get("agent/turn-stopping") ?? []) {
+      await fn({ agent, turn });
+    }
+  };
+
+  apply(ctx, { graceMs: 0, verifyEdits: true, verifyWorkers: false });
+  const lead = makeAgent("lead-verify");
+
+  // 1. Docs-only edit produces zero nudge.
+  emit(
+    "tools/result",
+    { name: "edit", arguments: { path: "README.md" }, agent: lead },
+    { isError: false },
+  );
+  await stop(lead, 1);
+  assert.equal(steered.length, 0);
+
+  // 2. Code edit followed only by read-only `git diff` + held bash still nudges ONCE.
+  emit(
+    "tools/result",
+    { name: "edit", arguments: { path: "src/app.ts" }, agent: lead },
+    { isError: false },
+  );
+  emit(
+    "tools/result",
+    { name: "bash", arguments: { command: "git diff --stat" }, agent: lead },
+    { isError: false, value: { exitCode: 0 } },
+  );
+  emit(
+    "tools/result",
+    { name: "bash", arguments: { command: "rm -rf dist" }, agent: lead },
+    { isError: false, value: { kind: "held" } },
+  );
+  await stop(lead, 2);
+  assert.equal(steered.length, 1);
+  assert.match(steered[0].message.content[0].text, /unverified code edit\(s\)/);
+  assert.match(steered[0].message.content[0].text, /src\/app\.ts/);
+
+  // 3. Second stop in the same turn does NOT loop.
+  await stop(lead, 2);
+  assert.equal(steered.length, 1);
+  assert.ok(warnings.some((w) => w.includes("unverified code edit(s) remain")));
+
+  // 4. Running a real verification command (`pnpm test`) clears the dirty edit flag.
+  emit(
+    "tools/result",
+    { name: "apply_patch", arguments: { patch: "*** Update File: src/util.py\n" }, agent: lead },
+    { isError: false },
+  );
+  emit(
+    "tools/result",
+    { name: "bash", arguments: { command: "pnpm test" }, agent: lead },
+    { isError: false, value: { exitCode: 0 } },
+  );
+  await stop(lead, 3);
+  assert.equal(steered.length, 1);
+
+  // 5. Running `lsp` also satisfies verification.
+  emit(
+    "tools/result",
+    { name: "write", arguments: { path: "src/new.ts" }, agent: lead },
+    { isError: false },
+  );
+  emit(
+    "tools/result",
+    { name: "lsp", arguments: { action: "diagnostics" }, agent: lead },
+    { isError: false },
+  );
+  await stop(lead, 4);
+  assert.equal(steered.length, 1);
+
+  // 6. When verifyWorkers is false, L2 workers are skipped.
+  const worker = makeAgent("worker-verify", "lead-verify");
+  emit(
+    "tools/result",
+    { name: "edit", arguments: { path: "src/worker.ts" }, agent: worker },
+    { isError: false },
+  );
+  await stop(worker, 1);
+  assert.equal(steered.length, 1);
+
+  // 7. Leaving running / disposal clears tracked state cleanly.
+  emit(
+    "tools/result",
+    { name: "edit", arguments: { path: "src/later.ts" }, agent: lead },
+    { isError: false },
+  );
+  emit("agent/status", { agent: lead, status: "idle" });
+  await stop(lead, 5);
+  assert.equal(steered.length, 1);
+});
