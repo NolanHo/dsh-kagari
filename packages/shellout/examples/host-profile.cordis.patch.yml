@@ -19,7 +19,7 @@
           mint-dev-2700x-worker-3:
             target: mint-dev-2700x-worker-3
             # Optional per-host overrides:
-            # root: /root/.dsh-shellout
+            # root: /var/lib/dsh-shellout
             # cwd: /root
             # env:
             #   PATH: /usr/local/bin:/usr/bin:/bin

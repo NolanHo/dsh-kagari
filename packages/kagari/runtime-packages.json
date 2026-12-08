@@ -39,7 +39,7 @@
       "plotting": ["d3", "vega", "vega-lite", "@resvg/resvg-js", "sharp"],
       "formats": [
         "papaparse",
-        "xlsx",
+        "exceljs",
         "js-yaml",
         "marked",
         "cheerio",

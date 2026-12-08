@@ -234,23 +234,22 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 pnpm install
 pnpm build
 
-# external 角色：链接本仓库里的子包；只用 internal 角色可跳过
-dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
-
-# 再装 kagari bundle
+# 安装 kagari 整合包（已内置 dsh-agentport、核心预设、工作区扩展与社区依赖）
 dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 ```
 
 > **安装、升级或换包都改变运行的代码，必须重启对应 profile 的 DSH 进程**；只刷新网页不够。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；用 `link:` 指向本地工作副本时不会，要单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.5`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。`0.4.5` 的 `engines.dsh` 已对齐 `0.2.2-rc.5`。
+> `dsh-kagari` 已通过 `package.json` 的 `dsh.bundle.patch` 打包并按序挂载 `dsh-agentport`（`patches/agentport.cordis.patch.yml` 排在 `cordis.patch.yml` 之前）以及全部核心、工作区与社区依赖；**不要**同时执行 `dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'`（否则会重复插入 `- id: agentport` 行）。仅在不安装 `dsh-kagari` 时才单独链接 `packages/agentport`。
+>
+> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.5`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。`0.4.5` 的 `engines.dsh` 已对齐 `0.2.2-rc.5`。
 
-- profile 的 `dsh.profile.bundles` 里 `dsh-agentport` 要排在 `dsh-kagari` 之前——先有 provider，external 角色才解析得到 backend。
+- `dsh-kagari` 的整合 patch 已自动将 `agentport` 挂载在 `kagari` 之前；若仅单独使用 `packages/agentport` 与其他 preset 组合，则需确保 `dsh-agentport` 排在消费它的 preset 之前。Headless 场景关闭可选 Web/记忆行及覆盖 `KAGARI_MEMORY_ENDPOINT` 的方式见 [`docs/getting-started.md`](../../docs/getting-started.md)。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
-- **预装科学计算与绘图运行时（推荐）**：执行一键脚本在 `$DSH_HOME/runtime/{python,node}` 安装科学计算、统计、中英文无乱码绘图、PDF/Office/图像与常见格式解析依赖，`kagari-bash` 会自动探测命中（优先级：`config.interpreters` > `KAGARI_PYTHON_BIN`/`KAGARI_NODE_BIN` > `$DSH_HOME/runtime/` > 系统默认）：
+- **预装科学计算与绘图运行时（推荐）**：执行跨平台脚本在 `$DSH_HOME/runtime/{python,node}` 安装科学计算、统计、中英文无乱码绘图、PDF/Office/图像与常见格式解析依赖，`kagari-bash` 会自动探测命中（优先级：`config.interpreters` > `KAGARI_PYTHON_BIN`/`KAGARI_NODE_BIN` > `$DSH_HOME/runtime/` > 系统默认；`packages/kagari/scripts/setup-runtime.sh` 保留为薄 POSIX 包装脚本）：
 
 ```sh
-bash packages/kagari/scripts/setup-runtime.sh --verify
+node packages/kagari/scripts/setup-runtime.mjs --verify
 ```
 
 - **部署侧覆盖（可选）**：`agent.cordis.yml` 本体保持可移植、不写死私有网关或本机路径；未配置默认模型时，`subagent` 自动继承父会话当前激活的 provider/model。如需在 profile 中叠加私有网关路由、角色默认 `cwd`、额外角色或自定义解释器，可在 profile 的 `cordis.patch.yml` 中配置 `- id: kagari`：
@@ -289,7 +288,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 
 ## 依赖方向
 
-- **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，kagari 通过 peer 关系使用它；两者发布与装载互不替代。
+- **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，可脱离 kagari 独立安装；同时 `dsh-kagari` 将其作为依赖打包并通过 `patches/agentport.cordis.patch.yml` 自动挂载，安装 `dsh-kagari` 时不要重复链接 `packages/agentport`。
 - **目标域与压缩引擎属于 better 插件族**：`dsh-better-goal`（域）与 `dsh-better-compact`（压缩）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.5` 已对齐 `0.2.2-rc.5`；它也拒绝在原生 goal 服务仍在时挂载（它直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
@@ -311,7 +310,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 
 只写实际跑过的命令与观察到的状态。
 
-- 根 `pnpm build`、`pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（全部工作区包，含 `dsh-kagari` 严格 TypeScript）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check` 与 `pnpm check:repo`（7/7 门禁）全量通过。
+- 根 `pnpm build`、`pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（全部工作区包，含 `dsh-kagari` 严格 TypeScript）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check` 与 `pnpm check:repo`（8/8 门禁）全量通过。
 - 调度宪法已合并为单一常驻段 `kagari:constitution`（原 `kagari:discipline` 已并入并移除），由 `tests/constitution.test.mjs` 与 `tests/preset.test.mjs` 守住。
 
 ## 开发

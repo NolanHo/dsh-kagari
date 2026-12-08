@@ -21,12 +21,14 @@ HOME_DIR="$R/home"
 PROFILE="$HOME_DIR/profiles/web"
 LOG="$R/instance.log"
 PIDFILE="$R/pid"
-REPO_HOME="${DSH_HUB_REPO_HOME:-/root/code/dsh-kagari}"
+PROD_HOME="${DSH_HOME:-$HOME/.dsh}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_HOME="${DSH_HUB_REPO_HOME:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 HUB_PKG="$REPO_HOME/packages/hub/host"
-APP_ROOT="${DSH_APP_ROOT:-/root/dsh-web/app}"
+APP_ROOT="${DSH_APP_ROOT:-${DSH_APP:-}}"
 PORT="${DSH_HUB_PORT:-3097}"
-PROD_SESSIONS="${PROD_SESSIONS_ROOT:-/root/.dsh/sessions-jsonl}"
-SOURCE_NODE_MODULES="${SOURCE_PROFILE_NODE_MODULES:-/root/.dsh/profiles/web/node_modules}"
+PROD_SESSIONS="${PROD_SESSIONS_ROOT:-$PROD_HOME/sessions-jsonl}"
+SOURCE_NODE_MODULES="${SOURCE_PROFILE_NODE_MODULES:-$PROD_HOME/profiles/web/node_modules}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { printf 'verify-isolated: %s\n' "$*" >&2; exit 1; }
@@ -87,7 +89,7 @@ cmd_prepare() {
   fi
   # Minimal bundle set: base (session persistence derives from DSH_HOME) plus
   # the web shell, plus this package. No production plugin rows ride along, so
-  # no absolute /root/.dsh path can leak in.
+  # no absolute production DSH_HOME path can leak in.
   python3 - "$PROFILE/package.json" <<'PY'
 import json, sys
 path = sys.argv[1]

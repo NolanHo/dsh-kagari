@@ -17,11 +17,12 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
-const DSH_HOME = process.env.DSH_HOME ?? "/root/.dsh";
+const DSH_HOME = process.env.DSH_HOME ?? join(homedir(), ".dsh");
 const PROFILE = join(DSH_HOME, "profiles/web");
-const APP = process.env.DSH_APP ?? "/root/dsh-web/app";
+const APP = process.env.DSH_APP ?? "";
 const CORPUS = join(DSH_HOME, "sessions-jsonl");
 const INDEX = join(DSH_HOME, "session-index.next.sqlite");
 
@@ -146,7 +147,7 @@ else {
 // deployment carried a hand patch; 0.4.5 declares it at module scope, which is
 // what upstream wants. Accept either form, and stop pointing at the retired
 // patch script.
-const BTG = "/root/.dsh/profiles/web/node_modules/dsh-better-goal/src/index.js";
+const BTG = join(PROFILE, "node_modules/dsh-better-goal/src/index.js");
 if (existsSync(BTG)) {
   const body = readFileSync(BTG, "utf8");
   const declaresInject = /export const inject = \[[^\]]*'systemPrompt'/.test(body);
@@ -161,23 +162,29 @@ if (existsSync(BTG)) {
 
 // 4. The deployed build matches its clone and the published branch (skipped by --static).
 if (!STATIC) {
-  const appHead = run("git", ["rev-parse", "--short=10", "HEAD"], APP);
-  const appBranchHead = run("git", ["rev-parse", "--short=10", "origin/master"], APP);
-  const launched = existsSync("/root/dsh-web/process-launched")
-    ? readFileSync("/root/dsh-web/process-launched", "utf8").trim()
-    : "";
-  if (appHead === "") fail("deploy", `cannot read HEAD of ${APP}`);
-  else if (launched !== "" && launched !== appHead) {
-    // process-launched records `<short-sha> <epoch>`; compare the hash, not the whole line.
-    const launchedSha = launched.split(" ")[0];
-    const same =
-      launchedSha !== "" && (appHead.startsWith(launchedSha) || launchedSha.startsWith(appHead));
-    if (!same)
-      warn("deploy", `process-launched=${launched} but app HEAD=${appHead} (a restart is pending)`);
-    else ok("deploy", `app HEAD=${appHead}, process-launched=${launched}`);
-  } else if (appBranchHead !== "" && appHead !== appBranchHead)
-    warn("deploy", `app HEAD=${appHead} differs from origin/master=${appBranchHead}`);
-  else ok("deploy", `app HEAD=${appHead}, process-launched=${launched || "unknown"}`);
+  if (APP === "") {
+    warn("deploy", "DSH_APP not set; skipping deployed app HEAD check");
+  } else {
+    const appHead = run("git", ["rev-parse", "--short=10", "HEAD"], APP);
+    const appBranchHead = run("git", ["rev-parse", "--short=10", "origin/master"], APP);
+    const launchedPath = process.env.DSH_LAUNCHED_FILE ?? join(APP, "..", "process-launched");
+    const launched = existsSync(launchedPath) ? readFileSync(launchedPath, "utf8").trim() : "";
+    if (appHead === "") fail("deploy", `cannot read HEAD of ${APP}`);
+    else if (launched !== "" && launched !== appHead) {
+      // process-launched records `<short-sha> <epoch>`; compare the hash, not the whole line.
+      const launchedSha = launched.split(" ")[0];
+      const same =
+        launchedSha !== "" && (appHead.startsWith(launchedSha) || launchedSha.startsWith(appHead));
+      if (!same)
+        warn(
+          "deploy",
+          `process-launched=${launched} but app HEAD=${appHead} (a restart is pending)`,
+        );
+      else ok("deploy", `app HEAD=${appHead}, process-launched=${launched}`);
+    } else if (appBranchHead !== "" && appHead !== appBranchHead)
+      warn("deploy", `app HEAD=${appHead} differs from origin/master=${appBranchHead}`);
+    else ok("deploy", `app HEAD=${appHead}, process-launched=${launched || "unknown"}`);
+  }
 }
 
 // 5. The derived index must not be wildly behind the corpus.

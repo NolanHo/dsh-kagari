@@ -64,6 +64,7 @@ const LEAK_PATTERNS = [
   { label: "private domain", re: /\bapeiria\.cn\b/i },
   { label: "personal host alias", re: /\b(?:nolan-mac|nolan-debian|nolan-lab)\b/i },
   { label: "personal machine path", re: /\/data\/user\/nolanho\b/ },
+  { label: "hardcoded host DSH path", re: /\/root\/(?:\.dsh\b|dsh-web\b)/ },
   {
     label: "API key / token prefix",
     re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,

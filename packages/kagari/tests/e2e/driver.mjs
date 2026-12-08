@@ -10,12 +10,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
 // playwright-core comes from the deployment profile rather than this workspace:
 // the harness verifies that deployment and is not a package dependency.
 const require = createRequire(
-  process.env.DSH_PLAYWRIGHT_REQUIRE ?? "/root/.dsh/profiles/web/package.json",
+  process.env.DSH_PLAYWRIGHT_REQUIRE ??
+    join(process.env.DSH_HOME ?? join(homedir(), ".dsh"), "profiles/web/package.json"),
 );
 const { chromium } = require("playwright-core");
 

@@ -84,7 +84,7 @@
         - id: kagari-memory
           name: dsh-kagari-memory
           config:
-            endpoint: http://127.0.0.1:39090
+            endpoint: !!js process.env.KAGARI_MEMORY_ENDPOINT || 'http://127.0.0.1:39090'
             timeoutMs: 8000
             writeEnabled: true
             registerSearchTool: true

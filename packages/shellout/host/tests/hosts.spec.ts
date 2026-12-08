@@ -18,7 +18,7 @@ import { resolveConfig } from "../src/dsh/provider.ts";
 const hosts: Hosts = {
   "gpu-a": {
     target: "root@gpu-a.example",
-    root: "/root/.dsh-shellout",
+    root: "/var/lib/dsh-shellout",
     cwd: "/workspace",
   },
   "gpu-b": { target: "root@gpu-b.example" },

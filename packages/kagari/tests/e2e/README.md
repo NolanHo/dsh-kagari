@@ -64,8 +64,8 @@ ten minutes for a notice. Point the host at it with
 
 ## Requirements
 
-- a built DSH checkout (`DSH_APP`, default `/root/dsh-web/app`)
-- a source profile to copy (`DSH_SRC_PROFILE`, default `/root/.dsh/profiles/web`)
+- a built DSH checkout (`DSH_APP`, required)
+- a source profile to copy (`DSH_SRC_PROFILE`, default `${DSH_HOME:-$HOME/.dsh}/profiles/web`)
 - the provider credentials the profile needs (`~/.dsh/.credentials.yaml` is
   copied into the isolated home with mode 0600 and never printed)
 - a local Chrome (`DSH_CHROME`, default `/usr/bin/google-chrome`) and

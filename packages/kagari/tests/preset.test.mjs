@@ -476,3 +476,44 @@ test("the PTC variant is the same preset with the executor swapped", async () =>
   for (const id of shared) assert.ok(ids(variant.plugins).includes(id), `${id} survives`);
   assert.ok(!ids(base.plugins).includes("tool-executor-ptc"), "the base preset stays native");
 });
+
+test("applyDeploymentConfig recurses into cordis:group rows, forwards all configurable plugins, and survives PTC variant merging", async () => {
+  const { loadPresets } = await import("../lib/preset.js");
+  const [base, variant] = loadPresets({
+    jobs: { maxConsecutiveWakes: 4 },
+    watchdog: { job: { quietMs: 90_000 }, stalled: { streamStallMs: 120_000 } },
+    admission: { heldTtlMs: 300_000 },
+    toolGate: { maxActivatePerCall: 8 },
+    microCompact: { keepRecentTurns: 5, idleMicroCompactMs: 600_000 },
+    webSearch: { maxResults: 5 },
+    codeStructure: { exploreHintThreshold: 0 },
+    plan: { codexPrimaryModel: "custom-codex" },
+    plugins: { "kagari-turn-guard": { graceMs: 5000 } },
+  });
+
+  const findRow = (rows, id) => {
+    for (const row of rows) {
+      if (row.id === id) return row;
+      if (Array.isArray(row.config)) {
+        const nested = findRow(row.config, id);
+        if (nested !== undefined) return nested;
+      }
+    }
+    return undefined;
+  };
+
+  for (const preset of [base, variant]) {
+    assert.equal(findRow(preset.plugins, "kagari-jobs").config.maxConsecutiveWakes, 4);
+    assert.equal(findRow(preset.plugins, "kagari-watchdog").config.job.quietMs, 90_000);
+    assert.equal(findRow(preset.plugins, "kagari-watchdog").config.job.deadlineMs, 600_000);
+    assert.equal(findRow(preset.plugins, "kagari-watchdog").config.stalled.streamStallMs, 120_000);
+    assert.equal(findRow(preset.plugins, "kagari-admission").config.heldTtlMs, 300_000);
+    assert.equal(findRow(preset.plugins, "kagari-tool-gate").config.maxActivatePerCall, 8);
+    assert.equal(findRow(preset.plugins, "tool-result-pruner").config.keepRecentTurns, 5);
+    assert.equal(findRow(preset.plugins, "tool-result-pruner").config.idleMicroCompactMs, 600_000);
+    assert.equal(findRow(preset.plugins, "kagari-web-search").config.maxResults, 5);
+    assert.equal(findRow(preset.plugins, "kagari-code-structure").config.exploreHintThreshold, 0);
+    assert.equal(findRow(preset.plugins, "kagari-plan").config.codexPrimaryModel, "custom-codex");
+    assert.equal(findRow(preset.plugins, "kagari-turn-guard").config.graceMs, 5000);
+  }
+});

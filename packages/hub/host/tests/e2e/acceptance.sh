@@ -88,7 +88,8 @@ wait_http() {
 say "== dsh-hub acceptance on $BASE (isolated instance) =="
 
 # --- A11 (precondition): only the production process holds the production root
-PROD_HOLDERS="$(for p in /proc/[0-9]*; do ls -la "$p/fd" 2>/dev/null | grep -q '/root/.dsh/sessions-jsonl/' && printf '%s ' "${p#/proc/}"; done)"
+PROD_SESSIONS_DIR="${PROD_SESSIONS_ROOT:-${DSH_HOME:-$HOME/.dsh}/sessions-jsonl}"
+PROD_HOLDERS="$(for p in /proc/[0-9]*; do ls -la "$p/fd" 2>/dev/null | grep -q "$PROD_SESSIONS_DIR/" && printf '%s ' "${p#/proc/}"; done)"
 if [ -z "$PROD_PID" ] || [ "$(printf '%s' "$PROD_HOLDERS" | tr -d ' ')" = "$PROD_PID" ]; then
   ok "A11a isolation before the run (holders: ${PROD_HOLDERS:-none})"
 else
@@ -256,7 +257,7 @@ fi
 
 # --- A11 after the run
 down
-PROD_HOLDERS_AFTER="$(for p in /proc/[0-9]*; do ls -la "$p/fd" 2>/dev/null | grep -q '/root/.dsh/sessions-jsonl/' && printf '%s ' "${p#/proc/}"; done)"
+PROD_HOLDERS_AFTER="$(for p in /proc/[0-9]*; do ls -la "$p/fd" 2>/dev/null | grep -q "$PROD_SESSIONS_DIR/" && printf '%s ' "${p#/proc/}"; done)"
 if [ -z "$PROD_PID" ] || [ "$(printf '%s' "$PROD_HOLDERS_AFTER" | tr -d ' ')" = "$PROD_PID" ]; then
   ok "A11b isolation after the run (holders: ${PROD_HOLDERS_AFTER:-none})"
 else

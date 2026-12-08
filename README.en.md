@@ -26,12 +26,13 @@ Build all TypeScript packages into their local `lib/` directories before linking
 pnpm install
 pnpm build
 
-# Link the KAGARI umbrella bundle
+# Link the KAGARI umbrella bundle (already bundles dsh-agentport + core/workspace/community deps)
 dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
-
-# Optional: link AgentPort for external harnesses (Codex / OMP)
-dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
 ```
+
+`dsh-kagari` already bundles `dsh-agentport` (mounted before `kagari` via `packages/kagari/patches/agentport.cordis.patch.yml`) together with all core, workspace, and community dependencies. Do **not** also run `dsh plugin add 'link:<repo>/packages/agentport'` alongside `packages/kagari` (that inserts a duplicate `- id: agentport` row); only link `packages/agentport` standalone when you are not installing `dsh-kagari`.
+
+Opt-in capability packages such as `packages/shellout/host` (`dsh-shellout`) and `packages/session/optimize` (`dsh-session-optimize`) are not `dsh.bundle`s — install them into your profile and activate them via `cordis.patch.yml` (see [`docs/getting-started.md`](docs/getting-started.md), which also covers headless row disabling and `KAGARI_MEMORY_ENDPOINT`). To provision the pre-installed Python/Node scientific runtime, run `node packages/kagari/scripts/setup-runtime.mjs --verify` (`packages/kagari/scripts/setup-runtime.sh` remains as a thin POSIX wrapper).
 
 Select `kagari` as the default preset in your profile's `cordis.patch.yml`:
 
