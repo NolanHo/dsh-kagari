@@ -313,9 +313,96 @@ describe("searchRecall", () => {
   });
 
   it("reports truncation when ranked candidates were left unexpanded", async () => {
-    const docs = [1, 2, 3, 4].map((index) => userDoc(index, `text ${index}`, `s-${index}`));
+    const docs = Array.from({ length: 13 }, (_, index) =>
+      userDoc(index + 1, `text ${index + 1}`, `s-${index + 1}`),
+    );
     const result = await searchRecall(makeEngine(docs), { query: "text", scope: "all", limit: 10 });
+    expect(result.hits).toHaveLength(10);
     expect(result.truncated).toBe(true);
+  });
+
+  it("verifies multi-word queries with non-adjacent tokens and frames the matched terms", async () => {
+    const prefix = "a".repeat(600);
+    const suffix = "z".repeat(600);
+    const body = `${prefix} the connection pool hit an idle timeout after 30s ${suffix}`;
+    const search = makeEngine([assistantDoc(5, body, "s-1")]);
+
+    const result = await searchRecall(search, {
+      query: "Connection timeout",
+      scope: "session",
+      session: "s-1",
+    });
+    expect(result.unprojectable).toBe(0);
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]?.text.toLowerCase()).toContain("connection");
+    expect(result.hits[0]?.text.toLowerCase()).toContain("timeout");
+  });
+
+  it("preserves quoted phrases and drops hits missing any required token", async () => {
+    const search = makeEngine([
+      assistantDoc(1, "the pool had a timeout and a separate leak", "s-1"),
+      assistantDoc(2, "the pool leak caused a timeout", "s-1"),
+      assistantDoc(3, "checking the pool leak only", "s-1"),
+    ]);
+
+    const result = await searchRecall(search, {
+      query: '"pool leak" timeout',
+      scope: "session",
+      session: "s-1",
+    });
+    expect(result.hits.map((hit) => hit.seq)).toEqual([2]);
+    expect(result.unprojectable).toBe(2);
+  });
+
+  it("anchors the excerpt on the densest cluster of matching tokens", async () => {
+    const filler = "x".repeat(950);
+    const text = `pool mentioned early ${filler} later the pool hit a timeout here`;
+    const search = makeEngine([userDoc(3, text, "s-1")]);
+
+    const result = await searchRecall(search, {
+      query: "pool timeout",
+      scope: "session",
+      session: "s-1",
+    });
+    expect(result.hits).toHaveLength(1);
+    expect(result.hits[0]?.text).toContain("pool hit a timeout");
+  });
+
+  it("backfills verified hits from later ranked sessions when earlier ones are unprojectable", async () => {
+    const docs = [
+      userDoc(1, "instructions injected one", "s-1", { sourceKind: "context" }),
+      userDoc(2, "instructions injected two", "s-2", { sourceKind: "context" }),
+      userDoc(3, "instructions injected three", "s-3", { sourceKind: "context" }),
+      userDoc(4, "instructions typed in session four", "s-4"),
+      userDoc(5, "instructions typed in session five", "s-5"),
+    ];
+    const result = await searchRecall(makeEngine(docs), {
+      query: "instructions",
+      scope: "all",
+      limit: 2,
+    });
+    expect(result.hits.map((hit) => hit.sessionId)).toEqual(["s-4", "s-5"]);
+    expect(result.unprojectable).toBe(3);
+    expect(result.truncated).toBe(true);
+  });
+
+  it("caps session scanning while backfilling when many sessions are unprojectable", async () => {
+    const docs = [
+      ...Array.from({ length: 13 }, (_, index) =>
+        userDoc(index + 1, "instructions injected", `s-${index + 1}`, { sourceKind: "context" }),
+      ),
+      userDoc(14, "instructions real human text", "s-14"),
+    ];
+    const engine = makeEngine(docs);
+    const result = await searchRecall(engine, {
+      query: "instructions",
+      scope: "all",
+      limit: 2,
+    });
+    expect(result.hits).toEqual([]);
+    expect(result.unprojectable).toBe(12);
+    expect(result.truncated).toBe(true);
+    expect((engine.searchEvents as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(12);
   });
 
   it("reports truncation when an expanded session had more event pages", async () => {

@@ -633,3 +633,55 @@ test("tool-gate supports 0.2.3 getAll() tool listing and enter_worktree/exit_wor
   assert.equal(denied.has("enter_worktree"), false);
   assert.equal(denied.has("exit_worktree"), false);
 });
+
+test("tool_search hides from mnemon-managed review subagents and sidecar:inspector mirrors parent L0 gate for KV-Cache parity", async () => {
+  const { markReviewChild, clearReviewChild } =
+    await import("../lib/plugins/lib/review-children.js");
+  const agentsMap = new Map();
+  const h = makeHarness({
+    globalTools: ["read", "team_task_list", "session_recall", "exa_search"],
+    teamEnabled: true,
+  });
+  h.ctx.agents = {
+    get: (id) => agentsMap.get(id),
+    list: () => agentsMap.values(),
+  };
+
+  applyToolGate(h.ctx);
+  const searchEntry = h.registered.get("tool_search");
+  assert.equal(typeof searchEntry.options?.when, "function");
+
+  // 1. Mnemon-managed agent must NOT see `tool_search`.
+  const mnemonAgent = {
+    id: "mnemon-review-1",
+    session: { header: { id: "mnemon-review-1", origin: "mnemon" } },
+  };
+  assert.equal(searchEntry.options.when({ agent: mnemonAgent }), false);
+
+  // 2. Root L0 activates team_task_list (auto) and session_recall (via tool_search).
+  const root = h.makeAgent("root-kv", { id: "root-kv" });
+  agentsMap.set("root-kv", root.agent);
+  await h.emit("agent/created", { agent: root.agent, source: "user" });
+  await searchEntry.def.execute({ query: "recall" }, { agent: root.agent });
+  assert.equal(searchEntry.options.when({ agent: root.agent }), true);
+  assert.equal(root.denied.has("team_task_list"), false);
+  assert.equal(root.denied.has("session_recall"), false);
+  assert.equal(root.denied.has("exa_search"), true);
+
+  // 3. Inspector Sidecar forked from root-kv inherits the exact same visible/denied tool set.
+  markReviewChild("inspector-1", "pause");
+  try {
+    const inspector = h.makeAgent("inspector-1", {
+      id: "inspector-1",
+      origin: "subagent",
+      parentSession: "root-kv",
+    });
+    agentsMap.set("inspector-1", inspector.agent);
+    await h.emit("agent/created", { agent: inspector.agent, source: "subagent" });
+    assert.equal(inspector.denied.has("team_task_list"), false);
+    assert.equal(inspector.denied.has("session_recall"), false);
+    assert.equal(inspector.denied.has("exa_search"), true);
+  } finally {
+    clearReviewChild("inspector-1");
+  }
+});

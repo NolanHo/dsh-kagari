@@ -5,6 +5,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts } from "../attachments.ts";
+import { AgentPortError } from "../error.ts";
 import { EventQueue } from "../event-queue.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
 import type {
@@ -15,12 +16,18 @@ import type {
   ProviderRuntimeOptions,
 } from "../types.ts";
 
+const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
+
 interface LiveOmp {
   readonly process: ManagedProcess;
   readonly lines: Interface;
-  readonly sessionFile: string;
+  sessionFile: string;
   readonly cwd: string;
+  readonly permission: "allow" | "reject";
+  readonly pending: Map<string, PendingRequest>;
   readonly listeners: Set<(frame: Frame) => void>;
+  exited?: Error;
   sink?: OmpSink;
 }
 
@@ -46,9 +53,7 @@ export class OmpAdapter implements ExternalAdapter {
   readonly label = "OMP";
   readonly #ctx: Context;
   readonly #live = new Map<string, LiveOmp>();
-  readonly #pending = new Map<string, PendingRequest>();
   #nextId = 0;
-  #permission: "allow" | "reject" = "reject";
 
   constructor(ctx: Context) {
     this.#ctx = ctx;
@@ -58,14 +63,19 @@ export class OmpAdapter implements ExternalAdapter {
     return await executableExists(options.command);
   }
 
+  isAlive(session: ExternalSession): boolean {
+    const live = this.#live.get(session.remoteId);
+    return live !== undefined && live.exited === undefined;
+  }
+
   async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
-    this.#permission = readPermission(options.permissionMode);
     const live = await this.#launch(options, cwd, []);
     const state = await this.#request(
       live,
       { type: "get_state" },
-      options.timeoutMs ?? 600_000,
+      readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
     ).catch(async (error: unknown) => {
+      live.lines.close();
       await disposeManaged(live.process).catch(() => undefined);
       throw error;
     });
@@ -77,10 +87,12 @@ export class OmpAdapter implements ExternalAdapter {
           ? data.sessionId
           : undefined;
     if (sessionFile === undefined) {
+      live.lines.close();
       await disposeManaged(live.process);
       throw new Error("agentport/omp: get_state returned no session identity");
     }
-    this.#live.set(sessionFile, { ...live, sessionFile, cwd });
+    live.sessionFile = sessionFile;
+    this.#live.set(sessionFile, live);
     return { remoteId: sessionFile, cwd };
   }
 
@@ -89,9 +101,9 @@ export class OmpAdapter implements ExternalAdapter {
     remoteId: string,
     cwd: string,
   ): Promise<ExternalSession> {
-    this.#permission = readPermission(options.permissionMode);
     const live = await this.#launch(options, cwd, ["--resume", remoteId]);
-    this.#live.set(remoteId, { ...live, sessionFile: remoteId, cwd });
+    live.sessionFile = remoteId;
+    this.#live.set(remoteId, live);
     return { remoteId, cwd };
   }
 
@@ -105,12 +117,22 @@ export class OmpAdapter implements ExternalAdapter {
     if (live === undefined) {
       throw new Error(`agentport/omp: session "${session.remoteId}" is not live`);
     }
+    if (live.exited !== undefined) throw live.exited;
+    if (signal.aborted) return;
+    const resolved = await resolvePromptParts(this.#ctx, content, signal);
+    const promptInput = await ompPromptInput(resolved);
+    if (signal.aborted) {
+      await promptInput.cleanup();
+      return;
+    }
+    if (live.exited !== undefined) {
+      await promptInput.cleanup();
+      throw live.exited;
+    }
     const promptId = `prompt-${++this.#nextId}`;
     const queue = new EventQueue();
     const sink: OmpSink = { promptId, queue };
     live.sink = sink;
-    const resolved = await resolvePromptParts(this.#ctx, content, signal);
-    const promptInput = await ompPromptInput(resolved);
     const onAbort = (): void => {
       this.#write(live, { type: "abort" });
       queue.end();
@@ -160,16 +182,15 @@ export class OmpAdapter implements ExternalAdapter {
     if (live === undefined) return;
     this.#live.delete(session.remoteId);
     live.sink?.queue.end();
+    const error = new Error(`agentport/omp: session "${session.remoteId}" disposed`);
+    for (const pending of live.pending.values()) pending.reject(error);
+    live.pending.clear();
     this.#write(live, { type: "abort" });
     live.lines.close();
     await disposeManaged(live.process);
   }
 
-  async #launch(
-    options: ProviderRuntimeOptions,
-    cwd: string,
-    extra: string[],
-  ): Promise<Omit<LiveOmp, "sessionFile">> {
+  async #launch(options: ProviderRuntimeOptions, cwd: string, extra: string[]): Promise<LiveOmp> {
     const managed = spawnManaged(
       this.#ctx,
       [options.command, ...options.args, ...ompHarnessArgs(options), ...extra],
@@ -177,9 +198,17 @@ export class OmpAdapter implements ExternalAdapter {
       options.env,
       options.disposeGraceMs,
     );
+    managed.stdin.on("error", () => undefined);
     const lines = createInterface({ input: managed.stdout, crlfDelay: Infinity });
-    const listeners = new Set<(frame: Frame) => void>();
-    const live: Omit<LiveOmp, "sessionFile"> = { process: managed, lines, cwd, listeners };
+    const live: LiveOmp = {
+      process: managed,
+      lines,
+      sessionFile: "",
+      cwd,
+      permission: readPermission(options.permissionMode),
+      pending: new Map(),
+      listeners: new Set(),
+    };
     const ready = Promise.withResolvers<void>();
     lines.on("line", (line) => {
       let frame: Frame;
@@ -190,6 +219,13 @@ export class OmpAdapter implements ExternalAdapter {
       }
       this.#accept(frame, ready, live);
     });
+    const onExit = (error: Error): void => {
+      live.exited = error;
+      ready.reject(error);
+      for (const pending of live.pending.values()) pending.reject(error);
+      live.pending.clear();
+      live.sink?.queue.fail(error);
+    };
     managed.handle.done.then(
       async (outcome) => {
         const detail = await managed.stderrTail().catch(() => "");
@@ -197,33 +233,40 @@ export class OmpAdapter implements ExternalAdapter {
           `agentport/omp: child exited (code ${outcome.exitCode ?? "null"}, signal ${outcome.signal ?? "null"})` +
             (detail === "" ? "" : `: ${detail}`),
         );
-        ready.reject(error);
-        for (const pending of this.#pending.values()) pending.reject(error);
-        this.#pending.clear();
-        live.sink?.queue.fail(error);
+        onExit(error);
       },
       (error: unknown) => {
         const reason = error instanceof Error ? error : new Error(String(error));
-        ready.reject(reason);
-        for (const pending of this.#pending.values()) pending.reject(reason);
-        this.#pending.clear();
-        live.sink?.queue.fail(error);
+        onExit(reason);
       },
     );
+    const startupTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_STARTUP_TIMEOUT_MS);
+    const startupTimer = setTimeout(() => {
+      ready.reject(
+        new AgentPortError(
+          "AGENTPORT_STARTUP_TIMEOUT",
+          `agentport/omp: child did not emit ready within ${startupTimeoutMs}ms`,
+          {
+            stage: "ready",
+            adapter: this.id,
+            details: { cwd, timeoutMs: startupTimeoutMs },
+          },
+        ),
+      );
+    }, startupTimeoutMs);
     try {
       await ready.promise;
     } catch (error) {
-      await disposeManaged(managed);
+      lines.close();
+      await disposeManaged(managed).catch(() => undefined);
       throw error;
+    } finally {
+      clearTimeout(startupTimer);
     }
     return live;
   }
 
-  #accept(
-    frame: Frame,
-    ready: PromiseWithResolvers<void>,
-    live: Omit<LiveOmp, "sessionFile">,
-  ): void {
+  #accept(frame: Frame, ready: PromiseWithResolvers<void>, live: LiveOmp): void {
     const type = readString(frame, "type");
     if (type === "ready") {
       ready.resolve();
@@ -232,9 +275,9 @@ export class OmpAdapter implements ExternalAdapter {
     if (type === "response") {
       const id = readString(frame, "id");
       if (id === undefined) return;
-      const pending = this.#pending.get(id);
+      const pending = live.pending.get(id);
       if (pending === undefined) return;
-      this.#pending.delete(id);
+      live.pending.delete(id);
       pending.resolve(frame);
       return;
     }
@@ -336,7 +379,7 @@ export class OmpAdapter implements ExternalAdapter {
     }
   }
 
-  async #handleUiRequest(frame: Frame, live: Omit<LiveOmp, "sessionFile">): Promise<void> {
+  async #handleUiRequest(frame: Frame, live: LiveOmp): Promise<void> {
     const id = readString(frame, "id");
     if (id === undefined) return;
     const method = readString(frame, "method");
@@ -344,7 +387,7 @@ export class OmpAdapter implements ExternalAdapter {
       this.#respondUi(live, {
         type: "extension_ui_response",
         id,
-        confirmed: this.#permission === "allow",
+        confirmed: live.permission === "allow",
       });
       return;
     }
@@ -352,7 +395,7 @@ export class OmpAdapter implements ExternalAdapter {
       const options = Array.isArray(frame.options)
         ? frame.options.filter((value): value is string => typeof value === "string")
         : [];
-      const allow = this.#permission === "allow";
+      const allow = live.permission === "allow";
       const choice = options.find((option) =>
         allow ? /approve|allow|yes/i.test(option) : /deny|reject|no/i.test(option),
       );
@@ -372,25 +415,26 @@ export class OmpAdapter implements ExternalAdapter {
     }
   }
 
-  #respondUi(live: Omit<LiveOmp, "sessionFile">, frame: Frame): void {
+  #respondUi(live: LiveOmp, frame: Frame): void {
     this.#write(live, frame);
   }
 
-  #request(live: Omit<LiveOmp, "sessionFile">, command: Frame, timeoutMs?: number): Promise<Frame> {
+  #request(live: LiveOmp, command: Frame, timeoutMs?: number): Promise<Frame> {
+    if (live.exited !== undefined) return Promise.reject(live.exited);
     const id = readString(command, "id") ?? `req-${++this.#nextId}`;
     const { promise, resolve, reject } = Promise.withResolvers<Frame>();
     const timer =
       timeoutMs === undefined
         ? undefined
         : setTimeout(() => {
-            const pending = this.#pending.get(id);
+            const pending = live.pending.get(id);
             if (pending === undefined) return;
-            this.#pending.delete(id);
+            live.pending.delete(id);
             pending.reject(
               new Error(`agentport/omp: request "${id}" timed out after ${timeoutMs}ms`),
             );
           }, timeoutMs);
-    this.#pending.set(id, {
+    live.pending.set(id, {
       resolve: (frame) => {
         if (timer !== undefined) clearTimeout(timer);
         resolve(frame);
@@ -404,7 +448,8 @@ export class OmpAdapter implements ExternalAdapter {
     return promise;
   }
 
-  #write(live: Omit<LiveOmp, "sessionFile">, frame: Frame): void {
+  #write(live: LiveOmp, frame: Frame): void {
+    if (live.process.stdin.destroyed || live.process.stdin.writableEnded) return;
     live.process.stdin.write(`${JSON.stringify(frame)}\n`);
   }
 }
@@ -490,6 +535,10 @@ function isObject(value: unknown): value is Frame {
 
 function readPermission(value: string | undefined): "allow" | "reject" {
   return value === "allow" || value === "approve-for-me" ? "allow" : "reject";
+}
+
+function readTimeout(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
 async function executableExists(command: string): Promise<boolean> {

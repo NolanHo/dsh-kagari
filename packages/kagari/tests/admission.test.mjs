@@ -459,3 +459,151 @@ test("evicts sawHeldAgent entry when an agent is disposed", async () => {
   h.handlers.get("agent/disposed")({ agent });
   assert.equal(when({ agent }), false);
 });
+
+test("held job_bypass preserves workdir and dispatches remote host via shelloutHosts instead of running locally", async () => {
+  const localResolves = [];
+  const localExecutes = [];
+  const remoteStarts = [];
+  const handlers = new Map();
+  const tools = new Map();
+  const hooksByJob = new Map();
+
+  const shelloutHosts = {
+    async startOn(host, payload, opts) {
+      remoteStarts.push({ host, payload, opts });
+    },
+    async readRun({ stream }) {
+      return {
+        stream,
+        dataBase64: Buffer.from(stream === "stdout" ? "remote ok\n" : "").toString("base64"),
+        nextOffset: stream === "stdout" ? 10 : 0,
+        settled: true,
+        exitCode: 0,
+      };
+    },
+    killRun() {},
+  };
+
+  let jobCounter = 0;
+  const jobs = {
+    supportsHeldJobs: true,
+    wait: () => new Promise(() => {}),
+    start(spec) {
+      jobCounter += 1;
+      const id = `bash-held-${jobCounter}`;
+      hooksByJob.set(id, spec.run({ id }));
+      return id;
+    },
+    release(id) {
+      hooksByJob.get(id)?.start?.();
+      return "released";
+    },
+  };
+
+  apply({
+    tools: {
+      supportsHeldDecision: true,
+      register(def) {
+        tools.set(def.name, def);
+      },
+    },
+    provide() {},
+    on(name, fn) {
+      handlers.set(name, fn);
+      return () => handlers.delete(name);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    jobs,
+    get(name) {
+      if (name === "jobs") return jobs;
+      if (name === "shelloutHosts") return shelloutHosts;
+      return undefined;
+    },
+    workingDirectory: { ensure: async () => "/controller-root" },
+    shellEnv: { collect: () => ({}) },
+    shell: {
+      resolve(req) {
+        localResolves.push(req);
+        return { ...req };
+      },
+      async execute(spec) {
+        localExecutes.push(spec);
+        return {
+          done: Promise.resolve(),
+          status: "completed",
+          exitCode: 0,
+          signal: null,
+          observed: {
+            stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+            stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          },
+          kill() {},
+        };
+      },
+    },
+  });
+
+  // 1. Local held command with relative workdir preserves resolved workdir.
+  const localDecision = await handlers.get("tools/pre-execute")(
+    {
+      name: "bash",
+      arguments: { command: "rm -rf build", workdir: "sub/pkg" },
+      agent,
+      callId: "c-local",
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(localDecision.kind, "held");
+  assert.match(localDecision.content[0].text, /workdir=\/controller-root\/sub\/pkg/);
+  await tools.get("job_bypass").execute(
+    {
+      job_id: "bash-held-1",
+      reason: "cleaning stale local subpackage build artifacts before rebuild",
+    },
+    { agent },
+  );
+  await hooksByJob.get("bash-held-1").done;
+  assert.equal(localResolves.length, 1);
+  assert.equal(localResolves[0].workdir, "/controller-root/sub/pkg");
+  assert.equal(localExecutes.length, 1);
+
+  // 2. Remote held command dispatches via shelloutHosts.startOn and NEVER calls local shell.execute.
+  const remoteDecision = await handlers.get("tools/pre-execute")(
+    {
+      name: "bash",
+      arguments: { host: "gpu-01", workdir: "/tmp/exp", command: "rm -rf build" },
+      agent,
+      callId: "c-remote",
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(remoteDecision.kind, "held");
+  assert.match(remoteDecision.content[0].text, /host=gpu-01/);
+  assert.match(remoteDecision.content[0].text, /workdir=\/tmp\/exp/);
+  await tools.get("job_bypass").execute(
+    {
+      job_id: "bash-held-2",
+      reason: "cleaning stale build directory on remote gpu-01 before fresh training run",
+    },
+    { agent },
+  );
+  const outcome = await hooksByJob.get("bash-held-2").done;
+  assert.equal(outcome.status, "completed");
+  assert.equal(localExecutes.length, 1);
+  assert.equal(remoteStarts.length, 1);
+  assert.equal(remoteStarts[0].host, "gpu-01");
+  assert.equal(remoteStarts[0].payload.cwd, "/tmp/exp");
+  assert.equal(remoteStarts[0].payload.command, "rm -rf build");
+});
+
+test("kagariAdmission.judge respects remoteHost option for detached-process exemption", () => {
+  const { getAdmission } = harness();
+  const admission = getAdmission();
+  assert.equal(admission.judge("nohup ./worker &")?.id, "detached-process");
+  assert.equal(admission.judge("nohup ./worker &", { remoteHost: true }), undefined);
+});

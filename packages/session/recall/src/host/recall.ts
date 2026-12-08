@@ -20,11 +20,17 @@ export const RECALL_DEFAULT_LIMIT = 5;
 /** Hard ceiling on fragments per search, so one call cannot flood context. */
 export const RECALL_MAX_LIMIT = 10;
 
-/** Candidate sessions inspected once the cross-session page is ranked. */
+/** Initial ranked sessions inspected before backfilling further candidates. */
 const CANDIDATE_SESSIONS = 3;
+
+/** Hard ceiling on ranked sessions inspected while backfilling up to `limit`. */
+const MAX_CANDIDATE_SESSIONS = 12;
 
 /** Fragments requested per candidate session. */
 const PER_SESSION = 3;
+
+/** Maximum occurrences recorded per query token when choosing an excerpt anchor. */
+const MAX_OCCURRENCES_PER_TOKEN = 32;
 
 /** Characters of excerpt kept per fragment. */
 export const RECALL_TEXT_MAX = 800;
@@ -228,11 +234,11 @@ export async function searchRecall(
     const hits = page.items
       .map((item) => toHit(item, {}))
       .filter((hit): hit is RecallHit => hit !== undefined);
-    const budget = hits.slice(0, limit);
-    const verified = await verifyHits(engine, budget, input.query, signal);
+    const verified = await verifyHits(engine, hits, input.query, limit, signal);
     return {
       hits: verified.kept,
-      truncated: hits.length > limit || page.nextCursor !== undefined || verified.dropped > 0,
+      truncated:
+        verified.consumed < hits.length || page.nextCursor !== undefined || verified.dropped > 0,
       unprojectable: verified.dropped,
       failed: verified.failed,
     };
@@ -256,13 +262,22 @@ export async function searchRecall(
     },
     exec,
   );
-  const candidates = page.items.slice(0, CANDIDATE_SESSIONS);
-  const hits: RecallHit[] = [];
+  const seen = new Set<string>();
+  const kept: RecallHit[] = [];
+  let dropped = 0;
+  let failed = 0;
   let moreEvents = false;
+  let leftoverUnverified = false;
+  const scanCap = Math.min(page.items.length, MAX_CANDIDATE_SESSIONS);
+  let scannedSessions = 0;
 
-  for (const candidate of candidates) {
+  /** Collect unique usable candidate fragments from one ranked session. */
+  const collectSessionHits = async (
+    candidate: (typeof page.items)[number],
+  ): Promise<RecallHit[]> => {
     const cwd = candidate.header.cwd;
     const createdAt = candidate.header.createdAt;
+    const meta = { createdAt, ...(cwd === undefined ? {} : { cwd }) };
     const sessionHits = await engine.searchEvents(
       {
         sessionId: candidate.header.id,
@@ -273,18 +288,16 @@ export async function searchRecall(
       exec,
     );
     if (sessionHits.nextCursor !== undefined) moreEvents = true;
+    const collected: RecallHit[] = [];
     for (const item of sessionHits.items) {
-      const hit = toHit(item, { createdAt, ...(cwd === undefined ? {} : { cwd }) });
-      if (hit !== undefined) hits.push(hit);
+      const hit = toHit(item, meta);
+      if (hit !== undefined) collected.push(hit);
     }
-  }
-
-  // A provider that ignores metadata filters must not silently lose the
-  // strongest evidence it already ranked: fall back to the grouped best match.
-  if (hits.length === 0) {
-    for (const candidate of candidates) {
+    // A provider that ignores metadata filters must not silently lose the
+    // strongest evidence it already ranked: fall back to the grouped best match.
+    if (collected.length === 0) {
       const best = candidate.bestMatch;
-      const hit = toHit(
+      const fallback = toHit(
         {
           sessionId: best.sessionId,
           seq: best.seq,
@@ -293,34 +306,146 @@ export async function searchRecall(
           snippet: best.snippet,
           ...(best.surface === undefined ? {} : { surface: best.surface }),
         },
-        {
-          createdAt: candidate.header.createdAt,
-          ...(candidate.header.cwd === undefined ? {} : { cwd: candidate.header.cwd }),
-        },
+        meta,
       );
-      if (hit !== undefined) hits.push(hit);
+      if (fallback !== undefined) collected.push(fallback);
     }
+    return collected.filter((hit) => {
+      const key = `${hit.sessionId}:${hit.seq}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
+
+  while (kept.length < limit && scannedSessions < scanCap) {
+    const batchEnd =
+      scannedSessions === 0 ? Math.min(CANDIDATE_SESSIONS, scanCap) : scannedSessions + 1;
+    const batchHits: RecallHit[] = [];
+    for (; scannedSessions < batchEnd; scannedSessions += 1) {
+      const sessionHits = await collectSessionHits(page.items[scannedSessions]!);
+      batchHits.push(...sessionHits);
+    }
+    if (batchHits.length === 0) continue;
+    const verified = await verifyHits(engine, batchHits, input.query, limit - kept.length, signal);
+    kept.push(...verified.kept);
+    dropped += verified.dropped;
+    failed += verified.failed;
+    if (verified.consumed < batchHits.length) leftoverUnverified = true;
   }
 
-  const seen = new Set<string>();
-  const unique = hits.filter((hit) => {
-    const key = `${hit.sessionId}:${hit.seq}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
   // Three ways to be incomplete: the session page kept candidates we never
   // expanded, an expanded session had more event pages, or the fragment budget
   // cut the merged list.
-  const moreCandidates = page.nextCursor !== undefined || page.items.length > candidates.length;
-  const budget = unique.slice(0, limit);
-  const verified = await verifyHits(engine, budget, input.query, signal);
+  const moreCandidates = page.nextCursor !== undefined || scannedSessions < page.items.length;
   return {
-    hits: verified.kept,
-    truncated: unique.length > limit || moreCandidates || moreEvents || verified.dropped > 0,
-    unprojectable: verified.dropped,
-    failed: verified.failed,
+    hits: kept,
+    truncated: leftoverUnverified || moreCandidates || moreEvents || dropped > 0,
+    unprojectable: dropped,
+    failed,
   };
+}
+
+/**
+ * Split a full-text query into normalized lowercase match tokens.
+ *
+ * Double-quoted spans stay intact as phrases; unquoted words split on
+ * whitespace and punctuation so multi-word FTS queries match non-adjacent
+ * terms in projected text.
+ * @param query - raw query string.
+ * @returns unique lowercase tokens in query order.
+ */
+export function queryTokens(query: string): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const push = (token: string): void => {
+    if (token === "" || seen.has(token)) return;
+    seen.add(token);
+    tokens.push(token);
+  };
+  const pattern = /"([^"]+)"|([^"\s]+)/g;
+  for (const match of query.matchAll(pattern)) {
+    const quoted = match[1];
+    if (quoted !== undefined) {
+      push(quoted.trim().toLowerCase());
+      continue;
+    }
+    const word = match[2];
+    if (word === undefined) continue;
+    const parts = word
+      .toLowerCase()
+      .split(/[^\p{L}\p{N}_]+/u)
+      .filter((part) => part !== "");
+    if (parts.length > 0) {
+      for (const part of parts) push(part);
+    } else {
+      push(word.trim().toLowerCase());
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Verify that every query token appears in `lowerText` and select the densest
+ * (earliest-tie) span inside the excerpt budget to anchor `excerptAround`.
+ * @param lowerText - lowercased projected record text.
+ * @param tokens - normalized lowercase query tokens.
+ * @returns anchor offset and length, or undefined if any token is absent.
+ */
+function findMatchAnchor(
+  lowerText: string,
+  tokens: readonly string[],
+): { at: number; length: number } | undefined {
+  if (tokens.length === 0) return { at: -1, length: 0 };
+  const occurrences: { pos: number; end: number; tokenIndex: number }[] = [];
+  for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
+    const token = tokens[tokenIndex]!;
+    let from = 0;
+    let count = 0;
+    while (count < MAX_OCCURRENCES_PER_TOKEN) {
+      const pos = lowerText.indexOf(token, from);
+      if (pos < 0) break;
+      occurrences.push({ pos, end: pos + token.length, tokenIndex });
+      from = pos + Math.max(1, token.length);
+      count += 1;
+    }
+    if (count === 0) return undefined;
+  }
+  if (tokens.length === 1) {
+    const first = occurrences[0]!;
+    return { at: first.pos, length: first.end - first.pos };
+  }
+  occurrences.sort((a, b) => a.pos - b.pos || a.end - b.end);
+  const maxSpan = RECALL_TEXT_MAX - 2;
+  let bestStart = occurrences[0]!.pos;
+  let bestEnd = occurrences[0]!.end;
+  let bestDistinct = 1;
+  for (let left = 0; left < occurrences.length; left += 1) {
+    const start = occurrences[left]!.pos;
+    const seen = new Set<number>();
+    let bestRightEnd = occurrences[left]!.end;
+    let maxHere = 0;
+    for (let right = left; right < occurrences.length; right += 1) {
+      const occ = occurrences[right]!;
+      if (occ.end - start > maxSpan) break;
+      if (!seen.has(occ.tokenIndex)) {
+        seen.add(occ.tokenIndex);
+        maxHere = seen.size;
+        bestRightEnd = Math.max(bestRightEnd, occ.end);
+      }
+    }
+    const span = bestRightEnd - start;
+    const bestSpan = bestEnd - bestStart;
+    if (
+      maxHere > bestDistinct ||
+      (maxHere === bestDistinct && (span < bestSpan || (span === bestSpan && start < bestStart)))
+    ) {
+      bestDistinct = maxHere;
+      bestStart = start;
+      bestEnd = bestRightEnd;
+    }
+  }
+  return { at: bestStart, length: bestEnd - bestStart };
 }
 
 /**
@@ -330,27 +455,33 @@ export async function searchRecall(
  * appended event with a human source (user) and drops replaced copies. A hit
  * that fails those rules is noise for this feature — injected context lands in
  * exactly that gap — so each candidate is projected once and dropped when its
- * turn does not hold the anchor. Expansions run in parallel and are bounded by
- * the fragment budget.
+ * turn does not hold the anchor or its projected text lacks any query token.
+ * Expansions run in bounded parallel batches and stop once `limit` hits are kept.
  * @param engine - host query engine.
- * @param hits - candidate fragments, already within budget.
+ * @param hits - candidate fragments in relevance order.
+ * @param query - raw query string.
+ * @param limit - maximum verified hits to keep from this list.
  * @param signal - caller cancellation.
- * @returns which candidates survived, and how many were dropped.
+ * @returns kept hits, dropped/failed counts, and how many candidates were checked.
  */
 async function verifyHits(
   engine: RecallQueryEngine,
   hits: readonly RecallHit[],
   query: string,
+  limit: number,
   signal?: AbortSignal,
-): Promise<{ kept: RecallHit[]; dropped: number; failed: number }> {
-  const needle = query.trim().toLowerCase();
+): Promise<{ kept: RecallHit[]; dropped: number; failed: number; consumed: number }> {
+  const tokens = queryTokens(query);
   let dropped = 0;
   let failed = 0;
+  let consumed = 0;
   const kept: RecallHit[] = [];
   // Bound the concurrent reads: each one may load and clone a whole session log.
   const CONCURRENCY = 4;
-  for (let offset = 0; offset < hits.length; offset += CONCURRENCY) {
-    const batch = hits.slice(offset, offset + CONCURRENCY);
+  while (consumed < hits.length && kept.length < limit) {
+    const batchSize = Math.min(CONCURRENCY, limit - kept.length);
+    const batch = hits.slice(consumed, consumed + batchSize);
+    consumed += batch.length;
     const settled = await Promise.allSettled(
       batch.map(async (hit) => {
         const expansion = await expandRecall(
@@ -371,9 +502,9 @@ async function verifyHits(
         // assistant message; a fragment must come from the projected text.
         const text = recordText(record);
         if (text.trim() === "") return undefined;
-        const at = text.toLowerCase().indexOf(needle);
-        if (needle !== "" && at < 0) return undefined;
-        return { ...hit, text: excerptAround(text, at, needle.length) };
+        const anchor = findMatchAnchor(text.toLowerCase(), tokens);
+        if (anchor === undefined) return undefined;
+        return { ...hit, text: excerptAround(text, anchor.at, anchor.length) };
       }),
     );
     settled.forEach((outcome) => {
@@ -391,20 +522,31 @@ async function verifyHits(
   }
   if (signal?.aborted === true)
     throw new RecallInputError("RECALL_ABORTED", "verification was cancelled");
-  return { kept, dropped, failed };
+  return { kept, dropped, failed, consumed };
 }
 
 /**
- * Excerpt around a match, keeping one line of context.
+ * Excerpt around a match span, centering it inside the fragment budget.
  * @param text - projected record text.
  * @param at - match offset, or -1 when the query is empty.
- * @param length - match length.
+ * @param length - match span length.
  * @returns the bounded excerpt.
  */
 function excerptAround(text: string, at: number, length: number): string {
   if (at < 0) return clampText(text);
-  const start = Math.max(0, at - 400);
-  const end = Math.min(text.length, at + length + 400);
+  const budget = RECALL_TEXT_MAX - 2;
+  const pad = Math.max(0, Math.floor((budget - length) / 2));
+  const rawStart = Math.max(0, at - pad);
+  let end = Math.min(text.length, rawStart + budget);
+  let start = Math.max(0, end - budget);
+  if (start > 0) {
+    const first = text.charCodeAt(start);
+    if (first >= 0xdc00 && first <= 0xdfff) start += 1;
+  }
+  if (end < text.length && end > start) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
   const body = text.slice(start, end);
   return clampText(`${start > 0 ? "…" : ""}${body}${end < text.length ? "…" : ""}`);
 }

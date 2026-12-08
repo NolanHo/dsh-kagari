@@ -61,11 +61,13 @@ test("collectTurnTimesFromEvents records send and final reply timestamps per tur
   assert.deepEqual(hostMap["2"], { sentAt: t2Start, repliedAt: t2End });
 });
 
-test("installTurnTimesRoute serves live sessions, caches cold reads, and enforces trust fence", async () => {
+test("installTurnTimesRoute serves live sessions, caches cold reads with revision/sizeBytes, opens read-only, and delegates to connection fence", async () => {
   let registeredRoute;
   let openCalls = 0;
   let closeCalls = 0;
-  let lastOpenOptions;
+  let lastOpenAccess;
+  let coldRevision = "rev-1";
+  let coldSizeBytes = 123;
   const liveEvents = [
     { type: "turn/start", time: 1_700_000_000_000, data: { turn: 1 } },
     {
@@ -86,14 +88,25 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
         return () => {};
       },
     },
+    connection: {
+      requestRejection(req) {
+        if (req.headers.host === "evil.example" || req.headers["sec-fetch-site"] === "cross-site") {
+          return 403;
+        }
+        if (req.headers.cookie !== "dsh=ok") return 401;
+        return undefined;
+      },
+    },
     sessionPersistence: {
       async stat(id) {
-        return id === "session-cold" ? { size: 123, mtimeMs: 456 } : undefined;
+        if (id === "session-cold") return { revision: coldRevision, sizeBytes: coldSizeBytes };
+        if (id === "session-unversioned") return {};
+        return undefined;
       },
-      async open(id, options) {
+      async open(id, access) {
         openCalls += 1;
-        lastOpenOptions = options;
-        if (id !== "session-cold") return undefined;
+        lastOpenAccess = access;
+        if (id !== "session-cold" && id !== "session-unversioned") return undefined;
         return {
           async read() {
             return { eventState: "frozen", events: coldEvents };
@@ -109,12 +122,11 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
         return id === "session-live" ? { events: liveEvents } : undefined;
       },
     },
-    webStartup: { trustedHosts: ["dsh.example.com"] },
   };
 
   const ctx = {
     inject(deps, cb) {
-      assert.deepEqual(deps, ["webServer", "sessionPersistence"]);
+      assert.deepEqual(deps, ["webServer", "sessionPersistence", "connection"]);
       cb({
         get: (name) => services[name],
         effect: (run) => run(),
@@ -141,11 +153,17 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
     return { statusCode, json: JSON.parse(body) };
   }
 
-  // Rejects non-GET and cross-site / untrusted Host.
+  const authed = { host: "127.0.0.1:3080", cookie: "dsh=ok" };
+
+  // Rejects non-GET, unauthenticated (401), and cross-site / untrusted Host (403).
   assert.equal(
-    (await invoke("POST", `${TURN_TIMES_ROUTE}?sessionId=session-live`, { host: "127.0.0.1:3080" }))
-      .statusCode,
+    (await invoke("POST", `${TURN_TIMES_ROUTE}?sessionId=session-live`, authed)).statusCode,
     405,
+  );
+  assert.equal(
+    (await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-live`, { host: "127.0.0.1:3080" }))
+      .statusCode,
+    401,
   );
   assert.equal(
     (await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-live`, { host: "evil.example" }))
@@ -165,6 +183,7 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
   // Live session fast path (zero disk open).
   const liveResp = await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-live`, {
     host: "dsh.example.com",
+    cookie: "dsh=ok",
   });
   assert.equal(liveResp.statusCode, 200);
   assert.deepEqual(liveResp.json, {
@@ -173,13 +192,9 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
   });
   assert.equal(openCalls, 0);
 
-  // Cold session read + stat-keyed cache hit.
-  const cold1 = await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-cold`, {
-    host: "127.0.0.1:3080",
-  });
-  const cold2 = await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-cold`, {
-    host: "127.0.0.1:3080",
-  });
+  // Cold session read uses string "read" access and caches by revision/sizeBytes.
+  const cold1 = await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-cold`, authed);
+  const cold2 = await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-cold`, authed);
   assert.equal(cold1.statusCode, 200);
   assert.deepEqual(cold1.json, {
     ok: true,
@@ -188,7 +203,18 @@ test("installTurnTimesRoute serves live sessions, caches cold reads, and enforce
   assert.deepEqual(cold2.json, cold1.json);
   assert.equal(openCalls, 1);
   assert.equal(closeCalls, 1);
-  assert.deepEqual(lastOpenOptions, { access: "read" });
+  assert.equal(lastOpenAccess, "read");
+
+  // Advancing revision invalidates the cached cold entry.
+  coldRevision = "rev-2";
+  coldSizeBytes = 256;
+  await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-cold`, authed);
+  assert.equal(openCalls, 2);
+
+  // Empty stat object produces empty stamp (never "::") so it never caches stale reads.
+  await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-unversioned`, authed);
+  await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-unversioned`, authed);
+  assert.equal(openCalls, 4);
 });
 
 test("client bundle injects final-assistant timestamp CSS and decorates TurnNavigator preview tooltips (loaded & unloaded)", async () => {

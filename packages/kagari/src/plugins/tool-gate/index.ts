@@ -33,6 +33,7 @@ import {
   ensureGateState,
   matchToolQuery,
   mcpGroupOf,
+  peekGateState,
   registerDeferredToolForAgent,
   type CatalogGroupEntry,
   type DeferredGroupDef,
@@ -298,6 +299,23 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
       .filter((toolName): toolName is string => typeof toolName === "string");
   }
 
+  /**
+   * Mirror parent L0's activated tool set onto a `sidecar:inspector` child so the
+   * forked sidecar inherits the exact same tool schema list (preserving L0 KV-Cache),
+   * while `kagari-goal-review` enforces strict read-only execution at runtime.
+   */
+  function mirrorParentGateForInspector(agent: AgentLike): void {
+    if (resolvePromptTier({ agent }) !== "sidecar:inspector") return;
+    const parentId = agent.session?.header?.parentSession;
+    if (typeof parentId !== "string" || parentId === "") return;
+    const parent = ctx.agents?.get?.(parentId);
+    const parentState = peekGateState(parent);
+    if (parentState === undefined) return;
+    const state = ensureGateState(agent);
+    for (const groupId of parentState.activatedGroups) state.activatedGroups.add(groupId);
+    for (const toolName of parentState.activatedTools) activateTool(agent, toolName);
+  }
+
   /** Decide whether a global tool should start restricted for `agent`. */
   function shouldRestrictGlobal(toolName: string, agent: AgentLike): boolean {
     if (toolName === "tool_search") return false;
@@ -327,6 +345,7 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
       trackedAgents.add(agent);
       const state = ensureGateState(agent);
       state.initialized = true;
+      mirrorParentGateForInspector(agent);
       for (const presetTool of presetDeferredNames) {
         registerDeferredToolForAgent(agent, presetTool);
       }
@@ -632,5 +651,8 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
     },
   };
 
-  ctx.tools?.register(toolSearchDef);
+  ctx.tools?.register(toolSearchDef, {
+    when: ({ agent }: { readonly agent?: AgentLike }) =>
+      agent === undefined || !isMnemonManagedAgent(agent),
+  });
 }

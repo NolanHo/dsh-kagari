@@ -241,7 +241,7 @@ export interface ToolDefinitionLike {
 }
 
 export interface ToolsServiceLike {
-  register(definition: ToolDefinitionLike): Disposer;
+  register(definition: ToolDefinitionLike, options?: Record<string, unknown>): Disposer;
   getAll?(): readonly ToolDefinitionLike[];
   definitions?(): readonly ToolDefinitionLike[];
   restrict?(...args: unknown[]): Disposer | undefined;
@@ -297,7 +297,11 @@ export interface KagariContext {
   get?(name: string): unknown;
   set?(name: string, value: unknown): void;
   provide?(name: string, value: unknown): Disposer | void;
-  on?(event: string, listener: (...args: any[]) => unknown): Disposer;
+  on?(
+    event: string,
+    listener: (...args: any[]) => unknown,
+    options?: { readonly prepend?: boolean },
+  ): Disposer;
   once?(event: string, listener: (...args: any[]) => unknown): Disposer;
   waterfall?(event: string, listener: (...args: any[]) => unknown): Disposer;
   effect?(run: () => Disposer | void, label?: string): Disposer;

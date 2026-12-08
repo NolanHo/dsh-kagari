@@ -139,7 +139,13 @@ export interface HubFailure {
 }
 
 /** Stable wire error codes. */
-export type HubErrorCode = "bad-request" | "forbidden" | "not-found" | "unavailable" | "internal";
+export type HubErrorCode =
+  | "bad-request"
+  | "unauthorized"
+  | "forbidden"
+  | "not-found"
+  | "unavailable"
+  | "internal";
 
 /** Result of one ingest: the stored entry plus whether deduplication absorbed it. */
 export interface HubIngestResult {

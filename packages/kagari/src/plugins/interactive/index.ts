@@ -167,7 +167,10 @@ interface HostJobsServiceLike {
 }
 
 interface AdmissionServiceLike {
-  judge?(command: string): { readonly policy?: string; readonly reason?: string } | undefined;
+  judge?(
+    command: string,
+    options?: { readonly remoteHost?: boolean },
+  ): { readonly policy?: string; readonly reason?: string } | undefined;
 }
 
 interface JobSpawnValue {
@@ -225,10 +228,14 @@ function isControlOnly(text: string): boolean {
  * @param ctx - preset context.
  * @param command - the command about to be spawned.
  */
-function assertAdmissible(ctx: KagariContext, command: string): void {
+function assertAdmissible(
+  ctx: KagariContext,
+  command: string,
+  options?: { readonly remoteHost?: boolean },
+): void {
   const admission = ctx.kagariAdmission as unknown as AdmissionServiceLike | undefined;
   if (admission === undefined || typeof admission.judge !== "function") return;
-  const verdict = admission.judge(command);
+  const verdict = admission.judge(command, options);
   if (verdict === undefined || verdict.policy !== "forbidden") return;
   const error = new Error(`job_spawn: forbidden command (${verdict.reason ?? ""})`) as Error & {
     code?: string;
@@ -632,7 +639,8 @@ export function apply(ctx: KagariContext): void {
         }
         if (exec.agent === undefined) throw new Error("job_spawn requires a calling agent");
         const execWithAgent = exec as ToolExecLike & { readonly agent: AgentLike };
-        assertAdmissible(ctx, command);
+        const hostAlias = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
+        assertAdmissible(ctx, command, { remoteHost: hostAlias !== undefined });
         interactiveAgents.add(exec.agent.id);
         const sessionCwd = await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
         const cwd =
@@ -643,7 +651,6 @@ export function apply(ctx: KagariContext): void {
             ? args.description
             : firstLine.slice(0, 60);
         const hosts = ctx.get?.("shelloutHosts") as ShelloutHostsServiceLike | undefined;
-        const hostAlias = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
         if (hostAlias !== undefined && hosts === undefined) {
           throw new Error(
             `job_spawn: host ${hostAlias} needs the shellout host service (mount dsh-shellout)`,

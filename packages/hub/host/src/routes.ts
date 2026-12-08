@@ -118,8 +118,10 @@ export interface HubRouteOptions {
   readonly store: () => Promise<HubStore>;
   /** Bearer token for adapter deliveries; absent disables the token path. */
   readonly token: () => string | undefined;
-  /** Non-loopback authorities this deployment serves (read per request). */
-  readonly trustedHosts: () => readonly string[];
+  /** Non-loopback authorities this deployment serves (fallback when `requestRejection` is omitted). */
+  readonly trustedHosts?: () => readonly string[];
+  /** Host connection service fence (`connection.requestRejection`); enforces Host/Origin + browser auth. */
+  readonly requestRejection?: (request: IncomingMessage) => number | undefined;
 }
 
 /** Convert a thrown value into the wire failure the route answers with. */
@@ -169,21 +171,39 @@ export function createHubHandler(
     const path = rest.replace(/\/+$/, "") === "" ? "/" : rest.replace(/\/+$/, "");
     const method = request.method ?? "GET";
     try {
-      const fenceOpen = isTrustedApiRequest(request, options.trustedHosts());
+      const rejection =
+        options.requestRejection !== undefined
+          ? options.requestRejection(request)
+          : isTrustedApiRequest(request, options.trustedHosts?.() ?? [])
+            ? undefined
+            : 403;
+      const assertAdmitted = (): void => {
+        if (rejection === undefined) return;
+        throw new HubError(
+          rejection === 401 ? "unauthorized" : "forbidden",
+          rejection === 401 ? "not authenticated" : "untrusted request",
+          rejection,
+        );
+      };
       const token = options.token();
       const bearer = bearerOf(request.headers.authorization);
 
       if (path === "/health" && method === "GET") {
-        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        assertAdmitted();
         const store = await storeReady(options);
         return writeOk(response, { entries: store.size(), newestSeq: store.newestSeq });
       }
 
       if (path === "/ingest" && method === "POST") {
-        // Adapters present a bearer token; a browser page may also deliver
-        // through the fence, which keeps local development token-free.
-        const authorized = token !== undefined ? tokenMatches(bearer, token) : fenceOpen;
-        if (!authorized) throw new HubError("forbidden", "ingest requires the hub token", 403);
+        // When a hub token is configured, ingest requires that exact bearer token.
+        // When no token is configured, ingest delegates to the host connection fence.
+        if (token !== undefined) {
+          if (!tokenMatches(bearer, token)) {
+            throw new HubError("forbidden", "ingest requires the hub token", 403);
+          }
+        } else {
+          assertAdmitted();
+        }
         const body = await bodyOf(request);
         const parsed = hubIngestSchema.safeParse(body);
         if (!parsed.success) {
@@ -204,7 +224,7 @@ export function createHubHandler(
       }
 
       if (path === "/items" && method === "GET") {
-        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        assertAdmitted();
         const limitParam = url.searchParams.get("limit");
         const parsed = hubQuerySchema.safeParse({
           status: url.searchParams.get("status") ?? undefined,
@@ -227,7 +247,7 @@ export function createHubHandler(
       }
 
       if (path === "/mark" && method === "POST") {
-        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        assertAdmitted();
         const body = await bodyOf(request);
         const parsed = hubMarkSchema.safeParse(body);
         if (!parsed.success) {
@@ -244,7 +264,7 @@ export function createHubHandler(
       }
 
       if (path === "/stream" && method === "GET") {
-        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        assertAdmitted();
         // Validate both parameters through the shared schema, so a cursor that
         // is not a whole number is refused instead of silently truncated by
         // `parseInt` — a cursor read as a smaller number replays the list.

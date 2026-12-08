@@ -94,10 +94,16 @@ interface HubWebServer {
   }): () => void;
 }
 
+/** Structural view of the host connection service fence. */
+interface HubConnectionService {
+  requestRejection(request: IncomingMessage): number | undefined;
+}
+
 /** Structural view of the host services this plugin injects. */
 interface HubHostServices {
   storageDomain: HubStorageDomain;
   webServer: HubWebServer;
+  connection: HubConnectionService;
   on(
     name: "session/event",
     listener: (session: HubSessionLike, event: HubSessionEventLike) => void,
@@ -178,15 +184,15 @@ export function apply(ctx: Context, config: Config = {}): void {
       return () => clearInterval(timer);
     }, "dsh-hub.retention");
 
-    const handler = createHubHandler({
-      store: () => ready,
-      token: tokenOf,
-      trustedHosts: () => sctx.get("webStartup")?.trustedHosts ?? [],
-    });
-    sctx.inject(["webServer"], (wctx: Context) => {
-      const web = (wctx as unknown as HubHostServices).webServer;
+    sctx.inject(["webServer", "connection"], (wctx: Context) => {
+      const webServices = wctx as unknown as HubHostServices;
+      const handler = createHubHandler({
+        store: () => ready,
+        token: tokenOf,
+        requestRejection: (request) => webServices.connection.requestRejection(request),
+      });
       wctx.effect(
-        () => web.register({ kind: "prefix", path: API_PREFIX, handler }),
+        () => webServices.webServer.register({ kind: "prefix", path: API_PREFIX, handler }),
         "dsh-hub.routes",
       );
     });
