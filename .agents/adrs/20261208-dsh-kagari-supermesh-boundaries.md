@@ -1,0 +1,102 @@
+# ADR: boundaries between DeepSeek Harness (0.2.3+), dsh-kagari, and dsh-supermesh
+
+Status: accepted 2026-12-08.
+
+## Context
+
+`dsh-kagari` now ships a full Harness layer on top of DeepSeek Harness (`0.2.2-rc.5` baseline):
+tiered system prompts (`L0`/`L1`/`L2` + Sidecars), KV-Cache-safe JIT situational contexts,
+three-tier tool gating (`tool_search`), AST code structure (`code_structure`), POSIX shell
+admission, thrash-to-consult adaptive escalation, verification-first turn guards, external
+AgentPort subagents, remote execution (`dsh-shellout`), and offline session telemetry.
+
+At the same time, two neighboring layers evolve rapidly around `dsh-kagari`:
+
+1. **Upstream `deepseek-harness` (`0.2.3+`)** — expanding official seams (`ctx.tools.getAll()`,
+   worktree tools, session projections, held jobs, client UI extension slots).
+2. **`dsh-supermesh`** — an unattended software-factory / multi-repo issue-to-PR orchestration
+   layer with its own workspace, project API, and IM dispatch loop.
+
+Without an explicit ownership map, `dsh-kagari` risks three failure modes:
+(a) maintaining brittle private imports and DOM `MutationObserver` patches that break on every
+DSH minor release, (b) duplicating unattended issue/PR pipeline machinery that belongs in
+`dsh-supermesh`, or (c) pushing opinionated workflow discipline into DSH core where it does not
+belong.
+
+## Decision
+
+### 1. Three-layer ownership matrix
+
+| Layer                                            | Owns                                                                                                                                                                                                                                                                                                                                                                                                                            | Explicitly does NOT own                                                                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **DeepSeek Harness (`deepseek-harness` 0.2.3+)** | Agent loop, durable Session log/zstd container, projections, inbox, compaction engine, `ctx.tools` / `ctx.subagents` / `ctx.jobs` / `ctx.schedule` / `ctx.agentTeams` seams, Web/Desktop host & UI extension slots, `ctx.connection.admit()` trust fence                                                                                                                                                                        | Opinionated team hierarchy (`L0`/`L1`/`L2`), model-economics routing policies, review-gate SOPs, unattended repo issue/PR pipelines  |
+| **`dsh-kagari` (this repository)**               | Interactive persistent-session Harness preset: `L0`/`L1`/`L2` + Sidecar constitution, JIT situational contexts, `kagari-tool-gate` / `tool_search`, `code_structure`, `kagari-admission`, `kagari-thrash-guard` (adaptive escalation), `kagari-turn-guard` (active-work + verification-first finish gate), `kagari-watchdog`, bundled roles & skills, `dsh-agentport`, `dsh-shellout`, offline telemetry (`pnpm run telemetry`) | Forking DSH agent loop; hardcoding private models/gateways/paths; unattended multi-repo issue/PR intake & auto-merge orchestration   |
+| **`dsh-supermesh`**                              | Unattended multi-repo orchestration: issue/PR intake, worktree dispatch, automated pipeline stages, project dashboard API, IM-driven multi-project coordination                                                                                                                                                                                                                                                                 | General interactive workbench ergonomics, per-turn shell admission/thrash/verification guards, reusable AgentPort runtime primitives |
+
+When `dsh-kagari` and `dsh-supermesh` coexist on the same host (or separate profiles):
+
+- Supermesh subordinate roles (`manager`, `supervisor`, `worker`, worktree paths) stay isolated
+  from interactive persona overlays and personal memory indexing.
+- Any HTTP route mounted by an extension package delegates Host/Origin/auth checks to DSH's
+  `ctx.connection.admit()` so `--trusted-host` deployments work uniformly.
+
+### 2. Upstream extension-point candidates for `deepseek-harness` 0.2.3+
+
+Every coupling below is currently carried as a local workaround in this repository. Each has a
+narrow, concrete retirement condition once upstream exposes the corresponding public seam.
+
+| #   | Current workaround in this repo                                                                                                                                                                                    | Fragility                                                          | Proposed upstream seam (`0.2.3+`)                                                                                                                                                                          | Retirement condition                                                                                                          |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| U1  | `packages/session/optimize/src/history.ts`, `window.ts`, `frames.ts`, `preindex.ts` import internal source modules from `@deepseek-ai/dsh-api-session-controller` and `@deepseek-ai/dsh-session-persistence-jsonl` | Highest — breaks on any upstream file move or strict `exports` map | Export public windowed-history / frame-scanner helpers (`scanZstdFrames`, `pageRecords`, `EventListener`, `ListenerBuffer`, `SessionAssistantStreamsListener`) or adopt cold-session windowing in DSH core | Replace private imports with official exports, or retire `dsh-session-optimize` once core windowing matches cold-open latency |
+| U2  | `packages/kagari/src/client/external-children.ts` uses `MutationObserver` + DOM click interception for `mode: external` subagents                                                                                  | High — tied to DSH sidebar DOM markup                              | Preserve `activity` status on `mode: external` children in `uiSession` and allow opening their persisted session directly                                                                                  | Delete `external-children.ts` DOM observer once core renders external child status & click navigation natively                |
+| U3  | `packages/kagari/src/client/job-timers.ts` injects elapsed/deadline timers into `DetailsRow` via `MutationObserver`                                                                                                | Medium — tied to `DetailsRow` DOM structure                        | First-class running-duration / timeout badge slot on `ToolDefinition.presentCall` / `DetailsRow`                                                                                                           | Replace `job-timers.ts` observer with declarative card metadata                                                               |
+| U4  | `packages/kagari/src/client/turn-timestamps.ts` decorates `TurnNavigator` hover tooltips and final assistant timestamps via `MutationObserver`                                                                     | Medium — tied to `TurnNavigator` DOM classes                       | Official `TurnNavigator` tooltip metadata hook and native final-reply timestamp display                                                                                                                    | Delete `turn-timestamps.ts` DOM patch                                                                                         |
+| U5  | `kagari-jobs` (`packages/kagari/src/plugins/jobs/index.ts`) disables `@deepseek-ai/dsh-tool-jobs` to add unified `job_output({ wait, match, tail })` and `maxConsecutiveWakes`                                     | Medium — full tool shadow misses upstream `tool-jobs` improvements | Add `wait` / `match` / `tail` + wake-cap config to upstream `tool-jobs`                                                                                                                                    | Drop `tool-jobs` shadow and keep only preset config                                                                           |
+| U6  | `kagari-bash` (`packages/kagari/src/plugins/bash/index.ts`) disables `@deepseek-ai/dsh-tool-bash` to enforce a fixed 60s foreground budget, inline Python/Node, and remote `host`/`tmux`                           | Medium — full tool shadow                                          | Expose a `beforeForegroundBudget` / provider-routing hook on `tool-bash` (or keep `kagari-bash` if unified local+remote+inline UX remains preset-owned)                                                    | Evaluate at `0.2.3`: shrink to policy hook if upstream supports fixed budget + remote executor routing                        |
+
+### 3. Permanently Kagari-owned capabilities
+
+These mechanisms encode opinionated Harness engineering choices and stay owned by `dsh-kagari`
+regardless of DSH `0.2.3+` evolution:
+
+- **Tiered constitution & anti-rot prompt architecture**: `packages/kagari/PROMPT_ARCHITECTURE.md`,
+  `packages/kagari/src/plugins/constitution/sections.ts`, `PERSISTENCE_SHA256`, and per-tier
+  byte caps (`L0 <= 18 KiB`, `L1 <= 16 KiB`, `L2 <= 11 KiB`).
+- **KV-Cache-safe JIT situational contexts**: `packages/kagari/src/plugins/lib/jit-context.ts`
+  delivering trigger-only `additionalContexts` (`code_structure` exploration tip, `thrash-guard`
+  brakes & escalation hints, `subagent` dual-review pairing nudge) with zero system-prompt
+  prefix churn.
+- **Safety & reliability guards**: `kagari-admission` (POSIX lexer + `forbidden`/`held` +
+  justified `job_bypass`), `kagari-thrash-guard` (adaptive `consult` / upward escalation),
+  `kagari-turn-guard` (in-flight children/jobs + one-shot verification-first finish nudge),
+  `kagari-worklog-guard`, and `kagari-watchdog` (three-phase non-lethal `llm-wait`/`tool` monitor
+  - `llm-stream` freeze cancel).
+- **Offline Harness telemetry & eval loop**: `packages/kagari/src/telemetry/` (`pnpm run telemetry`)
+  measuring KV-Cache warm hit rates, `tool_search` efficiency, exploration mix, guard rates, and
+  unverified-edit finish rates with strict zero-PII aggregation.
+- **External runtime & remote execution bridges**: `packages/agentport` and `packages/shellout`.
+
+### 4. `0.2.3` upgrade checklist
+
+When advancing `engines.dsh` past `>=0.2.2-rc.5 <0.2.3`:
+
+1. Run `node tools/check-surface.mjs` against the target `deepseek-harness` checkout to diff
+   every host package, row name, service, and event in `tools/dsh-surface.json`.
+2. Verify `packages/session/optimize` private imports (item U1 above); adopt any new official
+   exports before bumping the workspace range.
+3. Verify `kagari-tool-gate` `ctx.tools.getAll()` path (already dual-compatible with `0.2.2`
+   `definitions()` and `0.2.3` `getAll()`) and check newly added upstream core tools for
+   deferred-group placement.
+4. Re-verify client DOM hooks (items U2–U4) against the `0.2.3` Web bundle and retire any hook
+   superseded by native UI support.
+5. Run `pnpm run telemetry -- --days 14 --compare <baseline.json>` after rollout to confirm
+   KV-Cache warm hit rate, spill rate, and tool error rate do not regress.
+
+## Consequences
+
+- Contributors have a single reference deciding whether a new feature belongs in an upstream
+  DSH PR, in `dsh-kagari`, or in `dsh-supermesh`.
+- All six fragile DSH couplings (U1–U6) are inventoried with explicit retirement criteria rather
+  than accumulating silently across releases.
+- `dsh-kagari` stays focused on high-leverage interactive Harness discipline without absorbing
+  unattended software-factory orchestration.
