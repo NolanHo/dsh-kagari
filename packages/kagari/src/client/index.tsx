@@ -23,7 +23,7 @@ export const name = "dsh-kagari";
 export const inject = ["locale", "sessions", "uiWorkspace", "uiSession"];
 
 export function apply(ctx: ClientContext): void {
-  installStyles();
+  ctx.effect(() => installStyles(), "kagari: shared client styles");
   ctx.effect(() => {
     const disposeStyles = installComposerStyles();
     const disposeKeys = installComposerKeys();

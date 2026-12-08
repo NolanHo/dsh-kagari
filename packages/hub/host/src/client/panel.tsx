@@ -185,10 +185,6 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
       </header>
 
       <div style={S.list}>
-        {total === 0 && snapshot.items.length === 0 ? (
-          <div style={S.empty}>还没有条目。适配器投递后，这里会出现第一封。</div>
-        ) : null}
-
         <div style={S.tabs}>
           {(
             [
@@ -243,6 +239,13 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
             ))
           : null}
 
+        {tab === "unread" && attention.length === 0 && shown.length === 0 ? (
+          <div style={S.empty}>
+            {snapshot.items.length === 0
+              ? "还没有条目。适配器投递后，这里会出现第一封。"
+              : "没有未读条目。"}
+          </div>
+        ) : null}
         {tab !== "unread" && shown.length === 0 ? (
           <div style={S.empty}>{tab === "read" ? "还没有已读条目。" : "归档是空的。"}</div>
         ) : null}

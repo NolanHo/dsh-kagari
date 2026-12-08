@@ -188,15 +188,10 @@ export function formatTurnPreviewMeta(
     parts.push(`${translated(t, "sent")} ${formatTurnClock(record.sentAt, lang, referenceNow)}`);
   }
   if (record.repliedAt !== undefined) {
-    const replyRef = record.sentAt ?? referenceNow;
     const replyText =
       record.sentAt !== undefined && isSameDay(new Date(record.sentAt), new Date(record.repliedAt))
         ? formatTurnClock(record.repliedAt, lang, record.repliedAt)
-        : formatTurnClock(
-            record.repliedAt,
-            lang,
-            replyRef === referenceNow ? referenceNow : referenceNow,
-          );
+        : formatTurnClock(record.repliedAt, lang, referenceNow);
     parts.push(`${translated(t, "reply")} ${replyText}`);
   }
   return parts.join(" · ");
@@ -236,6 +231,7 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
   if (typeof document === "undefined" || document.body === null) return () => {};
   if (typeof MutationObserver !== "function") return () => {};
 
+  const REMOTE_CACHE_MAX = 200;
   const remoteCache = new Map<string, ReadonlyMap<number, TurnTimeEntry>>();
   const inflight = new Set<string>();
   let disposed = false;
@@ -298,7 +294,13 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
       })
       .then((map) => {
         if (map !== undefined && !disposed) {
+          remoteCache.delete(sessionId);
           remoteCache.set(sessionId, map);
+          while (remoteCache.size > REMOTE_CACHE_MAX) {
+            const oldest = remoteCache.keys().next();
+            if (oldest.done === true) break;
+            remoteCache.delete(oldest.value);
+          }
           scheduleScan();
         }
       })
@@ -404,8 +406,33 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
     });
   }
 
-  const observer = new MutationObserver(() => {
-    scheduleScan();
+  function isRelevantNode(node: Node): boolean {
+    if (node.nodeType !== 1) return false;
+    const el = node as Element;
+    const selector = '[role="tooltip"][style*="--turn-preview-center"]';
+    return (
+      (typeof el.matches === "function" && el.matches(selector)) ||
+      (typeof el.querySelector === "function" && el.querySelector(selector) !== null)
+    );
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    const relevant =
+      !Array.isArray(mutations) ||
+      mutations.length === 0 ||
+      mutations.some((mutation) => {
+        if (mutation.type === "attributes") {
+          const target = mutation.target as Element | null;
+          if (target === null || target.nodeType !== 1) return false;
+          if (mutation.attributeName === "aria-describedby") return target.tagName === "BUTTON";
+          return (
+            target.getAttribute("role") === "tooltip" &&
+            (target.getAttribute("style") ?? "").includes("--turn-preview-center")
+          );
+        }
+        return [...mutation.addedNodes, ...mutation.removedNodes].some(isRelevantNode);
+      });
+    if (relevant) scheduleScan();
   });
   observer.observe(document.body, {
     childList: true,

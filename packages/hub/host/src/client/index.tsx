@@ -246,7 +246,6 @@ export function apply(ctx: Context): void {
   const client = ctx as unknown as ClientContext;
   const store = new HubClientStore();
   const kinds = new HubKindRegistry();
-  kinds.register("stock", { label: "股市", render: StockCard });
   store.connect();
   client.effect(
     () => () => {
@@ -370,59 +369,6 @@ export function apply(ctx: Context): void {
       BadgedIcon,
     ),
   );
-}
-
-/** A stock entry's card: the payload is the adapter's own shape. */
-function StockCard(props: {
-  item: { title: string; payload?: unknown; body?: string };
-  expanded: boolean;
-  toggle: () => void;
-}): React.ReactElement {
-  const payload = props.item.payload;
-  const price = isRecord(payload) && typeof payload.price === "number" ? payload.price : undefined;
-  const change =
-    isRecord(payload) && typeof payload.change === "number" ? payload.change : undefined;
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <button
-        style={{
-          fontSize: 13,
-          fontWeight: 500,
-          background: "transparent",
-          border: "none",
-          color: "inherit",
-          textAlign: "left",
-          padding: 0,
-          cursor: "pointer",
-        }}
-        onClick={props.toggle}
-      >
-        {props.item.title}
-        {price === undefined ? null : (
-          <span style={{ marginLeft: 8, fontVariantNumeric: "tabular-nums" }}>{price}</span>
-        )}
-        {change === undefined ? null : (
-          <span
-            style={{
-              marginLeft: 6,
-              fontSize: 12,
-              color: change < 0 ? "var(--dsh-danger, #c2564b)" : "var(--dsh-success, #2f8f5b)",
-            }}
-          >
-            {change > 0 ? "+" : ""}
-            {change}%
-          </span>
-        )}
-      </button>
-      {props.expanded && props.item.body !== undefined ? (
-        <p style={{ fontSize: 12, opacity: 0.8, margin: 0 }}>{props.item.body}</p>
-      ) : null}
-    </div>
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 /**
