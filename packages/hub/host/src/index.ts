@@ -17,7 +17,7 @@
  * @module dsh-hub
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Context } from "cordis";
+import type { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
 import { hubDomainSpec, type HubStorageDomain } from "./domain.ts";
 import { API_PREFIX, createHubHandler } from "./routes.ts";
@@ -115,7 +115,7 @@ interface HubSessionEventLike {
   readonly type: string;
 }
 
-declare module "cordis" {
+declare module "@deepseek-ai/cordis" {
   interface Context {
     /** Provided by the web bundle; absent in headless profiles (loopback-only then). */
     readonly webStartup?: { readonly trustedHosts?: readonly string[] };

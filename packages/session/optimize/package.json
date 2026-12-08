@@ -9,9 +9,6 @@
     "./persistence": "./src/persistence.ts",
     "./query": "./src/query.ts",
     "./history": "./src/history.ts",
-    "./probe": "./src/probe.mjs",
-    "./verify": "./src/verify.ts",
-    "./search-probe": "./src/search-probe.ts",
     "./package.json": "./package.json"
   },
   "scripts": {

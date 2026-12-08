@@ -23,7 +23,7 @@ const DSH_HOME = process.env.DSH_HOME ?? "/root/.dsh";
 const PROFILE = join(DSH_HOME, "profiles/web");
 const APP = process.env.DSH_APP ?? "/root/dsh-web/app";
 const CORPUS = join(DSH_HOME, "sessions-jsonl");
-const INDEX = join(DSH_HOME, "session-index.sqlite");
+const INDEX = join(DSH_HOME, "session-index.next.sqlite");
 
 const args = process.argv.slice(2);
 const WITH_CORPUS = args.includes("--corpus");
@@ -128,13 +128,13 @@ if (!existsSync(patchPath)) fail("profile", `missing ${patchPath}`);
 else {
   const text = readFileSync(patchPath, "utf8");
   const pairs = [
-    ["session-query-sqlite", "session-index"],
-    ["session-persistence-jsonl", "session-persistence-index"],
+    ["session-query-sqlite", "dsh-session-optimize/query"],
+    ["session-persistence-jsonl", "id: session-persistence-index"],
   ];
   const broken = pairs.filter(
     ([upstream, replacement]) =>
       new RegExp(`- id: ${upstream}\\s*\\n\\s*disabled: true`).test(text) &&
-      !text.includes(`id: ${replacement}`),
+      !text.includes(replacement),
   );
   if (broken.length > 0)
     fail("profile", `disabled without replacement: ${broken.map(([u]) => u).join(", ")}`);

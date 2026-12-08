@@ -43,10 +43,9 @@ dsh plugin --profile web add link:/root/code/dsh-kagari/packages/hub/host
 ```
 
 Session 事件生产者已内置为 `dsh-hub/session`，由本包的 `cordis.patch.yml`
-一起挂载，不再单独安装包。GitHub 线程生产者仍单独装配：
+一起挂载，不再单独安装包：
 
 - `dsh-hub/session`：Session 事件 → 收件箱
-- [`dsh-hub-github`](../github/README.md)：GitHub 线程 → 收件箱
 
 装完重启 dsh。
 

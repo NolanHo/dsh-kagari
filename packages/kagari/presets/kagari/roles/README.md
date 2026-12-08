@@ -1,10 +1,10 @@
 # 角色正文（随包）
 
-这 8 个目录是 `kagari-spawn` 的角色载体（`researcher` / `scout` / `tdd-tester` / `implementer` / `reviewer` / `code-quality-reviewer` / `roundtable` / `coordinator`）。`source: <role>` 是目录源，`roles.js` 读其中的 `PERSONA.md`；`consult` 不在这里，它的 prompt 内联在 `agent.cordis.yml`（合计 9 个内置角色）。
+这 8 个目录是 `kagari-spawn` 的角色载体（`researcher` / `scout` / `tdd-tester` / `implementer` / `reviewer` / `code-quality-reviewer` / `roundtable` / `coordinator`）。`source: <role>` 是目录源，`packages/kagari/src/plugins/spawn/roles.ts`（编译产物落在 `lib/`）读其中的 `PERSONA.md`；`consult` 不在这里，它的 prompt 内联在 `agent.cordis.yml`（合计 9 个内置角色）。
 
 ## 来源
 
-最初迁移自提交 `94df84c` 的历史角色模板，**只保留正文**——YAML frontmatter 已剥掉（`roles.js` 运行时本来就会剥，留着只会让其他运行时的字段看起来像是 kagari 的配置）。历史来源版权声明保留在仓库根目录 `NOTICE`。
+最初迁移自提交 `94df84c` 的历史角色模板，**只保留正文**——YAML frontmatter 已剥掉（`roles.ts` 运行时本来就会剥，留着只会让其他运行时的字段看起来像是 kagari 的配置）。历史来源版权声明保留在仓库根目录 `NOTICE`。
 
 **这些文件是提示词正文，不是仓库文档**：已加进 `.oxfmtrc.json` 的 `ignorePatterns`，`oxfmt` 不得重排它们。`oxfmt` 会给列表插空行、把表格重新对齐，那会改变模型的输入——第一版就因此与来源产生了 6 处差异。文件内容 = 源文件 body（剥 frontmatter 后 trim）+ 一个结尾换行；运行时也按 `trim()` 读取，所以渲染结果与源正文逐字一致。
 

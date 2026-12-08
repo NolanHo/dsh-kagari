@@ -16,7 +16,6 @@ packages/
   agentport/                 # dsh-agentport external provider
   hub/
     host/                    # dsh-hub
-    github/                  # dsh-hub-github
   session/
     optimize/                # dsh-session-optimize
     snooze/                  # dsh-session-snooze
@@ -33,15 +32,14 @@ packages/
 
 ## 包边界
 
-| 目录                   | 包               | 角色                                                                 |
-| ---------------------- | ---------------- | -------------------------------------------------------------------- |
-| `packages/kagari/`     | `dsh-kagari`     | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC |
-| `packages/agentport/`  | `dsh-agentport`  | external provider 实现及其 bundle patch                              |
-| `packages/hub/host/`   | `dsh-hub`        | 带内置 Session producer 的收件箱宿主                                 |
-| `packages/hub/github/` | `dsh-hub-github` | GitHub watch 集成                                                    |
-| `packages/session/*`   | `dsh-session-*`  | session optimize、snooze 与 recall（会话回看视图 + 只读召回工具）    |
-| `packages/web/*`       | `dsh-*`          | personal web layer、chrome tidy、PWA push、search                    |
-| `packages/shellout/*`  | `dsh-shellout*`  | shell 执行宿主、protocol、Rust controller/supervisor                 |
+| 目录                  | 包              | 角色                                                                 |
+| --------------------- | --------------- | -------------------------------------------------------------------- |
+| `packages/kagari/`    | `dsh-kagari`    | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC |
+| `packages/agentport/` | `dsh-agentport` | external provider 实现及其 bundle patch                              |
+| `packages/hub/host/`  | `dsh-hub`       | 带内置 Session producer 的收件箱宿主                                 |
+| `packages/session/*`  | `dsh-session-*` | session optimize、snooze 与 recall（会话回看视图 + 只读召回工具）    |
+| `packages/web/*`      | `dsh-*`         | personal web layer、chrome tidy、PWA push、search                    |
+| `packages/shellout/*` | `dsh-shellout*` | shell 执行宿主、protocol、Rust controller/supervisor                 |
 
 `eng` 和 `research` bundle 在 session 迁移到 `standard` 后已移除；生产 profile 不再链接它们。
 

@@ -2,7 +2,6 @@ export default {
   test: {
     projects: [
       "packages/agentport",
-      "packages/hub/github",
       "packages/hub/host",
       "packages/memory",
       "packages/session/optimize",

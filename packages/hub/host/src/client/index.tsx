@@ -17,7 +17,7 @@
  * @module dsh-hub/client
  */
 import { useEffect, useSyncExternalStore } from "react";
-import type { Context } from "cordis";
+import type { Context } from "@deepseek-ai/cordis";
 import type { SessionListLike, SessionStatusLike } from "./attention.ts";
 import { HubKindRegistry } from "./kinds.ts";
 import { HubPanel, type SessionSelectorHook } from "./panel.tsx";

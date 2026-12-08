@@ -4,7 +4,7 @@
  * the client-bundle scan (dsh.client) serves lib/client.js at
  * /plugins/dsh-chrome-tidy/client.js.
  */
-import type { Context } from "cordis";
+import type { Context } from "@deepseek-ai/cordis";
 
 /** Plugin identity for cordis rows. */
 export const name = "dsh-chrome-tidy";

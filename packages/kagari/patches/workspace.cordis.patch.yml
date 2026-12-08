@@ -94,8 +94,6 @@
       name: "dsh-hub/session"
     - id: dsh-session-recall
       name: "dsh-session-recall"
-    - id: dsh-session-snooze
-      name: "dsh-session-snooze"
     - id: chrome-tidy
       name: "dsh-chrome-tidy"
     - id: web-personal

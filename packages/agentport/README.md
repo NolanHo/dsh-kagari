@@ -24,7 +24,7 @@ scheduler can address both through one durable id surface.
 ## Architecture
 
 ```text
-scheduler tool surface (spawn / send_message / subagent_read / interrupt / list)
+scheduler tool surface (subagent / send_message / wait_agent / interrupt_agent / list_agents)
   │
   ▼ ctx.subagents.startActivation({ provider })
   ├─ native provider (host spawn / fork)     ← AgentPort does not participate
@@ -47,7 +47,7 @@ scheduler tool surface (spawn / send_message / subagent_read / interrupt / list)
   children keep the original continuation manager.
 - **Global subagent controls.** `subagents.sendMessage` and
   `subagents.interrupt` are wrapped too, so a scheduler's
-  `send_message` / `interrupt` operations address AgentPort children through
+  `send_message` / `interrupt_agent` operations address AgentPort children through
   the same durable ids as in-process children.
 - **DSH process wrapper.** Every product process is spawned through
   `ctx.subprocess`: credential-scrubbed environment, managed process range,
@@ -166,14 +166,16 @@ as sensitive when present. The error codes and fields are in
 ## Turn watchdog
 
 An adapter-side deadline is local to that adapter, so a removed event sink or a
-silent stream can still leave a turn open forever. `BridgeAgent` therefore arms
-one provider-agnostic deadline per open turn: `turnWatchdogMs` (default
-`900000`; `0` disables it), refreshed by every event the adapter streams. When
-it expires, the turn ends itself with a `turn/end` failure that names the turn
-watchdog, the open step closes before the turn, the agent returns to `idle`, and
-the normal settlement path runs unchanged: `service.wait`, the terminal fact's
-`stopReason` (`error`) and `failure.message`, and the parent's settlement all
-report an ordinary failure.
+silent stream can still leave a turn open forever. `BridgeAgent` therefore
+supports one provider-agnostic deadline per open turn: `turnWatchdogMs`
+(default `0`, disabled — set a positive millisecond duration to enable; KAGARI's
+three-stage `kagari-watchdog` stalled policy handles default stall supervision),
+refreshed by every event the adapter streams. When enabled and expired, the turn
+ends itself with a `turn/end` failure that names the turn watchdog, the open
+step closes before the turn, the agent returns to `idle`, and the normal
+settlement path runs unchanged: `service.wait`, the terminal fact's `stopReason`
+(`error`) and `failure.message`, and the parent's settlement all report an
+ordinary failure.
 
 The watchdog ends the turn; it does not stop a wedged product process.
 Interrupt and release keep their existing behavior, and the Codex adapter's own
@@ -192,7 +194,7 @@ The child session log receives:
 
 It stops at turn end and never enters model history. These records give
 KAGARI's event-time folds a durable signal during long Codex reasoning, so
-`subagent_read` and the heartbeat do not treat a healthy turn as idle; the
+`list_agents` and `kagari-watchdog` do not treat a healthy turn as stalled; the
 consumer side is documented in the
 [KAGARI README](../kagari/README.md). Throttling and idle-reset
 rules live in
@@ -218,7 +220,7 @@ For a regular package install later, the bundle patch is declared in
 - id: agentport
   config:
     idleTimeoutMs: 600000 # release an idle resident process; 0 disables
-    turnWatchdogMs: 900000 # end a turn that streams no event; 0 disables
+    turnWatchdogMs: 0 # optional: end a turn that streams no event (ms); default 0 (disabled)
     maxConcurrent: 8 # global resident product processes; idle children are evicted first
     permission: reject # default; set allow to auto-approve product prompts
     providers:

@@ -124,21 +124,14 @@ function collectYamlSurface(node, surface) {
 const INJECT = /\b(?:inject|ctx\.inject)\s*=\s*\[([^\]]*)\]|\bctx\.inject\(\s*\[([^\]]*)\]/g;
 const STRING = /["']([^"']+)["']/g;
 const EVENT = /\bctx\.(?:on|waterfall)\(\s*["']([^"']+)["']/g;
-const CLIENT_LOAD = /__ModuleLoader__\.load/g;
 
-function collectSourceSurface(file, surface, clientEntries) {
+function collectSourceSurface(file, surface) {
   const text = readFileSync(file, "utf8");
   for (const match of text.matchAll(INJECT)) {
     const body = match[1] ?? match[2] ?? "";
     for (const value of body.matchAll(STRING)) surface.services.add(value[1]);
   }
   for (const match of text.matchAll(EVENT)) surface.events.add(match[1]);
-  const loads = [...text.matchAll(CLIENT_LOAD)].length;
-  const rel = relative(ROOT, file);
-  const isClientEntry = rel.endsWith("client.js") || rel.includes("/src/client/");
-  if (loads > 0 && isClientEntry && !rel.endsWith(".config.ts")) {
-    clientEntries.set(rel, loads);
-  }
 }
 
 /** Derive the current surface from manifests, YAML rows, and sources. */
@@ -151,7 +144,6 @@ function derive() {
     services: new Set(),
     events: new Set(),
   };
-  const clientEntries = new Map();
 
   for (const { manifest } of packages.values()) {
     for (const name of dependencyNames(manifest)) {
@@ -178,13 +170,13 @@ function derive() {
     if (path.includes(`${join("tests", "")}`)) return false;
     return true;
   });
-  for (const file of sourceFiles) collectSourceSurface(file, surface, clientEntries);
+  for (const file of sourceFiles) collectSourceSurface(file, surface);
 
   // Preserve support for any preset-local sources if present.
   for (const file of walk(join(ROOT, "packages", "kagari", "presets"), (path) =>
     SOURCE_EXTENSIONS.has(path.slice(path.lastIndexOf("."))),
   )) {
-    collectSourceSurface(file, surface, clientEntries);
+    collectSourceSurface(file, surface);
   }
 
   return {
@@ -193,7 +185,6 @@ function derive() {
     rowIds: [...surface.rowIds].sort(),
     services: [...surface.services].sort(),
     events: [...surface.events].sort(),
-    clientEntries: Object.fromEntries([...clientEntries].sort(([a], [b]) => a.localeCompare(b))),
   };
 }
 
@@ -201,20 +192,6 @@ function derive() {
 function compare(expected, actual) {
   const problems = [];
   for (const key of Object.keys(actual)) {
-    if (key === "clientEntries") {
-      const left = expected.clientEntries ?? {};
-      const right = actual.clientEntries;
-      for (const file of Object.keys(right)) {
-        if (left[file] === undefined) problems.push(`${key}: added ${file} (${right[file]})`);
-        else if (left[file] !== right[file]) {
-          problems.push(`${key}: ${file} changed ${left[file]} -> ${right[file]}`);
-        }
-      }
-      for (const file of Object.keys(left)) {
-        if (right[file] === undefined) problems.push(`${key}: removed ${file}`);
-      }
-      continue;
-    }
     const left = new Set(expected[key] ?? []);
     const right = new Set(actual[key]);
     for (const value of right) if (!left.has(value)) problems.push(`${key}: added ${value}`);
@@ -313,6 +290,5 @@ if (harnessProblems.length > 0) {
 if (problems.length > 0 || harnessProblems.length > 0) process.exit(1);
 console.log(
   `surface: ${current.hostPackages.length} host packages, ${current.rowNames.length} row names, ` +
-    `${current.services.length} services, ${current.events.length} events, ` +
-    `${Object.keys(current.clientEntries).length} client entries`,
+    `${current.services.length} services, ${current.events.length} events`,
 );
