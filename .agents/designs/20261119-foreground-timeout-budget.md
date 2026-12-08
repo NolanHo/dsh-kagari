@@ -40,7 +40,7 @@
 
 ## 另一条相关事实：转后台之后也没人说话
 
-超时转后台（`promoteOnTimeout` 默认开）在历史里发生 12 次：3 次被 `job_output` 收割、8 次被 `job_kill`、1 次没人管；只有 3 次能看到任何后续通知。触发的命令集中在越界递归扫描（`grep -rIl … /root`、`grep -rIl … /data/user/nolanho`）和 `sleep 60`。这就是 `kagari-job-watchdog` 存在的理由：宿主只在任务结束时说话，长任务中途失声没人管。
+超时转后台（`promoteOnTimeout` 默认开）在历史里发生 12 次：3 次被 `job_output` 收割、8 次被 `job_kill`、1 次没人管；只有 3 次能看到任何后续通知。触发的命令集中在越界递归扫描（`grep -rIl … /root`、`grep -rIl … /data/user/<user>`）和 `sleep 60`。这就是 `kagari-job-watchdog` 存在的理由：宿主只在任务结束时说话，长任务中途失声没人管。
 
 ## 建议（择一）
 

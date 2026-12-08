@@ -97,7 +97,7 @@ function fence(req: ApiRequest): number | undefined {
   const site = req.headers["sec-fetch-site"];
   if (typeof site === "string" && site === "cross-site") return 403;
   const trusted =
-    host.startsWith("127.") || host.startsWith("localhost") || host === "dsh.apeiria.cn";
+    host.startsWith("127.") || host.startsWith("localhost") || host === "dsh.example.com";
   return trusted ? undefined : 403;
 }
 
@@ -176,7 +176,7 @@ describe("push routes", () => {
     const { server, settings } = await harness();
     const res = response();
     await server.handler(`${settings.apiPrefix}/vapid`)(
-      request("GET", undefined, { host: "dsh.apeiria.cn" }),
+      request("GET", undefined, { host: "dsh.example.com" }),
       res,
     );
     expect(res.captured.status).toBe(200);

@@ -47,7 +47,7 @@ kagari 在同一个 `ctx.subagents` seam 上注册自己的模型面工具，名
 
 ## 验收
 
-验收条目、验证命令与结果在 [`.specs/tool-vocabulary/spec.md`](../../.specs/tool-vocabulary/spec.md)；本文件只记设计与取舍。可写范围同在该 spec。
+本文件记录设计与取舍；验收由仓库测试与门禁覆盖。
 
 ## 被否决的方案
 
@@ -67,7 +67,7 @@ kagari 在同一个 `ctx.subagents` seam 上注册自己的模型面工具，名
 
 ## 实施与验证
 
-逐轮的实现与审查记录在 [`.specs/tool-vocabulary/worklog.md`](../../.specs/tool-vocabulary/worklog.md)；验收结果在 [spec](../../.specs/tool-vocabulary/spec.md)。
+实现已随主干合入并由 `pnpm test` 与 `pnpm check:repo` 持续验证。
 
 ## 已知限制（接受，不修）
 

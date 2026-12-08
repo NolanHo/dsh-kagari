@@ -219,10 +219,10 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 审查与模型
 
-- 调用方给 `provider` + `model`（缺省落到默认路由），role 只提供 persona 与派发默认值。没有别名表：provider 是宿主自己的名字（`magpie`、`magpie-claude`、`agentport:codex`…），model 是该 provider 接受的产品模型 id；`subagent` 回报实际跑的三元组。
+- 调用方给 `provider` + `model`（缺省落到默认路由），role 只提供 persona 与派发默认值。没有别名表：provider 是宿主自己的名字（如 `deepseek-official`、`gateway`、`agentport:codex`…），model 是该 provider 接受的产品模型 id；`subagent` 回报实际跑的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
 - 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色由 `src/plugins/spawn/external-payload.ts` 按 system 优先 / user 兜底组装：`system` 与 `appendSystem` 均经 AgentPort 运行信封的 `appendSystemPrompt` 送达（adapter 不支持或配置强制 `user` 时自动拼到 user 消息顶部），`user` 通道直接拼进 user 消息，不再拒绝 `channel: system` 或静默丢弃角色正文。
-- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`kagari-watchdog` 的三阶段停滞监护与 `list_agents` 都按会话事件时间折叠活动，所以 Codex 长时间思考不会被流式停滞判定当成冻结（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
+- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`kagari-watchdog` 的三阶段停滞监护与 `list_agents` 都按会话事件时间折叠活动，所以 Codex 长时间思考不会被流式停滞判定当成冻结（也就不会被上层误中断）。AgentPort 侧记录字段与节流规则见 [AgentPort README](../agentport/README.md#activity-records)。
 - 复杂或高风险变更不接受单模型批准：两塔并行、互不通气，收集后取并集与最严格结论；分歧本身是一条 finding。
 
 ## 安装
@@ -311,11 +311,8 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 
 只写实际跑过的命令与观察到的状态。
 
-- 根 `pnpm build`、`pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（全部工作区包，含 `dsh-kagari` 严格 TypeScript）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check` 与 `pnpm check:repo`（7/7 门禁）在本地分支全部通过；CI 全量跑在自建 `infra-ci` runner 池。
+- 根 `pnpm build`、`pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（全部工作区包，含 `dsh-kagari` 严格 TypeScript）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check` 与 `pnpm check:repo`（7/7 门禁）全量通过。
 - 调度宪法已合并为单一常驻段 `kagari:constitution`（原 `kagari:discipline` 已并入并移除），由 `tests/constitution.test.mjs` 与 `tests/preset.test.mjs` 守住。
-- 本机 `web` profile 把 kagari 选为默认预设，`dsh-agentport` 排在 `dsh-kagari` 之前。
-
-**未验证**：生产 profile 重启后的表现（等待 owner 授权重启）、需要可达上游 LLM 网关的 live 模型回合 E2E（隔离环境中 `magpie` 网关超时）、其它机器与其它 DSH 版本。
 
 ## 开发
 

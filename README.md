@@ -1,75 +1,114 @@
 # dsh-kagari
 
-kagari 调度 preset、AgentPort 和个人 DSH 扩展包的私有 pnpm workspace。根目录只是仓库元数据；所有可安装的 bundle 和 capability package 都位于 `packages/` 下。
+**Kagari（篝火）** 是面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) 的多代理调度预设、跨 Harness 子代理适配层与实用扩展包集合。
+
+[English](README.en.md)
+
+## 核心特性
+
+- **多代理调度预设（`dsh-kagari`）**：在单个主会话中以 `subagent` / `wait_agent` / `send_message` / `list_agents` / `interrupt_agent` 编排并发子会话，内置 9 个工程角色（`researcher` / `scout` / `tdd-tester` / `implementer` / `reviewer` / `consult` / `code-quality-reviewer` / `roundtable` / `coordinator`）、工具门控、三阶段停滞看门狗、长耗时 job 托管以及 `TurnNavigator` 发送/回复时间显示。
+- **跨 Harness 调度（`dsh-agentport`）**：将 Codex、OMP 等外部 Agent 运行时桥接为原生 `ctx.subagents` provider，让主会话按模型与任务复杂度混合调度原生与外部子代理。
+- **独立进程执行面（`dsh-shellout`）**：包含 Rust 实现的 `dsh-shellout-runner` / `dsh-runner-sup`，把长耗时或远端主机命令托管到宿主进程之外，支持断线重连与实时流式读取。
+- **会话与 Web 增强**：窗口化冷历史与索引加速（`dsh-session-optimize`）、会话回顾视图（`dsh-session-recall`）、分层记忆（`dsh-kagari-memory`）、多渠道搜索（`dsh-web-search`）、通知收件箱（`dsh-hub`）、PWA Web Push（`dsh-pwa-push`）与界面整理插件。
+
+## 环境要求
+
+- **Node.js**：`^22.19.0 || >=24.0.0`
+- **pnpm**：`11.x`（见根目录 `packageManager`）
+- **DeepSeek Harness**：`>=0.2.2-rc.5 <0.2.3`
+- **Rust**（可选）：仅构建 `packages/shellout/runner-rs` 时需要
+
+## 快速开始
+
+### 1. 构建工作区
+
+所有 TypeScript 包编译产物输出至各自 `lib/` 目录（不提交入库），链接到 DSH profile 前需先构建：
+
+```sh
+pnpm install
+pnpm build
+```
+
+### 2. 安装到 DSH profile
+
+```sh
+# 安装 KAGARI 整合包（包含默认预设、核心插件与常用社区插件组合）
+dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
+
+# 如需跨 Harness 调度（Codex / OMP 等），同时链接 AgentPort（建议排在 kagari 之前）
+dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
+
+# 按需链接其他独立能力包，例如窗口化历史加速或 shellout
+dsh plugin --profile <profile> add 'link:<repo>/packages/session/optimize'
+dsh plugin --profile <profile> add 'link:<repo>/packages/shellout/host'
+```
+
+### 3. 最小 `cordis.patch.yml` 示例
+
+在目标 profile 的 `cordis.patch.yml` 中将默认预设设为 `kagari`，并按自己的模型网关配置默认路由：
+
+```yaml
+- id: agent-preset-registry
+  name: "@deepseek-ai/dsh-agent-preset-registry"
+  config:
+    default: kagari
+    selectedDefault: kagari
+
+- id: kagari
+  config:
+    spawn:
+      defaultProvider: deepseek-official
+      defaultModel: deepseek-chat
+      defaultReasoningEffort: high
+```
+
+详细配置与部署指南见 [`docs/getting-started.md`](docs/getting-started.md)。修改包源码后，重启 DSH 前请重新运行 `pnpm build`。
 
 ## 包
 
-| Family            | 目录                                                 | 包                                                                 |
-| ----------------- | ---------------------------------------------------- | ------------------------------------------------------------------ |
-| KAGARI bundle     | [`packages/kagari`](packages/kagari/README.md)       | `dsh-kagari`                                                       |
-| Layered memory    | [`packages/memory`](packages/memory/README.md)       | `dsh-kagari-memory`                                                |
-| Subagent provider | [`packages/agentport`](packages/agentport/README.md) | `dsh-agentport`                                                    |
-| Search backends   | `packages/web/search`                                | `dsh-web-search`                                                   |
-| Inbox             | `packages/hub/host`                                  | `dsh-hub`                                                          |
-| Session           | `packages/session/*`                                 | `dsh-session-optimize`, `dsh-session-snooze`, `dsh-session-recall` |
-| Web UI            | `packages/web/*`                                     | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`              |
-| Shellout runner   | `packages/shellout/*`                                | `dsh-shellout`, `dsh-shellout-protocol`                            |
+| 分类           | 目录                                                   | 包                                                                 |
+| :------------- | :----------------------------------------------------- | :----------------------------------------------------------------- |
+| KAGARI 整合包  | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                       |
+| 分层记忆       | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                |
+| 外部子代理桥接 | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                    |
+| 检索后端       | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                   |
+| 通知收件箱     | [`packages/hub/host`](packages/hub/host/README.md)     | `dsh-hub`                                                          |
+| 会话能力       | `packages/session/*`                                   | `dsh-session-optimize`, `dsh-session-snooze`, `dsh-session-recall` |
+| Web 界面增强   | `packages/web/*`                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`              |
+| 托管执行面     | [`packages/shellout`](packages/shellout/README.md)     | `dsh-shellout`, `dsh-shellout-protocol`                            |
 
-每个包都有自己的 README、license、测试和 `cordis.patch.yml`。2026-11-17 的整合把 hub session producer 并入 hub 包、把三个 search provider 合并为 `dsh-web-search`、把 personal web layer 合并为 `dsh-web-personal`；旧包名不再安装。
+每个子包都带有独立的 `README.md`、测试与 `cordis.patch.yml`。其中 `dsh-kagari` 作为整合包默认挂载核心调度与常用 Web 扩展；`dsh-session-optimize`、`dsh-shellout`、`dsh-session-snooze` 等可按需单独启用。
 
-## Architecture
+## 文档
 
-首次安装与配置见 [`docs/getting-started.md`](docs/getting-started.md)。仓库地图和 ownership 边界见 [`docs/architecture.md`](docs/architecture.md)。机制文档：
+- [入门与配置](docs/getting-started.md)
+- [整体架构与所有权边界](docs/architecture.md)
+- [仓库目录布局](docs/repo-layout.md)
+- 核心机制：
+  - [执行与 job](docs/mechanisms/execution-and-jobs.md)
+  - [Subagent 调度](docs/mechanisms/subagents.md)
+  - [Watchdog 监护](docs/mechanisms/watchdog.md)
+  - [等待与定时](docs/mechanisms/waiting-and-scheduling.md)
+  - [上下文与压缩](docs/mechanisms/context-and-compaction.md)
+  - [协作与开发流程](docs/mechanisms/collaboration.md)
 
-- [执行与 job](docs/mechanisms/execution-and-jobs.md)
-- [Subagent](docs/mechanisms/subagents.md)
-- [Watchdog](docs/mechanisms/watchdog.md)
-- [等待与定时](docs/mechanisms/waiting-and-scheduling.md)
-- [上下文与压缩](docs/mechanisms/context-and-compaction.md)
-- [协作与开发流程](docs/mechanisms/collaboration.md)
-
-## 构建产物
-
-TypeScript 包构建到 `lib/`，**不提交**。把包 link 进 DSH profile 前先构建 workspace：
-
-```sh
-pnpm install
-pnpm build
-```
-
-`main`/`exports` 和 `dsh.client` 需要 `lib/`；link 未构建的 checkout 会加载失败。修改包源码后、重启 DSH 前也要重新构建。
-
-## 命令
+## 开发与验证
 
 ```sh
 pnpm install
-pnpm test       # 每个包的 test
-pnpm build      # 每个包的 build
-pnpm typecheck  # 每个包的 typecheck
-pnpm lint       # oxlint
-pnpm fmt        # oxfmt
-pnpm check:repo # host surface、版本、文档、import、locale、assembly
-just check      # frozen install + peers + lint + fmt:check + test + build + repo gates + typecheck
+pnpm build       # 构建全部 TypeScript 包到 lib/
+pnpm test        # 运行全仓单测（kagari 使用 node:test，其余包使用 Vitest）
+pnpm typecheck   # 全仓 TypeScript 类型检查
+pnpm lint        # oxlint --deny-warnings
+pnpm fmt         # oxfmt 格式化
+pnpm check:repo  # 7 项仓库门禁（surface / tool-surface / versions / docs / deps / locale / assembly）
+just check       # 完整门禁流水线
 ```
 
-`pnpm test` 会 fan out 到每个包的 test：kagari 使用 `node:test`，TypeScript 包使用 Vitest。
+贡献规则与工程约定见 [`AGENTS.md`](AGENTS.md) 与 [`.agents/`](.agents/README.md)。
 
-## 安装到 profile
+## 许可与致谢
 
-```sh
-pnpm install
-pnpm build
+本仓库采用 **Apache-2.0** 许可，详见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)。
 
-# external role 需要 AgentPort；只用 internal role 可以跳过
-dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
-dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
-
-# 扩展包示例
-dsh plugin --profile <profile> add 'link:<repo>/packages/web/search'
-```
-
-Profile link 指向本 workspace；修改包源码后，重启前先重新构建。
-
-`eng` 和 `research` preset 在 2026-11-15 session 迁移到 `standard` 后退役；不再需要 link 这两个 bundle。
-
-布局决策与验收标准见 [`docs/repo-layout.md`](docs/repo-layout.md)。仓库工作规则见 [`AGENTS.md`](AGENTS.md)；决策与规范在 [`.agents/`](.agents/README.md)。
+名称 `kagari` 致敬 Key《Rewrite》Moon 线角色「篝」，仅借用意象，与 Key 无关联。

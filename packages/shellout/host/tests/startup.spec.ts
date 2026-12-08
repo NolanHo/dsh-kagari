@@ -63,7 +63,7 @@ describe("shellout startup", () => {
       ctx as never,
       {
         socketPath: `/tmp/dsh-shellout-test-${String(process.pid)}-absent.sock`,
-        hosts: { mac: { target: "nolan-mac" } },
+        hosts: { mac: { target: "remote-mac" } },
         connectTimeoutMs: 20,
         connectRetryMs: 40,
       } as never,
@@ -96,7 +96,7 @@ describe("shellout startup", () => {
       ctx as never,
       {
         socketPath: `/tmp/dsh-shellout-test-${String(process.pid)}-dispose.sock`,
-        hosts: { mac: { target: "nolan-mac" } },
+        hosts: { mac: { target: "remote-mac" } },
         connectTimeoutMs: 20,
         connectRetryMs: 5_000,
       } as never,

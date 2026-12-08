@@ -7,7 +7,7 @@
 ## 0. 重启前：确认改动都在 main 上
 
 ```sh
-git -C /data/user/nolanho/code/dsh-kagari log --oneline -12
+git -C <repo> log --oneline -12
 ```
 
 应当包含：`2beaa9e`（D1–D6）、`96833af`、`e7bc215`、`b50c464`、`de3cf6d`、`bb47f42`（script 合并）、`9efc578`、`53893c7`（spawn JSON）、`4fbaa01`（wait 上限）、`3f3f36e`（watchdog 两项事实）、`0d0c17f`（job_wait + 交互式）、`336bd8b`（held 静默）、`58aa32a`（sup PTY）、`0d91ce5`（sup 接线）。

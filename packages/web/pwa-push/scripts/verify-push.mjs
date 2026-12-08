@@ -15,7 +15,7 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 
-const require = createRequire("/data/user/nolanho/code/deepseek-harness/apps/web/package.json");
+const require = createRequire(process.env.DSH_PLAYWRIGHT_FROM ?? import.meta.url);
 const { chromium } = require("playwright");
 
 const origin = process.argv[2] ?? "http://127.0.0.1:3121";

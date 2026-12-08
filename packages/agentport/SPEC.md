@@ -14,9 +14,7 @@ Implemented contract for the provider implementation. The model-visible tool
 surface described in the historical sections is no longer registered; see the
 note above and `README.md`. The external child-session, registry, capacity, and
 cold-resume mechanics remain current. Codex dispatch hardening is specified in
-the section below and owned by
-[`../../.specs/agentport-hardening/spec.md`](../../.specs/agentport-hardening/spec.md);
-that file tracks its implementation status.
+the section below.
 
 ## Documentation and provenance policy
 
@@ -521,10 +519,8 @@ responsibility.
 
 ## Codex dispatch hardening
 
-The rules below are the dispatch contract for the Codex adapter. The failure
-catalog, rationale, and workstream ownership live in
-[`../../.specs/agentport-hardening/spec.md`](../../.specs/agentport-hardening/spec.md);
-this section records only the interfaces AgentPort owns.
+The rules below are the dispatch contract for the Codex adapter and record the
+interfaces AgentPort owns.
 
 ### Timing
 

@@ -1184,13 +1184,13 @@ test("a group-namespaced deepseek id defaults to the native family", async () =>
   // A gateway may namespace ids (`group/…` = routing group with fallback). The
   // family prefix decides the default route, not the spelling.
   const h = harness({
-    defaultRoute: { defaultProvider: "magpie", defaultModel: "group/deepseek-flash" },
+    defaultRoute: { defaultProvider: "gateway", defaultModel: "group/deepseek-flash" },
   });
   const out = await h.tools
     .get("subagent")
     .execute({ prompt: "task", model: "group/deepseek-flash" }, exec());
   assert.equal(out.backend, "internal");
-  assert.equal(out.provider, "magpie");
+  assert.equal(out.provider, "gateway");
 });
 
 test("a native family refuses to inherit an external default route", async () => {
@@ -1222,26 +1222,26 @@ test("an explicit external provider wins even for a native model family", async 
 test("a model's own default backend applies when the caller writes only the model", async () => {
   const h = harness({
     defaultRoute: {
-      defaultProvider: "magpie",
+      defaultProvider: "gateway",
       defaultModel: "group/deepseek-flash",
       modelRoutes: {
-        "group/claude-opus-5-5": { provider: "magpie-claude", reasoningEffort: "max" },
+        "group/claude-opus-5-5": { provider: "gateway-claude", reasoningEffort: "max" },
       },
     },
   });
   const out = await h.tools
     .get("subagent")
     .execute({ prompt: "task", model: "group/claude-opus-5-5" }, exec());
-  assert.equal(out.provider, "magpie-claude");
+  assert.equal(out.provider, "gateway-claude");
   assert.equal(out.reasoningEffort, "max");
 });
 
 test("an explicit provider still overrides the model's default", async () => {
   const h = harness({
     defaultRoute: {
-      defaultProvider: "magpie",
+      defaultProvider: "gateway",
       defaultModel: "group/gpt-6.1-sol",
-      modelRoutes: { "group/gpt-6.1-sol": { provider: "magpie" } },
+      modelRoutes: { "group/gpt-6.1-sol": { provider: "gateway" } },
     },
   });
   const out = await h.tools.get("subagent").execute(
@@ -1260,7 +1260,7 @@ test("an explicit provider still overrides the model's default", async () => {
 test("a modelRoutes entry may point a model at another backend", async () => {
   const h = harness({
     defaultRoute: {
-      defaultProvider: "magpie",
+      defaultProvider: "gateway",
       defaultModel: "group/deepseek-flash",
       modelRoutes: { "group/deepseek-flash": { provider: "agentport:codex" } },
     },

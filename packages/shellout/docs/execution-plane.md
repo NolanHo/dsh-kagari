@@ -2,10 +2,7 @@
 
 The execution plane has a controller service and a per-command supervisor. `dsh-shellout-runner` is the controller: it serves the unix socket, owns the supervisor index, and can serve the dashboard in the same process. `dsh-runner-sup` is the supervisor: one small process per command, with no daemon state and no long-lived connection. The host plugin registers only the named-host `shell` tool. `ctx.shell` and `bash` belong to the harness's native `dsh-bash-local` executor and do not use this plane.
 
-Rendered diagram: [`execution-plane.html`](execution-plane.html) (regenerate with `archify
-finalize architecture ../../.archify/architecture-execution-plane-20261121-2140/candidate.json
-execution-plane.html --quality showcase --repo-root ../../..`). The ASCII sketch below is the
-source of truth for its content; the HTML adds layout, not facts.
+The ASCII sketch below is the source of truth for the execution plane topology.
 
 ```
         dsh-web (Node host plugin)

@@ -159,9 +159,7 @@ are `AgentPortError` failures. The model-visible message names the adapter, stag
 or request label, command, and cwd; `details` additionally carries thread/turn
 ids, exit code, stderr tail, and JSON-RPC `code`/`data` where available. The
 stderr tail is diagnostic metadata, not model-visible text, and must be treated
-as sensitive when present. The error codes and fields are in
-[SPEC.md](SPEC.md#error-contract); the design rules are owned by
-[.specs/agentport-hardening/spec.md](../../.specs/agentport-hardening/spec.md).
+as sensitive when present. The error codes and fields are in [SPEC.md](SPEC.md#error-contract).
 
 ## Turn watchdog
 
@@ -195,10 +193,8 @@ The child session log receives:
 It stops at turn end and never enters model history. These records give
 KAGARI's event-time folds a durable signal during long Codex reasoning, so
 `list_agents` and `kagari-watchdog` do not treat a healthy turn as stalled; the
-consumer side is documented in the
-[KAGARI README](../kagari/README.md). Throttling and idle-reset
-rules live in
-[.specs/agentport-hardening/spec.md](../../.specs/agentport-hardening/spec.md).
+consumer side is documented in the [KAGARI README](../kagari/README.md), and the
+dispatch timing contract is in [SPEC.md](SPEC.md#codex-dispatch-hardening).
 
 ## Install
 

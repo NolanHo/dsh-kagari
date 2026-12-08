@@ -1,6 +1,6 @@
 # 借 dsh-better-subagent 的等待与收工机制
 
-状态：已接受（2026-11-19）。实施计划见 [`.specs/subagent-adoption/spec.md`](../../.specs/subagent-adoption/spec.md)。
+状态：已接受（2026-11-19）。
 
 ## 来源与许可
 
