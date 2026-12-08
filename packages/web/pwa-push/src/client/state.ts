@@ -33,6 +33,8 @@ export interface PushState {
   readonly endpoint?: string;
   /** The last failure's message, for the row's inline notice. */
   readonly error?: string;
+  /** Which action produced `error`, so the row selects the matching copy. */
+  readonly errorOp?: "enable" | "disable" | "refresh";
 }
 
 /** The push state source plus the actions the row's controls call. */
@@ -137,7 +139,11 @@ export function createPushStore(): PushStore {
       }
       publish({ status: Notification.permission === "denied" ? "blocked" : "idle" });
     } catch (error) {
-      publish({ status: "error", error: error instanceof Error ? error.message : String(error) });
+      publish({
+        status: "error",
+        errorOp: "refresh",
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 
@@ -168,7 +174,11 @@ export function createPushStore(): PushStore {
       await callHost("subscriptions", "POST", subscription.toJSON());
       publish({ status: "subscribed", endpoint: subscription.endpoint });
     } catch (error) {
-      publish({ status: "error", error: error instanceof Error ? error.message : String(error) });
+      publish({
+        status: "error",
+        errorOp: "enable",
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 
@@ -187,7 +197,11 @@ export function createPushStore(): PushStore {
       }
       publish({ status: "idle" });
     } catch (error) {
-      publish({ status: "error", error: error instanceof Error ? error.message : String(error) });
+      publish({
+        status: "error",
+        errorOp: "disable",
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   };
 

@@ -81,7 +81,9 @@ export function installExternalChildStates(
   }
 
   function paint(): void {
+    if (disposed) return;
     const rows = doc.querySelectorAll('[data-subagent-panel] [role="treeitem"]');
+    if (rows.length === 0) return;
     const projections = context.sessions?.list?.getSnapshot?.()?.projectionsBySession ?? {};
     for (const row of rows) {
       const label = row.getAttribute("aria-label") ?? "";
@@ -112,12 +114,14 @@ export function installExternalChildStates(
     }
   }
 
+  let disposed = false;
   const scheduled = { pending: false };
   const schedule = (): void => {
-    if (scheduled.pending) return;
+    if (scheduled.pending || disposed) return;
     scheduled.pending = true;
     const run = (): void => {
       scheduled.pending = false;
+      if (disposed) return;
       try {
         paint();
       } catch (error) {
@@ -134,9 +138,17 @@ export function installExternalChildStates(
   const disposeList = context.sessions?.list?.subscribe?.(schedule);
   schedule();
   return () => {
+    disposed = true;
     observer.disconnect();
     disposeStatus?.();
     disposeList?.();
+    try {
+      for (const badge of doc.querySelectorAll(`[${BADGE_ATTR}]`)) {
+        badge.remove?.();
+      }
+    } catch {
+      // Document may already be tearing down.
+    }
   };
 }
 

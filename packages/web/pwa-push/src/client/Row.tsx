@@ -35,7 +35,7 @@ const titleStyle = {
 };
 const hintStyle = { opacity: 0.7, fontSize: 12 };
 const controlStyle = { display: "flex", alignItems: "center", gap: 8 };
-const noticeStyle = { color: "var(--dsh-danger, #c0392b)", fontSize: 12 };
+const noticeStyle = { color: "var(--dsw-alias-state-error-primary, #e05252)", fontSize: 12 };
 
 /**
  * Render the background-notification row.
@@ -45,6 +45,7 @@ const noticeStyle = { color: "var(--dsh-danger, #c0392b)", fontSize: 12 };
 export function PushNotificationRow({ usePush, enable, disable, t }: PushRowProps): ReactElement {
   const status = usePush((state) => state.status);
   const error = usePush((state) => state.error);
+  const errorOp = usePush((state) => state.errorOp);
 
   const note =
     status === "unsupported"
@@ -52,7 +53,9 @@ export function PushNotificationRow({ usePush, enable, disable, t }: PushRowProp
       : status === "blocked"
         ? t("row.blocked")
         : status === "error"
-          ? t("row.failed", { reason: error ?? "unknown" })
+          ? t(errorOp === "disable" ? "row.disabledFailed" : "row.failed", {
+              reason: error ?? "unknown",
+            })
           : undefined;
 
   const control =
@@ -63,7 +66,7 @@ export function PushNotificationRow({ usePush, enable, disable, t }: PushRowProp
     ) : (
       <button
         type="button"
-        disabled={status === "working" || status === "unsupported"}
+        disabled={status === "checking" || status === "working" || status === "unsupported"}
         onClick={enable}
       >
         {status === "working" ? t("row.working") : t("row.enable")}

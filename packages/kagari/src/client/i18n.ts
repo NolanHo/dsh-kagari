@@ -12,28 +12,14 @@ import type { TranslateFn } from "./types.ts";
 export const NS = "kagari.wait";
 
 const zh = {
-  wait: "等待",
-  subagentWait: "等待子会话",
-  subagents: "个子会话",
   waiting: "等待中",
-  waited: "已等待",
-  input: "输入",
-  output: "输出",
-  failed: "失败",
   running: "运行中",
   sent: "发送",
   reply: "回复",
 };
 
 const en = {
-  wait: "Wait for",
-  subagentWait: "Waiting for subagent(s)",
-  subagents: "subagent(s)",
   waiting: "Waiting",
-  waited: "Waited",
-  input: "IN",
-  output: "OUT",
-  failed: "Failed",
   running: "running",
   sent: "Sent",
   reply: "Reply",

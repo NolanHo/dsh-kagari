@@ -400,6 +400,7 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
     childList: true,
     subtree: true,
     attributes: true,
+    attributeFilter: ["class", PHASE_ATTRIBUTE],
     characterData: true,
   });
 

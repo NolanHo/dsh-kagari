@@ -419,14 +419,17 @@ async function fillHistory(
   loadOlder: () => Promise<void>,
   loadThrough: (seq: number) => Promise<void>,
   target: number,
+  isCancelled: () => boolean,
 ): Promise<void> {
-  let window = await waitForWindow(read);
+  let window = await waitForWindow(read, isCancelled);
+  if (isCancelled()) return;
   let previous = window.revision;
   // The jump loader pages internally and publishes the whole run once, so one
   // call covers the burst: estimate the seq that sits `need` turns below the
   // loaded window from that window's own turn density, then let the loader walk
   // to it. A second round only fires when the estimate undershot.
   for (let round = 0; round < JUMP_ROUNDS; round += 1) {
+    if (isCancelled()) return;
     const turns = projectRecall(window.entries);
     const pairs = countReviewPairs(turns);
     if (pairs >= target || !window.hasMore || window.entries.length === 0) return;
@@ -436,12 +439,15 @@ async function fillHistory(
     const seqsPerTurn = Math.max(1, Math.ceil((newest - oldest + 1) / Math.max(1, turns.length)));
     const jumpTo = Math.max(0, oldest - need * seqsPerTurn);
     await loadThrough(jumpTo);
-    let revision = await waitForRevision(read, previous);
+    if (isCancelled()) return;
+    let revision = await waitForRevision(read, previous, isCancelled);
+    if (isCancelled()) return;
     if (revision === previous) {
       // No jump loader on this shell generation: page once instead.
       await loadOlder();
-      revision = await waitForRevision(read, previous);
-      if (revision === previous) return;
+      if (isCancelled()) return;
+      revision = await waitForRevision(read, previous, isCancelled);
+      if (isCancelled() || revision === previous) return;
     }
     previous = revision;
     window = read();
@@ -451,14 +457,20 @@ async function fillHistory(
 /**
  * Wait for the Session window to carry events.
  * @param read - current window without a subscription.
+ * @param isCancelled - stops waiting once the view unmounts or switches session.
  * @returns the first window with entries, or the last read on timeout.
  */
-async function waitForWindow(read: () => RecallWindow): Promise<RecallWindow> {
+async function waitForWindow(
+  read: () => RecallWindow,
+  isCancelled: () => boolean,
+): Promise<RecallWindow> {
   let window = read();
   for (let attempt = 0; attempt < 40 && window.entries.length === 0; attempt += 1) {
+    if (isCancelled()) return window;
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 50);
     });
+    if (isCancelled()) return window;
     window = read();
   }
   return window;
@@ -468,10 +480,16 @@ async function waitForWindow(read: () => RecallWindow): Promise<RecallWindow> {
  * Wait for the window to publish a different revision.
  * @param read - current window without a subscription.
  * @param previous - revision before the page was requested.
+ * @param isCancelled - stops waiting once the view unmounts or switches session.
  * @returns the new revision, or the previous one when nothing landed.
  */
-async function waitForRevision(read: () => RecallWindow, previous: number): Promise<number> {
+async function waitForRevision(
+  read: () => RecallWindow,
+  previous: number,
+  isCancelled: () => boolean,
+): Promise<number> {
   for (let attempt = 0; attempt < 24; attempt += 1) {
+    if (isCancelled()) return previous;
     const current = read().revision;
     if (current !== previous) return current;
     await new Promise<void>((resolve) => {
@@ -498,7 +516,9 @@ function TurnRail({
     const host = list.closest(".dsh-session-recall");
     if (host === null) return;
     let scrollport: HTMLElement | null = host.parentElement;
-    while (scrollport !== null && getComputedStyle(scrollport).overflowY !== "auto") {
+    while (scrollport !== null) {
+      const overflowY = getComputedStyle(scrollport).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") break;
       scrollport = scrollport.parentElement;
     }
     if (scrollport === null) return;
@@ -621,21 +641,33 @@ function RecallSurface({
   const [searchQuery, setSearchQuery] = useState("");
   const searchRows = useMemo(() => searchTurns(turns, searchQuery), [turns, searchQuery]);
   const filling = useRef(false);
+  const mounted = useRef(true);
+  const fillGeneration = useRef(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      fillGeneration.current += 1;
+    };
+  }, []);
 
   const runFill = useCallback(
     async (target: number): Promise<void> => {
       if (filling.current) return;
+      const generation = fillGeneration.current;
+      const isCancelled = (): boolean => !mounted.current || fillGeneration.current !== generation;
       filling.current = true;
       setLoading(true);
       // The injected actions are guaranteed not to reject; the catch keeps an
       // unexpected rejection from becoming an unhandled promise rejection.
       try {
-        await fillHistory(readRecall, loadOlder, loadThrough, target);
+        await fillHistory(readRecall, loadOlder, loadThrough, target, isCancelled);
       } catch (error) {
         console.warn("[dsh-session-recall] loading earlier history failed:", error);
       } finally {
         filling.current = false;
-        setLoading(false);
+        if (!isCancelled()) setLoading(false);
       }
     },
     [readRecall, loadOlder, loadThrough],
@@ -645,6 +677,8 @@ function RecallSurface({
   // reviews a conversation, so the first paint carries the recent history
   // rather than one page of it.
   useEffect(() => {
+    fillGeneration.current += 1;
+    filling.current = false;
     void runFill(PAIR_TARGET);
   }, [runFill]);
 

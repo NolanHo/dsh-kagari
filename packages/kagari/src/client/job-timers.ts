@@ -6,7 +6,6 @@
  */
 
 import { formatElapsed, translated } from "./i18n.ts";
-import { STYLE_ID } from "./styles.ts";
 import type {
   ClientContext,
   ClientDisposer,
@@ -109,9 +108,11 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     );
     return () => {};
   }
+  const CALL_CACHE_MAX = 500;
   const timers = new Map<string, ActiveJobTimer>();
   const callCache = new Map<string, SessionLogEvent>();
   const warned = new Set<string>();
+  let disposed = false;
   const scheduleFrame =
     typeof requestAnimationFrame === "function"
       ? (callback: () => void) => requestAnimationFrame(callback)
@@ -131,7 +132,14 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     const key = `${sessionId}\u0000${toolName}\u0000${callId}`;
     if (callCache.has(key)) return callCache.get(key);
     const call = findToolCall(ctx.sessions, sessionId, callId, toolName);
-    if (call !== undefined) callCache.set(key, call);
+    if (call !== undefined) {
+      callCache.set(key, call);
+      while (callCache.size > CALL_CACHE_MAX) {
+        const oldest = callCache.keys().next();
+        if (oldest.done === true) break;
+        callCache.delete(oldest.value);
+      }
+    }
     return call;
   }
 
@@ -264,10 +272,11 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
 
   let scheduled = false;
   function schedule(): void {
-    if (scheduled) return;
+    if (scheduled || disposed) return;
     scheduled = true;
     scheduleFrame(() => {
       scheduled = false;
+      if (disposed) return;
       scan();
     });
   }
@@ -302,10 +311,12 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
   const interval = setInterval(refresh, 1_000);
   scan();
   return () => {
+    disposed = true;
     observer.disconnect();
     clearInterval(interval);
     for (const timer of timers.values()) timer.el.remove();
     timers.clear();
-    document.getElementById(STYLE_ID)?.remove();
+    callCache.clear();
+    warned.clear();
   };
 }

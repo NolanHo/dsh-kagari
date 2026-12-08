@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { HubStore, HubValidationError, type HubRetention } from "../src/store.ts";
-import type { HubChange } from "../src/shared.ts";
+import { hubLinkSchema, type HubChange } from "../src/shared.ts";
 import { memoryDomain } from "./helpers.ts";
 
 /** Open a store over a fresh in-memory domain. */
@@ -249,5 +249,14 @@ describe("HubStore change feed", () => {
     });
     await expect(store.ingest({ kind: "k", source: "s", title: "one" })).resolves.toBeDefined();
     expect(store.list()).toHaveLength(1);
+  });
+});
+
+describe("hubLinkSchema", () => {
+  it("accepts http/https URLs and rejects javascript:/data: schemes", () => {
+    expect(hubLinkSchema.safeParse({ url: "https://example.com/a" }).success).toBe(true);
+    expect(hubLinkSchema.safeParse({ url: "http://127.0.0.1:3080" }).success).toBe(true);
+    expect(hubLinkSchema.safeParse({ url: "javascript:alert(1)" }).success).toBe(false);
+    expect(hubLinkSchema.safeParse({ url: "data:text/html,hi" }).success).toBe(false);
   });
 });

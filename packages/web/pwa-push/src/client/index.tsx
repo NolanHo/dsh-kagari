@@ -13,7 +13,7 @@
  * store, so a permission that changed elsewhere shows on the next render.
  * @module dsh-pwa-push/client
  */
-import { LOCALE_NS, attachLocale, en, zh } from "./i18n.ts";
+import { LOCALE_NS, en, zh } from "./i18n.ts";
 import { PushNotificationRow } from "./Row.tsx";
 import type { PushRowFace } from "./Row.tsx";
 import { createPushStore } from "./state.ts";
@@ -30,18 +30,15 @@ export const inject = ["slots", "locale"] as const;
  * @param ctx - the client context carrying the injected services.
  */
 export function apply(ctx: PushClientContext): void {
-  ctx.effect(() => {
-    attachLocale(ctx.locale);
-    return () => {
-      attachLocale(undefined);
-    };
-  }, "dsh-pwa-push: locale binding");
   ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), "dsh-pwa-push: dictionaries");
 
   const store = createPushStore();
 
   ctx.effect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    if (!("serviceWorker" in navigator)) {
+      void store.refresh();
+      return;
+    }
     // Registering is not a permission prompt: doing it at activation keeps the
     // worker alive for a browser that enabled notifications in an earlier visit.
     void navigator.serviceWorker

@@ -38,7 +38,18 @@ export const HUB_PAGE_MAX = 500;
 /** Where an entry points, when it points anywhere. */
 export const hubLinkSchema = z.object({
   sessionId: z.string().min(1).max(200).optional(),
-  url: z.string().url().optional(),
+  url: z
+    .string()
+    .url()
+    .refine((value) => {
+      try {
+        const protocol = new URL(value).protocol;
+        return protocol === "http:" || protocol === "https:";
+      } catch {
+        return false;
+      }
+    }, "url must use http or https")
+    .optional(),
 });
 /** Inferred link union. */
 export type HubLink = z.infer<typeof hubLinkSchema>;

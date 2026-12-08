@@ -242,6 +242,7 @@ export class HubClientStore {
       const response = await fetch(`${API_PREFIX}/items?limit=500&includeArchived=1`, {
         headers: { accept: "application/json" },
       });
+      if (!response.ok) throw new Error(`items refused (HTTP ${response.status})`);
       const body: unknown = await response.json();
       const items = readItems(body);
       if (items === undefined) throw new Error("unexpected body");
@@ -294,7 +295,7 @@ export class HubClientStore {
       }
       this.#publish();
     } catch (error) {
-      this.#error(error instanceof Error ? error.message : String(error));
+      this.#requestError(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -384,7 +385,13 @@ export class HubClientStore {
   }
 
   #error(message: string): void {
+    this.#connected = false;
     this.#snapshot = { ...this.#snapshot, connected: false, error: message };
+    for (const listener of this.#listeners) listener();
+  }
+
+  #requestError(message: string): void {
+    this.#snapshot = { ...this.#snapshot, error: message };
     for (const listener of this.#listeners) listener();
   }
 }

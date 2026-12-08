@@ -421,4 +421,40 @@ describe("HubClientStore", () => {
     expect(snapshot.connected).toBe(false);
     store.dispose();
   });
+
+  it("keeps connected true when a mark request fails while SSE stays open", async () => {
+    const { store, stream } = connected();
+    await Promise.resolve();
+    await Promise.resolve();
+    stream.emit("snapshot", { items: [item({ id: "a" })] });
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 500,
+      json: async () => ({ ok: false }),
+    })) as unknown as typeof fetch;
+
+    await store.mark(["a"], "read");
+    const snapshot = store.getSnapshot();
+    expect(snapshot.connected).toBe(true);
+    expect(snapshot.error).toContain("HTTP 500");
+    store.dispose();
+  });
+
+  it("surfaces HTTP error instead of JSON parse failure when refresh is non-OK", async () => {
+    const { store } = connected();
+    await Promise.resolve();
+    await Promise.resolve();
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError("Unexpected token <");
+      },
+    })) as unknown as typeof fetch;
+
+    const items = await store.refresh();
+    expect(items).toEqual([]);
+    expect(store.getSnapshot().error).toContain("HTTP 502");
+    store.dispose();
+  });
 });
