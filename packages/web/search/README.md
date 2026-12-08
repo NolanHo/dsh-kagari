@@ -30,30 +30,36 @@ the deployment should not expose that backend.
 
 ### Academic
 
-| Key               | Default                                    | Meaning                                             |
-| ----------------- | ------------------------------------------ | --------------------------------------------------- |
-| `arxivBaseURL`    | `https://export.arxiv.org/api/query`       | arXiv Atom query endpoint.                          |
-| `s2BaseURL`       | `https://api.semanticscholar.org/graph/v1` | Semantic Scholar base; `/paper/search` is appended. |
-| `count`           | `5`                                        | Per-backend result count; must be positive.         |
-| `minS2IntervalMs` | `1500`                                     | Minimum interval between Semantic Scholar requests. |
+| Key                  | Default                                    | Meaning                                                   |
+| -------------------- | ------------------------------------------ | --------------------------------------------------------- |
+| `arxivBaseURL`       | `https://export.arxiv.org/api/query`       | arXiv Atom query endpoint.                                |
+| `s2BaseURL`          | `https://api.semanticscholar.org/graph/v1` | Semantic Scholar base; `/paper/search` is appended.       |
+| `count`              | `5`                                        | Per-backend result count; must be positive.               |
+| `minS2IntervalMs`    | `1500`                                     | Minimum interval between Semantic Scholar requests.       |
+| `minArxivIntervalMs` | `3000`                                     | Minimum interval between arXiv requests (`0` disables).   |
+| `maxRetries`         | `2`                                        | Maximum retries on HTTP 429/503 responses (`0` disables). |
 
 No credential is required.
 
 ### Brave
 
-| Key       | Default                        | Meaning                                                        |
-| --------- | ------------------------------ | -------------------------------------------------------------- |
-| `apiKey`  | `$BRAVE_API_KEY`               | Empty/absent makes the provider unavailable.                   |
-| `baseURL` | `https://api.search.brave.com` | `/res/v1/web/search` is appended.                              |
-| `count`   | `10`                           | Default result count when the request carries no `maxResults`. |
+| Key             | Default                        | Meaning                                                                    |
+| --------------- | ------------------------------ | -------------------------------------------------------------------------- |
+| `apiKey`        | `$BRAVE_API_KEY`               | Empty/absent makes the provider unavailable.                               |
+| `baseURL`       | `https://api.search.brave.com` | `/res/v1/web/search` is appended.                                          |
+| `count`         | `10`                           | Default result count when the request carries no `maxResults` (`[1, 20]`). |
+| `minIntervalMs` | `1100`                         | Minimum interval between Brave requests (`0` disables).                    |
+| `maxRetries`    | `2`                            | Maximum retries on HTTP 429/503 responses (`0` disables).                  |
 
 ### Zhihu
 
-| Key       | Default                       | Meaning                                        |
-| --------- | ----------------------------- | ---------------------------------------------- |
-| `apiKey`  | `$ZHIHU_ACCESS_SECRET`        | Empty/absent makes the provider unavailable.   |
-| `baseURL` | `https://developer.zhihu.com` | `/api/v1/content/<backend>` is appended.       |
-| `count`   | `5`                           | Per-backend result count and request fallback. |
+| Key             | Default                       | Meaning                                                   |
+| --------------- | ----------------------------- | --------------------------------------------------------- |
+| `apiKey`        | `$ZHIHU_ACCESS_SECRET`        | Empty/absent makes the provider unavailable.              |
+| `baseURL`       | `https://developer.zhihu.com` | `/api/v1/content/<backend>` is appended.                  |
+| `count`         | `5`                           | Per-backend result count and request fallback.            |
+| `minIntervalMs` | `500`                         | Minimum interval between Zhihu requests (`0` disables).   |
+| `maxRetries`    | `2`                           | Maximum retries on HTTP 429/503 responses (`0` disables). |
 
 Rows are named `dsh-web-search/academic`, `dsh-web-search/brave`, and
 `dsh-web-search/zhihu`. The package patch mounts all three; a deployment that

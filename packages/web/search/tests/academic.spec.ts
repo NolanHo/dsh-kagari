@@ -4,6 +4,7 @@ import WebRuntime from "@deepseek-ai/dsh-web";
 import {
   AcademicSearchProvider,
   ACADEMIC_PROVIDER_ID,
+  buildArxivSearchQuery,
   mapArxivEntry,
   mapS2Paper,
   parseArxivAtom,
@@ -138,15 +139,53 @@ describe("Semantic Scholar result mapping", () => {
   });
 
   it("omits publishedAt when publicationDate is empty or null", () => {
-    expect(mapS2Paper({ title: "T", publicationDate: "" })).not.toHaveProperty("publishedAt");
-    expect(mapS2Paper({ title: "T" })).not.toHaveProperty("publishedAt");
-    expect(mapS2Paper({ title: "T", publicationDate: null })).not.toHaveProperty("publishedAt");
+    expect(
+      mapS2Paper({ title: "T", url: "https://s2.test/1", publicationDate: "" }),
+    ).not.toHaveProperty("publishedAt");
+    expect(mapS2Paper({ title: "T", url: "https://s2.test/1" })).not.toHaveProperty("publishedAt");
+    expect(
+      mapS2Paper({ title: "T", url: "https://s2.test/1", publicationDate: null }),
+    ).not.toHaveProperty("publishedAt");
   });
 
-  it("truncates abstract to 300 characters and tolerates a missing URL", () => {
-    const source = mapS2Paper({ title: "T", abstract: "z".repeat(301) })!;
+  it("drops papers with missing, null, or blank URLs", () => {
+    expect(mapS2Paper({ title: "T" })).toBeUndefined();
+    expect(mapS2Paper({ title: "T", url: null })).toBeUndefined();
+    expect(mapS2Paper({ title: "T", url: "" })).toBeUndefined();
+    expect(mapS2Paper({ title: "T", url: "   " })).toBeUndefined();
+  });
+
+  it("truncates abstract to 300 characters", () => {
+    const source = mapS2Paper({
+      title: "T",
+      url: "https://s2.test/1",
+      abstract: "z".repeat(301),
+    })!;
     expect(source.snippet).toBe("z".repeat(300));
-    expect(source.url).toBe("");
+    expect(source.url).toBe("https://s2.test/1");
+  });
+});
+
+describe("buildArxivSearchQuery", () => {
+  it("preserves single plain tokens as all:<token>", () => {
+    expect(buildArxivSearchQuery("q")).toBe("all:q");
+    expect(buildArxivSearchQuery("  transformer  ")).toBe("all:transformer");
+  });
+
+  it("builds safe AND-joined multi-word queries and quotes phrases or special chars", () => {
+    expect(buildArxivSearchQuery("deep learning")).toBe("all:deep AND all:learning");
+    expect(buildArxivSearchQuery('deep learning "chain of thought"')).toBe(
+      'all:deep AND all:learning AND all:"chain of thought"',
+    );
+    expect(buildArxivSearchQuery("GPT-4: survey (2025)")).toBe(
+      'all:"GPT-4:" AND all:survey AND all:"(2025)"',
+    );
+  });
+
+  it("forwards explicit arXiv field queries trimmed", () => {
+    expect(buildArxivSearchQuery(" ti:transformer AND au:vaswani ")).toBe(
+      "ti:transformer AND au:vaswani",
+    );
   });
 });
 
@@ -194,6 +233,15 @@ describe("AcademicSearchProvider availability", () => {
 
   it("is misconfigured when minS2IntervalMs is not a positive integer", () => {
     expect(new AcademicSearchProvider({ ...options, minS2IntervalMs: 0 }).available()).toBe(false);
+  });
+
+  it("validates minArxivIntervalMs as a non-negative integer (0 disables)", () => {
+    expect(new AcademicSearchProvider({ ...options, minArxivIntervalMs: 0 }).available()).toBe(
+      true,
+    );
+    expect(new AcademicSearchProvider({ ...options, minArxivIntervalMs: -1 }).available()).toBe(
+      false,
+    );
   });
 });
 
@@ -272,7 +320,12 @@ describe("AcademicSearchProvider request mapping", () => {
     };
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes("semanticscholar"))
-        return jsonResponse({ data: [{ title: "S1" }, { title: "S2" }] });
+        return jsonResponse({
+          data: [
+            { title: "S1", url: "https://s2.test/1" },
+            { title: "S2", url: "https://s2.test/2" },
+          ],
+        });
       return new Response("<feed/>", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -308,7 +361,7 @@ describe("AcademicSearchProvider throttle", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const provider = new AcademicSearchProvider(options);
+    const provider = new AcademicSearchProvider({ ...options, minArxivIntervalMs: 0 });
     await provider.search({ query: "q" });
     expect(s2Calls).toHaveLength(1);
 
@@ -319,6 +372,91 @@ describe("AcademicSearchProvider throttle", () => {
     await vi.advanceTimersByTimeAsync(500);
     await second;
     expect(s2Calls).toHaveLength(2);
+  });
+
+  it("serializes concurrent Semantic Scholar bursts without TOCTOU races", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const s2Times: number[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("semanticscholar")) {
+        s2Times.push(Date.now());
+        return jsonResponse({ data: [] });
+      }
+      return new Response("<feed/>", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const provider = new AcademicSearchProvider({ ...options, minArxivIntervalMs: 0 });
+    const all = Promise.all([
+      provider.search({ query: "q1" }),
+      provider.search({ query: "q2" }),
+      provider.search({ query: "q3" }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s2Times).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(s2Times).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s2Times).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(1500);
+    await all;
+    expect(s2Times).toHaveLength(3);
+    expect(s2Times[1]! - s2Times[0]!).toBe(1500);
+    expect(s2Times[2]! - s2Times[1]!).toBe(1500);
+  });
+
+  it("throttles consecutive arXiv requests with minArxivIntervalMs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const arxivTimes: number[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("arxiv.org")) {
+        arxivTimes.push(Date.now());
+        return new Response("<feed/>", { status: 200 });
+      }
+      return jsonResponse({ data: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const provider = new AcademicSearchProvider({
+      ...options,
+      minS2IntervalMs: 1,
+      minArxivIntervalMs: 3000,
+    });
+    const both = Promise.all([provider.search({ query: "q1" }), provider.search({ query: "q2" })]);
+
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(arxivTimes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await both;
+    expect(arxivTimes).toHaveLength(2);
+    expect(arxivTimes[1]! - arxivTimes[0]!).toBe(3000);
+  });
+
+  it("aborts cleanly while waiting on throttle slot", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.includes("semanticscholar")
+          ? jsonResponse({ data: [] })
+          : new Response("<feed/>", { status: 200 }),
+      ),
+    );
+    const provider = new AcademicSearchProvider({ ...options, minArxivIntervalMs: 0 });
+    await provider.search({ query: "q1" });
+
+    const controller = new AbortController();
+    const pending = provider.search({ query: "q2" }, controller.signal);
+    controller.abort("cancelled");
+    await expect(pending).rejects.toThrow(expect.objectContaining({ code: "WEB_ABORTED" }));
   });
 });
 
@@ -381,7 +519,7 @@ describe("AcademicSearchProvider error handling", () => {
     expect(result.sources.map((source) => source.title)).toEqual(["S2"]);
   });
 
-  it("throws WEB_PROVIDER_ERROR only when both backends fail", async () => {
+  it("throws WEB_PROVIDER_ERROR including both failure reasons when both backends fail", async () => {
     arxivAtom.throwError = true;
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes("semanticscholar")) return new Response("", { status: 500 });
@@ -392,6 +530,28 @@ describe("AcademicSearchProvider error handling", () => {
       new AcademicSearchProvider(options).search({ query: "q" }),
     );
     expect(bothFailed).toMatchObject({ code: "WEB_PROVIDER_ERROR" });
+    expect(bothFailed.message).toContain("Semantic Scholar API error (HTTP 500)");
+    expect(bothFailed.message).toContain("arXiv returned an unparseable Atom feed");
+  });
+
+  it("maps TimeoutError and custom abort signal reasons to WEB_ABORTED", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new DOMException("timed out", "TimeoutError"))),
+    );
+    await expect(new AcademicSearchProvider(options).search({ query: "q" })).rejects.toThrow(
+      expect.objectContaining({ code: "WEB_ABORTED" }),
+    );
+
+    const controller = new AbortController();
+    controller.abort("custom reason");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject("custom reason")),
+    );
+    await expect(
+      new AcademicSearchProvider(options).search({ query: "q" }, controller.signal),
+    ).rejects.toThrow(expect.objectContaining({ code: "WEB_ABORTED" }));
   });
 
   it("surfaces WEB_ABORTED even when the other backend succeeds", async () => {

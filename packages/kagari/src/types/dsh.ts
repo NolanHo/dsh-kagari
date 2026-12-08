@@ -48,6 +48,7 @@ export interface SessionLike {
   readonly inheritedEventCount?: number;
   append?(type: string, data: Record<string, unknown>): unknown;
   snapshotEvents?(from?: number, to?: number): readonly SessionEventLike[];
+  requestContext?(): { readonly provider?: string } | undefined;
 }
 
 export interface ContentBlockLike {

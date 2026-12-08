@@ -13,11 +13,18 @@ import type { Context } from "@deepseek-ai/cordis";
 import { launchEnvironmentOf } from "@deepseek-ai/dsh-launch-environment";
 import z from "@deepseek-ai/schemastery";
 import type {} from "@deepseek-ai/dsh-web";
-import { ZhihuSearchProvider, ZHIHU_DEFAULT_BASE_URL, ZHIHU_DEFAULT_COUNT } from "./provider.ts";
+import {
+  ZhihuSearchProvider,
+  ZHIHU_DEFAULT_BASE_URL,
+  ZHIHU_DEFAULT_COUNT,
+  ZHIHU_MIN_INTERVAL_MS,
+} from "./provider.ts";
+import { DEFAULT_MAX_RETRIES } from "../shared.ts";
 
 export {
   ZHIHU_DEFAULT_BASE_URL,
   ZHIHU_DEFAULT_COUNT,
+  ZHIHU_MIN_INTERVAL_MS,
   ZHIHU_PROVIDER_ID,
   ZhihuSearchProvider,
 } from "./provider.ts";
@@ -37,12 +44,18 @@ export interface Config {
   baseURL?: string;
   /** Per-backend result count. Defaults to 5. Must be a positive integer. */
   count?: number;
+  /** Minimum interval between Zhihu requests, in milliseconds (0 disables). Defaults to 500. */
+  minIntervalMs?: number;
+  /** Maximum retries on HTTP 429/503 responses (0 disables). Defaults to 2. */
+  maxRetries?: number;
 }
 
 export const Config: z<Config> = z.object({
   apiKey: z.string(),
   baseURL: z.string(),
   count: z.number().step(1).min(1),
+  minIntervalMs: z.number().step(1).min(0),
+  maxRetries: z.number().step(1).min(0),
 });
 
 /** Register the Zhihu search provider with `ctx.web`. */
@@ -54,6 +67,8 @@ export function apply(ctx: Context, config: Config): void {
       apiKey: config.apiKey ?? launchEnvironmentOf(ctx).get("ZHIHU_ACCESS_SECRET")?.value ?? "",
       baseURL: config.baseURL ?? ZHIHU_DEFAULT_BASE_URL,
       count: config.count ?? ZHIHU_DEFAULT_COUNT,
+      minIntervalMs: config.minIntervalMs ?? ZHIHU_MIN_INTERVAL_MS,
+      maxRetries: config.maxRetries ?? DEFAULT_MAX_RETRIES,
     }),
   );
 }

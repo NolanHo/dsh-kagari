@@ -18,6 +18,10 @@
         # count: 5
         # Minimum interval between Semantic Scholar requests, in milliseconds.
         # minS2IntervalMs: 1500
+        # Minimum interval between arXiv requests, in milliseconds (0 disables).
+        # minArxivIntervalMs: 3000
+        # Maximum retries on HTTP 429/503 responses (0 disables).
+        # maxRetries: 2
     - id: web-search-brave
       name: "dsh-web-search/brave"
       config:
@@ -26,8 +30,12 @@
         # apiKey: !!js process.env.BRAVE_API_KEY
         # Endpoint base; `/res/v1/web/search` is appended.
         # baseURL: https://api.search.brave.com
-        # Default result count when a request carries no `maxResults`.
+        # Default result count when a request carries no `maxResults` (clamped to [1, 20]).
         # count: 10
+        # Minimum interval between Brave requests, in milliseconds (0 disables).
+        # minIntervalMs: 1100
+        # Maximum retries on HTTP 429/503 responses (0 disables).
+        # maxRetries: 2
     - id: web-search-zhihu
       name: "dsh-web-search/zhihu"
       config:
@@ -39,3 +47,7 @@
         # Per-backend result count and the fallback bound when a request
         # carries no `maxResults`. Must be a positive integer.
         # count: 5
+        # Minimum interval between Zhihu requests, in milliseconds (0 disables).
+        # minIntervalMs: 500
+        # Maximum retries on HTTP 429/503 responses (0 disables).
+        # maxRetries: 2
