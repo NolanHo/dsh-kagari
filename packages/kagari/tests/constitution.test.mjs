@@ -189,6 +189,7 @@ const ANCHORS = {
     /cannot be undone by one command/i,
     /below all three the author reviews alone/i,
     /two axes, two corpora/i,
+    /reviewer.*code-quality-reviewer/i,
     /union of blocking and should-fix findings/i,
     /strictest verdict/i,
     /single-model twin/i,
@@ -197,12 +198,12 @@ const ANCHORS = {
   "Execution & runtime discipline": [
     /Goal pause & complete gates/i,
     /read-only Sidecar reviewer/i,
-    /job_output` waits \(`wait: true` or `match`\) default to 120000ms/i,
-    /wait_agent` defaults to 300000ms and accepts 10000-600000ms/i,
+    /Async first, never poll/i,
     /job_output\(\{ job_id, match \}\)/i,
     /foreground budget is fixed at 60 seconds/i,
     /`promoted` result is your own mistake/i,
     /Never wrap commands in `timeout`/i,
+    /code_structure/i,
     /tool_search/i,
   ],
   "Language and expression": [
@@ -546,23 +547,23 @@ test("stays portable: no absolute paths, endpoints, accounts, vendor names, or C
 });
 
 // Anti-rot per-tier byte ceilings (PROMPT_ARCHITECTURE.md).
-// Merged constitution + discipline must remain well below the previous combined
-// 17408 + 7168 = 24576 B budget.
+// Trimmed after moving mechanical schema defaults to tool schemas and situational
+// hints to JIT `additionalContexts`: locked well below the previous 23/20/13 KiB caps.
 test("enforces anti-rot per-tier byte ceilings for L0, L1, and L2", () => {
   const rootBytes = Buffer.byteLength(constitutionText({ tier: "L0", waitByDefault: false }));
   const coordBytes = Buffer.byteLength(constitutionText({ tier: "L1", waitByDefault: false }));
   const workerBytes = Buffer.byteLength(constitutionText({ tier: "L2", waitByDefault: false }));
   assert.ok(
-    rootBytes <= 23552,
-    `L0 unified constitution grew to ${rootBytes} bytes (cap 23552); trim redundancy or move detail into a skill`,
+    rootBytes <= 18432,
+    `L0 unified constitution grew to ${rootBytes} bytes (cap 18432); trim redundancy or move situational detail to JIT context/skills`,
   );
   assert.ok(
-    coordBytes <= 20480,
-    `L1 coordinator constitution grew to ${coordBytes} bytes (cap 20480)`,
+    coordBytes <= 16384,
+    `L1 coordinator constitution grew to ${coordBytes} bytes (cap 16384)`,
   );
   assert.ok(
-    workerBytes <= 13312,
-    `L2 worker constitution grew to ${workerBytes} bytes (cap 13312)`,
+    workerBytes <= 11264,
+    `L2 worker constitution grew to ${workerBytes} bytes (cap 11264)`,
   );
   assert.ok(workerBytes < rootBytes * 0.65, "L2 view should save substantial bytes vs L0");
 });

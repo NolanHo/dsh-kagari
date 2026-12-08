@@ -577,7 +577,15 @@ function accumulateSession(
     }
 
     if (type === "turn/end") {
-      const reason = typeof data?.reason === "string" ? data.reason : "unknown";
+      const rawReason = data?.reason;
+      const reason =
+        typeof rawReason === "string"
+          ? rawReason
+          : rawReason !== null &&
+              typeof rawReason === "object" &&
+              typeof (rawReason as { readonly kind?: unknown }).kind === "string"
+            ? (rawReason as { readonly kind: string }).kind
+            : "unknown";
       inc(acc.turnEndReasons, reason);
       finalizeTurn(reason);
       continue;
@@ -652,7 +660,12 @@ function accumulateSession(
       const source = data.source as
         | { readonly kind?: unknown; readonly name?: unknown }
         | undefined;
-      const sourceName = typeof source?.name === "string" ? source.name : undefined;
+      const sourceName =
+        typeof source?.name === "string"
+          ? source.name
+          : typeof source?.kind === "string"
+            ? source.kind
+            : undefined;
       const text = extractContentText(data.content);
       classifyNoticeText(acc, sourceName, text);
       continue;
@@ -760,7 +773,7 @@ function accumulateSession(
           inc(acc.admissionHeldByRule, ruleMatch?.[1] ?? "unknown");
         }
       } else if (toolName === "job_bypass") {
-        if (!isError && text.includes("released:")) {
+        if (!isError && (text.includes("released") || text.includes("bypassed"))) {
           acc.bypassAccepted += 1;
         } else {
           acc.bypassRejected += 1;
