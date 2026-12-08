@@ -27,7 +27,8 @@
     "check:locale": "node tools/check-locale.mjs",
     "check:assembly": "node tools/check-assembly.mjs",
     "check:hygiene": "node tools/check-hygiene.mjs",
-    "check:repo": "node tools/check-repo.mjs"
+    "check:repo": "node tools/check-repo.mjs",
+    "telemetry": "pnpm --filter dsh-kagari telemetry"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
