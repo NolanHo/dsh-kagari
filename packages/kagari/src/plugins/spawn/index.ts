@@ -38,6 +38,7 @@ import { briefAudit, clearBrief, setBrief, type BriefAudit } from "../lib/brief.
 import { scopeKeyOf } from "../lib/cordis-identity.ts";
 import { resetWaitByDefault, setWaitByDefault } from "../lib/delegation.ts";
 import { errorMessage } from "../lib/errors.ts";
+import { attachJitContexts, type PostExecuteDecisionWithContexts } from "../lib/jit-context.ts";
 import { appendChildName } from "../lib/name.ts";
 import { isReviewChild } from "../lib/review-children.ts";
 import { childStatus, directChildren, resolveChildRef, startActivation } from "../lib/subagents.ts";
@@ -186,17 +187,75 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
   const tools = ctx.tools as ExtendedToolsService | undefined;
   if (tools === undefined) throw new Error("kagari-spawn: tools service is unavailable");
 
+  // 中文：追踪同一 step 内发起的审查角色（在 execute 同步入口即登记），并行同轮派发
+  // `reviewer` + `code-quality-reviewer` 时零提醒；仅单派 `reviewer` 且缺少轴 2 时通过
+  // JIT `additionalContexts` 给出一行配对提示，解决生产遥测中轴 2 漏派问题。
+  const stepReviewRoles = new WeakMap<object, Set<string>>();
+  const stepReviewHinted = new WeakSet<object>();
+  const hasQualityReviewerRole =
+    roles instanceof Map
+      ? roles.has("code-quality-reviewer")
+      : Object.hasOwn(roles, "code-quality-reviewer");
+
+  ctx.effect?.(() => {
+    if (typeof ctx.on !== "function") return undefined;
+    const offPre = ctx.on(
+      "agent/pre-step",
+      (event: { readonly agent?: AgentLike } | undefined, next: () => unknown) => {
+        if (event?.agent !== undefined && typeof event.agent === "object") {
+          stepReviewRoles.delete(event.agent);
+          stepReviewHinted.delete(event.agent);
+        }
+        return next();
+      },
+    );
+    const offPost = ctx.on(
+      "tools/post-execute",
+      async (
+        exec: ToolExecLike,
+        result: { readonly isError?: boolean } | undefined,
+        next: () => Promise<PostExecuteDecisionWithContexts>,
+      ) => {
+        const decision = await next();
+        if (!hasQualityReviewerRole) return decision;
+        if (exec?.name !== "subagent" || result?.isError === true) return decision;
+        const agent = exec.agent;
+        if (agent === undefined || agent === null || typeof agent !== "object") return decision;
+        const role = typeof exec.arguments?.role === "string" ? exec.arguments.role.trim() : "";
+        if (role !== "reviewer") return decision;
+        const seen = stepReviewRoles.get(agent);
+        if (seen?.has("code-quality-reviewer") === true || stepReviewHinted.has(agent)) {
+          return decision;
+        }
+        stepReviewHinted.add(agent);
+        // 中文：双塔审查配对提示——仅在模型单派 `reviewer` 而未同轮并行派发 `code-quality-reviewer` 时触发。
+        return attachJitContexts(decision, [
+          {
+            source: "kagari-spawn",
+            summary: "dual-review pairing hint",
+            text: '[review-gate] Dispatched `reviewer` (Axis 1: correctness/spec) without `code-quality-reviewer` (Axis 2: structure/quality/failure paths) in this step. If this change crosses the review gate, pair it in parallel with `subagent({ role: "code-quality-reviewer", ... })` on a distinct model/provider; disregard if below the gate.',
+          },
+        ]);
+      },
+    );
+    return () => {
+      offPre();
+      offPost();
+    };
+  }, "kagari-spawn.review-pairing");
+
   tools.register(
     {
       name: "subagent",
       description:
         // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
         // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
+        // 明确点名双塔角色 `reviewer` + `code-quality-reviewer` 并行派发；
         // 绑定 Team 任务直接传 `task_id` 一步完成，不再引导手动 reassign。
         "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
         "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
         "With a Team task, create it first and pass `task_id` to bind it in one call (only the Lead may reassign), then complete it after collecting the settlement. " +
-        "When the review gate applies, dispatch two independent reviews in parallel with both models — reviewer + consult, or reviewer twice with a different `model` — wait for both with `wait_agent`, and merge the two results per the review gate. " +
+        "When the review gate applies, dispatch two independent reviews in parallel across distinct models/providers — `reviewer` (correctness/spec) + `code-quality-reviewer` (structure/quality/failure paths) — wait for both with `wait_agent`, and merge the two results per the review gate. " +
         describeRoles(roles),
       parameters: {
         type: "object",
@@ -387,6 +446,17 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
           throw new Error(
             "subagent: L2 leaf workers cannot spawn subagents; send PARALLEL_SUGGESTION: to your superior via send_message instead",
           );
+        }
+        // Record review seat synchronously before any `await` so parallel fan-out
+        // (`reviewer` + `code-quality-reviewer` in the same step) suppresses the pairing hint.
+        const requestedRole = typeof args.role === "string" ? args.role.trim() : "";
+        if (requestedRole === "reviewer" || requestedRole === "code-quality-reviewer") {
+          let seen = stepReviewRoles.get(parent);
+          if (seen === undefined) {
+            seen = new Set();
+            stepReviewRoles.set(parent, seen);
+          }
+          seen.add(requestedRole);
         }
         const promptText =
           typeof args.prompt === "string" && args.prompt.trim() !== "" ? args.prompt : undefined;

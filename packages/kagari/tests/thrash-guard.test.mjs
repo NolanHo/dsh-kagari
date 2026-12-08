@@ -195,3 +195,64 @@ test("thrash-guard detects repeated non-blocking job_output and list_agents poll
   );
   assert.equal((await pollRoster()).additionalContexts, undefined);
 });
+
+test("thrash-guard escalates to consult subagent on sustained L0/L1 failure streaks and upward for L2 workers", async () => {
+  const h = makeHarness({
+    cmdFailStreak: 2,
+    escalationRole: "consult",
+    escalationModel: "strong/model",
+    escalationAfterAlerts: 2,
+  });
+  const lead = { id: "lead-1", session: { header: {} } };
+  const failCmd = (agent) =>
+    h.post(
+      { name: "bash", arguments: { command: "pnpm test" }, agent },
+      {
+        isError: false,
+        value: { exitCode: 1 },
+        content: [{ type: "text", text: "AssertionError" }],
+      },
+    );
+
+  // First alert at count=2: brake only, no escalation yet.
+  await failCmd(lead);
+  const firstAlert = await failCmd(lead);
+  assert.equal(firstAlert.additionalContexts?.length, 1);
+  assert.doesNotMatch(firstAlert.additionalContexts[0].content[0].text, /subagent\(/);
+
+  // Second alert at count=4: brake + consult escalation hint (with configured model).
+  await failCmd(lead);
+  const secondAlert = await failCmd(lead);
+  const texts = (secondAlert.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
+  assert.match(texts, /subagent\(\{ role: "consult", model: "strong\/model"/);
+  assert.match(texts, /anti-lossy handoff/);
+
+  // Passing check resets escalation latch so a future unrelated failure cycle can escalate again.
+  await h.post(
+    { name: "bash", arguments: { command: "pnpm test" }, agent: lead },
+    { isError: false, value: { exitCode: 0 }, content: [{ type: "text", text: "ok" }] },
+  );
+
+  // L2 worker (has parentSession): receives upward send_message guidance instead of subagent().
+  const worker = { id: "worker-1", session: { header: { parentSession: "lead-1" } } };
+  for (let i = 0; i < 3; i += 1) await failCmd(worker);
+  const workerSecond = await failCmd(worker);
+  const workerTexts = (workerSecond.additionalContexts ?? [])
+    .map((c) => c.content[0].text)
+    .join("\n");
+  assert.match(workerTexts, /send_message.*QUESTION:/);
+  assert.doesNotMatch(workerTexts, /subagent\(/);
+
+  // Empty escalationRole disables escalation completely.
+  const disabled = makeHarness({ cmdFailStreak: 2, escalationRole: "", escalationAfterAlerts: 1 });
+  await disabled.post(
+    { name: "bash", arguments: { command: "pnpm test" }, agent: lead },
+    { isError: false, value: { exitCode: 1 }, content: [{ type: "text", text: "fail" }] },
+  );
+  const noEsc = await disabled.post(
+    { name: "bash", arguments: { command: "pnpm test" }, agent: lead },
+    { isError: false, value: { exitCode: 1 }, content: [{ type: "text", text: "fail" }] },
+  );
+  const noEscText = (noEsc.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
+  assert.doesNotMatch(noEscText, /subagent\(/);
+});

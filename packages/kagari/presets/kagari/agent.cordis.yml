@@ -246,7 +246,7 @@
       reviewer:
         source: reviewer
         channel: appendSystem
-        description: 代码变更的独立只读审查（契约与正确性轴）——核对需求/spec 与正确性，复杂变更与 consult 或 code-quality-reviewer 双塔并行
+        description: 代码变更的独立只读审查（轴 1：契约与正确性）——核对需求/spec 与正确性，按双塔审查门禁与 code-quality-reviewer 同轮并行派发
       consult:
         channel: appendSystem
         description: 专家顾问——只读、证据先行的疑难会诊；复杂变更可与 reviewer 并行，返回结论/证据/未知/验证步骤
@@ -271,7 +271,7 @@
       code-quality-reviewer:
         source: code-quality-reviewer
         channel: system
-        description: 代码质量审查（结构与质量轴）——架构边界、语言惯用写法、异味、复杂度与测试质量
+        description: 代码质量审查（轴 2：结构与质量）——架构边界、语言惯用写法、异味、复杂度与测试质量，按双塔审查门禁与 reviewer 同轮并行派发
       roundtable:
         source: roundtable
         channel: system
