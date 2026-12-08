@@ -12,6 +12,7 @@ export interface ToolMetaLike {
 
 export interface SemanticPruneConfig {
   readonly thresholdChars: number;
+  readonly minSavingsChars: number;
   readonly searchHeadChars: number;
   readonly bashHeadChars: number;
   readonly bashTailChars: number;
@@ -23,11 +24,12 @@ export const PRUNE_MARKER = "\n\n[... tool result pruned ...]\n\n";
 
 export const DEFAULT_PRUNE_CONFIG: Readonly<SemanticPruneConfig> = Object.freeze({
   thresholdChars: 2048,
+  minSavingsChars: 512,
   searchHeadChars: 512,
-  bashHeadChars: 512,
-  bashTailChars: 1024,
-  defaultHeadChars: 1024,
-  defaultTailChars: 512,
+  bashHeadChars: 256,
+  bashTailChars: 512,
+  defaultHeadChars: 512,
+  defaultTailChars: 256,
 });
 
 const SPILL_LINE = /\(Omitted\s+\d+\s+bytes\.\s+Full formatted result stored at:[^\n]+\)/gu;
@@ -130,6 +132,32 @@ export function pruneContentByTool(
   let summary: string;
   if (toolName === "read" || toolName === "code_structure") {
     summary = locatorSummary(toolName, meta.args, totalChars);
+  } else if (toolName === "web_fetch") {
+    const rawUrl = meta.args?.url ?? meta.args?.uri;
+    const url = typeof rawUrl === "string" && rawUrl.trim() !== "" ? `: ${rawUrl.trim()}` : "";
+    summary = `[pruned web_fetch${url} (${totalChars} chars) — re-fetch if needed]`;
+  } else if (toolName === "web_search") {
+    const lineCount = combined.split(/\r?\n/u).length;
+    const rawQuery = meta.args?.query ?? meta.args?.q;
+    const query =
+      typeof rawQuery === "string" && rawQuery.trim() !== ""
+        ? `: ${JSON.stringify(rawQuery.trim())}`
+        : "";
+    summary = `[pruned web_search${query} (${lineCount} lines, ${totalChars} chars) — re-run if needed]`;
+  } else if (toolName === "list_agents") {
+    const lineCount = combined.split(/\r?\n/u).length;
+    const rawAgent = meta.args?.agent;
+    const target =
+      typeof rawAgent === "string" && rawAgent.trim() !== "" ? `(${rawAgent.trim()})` : "";
+    summary = `[pruned list_agents${target} (${lineCount} lines, ${totalChars} chars) — call list_agents for current status]`;
+  } else if (toolName === "job_list") {
+    const lineCount = combined.split(/\r?\n/u).length;
+    const rawStatus = meta.args?.status;
+    const status =
+      typeof rawStatus === "string" && rawStatus.trim() !== ""
+        ? ` status=${rawStatus.trim()}`
+        : "";
+    summary = `[pruned job_list${status} (${lineCount} lines, ${totalChars} chars) — call job_list for current jobs]`;
   } else if (toolName === "grep" || toolName === "glob") {
     const lineCount = combined.split(/\r?\n/u).length;
     const head = Array.from(combined).slice(0, cfg.searchHeadChars).join("");
@@ -149,7 +177,7 @@ export function pruneContentByTool(
   }
 
   const charsAfter = codePointLength(summary);
-  if (charsAfter >= totalChars) return null;
+  if (charsAfter >= totalChars || totalChars - charsAfter < cfg.minSavingsChars) return null;
 
   return [{ type: "text", text: summary }, ...nonText];
 }

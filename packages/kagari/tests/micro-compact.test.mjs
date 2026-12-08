@@ -279,3 +279,156 @@ test("semantic pruning preserves matched paths/headers for kanon_search and mnem
   assert.doesNotMatch(text, /verbose snippet text/);
   assert.ok(text.length < bigKanon.length);
 });
+
+test("step-based recency prunes older steps inside a long single-turn session while protecting recent steps and recent errors", () => {
+  const big = "x".repeat(3000);
+  const events = [];
+  for (let step = 1; step <= 15; step += 1) {
+    const isErr = step === 3 || step === 8;
+    const callId = `c-${step}`;
+    events.push({
+      type: "assistant/message",
+      data: {
+        turn: 1,
+        step,
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              id: callId,
+              name: isErr ? "bash" : "read",
+              arguments: JSON.stringify(
+                isErr ? { command: "pnpm test" } : { path: `f-${step}.ts` },
+              ),
+            },
+          ],
+        },
+      },
+    });
+    events.push({
+      type: "tool/result",
+      data: {
+        turn: 1,
+        step,
+        message: {
+          role: "tool",
+          toolCallId: callId,
+          source: { kind: "tool", callId },
+          isError: isErr,
+          content: [{ type: "text", text: big }],
+        },
+      },
+    });
+  }
+  const session = makeSession(events);
+  // Default config: keepRecentSteps=6 (steps 10..15 protected), keepRecentErrorSteps=10 (error at step 8 protected, error at step 3 pruned).
+  const { pruner } = mount();
+  const res = pruner.pruneSession(session);
+  const prunedIds = res.pruned.map((entry) => entry.callId);
+  assert.deepEqual(prunedIds, ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6", "c-7", "c-9"]);
+  assert.ok(!prunedIds.includes("c-8"), "recent error step (age 7 < 10) must be protected");
+  assert.ok(!prunedIds.includes("c-10"), "recent normal step (age 5 < 6) must be protected");
+});
+
+test("minSavingsChars skips pruning when stubbing saves fewer characters than the floor", () => {
+  // 2100-char bash output with custom head/tail leaving ~1750 chars -> savings ~350 < 512.
+  const text = "b".repeat(2100);
+  const skipped = pruneContentByTool(
+    [{ type: "text", text }],
+    { toolName: "bash" },
+    { bashHeadChars: 800, bashTailChars: 900, minSavingsChars: 512 },
+  );
+  assert.equal(skipped, null);
+
+  // Default tightened bash budget (256/512) saves >1200 chars on the same 2100-char output.
+  const pruned = pruneContentByTool([{ type: "text", text }], { toolName: "bash" });
+  assert.ok(pruned !== null);
+  assert.ok(pruned[0].text.length < 900);
+});
+
+test("semantic locators fold web_fetch, web_search, list_agents, and job_list compactly", () => {
+  const big = Array.from({ length: 80 }, (_, i) => `line ${i} ${"payload ".repeat(5)}`).join("\n");
+
+  const wf = pruneContentByTool([{ type: "text", text: big }], {
+    toolName: "web_fetch",
+    args: { url: "https://example.com/docs" },
+  });
+  assert.ok(wf);
+  assert.match(wf[0].text, /\[pruned web_fetch: https:\/\/example\.com\/docs/);
+  assert.ok(wf[0].text.length < 160);
+
+  const ws = pruneContentByTool([{ type: "text", text: big }], {
+    toolName: "web_search",
+    args: { query: "cordis waterfall" },
+  });
+  assert.ok(ws);
+  assert.match(ws[0].text, /\[pruned web_search: "cordis waterfall"/);
+  assert.ok(ws[0].text.length < 160);
+
+  const la = pruneContentByTool([{ type: "text", text: big }], {
+    toolName: "list_agents",
+    args: { agent: "worker-1" },
+  });
+  assert.ok(la);
+  assert.match(la[0].text, /\[pruned list_agents\(worker-1\)/);
+
+  const jl = pruneContentByTool([{ type: "text", text: big }], {
+    toolName: "job_list",
+    args: { status: "active" },
+  });
+  assert.ok(jl);
+  assert.match(jl[0].text, /\[pruned job_list status=active/);
+});
+
+test("idle micro-compact prefers tokenMeter.measure(session).totalTokens over legacy estimateSession", async () => {
+  const big = "z".repeat(4000);
+  const now = Date.now();
+  const session = makeSession([
+    {
+      type: "tool/call",
+      data: { callId: "c1", name: "read", arguments: { path: "a.ts" }, turn: 1 },
+    },
+    {
+      type: "tool/result",
+      data: {
+        turn: 1,
+        message: { role: "tool", source: { callId: "c1" }, content: [{ type: "text", text: big }] },
+      },
+    },
+    { type: "assistant/message", time: now - 300_000, data: { turn: 5 } },
+  ]);
+
+  let measuredCalls = 0;
+  let legacyCalls = 0;
+  const listeners = new Map();
+  apply(
+    {
+      provide: () => {},
+      effect: (run) => run() ?? (() => {}),
+      on: (ev, fn) => {
+        listeners.set(ev, fn);
+        return () => listeners.delete(ev);
+      },
+      tokenMeter: {
+        estimateMessage: () => 1000,
+        measure() {
+          measuredCalls += 1;
+          return { totalTokens: 45_000 };
+        },
+        estimateSession() {
+          legacyCalls += 1;
+          return 0;
+        },
+      },
+    },
+    { idleMicroCompactMs: 60_000, minTokensToMicroCompact: 30_000, keepRecentTurns: 3 },
+  );
+
+  const preStep = listeners.get("agent/pre-step");
+  const dec = await preStep({ agent: { session } }, async () => ({ kind: "enter", messages: [] }));
+  assert.equal(measuredCalls, 1);
+  assert.equal(legacyCalls, 0);
+  assert.equal(dec.startsRequestSeries, true);
+  assert.equal(session.appended.length, 2);
+});

@@ -576,3 +576,63 @@ test("never reports running 0s when liveChildProgress synthesizes a fresh empty 
   assert.match(textOf(h.delivered[0][1]), /still running after 10m 0s/);
   assert.match(textOf(h.delivered[0][1]), /last activity 10m 0s ago/);
 });
+
+test("active-child awareness suppresses routine 10m reminders while child has recent activity", async (t) => {
+  enableClock(t);
+  const h = harness();
+  h.parent.status = "idle";
+  h.edge(h.child, "running");
+
+  // Child emits tool activity every 2m for 24m while parent is idle:
+  // must NEVER wake an idle parent for an actively progressing child.
+  for (let i = 0; i < 12; i += 1) {
+    mock.timers.tick(120_000);
+    h.fire("session/event", h.child.session, {
+      type: "tool/call",
+      data: { callId: `c-${i}`, name: "bash" },
+    });
+    await h.api.check();
+  }
+  assert.equal(h.delivered.length, 0, "idle parent must not be woken for an active child");
+
+  // While parent is running, active child is still suppressed at < 3x remindEveryMs,
+  // and gets a 3x check-in at 30m.
+  h.parent.status = "running";
+  for (let i = 0; i < 3; i += 1) {
+    mock.timers.tick(120_000);
+    h.fire("session/event", h.child.session, {
+      type: "tool/call",
+      data: { callId: `r-${i}`, name: "bash" },
+    });
+    await h.api.check();
+  }
+  assert.equal(h.delivered.length, 1, "running parent receives a 3x active-child check-in");
+  assert.equal(h.delivered[0][0], "inject");
+});
+
+test("agent/disposed cleans up parent pendingReminderByParent and lastRemindedAtByParent", async (t) => {
+  enableClock(t);
+  const h = harness();
+  h.parent.status = "running";
+  h.edge(h.child, "running");
+
+  mock.timers.tick(REMIND_MS);
+  await h.api.check();
+  assert.equal(h.delivered.length, 1);
+
+  // Dispose parent via DSH `agent/disposed` event (not `agent/status`).
+  h.fire("agent/disposed", { agent: h.parent });
+
+  // A new child turn under the same parent id is not blocked by leaked W13 state or cooldown.
+  const child2 = {
+    id: "child-2",
+    status: "idle",
+    options: {},
+    session: { id: "child-2", header: { id: "child-2", parentSession: PARENT_ID }, append() {} },
+  };
+  h.agents.set("child-2", child2);
+  h.edge(child2, "running");
+  mock.timers.tick(REMIND_MS);
+  await h.api.check();
+  assert.equal(h.delivered.length, 2, "disposal must clear leaked parent reminder state");
+});

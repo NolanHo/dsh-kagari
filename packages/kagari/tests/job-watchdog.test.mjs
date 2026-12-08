@@ -21,9 +21,16 @@ function harness(config) {
   const handlers = new Map();
   const agents = new Map();
   let listener;
+  const removedNoticeIds = [];
   const agent = {
     id: "owner",
     status: "idle",
+    inbox: {
+      remove(id) {
+        removedNoticeIds.push(id);
+        return true;
+      },
+    },
     followup(message) {
       notices.push({ kind: "followup", text: textOf(message), id: message.id });
     },
@@ -85,11 +92,13 @@ function harness(config) {
       return typeof dispose === "function" ? dispose : () => {};
     },
   };
-  apply(ctx, config);
+  const handle = apply(ctx, config);
   return {
     tools,
     notices,
+    removedNoticeIds,
     agent,
+    handle,
     addJob(id, overrides = {}) {
       const job = {
         id,
@@ -116,17 +125,30 @@ function harness(config) {
     fire(event) {
       listener?.(event);
     },
-    async post(name, args, value) {
+    async preExecute(name, args, decision = { kind: "allow" }) {
+      const handler = handlers.get("tools/pre-execute");
+      assert.ok(handler, "job-watchdog registered a tools/pre-execute hook");
+      const execObj = { name, arguments: args, agent: { id: "owner" } };
+      await handler(execObj, async () => decision);
+      return execObj;
+    },
+    async post(name, args, value, { isError = false, exec: execOverride } = {}) {
       const handler = handlers.get("tools/result");
       assert.ok(handler, "job-watchdog registered a tools/result observer");
-      return handler(
-        { name, arguments: args, agent: { id: "owner" } },
-        { isError: false, content: [{ type: "text", text: "tool result" }], value },
-      );
+      return handler(execOverride ?? { name, arguments: args, agent: { id: "owner" } }, {
+        isError,
+        content: [{ type: "text", text: "tool result" }],
+        value,
+      });
     },
     claim(id) {
       const handler = handlers.get("agent/inbox/claimed");
       assert.ok(handler, "job-watchdog registered an inbox-claimed hook");
+      handler({ agent, message: { id } });
+    },
+    discard(id) {
+      const handler = handlers.get("agent/inbox/discarded");
+      assert.ok(handler, "job-watchdog registered an inbox-discarded hook");
       handler({ agent, message: { id } });
     },
     /** Run the pre-step hook the way the agent loop does: `next()` then the hook. */
@@ -413,4 +435,186 @@ test("reading a settled job suppresses the uncollected notice", async (t) => {
   );
   mock.timers.tick(10 * 60_000);
   assert.equal(h.notices.length, 0);
+});
+
+test("after wakeBudget is spent, silent does not re-arm refreshOnStep every 15s tick or via output dribbles", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 15_000, wakeBudget: 1, minChars: 100, minLines: 20 });
+  await running(h);
+
+  // Spend the single wake budget via output threshold.
+  h.output("bash-1", "a".repeat(100));
+  assert.equal(h.notices.length, 1);
+  h.claim(h.notices[0].id);
+
+  // Job goes quiet: wakeBudget is spent, so silent arms one step-boundary notice
+  // and marks silent announced so subsequent 15s ticks do NOT re-arm it.
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 1);
+  const firstStep = await h.preStep("owner");
+  assert.equal(firstStep.messages.length, 1);
+  assert.match(textOf(firstStep.messages[0]), /trigger: silent/);
+
+  // Multiple 15s ticks later: no infinite step-boundary alert loop.
+  mock.timers.tick(60_000);
+  const secondStep = await h.preStep("owner");
+  assert.equal(secondStep.messages.length, 0, "must not re-arm refreshOnStep every tick");
+
+  // Small output dribble after wakeBudget is spent does NOT re-arm silent without job_output attention.
+  h.output("bash-1", "tick\n");
+  mock.timers.tick(30_000);
+  const thirdStep = await h.preStep("owner");
+  assert.equal(
+    thirdStep.messages.length,
+    0,
+    "output dribble must not re-arm silent after budget spent",
+  );
+
+  // Explicit job_output attention resets wakes and re-enables silent detection cleanly.
+  await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 2);
+  assert.match(h.notices[1].text, /trigger: silent/);
+});
+
+test("interactive jobs do not auto-arm silent alerts but still enforce deadline", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 15_000, deadlineMs: 60_000 });
+  const job = h.addJob("pty-1", { kind: "interactive" });
+  h.register(job);
+
+  // Interactive PTYs legitimately sit idle waiting for job_input.
+  mock.timers.tick(45_000);
+  assert.equal(h.notices.length, 0, "interactive job must not fire silent alerts");
+
+  // Deadline still fires once at 60s.
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /trigger: deadline/);
+});
+
+test("in-flight job_output wait suppresses silent notices, onRead removes queued notice, and discarded clears pending", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 15_000 });
+  await running(h);
+
+  // Start an in-flight blocking job_output wait.
+  const execObj = await h.preExecute("job_output", { job_id: "bash-1", wait: true });
+  mock.timers.tick(45_000);
+  assert.equal(h.notices.length, 0, "silent alerts suppressed while job_output wait is in flight");
+
+  // Even an errored job_output wait must release the in-flight counter.
+  await h.post("job_output", { job_id: "bash-1", wait: true }, undefined, {
+    isError: true,
+    exec: execObj,
+  });
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 1, "silent fires once wait finishes");
+  const firstId = h.notices[0].id;
+
+  // Reading the job via job_output removes the still-queued pending notice from inbox.
+  await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
+  assert.deepEqual(h.removedNoticeIds, [firstId]);
+
+  // Next silent alert; discarding it from inbox unlocks pendingNoticeId.
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 2);
+  h.discard(h.notices[1].id);
+  h.output("bash-1", "resumed\n");
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 3, "discarded notice must clear pendingNoticeId");
+});
+
+test("deduplicates multi-scope mounts across Cordis traceable proxies and hands off leadership on dispose", async (t) => {
+  enableClock(t);
+  const origSym = Symbol.for("cordis.original");
+  const scopeSym = Symbol("dsh.scope");
+  const delivered = [];
+  const owner = {
+    id: "owner",
+    status: "idle",
+    followup(m) {
+      delivered.push(m);
+    },
+    inject(m) {
+      delivered.push(m);
+    },
+  };
+  const jobsMap = new Map();
+  const jobListeners = new Set();
+  const rawAgents = { get: (id) => (id === "owner" ? owner : undefined) };
+  const rawJobs = {
+    events: {
+      subscribe(_filter, cb) {
+        jobListeners.add(cb);
+        return () => jobListeners.delete(cb);
+      },
+    },
+    get: (id) => jobsMap.get(id),
+    readAt: () => ({ chunks: [], next: 0, lossy: false }),
+  };
+  const wrap = (raw) =>
+    new Proxy(raw, {
+      get(target, prop, receiver) {
+        if (prop === origSym) return target;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  const makeScoped = () => {
+    const scopeKey = {};
+    const handlers = new Map();
+    const cleanups = [];
+    const ctx = {
+      [scopeSym]: scopeKey,
+      get agents() {
+        return wrap(rawAgents);
+      },
+      get jobs() {
+        return wrap(rawJobs);
+      },
+      on(ev, fn) {
+        handlers.set(ev, fn);
+        return () => handlers.delete(ev);
+      },
+      effect(run) {
+        const off = run();
+        if (typeof off === "function") cleanups.push(off);
+        return () => {};
+      },
+    };
+    return {
+      ctx,
+      handlers,
+      dispose() {
+        for (const fn of cleanups.splice(0)) fn();
+      },
+    };
+  };
+
+  const s1 = makeScoped();
+  const s2 = makeScoped();
+  const h1 = apply(s1.ctx, { quietMs: 15_000, managedTimer: false });
+  const h2 = apply(s2.ctx, { quietMs: 15_000, managedTimer: false });
+
+  const job = { id: "j1", kind: "bash", owner: "owner", status: "running", startedAt: Date.now() };
+  jobsMap.set("j1", job);
+  for (const cb of jobListeners) cb({ type: "registered", job });
+  s2.handlers.get("tools/result")(
+    { name: "bash", arguments: { run_in_background: true }, agent: owner },
+    { isError: false, value: { kind: "background", jobId: "j1" } },
+  );
+
+  mock.timers.tick(15_000);
+  h1.check();
+  h2.check();
+  assert.equal(delivered.length, 1, "only host leader must emit silent notice");
+
+  // Dispose leader and verify handoff to second mount.
+  s2.handlers.get("agent/inbox/claimed")({ agent: owner, message: delivered[0] });
+  s1.dispose();
+  for (const cb of jobListeners) cb({ type: "output", id: "j1" });
+  mock.timers.tick(15_000);
+  h2.check();
+  assert.equal(delivered.length, 2, "surviving mount takes over leadership");
+  s2.dispose();
 });

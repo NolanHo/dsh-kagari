@@ -130,6 +130,7 @@
     "agent/created",
     "agent/disposed",
     "agent/inbox/claimed",
+    "agent/inbox/discarded",
     "agent/inbox/inserted",
     "agent/pre-step",
     "agent/status",

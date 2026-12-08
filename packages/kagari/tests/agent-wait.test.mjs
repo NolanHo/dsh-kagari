@@ -381,3 +381,74 @@ test("adds an in_progress Team task hint when a bound child fails", async () => 
   assert.match(out.results[0].detail, /boom/);
   assert.match(out.results[0].detail, /Team task task-7 still in_progress — release or retry/);
 });
+
+test("agent/inbox/inserted checks recipient.inbox.nextStep without target and ignores watchdog notices", async () => {
+  const nextStep = [];
+  const nextTurn = [];
+  const liveParent = {
+    id: "parent-inbox",
+    inbox: { nextStep, nextTurn },
+  };
+  const h = harness({
+    children: [childEntry("child-1", liveParent.id)],
+    logs: { "child-1": [endEvent()] },
+    running: new Set(["child-1"]),
+  });
+  const pending = h.tool.execute(
+    { agent: ["child-1"] },
+    { agent: liveParent, signal: new AbortController().signal },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // 1. nextTurn message with real DSH payload (no `target` field) must NOT wake wait_agent.
+  const turnMsg = { id: "m-turn", source: { kind: "user" } };
+  nextTurn.push(turnMsg);
+  h.fire("agent/inbox/inserted", { agent: liveParent, message: turnMsg });
+
+  // 2. Watchdog notices in nextStep must NOT prematurely abort wait_agent.
+  const wdJob = { id: "m-wd-job", source: { kind: "plugin:kagari-watchdog:job" } };
+  nextStep.push(wdJob);
+  h.fire("agent/inbox/inserted", { agent: liveParent, message: wdJob });
+  const wdStalled = { id: "m-wd-stalled", source: { kind: "plugin:kagari-watchdog:stalled" } };
+  nextStep.push(wdStalled);
+  h.fire("agent/inbox/inserted", { agent: liveParent, message: wdStalled });
+
+  const stillWaiting = await Promise.race([
+    pending.then(() => "woke"),
+    new Promise((resolve) => setTimeout(() => resolve("waiting"), 35)),
+  ]);
+  assert.equal(stillWaiting, "waiting");
+
+  // 3. Real nextStep message (e.g. child send_message / user steer) wakes wait_agent immediately.
+  const steerMsg = { id: "m-steer", source: { kind: "user" } };
+  nextStep.push(steerMsg);
+  h.fire("agent/inbox/inserted", { agent: liveParent, message: steerMsg });
+  const out = await pending;
+  assert.equal(out.inboxArrived, true);
+  assert.equal(out.timedOut, false);
+});
+
+test("subagent/start records parentSessionId and wait_agent resolves durable session/title names", async () => {
+  const { getChildStartedAt, getLastSpawnAt } =
+    await import("../lib/plugins/lib/turn-wait-state.js");
+  const h = harness({
+    children: [childEntry("child-titled")],
+    logs: {
+      "child-titled": [{ type: "session/title", data: { title: "审查助手" } }, endEvent()],
+    },
+  });
+  h.fire("subagent/start", { id: "child-titled", parentSessionId: parent.id, runId: "r-ps" });
+  assert.equal(typeof getChildStartedAt(h.ctx.agents, "child-titled"), "number");
+  assert.equal(typeof getLastSpawnAt(h.ctx.agents, parent.id), "number");
+
+  h.fire("subagent/end", {
+    id: "child-titled",
+    runId: "r-ps",
+    stopReason: "completed",
+    local: true,
+  });
+  const out = await h.tool.execute({ agent: "审查助手" }, exec());
+  assert.equal(out.results[0].id, "child-titled");
+  assert.equal(out.results[0].ref, "审查助手");
+  assert.equal(out.results[0].state, "done");
+});

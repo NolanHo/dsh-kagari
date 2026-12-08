@@ -341,16 +341,50 @@ function openTeamTaskHint(
   }
 }
 
-/** Snapshot message ids currently queued in `caller.inbox.nextStep`. */
+/** Whether an inbox message is a routine kagari watchdog notice that must not abort `wait_agent`. */
+function isWatchdogNotice(
+  message: { readonly source?: { readonly kind?: unknown } } | undefined,
+): boolean {
+  const kind = message?.source?.kind;
+  return typeof kind === "string" && kind.startsWith("plugin:kagari-watchdog:");
+}
+
+interface InboxInsertedPayload {
+  readonly agent?: AgentLike;
+  readonly target?: string;
+  readonly message?: {
+    readonly id?: unknown;
+    readonly source?: { readonly kind?: unknown };
+  };
+}
+
+/**
+ * Determine whether an `agent/inbox/inserted` event landed in `nextStep`.
+ * Real DSH omits `payload.target` and exposes `recipient.inbox.nextStep`;
+ * fall back to `payload.target` only for minimal mocks lacking `inbox.nextStep`.
+ */
+function isNextStepInsertion(payload: InboxInsertedPayload): boolean {
+  const recipient = payload.agent;
+  if (recipient === undefined) return false;
+  const nextStep = recipient.inbox?.nextStep;
+  if (Array.isArray(nextStep)) {
+    const messageId = payload.message?.id;
+    if (typeof messageId === "string" && messageId !== "") {
+      return nextStep.some((item) => item?.id === messageId);
+    }
+    if (payload.target !== undefined) return payload.target === "next-step";
+    return nextStep.length > 0;
+  }
+  return payload.target === undefined || payload.target === "next-step";
+}
+
+/** Snapshot non-watchdog message ids currently queued in `caller.inbox.nextStep`. */
 function nextStepIds(caller: AgentLike): Set<string> {
-  const inbox = caller.inbox as
-    | { readonly nextStep?: readonly { readonly id?: unknown }[] }
-    | undefined;
-  const pending = inbox?.nextStep;
+  const pending = caller.inbox?.nextStep;
   const ids = new Set<string>();
   if (!Array.isArray(pending)) return ids;
   for (const item of pending) {
-    if (typeof item?.id === "string") ids.add(item.id);
+    if (typeof item?.id === "string" && !isWatchdogNotice(item)) ids.add(item.id);
   }
   return ids;
 }
@@ -479,10 +513,15 @@ export function apply(ctx: KagariContext): void {
     if (typeof ctx.on !== "function") return;
     const offStart = ctx.on(
       "subagent/start",
-      (info?: { readonly id?: string; readonly parentId?: string; readonly runId?: unknown }) => {
+      (info?: {
+        readonly id?: string;
+        readonly parentSessionId?: string;
+        readonly parentId?: string;
+        readonly runId?: unknown;
+      }) => {
         if (typeof info?.id !== "string") return;
         started.set(info.id, { runId: info.runId });
-        recordChildStarted(ctx.agents, info.parentId, info.id);
+        recordChildStarted(ctx.agents, info.parentSessionId ?? info.parentId, info.id);
         for (const wake of Array.from(wakeups)) wake();
       },
     );
@@ -513,21 +552,26 @@ export function apply(ctx: KagariContext): void {
         }
       },
     );
-    const offInbox = ctx.on(
-      "agent/inbox/inserted",
-      ({
-        agent: recipient,
-        target,
-      }: { readonly agent?: AgentLike; readonly target?: string } = {}) => {
-        if (recipient === undefined || typeof recipient.id !== "string") return;
-        // Only next-step input (steer / child send_message / settlement inject)
-        // interrupts an active wait; next-turn input waits for a later turn.
-        if (target !== undefined && target !== "next-step") return;
-        const listeners = inboxWakeups.get(recipient.id);
-        if (listeners === undefined) return;
-        for (const notify of Array.from(listeners)) notify();
-      },
-    );
+    const offInbox = ctx.on("agent/inbox/inserted", (payload: InboxInsertedPayload = {}) => {
+      const recipient = payload.agent;
+      if (recipient === undefined || typeof recipient.id !== "string") return;
+      // Only next-step input (steer / child send_message / settlement inject)
+      // interrupts an active wait; next-turn input waits for a later turn.
+      if (!isNextStepInsertion(payload)) return;
+      // Routine watchdog notices must never prematurely abort an active wait.
+      if (isWatchdogNotice(payload.message)) return;
+      if (
+        payload.message?.source === undefined &&
+        typeof payload.message?.id === "string" &&
+        Array.isArray(recipient.inbox?.nextStep)
+      ) {
+        const queued = recipient.inbox.nextStep.find((item) => item?.id === payload.message?.id);
+        if (isWatchdogNotice(queued)) return;
+      }
+      const listeners = inboxWakeups.get(recipient.id);
+      if (listeners === undefined) return;
+      for (const notify of Array.from(listeners)) notify();
+    });
     const offDisposed = ctx.on("agent/disposed", (rawPayload: unknown) => {
       const rec =
         rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"

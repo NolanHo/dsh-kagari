@@ -1208,16 +1208,15 @@ test("a native family refuses to inherit an external default route", async () =>
   assert.equal(h.getActivation(), undefined);
 });
 
-test("an explicit external provider wins even for a native model family", async () => {
-  // "Default native" is a default, not a lock: a deployment whose omp serves
-  // deepseek-flash must be able to say so. The far side's own model allowlist
-  // is the right place to reject a model it cannot serve.
+test("an explicit external provider is refused for a native-only model family", async () => {
   const h = harness();
-  const out = await h.tools
-    .get("subagent")
-    .execute({ prompt: "task", provider: "agentport:codex", model: "deepseek-flash" }, exec());
-  assert.equal(out.external, true);
-  assert.equal(out.backend, "agentport:codex");
+  await assert.rejects(
+    h.tools
+      .get("subagent")
+      .execute({ prompt: "task", provider: "agentport:codex", model: "deepseek-flash" }, exec()),
+    /native-only model family.*cannot run through external provider "agentport:codex"/,
+  );
+  assert.equal(h.getActivation(), undefined);
 });
 
 test("a model's own default backend applies when the caller writes only the model", async () => {
@@ -1258,18 +1257,25 @@ test("an explicit provider still overrides the model's default", async () => {
   assert.equal(out.reasoningEffort, "low");
 });
 
-test("a modelRoutes entry may point a model at another backend", async () => {
+test("a modelRoutes entry may point a non-native model at an external backend, but refuses external routes for native-only models", async () => {
   const h = harness({
     defaultRoute: {
       defaultProvider: "gateway",
       defaultModel: "group/deepseek-flash",
-      modelRoutes: { "group/deepseek-flash": { provider: "agentport:codex" } },
+      modelRoutes: {
+        "group/gpt-6.1-sol": { provider: "agentport:codex" },
+        "group/deepseek-flash": { provider: "agentport:codex" },
+      },
     },
   });
   const out = await h.tools
     .get("subagent")
-    .execute({ prompt: "task", model: "group/deepseek-flash" }, exec());
-  assert.equal(out.external, true, "the table is an explicit statement of intent");
+    .execute({ prompt: "task", model: "group/gpt-6.1-sol" }, exec());
+  assert.equal(out.external, true);
+  await assert.rejects(
+    h.tools.get("subagent").execute({ prompt: "task", model: "group/deepseek-flash" }, exec()),
+    /native-only model family.*cannot run through external provider "agentport:codex"/,
+  );
 });
 
 test("inherits the calling parent provider and model when no default route is configured", async () => {
