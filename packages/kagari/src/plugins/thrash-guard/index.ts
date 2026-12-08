@@ -11,8 +11,13 @@
  * 用户新消息（`agent/pre-step`）、一次成功的验证命令或任何实质性推进工具立即清零对应计数。
  */
 
-import { createNoticeMessage } from "../lib/notice.ts";
+import {
+  attachJitContexts,
+  type JitNoticeSpec,
+  type PostExecuteDecisionWithContexts,
+} from "../lib/jit-context.ts";
 import { commandFamilyOf, isReadOnlyBashCommand } from "../lib/shell-lex.ts";
+import { isWorkerTier, resolvePromptTier } from "../lib/tier.ts";
 import type {
   AgentLike,
   Disposer,
@@ -26,6 +31,12 @@ export interface ThrashGuardConfig {
   readonly cmdFailStreak?: number;
   readonly toolErrorStreak?: number;
   readonly pollStreak?: number;
+  /** Role suggested for strong-model escalation on sustained thrash (default `"consult"`; `""` disables). */
+  readonly escalationRole?: string;
+  /** Optional deployment-configured model hint for escalation (never hardcoded in the public preset). */
+  readonly escalationModel?: string;
+  /** Number of failure thrash alerts (cmd/edit/tool-error) before suggesting escalation (default `2`). */
+  readonly escalationAfterAlerts?: number;
 }
 
 interface ThrashState {
@@ -36,6 +47,8 @@ interface ThrashState {
   cmdLastSig: string;
   toolErrorCount: number;
   pollCounts: Map<string, number>;
+  failureAlerts: number;
+  escalated: boolean;
 }
 
 interface PollClassification {
@@ -65,6 +78,8 @@ export const name = "kagari-thrash-guard";
 export const inject = ["tools"];
 
 const DEFAULT_THRESHOLD = 4;
+const DEFAULT_ESCALATION_ROLE = "consult";
+const DEFAULT_ESCALATION_AFTER_ALERTS = 2;
 
 /**
  * Normalize an error text snippet by stripping volatile line numbers, timestamps, and hex addresses.
@@ -152,6 +167,18 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
     typeof config.pollStreak === "number" && config.pollStreak >= 2
       ? Math.floor(config.pollStreak)
       : DEFAULT_THRESHOLD;
+  const escalationRole =
+    typeof config.escalationRole === "string"
+      ? config.escalationRole.trim()
+      : DEFAULT_ESCALATION_ROLE;
+  const escalationModel =
+    typeof config.escalationModel === "string" && config.escalationModel.trim() !== ""
+      ? config.escalationModel.trim()
+      : undefined;
+  const escalationAfterAlerts =
+    typeof config.escalationAfterAlerts === "number" && config.escalationAfterAlerts >= 1
+      ? Math.floor(config.escalationAfterAlerts)
+      : DEFAULT_ESCALATION_AFTER_ALERTS;
 
   const states = new WeakMap<object, ThrashState>();
 
@@ -166,6 +193,8 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
         cmdLastSig: "",
         toolErrorCount: 0,
         pollCounts: new Map(),
+        failureAlerts: 0,
+        escalated: false,
       };
       states.set(agent, s);
     }
@@ -263,11 +292,13 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
 
           const state = stateOf(agent);
           const reminders: string[] = [];
+          let failureAlertFired = false;
 
           // 1. Track consecutive tool-level errors across any tool.
           if (result?.isError === true) {
             state.toolErrorCount += 1;
             if (shouldRemind(state.toolErrorCount, toolErrorThreshold)) {
+              failureAlertFired = true;
               reminders.push(
                 `[thrash-guard] ${state.toolErrorCount} consecutive tool errors (latest: \`${exec.name ?? ""}\`). Stop retrying the same shape — re-read the exact error, inspect the target file/schema, or change approach without shrinking the goal.`,
               );
@@ -307,6 +338,7 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
               state.cmdLastSig = sig;
 
               if (shouldRemind(state.cmdFailCount, cmdFailThreshold)) {
+                failureAlertFired = true;
                 reminders.push(
                   `[thrash-guard] \`${family}\` failed ${state.cmdFailCount} times in a row${repeatedSig ? " with a similar error" : ""}. Failure is expected in exploratory work and your time/token budget is open-ended — step back, test a new root hypothesis from primary evidence, or consult, never trade the goal for an easier substitute; stop and ask your superior only on a clear divergence or external blocker.`,
                 );
@@ -316,6 +348,7 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
               for (const [filePath, count] of state.editsSincePass) {
                 if (count >= editFailThreshold && !state.remindedFiles.has(filePath)) {
                   state.remindedFiles.add(filePath);
+                  failureAlertFired = true;
                   reminders.push(
                     `[thrash-guard] \`${filePath}\` has been edited ${count} times without a passing check. Avoid blind incremental tweaks — re-read the whole failing section and its contract before the next edit; pivot your approach rather than relaxing acceptance or shrinking scope.`,
                   );
@@ -334,6 +367,8 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
                 state.cmdLastSig = "";
                 state.editsSincePass.clear();
                 state.remindedFiles.clear();
+                state.failureAlerts = 0;
+                state.escalated = false;
               }
             }
           }
@@ -357,18 +392,51 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
             state.pollCounts.clear();
           }
 
+          // 5. Adaptive escalation hint after sustained failure alerts (L0/L1 -> consult subagent;
+          // L2 -> upward QUESTION:/CONFLICT: via send_message). Fires at most once per failure cycle.
+          if (failureAlertFired) {
+            state.failureAlerts += 1;
+            if (
+              escalationRole !== "" &&
+              !state.escalated &&
+              state.failureAlerts >= escalationAfterAlerts
+            ) {
+              state.escalated = true;
+              const tier = resolvePromptTier({ agent });
+              const contextBits: string[] = [];
+              if (state.cmdFamily !== "")
+                contextBits.push(`failing command: \`${state.cmdFamily}\``);
+              if (state.editsSincePass.size > 0) {
+                const files = [...state.editsSincePass.keys()].slice(0, 4).join(", ");
+                contextBits.push(`edited files: ${files}`);
+              }
+              const summary = contextBits.length > 0 ? ` (${contextBits.join("; ")})` : "";
+              if (isWorkerTier(tier)) {
+                // 中文：L2 叶子执行者不能自行派发子代理，引导其带复现与证据向上汇报。
+                reminders.push(
+                  `[thrash-guard] Sustained failure streak${summary}. Escalate upward via \`send_message\` with \`QUESTION:\` or \`CONFLICT:\` carrying the exact repro command, error output, and candidate hypotheses instead of iterating blindly.`,
+                );
+              } else {
+                const modelArg =
+                  escalationModel === undefined
+                    ? ""
+                    : `, model: ${JSON.stringify(escalationModel)}`;
+                // 中文：L0/L1 持续卡壳时给出具体的会诊派发指令（遵循防失真移交边界：传复现命令、文件路径与原始报错）。
+                reminders.push(
+                  `[thrash-guard] Sustained failure streak${summary}. Consider escalating via \`subagent({ role: ${JSON.stringify(escalationRole)}${modelArg}, prompt: "..." })\` with the repro command, target file paths, and raw error output (anti-lossy handoff) for an independent root-cause read.`,
+                );
+              }
+            }
+          }
+
           if (reminders.length === 0) return decision;
 
-          const injected = reminders.map((text) =>
-            createNoticeMessage("kagari-thrash-guard", text, "thrash brake"),
-          );
-          const existing = Array.isArray(decision?.additionalContexts)
-            ? decision.additionalContexts
-            : [];
-          return {
-            ...decision,
-            additionalContexts: [...injected, ...existing],
-          };
+          const notices: JitNoticeSpec[] = reminders.map((text) => ({
+            source: "kagari-thrash-guard",
+            text,
+            summary: "thrash brake",
+          }));
+          return attachJitContexts(decision as PostExecuteDecisionWithContexts, notices);
         },
       ),
     "kagari-thrash-guard.post-execute",

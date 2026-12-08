@@ -46,6 +46,7 @@ export interface KagariDeploymentConfig {
   readonly bash?: Record<string, unknown> & {
     readonly interpreters?: Record<string, unknown>;
   };
+  readonly thrashGuard?: Record<string, unknown>;
   readonly officeSkills?: Record<string, unknown>;
 }
 
@@ -207,6 +208,10 @@ export function applyDeploymentConfig(
             : {}),
         },
       };
+    }
+    if (row.id === "kagari-thrash-guard" && isRecord(config.thrashGuard)) {
+      const rowCfg = isRecord(row.config) ? row.config : {};
+      return { ...row, config: { ...rowCfg, ...config.thrashGuard } };
     }
     if (row.id === "office-skills" && isRecord(config.officeSkills)) {
       const rowCfg = isRecord(row.config) ? row.config : {};
