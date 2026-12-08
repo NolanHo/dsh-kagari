@@ -3,12 +3,12 @@
 状态：**已实施**（2026-11-21，`8cbdb19` / PR #51），随后由本 PR 补齐验收收尾。决策记录见
 [ADR](../adrs/20261120-execution-plane-supervisor.md)；唯一被接受的缺口（本地 `ctx.shell` 兼容路径）
 见 [debt](../debts/20261121-sup-local-compat-path.md)。所有者决策见 §2。
-作用域：`packages/shellout/*`；部署侧 `/root/.dsh/profiles/web/cordis.patch.yml`、supervisor 程序
-`/root/dsh-web/supervisord.conf.d/{dsh-runner,dsh-shellout-hub}.conf`。
+作用域：`packages/shellout/*`；部署侧 `$DSH_HOME/profiles/web/cordis.patch.yml`、supervisor 程序
+`<dsh-web>/supervisord.conf.d/{dsh-runner,dsh-shellout-hub}.conf`。
 
 > 实施与本文的已知差异（均已核实并记录，不是推测）：§5.2 的 A17「删除 ≥3000 行」未达成，原因与
 > 退役条件在 debt 里；本地 `bash`/`ctx.shell` 仍走旧执行面，`shell` 工具（带 host）已统一走 svc→sup。
-> 部署侧 `/root/.dsh/profiles/web/cordis.patch.yml` 与 supervisor 程序名是本仓库之外的改动，
+> 部署侧 `$DSH_HOME/profiles/web/cordis.patch.yml` 与 supervisor 程序名是本仓库之外的改动，
 > **本 PR 未触碰生产配置**。
 
 ## 1. 目标与动机
@@ -96,7 +96,7 @@
   默认 executor（`--socket`）。
 - 两种构建形态：`target/release/`（glibc 动态 PIE，**不可推**）、
   `target/x86_64-unknown-linux-musl/release/`（`packages/shellout/scripts/build-static.sh`，静态 pie，可推）。
-- 部署把 `runnerPath` 指向了**动态**那份：`/root/.dsh/profiles/web/cordis.patch.yml:588`。
+- 部署把 `runnerPath` 指向了**动态**那份：`$DSH_HOME/profiles/web/cordis.patch.yml:588`。
 
 ### 3.2 事故链（已复现）
 
@@ -128,11 +128,11 @@ socket↔stdio 桥接、多 execution registry。D6 后这些都不再需要。
 
 ### 3.5 部署现状
 
-- `dsh-runner`（supervisor）：`--socket /root/.dsh/shellout/control.sock --cwd /root/dsh-web/app
-  --lease-ttl-ms 60000 --max-concurrent 64 --timeout-ms 60000`，`DSH_HOME=/root/.dsh-runner`
-  ⇒ 活的历史在 `/root/.dsh-runner/shellout/history.sqlite`（399 MB + WAL）。
+- `dsh-runner`（supervisor）：`--socket $DSH_HOME/shellout/control.sock --cwd <dsh-web>/app
+  --lease-ttl-ms 60000 --max-concurrent 64 --timeout-ms 60000`，`DSH_HOME=$DSH_HOME-runner`
+  ⇒ 活的历史在 `$DSH_HOME-runner/shellout/history.sqlite`（399 MB + WAL）。
 - `dsh-shellout-hub`（supervisor）：`--mode hub --listen 127.0.0.1:3979 --history … --executor-socket …`。
-- 另有一份 20 KB 的 `/root/.dsh/shellout/history.sqlite`（10-31 起未动），是 `DSH_HOME` 分叉的遗留。
+- 另有一份 20 KB 的 `$DSH_HOME/shellout/history.sqlite`（10-31 起未动），是 `DSH_HOME` 分叉的遗留。
 
 ## 4. 目标架构
 
@@ -149,7 +149,7 @@ socket↔stdio 桥接、多 execution registry。D6 后这些都不再需要。
       本地（默认）│                     远程（默认）│         tmux:true    │
                  ▼                                ▼                      ▼
   spawn <root>/bin/sup start …       ssh ──▶ [worker]            ssh ──▶ tmux
-      <svc> sup start …                 /root/.dsh-shellout/bin/sup   dsh-<name>
+      <svc> sup start …                 $DSH_HOME-shellout/bin/sup   dsh-<name>
       setsid、写 rc、写完即退            jobs/<name>/{cmd,stdout,      pipe-pane→日志
       （不安装、不推送、不版本化）        stderr,rc,pid,start_ticks}
                  ▲                                ▲
@@ -251,10 +251,10 @@ Linux 读 `/proc/<pid>/stat` 第 22 字段；macOS 用 `proc_pidinfo(pid, PROC_P
 
 `<root>` 是每台机器上的**唯一**执行面根目录，规则与本次落到实机的值：
 
-| 位置       | 规则                              | 本机实值                                                                     |
-| ---------- | --------------------------------- | ---------------------------------------------------------------------------- |
-| 远端主机   | `$HOME/.dsh-shellout`             | mint worker（root 用户）⇒ `/root/.dsh-shellout/`                             |
-| 控制器本地 | `<=>` svc 的 `$DSH_HOME/shellout` | supervisor 已给 `DSH_HOME=/root/.dsh-runner` ⇒ `/root/.dsh-runner/shellout/` |
+| 位置       | 规则                              | 本机实值                                                                   |
+| ---------- | --------------------------------- | -------------------------------------------------------------------------- |
+| 远端主机   | `$HOME/.dsh-shellout`             | mint worker（root 用户）⇒ `$DSH_HOME-shellout/`                            |
+| 控制器本地 | `<=>` svc 的 `$DSH_HOME/shellout` | supervisor 已给 `DSH_HOME=$DSH_HOME-runner` ⇒ `$DSH_HOME-runner/shellout/` |
 
 因此每台机器的结构都是：
 
@@ -266,9 +266,9 @@ Linux 读 `/proc/<pid>/stat` 第 22 字段；macOS 用 `proc_pidinfo(pid, PROC_P
   control.sock          # 仅控制器（dsh-web ↔ svc）
 ```
 
-**顺带修掉今天的一处路径分裂**：现在 socket 在 `/root/.dsh/shellout/control.sock`，而 state/history
-在 `/root/.dsh-runner/shellout/`（`DSH_HOME` 分叉），还留着一份 10-31 起没动过的
-`/root/.dsh/shellout/history.sqlite`。新设计下三者统一进同一个 `<root>`；那份旧文件随 T3 退役。
+**顺带修掉今天的一处路径分裂**：现在 socket 在 `$DSH_HOME/shellout/control.sock`，而 state/history
+在 `$DSH_HOME-runner/shellout/`（`DSH_HOME` 分叉），还留着一份 10-31 起没动过的
+`$DSH_HOME/shellout/history.sqlite`。新设计下三者统一进同一个 `<root>`；那份旧文件随 T3 退役。
 `--remote-root` 仍可覆盖，用于不能写 `$HOME` 的主机（此时 svc 显式传入，取值写进 sqlite 行）。
 
 **命令的运行环境（固定基线，不继承 ssh 会话）**
@@ -544,7 +544,7 @@ create table hosts(alias text primary key, last_gc_at integer, sup_sha text);
 ```
 host: mint-dev-2700x-worker-3  phase: install
 exit: null
-cannot run commands there: /root/.dsh-shellout is not writable (read-only filesystem)
+cannot run commands there: $DSH_HOME-shellout is not writable (read-only filesystem)
 alternative (run it yourself with the bash tool):
   ssh mint-dev-2700x-worker-3 'your command here'
 ```
@@ -750,7 +750,7 @@ L1 是"能跑对"，L2 是"我们的编排对"，L3 是"放进真实链路也对
 ### 5.1 实施隔离：不能在被替换的平面上施工
 
 **事实**：控制器的 shellout 平面同时就是 agent 自己 `bash` / `shell` 工具的执行载体（`bash` 的每次调用
-都会落进 `/root/.dsh-runner/shellout/history.sqlite`）。因此在生产实例上改它，等于**一边施工一边锯断自己
+都会落进 `$DSH_HOME-runner/shellout/history.sqlite`）。因此在生产实例上改它，等于**一边施工一边锯断自己
 坐的那根树枝**——2026-11-20 我误顶掉 `control.sock` 让本地执行短暂不可用，就是这个小规模预演。
 
 纪律（**外部实施方同样适用**，这是硬约束不是建议）：
@@ -873,23 +873,23 @@ L1 是"能跑对"，L2 是"我们的编排对"，L3 是"放进真实链路也对
 
 ## 7. 任务分解
 
-| 任务 | 交付物                                                                                                                                                                                              | 依赖     | 写集                                                                                | 状态 |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------- | ---- |
-| T0   | 验收脚手架：隔离实例（独立 DSH_HOME/socket/端口/profile）+ 替身远端（把远端命令换成本地脚本）+ ssh 调用计数探针                                                                                     | —        | `packages/shellout/scripts/`、`.agents/worktrees/<slug>/`                           | 待办 |
-| T1   | `sup` bin：5 个子命令、零 flag（fork/waitpid/计时/原子写/environ 扫杀）                                                                                                                             | —        | `runner-rs/src/sup/**`（新）、`Cargo.toml`                                          | 待办 |
-| T2   | 构建矩阵：Linux 静态两个 arch + darwin 两个 arch；`sup` 体积实测；`build-static.sh` 扩成多 target                                                                                                   | T1       | `packages/shellout/scripts/build-static.sh`                                         | 待办 |
-| T2b  | 平台移植层：进程身份（Linux `/proc/…/stat`#22 / macOS `proc_pidinfo`）、`setsid`/`fd` 差异                                                                                                          | T1       | `runner-rs/src/sup/ident.rs`（新）                                                  | 待办 |
-| T3   | svc 骨架：`--socket` 与 hub 并进程；删独立 hub 程序                                                                                                                                                 | —        | `runner-rs/src/{main,hub,server}.rs`、supervisor conf                               | 待办 |
-| T4   | svc 侧客户端：拼命令脚本 + shebang、**自动安装（静默、可自愈）**、五个动词、`max_ms` 连接切片与重连、失败整形                                                                                       | T1,T2    | `runner-rs/src/sup/client.rs`（新）、`server.rs`（新增方法）                        | 待办 |
-| T5   | 配置面收敛：删 `mode`/`tier`，只留 `remoteRoot`；工具参数 `tty` → `tmux`；把解析后的 host entry 透传给 svc                                                                                          | T4       | `packages/shellout/host/src/dsh/`、profile patch                                    | 待办 |
-| T4b  | 输出渲染（§4.11）：分行 + carry、超长行截断、尾部优先的行预算、非 UTF-8 替换、省略摘要                                                                                                              | T4       | `runner-rs/src/sup/render.rs`（新）                                                 | 待办 |
-| T5b  | `tmux` 档：探测并结构化报错（含安装提示，不自动装）、`pipe-pane` 落日志、`rc` wrapper、`tmux -e` 传环境、会话名 `dsh-<name>`                                                                        | T5       | `runner-rs/src/sup/tmux.rs`（新）                                                   | 待办 |
-| T6   | 索引与看板：`executions` 表、`/api/*` 读表 + 现查 status                                                                                                                                            | T3       | `runner-rs/src/{store,hub,dashboard}.rs`                                            | 待办 |
-| T7   | GC：svc 用 `sup list` 取事实、自己决策（TTL 24 h、每主机 2 GiB、判活为真不动），逐条 `sup remove`                                                                                                   | T1,T6    | svc 侧（`sup` 不含策略）                                                            | 待办 |
-| T8   | 退役执行面：删 `attach/stdio/registry/exec/shim/capture`、`tty.ts`（由 `tmux.ts` 取代，D8/D12）、以及 sup 档不再需要的脚本上传路径（`host-service.upload()` 与 `/tmp/dsh-shellout-scripts-*` 清理） | T4 验收  | `runner-rs/src/**`、`packages/shellout/host/src/dsh/`                               | 待办 |
-| T9   | 部署切换：supervisor 程序改名 1 个、profile 去 `runnerPath`、`lib/` 重建                                                                                                                            | T3,T5,T8 | `/root/dsh-web/supervisord.conf.d/**`、profile patch、`packages/shellout/README.md` | 待办 |
-| T10  | 文档与 ADR：重写 `packages/shellout/docs/execution-plane.md`、`.agents/adrs/` 一页；**用 archify 重做架构图**（以 §4 的 ASCII 图为唯一事实来源）                                                    | T9       | 文档路径、`packages/shellout/docs/**`                                               | 待办 |
-| T11  | 删 `legacy.rs`（先看 1.0 客户端计数为 0）                                                                                                                                                           | T9       | `runner-rs/src/{server,legacy}.rs`                                                  | 待办 |
+| 任务 | 交付物                                                                                                                                                                                              | 依赖     | 写集                                                                            | 状态 |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------- | ---- |
+| T0   | 验收脚手架：隔离实例（独立 DSH_HOME/socket/端口/profile）+ 替身远端（把远端命令换成本地脚本）+ ssh 调用计数探针                                                                                     | —        | `packages/shellout/scripts/`、`.agents/worktrees/<slug>/`                       | 待办 |
+| T1   | `sup` bin：5 个子命令、零 flag（fork/waitpid/计时/原子写/environ 扫杀）                                                                                                                             | —        | `runner-rs/src/sup/**`（新）、`Cargo.toml`                                      | 待办 |
+| T2   | 构建矩阵：Linux 静态两个 arch + darwin 两个 arch；`sup` 体积实测；`build-static.sh` 扩成多 target                                                                                                   | T1       | `packages/shellout/scripts/build-static.sh`                                     | 待办 |
+| T2b  | 平台移植层：进程身份（Linux `/proc/…/stat`#22 / macOS `proc_pidinfo`）、`setsid`/`fd` 差异                                                                                                          | T1       | `runner-rs/src/sup/ident.rs`（新）                                              | 待办 |
+| T3   | svc 骨架：`--socket` 与 hub 并进程；删独立 hub 程序                                                                                                                                                 | —        | `runner-rs/src/{main,hub,server}.rs`、supervisor conf                           | 待办 |
+| T4   | svc 侧客户端：拼命令脚本 + shebang、**自动安装（静默、可自愈）**、五个动词、`max_ms` 连接切片与重连、失败整形                                                                                       | T1,T2    | `runner-rs/src/sup/client.rs`（新）、`server.rs`（新增方法）                    | 待办 |
+| T5   | 配置面收敛：删 `mode`/`tier`，只留 `remoteRoot`；工具参数 `tty` → `tmux`；把解析后的 host entry 透传给 svc                                                                                          | T4       | `packages/shellout/host/src/dsh/`、profile patch                                | 待办 |
+| T4b  | 输出渲染（§4.11）：分行 + carry、超长行截断、尾部优先的行预算、非 UTF-8 替换、省略摘要                                                                                                              | T4       | `runner-rs/src/sup/render.rs`（新）                                             | 待办 |
+| T5b  | `tmux` 档：探测并结构化报错（含安装提示，不自动装）、`pipe-pane` 落日志、`rc` wrapper、`tmux -e` 传环境、会话名 `dsh-<name>`                                                                        | T5       | `runner-rs/src/sup/tmux.rs`（新）                                               | 待办 |
+| T6   | 索引与看板：`executions` 表、`/api/*` 读表 + 现查 status                                                                                                                                            | T3       | `runner-rs/src/{store,hub,dashboard}.rs`                                        | 待办 |
+| T7   | GC：svc 用 `sup list` 取事实、自己决策（TTL 24 h、每主机 2 GiB、判活为真不动），逐条 `sup remove`                                                                                                   | T1,T6    | svc 侧（`sup` 不含策略）                                                        | 待办 |
+| T8   | 退役执行面：删 `attach/stdio/registry/exec/shim/capture`、`tty.ts`（由 `tmux.ts` 取代，D8/D12）、以及 sup 档不再需要的脚本上传路径（`host-service.upload()` 与 `/tmp/dsh-shellout-scripts-*` 清理） | T4 验收  | `runner-rs/src/**`、`packages/shellout/host/src/dsh/`                           | 待办 |
+| T9   | 部署切换：supervisor 程序改名 1 个、profile 去 `runnerPath`、`lib/` 重建                                                                                                                            | T3,T5,T8 | `<dsh-web>/supervisord.conf.d/**`、profile patch、`packages/shellout/README.md` | 待办 |
+| T10  | 文档与 ADR：重写 `packages/shellout/docs/execution-plane.md`、`.agents/adrs/` 一页；**用 archify 重做架构图**（以 §4 的 ASCII 图为唯一事实来源）                                                    | T9       | 文档路径、`packages/shellout/docs/**`                                           | 待办 |
+| T11  | 删 `legacy.rs`（先看 1.0 客户端计数为 0）                                                                                                                                                           | T9       | `runner-rs/src/{server,legacy}.rs`                                              | 待办 |
 
 ## 8. 阶段顺序
 

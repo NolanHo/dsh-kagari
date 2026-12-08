@@ -32,16 +32,13 @@ pnpm build
 ### 2. 安装到 DSH profile
 
 ```sh
-# 安装 KAGARI 整合包（包含默认预设、核心插件与常用社区插件组合）
+# 安装 KAGARI 整合包（已内置 dsh-agentport、默认预设、工作区扩展与常用社区插件）
 dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
-
-# 如需跨 Harness 调度（Codex / OMP 等），同时链接 AgentPort（建议排在 kagari 之前）
-dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
-
-# 按需链接其他独立能力包，例如窗口化历史加速或 shellout
-dsh plugin --profile <profile> add 'link:<repo>/packages/session/optimize'
-dsh plugin --profile <profile> add 'link:<repo>/packages/shellout/host'
 ```
+
+- `dsh-kagari` 已通过 `packages/kagari/package.json` 的 `dsh.bundle.patch` 打包并按序挂载 `dsh-agentport` 与全部核心、工作区及社区依赖；**不要**再同时运行 `dsh plugin add 'link:<repo>/packages/agentport'`（会重复插入 `- id: agentport` 行）。仅在不安装 `dsh-kagari` 时才单独链接 `packages/agentport`。
+- `packages/shellout/host`（`dsh-shellout`）与 `packages/session/optimize`（`dsh-session-optimize`）是按需启用的能力包（不是 `dsh.bundle`），如需使用请装入 profile 并在 `cordis.patch.yml` 中显式启用；详见 [`docs/getting-started.md`](docs/getting-started.md)。
+- 推荐安装预装 Python / Node 科学计算与绘图运行时：`node packages/kagari/scripts/setup-runtime.mjs --verify`（`packages/kagari/scripts/setup-runtime.sh` 保留为薄 POSIX 包装脚本）。
 
 ### 3. 最小 `cordis.patch.yml` 示例
 

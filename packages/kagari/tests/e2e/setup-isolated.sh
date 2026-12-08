@@ -8,18 +8,19 @@
 #   ./setup-isolated.sh down      # SIGTERM the recorded pid by number, then prove isolation
 #   ./setup-isolated.sh home      # build the home and profile only (no launch)
 #
-# The production instance (127.0.0.1:3080, /root/.dsh) is read-only for this
+# The production instance (127.0.0.1:3080, $DSH_HOME) is read-only for this
 # script: its profile and home patch are the *source* of the isolated copies,
-# and nothing under /root/.dsh is written.
+# and nothing under the production home is written.
 set -euo pipefail
 
 ROOT="${DSH_E2E_ROOT:-/tmp/dsh-rc5-e2e}"
 HOME_DIR="$ROOT/home"
 PROFILE="$HOME_DIR/profiles/web"
-APP="${DSH_APP:-/root/dsh-web/app}"
+PROD_HOME="${DSH_HOME:-$HOME/.dsh}"
+APP="${DSH_APP:-}"
 PORT="${DSH_E2E_PORT:-3181}"
-SRC_PROFILE="${DSH_SRC_PROFILE:-/root/.dsh/profiles/web}"
-PROD_SESSIONS="${DSH_PROD_SESSIONS:-/root/.dsh/sessions-jsonl}"
+SRC_PROFILE="${DSH_SRC_PROFILE:-$PROD_HOME/profiles/web}"
+PROD_SESSIONS="${DSH_PROD_SESSIONS:-$PROD_HOME/sessions-jsonl}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { printf 'setup-isolated: %s\n' "$*" >&2; exit 1; }
@@ -41,7 +42,7 @@ pids_on_prod_sessions() {
 }
 
 cmd_home() {
-  [ -d "$APP/apps/cli" ] || die "app checkout missing at $APP"
+  [ -n "$APP" ] && [ -d "$APP/apps/cli" ] || die "set DSH_APP to a built DSH checkout (missing at '${APP:-<unset>}')"
   mkdir -p "$PROFILE"
 
   say "home: package.json from $SRC_PROFILE/package.json with the rc.5 pins"
@@ -70,21 +71,32 @@ JS2
   fi
 
   say "home: profile patch with every absolute path pointed into $HOME_DIR"
-  sed -e "s#/root/\.dsh/sessions-jsonl#$HOME_DIR/sessions-jsonl#g" \
-      -e "s#/root/\.dsh/session-query\.sqlite#$HOME_DIR/session-query.sqlite#g" \
-      -e "s#/root/\.dsh/session-index\.next\.sqlite#$HOME_DIR/session-index.next.sqlite#g" \
-      -e "s#/root/\.dsh/storages/session_projcache/sessions#$HOME_DIR/storages/session_projcache/sessions#g" \
-      -e "s#/root/\.dsh/shellout/control\.sock#$ROOT/shellout/control.sock#g" \
-      -e "s#/root/\.dsh/mnemon#$HOME_DIR/mnemon#g" \
-      "$SRC_PROFILE/cordis.patch.yml" >"$PROFILE/cordis.patch.yml"
-  # Comments may still name the production home; only real values must not.
-  if grep -n '/root/\.dsh' "$PROFILE/cordis.patch.yml" | grep -v ':[[:space:]]*#'; then
-    die "profile patch still names /root/.dsh in a value after the rewrite"
-  fi
+  node - "$SRC_PROFILE/cordis.patch.yml" "$PROFILE/cordis.patch.yml" "$PROD_HOME" "$HOME_DIR" "$ROOT" <<'JS_PATCH'
+const fs = require('node:fs')
+const [, , src, dst, prodHome, homeDir, rootDir] = process.argv
+let text = fs.readFileSync(src, 'utf8')
+const pairs = [
+  [`${prodHome}/sessions-jsonl`, `${homeDir}/sessions-jsonl`],
+  [`${prodHome}/session-query.sqlite`, `${homeDir}/session-query.sqlite`],
+  [`${prodHome}/session-index.next.sqlite`, `${homeDir}/session-index.next.sqlite`],
+  [`${prodHome}/storages/session_projcache/sessions`, `${homeDir}/storages/session_projcache/sessions`],
+  [`${prodHome}/shellout/control.sock`, `${rootDir}/shellout/control.sock`],
+  [`${prodHome}/mnemon`, `${homeDir}/mnemon`],
+]
+for (const [from, to] of pairs) text = text.replaceAll(from, to)
+fs.writeFileSync(dst, text)
+for (const [i, line] of text.split('\n').entries()) {
+  if (/^\s*#/.test(line)) continue
+  if (line.includes(prodHome)) {
+    console.error(`line ${i + 1}: profile patch still names ${prodHome} after rewrite`)
+    process.exit(1)
+  }
+}
+JS_PATCH
 
   say "home: home-level patch (only the rows the preset needs; no LSP, hooks, or MCP)"
   cat >"$HOME_DIR/cordis.patch.yml" <<YAML
-# Isolated E2E home patch. Derived by hand from /root/.dsh/cordis.patch.yml:
+# Isolated E2E home patch. Derived from the host home cordis.patch.yml:
 # only the rows the kagari preset depends on are kept, and every external or
 # shared-resource row (LSP servers, Claude/Codex hook bridges, the shared
 # Playwright MCP endpoint) is left out so the run cannot interfere with the
@@ -117,10 +129,10 @@ YAML
 
   say "home: seed one workspace so the composer opens without a directory dialog"
   mkdir -p "$HOME_DIR/storages" "$HOME_DIR/scratch" "$ROOT/work"
-  if [ -d "/root/.dsh/runtime" ] && [ ! -e "$HOME_DIR/runtime" ]; then
-    ln -sfn "/root/.dsh/runtime" "$HOME_DIR/runtime"
-    if [ -d "/root/.dsh/runtime/node/node_modules" ]; then
-      ln -sfn "/root/.dsh/runtime/node/node_modules" "$HOME_DIR/scratch/node_modules"
+  if [ -d "$PROD_HOME/runtime" ] && [ ! -e "$HOME_DIR/runtime" ]; then
+    ln -sfn "$PROD_HOME/runtime" "$HOME_DIR/runtime"
+    if [ -d "$PROD_HOME/runtime/node/node_modules" ]; then
+      ln -sfn "$PROD_HOME/runtime/node/node_modules" "$HOME_DIR/scratch/node_modules"
     fi
   fi
   node - "$HOME_DIR/storages/workspace.json" "$ROOT/work" <<'JS'

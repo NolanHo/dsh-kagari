@@ -10,8 +10,8 @@
  * directory, and the only shared files are read.
  *
  * Usage:
- *   node scripts/isolated-web.mjs [--port 3107] [--source /root/.dsh/profiles/web]
- *                                 [--harness /root/dsh-web/app] [--credentials <file>]
+ *   node scripts/isolated-web.mjs [--port 3107] [--source ~/.dsh/profiles/web]
+ *                                 [--harness /path/to/deepseek-harness] [--credentials <file>]
  */
 
 import { spawn } from "node:child_process";
@@ -27,13 +27,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { request } from "node:http";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..");
+const DEFAULT_DSH_HOME = process.env.DSH_HOME ?? join(homedir(), ".dsh");
 const args = process.argv.slice(2);
 const arg = (name, fallback) => {
   const index = args.indexOf(name);
@@ -41,9 +42,12 @@ const arg = (name, fallback) => {
 };
 
 const port = Number(arg("--port", "3107"));
-const source = arg("--source", "/root/.dsh/profiles/web");
-const harness = arg("--harness", "/root/dsh-web/app");
-const credentials = arg("--credentials", "/root/.dsh/.credentials.yaml");
+const source = arg("--source", join(DEFAULT_DSH_HOME, "profiles/web"));
+const harness = arg("--harness", process.env.DSH_APP ?? "");
+if (harness === "") {
+  throw new Error("isolated-web: pass --harness <path> or set DSH_APP");
+}
+const credentials = arg("--credentials", join(DEFAULT_DSH_HOME, ".credentials.yaml"));
 const profileName = arg("--profile", "shellout-web");
 const reusePatch = args.includes("--reuse-patch");
 const socketOverride = arg("--socket", "");
@@ -147,16 +151,17 @@ writeFileSync(
 
 // 7. Launch, mirroring the deployment's launch environment where present.
 const env = { ...process.env, DSH_HOME: home, DSH_TELEMETRY_DISABLED: "1" };
-const proxyEnv = "/root/dsh-web/llm-proxy.env";
-if (existsSync(proxyEnv)) {
+const proxyEnv = process.env.DSH_LLM_PROXY_ENV ?? "";
+if (proxyEnv !== "" && existsSync(proxyEnv)) {
   for (const line of readFileSync(proxyEnv, "utf8").split("\n")) {
     const match = /^export\s+([A-Z0-9_]+)=(.*)$/.exec(line.trim());
     if (match?.[1] !== undefined && match[2] !== undefined) {
       env[match[1]] = match[2].trim().replace(/^['"]|['"]$/g, "");
     }
   }
-  if (env.DSH_LLM_PROXY !== undefined && existsSync("/root/dsh-web/proxy-fetch.mjs")) {
-    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import /root/dsh-web/proxy-fetch.mjs`;
+  const proxyFetch = process.env.DSH_PROXY_FETCH_SCRIPT ?? "";
+  if (env.DSH_LLM_PROXY !== undefined && proxyFetch !== "" && existsSync(proxyFetch)) {
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --import ${proxyFetch}`;
   }
 }
 const runnerPath =

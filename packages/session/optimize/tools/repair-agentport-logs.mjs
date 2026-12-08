@@ -18,10 +18,17 @@ const APPLY = process.argv.includes("--apply");
 const STAMP = process.env.REPAIR_STAMP ?? "dry";
 const SCAN = "/tmp/toolcall-scan.json";
 
-const { assertReleasedV4Relationships } =
-  await import("/root/dsh-web/app/packages/session/session-format-v3-to-v4/lib/index.js");
-const { KNOWN_SESSION_EVENT_TYPES } =
-  await import("/root/dsh-web/app/packages/core/session/lib/index.js");
+const DSH_APP = process.env.DSH_APP;
+if (!DSH_APP) {
+  throw new Error("repair-agentport-logs: set DSH_APP to a built deepseek-harness checkout");
+}
+
+const { assertReleasedV4Relationships } = await import(
+  join(DSH_APP, "packages/session/session-format-v3-to-v4/lib/index.js")
+);
+const { KNOWN_SESSION_EVENT_TYPES } = await import(
+  join(DSH_APP, "packages/core/session/lib/index.js")
+);
 
 const files = JSON.parse(readFileSync(SCAN, "utf8")).files;
 const report = { total: files.length, repaired: 0, alreadyValid: 0, failed: [], ok: [] };

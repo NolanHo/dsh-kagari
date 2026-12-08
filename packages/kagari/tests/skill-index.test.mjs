@@ -75,7 +75,7 @@ test("on-demand entries stop being invisible, and skills nobody may invoke stay 
     summary({ name: "zeta", invocation: { modelInvocable: true, userInvocable: true } }),
     summary({
       name: "cloud",
-      path: "/root/.dsh/skills/cloud/SKILL.md",
+      path: "/srv/dsh/skills/cloud/SKILL.md",
       invocation: { modelInvocable: false, userInvocable: true },
     }),
     summary({ name: "trusted-only", invocation: { modelInvocable: false, userInvocable: false } }),
@@ -87,7 +87,7 @@ test("on-demand entries stop being invisible, and skills nobody may invoke stay 
       ["zeta", STATE_RESIDENT],
     ],
   );
-  assert.equal(entries[0].path, "/root/.dsh/skills/cloud/SKILL.md");
+  assert.equal(entries[0].path, "/srv/dsh/skills/cloud/SKILL.md");
   assert.equal(entries[1].path, undefined);
 });
 
@@ -106,7 +106,7 @@ test("the listing says how each state is reached", () => {
     skills: indexEntries([
       summary({
         name: "cloud",
-        path: "/root/.dsh/skills/cloud/SKILL.md",
+        path: "/srv/dsh/skills/cloud/SKILL.md",
         invocation: { modelInvocable: false, userInvocable: true },
       }),
       summary({ name: "kanon" }),
@@ -114,7 +114,7 @@ test("the listing says how each state is reached", () => {
   });
   const lines = text.split("\n");
   assert.equal(lines[0], "2 skills are visible to this session: 1 resident, 1 on demand.");
-  assert.ok(text.includes("read: /root/.dsh/skills/cloud/SKILL.md"));
+  assert.ok(text.includes("read: /srv/dsh/skills/cloud/SKILL.md"));
   assert.ok(text.includes("Resident — already in the session catalog"));
   assert.ok(!text.includes("read: undefined"));
 });
@@ -152,13 +152,13 @@ test("routing guidance and provenance travel with each entry", () => {
       name: "cloud",
       provider: "kagari",
       whenToUse: "  when a task touches an\n aliyun account  ",
-      resourceBase: { kind: "directory", path: "/root/.dsh/skills/cloud" },
+      resourceBase: { kind: "directory", path: "/srv/dsh/skills/cloud" },
       invocation: { modelInvocable: false, userInvocable: true },
     }),
   ]);
   assert.equal(entry.provider, "kagari");
   assert.equal(entry.whenToUse, "when a task touches an aliyun account");
-  assert.deepEqual(entry.resourceBase, { kind: "directory", path: "/root/.dsh/skills/cloud" });
+  assert.deepEqual(entry.resourceBase, { kind: "directory", path: "/srv/dsh/skills/cloud" });
   const text = renderIndex({ complete: true, skills: [entry] });
   assert.match(text, /when: when a task touches an aliyun account/);
 });

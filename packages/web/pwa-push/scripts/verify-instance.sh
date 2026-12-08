@@ -16,9 +16,10 @@ set -euo pipefail
 
 PORT="${1:-3121}"
 ROOT="${2:-/tmp/pwa-push-verify-$PORT}"
-PROFILE_SRC=/root/.dsh/profiles/web
+PROD_HOME="${DSH_HOME:-$HOME/.dsh}"
+PROFILE_SRC="${DSH_SRC_PROFILE:-$PROD_HOME/profiles/web}"
 PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-SERVER_APP=/root/dsh-web/app
+SERVER_APP="${DSH_APP:-}"
 SESSION="pwa-push-verify-$PORT"
 HOME_DIR="$ROOT/home"
 PROFILE_DIR="$HOME_DIR/profiles/web"
@@ -26,7 +27,7 @@ SESSIONS="$ROOT/sessions-jsonl"
 
 [ -f "$PLUGIN_DIR/lib/index.js" ] || { echo "build the plugin first: pnpm build in $PLUGIN_DIR" >&2; exit 1; }
 [ -d "$PROFILE_SRC" ] || { echo "missing profile: $PROFILE_SRC" >&2; exit 1; }
-[ -d "$SERVER_APP" ] || { echo "missing deployment: $SERVER_APP" >&2; exit 1; }
+[ -n "$SERVER_APP" ] && [ -d "$SERVER_APP" ] || { echo "set DSH_APP to a built DSH checkout" >&2; exit 1; }
 if tmux has-session -t "$SESSION" 2>/dev/null; then
   echo "tmux session $SESSION already exists; stop it first" >&2
   exit 1
@@ -49,8 +50,8 @@ for entry in "$PROFILE_SRC"/node_modules/*; do
   target=$(readlink -f "$entry")
   ln -sfn "$target" "$PROFILE_DIR/node_modules/$(basename "$entry")"
 done
-cp /root/.dsh/cordis.patch.yml "$HOME_DIR/cordis.patch.yml"
-[ -f /root/.dsh/.credentials.yaml ] && install -m 600 /root/.dsh/.credentials.yaml "$HOME_DIR/.credentials.yaml"
+cp "$PROD_HOME/cordis.patch.yml" "$HOME_DIR/cordis.patch.yml"
+[ -f "$PROD_HOME/.credentials.yaml" ] && install -m 600 "$PROD_HOME/.credentials.yaml" "$HOME_DIR/.credentials.yaml"
 
 # Seed one workspace so the GUI can open a session without a picker flow.
 if [ -n "${SEED_WORKSPACE:-}" ]; then
@@ -103,18 +104,23 @@ def patch(path, pairs):
 
 # Repoint every absolute storage path at this instance's own root; two
 # instances appending to one JSONL tree lose turns to append conflicts.
+prod_home = os.environ.get('DSH_HOME') or os.path.join(os.path.expanduser('~'), '.dsh')
 patch(profile + '/cordis.patch.yml', [
-    ('root: /root/.dsh/sessions-jsonl', 'root: ' + sessions),
-    ('path: /root/.dsh/metadata-index.sqlite', 'path: ' + home + '/metadata-index.sqlite'),
-    ('path: /root/.dsh/session-query.sqlite', 'path: ' + home + '/session-query.sqlite'),
+    ('root: ' + prod_home + '/sessions-jsonl', 'root: ' + sessions),
+    ('path: ' + prod_home + '/metadata-index.sqlite', 'path: ' + home + '/metadata-index.sqlite'),
+    ('path: ' + prod_home + '/session-query.sqlite', 'path: ' + home + '/session-query.sqlite'),
 ])
 patch(home + '/cordis.patch.yml', [
-    ('path: /root/.dsh/session-query.sqlite', 'path: ' + home + '/session-query.sqlite'),
+    ('path: ' + prod_home + '/session-query.sqlite', 'path: ' + home + '/session-query.sqlite'),
 ])
 PY
 
+SECRETS_PREFIX=""
+if [ -n "${DSH_SECRETS_ENV:-}" ] && [ -f "$DSH_SECRETS_ENV" ]; then
+  SECRETS_PREFIX="set -a; . \"$DSH_SECRETS_ENV\"; set +a; "
+fi
 tmux new-session -d -s "$SESSION" -c "$SERVER_APP" \
-  "set -a; . /root/.secrets.env; set +a; DSH_HOME=$HOME_DIR exec node --import tsx/esm apps/cli/src/bin.ts web --port $PORT --no-open > $ROOT/web.log 2>&1"
+  "${SECRETS_PREFIX}DSH_HOME=$HOME_DIR exec node --import tsx/esm apps/cli/src/bin.ts web --port $PORT --no-open > $ROOT/web.log 2>&1"
 
 code=""
 for _ in $(seq 1 60); do
@@ -128,7 +134,7 @@ PID=$(tmux list-panes -t "$SESSION" -F '#{pane_pid}' | head -1)
 echo "$PID" > "$ROOT/web.pid"
 
 OWNERS=$(for p in /proc/[0-9]*; do
-  ls -la "$p/fd" 2>/dev/null | grep -q '/root/.dsh/sessions-jsonl/' && echo "${p#/proc/}" || true
+  ls -la "$p/fd" 2>/dev/null | grep -q "$PROD_HOME/sessions-jsonl/" && echo "${p#/proc/}" || true
 done | sort -u | tr '\n' ' ')
 LEAKS=$(for p in /proc/[0-9]*; do
   ls -la "$p/fd" 2>/dev/null | grep -q "$SESSIONS/" && echo "${p#/proc/}" || true

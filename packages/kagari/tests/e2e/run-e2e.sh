@@ -41,8 +41,13 @@ echo "== host"
 GITHUB_TOKEN="$(gh auth token 2>/dev/null || true)"
 export GITHUB_TOKEN
 export DSH_E2E_KAGARI="$ROOT/fixture/kagari"
-( /root/.dsh/skills/secrets/scripts/secrets run --only BRAVE_API_KEY -- \
-    "$HERE/setup-isolated.sh" up >"$ROOT/launch.out" 2>&1 & )
+SECRETS_CMD="${DSH_SECRETS_CMD:-${DSH_HOME:-$HOME/.dsh}/skills/secrets/scripts/secrets}"
+if [ -x "$SECRETS_CMD" ]; then
+  ( "$SECRETS_CMD" run --only BRAVE_API_KEY -- \
+      "$HERE/setup-isolated.sh" up >"$ROOT/launch.out" 2>&1 & )
+else
+  ( "$HERE/setup-isolated.sh" up >"$ROOT/launch.out" 2>&1 & )
+fi
 for _ in $(seq 1 240); do
   ss -ltn 2>/dev/null | grep -q ':3181 ' && break
   sleep 1

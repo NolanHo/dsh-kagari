@@ -46,10 +46,41 @@ export interface KagariDeploymentConfig {
   readonly bash?: Record<string, unknown> & {
     readonly interpreters?: Record<string, unknown>;
   };
+  readonly jobs?: Record<string, unknown>;
+  readonly watchdog?: Record<string, unknown> & {
+    readonly job?: Record<string, unknown>;
+    readonly stalled?: Record<string, unknown>;
+  };
+  readonly admission?: Record<string, unknown>;
+  readonly toolGate?: Record<string, unknown>;
+  readonly microCompact?: Record<string, unknown>;
+  readonly webSearch?: Record<string, unknown>;
+  readonly codeStructure?: Record<string, unknown>;
+  readonly skills?: Record<string, unknown>;
+  readonly shellAdopt?: Record<string, unknown>;
+  readonly plan?: Record<string, unknown>;
   readonly thrashGuard?: Record<string, unknown>;
   readonly turnGuard?: Record<string, unknown>;
   readonly officeSkills?: Record<string, unknown>;
+  /** Optional generic per-row shallow config overrides keyed by preset row `id`. */
+  readonly plugins?: Record<string, Record<string, unknown>>;
 }
+
+/** Direct shallow-merge deployment override keys mapped to their preset plugin row `id`. */
+const SHALLOW_ROW_OVERRIDES: Readonly<Record<string, keyof KagariDeploymentConfig>> = {
+  "kagari-jobs": "jobs",
+  "kagari-admission": "admission",
+  "kagari-tool-gate": "toolGate",
+  "tool-result-pruner": "microCompact",
+  "kagari-web-search": "webSearch",
+  "kagari-code-structure": "codeStructure",
+  "kagari-skills": "skills",
+  "kagari-shell-adopt": "shellAdopt",
+  "kagari-plan": "plan",
+  "kagari-thrash-guard": "thrashGuard",
+  "kagari-turn-guard": "turnGuard",
+  "office-skills": "officeSkills",
+};
 
 const SPAWN_SCALAR_KEYS = [
   "maxDepth",
@@ -129,16 +160,28 @@ export function mergeRows(
 }
 
 /**
- * Apply optional host-level deployment overrides onto the portable preset rows.
+ * Apply optional host-level deployment overrides onto the portable preset rows,
+ * recursing into nested `cordis:group` plugin arrays.
  */
 export function applyDeploymentConfig(
   rows: readonly PresetPluginRow[],
   config: KagariDeploymentConfig = {},
 ): PresetPluginRow[] {
   if (!isRecord(config)) return [...rows];
-  return rows.map((row) => {
-    if (row.id === "persona" && isRecord(config.persona)) {
-      const rowCfg = isRecord(row.config) ? row.config : {};
+  const genericPlugins = isRecord(config.plugins) ? config.plugins : undefined;
+
+  const applyRow = (row: PresetPluginRow): PresetPluginRow => {
+    // Recurse into `cordis:group` child arrays (`planning`, `admission`, `tool-gate`, `compaction`, ...).
+    if (Array.isArray(row.config)) {
+      return {
+        ...row,
+        config: (row.config as readonly PresetPluginRow[]).map(applyRow),
+      };
+    }
+
+    let nextRow = row;
+    if (nextRow.id === "persona" && isRecord(config.persona)) {
+      const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
       const basePrefix = typeof rowCfg.prefix === "string" ? rowCfg.prefix : "";
       const prefix =
         typeof config.persona.prefix === "string"
@@ -147,10 +190,9 @@ export function applyDeploymentConfig(
               config.persona.appendPrefix.trim() !== ""
             ? `${basePrefix}\n${config.persona.appendPrefix.trim()}`
             : basePrefix;
-      return { ...row, config: { ...rowCfg, prefix } };
-    }
-    if (row.id === "kagari-spawn" && isRecord(config.spawn)) {
-      const base = isRecord(row.config) ? row.config : {};
+      nextRow = { ...nextRow, config: { ...rowCfg, prefix } };
+    } else if (nextRow.id === "kagari-spawn" && isRecord(config.spawn)) {
+      const base = isRecord(nextRow.config) ? nextRow.config : {};
       const next: Record<string, unknown> = { ...base };
       const spawnCfg = config.spawn;
       for (const key of SPAWN_SCALAR_KEYS) {
@@ -190,12 +232,11 @@ export function applyDeploymentConfig(
         }
         next.roles = mergedRoles;
       }
-      return { ...row, config: next };
-    }
-    if (row.id === "kagari-bash" && isRecord(config.bash)) {
-      const rowCfg = isRecord(row.config) ? row.config : {};
-      return {
-        ...row,
+      nextRow = { ...nextRow, config: next };
+    } else if (nextRow.id === "kagari-bash" && isRecord(config.bash)) {
+      const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
+      nextRow = {
+        ...nextRow,
         config: {
           ...rowCfg,
           ...config.bash,
@@ -209,21 +250,51 @@ export function applyDeploymentConfig(
             : {}),
         },
       };
+    } else if (nextRow.id === "kagari-watchdog" && isRecord(config.watchdog)) {
+      const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
+      nextRow = {
+        ...nextRow,
+        config: {
+          ...rowCfg,
+          ...config.watchdog,
+          ...(isRecord(config.watchdog.job)
+            ? {
+                job: {
+                  ...(isRecord(rowCfg.job) ? rowCfg.job : {}),
+                  ...config.watchdog.job,
+                },
+              }
+            : {}),
+          ...(isRecord(config.watchdog.stalled)
+            ? {
+                stalled: {
+                  ...(isRecord(rowCfg.stalled) ? rowCfg.stalled : {}),
+                  ...config.watchdog.stalled,
+                },
+              }
+            : {}),
+        },
+      };
+    } else if (typeof nextRow.id === "string" && Object.hasOwn(SHALLOW_ROW_OVERRIDES, nextRow.id)) {
+      const overrideKey = SHALLOW_ROW_OVERRIDES[nextRow.id];
+      const overrideVal = overrideKey === undefined ? undefined : config[overrideKey];
+      if (isRecord(overrideVal)) {
+        const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
+        nextRow = { ...nextRow, config: { ...rowCfg, ...overrideVal } };
+      }
     }
-    if (row.id === "kagari-thrash-guard" && isRecord(config.thrashGuard)) {
-      const rowCfg = isRecord(row.config) ? row.config : {};
-      return { ...row, config: { ...rowCfg, ...config.thrashGuard } };
+
+    if (genericPlugins !== undefined && typeof nextRow.id === "string") {
+      const pluginOverride = genericPlugins[nextRow.id];
+      if (isRecord(pluginOverride)) {
+        const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
+        nextRow = { ...nextRow, config: { ...rowCfg, ...pluginOverride } };
+      }
     }
-    if (row.id === "kagari-turn-guard" && isRecord(config.turnGuard)) {
-      const rowCfg = isRecord(row.config) ? row.config : {};
-      return { ...row, config: { ...rowCfg, ...config.turnGuard } };
-    }
-    if (row.id === "office-skills" && isRecord(config.officeSkills)) {
-      const rowCfg = isRecord(row.config) ? row.config : {};
-      return { ...row, config: { ...rowCfg, ...config.officeSkills } };
-    }
-    return row;
-  });
+    return nextRow;
+  };
+
+  return rows.map(applyRow);
 }
 
 /**
@@ -247,6 +318,10 @@ export function loadPreset(config: KagariDeploymentConfig = {}): PresetDefinitio
  * Load the kagari preset plus its PTC experiment variant.
  */
 export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefinition[] {
+  const rawBasePlugins = readYaml("agent.cordis.yml");
+  if (!Array.isArray(rawBasePlugins)) {
+    throw new Error("kagari: agent.cordis.yml must be a plugin list");
+  }
   const base = loadPreset(config);
   const overrides = readYaml("ptc.yml");
   if (!Array.isArray(overrides)) throw new Error("kagari: ptc.yml must be a plugin list");
@@ -265,7 +340,13 @@ export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefiniti
         typeof variantMeta?.order === "number" && Number.isSafeInteger(variantMeta.order)
           ? variantMeta.order
           : 13,
-      plugins: resolveLocalNames(mergeRows(base.plugins, overrides as PresetPluginRow[])),
+      // Apply deployment overrides AFTER merging variant rows so variant replacements never drop host config.
+      plugins: applyDeploymentConfig(
+        resolveLocalNames(
+          mergeRows(rawBasePlugins as PresetPluginRow[], overrides as PresetPluginRow[]),
+        ),
+        config,
+      ),
     },
   ];
 }
