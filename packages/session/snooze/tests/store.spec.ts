@@ -1,15 +1,27 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_MAX_EXPIRED_AGE_MS,
   STORAGE_KEY,
   createSnoozeStore,
   defaultStorage,
   type SnoozeState,
+  type StorageEventLike,
+  type StorageEventTargetLike,
   type StorageLike,
 } from "../src/client/store.ts";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const NOW = 1_700_000_000_000;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 /** In-memory StorageLike: no test touches a real localStorage. */
 class FakeStorage implements StorageLike {
@@ -399,5 +411,129 @@ describe("defaultStorage", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("stale record pruning and cross-tab sync", () => {
+  it("prunes records expired past 30 days and records superseded by newer session activity on hydration and commit", () => {
+    const expiredOld = NOW - DEFAULT_MAX_EXPIRED_AGE_MS - 1_000;
+    const expiredRecent = NOW - 5 * DAY;
+    const seed = JSON.stringify({
+      records: {
+        "too-old": { snoozedUntil: expiredOld, activityAt: expiredOld - HOUR },
+        "recent-due": { snoozedUntil: expiredRecent, activityAt: NOW - 10 * DAY },
+        superseded: { snoozedUntil: NOW + DAY, activityAt: NOW - HOUR },
+        active: { snoozedUntil: NOW + DAY, activityAt: NOW },
+      },
+    });
+    const storage = new FakeStorage({ [STORAGE_KEY]: seed });
+    let sessions: Record<string, { updatedAt: number }> = {
+      "recent-due": { updatedAt: NOW - 10 * DAY },
+      superseded: { updatedAt: NOW }, // updatedAt > activityAt -> stale!
+      active: { updatedAt: NOW },
+    };
+
+    const store = createSnoozeStore(storage, {
+      getSessionList: () => sessions,
+    }).create();
+
+    // Hydration pruned `too-old` (>30d past due) and `superseded` (updatedAt > activityAt)
+    // and compacted storage immediately.
+    expect(Object.keys(store.getSnapshot().records).sort()).toEqual(["active", "recent-due"]);
+    expect(
+      Object.keys((persisted(storage) as { records: Record<string, unknown> }).records).sort(),
+    ).toEqual(["active", "recent-due"]);
+
+    // Later activity on `active` is pruned via `prune()` and persisted.
+    sessions = {
+      ...sessions,
+      active: { updatedAt: NOW + 1_000 },
+    };
+    let notified = 0;
+    store.subscribe(() => {
+      notified += 1;
+    });
+    store.prune();
+    expect(notified).toBe(1);
+    expect(Object.keys(store.getSnapshot().records)).toEqual(["recent-due"]);
+    expect(
+      Object.keys((persisted(storage) as { records: Record<string, unknown> }).records),
+    ).toEqual(["recent-due"]);
+
+    // A second prune() with no further stale records is a silent no-op (no write, no notify).
+    const writesBefore = storage.setCalls.length;
+    store.prune();
+    expect(notified).toBe(1);
+    expect(storage.setCalls.length).toBe(writesBefore);
+  });
+
+  it("synchronizes open tabs via storage events inside an effect-scoped disposer", () => {
+    const storage = new FakeStorage();
+    const listeners = new Set<(event: StorageEventLike) => void>();
+    const eventTarget: StorageEventTargetLike = {
+      addEventListener: (_type, fn) => {
+        listeners.add(fn);
+      },
+      removeEventListener: (_type, fn) => {
+        listeners.delete(fn);
+      },
+    };
+
+    const tabA = createSnoozeStore(storage, { storageEvents: eventTarget }).create();
+    const tabB = createSnoozeStore(storage, { storageEvents: eventTarget }).create();
+    const disposeSyncA = tabA.connectStorageSync();
+
+    let tabANotifications = 0;
+    tabA.subscribe(() => {
+      tabANotifications += 1;
+    });
+
+    // Tab B writes to shared storage, then browser fires a `storage` event in Tab A.
+    tabB.actions.snooze("from-b", NOW + DAY, NOW);
+    // Unrelated key event is ignored.
+    for (const fn of listeners) fn({ key: "unrelated:key", storageArea: storage });
+    expect(tabANotifications).toBe(0);
+    expect(tabA.getSnapshot().records["from-b"]).toBeUndefined();
+
+    // Matching persistKey updates Tab A's snapshot and notifies subscribers.
+    for (const fn of listeners) fn({ key: STORAGE_KEY, storageArea: storage });
+    expect(tabANotifications).toBe(1);
+    expect(tabA.getSnapshot().records["from-b"]).toEqual({
+      snoozedUntil: NOW + DAY,
+      activityAt: NOW,
+    });
+
+    // Disposing removes the storage event listener cleanly.
+    disposeSyncA();
+    expect(listeners.size).toBe(0);
+    tabB.actions.unsnooze("from-b");
+    for (const fn of listeners) fn({ key: STORAGE_KEY, storageArea: storage });
+    expect(tabANotifications).toBe(1);
+  });
+
+  it("unsnooze checks and merges against current storage even when local snapshot is stale", () => {
+    const storage = new FakeStorage();
+    const tabA = createSnoozeStore(storage, { storageEvents: null }).create();
+    const tabB = createSnoozeStore(storage, { storageEvents: null }).create();
+
+    // Tab B snoozes `s-other`; Tab A's local snapshot has never seen it.
+    tabB.actions.snooze("s-other", NOW + DAY, NOW);
+    tabB.actions.snooze("s-keep", NOW + 2 * DAY, NOW);
+    expect(tabA.getSnapshot().records["s-other"]).toBeUndefined();
+
+    let notifiedA = 0;
+    tabA.subscribe(() => {
+      notifiedA += 1;
+    });
+
+    // Calling unsnooze("s-other") on stale Tab A still deletes it from storage while preserving "s-keep".
+    tabA.actions.unsnooze("s-other");
+    expect(notifiedA).toBe(1);
+    expect(persisted(storage)).toEqual({
+      records: { "s-keep": { snoozedUntil: NOW + 2 * DAY, activityAt: NOW } },
+    });
+    expect(tabA.getSnapshot().records).toEqual({
+      "s-keep": { snoozedUntil: NOW + 2 * DAY, activityAt: NOW },
+    });
   });
 });

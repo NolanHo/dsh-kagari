@@ -71,8 +71,19 @@ export function apply(ctx: SnoozeContext): void {
   // One instance for the whole activation: the rows write through it and read
   // their own record from it, and the dialog's confirm callback reads the
   // request that same activation opened.
-  const store = createSnoozeStore().create();
+  const store = createSnoozeStore(undefined, {
+    getSessionList: () => ctx.sessions.list.getSnapshot().byId,
+  }).create();
   const dialog = createDialogHandle();
+
+  ctx.effect(() => store.connectStorageSync(), "dsh-session-snooze: cross-tab storage sync");
+  ctx.effect(
+    () =>
+      ctx.sessions.list.subscribe(() => {
+        store.prune();
+      }),
+    "dsh-session-snooze: stale record pruning",
+  );
 
   /**
    * The session's observed `updatedAt`, or the write time when the list carries

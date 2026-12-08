@@ -9,6 +9,7 @@ import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import {
   decompressZstdFrame,
   scanZstdFrames,
@@ -59,11 +60,11 @@ function numberOption(name: string, fallback: number): number {
   return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-function options(): Options {
+export function options(): Options {
   const home = process.env.DSH_HOME ?? join(homedir(), ".dsh");
   return {
     root: resolve(option("root", join(home, "sessions-jsonl"))!),
-    indexPath: resolve(option("index-path", join(home, "session-index.next.sqlite"))!),
+    indexPath: resolve(option("index-path", join(home, "session-index.sqlite"))!),
     archivedPath: resolve(option("archived", join(home, "storages", "workspace.json"))!),
     budgetMs: numberOption("budget-ms", 120_000),
     maxSessions: numberOption("max-sessions", Number.POSITIVE_INFINITY),
@@ -91,7 +92,7 @@ async function archivedIds(path: string): Promise<Set<string>> {
   }
 }
 
-async function headerOf(path: string): Promise<Record<string, unknown> | undefined> {
+export async function headerOf(path: string): Promise<Record<string, unknown> | undefined> {
   const handle = await open(path, "r");
   try {
     let content = Buffer.alloc(0);
@@ -107,7 +108,8 @@ async function headerOf(path: string): Promise<Record<string, unknown> | undefin
         continue;
       }
       const plain = await decompressZstdFrame(content.subarray(frame.start, frame.end));
-      const line = plain.subarray(0, plain.indexOf(0x0a));
+      const newline = plain.indexOf(0x0a);
+      const line = newline === -1 ? plain : plain.subarray(0, newline);
       const value: unknown = JSON.parse(line.toString("utf8"));
       if (typeof value !== "object" || value === null) return undefined;
       return value as Record<string, unknown>;
@@ -241,22 +243,30 @@ async function pass(
 async function main(): Promise<void> {
   const opts = options();
   const index = new FrameIndex(opts.indexPath);
-  console.log(
-    `[preindex] root=${opts.root} index=${opts.indexPath} scope=${opts.includeSubagents ? "all" : "user"}${opts.includeArchived ? "+archived" : " unarchived"} budget=${opts.budgetMs}ms idle=${opts.minIdleMs}ms`,
-  );
-  for (;;) {
-    const result = await pass(opts, index);
+  try {
     console.log(
-      `[preindex] ${opts.dryRun ? "dry-run" : "pass"}: ${result.built} ${opts.dryRun ? "candidates" : "built"}, ${result.skipped} unchanged, ${result.failed} failed`,
+      `[preindex] root=${opts.root} index=${opts.indexPath} scope=${opts.includeSubagents ? "all" : "user"}${opts.includeArchived ? "+archived" : " unarchived"} budget=${opts.budgetMs}ms idle=${opts.minIdleMs}ms`,
     );
-    if (opts.intervalMs <= 0) return;
-    await sleep(opts.intervalMs);
+    for (;;) {
+      const result = await pass(opts, index);
+      console.log(
+        `[preindex] ${opts.dryRun ? "dry-run" : "pass"}: ${result.built} ${opts.dryRun ? "candidates" : "built"}, ${result.skipped} unchanged, ${result.failed} failed`,
+      );
+      if (opts.intervalMs <= 0) return;
+      await sleep(opts.intervalMs);
+    }
+  } finally {
+    index.dispose();
   }
 }
 
-void main().catch((error: unknown) => {
-  console.error(
-    `[preindex] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-  );
-  process.exitCode = 1;
-});
+const isEntrypoint =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint) {
+  void main().catch((error: unknown) => {
+    console.error(
+      `[preindex] ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+    process.exitCode = 1;
+  });
+}

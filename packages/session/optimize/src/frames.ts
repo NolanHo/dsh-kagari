@@ -53,9 +53,17 @@ interface CachedSpans {
   readonly rows: readonly FrameRow[];
 }
 
+interface InflightExtend {
+  readonly size: number;
+  readonly mtime: number;
+  readonly promise: Promise<readonly FrameRow[] | undefined>;
+}
+
 interface State {
   db?: DatabaseSync;
+  refs: number;
   inflight: Set<string>;
+  inflightExtends: Map<string, InflightExtend>;
   cache: Map<string, CachedSpans>;
 }
 
@@ -70,10 +78,34 @@ interface FrameMetaRow {
 function stateFor(indexPath: string): State {
   let state = STATES.get(indexPath);
   if (state === undefined) {
-    state = { inflight: new Set(), cache: new Map() };
+    state = { refs: 0, inflight: new Set(), inflightExtends: new Map(), cache: new Map() };
     STATES.set(indexPath, state);
   }
   return state;
+}
+
+/** @returns whether `indexPath` currently has an open or retained frame-index bucket. */
+export function hasOpenFrameIndex(indexPath: string): boolean {
+  return STATES.has(indexPath);
+}
+
+function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function getCachedSpans(
@@ -142,10 +174,38 @@ function readStoredRows(db: DatabaseSync, sessionId: SessionId, generation: numb
 /** Reads, extends, and builds persisted frame spans for cold Session logs. */
 export class FrameIndex {
   private readonly state: State;
+  private disposed = false;
 
   /** @param indexPath - the derived index database, shared with the listing index. */
   constructor(private readonly indexPath: string) {
     this.state = stateFor(indexPath);
+    this.state.refs += 1;
+  }
+
+  /** Release this reference and close the shared SQLite handle when the last owner disposes. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.state.refs -= 1;
+    if (this.state.refs <= 0) {
+      try {
+        this.state.db?.close();
+      } catch {
+        // Closing an already-closed handle is not an error worth surfacing.
+      }
+      this.state.db = undefined;
+      this.state.cache.clear();
+      this.state.inflight.clear();
+      this.state.inflightExtends.clear();
+      if (STATES.get(this.indexPath) === this.state) {
+        STATES.delete(this.indexPath);
+      }
+    }
+  }
+
+  /** Standard Disposable hook delegating to {@link dispose}. */
+  [Symbol.dispose](): void {
+    this.dispose();
   }
 
   /**
@@ -207,10 +267,47 @@ export class FrameIndex {
     mtime: number,
     signal?: AbortSignal,
   ): Promise<readonly FrameRow[] | undefined> {
+    if (this.disposed) return undefined;
     const cacheKey = `${sessionId}\0${generation}`;
     const cached = getCachedSpans(this.state, cacheKey, size, mtime);
     if (cached !== undefined) return cached;
 
+    for (;;) {
+      signal?.throwIfAborted();
+      if (this.disposed) return undefined;
+      const active = this.state.inflightExtends.get(cacheKey);
+      if (active !== undefined) {
+        const result = await waitWithSignal(active.promise, signal);
+        if (this.disposed) return undefined;
+        if (active.size === size && active.mtime === mtime) return result;
+        const postCache = getCachedSpans(this.state, cacheKey, size, mtime);
+        if (postCache !== undefined) return postCache;
+        continue;
+      }
+
+      const promise = this.extendOnce(cacheKey, sessionId, generation, path, size, mtime, signal);
+      const entry: InflightExtend = { size, mtime, promise };
+      this.state.inflightExtends.set(cacheKey, entry);
+      try {
+        return await promise;
+      } finally {
+        if (this.state.inflightExtends.get(cacheKey) === entry) {
+          this.state.inflightExtends.delete(cacheKey);
+        }
+      }
+    }
+  }
+
+  private async extendOnce(
+    cacheKey: string,
+    sessionId: SessionId,
+    generation: number,
+    path: string,
+    size: number,
+    mtime: number,
+    signal?: AbortSignal,
+  ): Promise<readonly FrameRow[] | undefined> {
+    if (this.disposed) return undefined;
     let db: DatabaseSync;
     let meta: FrameMetaRow | undefined;
     try {
@@ -244,13 +341,18 @@ export class FrameIndex {
     const handle = await open(path, "r");
     let appended: Buffer;
     try {
+      const before = await handle.stat();
+      if (before.size !== size || before.mtimeMs !== mtime) return undefined;
       appended = Buffer.allocUnsafe(deltaLength);
       const { bytesRead } = await handle.read(appended, 0, deltaLength, meta.size);
       if (bytesRead !== deltaLength) return undefined;
+      const after = await handle.stat();
+      if (after.size !== size || after.mtimeMs !== mtime) return undefined;
     } finally {
       await handle.close();
     }
     signal?.throwIfAborted();
+    if (this.disposed) return undefined;
 
     if (appended.length < 4 || appended.readUInt32LE(0) !== ZSTD_MAGIC) return undefined;
     let scan;
@@ -289,6 +391,7 @@ export class FrameIndex {
         if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
           await yieldMacrotask();
           signal?.throwIfAborted();
+          if (this.disposed) return undefined;
           sliceStart = performance.now();
         }
       }
@@ -298,8 +401,9 @@ export class FrameIndex {
       decoder.close();
     }
     const newest = added.at(-1);
-    if (newest === undefined) return undefined;
+    if (newest === undefined || this.disposed) return undefined;
 
+    const merged = [...existing, ...added];
     try {
       db.exec("BEGIN");
       const insert = db.prepare(
@@ -312,16 +416,16 @@ export class FrameIndex {
         "UPDATE frame_meta SET size = ?, mtime = ?, last_seq = ? WHERE session_id = ? AND generation = ?",
       ).run(size, mtime, newest.lastSeq, sessionId, generation);
       db.exec("COMMIT");
+      setCachedSpans(this.state, cacheKey, size, mtime, merged);
+      return merged;
     } catch {
       try {
         db.exec("ROLLBACK");
       } catch {
         // The previous committed rows stay valid.
       }
+      return undefined;
     }
-    const merged = [...existing, ...added];
-    setCachedSpans(this.state, cacheKey, size, mtime, merged);
-    return merged;
   }
 
   /**

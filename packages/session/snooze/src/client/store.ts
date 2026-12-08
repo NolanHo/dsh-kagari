@@ -55,6 +55,35 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
+/** The slice of `StorageEvent` read during cross-tab synchronization. */
+export interface StorageEventLike {
+  readonly key: string | null;
+  readonly storageArea?: StorageLike | null;
+}
+
+/** Event target dispatching cross-tab `storage` notifications (typically `window`). */
+export interface StorageEventTargetLike {
+  addEventListener(type: "storage", listener: (event: StorageEventLike) => void): void;
+  removeEventListener(type: "storage", listener: (event: StorageEventLike) => void): void;
+}
+
+/** Session-activity slice used to prune records superseded by newer input. */
+export type SessionActivityMap = Readonly<
+  Record<string, { readonly updatedAt: number } | undefined>
+>;
+
+/** Optional clock, retention, session-list, and cross-tab sync hooks. */
+export interface SnoozeStoreOptions {
+  /** Current epoch-ms clock; defaults to `Date.now`. */
+  readonly now?: () => number;
+  /** Maximum age past `snoozedUntil` before an expired record is pruned, in ms. Defaults to 30 days. */
+  readonly maxExpiredAgeMs?: number;
+  /** Optional reader for current session `updatedAt` timestamps used to prune superseded records. */
+  readonly getSessionList?: () => SessionActivityMap | undefined;
+  /** Cross-tab `storage` event target; defaults to `window` when available. Pass `null` to disable. */
+  readonly storageEvents?: StorageEventTargetLike | null;
+}
+
 /** A live store instance: the snapshot source and its write set. */
 export interface SnoozeStoreInstance {
   readonly actions: SnoozeActions;
@@ -67,6 +96,18 @@ export interface SnoozeStoreInstance {
    * @returns the unsubscribe function.
    */
   subscribe(fn: () => void): () => void;
+  /**
+   * Drop records that are long past due or superseded by newer session activity
+   * (`updatedAt > record.activityAt`), persisting only when anything was removed.
+   * @param sessionById - optional session-activity map overriding `options.getSessionList`.
+   */
+  prune(sessionById?: SessionActivityMap): void;
+  /**
+   * Subscribe to cross-tab `storage` events for this instance's key.
+   * @param target - optional event target overriding `options.storageEvents` / `window`.
+   * @returns disposer that removes the listener.
+   */
+  connectStorageSync(target?: StorageEventTargetLike): () => void;
   /** Drop the persisted state, leaving live instances untouched. */
   clearPersisted(): void;
 }
@@ -83,6 +124,9 @@ export interface SnoozeStoreHandle {
 
 /** The `localStorage` key the records live under. */
 export const STORAGE_KEY: string = "dsh-session-snooze:v1";
+
+/** Default retention window past `snoozedUntil` before pruning expired records (30 days). */
+export const DEFAULT_MAX_EXPIRED_AGE_MS: number = 30 * 86_400_000;
 
 /**
  * Whether a parsed value is a plain object: an array or `null` is not one.
@@ -147,6 +191,60 @@ function sanitizeState(value: unknown): SnoozeState | undefined {
 function sameRecord(left: SnoozeRecord | undefined, right: SnoozeRecord): boolean {
   if (left === undefined) return false;
   return left.activityAt === right.activityAt && left.snoozedUntil === right.snoozedUntil;
+}
+
+/** Whether two records maps carry the exact same ids and record fields. */
+function recordsEqual(left: SnoozeRecords, right: SnoozeRecords): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const rightRecord = right[key];
+    if (rightRecord === undefined || !sameRecord(left[key], rightRecord)) return false;
+  }
+  return true;
+}
+
+/**
+ * Drop records that are superseded by newer session activity
+ * (`updatedAt > record.activityAt`) or whose deadline expired past the
+ * retention window (`now - record.snoozedUntil > maxExpiredAgeMs`).
+ */
+function pruneRecords(
+  records: SnoozeRecords,
+  nowMs: number,
+  maxExpiredAgeMs: number,
+  sessionById: SessionActivityMap | undefined,
+): { records: Record<string, SnoozeRecord>; changed: boolean } {
+  const kept: Record<string, SnoozeRecord> = {};
+  let changed = false;
+  for (const [id, record] of Object.entries(records)) {
+    const expiredTooLong =
+      Number.isFinite(maxExpiredAgeMs) && nowMs - record.snoozedUntil > maxExpiredAgeMs;
+    const summary = sessionById?.[id];
+    const superseded = summary !== undefined && summary.updatedAt > record.activityAt;
+    if (expiredTooLong || superseded) {
+      changed = true;
+      continue;
+    }
+    kept[id] = record;
+  }
+  return { records: kept, changed };
+}
+
+function defaultStorageEvents(): StorageEventTargetLike | null {
+  try {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.addEventListener === "function" &&
+      typeof window.removeEventListener === "function"
+    ) {
+      return window as unknown as StorageEventTargetLike;
+    }
+  } catch {
+    // Non-browser environment without window event target.
+  }
+  return null;
 }
 
 /**
@@ -285,7 +383,13 @@ export function defaultStorage(): StorageLike {
  * @param storage - the storage to persist through; defaults to {@link defaultStorage}.
  * @returns the store handle.
  */
-export function createSnoozeStore(storage: StorageLike = defaultStorage()): SnoozeStoreHandle {
+export function createSnoozeStore(
+  storage: StorageLike = defaultStorage(),
+  options: SnoozeStoreOptions = {},
+): SnoozeStoreHandle {
+  const now = options.now ?? Date.now;
+  const maxExpiredAgeMs = options.maxExpiredAgeMs ?? DEFAULT_MAX_EXPIRED_AGE_MS;
+  const getSessionList = options.getSessionList;
   const spec: SnoozeStoreHandle["spec"] = {
     init: (): SnoozeState => ({ records: {} }),
     persist: STORAGE_KEY,
@@ -296,9 +400,24 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
     spec,
     create(scopeKey?: string): SnoozeStoreInstance {
       const persistKey = scopeKey === undefined ? STORAGE_KEY : `${STORAGE_KEY}.${scopeKey}`;
-      // Creating an instance only reads: what is stored stays byte-for-byte
-      // as it was until an action writes.
-      let snapshot = readPersisted(storage, persistKey).state ?? spec.init();
+      // Hydrate from storage, pruning any long-expired or superseded entries
+      // and persisting back only if stale records were actually dropped.
+      const hydrated = readPersisted(storage, persistKey);
+      let snapshot: SnoozeState;
+      if (hydrated.state !== undefined) {
+        const pruned = pruneRecords(
+          hydrated.state.records,
+          now(),
+          maxExpiredAgeMs,
+          getSessionList?.(),
+        );
+        snapshot = { records: pruned.records };
+        if (pruned.changed) {
+          writePersisted(storage, persistKey, snapshot);
+        }
+      } else {
+        snapshot = spec.init();
+      }
       const listeners = new Set<() => void>();
       // Ids the commit in flight owns: the draft's record for them wins over
       // the persisted one, and their absence from the draft deletes them.
@@ -316,11 +435,12 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
 
       /**
        * Merge the draft's touched ids over a fresh read of the persisted
-       * state, adopt the result as the instance's snapshot, persist it
-       * best-effort, then notify the subscribers once.
+       * state, prune stale/expired entries, adopt the result as the instance's
+       * snapshot, persist it best-effort, then notify the subscribers once.
        * @param draft - the post-action state whose records the touched ids win from.
+       * @param sessionByIdOverride - optional session list for pruning.
        */
-      const commit = (draft: SnoozeState): void => {
+      const commit = (draft: SnoozeState, sessionByIdOverride?: SessionActivityMap): void => {
         const read = readPersisted(storage, persistKey);
         // An unusable read cannot speak for any record; a usable read that this
         // instance failed to update cannot speak for the ids it never stored.
@@ -346,12 +466,18 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
             base[id] = record;
             continue;
           }
-          const previous: SnoozeRecord | undefined = snapshot.records[id];
+          const previous: SnoozeRecord | undefined = snapshot.records[id] ?? base[id];
           if (previous !== undefined) removed.set(id, previous);
           delete base[id];
         }
         touched.clear();
-        const next: SnoozeState = { records: base };
+        const pruned = pruneRecords(
+          base,
+          now(),
+          maxExpiredAgeMs,
+          sessionByIdOverride ?? getSessionList?.(),
+        );
+        const next: SnoozeState = { records: pruned.records };
         snapshot = next;
         durable = writePersisted(storage, persistKey, next);
         if (durable) {
@@ -369,30 +495,95 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
         for (const listener of Array.from(listeners)) listener();
       };
 
-      /**
-       * Bind one declaration to this instance: it runs on a fresh draft and
-       * commits only when the declaration replaced the records map, so an
-       * action with nothing to do leaves the snapshot, the touched set, and
-       * the subscribers alone.
-       * @param mutate - the draft-form declaration to bind.
-       * @returns the baked action.
-       */
-      const bake =
-        <Params extends readonly unknown[]>(
-          mutate: (draft: SnoozeState, id: string, ...params: Params) => void,
-        ): ((id: string, ...params: Params) => void) =>
-        (id, ...params): void => {
+      const snooze = (id: string, until: number, activityAt: number): void => {
+        const draft: SnoozeState = { records: snapshot.records };
+        actionDeclarations.snooze(draft, id, until, activityAt);
+        if (draft.records === snapshot.records) return;
+        touched.add(id);
+        commit(draft);
+      };
+
+      const unsnooze = (id: string): void => {
+        if (id in snapshot.records) {
           const draft: SnoozeState = { records: snapshot.records };
-          mutate(draft, id, ...params);
+          actionDeclarations.unsnooze(draft, id);
           if (draft.records === snapshot.records) return;
           touched.add(id);
           commit(draft);
+          return;
+        }
+        // Even when the local snapshot is stale (another tab snoozed `id`),
+        // check current storage so unsnooze removes it instead of no-oping.
+        const read = readPersisted(storage, persistKey);
+        if (!read.ok || read.state === undefined || !(id in read.state.records)) return;
+        const draft: SnoozeState = { records: read.state.records };
+        actionDeclarations.unsnooze(draft, id);
+        touched.add(id);
+        commit(draft);
+      };
+
+      const prune = (sessionById?: SessionActivityMap): void => {
+        const activeSessions = sessionById ?? getSessionList?.();
+        const localPruned = pruneRecords(snapshot.records, now(), maxExpiredAgeMs, activeSessions);
+        const read = readPersisted(storage, persistKey);
+        const storedPruned =
+          read.ok && read.state !== undefined
+            ? pruneRecords(read.state.records, now(), maxExpiredAgeMs, activeSessions)
+            : undefined;
+        if (!localPruned.changed && storedPruned?.changed !== true) return;
+        commit({ records: localPruned.records }, activeSessions);
+      };
+
+      const connectStorageSync = (target?: StorageEventTargetLike): (() => void) => {
+        const eventTarget =
+          target ??
+          (options.storageEvents !== undefined ? options.storageEvents : defaultStorageEvents());
+        if (eventTarget === null) return () => {};
+        const onStorage = (event: StorageEventLike): void => {
+          if (event.key !== null && event.key !== persistKey) return;
+          if (
+            event.storageArea !== undefined &&
+            event.storageArea !== null &&
+            event.storageArea !== storage
+          ) {
+            return;
+          }
+          const read = readPersisted(storage, persistKey);
+          if (!read.ok) return;
+          const pruned = pruneRecords(
+            read.state?.records ?? {},
+            now(),
+            maxExpiredAgeMs,
+            getSessionList?.(),
+          );
+          const merged: Record<string, SnoozeRecord> = { ...pruned.records };
+          if (!durable) {
+            for (const id of pending) {
+              const record = snapshot.records[id];
+              if (record !== undefined) {
+                merged[id] = record;
+              } else {
+                const deleted = pendingDeletes.get(id);
+                if (deleted !== undefined && sameRecord(merged[id], deleted)) {
+                  delete merged[id];
+                }
+              }
+            }
+          }
+          if (recordsEqual(snapshot.records, merged)) return;
+          snapshot = { records: merged };
+          for (const listener of Array.from(listeners)) listener();
         };
+        eventTarget.addEventListener("storage", onStorage);
+        return () => {
+          eventTarget.removeEventListener("storage", onStorage);
+        };
+      };
 
       return {
         actions: {
-          snooze: bake(actionDeclarations.snooze),
-          unsnooze: bake(actionDeclarations.unsnooze),
+          snooze,
+          unsnooze,
         },
         getSnapshot: () => snapshot,
         subscribe: (fn) => {
@@ -401,6 +592,8 @@ export function createSnoozeStore(storage: StorageLike = defaultStorage()): Snoo
             listeners.delete(fn);
           };
         },
+        prune,
+        connectStorageSync,
         clearPersisted: () => {
           removePersisted(storage, persistKey);
         },

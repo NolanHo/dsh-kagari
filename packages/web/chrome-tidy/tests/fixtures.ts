@@ -138,10 +138,18 @@ export async function settleMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
-/** Yield a macrotask, so a pending MutationObserver batch has been delivered. */
+/** Yield past a MutationObserver delivery and coalesced animation frame. */
 export function settleDom(): Promise<void> {
   return new Promise((resolve) => {
-    setTimeout(resolve, 0);
+    setTimeout(() => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          setTimeout(resolve, 0);
+        });
+      } else {
+        resolve();
+      }
+    }, 0);
   });
 }
 

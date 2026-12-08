@@ -20,7 +20,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller";
 import { SessionLogOffset, SessionSeq } from "@deepseek-ai/dsh-session";
 import type { Session, SessionId, SessionSeqCursor } from "@deepseek-ai/dsh-session";
-import { SessionAssistantStreamsListener } from "@deepseek-ai/dsh-api-session-controller/src/history/assistant-stream.ts";
+import type { SessionAssistantStreamsListener } from "@deepseek-ai/dsh-api-session-controller/src/history/assistant-stream.ts";
 import {
   EventListener,
   ListenerBuffer,
@@ -161,7 +161,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     (branch: Context) => {
       const controller = branch.sessionController as SessionController;
       const window = new HistoryWindow(branch, resolved);
-      const streams = new SessionAssistantStreamsListener(branch);
+      const streams = resolveControllerStreamsListener(controller);
 
       const originalFollow = controller.follow.bind(controller);
       const originalPage = controller.page.bind(controller);
@@ -284,6 +284,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           restoreEvents();
           restoreProjections();
           restoreList();
+          window.dispose();
         },
         "session-optimize: restore history endpoints",
       );
@@ -313,7 +314,13 @@ export function apply(ctx: Context, config: Config = {}): void {
           return originalList(request, signal);
         },
       );
-      branch.effect(() => restore, "session-optimize: restore cold skills.list");
+      branch.effect(
+        () => () => {
+          restore();
+          window.dispose();
+        },
+        "session-optimize: restore cold skills.list",
+      );
     },
   );
 
@@ -396,6 +403,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           () => () => {
             restoreRpc();
             restoreStream();
+            window.dispose();
           },
           "session-optimize: restore cold gateway RPCs and streams",
         );
@@ -436,7 +444,8 @@ async function fastColdSkillList(
     snapshot.header.cwd ??
     workingDirectory.defaultDirectory;
   const agentPreset =
-    typeof cached.values.agentPreset === "string" ? cached.values.agentPreset : undefined;
+    (typeof cached.values.agentPreset === "string" ? cached.values.agentPreset : undefined) ??
+    (typeof snapshot.header.agentPreset === "string" ? snapshot.header.agentPreset : undefined);
 
   const presets = ctx.get("agentPresets" as never) as AgentPresetsLike | undefined;
   let lease: ({ readonly key: unknown } & AsyncDisposable) | undefined;
@@ -444,7 +453,7 @@ async function fastColdSkillList(
     try {
       lease = await presets.acquireScope(agentPreset);
     } catch {
-      lease = undefined;
+      return undefined;
     }
   }
   try {
@@ -678,7 +687,8 @@ async function fastColdCommandsList(
   const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
   const cached = cache?.cachedSnapshot(snapshot.header, ["agentPreset"]);
   const agentPreset =
-    typeof cached?.values.agentPreset === "string" ? cached.values.agentPreset : undefined;
+    (typeof cached?.values.agentPreset === "string" ? cached.values.agentPreset : undefined) ??
+    (typeof snapshot.header.agentPreset === "string" ? snapshot.header.agentPreset : undefined);
 
   const presets = ctx.get("agentPresets" as never) as AgentPresetsLike | undefined;
   let lease: ({ readonly key: unknown } & AsyncDisposable) | undefined;
@@ -686,7 +696,7 @@ async function fastColdCommandsList(
     try {
       lease = await presets.acquireScope(agentPreset);
     } catch {
-      lease = undefined;
+      return undefined;
     }
   }
   try {
@@ -703,7 +713,7 @@ async function* fastFollow(
   ctx: Context,
   controller: SessionController,
   window: HistoryWindow,
-  streams: SessionAssistantStreamsListener,
+  streams: Pick<SessionAssistantStreamsListener, "bind"> | undefined,
   config: ResolvedConfig,
   request: SessionFollowRequest,
   signal: AbortSignal,
@@ -713,7 +723,7 @@ async function* fastFollow(
   ) => AsyncIterable<SessionFollowFrame>,
 ): AsyncIterable<SessionFollowFrame> {
   const id = ordinarySessionId(request);
-  if (id === undefined) {
+  if (id === undefined || (request.assistantStream === true && streams === undefined)) {
     yield* original(request, signal);
     return;
   }
@@ -746,7 +756,10 @@ async function* fastFollow(
 
   const queue = new ListenerBuffer<SessionFollowFrame>(ctx, signal);
   const listener = new EventListener(ctx, id, signal, queue);
-  const assistant = request.assistantStream === true ? streams.bind(id, signal, queue) : undefined;
+  const assistant =
+    request.assistantStream === true && streams !== undefined
+      ? streams.bind(id, signal, queue)
+      : undefined;
   try {
     listener.setCursor(opening.cursor);
     let snapshot: SessionFollowFrame = {
@@ -888,18 +901,25 @@ function liveWindow(
     asOfSeq: snapshot.asOfSeq,
     values: snapshot.values as SessionProjectionBaseline["values"],
   };
-  if (end === 0) {
-    return {
-      cursor: -1,
-      records: [],
-      hasMore: false,
-      projections,
-    };
+  const logCursor: SessionSeqCursor = end === 0 ? -1 : SessionSeq(end - 1);
+  const requestedThrough = request.throughSeq;
+  if (requestedThrough !== undefined) {
+    if (
+      !Number.isSafeInteger(requestedThrough) ||
+      requestedThrough < -1 ||
+      Object.is(requestedThrough, -0) ||
+      requestedThrough > logCursor
+    ) {
+      return undefined;
+    }
   }
-  const cursor = SessionSeq(end - 1);
-  const through =
-    request.throughSeq === undefined ? cursor : SessionSeq(Math.min(request.throughSeq, cursor));
-  if (through < 0) return { cursor: -1, records: [], hasMore: false, projections };
+  const through: SessionSeqCursor =
+    requestedThrough === undefined
+      ? logCursor
+      : requestedThrough === -1
+        ? -1
+        : SessionSeq(requestedThrough);
+  if (through === -1) return { cursor: -1, records: [], hasMore: false, projections };
   const upperEnd = Math.min(through + 1, request.beforeSeq ?? through + 1);
   let from = Math.max(0, upperEnd - 4096);
   for (;;) {
@@ -914,7 +934,7 @@ function liveWindow(
     );
     if (page !== undefined) {
       return {
-        cursor,
+        cursor: through,
         records: pageRecords(page.events),
         hasMore: page.hasMore,
         projections,
@@ -990,6 +1010,27 @@ function trimOpening(opening: WindowOpening, maxBytes: number): WindowOpening {
     records: opening.records.slice(start),
     hasMore: true,
   };
+}
+
+function resolveControllerStreamsListener(
+  controller: SessionController,
+): Pick<SessionAssistantStreamsListener, "bind"> | undefined {
+  const raw = unwrapTarget(controller);
+  const direct: unknown = Reflect.get(raw, "streamsListener");
+  const historyController: unknown = Reflect.get(raw, "historyController");
+  const nested: unknown =
+    typeof historyController === "object" && historyController !== null
+      ? Reflect.get(historyController, "streamsListener")
+      : undefined;
+  const candidate = direct ?? nested;
+  if (
+    typeof candidate === "object" &&
+    candidate !== null &&
+    typeof Reflect.get(candidate, "bind") === "function"
+  ) {
+    return candidate as Pick<SessionAssistantStreamsListener, "bind">;
+  }
+  return undefined;
 }
 
 function ordinarySessionId(

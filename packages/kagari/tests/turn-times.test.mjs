@@ -401,3 +401,213 @@ test("client bundle injects final-assistant timestamp CSS and decorates TurnNavi
   assert.equal(tooltip.hasAttribute("data-kagari-turn-preview"), false);
   assert.ok(observers.every((obs) => obs.disconnected));
 });
+
+test("turn-timestamps filters style/non-nav mutations without subtree querySelector and refreshes remoteCache when repliedAt is missing or session grows", async () => {
+  const sentAt = new Date().setHours(10, 0, 0, 0);
+  const repliedAt = new Date().setHours(10, 2, 0, 0);
+  let entries = [];
+  let outline = [{ turn: 1 }];
+  let serverTurns = { 1: { sentAt } }; // Initially lacks repliedAt!
+
+  const attrs = new Map([
+    ["id", "tip-refresh"],
+    ["role", "tooltip"],
+    ["style", "--turn-preview-center: 50px"],
+  ]);
+  const children = [];
+  const tooltip = {
+    nodeType: 1,
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => attrs.set(k, v),
+    hasAttribute: (k) => attrs.has(k),
+    removeAttribute: (k) => attrs.delete(k),
+    closest(sel) {
+      if (sel === "nav") return nav;
+      if (sel === "[data-conversation-session]") {
+        return { getAttribute: () => "session-refresh" };
+      }
+      return null;
+    },
+    querySelector(sel) {
+      if (sel === "[data-kagari-turn-time]") return children[0] ?? null;
+      return null;
+    },
+    prepend(el) {
+      el.parentElement = tooltip;
+      children.unshift(el);
+    },
+  };
+  const button = {
+    getAttribute(k) {
+      if (k === "aria-label") return "Jump to turn 1";
+      if (k === "data-index") return "0";
+      return null;
+    },
+  };
+  const nav = { querySelector: () => button };
+
+  const observers = [];
+  let rafCount = 0;
+  let fetchCount = 0;
+  const document = {
+    baseURI: "http://127.0.0.1:3080/",
+    documentElement: { lang: "en" },
+    body: {},
+    head: { append() {} },
+    getElementById: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+    createElement(tag) {
+      const el = {
+        tag,
+        id: "",
+        className: "",
+        textContent: "",
+        parentElement: null,
+        setAttribute() {},
+        remove() {
+          const idx = children.indexOf(el);
+          if (idx !== -1) children.splice(idx, 1);
+        },
+      };
+      return el;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes("--turn-preview-center")) return [tooltip];
+      if (sel === "[data-kagari-turn-time]") return [...children];
+      return [];
+    },
+  };
+
+  const spec = await loadClient({
+    document,
+    MutationObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+        observers.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    },
+    requestAnimationFrame: (cb) => {
+      rafCount += 1;
+      cb();
+      return rafCount;
+    },
+    cancelAnimationFrame: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    fetch: async () => {
+      fetchCount += 1;
+      const snapshot = structuredClone(serverTurns);
+      return {
+        ok: true,
+        async json() {
+          return { ok: true, turns: snapshot };
+        },
+      };
+    },
+  });
+
+  const disposers = [];
+  const ctx = {
+    effect(run) {
+      const cleanup = run();
+      if (typeof cleanup === "function") disposers.push(cleanup);
+      return cleanup ?? (() => {});
+    },
+    locale: {
+      register: () => () => {},
+      bind: () => (k) => (k === "sent" ? "Sent" : k === "reply" ? "Reply" : k),
+    },
+    sessions: {
+      binding: () => ({ eventSource: { getSnapshot: () => ({ entries }) } }),
+      list: {
+        getSnapshot: () => ({
+          projectionsBySession: { "session-refresh": { values: { turnOutline: outline } } },
+        }),
+        subscribe: () => () => {},
+      },
+    },
+    uiSession: { sessionStatus: { getSnapshot: () => new Map(), subscribe: () => () => {} } },
+    uiWorkspace: {},
+  };
+
+  spec.factory(() => ({})).apply(ctx);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Initial fetch got turn 1 without repliedAt, and did NOT infinite-loop!
+  assert.equal(fetchCount, 1);
+  assert.equal(children[0]?.textContent, "Sent 10:00");
+
+  // Non-tooltip style mutation & non-nav div insert must NOT querySelector the div or schedule scan.
+  const turnObserver = observers[1];
+  const rafsBefore = rafCount;
+  let divQueried = false;
+  const nonNavDiv = {
+    nodeType: 1,
+    tagName: "DIV",
+    getAttribute: (a) => (a === "style" ? "color: red" : null),
+    closest: () => null,
+    querySelector: () => {
+      divQueried = true;
+      return null;
+    },
+  };
+  turnObserver.cb([
+    {
+      type: "attributes",
+      attributeName: "style",
+      target: nonNavDiv,
+      addedNodes: [],
+      removedNodes: [],
+    },
+    { type: "childList", target: nonNavDiv, addedNodes: [nonNavDiv], removedNodes: [] },
+  ]);
+  assert.equal(divQueried, false, "non-nav subtree never ran querySelector");
+  assert.equal(rafCount, rafsBefore, "unrelated style/div mutations did not schedule scan");
+
+  // Next tooltip hover refreshes because cached turn 1 lacked repliedAt.
+  serverTurns = { 1: { sentAt, repliedAt } };
+  turnObserver.cb([
+    {
+      type: "attributes",
+      attributeName: "style",
+      target: tooltip,
+      addedNodes: [],
+      removedNodes: [],
+    },
+  ]);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchCount, 2);
+  assert.equal(children[0]?.textContent, "Sent 10:00 · Reply 10:02");
+
+  // Now that repliedAt is present and session length is unchanged, hovering does NOT re-fetch.
+  turnObserver.cb([
+    {
+      type: "attributes",
+      attributeName: "style",
+      target: tooltip,
+      addedNodes: [],
+      removedNodes: [],
+    },
+  ]);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchCount, 2);
+
+  // When session length grows (e.g. turnOutline grows), remoteCache invalidates and refreshes.
+  outline = [{ turn: 1 }, { turn: 2 }];
+  turnObserver.cb([
+    {
+      type: "attributes",
+      attributeName: "style",
+      target: tooltip,
+      addedNodes: [],
+      removedNodes: [],
+    },
+  ]);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fetchCount, 3);
+
+  for (const d of disposers) d();
+});

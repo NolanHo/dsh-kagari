@@ -654,7 +654,13 @@ function fakeDocument(rows) {
     querySelectorAll: (selector) => (selector.includes("[data-subagent-panel]") ? rows : []),
     querySelector: () => null,
     getElementById: () => null,
-    createElement: () => ({ textContent: "", style: {}, setAttribute() {}, append() {} }),
+    createElement: () => ({
+      textContent: "",
+      style: {},
+      setAttribute() {},
+      append() {},
+      remove() {},
+    }),
     head: { append() {} },
     documentElement: { setAttribute() {} },
   };
@@ -855,4 +861,321 @@ test("an unknown child gets no badge instead of a guessed one", async () => {
   // The lifecycle bus never reaches the session log, so a child the client has
   // not listed stays unbadged rather than claiming to run on a guess.
   assert.equal(row.children.length, 0);
+});
+
+test("external children scope projection lookup to owning [data-conversation-session] and avoid substring collisions", async () => {
+  function makeRow(sessionId, ariaLabel) {
+    return {
+      attrs: new Map([["aria-label", ariaLabel]]),
+      children: [],
+      getAttribute(name) {
+        return this.attrs.has(name) ? this.attrs.get(name) : null;
+      },
+      closest(selector) {
+        if (selector === "[data-conversation-session]") {
+          return {
+            getAttribute: (attr) => (attr === "data-conversation-session" ? sessionId : null),
+          };
+        }
+        return null;
+      },
+      querySelector(selector) {
+        if (selector === "[data-kagari-child-state]") {
+          return this.children.find((child) => child.attr === "data-kagari-child-state") ?? null;
+        }
+        return null;
+      },
+      appendChild(child) {
+        this.children.push(child);
+      },
+    };
+  }
+
+  const rowA = makeRow("session-a", "worker agent-1 2m");
+  const rowB = makeRow("session-b", "worker agent-1 2m");
+  const rowNoSubstring = makeRow("session-a", "worker agent-10 2m");
+  const document = {
+    ...fakeDocument([rowA, rowB, rowNoSubstring]),
+    createElement: () => ({
+      textContent: "",
+      attr: "",
+      style: {},
+      setAttribute(name) {
+        this.attr = name;
+      },
+      append() {},
+      remove() {},
+    }),
+  };
+
+  const opened = [];
+  const sessions = {
+    list: {
+      getSnapshot: () => ({
+        byId: {
+          "child-a": { running: true },
+          "child-b": { running: false },
+        },
+        projectionsBySession: {
+          "session-a": {
+            values: {
+              subagentCatalog: [
+                { id: "child-a", mode: "external", label: "worker", name: "agent-1" },
+              ],
+            },
+          },
+          "session-b": {
+            values: {
+              subagentCatalog: [
+                { id: "child-b", mode: "external", label: "worker", name: "agent-1" },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    binding: () => ({ eventSource: { getSnapshot: () => ({ entries: [] }) } }),
+  };
+
+  const { spec } = await loadClient({
+    document,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (run) => run(),
+  });
+  const { ctx } = fakeContext(sessions);
+  ctx.uiWorkspace = { openSession: (id) => opened.push(id) };
+  spec.factory(() => React).apply(ctx);
+
+  assert.equal(rowA.children.length, 1, "session-a running child gets badge");
+  assert.equal(rowB.children.length, 0, "session-b idle child does not inherit session-a badge");
+  assert.equal(rowNoSubstring.children.length, 0, "agent-1 does not substring-match agent-10");
+
+  const click = document.listeners.get("click");
+  click({ target: { closest: () => rowB }, preventDefault() {}, stopPropagation() {} });
+  click({ target: { closest: () => rowA }, preventDefault() {}, stopPropagation() {} });
+  click({ target: { closest: () => rowNoSubstring }, preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(opened, ["child-b", "child-a"]);
+});
+
+test("external child observer guards null body, ignores self-badge/unrelated mutations, and cancels rAF on dispose", async () => {
+  // Null body guard: should not throw or observe.
+  let observeCalls = 0;
+  const nullBodyDoc = { ...fakeDocument([]), body: null };
+  const { spec: specNull } = await loadClient({
+    document: nullBodyDoc,
+    MutationObserver: class {
+      observe() {
+        observeCalls += 1;
+      }
+      disconnect() {}
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  specNull.factory(() => React).apply(fakeContext().ctx);
+  assert.equal(observeCalls, 0);
+
+  // Observer filtering + rAF cancel on dispose.
+  const observers = [];
+  const cancelled = [];
+  let nextRaf = 1;
+  const scheduledCbs = new Map();
+  const doc = fakeDocument([]);
+  const { spec } = await loadClient({
+    document: doc,
+    MutationObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+        observers.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    },
+    requestAnimationFrame: (cb) => {
+      const id = nextRaf++;
+      scheduledCbs.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      cancelled.push(id);
+      scheduledCbs.delete(id);
+    },
+  });
+  const disposers = [];
+  const { ctx } = fakeContext({
+    list: { getSnapshot: () => ({ projectionsBySession: {} }), subscribe: () => () => {} },
+  });
+  const origEffect = ctx.effect;
+  ctx.effect = (run) => {
+    const cleanup = origEffect(run);
+    disposers.push(cleanup);
+    return cleanup;
+  };
+  spec.factory(() => React).apply(ctx);
+  // Drain the initial paint rAF.
+  for (const [, cb] of Array.from(scheduledCbs)) cb();
+  scheduledCbs.clear();
+  const rafsBefore = nextRaf;
+
+  // Unrelated div outside [data-subagent-panel] and self-badge mutation must NOT schedule paint.
+  const unrelatedEl = {
+    nodeType: 1,
+    hasAttribute: () => false,
+    closest: () => null,
+    matches: () => false,
+    querySelector: () => null,
+  };
+  const selfBadgeEl = {
+    nodeType: 1,
+    hasAttribute: (attr) => attr === "data-kagari-child-state",
+    closest: () => ({}),
+    matches: () => false,
+    querySelector: () => null,
+  };
+  const subagentObserver = observers.at(-1);
+  subagentObserver.cb([
+    { type: "childList", target: unrelatedEl, addedNodes: [unrelatedEl], removedNodes: [] },
+    { type: "childList", target: unrelatedEl, addedNodes: [selfBadgeEl], removedNodes: [] },
+  ]);
+  assert.equal(nextRaf, rafsBefore, "unrelated and self-badge mutations did not schedule rAF");
+
+  // Relevant treeitem insertion schedules rAF, and dispose cancels it.
+  const treeitemEl = {
+    nodeType: 1,
+    hasAttribute: () => false,
+    closest: () => null,
+    matches: (sel) => sel.includes("treeitem"),
+    querySelector: () => null,
+  };
+  subagentObserver.cb([
+    { type: "childList", target: unrelatedEl, addedNodes: [treeitemEl], removedNodes: [] },
+  ]);
+  assert.equal(nextRaf, rafsBefore + 1);
+  for (const d of disposers) d();
+  assert.ok(cancelled.includes(rafsBefore), "pending rAF was cancelled on dispose");
+});
+
+test("job timers start setInterval lazily only while active, clear when idle, and short-circuit mutations outside conversation", async () => {
+  let intervalsStarted = 0;
+  let intervalsCleared = 0;
+  let nextIntervalId = 100;
+  const observers = [];
+  const cancelledRafs = [];
+  let nextRaf = 1;
+  const rafQueue = new Map();
+
+  // 1. Settled row: zero intervals started.
+  const settled = fakeWaitToolRow({ toolName: "wait_agent", state: "ok", timeout: 60_000 });
+  const { spec: specSettled } = await loadClient({
+    document: settled.document,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => {
+      intervalsStarted += 1;
+      return nextIntervalId++;
+    },
+    clearInterval: () => {
+      intervalsCleared += 1;
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    console: { warn() {} },
+  });
+  specSettled.factory(() => React).apply(fakeContext(settled.sessions).ctx);
+  assert.equal(intervalsStarted, 0, "no setInterval when timers.size === 0");
+
+  // 2. Running row: starts interval, clears when row settles, short-circuits outside mutations, cancels pending rAF.
+  const running = fakeWaitToolRow({ toolName: "wait_agent", state: "running", timeout: 60_000 });
+  const { spec: specRunning } = await loadClient({
+    document: running.document,
+    MutationObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+        observers.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => {
+      intervalsStarted += 1;
+      return nextIntervalId++;
+    },
+    clearInterval: () => {
+      intervalsCleared += 1;
+    },
+    requestAnimationFrame: (cb) => {
+      const id = nextRaf++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      cancelledRafs.push(id);
+      rafQueue.delete(id);
+    },
+    console: { warn() {} },
+  });
+  const disposers = [];
+  const { ctx } = fakeContext(running.sessions);
+  const origEffect = ctx.effect;
+  ctx.effect = (run) => {
+    const cleanup = origEffect(run);
+    disposers.push(cleanup);
+    return cleanup;
+  };
+  specRunning.factory(() => React).apply(ctx);
+  assert.equal(intervalsStarted, 1, "setInterval started lazily for active timer");
+  assert.equal(intervalsCleared, 0);
+
+  // Mutation outside [data-conversation-session] must short-circuit without scheduling rAF.
+  const jobObserver = observers[0];
+  const rafsBeforeOutside = nextRaf;
+  let outsideQueried = false;
+  const outsideNode = {
+    nodeType: 1,
+    childElementCount: 0,
+    hasAttribute: () => false,
+    closest: () => null,
+    matches: () => false,
+    querySelector: () => {
+      outsideQueried = true;
+      return null;
+    },
+    getAttribute: () => "wait_agent",
+  };
+  jobObserver.cb([
+    { type: "attributes", target: outsideNode, addedNodes: [], removedNodes: [] },
+    { type: "childList", target: outsideNode, addedNodes: [outsideNode], removedNodes: [] },
+  ]);
+  assert.equal(outsideQueried, false, "outside leaf node skipped querySelector");
+  assert.equal(nextRaf, rafsBeforeOutside, "outside mutations did not schedule scan");
+
+  // Transition row to settled inside conversation -> rAF runs scan -> clearInterval called!
+  running.tool.setAttribute("data-state", "ok");
+  const insideToolTarget = {
+    nodeType: 1,
+    closest: (sel) => (sel === "[data-conversation-session]" ? {} : null),
+    getAttribute: (attr) => (attr === "data-tool" ? "wait_agent" : null),
+  };
+  jobObserver.cb([
+    { type: "attributes", target: insideToolTarget, addedNodes: [], removedNodes: [] },
+  ]);
+  assert.equal(nextRaf, rafsBeforeOutside + 1);
+  for (const [, cb] of Array.from(rafQueue)) cb();
+  rafQueue.clear();
+  assert.equal(intervalsCleared, 1, "clearInterval called as soon as timers.size returned to 0");
+
+  // Pending rAF is cancelled on dispose.
+  jobObserver.cb([
+    { type: "attributes", target: insideToolTarget, addedNodes: [], removedNodes: [] },
+  ]);
+  const pendingId = nextRaf - 1;
+  for (const d of disposers) d();
+  assert.ok(cancelledRafs.includes(pendingId), "pending job-timer rAF cancelled on dispose");
 });
