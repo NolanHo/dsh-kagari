@@ -159,6 +159,16 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
   let feedbackText: string | null = null;
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+  let scheduled = false;
+  let pendingLookupVersion = false;
+  let pendingLookupHero = false;
+  let rafId: number | null = null;
+  let fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
+  /** Scoped observer watching text updates on the resolved build pill only. */
+  const versionTextObserver = new MutationObserver(() => {
+    if (disposed) return;
+    scheduleSync(false, false);
+  });
 
   /** Write an attribute only when it differs, so a pass queues no further batch. */
   function setAttributeIfChanged(node: Element, name: string, value: string | null): void {
@@ -171,6 +181,7 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
   function releaseVersionNode(): void {
     const node = versionEl;
     if (node === null) return;
+    versionTextObserver.disconnect();
     node.removeEventListener("click", onVersionClick);
     if (node.isConnected) {
       // Only undo a text this install wrote: the app may have re-rendered the
@@ -199,7 +210,14 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
     releaseVersionNode();
     if (!lookup) return null;
     versionEl = doc.querySelector<HTMLElement>(SELECTORS.version);
-    versionEl?.addEventListener("click", onVersionClick);
+    if (versionEl !== null) {
+      versionEl.addEventListener("click", onVersionClick);
+      versionTextObserver.observe(versionEl, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }
     return versionEl;
   }
 
@@ -320,32 +338,105 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
     setAttributeIfChanged(node, ATTR.versionState, VERSION_IDLE);
   }
 
-  /** Whether the batch inserted an element, the only container a hook arrives in. */
-  function hasElementInsert(record: MutationRecord): boolean {
-    for (const node of record.addedNodes) {
-      if (node.nodeType === ELEMENT_NODE) return true;
+  /**
+   * Whether an inserted element could introduce `selector`, avoiding subtree
+   * scans inside unrelated conversation transcripts or leaf nodes.
+   */
+  function addedNodeMatchesHook(node: Node, selector: string, skipInsidePhase: boolean): boolean {
+    if (node.nodeType !== ELEMENT_NODE) return false;
+    const element = node as Element;
+    if (element.matches(selector)) return true;
+    if (element.childElementCount === 0) return false;
+    if (
+      skipInsidePhase &&
+      element.closest(`[data-conversation-session], [${PHASE_ATTRIBUTE}]`) !== null
+    ) {
+      return false;
     }
-    return false;
+    if (!skipInsidePhase && element.closest("[data-conversation-session]") !== null) {
+      return false;
+    }
+    return element.querySelector(selector) !== null;
   }
 
   /**
-   * Whether a batch could have changed which nodes match {@link SELECTORS}:
-   * only an element insertion or a `class` / {@link PHASE_ATTRIBUTE} write can,
-   * so the streaming UI's constant text churn costs no document scan.
+   * Determine per-surface lookup needs from a mutation batch so unrelated
+   * element inserts inside the message transcript never trigger full-document
+   * `doc.querySelector('[data-phase="hero"]')` or `buildVersion` scans.
    */
-  function couldIntroduceHook(records: MutationRecord[]): boolean {
-    return records.some(
-      (record) =>
-        hasElementInsert(record) ||
-        (record.type === "attributes" &&
-          (record.attributeName === "class" || record.attributeName === PHASE_ATTRIBUTE)),
-    );
+  function classifyBatch(records: MutationRecord[]): {
+    lookupVersion: boolean;
+    lookupHero: boolean;
+  } {
+    let lookupVersion = false;
+    let lookupHero = false;
+    const needVersion =
+      versionEl === null || !versionEl.isConnected || !versionEl.matches(SELECTORS.version);
+    const needHero = heroEl === null || !heroEl.isConnected || !heroEl.matches(SELECTORS.hero);
+
+    for (const record of records) {
+      if (record.type === "attributes") {
+        const target = record.target as Element;
+        if (target.nodeType !== ELEMENT_NODE) continue;
+        if (record.attributeName === PHASE_ATTRIBUTE) {
+          if (target.matches(SELECTORS.hero)) lookupHero = true;
+        } else if (record.attributeName === "class") {
+          if (needVersion && target.matches(SELECTORS.version)) lookupVersion = true;
+          if (
+            needHero &&
+            target.matches(SELECTORS.badge) &&
+            target.closest(SELECTORS.hero) !== null
+          ) {
+            lookupHero = true;
+          }
+        }
+        continue;
+      }
+      if (!needVersion && !needHero) continue;
+      for (const node of record.addedNodes) {
+        if (needVersion && !lookupVersion && addedNodeMatchesHook(node, SELECTORS.version, false)) {
+          lookupVersion = true;
+        }
+        if (needHero && !lookupHero && addedNodeMatchesHook(node, SELECTORS.hero, true)) {
+          lookupHero = true;
+        }
+        if ((!needVersion || lookupVersion) && (!needHero || lookupHero)) break;
+      }
+    }
+    return { lookupVersion, lookupHero };
   }
 
   /** One decoration pass over the cached nodes. */
-  function sync(lookup: boolean): void {
-    decorateVersion(lookup);
-    decorateBadge(lookup);
+  function sync(lookupVersion: boolean, lookupHero: boolean): void {
+    decorateVersion(lookupVersion);
+    decorateBadge(lookupHero);
+  }
+
+  /** Coalesce mutation batches into a single animation frame. */
+  function scheduleSync(lookupVersion: boolean, lookupHero: boolean): void {
+    if (disposed) return;
+    if (lookupVersion) pendingLookupVersion = true;
+    if (lookupHero) pendingLookupHero = true;
+    if (scheduled) return;
+    scheduled = true;
+    const flush = (): void => {
+      scheduled = false;
+      rafId = null;
+      fallbackTimerId = null;
+      if (disposed) return;
+      const runVersion = pendingLookupVersion;
+      const runHero = pendingLookupHero;
+      pendingLookupVersion = false;
+      pendingLookupHero = false;
+      sync(runVersion, runHero);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      const id = requestAnimationFrame(flush);
+      if (scheduled) rafId = id;
+    } else {
+      const id = setTimeout(flush, 0);
+      if (scheduled) fallbackTimerId = id;
+    }
   }
 
   /** Restore the pill's own text and drop the tooltip this install wrote. */
@@ -390,24 +481,36 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
 
   // Decorate what the document already renders before returning; the observer
   // covers only the render passes that follow.
-  sync(true);
+  sync(true, true);
 
   const observer = new MutationObserver((records) => {
     if (disposed) return;
-    sync(couldIntroduceHook(records));
+    const { lookupVersion, lookupHero } = classifyBatch(records);
+    scheduleSync(lookupVersion, lookupHero);
   });
   observer.observe(body, {
     childList: true,
     subtree: true,
     attributes: true,
     attributeFilter: ["class", PHASE_ATTRIBUTE],
-    characterData: true,
   });
 
   return () => {
     if (disposed) return;
     disposed = true;
     observer.disconnect();
+    versionTextObserver.disconnect();
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    if (fallbackTimerId !== null) {
+      clearTimeout(fallbackTimerId);
+      fallbackTimerId = null;
+    }
+    scheduled = false;
+    pendingLookupVersion = false;
+    pendingLookupHero = false;
     versionEl?.removeEventListener("click", onVersionClick);
     if (feedbackTimer !== null) {
       clearTimeout(feedbackTimer);

@@ -17,15 +17,19 @@ import Schema from "@deepseek-ai/schemastery";
 import SessionPersistence from "@deepseek-ai/dsh-session-persistence";
 import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
 import {
+  SKIPPED_ARTIFACT_SIZE,
   catalogRows,
   debug,
   disposeState,
+  isIndexComplete,
   loadIndex,
   persistIndex,
   persistIndexDelta,
+  persistSingleRow,
   scanCorpus,
   stateFor,
   statsFor,
+  type ArtifactIdentity,
   type Row,
 } from "./store.ts";
 
@@ -48,6 +52,8 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
   /** Plain properties: readable through the cordis proxy, unlike `#` fields. */
   readonly listSettings: { indexPath: string; corpusRoot: string };
   readonly innerReady: Promise<any>;
+  /** Unmaterialized `create()` snapshots tracked until flushed/appended/closed or seen on disk. */
+  readonly pendingCreates = new Map<string, Row>();
 
   /**
    * @param ctx - owning plugin context.
@@ -83,6 +89,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     );
     ctx.effect(
       () => () => {
+        this.pendingCreates.clear();
         disposeState(this.indexKey);
       },
       "session-optimize: index handle",
@@ -101,11 +108,55 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
 
   /** @param header - new Session header. @param options - backend create options. */
   async create(header: any, options?: any): Promise<any> {
-    const handle = await (await this.innerReady).create(header, options);
+    const inner = await this.innerReady;
+    const handle = await inner.create(header, options);
+    const id = String(handle?.id ?? header?.id ?? "");
     const state = stateFor(this.indexKey);
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
-    return handle;
+    if (id.length === 0) return handle;
+
+    let pendingSnapshot: Row | undefined;
+    try {
+      const statResult = await inner.stat(id, { signal: options?.signal });
+      if (statResult !== undefined) pendingSnapshot = statResult as Row;
+    } catch {
+      // Fall back to the handle's own header if stat is unavailable or rejected.
+    }
+    if (pendingSnapshot === undefined) {
+      pendingSnapshot = { header: handle?.header ?? header } as Row;
+    }
+    this.pendingCreates.set(id, pendingSnapshot);
+    const invalidatePending = (): void => {
+      if (this.pendingCreates.delete(id)) {
+        const current = stateFor(this.indexKey);
+        current.catalogCheckedAt = undefined;
+        current.listCheckedAt = undefined;
+      }
+    };
+    return new Proxy(handle, {
+      get: (target, prop) => {
+        const value = Reflect.get(target, prop, target);
+        if (typeof value !== "function") return value;
+        if (prop === "append" || prop === "flush") {
+          return async (...args: unknown[]) => {
+            const result = await value.apply(target, args);
+            invalidatePending();
+            return result;
+          };
+        }
+        if (prop === "close") {
+          return async (...args: unknown[]) => {
+            try {
+              return await value.apply(target, args);
+            } finally {
+              invalidatePending();
+            }
+          };
+        }
+        return value.bind(target);
+      },
+    });
   }
 
   /** @param id - Session id. @param access - read or write. @param options - cancellation. */
@@ -115,7 +166,30 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
 
   /** Flush pending durable work upstream. */
   async flush(): Promise<void> {
-    return (await this.innerReady).flush();
+    await (await this.innerReady).flush();
+    if (this.pendingCreates.size > 0) {
+      this.pendingCreates.clear();
+      const state = stateFor(this.indexKey);
+      state.catalogCheckedAt = undefined;
+      state.listCheckedAt = undefined;
+    }
+  }
+
+  /** Merge unmaterialized `create()` entries into a listing without duplicating persisted ids. */
+  private mergePending(rows: readonly Row[], includeSubagents = true): Row[] {
+    if (this.pendingCreates.size === 0) return [...rows];
+    const seen = new Set<string>();
+    const out: Row[] = [];
+    for (const row of rows) {
+      seen.add(row.header.id);
+      out.push(row);
+    }
+    for (const [id, pending] of this.pendingCreates) {
+      if (seen.has(id)) continue;
+      if (!includeSubagents && pending.header?.origin === "subagent") continue;
+      out.push(pending);
+    }
+    return out;
   }
 
   /** @param id - Session id. @param options - cancellation. */
@@ -124,60 +198,49 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     signal?.throwIfAborted?.();
     const state = stateFor(this.indexKey);
     if (state.rows === undefined) loadIndex(this.listSettings.indexPath, state);
-    const cachedRow = state.rows?.get(id);
-    const cachedIdentity = state.identities?.get(id);
-    const location = cachedRow?.location as { kind?: string; path?: string } | undefined;
-    if (
-      cachedRow !== undefined &&
-      cachedIdentity !== undefined &&
-      cachedIdentity.size >= 0 &&
-      location?.kind === "jsonl" &&
-      typeof location.path === "string"
-    ) {
-      try {
-        const info = await fsStat(location.path);
-        signal?.throwIfAborted?.();
-        if (info.size === cachedIdentity.size && info.mtimeMs === cachedIdentity.mtime) {
-          return cachedRow;
+    if (!this.pendingCreates.has(id)) {
+      const cachedRow = state.rows?.get(id);
+      const cachedIdentity = state.identities?.get(id);
+      const location = cachedRow?.location as { kind?: string; path?: string } | undefined;
+      if (
+        cachedRow !== undefined &&
+        cachedIdentity !== undefined &&
+        cachedIdentity.size >= 0 &&
+        location?.kind === "jsonl" &&
+        typeof location.path === "string"
+      ) {
+        try {
+          const info = await fsStat(location.path);
+          signal?.throwIfAborted?.();
+          if (info.size === cachedIdentity.size && info.mtimeMs === cachedIdentity.mtime) {
+            return cachedRow;
+          }
+        } catch {
+          // File vanished or moved; fall through to the authoritative backend.
         }
-      } catch {
-        // File vanished or moved; fall through to the authoritative backend.
       }
     }
     const snapshot = await (await this.innerReady).stat(id, options);
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
-    if (state.rows !== undefined && state.identities !== undefined) {
-      if (snapshot === undefined) {
-        if (state.rows.delete(id) || state.identities.delete(id)) {
-          persistIndexDelta(
-            this.listSettings.indexPath,
-            state,
-            state.rows,
-            state.identities,
-            [],
-            [id],
-          );
-        }
-      } else {
-        const snapLocation = snapshot.location as { kind?: string; path?: string } | undefined;
-        if (snapLocation?.kind === "jsonl" && typeof snapLocation.path === "string") {
-          try {
-            const info = await fsStat(snapLocation.path);
-            state.rows.set(id, snapshot as Row);
-            state.identities.set(id, { size: info.size, mtime: info.mtimeMs });
-            persistIndexDelta(
-              this.listSettings.indexPath,
-              state,
-              state.rows,
-              state.identities,
-              [id],
-              [],
-            );
-          } catch {
-            // Non-fatal: cache refreshes on the next listing.
-          }
-        }
+    if (snapshot === undefined) {
+      this.pendingCreates.delete(id);
+      if (state.rows?.has(id) || state.identities?.has(id)) {
+        persistSingleRow(this.listSettings.indexPath, state, id, undefined, undefined);
+      }
+      return undefined;
+    }
+    const snapLocation = snapshot.location as { kind?: string; path?: string } | undefined;
+    if (snapLocation?.kind === "jsonl" && typeof snapLocation.path === "string") {
+      this.pendingCreates.delete(id);
+      try {
+        const info = await fsStat(snapLocation.path);
+        persistSingleRow(this.listSettings.indexPath, state, id, snapshot as Row, {
+          size: info.size,
+          mtime: info.mtimeMs,
+        });
+      } catch {
+        // Non-fatal: cache refreshes on the next listing.
       }
     }
     return snapshot;
@@ -197,24 +260,30 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const settings = this.listSettings;
     const state = stateFor(this.indexKey);
     const signal = options?.signal;
+    const includeSubagents = options?.includeSubagents ?? true;
     signal?.throwIfAborted?.();
     if (state.rows === undefined) loadIndex(settings.indexPath, state);
     // A live host calls list on every sidebar refresh. Walk the corpus at most
     // once per window; live Sessions are overlaid by the query provider, and
     // cold artifacts change only when another writer appends.
     if (state.catalogCheckedAt !== undefined && Date.now() - state.catalogCheckedAt < 5_000) {
-      return catalogRows(settings.indexPath, state, options?.includeSubagents ?? true);
+      const rows = catalogRows(settings.indexPath, state, includeSubagents);
+      return rows === undefined ? undefined : this.mergePending(rows, includeSubagents);
     }
     const walked = scanCorpus(settings.corpusRoot, signal);
+    for (const id of this.pendingCreates.keys()) {
+      if (walked.has(id)) this.pendingCreates.delete(id);
+    }
     const cachedIdentities = state.identities ?? new Map();
     if (cachedIdentities.size !== walked.size) return undefined;
     for (const [id, identity] of walked) {
       const known = cachedIdentities.get(id);
       if (known === undefined || known.mtime !== identity.mtime) return undefined;
-      if (known.size !== -1 && known.size !== identity.size) return undefined;
+      if (known.size !== SKIPPED_ARTIFACT_SIZE && known.size !== identity.size) return undefined;
     }
     state.catalogCheckedAt = Date.now();
-    return catalogRows(settings.indexPath, state, options?.includeSubagents ?? true);
+    const rows = catalogRows(settings.indexPath, state, includeSubagents);
+    return rows === undefined ? undefined : this.mergePending(rows, includeSubagents);
   }
 
   /**
@@ -228,6 +297,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const state = stateFor(this.indexKey);
     const signal = options?.signal;
     signal?.throwIfAborted?.();
+    let fetchedSnapshots: readonly any[] | undefined;
     try {
       if (state.rows === undefined) loadIndex(settings.indexPath, state);
       // A sidebar refresh can call list() repeatedly across mounted consumers.
@@ -236,14 +306,17 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       // writer appends.
       if (state.listCheckedAt !== undefined && Date.now() - state.listCheckedAt < 5_000) {
         state.listed += 1;
-        return [...(state.rows ?? new Map()).values()];
+        return this.mergePending([...(state.rows ?? new Map()).values()]);
       }
       const walked = scanCorpus(settings.corpusRoot, signal);
+      for (const id of this.pendingCreates.keys()) {
+        if (walked.has(id)) this.pendingCreates.delete(id);
+      }
       // Every Session file stays in the listing: age cannot select rows here because
       // the corpus reports a stat-derived mtime whose epoch is unrelated to Date.now().
       // Callers that want fewer rows filter the listing themselves.
       const cachedRows = state.rows ?? new Map<string, Row>();
-      const cachedIdentities = state.identities ?? new Map();
+      const cachedIdentities = state.identities ?? new Map<string, ArtifactIdentity>();
 
       const changed: string[] = [];
       for (const [id, identity] of walked) {
@@ -254,35 +327,62 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         }
         // size -1 marks an artifact that failed to read at this identity: retry it only
         // when the file moves on.
-        if (known.size !== -1 && known.size !== identity.size) changed.push(id);
+        if (known.size !== SKIPPED_ARTIFACT_SIZE && known.size !== identity.size) changed.push(id);
       }
       const removed = [...cachedIdentities.keys()].filter((id) => !walked.has(id));
 
-      if (changed.length === 0 && removed.length === 0 && cachedRows.size === walked.size) {
+      if (
+        changed.length === 0 &&
+        removed.length === 0 &&
+        isIndexComplete(cachedRows, cachedIdentities, walked)
+      ) {
         state.listCheckedAt = Date.now();
         state.listed += 1;
-        return [...cachedRows.values()];
+        return this.mergePending([...cachedRows.values()]);
       }
 
       const inner = await this.innerReady;
+      const reconcileBulk = (snapshots: readonly any[]): readonly any[] => {
+        const complete = new Map<string, Row>();
+        const nextIdentities = new Map<string, ArtifactIdentity>();
+        let sawUnwalkedMaterialized = false;
+        for (const snapshot of snapshots) {
+          const id = snapshot.header.id as string;
+          const identity = walked.get(id);
+          if (identity !== undefined) {
+            complete.set(id, snapshot as Row);
+            nextIdentities.set(id, identity);
+          } else if (snapshot.location !== undefined) {
+            sawUnwalkedMaterialized = true;
+          }
+        }
+        // Artifacts on disk that upstream intentionally skipped (corrupt or
+        // unsupported header) are recorded with SKIPPED_ARTIFACT_SIZE so later
+        // refreshes recognize them without re-invoking inner.list().
+        for (const [id, identity] of walked) {
+          if (!complete.has(id)) {
+            nextIdentities.set(id, { size: SKIPPED_ARTIFACT_SIZE, mtime: identity.mtime });
+          }
+        }
+        const persisted = persistIndex(settings.indexPath, state, complete, nextIdentities);
+        if (persisted && !sawUnwalkedMaterialized) {
+          state.listCheckedAt = Date.now();
+        }
+        return snapshots;
+      };
+
       // A missing index, or a change set spanning a large share of the corpus,
       // is one bulk upstream listing. The per-Session `stat` path scans every
       // project directory for each id, so rebuilding 9,797 Sessions that way
       // measured 53 s against ~2 s for one listing.
-      if (cachedRows.size === 0 || changed.length > Math.max(128, walked.size / 4)) {
+      if (cachedIdentities.size === 0 || changed.length > Math.max(128, walked.size / 4)) {
         const snapshots = await inner.list(options);
-        const complete = new Map<string, Row>();
-        for (const snapshot of snapshots) complete.set(snapshot.header.id, snapshot as Row);
-        for (const id of walked.keys()) {
-          if (!complete.has(id))
-            throw new Error(`session-optimize: upstream listing omitted ${id}`);
-        }
+        fetchedSnapshots = snapshots;
         state.refreshed += changed.length;
         state.listed += 1;
-        persistIndex(settings.indexPath, state, complete, new Map(walked));
-        state.listCheckedAt = Date.now();
-        debug(`bulk rebuild: ${complete.size} Sessions in ${changed.length} changed ids`);
-        return snapshots;
+        const result = reconcileBulk(snapshots);
+        debug(`bulk rebuild: ${result.length} Sessions in ${changed.length} changed ids`);
+        return result;
       }
       const rows = new Map(cachedRows);
       const identities = new Map(cachedIdentities);
@@ -297,7 +397,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
           const snapshot = await inner.stat(id, options);
           if (snapshot === undefined) {
             rows.delete(id);
-            identities.set(id, { size: -1, mtime: identity.mtime });
+            identities.set(id, { size: SKIPPED_ARTIFACT_SIZE, mtime: identity.mtime });
             continue;
           }
           rows.set(id, snapshot);
@@ -310,8 +410,8 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
           // An unreadable Session keeps its previous row and is not re-read until its
           // artifact changes; otherwise a handful of broken logs cost every listing.
           const known = identities.get(id);
-          identities.set(id, { size: -1, mtime: identity.mtime });
-          if (known?.size !== -1 || known.mtime !== identity.mtime) {
+          identities.set(id, { size: SKIPPED_ARTIFACT_SIZE, mtime: identity.mtime });
+          if (known?.size !== SKIPPED_ARTIFACT_SIZE || known.mtime !== identity.mtime) {
             console.error(
               "[session-optimize] stat failed for",
               id,
@@ -320,33 +420,32 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
           }
         }
       }
-      // A missing row is a correctness failure, not a cache miss: an unreadable
-      // Session must not disappear from the list. Rebuild the complete answer
-      // through the authoritative upstream backend and fail loudly if it omits
-      // a corpus Session too.
-      if (rows.size !== walked.size) {
+      // If any walked artifact is still unaccounted for (neither cached row nor
+      // recorded skipped identity), rebuild from the authoritative upstream listing.
+      if (!isIndexComplete(rows, identities, walked)) {
         const snapshots = await inner.list(options);
-        const complete = new Map<string, Row>();
-        for (const snapshot of snapshots) complete.set(snapshot.header.id, snapshot as Row);
-        for (const id of walked.keys()) {
-          if (!complete.has(id))
-            throw new Error(`session-optimize: upstream listing omitted ${id}`);
-        }
+        fetchedSnapshots = snapshots;
         state.refreshed += changed.length;
         state.listed += 1;
         state.fellBack += 1;
-        persistIndex(settings.indexPath, state, complete, new Map(walked));
-        state.listCheckedAt = Date.now();
+        const result = reconcileBulk(snapshots);
         console.error(
           `[session-optimize] incomplete index (${rows.size}/${walked.size}); served the complete upstream list`,
         );
-        return snapshots;
+        return result;
       }
       state.refreshed += changed.length;
       state.listed += 1;
-      persistIndexDelta(settings.indexPath, state, rows, identities, changed, removed);
-      state.listCheckedAt = Date.now();
-      return [...rows.values()];
+      const persisted = persistIndexDelta(
+        settings.indexPath,
+        state,
+        rows,
+        identities,
+        changed,
+        removed,
+      );
+      if (persisted) state.listCheckedAt = Date.now();
+      return this.mergePending([...rows.values()]);
     } catch (error) {
       if (signal?.aborted === true) throw error;
       state.fellBack += 1;
@@ -354,6 +453,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         "[session-optimize] persistence list fallback:",
         String((error as any)?.message ?? error).slice(0, 200),
       );
+      if (fetchedSnapshots !== undefined) return fetchedSnapshots;
       return (await this.innerReady).list(options);
     }
   }

@@ -9,12 +9,144 @@ import type {
   ClientDisposer,
   ClientUiSessionService,
   ClientUiWorkspaceService,
+  SessionProjectionLike,
+  SubagentCatalogEntry,
   TranslateFn,
 } from "./types.ts";
 
 export type ExternalChildState = "running" | "idle" | "unknown";
 
 const BADGE_ATTR = "data-kagari-child-state";
+const REPORTED_MAX = 500;
+const SUBAGENT_SELECTOR = '[data-subagent-panel], [role="treeitem"]';
+
+function normalizeLabel(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+function owningSessionId(row: Element): string | undefined {
+  if (typeof row.closest !== "function") return undefined;
+  const id = row
+    .closest("[data-conversation-session]")
+    ?.getAttribute?.("data-conversation-session");
+  return typeof id === "string" && id.length > 0 ? id : undefined;
+}
+
+function collectScopedProjections(
+  row: Element,
+  projections: Readonly<Record<string, SessionProjectionLike | undefined>>,
+): readonly SessionProjectionLike[] {
+  const sessionId = owningSessionId(row);
+  if (sessionId === undefined) {
+    return Object.values(projections).filter(
+      (entry): entry is SessionProjectionLike => entry !== undefined,
+    );
+  }
+  const scoped: SessionProjectionLike[] = [];
+  const visited = new Set<string>();
+  const queue = [sessionId];
+  while (queue.length > 0) {
+    const currentId = queue.shift();
+    if (currentId === undefined || visited.has(currentId)) continue;
+    visited.add(currentId);
+    const projection = projections[currentId];
+    if (projection === undefined) continue;
+    scoped.push(projection);
+    for (const child of projection.values?.subagentCatalog ?? []) {
+      if (typeof child.id === "string" && !visited.has(child.id)) {
+        queue.push(child.id);
+      }
+    }
+  }
+  return scoped;
+}
+
+/**
+ * Match a treeitem's `aria-label` against external subagent entries using
+ * exact or space-delimited normalized prefix matching (so trailing metrics like
+ * `"3m"` still match while loose substrings like `"agent-1"` never collide with
+ * `"agent-14"`).
+ */
+function findMatchingExternalChild(
+  row: Element,
+  rawLabel: string,
+  projections: Readonly<Record<string, SessionProjectionLike | undefined>>,
+): SubagentCatalogEntry | undefined {
+  const label = normalizeLabel(rawLabel);
+  if (label === "") return undefined;
+  let best: SubagentCatalogEntry | undefined;
+  let bestRank = 0;
+  let bestLength = -1;
+
+  for (const projection of collectScopedProjections(row, projections)) {
+    for (const candidate of projection.values?.subagentCatalog ?? []) {
+      if (candidate.mode !== "external" || typeof candidate.label !== "string") continue;
+      const candLabel = normalizeLabel(candidate.label);
+      if (candLabel === "") continue;
+      const candName = typeof candidate.name === "string" ? normalizeLabel(candidate.name) : "";
+      const base =
+        candName !== "" && candName !== candLabel ? `${candLabel} ${candName}` : candLabel;
+
+      let rank = 0;
+      if (label === base) {
+        rank = 2;
+      } else if (label.startsWith(`${base} `)) {
+        rank = 1;
+      } else {
+        continue;
+      }
+      if (rank > bestRank || (rank === bestRank && base.length > bestLength)) {
+        best = candidate;
+        bestRank = rank;
+        bestLength = base.length;
+      }
+    }
+  }
+  return best;
+}
+
+function isSelfBadgeNode(node: Node): boolean {
+  return (
+    node.nodeType === 1 &&
+    typeof (node as Element).hasAttribute === "function" &&
+    (node as Element).hasAttribute(BADGE_ATTR)
+  );
+}
+
+function isRelevantSubagentMutation(mutation: MutationRecord): boolean {
+  const target = mutation.target as Element | null;
+  if (
+    target !== null &&
+    target.nodeType === 1 &&
+    typeof target.hasAttribute === "function" &&
+    target.hasAttribute(BADGE_ATTR)
+  ) {
+    return false;
+  }
+  const changedNodes: Node[] = [];
+  for (const node of mutation.addedNodes) changedNodes.push(node);
+  for (const node of mutation.removedNodes) changedNodes.push(node);
+  if (changedNodes.length > 0 && changedNodes.every(isSelfBadgeNode)) {
+    return false;
+  }
+  if (
+    target !== null &&
+    target.nodeType === 1 &&
+    typeof target.closest === "function" &&
+    target.closest("[data-subagent-panel]") !== null
+  ) {
+    return true;
+  }
+  return changedNodes.some((node) => {
+    if (node.nodeType !== 1) return false;
+    const el = node as Element;
+    if (typeof el.hasAttribute === "function" && el.hasAttribute(BADGE_ATTR)) return false;
+    return (
+      (typeof el.matches === "function" && el.matches(SUBAGENT_SELECTOR)) ||
+      (typeof el.querySelector === "function" && el.querySelector(SUBAGENT_SELECTOR) !== null)
+    );
+  });
+}
 
 function resolveUiSession(context: ClientContext): ClientUiSessionService | undefined {
   return context.uiSession ?? (context.get?.("uiSession") as ClientUiSessionService | undefined);
@@ -61,7 +193,23 @@ export function installExternalChildStates(
   t: TranslateFn,
 ): ClientDisposer {
   if (typeof doc?.querySelectorAll !== "function") return () => {};
+  if (doc.body === null || doc.body === undefined) return () => {};
   const reported = new Set<string>();
+
+  function recordReported(id: string): boolean {
+    if (reported.has(id)) {
+      reported.delete(id);
+      reported.add(id);
+      return false;
+    }
+    reported.add(id);
+    while (reported.size > REPORTED_MAX) {
+      const oldest = reported.values().next();
+      if (oldest.done === true) break;
+      reported.delete(oldest.value);
+    }
+    return true;
+  }
 
   function syncBadge(row: Element, running: boolean): void {
     const existing = row.querySelector?.(`[${BADGE_ATTR}]`) ?? null;
@@ -88,39 +236,33 @@ export function installExternalChildStates(
     for (const row of rows) {
       const label = row.getAttribute("aria-label") ?? "";
       if (label === "") continue;
-      for (const projection of Object.values(projections)) {
-        const entry = (projection?.values?.subagentCatalog ?? []).find(
-          (candidate) =>
-            candidate.mode === "external" &&
-            typeof candidate.label === "string" &&
-            label.includes(candidate.label) &&
-            (candidate.name === undefined || label.includes(candidate.name)),
-        );
-        if (entry === undefined) continue;
-        const state = externalChildRunning(context, entry.id);
-        if (state !== "running") {
-          syncBadge(row, false);
-          if (state === "unknown" && !reported.has(entry.id)) {
-            reported.add(entry.id);
-            console.debug(
-              `kagari child state: ${entry.id} (${entry.label ?? ""}) is ${state}; no badge`,
-            );
-          }
-          break;
+      const entry = findMatchingExternalChild(row, label, projections);
+      if (entry === undefined) continue;
+      const state = externalChildRunning(context, entry.id);
+      if (state !== "running") {
+        syncBadge(row, false);
+        if (state === "unknown" && recordReported(entry.id)) {
+          console.debug(
+            `kagari child state: ${entry.id} (${entry.label ?? ""}) is ${state}; no badge`,
+          );
         }
-        syncBadge(row, true);
-        break;
+        continue;
       }
+      syncBadge(row, true);
     }
   }
 
   let disposed = false;
-  const scheduled = { pending: false };
+  let scheduled = false;
+  let rafId: number | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
   const schedule = (): void => {
-    if (scheduled.pending || disposed) return;
-    scheduled.pending = true;
+    if (scheduled || disposed) return;
+    scheduled = true;
     const run = (): void => {
-      scheduled.pending = false;
+      scheduled = false;
+      rafId = undefined;
+      timerId = undefined;
       if (disposed) return;
       try {
         paint();
@@ -128,11 +270,18 @@ export function installExternalChildStates(
         console.warn(`kagari child state: ${String(error)}`);
       }
     };
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
-    else setTimeout(run, 0);
+    if (typeof requestAnimationFrame === "function") {
+      const id = requestAnimationFrame(run);
+      if (scheduled) rafId = id;
+    } else {
+      const id = setTimeout(run, 0);
+      if (scheduled) timerId = id;
+    }
   };
 
-  const observer = new MutationObserver(schedule);
+  const observer = new MutationObserver((mutations) => {
+    if (mutations.some(isRelevantSubagentMutation)) schedule();
+  });
   observer.observe(doc.body, { childList: true, subtree: true });
   const disposeStatus = resolveUiSession(context)?.sessionStatus?.subscribe?.(schedule);
   const disposeList = context.sessions?.list?.subscribe?.(schedule);
@@ -140,8 +289,18 @@ export function installExternalChildStates(
   return () => {
     disposed = true;
     observer.disconnect();
+    if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = undefined;
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+      timerId = undefined;
+    }
+    scheduled = false;
     disposeStatus?.();
     disposeList?.();
+    reported.clear();
     try {
       for (const badge of doc.querySelectorAll(`[${BADGE_ATTR}]`)) {
         badge.remove?.();
@@ -174,18 +333,11 @@ export function installExternalChildLinks(doc: Document, context: ClientContext)
       if (label === "") return;
       const snapshot = context.sessions?.list?.getSnapshot?.();
       const projections = snapshot?.projectionsBySession ?? {};
-      for (const projection of Object.values(projections)) {
-        for (const entry of projection?.values?.subagentCatalog ?? []) {
-          if (entry.mode !== "external") continue;
-          const text = entry.label ?? "";
-          if (text === "" || !label.includes(text)) continue;
-          if (entry.name !== undefined && !label.includes(entry.name)) continue;
-          event.preventDefault();
-          event.stopPropagation();
-          resolveUiWorkspace(context)?.openSession?.(entry.id);
-          return;
-        }
-      }
+      const entry = findMatchingExternalChild(row, label, projections);
+      if (entry === undefined) return;
+      event.preventDefault();
+      event.stopPropagation();
+      resolveUiWorkspace(context)?.openSession?.(entry.id);
     } catch (error) {
       console.warn(`kagari external child link: ${String(error)}`);
     }

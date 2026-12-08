@@ -109,18 +109,35 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     return () => {};
   }
   const CALL_CACHE_MAX = 500;
+  const WARNED_MAX = 500;
+  const TOOL_SELECTOR =
+    '[data-chat-call-id],[data-tool="job_output"],[data-tool="wait_agent"],[data-kagari-wait-timer]';
   const timers = new Map<string, ActiveJobTimer>();
   const callCache = new Map<string, SessionLogEvent>();
   const warned = new Set<string>();
   let disposed = false;
-  const scheduleFrame =
-    typeof requestAnimationFrame === "function"
-      ? (callback: () => void) => requestAnimationFrame(callback)
-      : (callback: () => void) => setTimeout(callback, 0);
+  let interval: ReturnType<typeof setInterval> | undefined;
+
+  function ensureInterval(): void {
+    if (disposed || interval !== undefined || timers.size === 0) return;
+    interval = setInterval(refresh, 1_000);
+  }
+
+  function stopIntervalIfIdle(): void {
+    if (interval !== undefined && timers.size === 0) {
+      clearInterval(interval);
+      interval = undefined;
+    }
+  }
 
   function warnOnce(callId: string, message: string): void {
     if (warned.has(callId)) return;
     warned.add(callId);
+    while (warned.size > WARNED_MAX) {
+      const oldest = warned.values().next();
+      if (oldest.done === true) break;
+      warned.delete(oldest.value);
+    }
     console.warn(`kagari wait timer: ${message}`);
   }
 
@@ -178,6 +195,7 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     if (timer === undefined) return;
     timer.el.remove();
     timers.delete(callId);
+    stopIntervalIfIdle();
   }
 
   function setTimerText(
@@ -199,6 +217,7 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
       }
       setTimerText(timer.el, timer.startedAt, timer.limit, now);
     }
+    stopIntervalIfIdle();
   }
 
   function scanRows(): void {
@@ -260,6 +279,8 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     for (const callId of timers.keys()) {
       if (!present.has(callId)) removeTimer(callId);
     }
+    if (timers.size > 0) ensureInterval();
+    else stopIntervalIfIdle();
   }
 
   function scan(): void {
@@ -271,25 +292,72 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
   }
 
   let scheduled = false;
+  let rafId: number | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
   function schedule(): void {
     if (scheduled || disposed) return;
     scheduled = true;
-    scheduleFrame(() => {
+    const run = (): void => {
       scheduled = false;
+      rafId = undefined;
+      timerId = undefined;
       if (disposed) return;
       scan();
-    });
+    };
+    if (typeof requestAnimationFrame === "function") {
+      const id = requestAnimationFrame(run);
+      if (scheduled) rafId = id;
+    } else {
+      const id = setTimeout(run, 0);
+      if (scheduled) timerId = id;
+    }
   }
 
   const observer = new MutationObserver((mutations) => {
     const relevant = mutations.some((mutation) => {
-      if (mutation.type === "attributes") return true;
-      return [...mutation.addedNodes, ...mutation.removedNodes].some((node) => {
+      const target = mutation.target as Element | null;
+      const targetInConversation =
+        target !== null &&
+        target.nodeType === 1 &&
+        typeof target.closest === "function" &&
+        target.closest("[data-conversation-session]") !== null;
+      if (mutation.type === "attributes") {
+        if (!targetInConversation) return false;
+        const tool = target.getAttribute("data-tool");
+        return tool === JOB_TOOL || tool === WAIT_AGENT_TOOL;
+      }
+      const changedNodes: Node[] = [];
+      for (const node of mutation.addedNodes) changedNodes.push(node);
+      for (const node of mutation.removedNodes) changedNodes.push(node);
+      if (
+        changedNodes.length > 0 &&
+        changedNodes.every(
+          (node) =>
+            node.nodeType === 1 &&
+            typeof (node as Element).hasAttribute === "function" &&
+            (node as Element).hasAttribute(TIMER_ATTR),
+        )
+      ) {
+        return false;
+      }
+      return changedNodes.some((node) => {
         if (node.nodeType !== 1) return false;
         const element = node as Element;
-        const selector =
-          '[data-chat-call-id],[data-tool="job_output"],[data-tool="wait_agent"],[data-kagari-wait-timer]';
-        return element.matches(selector) || element.querySelector(selector) !== null;
+        if (!targetInConversation) {
+          const isConversationRoot =
+            typeof element.matches === "function" && element.matches("[data-conversation-session]");
+          const containsConversationRoot =
+            !isConversationRoot &&
+            element.childElementCount > 0 &&
+            typeof element.querySelector === "function" &&
+            element.querySelector("[data-conversation-session]") !== null;
+          if (!isConversationRoot && !containsConversationRoot) return false;
+        }
+        return (
+          (typeof element.matches === "function" && element.matches(TOOL_SELECTOR)) ||
+          (typeof element.querySelector === "function" &&
+            element.querySelector(TOOL_SELECTOR) !== null)
+        );
       });
     });
     if (relevant) schedule();
@@ -308,12 +376,23 @@ export function installJobTimers(ctx: ClientContext, t: TranslateFn): ClientDisp
     observer.disconnect();
     return () => {};
   }
-  const interval = setInterval(refresh, 1_000);
   scan();
   return () => {
     disposed = true;
     observer.disconnect();
-    clearInterval(interval);
+    if (interval !== undefined) {
+      clearInterval(interval);
+      interval = undefined;
+    }
+    if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = undefined;
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+      timerId = undefined;
+    }
+    scheduled = false;
     for (const timer of timers.values()) timer.el.remove();
     timers.clear();
     callCache.clear();

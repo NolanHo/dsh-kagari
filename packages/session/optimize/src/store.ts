@@ -22,6 +22,46 @@ export interface ArtifactIdentity {
   mtime: number;
 }
 
+/** Sentinel `size` persisted in `files` for an unreadable/unsupported artifact at this `mtime`. */
+export const SKIPPED_ARTIFACT_SIZE = -1;
+
+/** @param identity - stored artifact identity, if any. @returns whether the artifact was skipped as unreadable/unsupported. */
+export function isSkippedIdentity(identity: ArtifactIdentity | undefined): boolean {
+  return identity !== undefined && identity.size === SKIPPED_ARTIFACT_SIZE;
+}
+
+/** @param identities - stored artifact identities. @returns how many entries are skipped sentinels. */
+export function countSkippedIdentities(identities: ReadonlyMap<string, ArtifactIdentity>): number {
+  let count = 0;
+  for (const identity of identities.values()) {
+    if (identity.size === SKIPPED_ARTIFACT_SIZE) count += 1;
+  }
+  return count;
+}
+
+/**
+ * Whether every walked corpus artifact is accounted for by either a cached row
+ * or a skipped-artifact marker, with no leftover removed entries.
+ * @param rows - cached valid snapshots.
+ * @param identities - cached artifact identities (including skipped sentinels).
+ * @param walked - live corpus walk result.
+ * @returns true when the index covers the walked corpus completely.
+ */
+export function isIndexComplete(
+  rows: ReadonlyMap<string, Row>,
+  identities: ReadonlyMap<string, ArtifactIdentity>,
+  walked: ReadonlyMap<string, ArtifactIdentity>,
+): boolean {
+  if (identities.size !== walked.size) return false;
+  for (const id of walked.keys()) {
+    if (!rows.has(id) && !isSkippedIdentity(identities.get(id))) return false;
+  }
+  for (const id of rows.keys()) {
+    if (!walked.has(id)) return false;
+  }
+  return true;
+}
+
 interface IndexState {
   db?: DatabaseSync;
   rows?: Map<string, Row>;
@@ -240,13 +280,14 @@ export function loadIndex(indexPath: string, state: IndexState): void {
  * @param state - bucket state owning the live maps.
  * @param rows - rows to store, keyed by Session id.
  * @param identities - artifact identities to store for those rows.
+ * @returns true when the SQLite transaction committed.
  */
 export function persistIndex(
   indexPath: string,
   state: IndexState,
   rows: Map<string, Row>,
   identities: Map<string, ArtifactIdentity>,
-): void {
+): boolean {
   try {
     const db = openIndex(indexPath, state);
     db.exec("BEGIN");
@@ -257,6 +298,9 @@ export function persistIndex(
     const insertFile = db.prepare("INSERT INTO files (session_id, size, mtime) VALUES (?, ?, ?)");
     for (const [id, identity] of identities) insertFile.run(id, identity.size, identity.mtime);
     db.exec("COMMIT");
+    state.rows = rows;
+    state.identities = identities;
+    return true;
   } catch (error) {
     debug("persist failed:", String((error as Error)?.message ?? error));
     try {
@@ -264,9 +308,14 @@ export function persistIndex(
     } catch {
       // A failed rollback leaves the previous committed state in place.
     }
+    state.catalogCheckedAt = undefined;
+    state.listCheckedAt = undefined;
+    if (state.rows === rows || state.identities === identities) {
+      state.rows = undefined;
+      state.identities = undefined;
+    }
+    return false;
   }
-  state.rows = rows;
-  state.identities = identities;
 }
 
 /**
@@ -278,6 +327,7 @@ export function persistIndex(
  * @param identities - updated full identity map.
  * @param changed - session ids whose row or identity changed.
  * @param removed - session ids removed from the corpus.
+ * @returns true when the SQLite transaction committed.
  */
 export function persistIndexDelta(
   indexPath: string,
@@ -286,7 +336,7 @@ export function persistIndexDelta(
   identities: Map<string, ArtifactIdentity>,
   changed: readonly string[],
   removed: readonly string[],
-): void {
+): boolean {
   try {
     const db = openIndex(indexPath, state);
     db.exec("BEGIN");
@@ -315,6 +365,9 @@ export function persistIndexDelta(
       }
     }
     db.exec("COMMIT");
+    state.rows = rows;
+    state.identities = identities;
+    return true;
   } catch (error) {
     debug("persist delta failed:", String((error as Error)?.message ?? error));
     try {
@@ -322,7 +375,72 @@ export function persistIndexDelta(
     } catch {
       // A failed rollback leaves the previous committed state in place.
     }
+    state.catalogCheckedAt = undefined;
+    state.listCheckedAt = undefined;
+    if (state.rows === rows || state.identities === identities) {
+      state.rows = undefined;
+      state.identities = undefined;
+    }
+    return false;
   }
-  state.rows = rows;
-  state.identities = identities;
+}
+
+/**
+ * Update or delete one Session's cached row and identity in SQLite first, then
+ * mirror the change into the live in-memory maps only after `COMMIT` succeeds.
+ * @param indexPath - index database path.
+ * @param state - bucket state owning the live maps.
+ * @param id - session id to update or remove.
+ * @param row - replacement snapshot, or undefined to delete.
+ * @param identity - replacement artifact identity, or undefined to delete.
+ * @returns true when the SQLite transaction committed.
+ */
+export function persistSingleRow(
+  indexPath: string,
+  state: IndexState,
+  id: string,
+  row: Row | undefined,
+  identity: ArtifactIdentity | undefined,
+): boolean {
+  try {
+    const db = openIndex(indexPath, state);
+    db.exec("BEGIN");
+    if (row !== undefined) {
+      db.prepare("INSERT OR REPLACE INTO rows (session_id, record_json) VALUES (?, ?)").run(
+        id,
+        JSON.stringify(row),
+      );
+    } else {
+      db.prepare("DELETE FROM rows WHERE session_id = ?").run(id);
+    }
+    if (identity !== undefined) {
+      db.prepare("INSERT OR REPLACE INTO files (session_id, size, mtime) VALUES (?, ?, ?)").run(
+        id,
+        identity.size,
+        identity.mtime,
+      );
+    } else {
+      db.prepare("DELETE FROM files WHERE session_id = ?").run(id);
+    }
+    db.exec("COMMIT");
+    if (state.rows !== undefined) {
+      if (row !== undefined) state.rows.set(id, row);
+      else state.rows.delete(id);
+    }
+    if (state.identities !== undefined) {
+      if (identity !== undefined) state.identities.set(id, identity);
+      else state.identities.delete(id);
+    }
+    return true;
+  } catch (error) {
+    debug("persist single row failed:", String((error as Error)?.message ?? error));
+    try {
+      state.db?.exec("ROLLBACK");
+    } catch {
+      // A failed rollback leaves the previous committed state in place.
+    }
+    state.catalogCheckedAt = undefined;
+    state.listCheckedAt = undefined;
+    return false;
+  }
 }

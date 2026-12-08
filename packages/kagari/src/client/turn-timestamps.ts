@@ -232,18 +232,28 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
   if (typeof MutationObserver !== "function") return () => {};
 
   const REMOTE_CACHE_MAX = 200;
-  const remoteCache = new Map<string, ReadonlyMap<number, TurnTimeEntry>>();
+  const TOOLTIP_SELECTOR = '[role="tooltip"][style*="--turn-preview-center"]';
+  interface CachedRemoteTurnTimes {
+    readonly turns: ReadonlyMap<number, TurnTimeEntry>;
+    readonly entriesLen: number;
+    readonly outlineLen: number;
+  }
+  const remoteCache = new Map<string, CachedRemoteTurnTimes>();
   const inflight = new Set<string>();
   let disposed = false;
   let scheduled = false;
+  let pendingAllowRefresh = false;
+  let rafId: number | undefined;
+  let timerId: ReturnType<typeof setTimeout> | undefined;
 
-  const scheduleFrame =
-    typeof requestAnimationFrame === "function"
-      ? (cb: () => void) => requestAnimationFrame(cb)
-      : (cb: () => void) => setTimeout(cb, 0);
-
-  function fetchRemoteTurnTimes(sessionId: string): void {
-    if (disposed || inflight.has(sessionId) || remoteCache.has(sessionId)) return;
+  function fetchRemoteTurnTimes(
+    sessionId: string,
+    entriesLen: number,
+    outlineLen: number,
+    force: boolean,
+  ): void {
+    if (disposed || inflight.has(sessionId)) return;
+    if (!force && remoteCache.has(sessionId)) return;
     if (typeof fetch !== "function") return;
     inflight.add(sessionId);
     const base =
@@ -295,13 +305,13 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
       .then((map) => {
         if (map !== undefined && !disposed) {
           remoteCache.delete(sessionId);
-          remoteCache.set(sessionId, map);
+          remoteCache.set(sessionId, { turns: map, entriesLen, outlineLen });
           while (remoteCache.size > REMOTE_CACHE_MAX) {
             const oldest = remoteCache.keys().next();
             if (oldest.done === true) break;
             remoteCache.delete(oldest.value);
           }
-          scheduleScan();
+          scheduleScan(false);
         }
       })
       .catch(() => {
@@ -334,7 +344,7 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
     return typeof entry?.turn === "number" ? entry.turn : undefined;
   }
 
-  function decorateTooltip(tooltip: HTMLElement): void {
+  function decorateTooltip(tooltip: HTMLElement, allowRemoteRefresh: boolean): void {
     const sessionId = tooltip
       .closest("[data-conversation-session]")
       ?.getAttribute("data-conversation-session");
@@ -344,14 +354,26 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
     if (turn === undefined) return;
 
     const entries = ctx.sessions?.binding?.(sessionId)?.eventSource?.getSnapshot?.()?.entries;
+    const entriesLen = Array.isArray(entries) ? entries.length : 0;
+    const outline =
+      ctx.sessions?.list?.getSnapshot?.()?.projectionsBySession?.[sessionId]?.values?.turnOutline;
+    const outlineLen = Array.isArray(outline) ? outline.length : 0;
     const localTimes = extractTurnTimes(entries);
     let record = localTimes.get(turn);
     if (record === undefined) {
       const remote = remoteCache.get(sessionId);
       if (remote !== undefined) {
-        record = remote.get(turn);
-      } else {
-        fetchRemoteTurnTimes(sessionId);
+        record = remote.turns.get(turn);
+        const sessionGrew = entriesLen > remote.entriesLen || outlineLen > remote.outlineLen;
+        if (
+          allowRemoteRefresh &&
+          (sessionGrew || record === undefined || record.repliedAt === undefined)
+        ) {
+          if (sessionGrew) remoteCache.delete(sessionId);
+          fetchRemoteTurnTimes(sessionId, entriesLen, outlineLen, true);
+        }
+      } else if (allowRemoteRefresh) {
+        fetchRemoteTurnTimes(sessionId, entriesLen, outlineLen, false);
       }
     }
 
@@ -383,37 +405,50 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
     tooltip.prepend(header);
   }
 
-  function scan(): void {
+  function scan(allowRemoteRefresh = true): void {
     if (disposed) return;
     try {
-      const tooltips = document.querySelectorAll(
-        '[role="tooltip"][style*="--turn-preview-center"]',
-      );
+      const tooltips = document.querySelectorAll(TOOLTIP_SELECTOR);
       for (const el of tooltips) {
-        decorateTooltip(el as HTMLElement);
+        decorateTooltip(el as HTMLElement, allowRemoteRefresh);
       }
     } catch {
       // Never disturb Host rendering.
     }
   }
 
-  function scheduleScan(): void {
-    if (scheduled || disposed) return;
+  function scheduleScan(allowRemoteRefresh = true): void {
+    if (disposed) return;
+    if (allowRemoteRefresh) pendingAllowRefresh = true;
+    if (scheduled) return;
     scheduled = true;
-    scheduleFrame(() => {
+    const run = (): void => {
       scheduled = false;
-      scan();
-    });
+      rafId = undefined;
+      timerId = undefined;
+      const shouldRefresh = pendingAllowRefresh;
+      pendingAllowRefresh = false;
+      scan(shouldRefresh);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      const id = requestAnimationFrame(run);
+      if (scheduled) rafId = id;
+    } else {
+      const id = setTimeout(run, 0);
+      if (scheduled) timerId = id;
+    }
   }
 
-  function isRelevantNode(node: Node): boolean {
+  function isRelevantTooltipNode(node: Node, insideNav: boolean): boolean {
     if (node.nodeType !== 1) return false;
     const el = node as Element;
-    const selector = '[role="tooltip"][style*="--turn-preview-center"]';
-    return (
-      (typeof el.matches === "function" && el.matches(selector)) ||
-      (typeof el.querySelector === "function" && el.querySelector(selector) !== null)
-    );
+    if (typeof el.getAttribute === "function" && el.getAttribute("role") === "tooltip") {
+      return (el.getAttribute("style") ?? "").includes("--turn-preview-center");
+    }
+    if (insideNav || el.tagName === "NAV") {
+      return typeof el.querySelector === "function" && el.querySelector(TOOLTIP_SELECTOR) !== null;
+    }
+    return false;
   }
 
   const observer = new MutationObserver((mutations) => {
@@ -421,18 +456,32 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
       !Array.isArray(mutations) ||
       mutations.length === 0 ||
       mutations.some((mutation) => {
+        const target = mutation.target as Element | null;
         if (mutation.type === "attributes") {
-          const target = mutation.target as Element | null;
           if (target === null || target.nodeType !== 1) return false;
           if (mutation.attributeName === "aria-describedby") return target.tagName === "BUTTON";
-          return (
-            target.getAttribute("role") === "tooltip" &&
-            (target.getAttribute("style") ?? "").includes("--turn-preview-center")
-          );
+          if (mutation.attributeName === "style") {
+            return (
+              target.getAttribute("role") === "tooltip" &&
+              (target.getAttribute("style") ?? "").includes("--turn-preview-center")
+            );
+          }
+          return false;
         }
-        return [...mutation.addedNodes, ...mutation.removedNodes].some(isRelevantNode);
+        const insideNav =
+          target !== null &&
+          target.nodeType === 1 &&
+          typeof target.closest === "function" &&
+          target.closest("nav") !== null;
+        for (const node of mutation.addedNodes) {
+          if (isRelevantTooltipNode(node, insideNav)) return true;
+        }
+        for (const node of mutation.removedNodes) {
+          if (isRelevantTooltipNode(node, insideNav)) return true;
+        }
+        return false;
       });
-    if (relevant) scheduleScan();
+    if (relevant) scheduleScan(true);
   });
   observer.observe(document.body, {
     childList: true,
@@ -440,11 +489,21 @@ export function installTurnNavigatorTimestamps(ctx: ClientContext, t: TranslateF
     attributes: true,
     attributeFilter: ["aria-describedby", "style"],
   });
-  scan();
+  scan(true);
 
   return () => {
     disposed = true;
     observer.disconnect();
+    if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = undefined;
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+      timerId = undefined;
+    }
+    scheduled = false;
+    pendingAllowRefresh = false;
     remoteCache.clear();
     inflight.clear();
     try {

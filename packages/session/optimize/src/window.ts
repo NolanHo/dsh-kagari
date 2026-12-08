@@ -216,6 +216,11 @@ export class HistoryWindow {
     this.buildFramesOnOpen = config.buildFramesOnOpen ?? true;
   }
 
+  /** Release any owned frame-index handle. */
+  dispose(): void {
+    this.frames?.dispose();
+  }
+
   /**
    * Read one opening page and its exact projection block.
    * @param request - Session identity and page budget.
@@ -245,19 +250,32 @@ export class HistoryWindow {
           projections: memProjections,
         };
       }
-      // Cache lags the tail: try advancing from the checkpoint if its floor is
-      // already inside the decoded suffix; otherwise serve the cached watermark
-      // (which the client lets later live frames supersede).
+      // Cache lags the tail: never serve stale projections for a cold Session
+      // (under `activation: "on-prompt"`, no live frames will arrive to repair them).
+      // Advance from the durable checkpoint by extending the tail down to its
+      // floor if needed; otherwise fall back to whole-log observation.
       const checkpoint = await this.readCheckpoint(request.sessionId, snapshot.header, signal);
-      const projections =
-        (checkpoint !== undefined
-          ? await this.restoreProjections(request.sessionId, checkpoint, read, signal)
-          : undefined) ?? memProjections;
+      if (checkpoint === undefined) return undefined;
+      const readStart = read.events[0]?.seq;
+      const targetRead =
+        readStart !== undefined && readStart <= checkpoint.floor
+          ? read
+          : await this.readTail(request.sessionId, snapshot, checkpoint, request, signal);
+      if (targetRead === undefined || targetRead.page === undefined) return undefined;
+      const targetStart = targetRead.events[0]?.seq;
+      if (targetStart === undefined || targetStart > checkpoint.floor) return undefined;
+      const projections = await this.restoreProjections(
+        request.sessionId,
+        checkpoint,
+        targetRead,
+        signal,
+      );
+      if (projections === undefined) return undefined;
       return {
-        header: read.header,
-        cursor: read.cursor,
-        records: pageRecords(read.page.events),
-        hasMore: read.page.hasMore,
+        header: targetRead.header,
+        cursor: targetRead.cursor,
+        records: pageRecords(targetRead.page.events),
+        hasMore: targetRead.page.hasMore,
         projections,
       };
     }
@@ -480,12 +498,24 @@ export class HistoryWindow {
               lastEvents = parseFrame(plain);
             }
             if (lastEvents !== undefined && lastEvents.at(-1)?.type === "turn/end") {
-              if (requestedThrough !== undefined && requestedThrough > lastSpan.lastSeq) {
+              if (
+                requestedThrough !== undefined &&
+                (!Number.isSafeInteger(requestedThrough) ||
+                  requestedThrough < -1 ||
+                  Object.is(requestedThrough, -0) ||
+                  requestedThrough > lastSpan.lastSeq)
+              ) {
                 return undefined;
               }
               knownCursor = SessionSeq(lastSpan.lastSeq);
               const effectiveThrough =
                 requestedThrough === undefined ? lastSpan.lastSeq : requestedThrough;
+              const throughCursor: SessionSeqCursor =
+                requestedThrough === undefined
+                  ? knownCursor
+                  : effectiveThrough === -1
+                    ? -1
+                    : SessionSeq(effectiveThrough);
               const upperSeq = Math.min(
                 effectiveThrough,
                 request.beforeSeq === undefined ? lastSpan.lastSeq : request.beforeSeq - 1,
@@ -494,8 +524,7 @@ export class HistoryWindow {
                 return {
                   header,
                   events: [],
-                  cursor:
-                    requestedThrough === undefined ? knownCursor : SessionSeq(effectiveThrough),
+                  cursor: throughCursor,
                   page: { events: [], hasMore: false },
                 };
               }
@@ -504,8 +533,7 @@ export class HistoryWindow {
                 return {
                   header,
                   events: [],
-                  cursor:
-                    requestedThrough === undefined ? knownCursor : SessionSeq(effectiveThrough),
+                  cursor: throughCursor,
                   page: { events: [], hasMore: false },
                 };
               }
