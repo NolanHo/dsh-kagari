@@ -73,7 +73,7 @@ describe("KanonClient two-stage search", () => {
     const res = await client.searchTwoStage({ query: "dsh-kagari", limit: 4 });
     expect(calls).toEqual([
       { surface: "knowledge", query: "dsh-kagari", limit: 4 },
-      { surface: "memory", query: "dsh-kagari", limit: 3 },
+      { surface: "memory", query: "dsh-kagari", limit: 4 },
     ]);
     expect(res.searchedSurfaces).toEqual(["knowledge", "memory"]);
     expect(res.matches).toHaveLength(2);
@@ -81,24 +81,114 @@ describe("KanonClient two-stage search", () => {
     expect(res.matches[1]?.surface).toBe("memory");
   });
 
-  it("skips memory fallback when knowledge already satisfies limit", async () => {
+  it("fills limit from knowledge first even when memory is queried in parallel", async () => {
     const surfaces: unknown[] = [];
     const client = new KanonClient({
       fetchImpl: stubFetch({
         "/v1/query": (body) => {
           surfaces.push(body?.surface);
+          if (body?.surface === "knowledge") {
+            return {
+              matches: [
+                { path: "knowledge/a.md", title: "A", score: 100 },
+                { path: "knowledge/b.md", title: "B", score: 90 },
+              ],
+            };
+          }
           return {
-            matches: [
-              { path: "knowledge/a.md", title: "A", score: 100 },
-              { path: "knowledge/b.md", title: "B", score: 90 },
-            ],
+            matches: [{ path: "memory/c.md", title: "C", score: 200 }],
           };
         },
       }),
     });
     const res = await client.searchTwoStage({ query: "a", limit: 2 });
-    expect(surfaces).toEqual(["knowledge"]);
-    expect(res.matches).toHaveLength(2);
+    expect(surfaces).toEqual(["knowledge", "memory"]);
+    expect(res.searchedSurfaces).toEqual(["knowledge", "memory"]);
+    expect(res.matches.map((m) => m.path)).toEqual(["knowledge/a.md", "knowledge/b.md"]);
+  });
+
+  it("fires knowledge and memory queries concurrently while preserving knowledge-first ordering and deduplication", async () => {
+    const started: string[] = [];
+    const resolvers = new Map<string, (response: Response) => void>();
+    const client = new KanonClient({
+      fetchImpl: ((_input: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { surface?: string };
+        const surface = String(body.surface ?? "");
+        started.push(surface);
+        return new Promise<Response>((resolve) => {
+          resolvers.set(surface, resolve);
+        });
+      }) as typeof fetch,
+    });
+
+    const pending = client.searchTwoStage({ query: "cache", limit: 3 });
+    // Both surfaces must be dispatched in parallel before either resolves.
+    expect(started).toEqual(["knowledge", "memory"]);
+    expect(resolvers.size).toBe(2);
+
+    // Resolve memory first to verify knowledge-first ordering does not depend on arrival order.
+    resolvers.get("memory")?.(
+      new Response(
+        JSON.stringify({
+          index: { indexed_seq: 9 },
+          matches: [
+            { path: "knowledge/shared.md", title: "Dup", score: 999 },
+            { path: "memory/m1.md", title: "M1", score: 80 },
+            { path: "memory/m2.md", title: "M2", score: 70 },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    resolvers.get("knowledge")?.(
+      new Response(
+        JSON.stringify({
+          index: { indexed_seq: 10 },
+          matches: [
+            { path: "knowledge/shared.md", title: "Shared", score: 50 },
+            { path: "knowledge/k2.md", title: "K2", score: 40 },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const res = await pending;
+    expect(res.searchedSurfaces).toEqual(["knowledge", "memory"]);
+    expect(res.indexedSeq).toBe(10);
+    expect(res.matches.map((m) => m.path)).toEqual([
+      "knowledge/shared.md",
+      "knowledge/k2.md",
+      "memory/m1.md",
+    ]);
+  });
+
+  it("tolerates single-surface failure in auto mode and throws when both surfaces fail", async () => {
+    const partialClient = new KanonClient({
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { surface?: string };
+        if (body.surface === "memory") {
+          return new Response("boom", { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({
+            index: { indexed_seq: 7 },
+            matches: [{ path: "knowledge/ok.md", title: "OK", score: 100 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as typeof fetch,
+    });
+    const partial = await partialClient.searchTwoStage({ query: "ok", limit: 3 });
+    expect(partial.searchedSurfaces).toEqual(["knowledge"]);
+    expect(partial.matches.map((m) => m.path)).toEqual(["knowledge/ok.md"]);
+
+    const failingClient = new KanonClient({
+      fetchImpl: (async () => new Response("unavailable", { status: 503 })) as typeof fetch,
+    });
+    await expect(failingClient.searchTwoStage({ query: "ok", limit: 3 })).rejects.toThrow(
+      /kanon HTTP 503/,
+    );
   });
 
   it("infers surface from explicit pathPrefix under auto mode", async () => {
@@ -461,5 +551,125 @@ describe("createKanonMemorySource & kanon_search tool", () => {
       effect: (fn: () => () => void) => fn(),
     });
     expect(installed).toHaveLength(1);
+  });
+
+  it("deduplicates concurrent probeHealth calls across simultaneous facts() and project()", async () => {
+    let healthCalls = 0;
+    let resolveHealth: ((response: Response) => void) | undefined;
+    const client = new KanonClient({
+      fetchImpl: ((input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (new URL(url).pathname === "/v1/index/health") {
+          healthCalls += 1;
+          return new Promise<Response>((resolve) => {
+            resolveHealth = resolve;
+          });
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      }) as typeof fetch,
+    });
+
+    const runtime = createKanonMemorySource({ client }).create({
+      sourceInstanceKey: "kagari-kanon-source",
+      provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+    });
+
+    const factsPromise = runtime.facts({
+      scope: { storage: "global" },
+      scenario: "turn",
+      budget: {
+        maxProjectionCharacters: 4000,
+        maxRoutes: 4,
+        maxActions: 4,
+        maxEvidenceResults: 6,
+        maxEvidenceCharacters: 4000,
+      },
+    });
+    const projectPromise = runtime.project({
+      scope: { storage: "global" },
+      sourceInstanceKey: "kagari-kanon-source",
+      expectedRevision: "seq:0",
+      includeProjection: true,
+      mode: "routed",
+      maxCharacters: 600,
+    });
+
+    expect(healthCalls).toBe(1);
+    resolveHealth?.(
+      new Response(
+        JSON.stringify({
+          root: "",
+          current_seq: 7,
+          indexed_seq: 7,
+          lag: 0,
+          document_count: 42,
+          stale: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const [facts, proj] = await Promise.all([factsPromise, projectPromise]);
+    expect(healthCalls).toBe(1);
+    expect(facts.availability).toBe("ready");
+    expect(facts.revision).toBe("seq:7");
+    expect(proj.fragments[0]?.text).toContain("42 docs indexed");
+  });
+
+  it("bounds health probes with healthTimeoutMs and caches degraded status on timeout", async () => {
+    let healthCalls = 0;
+    const client = new KanonClient({
+      timeoutMs: 8_000,
+      fetchImpl: ((_input: string | URL | Request, init?: RequestInit) => {
+        healthCalls += 1;
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            reject(signal.reason ?? new Error("aborted"));
+            return;
+          }
+          signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
+            once: true,
+          });
+        });
+      }) as typeof fetch,
+    });
+
+    const runtime = createKanonMemorySource({ client, healthTimeoutMs: 60 }).create({
+      sourceInstanceKey: "kagari-kanon-source",
+      provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+    });
+
+    const start = Date.now();
+    const facts = await runtime.facts({
+      scope: { storage: "global" },
+      scenario: "turn",
+      budget: {
+        maxProjectionCharacters: 4000,
+        maxRoutes: 4,
+        maxActions: 4,
+        maxEvidenceResults: 6,
+        maxEvidenceCharacters: 4000,
+      },
+    });
+    const elapsedMs = Date.now() - start;
+
+    expect(facts.availability).toBe("degraded");
+    expect(facts.revision).toBe("offline");
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(healthCalls).toBe(1);
+
+    // Subsequent project() reuses the cached degraded result instead of re-stalling.
+    const proj = await runtime.project({
+      scope: { storage: "global" },
+      sourceInstanceKey: "kagari-kanon-source",
+      expectedRevision: facts.revision,
+      includeProjection: true,
+      mode: "routed",
+      maxCharacters: 600,
+    });
+    expect(healthCalls).toBe(1);
+    expect(proj.fragments[0]?.text).toContain("server offline");
   });
 });

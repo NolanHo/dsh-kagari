@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../lib/plugins/plan/index.js";
 
-function harness({ active = true, pending, outcome } = {}) {
+function harness({ active = true, pending, outcome, config } = {}) {
   const handlers = new Map();
   const commands = new Map();
   const setCalls = [];
@@ -49,7 +49,7 @@ function harness({ active = true, pending, outcome } = {}) {
       },
     },
   };
-  apply(ctx);
+  apply(ctx, config);
   const exitCall = () => ({
     name: "exit_plan_mode",
     arguments: { plan: "# Plan" },
@@ -147,7 +147,7 @@ test("/go ends plan mode and hands the goal to the model", async () => {
   assert.equal(h.steered[0].source.kind, "user");
 });
 
-test("/goplus authorizes execution and puts the session on codex as the implementer", async () => {
+test("/goplus authorizes execution with portable default guidance and honors configured codexPrimaryModel", async () => {
   const h = harness({ active: true });
   const result = await h.goplus("");
   assert.equal(result.kind, "success");
@@ -156,10 +156,14 @@ test("/goplus authorizes execution and puts the session on codex as the implemen
   assert.deepEqual(h.setCalls[0].options, { narrate: false });
   const text = h.steered[0].content[0].text;
   assert.match(text, /owner ran \/goplus/);
-  assert.match(text, /gpt-6.1-sol/);
-  // The delegation boundary is stated, not implied.
+  assert.doesNotMatch(text, /gpt-6\.1-sol/);
+  assert.match(text, /agentport:codex/);
   assert.match(text, /Implementation goes to codex/);
   assert.equal(h.steered[0].source.kind, "user");
+
+  const custom = harness({ active: true, config: { codexPrimaryModel: "my-codex-model" } });
+  await custom.goplus("");
+  assert.match(custom.steered[0].content[0].text, /model: "my-codex-model"/);
 });
 
 test("/goplus outside plan mode changes nothing", async () => {

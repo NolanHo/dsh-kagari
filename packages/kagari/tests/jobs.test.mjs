@@ -402,3 +402,37 @@ test("job_output({ tail }) keeps only the last N unread lines and advances curso
     /"tail" must be an integer within 1-2000/,
   );
 });
+
+test("job_list caps finished jobs by default while keeping all active jobs and supports status/limit filters", async () => {
+  const h = createHarness();
+  for (let i = 1; i <= 30; i += 1) {
+    h.addJob(`done-${i}`, { label: `task-${i}`, status: "completed" });
+  }
+  h.addJob("live-1", { label: "long-train", status: "running" });
+  h.addJob("live-2", { label: "watcher", status: "stopping" });
+
+  const jobList = h.tools.get("job_list");
+  // Default returns all active (2) + 25 most recent finished (27 total), omitting 5 oldest finished.
+  const def = await jobList.execute({}, h.exec());
+  assert.equal(def.length, 27);
+  assert.equal(def[0].id, "live-1");
+  assert.equal(def[1].id, "live-2");
+  assert.equal(def[2].id, "done-6");
+  assert.equal(def[26].id, "done-30");
+  const rendered = jobList.output.render({}, def)[0].text;
+  assert.match(rendered, /5 earlier finished job\(s\) omitted; total 32/);
+
+  // status: "active" returns only running/stopping jobs.
+  const activeOnly = await jobList.execute({ status: "active" }, h.exec());
+  assert.deepEqual(
+    activeOnly.map((j) => j.id),
+    ["live-1", "live-2"],
+  );
+
+  // status: "finished" with explicit limit=3 returns last 3 finished jobs.
+  const recentFinished = await jobList.execute({ status: "finished", limit: 3 }, h.exec());
+  assert.deepEqual(
+    recentFinished.map((j) => j.id),
+    ["done-28", "done-29", "done-30"],
+  );
+});

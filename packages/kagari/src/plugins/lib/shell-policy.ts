@@ -17,11 +17,60 @@ export interface AdmissionVerdict {
   readonly reason: string;
 }
 
-const REMOTE_INVOKERS = new Set(["ssh", "kubectl", "oc", "docker", "podman", "gcloud"]);
+const REMOTE_INVOKERS = new Set([
+  "ssh",
+  "kubectl",
+  "oc",
+  "docker",
+  "podman",
+  "gcloud",
+  "srun",
+  "ray",
+]);
 const SUBSHELL_INVOKERS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const MAX_SUBSHELL_DEPTH = 2;
 const BLOCK_DEVICE_PATH =
   /^\/dev\/(?:sd[a-z]\d*|nvme\d+n\d+(?:p\d+)?|hd[a-z]\d*|vd[a-z]\d*|disk\d+(?:s\d+)?)$/u;
+
+/** Relative build/cache directory names safe to clean recursively without a held round-trip. */
+const SAFE_RECURSIVE_RM_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "lib",
+  "build",
+  "target",
+  "coverage",
+  ".cache",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".parcel-cache",
+  ".vite",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+]);
+
+/** Whether a single `rm -r` target is clearly a disposable temp or build/cache path. */
+function isSafeDisposableRmTarget(rawTarget: string): boolean {
+  const target = rawTarget.replace(/\/+$/u, "");
+  if (target === "" || target === "." || target === ".." || target === "/" || target === "~") {
+    return false;
+  }
+  // Never exempt globs, variable expansions, command substitutions, or parent traversal.
+  if (/[*?[\]$`~]/u.test(target)) return false;
+  const segments = target.split("/").filter((seg) => seg !== "" && seg !== ".");
+  if (segments.length === 0 || segments.some((seg) => seg === "..")) return false;
+  // Subpath strictly inside /tmp (never /tmp itself).
+  if (target.startsWith("/tmp/") && segments.length >= 2) return true;
+  // Relative path targeting a known disposable build/cache directory (e.g. `dist`, `packages/foo/lib`).
+  if (!target.startsWith("/")) {
+    const leaf = segments[segments.length - 1];
+    if (leaf !== undefined && SAFE_RECURSIVE_RM_DIRS.has(leaf)) return true;
+  }
+  return false;
+}
 
 const PIPE_VIEWERS = new Set([
   "tail",
@@ -141,10 +190,7 @@ function isRootTarget(target: string): boolean {
 
 function isRemoteWrapper(stmt: ShellStatement): boolean {
   const base = stmt.command.split("/").pop() ?? stmt.command;
-  if (REMOTE_INVOKERS.has(base)) return true;
-  return stmt.args.some(
-    (arg) => /(?:^|\/)pai\.py$/u.test(arg) || /^dlc[0-9a-z]*$/u.test(arg),
-  );
+  return REMOTE_INVOKERS.has(base);
 }
 
 /**
@@ -209,6 +255,9 @@ export function judgeShellStatements(
         };
       }
       if (recursive) {
+        if (targets.length > 0 && targets.every(isSafeDisposableRmTarget)) {
+          continue;
+        }
         return {
           policy: "held",
           id: "recursive-rm",
@@ -298,7 +347,7 @@ export function judgeShellStatements(
       }
     }
 
-    if (cmd === "sleep" && !isRemoteWrapper(stmt)) {
+    if (cmd === "sleep" && !remoteHost && !isRemoteWrapper(stmt)) {
       let totalSeconds = 0;
       for (const arg of stmt.args) {
         const secs = parseSleepSeconds(arg);

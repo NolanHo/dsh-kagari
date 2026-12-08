@@ -29,6 +29,7 @@ export {
 } from "./kanon-client.ts";
 export {
   createKanonMemorySource,
+  DEFAULT_HEALTH_TIMEOUT_MS,
   KANON_MEMORY_PLUGIN_DESCRIPTOR,
   resolveKanonDocsRoot,
   validateKanonWritePath,
@@ -52,6 +53,8 @@ export interface KagariMemoryConfig {
   readonly docsRoot?: string;
   /** HTTP timeout in ms for Kanon queries (default 8000). */
   readonly timeoutMs?: number;
+  /** Bounded timeout in ms for Kanon turn health probes (default 1500). */
+  readonly healthTimeoutMs?: number;
   /** Allow controlled writes under `knowledge/`, `memory/`, and `worklog/` via Mnemon actions when `cwd` is set (default true). */
   readonly writeEnabled?: boolean;
   /** Register the `kanon_search` named tool (default true). */
@@ -77,6 +80,7 @@ export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
     endpoint,
     cwd: docsRoot,
     timeoutMs,
+    healthTimeoutMs: config.healthTimeoutMs,
     writeEnabled,
     client,
   });

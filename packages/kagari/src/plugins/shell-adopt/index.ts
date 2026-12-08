@@ -255,7 +255,6 @@ function adopt(
         return { cancel: () => {}, done };
       },
     });
-    rememberRun(jobId, row.id, row.host === "local" ? undefined : row.host, ctx.jobs);
     return jobId;
   }
 
@@ -270,12 +269,15 @@ function adopt(
     ],
     run: (job) => {
       let cancelled = false;
+      const cancelWait = new AbortController();
       const startedAt = Date.now();
+      const MAX_POLL_FAILURES = 20;
       const done = (async (): Promise<JobRunOutcome> => {
         let sinceOut = 0;
         let sinceErr = 0;
         let settledOut = false;
         let settledErr = false;
+        let consecutiveFailures = 0;
         for (;;) {
           if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
           let out: ShelloutStreamPart;
@@ -295,8 +297,29 @@ function adopt(
                 maxMs: POLL_WAIT_MS,
               }),
             ]);
-          } catch {
-            await new Promise((resolve) => setTimeout(resolve, 2_000));
+            consecutiveFailures = 0;
+          } catch (error) {
+            if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+            consecutiveFailures += 1;
+            if (consecutiveFailures > MAX_POLL_FAILURES) {
+              return {
+                status: "failed",
+                detail: `adopted run lost after ${MAX_POLL_FAILURES} poll failures: ${errorMessage(error)}`,
+              };
+            }
+            const backoffMs = Math.min(30_000, 1_000 * 2 ** Math.min(consecutiveFailures, 5));
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(resolve, backoffMs);
+              timer.unref?.();
+              cancelWait.signal.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(timer);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
             continue;
           }
           append("stdout", out);
@@ -316,6 +339,7 @@ function adopt(
       return {
         cancel: () => {
           cancelled = true;
+          cancelWait.abort();
           void hosts.killRun(row.id);
         },
         done,

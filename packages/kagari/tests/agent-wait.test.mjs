@@ -331,6 +331,25 @@ test("wakes immediately when a next-step message arrives in the parent's inbox",
   assert.match(h.tool.output.render({}, out)[0].text, /new inbox message arrived/);
 });
 
+test("wait_agent converts structured non-Error abort reasons into readable AbortError", async () => {
+  const h = harness({
+    children: [childEntry("child-1")],
+    logs: { "child-1": [endEvent()] },
+    running: new Set(["child-1"]),
+  });
+  const ac = new AbortController();
+  const pending = h.tool.execute({ agent: "child-1" }, { ...exec(), signal: ac.signal });
+  await new Promise((resolve) => setImmediate(resolve));
+  ac.abort({ kind: "user-abort" });
+  await assert.rejects(pending, (err) => {
+    assert.ok(err instanceof Error);
+    assert.equal(err.name, "AbortError");
+    assert.match(err.message, /user-abort/);
+    assert.doesNotMatch(err.message, /\[object Object\]/);
+    return true;
+  });
+});
+
 test("does not open session logs while waiting on a live running local child", async () => {
   const h = harness({
     children: [childEntry("child-1")],

@@ -268,7 +268,7 @@ const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
     id: "detached-process",
     pattern:
       "(?:^|[;&|]|\\bthen\\b|\\bdo\\b|\\belse\\b|\\bexec\\b)\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*\\b(?:nohup|disown)\\b",
-    unless: "\\b(?:ssh|kubectl|oc|docker|podman|gcloud|pai\\.py|dlc[0-9a-z]*)\\b",
+    unless: "\\b(?:ssh|kubectl|oc|docker|podman|gcloud|srun|ray)\\b",
     policy: "forbidden",
     reason:
       "detaching a local background process; use run_in_background (a managed job) instead — a detach inside a remote command is exempt",

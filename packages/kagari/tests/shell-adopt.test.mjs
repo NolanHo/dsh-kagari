@@ -224,16 +224,19 @@ test("a controller that cannot list runs does not break the step", async () => {
   assert.equal(registry.started.length, 0);
 });
 
-test("an adopted run is addressable from job_input by its job id", async () => {
-  // The job id the registry hands out is not the run's name, so adoption has to
-  // record the mapping — otherwise a pty session that began in an earlier
-  // lifetime is readable but not writable.
+test("only live adopted runs are addressable from job_input; already-finished runs do not stay registered", async () => {
   const registry = jobs();
-  // A finished row settles at once, so the job leaves nothing polling.
   const service = hosts({
-    rows: [row({ id: "run-pty-1", state: "exited", exitCode: 0 })],
+    rows: [
+      row({ id: "run-done-1", state: "exited", exitCode: 0 }),
+      row({ id: "run-pty-live", state: "running" }),
+    ],
     reads: {
-      "run-pty-1": {
+      "run-done-1": {
+        stdout: [{ settled: true, exitCode: 0 }],
+        stderr: [{ settled: true, exitCode: 0 }],
+      },
+      "run-pty-live": {
         stdout: [{ settled: true, exitCode: 0 }],
         stderr: [{ settled: true, exitCode: 0 }],
       },
@@ -242,7 +245,8 @@ test("an adopted run is addressable from job_input by its job id", async () => {
   const h = harness({ service, registry });
   await h.step({ id: "agent-1" });
   const { runOf } = await import("../lib/plugins/lib/pty-runs.js");
-  assert.deepEqual(runOf("job-1", registry), { runId: "run-pty-1", host: "mint" });
+  assert.equal(runOf("job-1", registry), undefined);
+  assert.deepEqual(runOf("job-2", registry), { runId: "run-pty-live", host: "mint" });
 });
 
 test("adopted live run polls stdout and stderr concurrently", async () => {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { apply } from "../lib/plugins/spawn/index.js";
-import { loadRoles } from "../lib/plugins/spawn/roles.js";
+import { describeRoles, loadRoles } from "../lib/plugins/spawn/roles.js";
+import { loadPreset } from "../lib/preset.js";
 import { resetWaitByDefault } from "../lib/plugins/lib/delegation.js";
 import { appendChildName } from "../lib/plugins/lib/name.js";
 import { clearAgentTier, getMarkedAgentTier, markAgentTier } from "../lib/plugins/lib/tier.js";
@@ -1320,4 +1321,68 @@ test("propagates externalAppendSystemPrompt to external AgentPort children (role
   // Native children inherit kagari:constitution directly and do not get externalAppendSystemPrompt.
   await h.tools.get("subagent").execute({ prompt: "task" }, exec());
   assert.equal("appendSystemPrompt" in h.getActivation().request, false);
+});
+
+test("shipped preset configures roundtable as L1 coordinator and loads consult from roles/consult/PERSONA.md", () => {
+  const saved = process.env.KAGARI_ROLES_ROOT;
+  delete process.env.KAGARI_ROLES_ROOT;
+  try {
+    const preset = loadPreset();
+    const spawn = preset.plugins.find((row) => row.id === "kagari-spawn");
+    assert.ok(spawn, "kagari-spawn row must exist");
+
+    assert.equal(spawn.config.roles.roundtable.tier, "coordinator");
+    assert.equal(spawn.config.roles.roundtable.maxDepth, 2);
+    assert.equal(spawn.config.roles.consult.source, "consult");
+    assert.equal(spawn.config.roles.consult.prompt, undefined);
+
+    const roles = loadRoles(spawn.config.roles, { root: spawn.config.rolesRoot });
+    const roundtable = roles.get("roundtable");
+    assert.equal(roundtable?.tier, "coordinator");
+    assert.equal(roundtable?.maxDepth, 2);
+
+    const consult = roles.get("consult");
+    const consultFile = readFileSync(
+      new URL("../presets/kagari/roles/consult/PERSONA.md", import.meta.url),
+      "utf8",
+    ).trim();
+    assert.equal(consult?.prompt, consultFile);
+
+    const summary = describeRoles(roles);
+    assert.match(summary, /preferred persona channel.*falls back to user prompt/);
+    assert.match(summary, /roundtable \[L1\] — persona via system/);
+    assert.match(summary, /consult — persona via appendSystem/);
+  } finally {
+    if (saved !== undefined) process.env.KAGARI_ROLES_ROOT = saved;
+  }
+});
+
+test("shipped skills and roles stay aligned with tool schemas and review verdict scale", () => {
+  const readPresetFile = (rel) =>
+    readFileSync(new URL(`../presets/kagari/${rel}`, import.meta.url), "utf8");
+
+  const remoteOps = readPresetFile("skills/remote-ops/SKILL.md");
+  assert.match(remoteOps, /tool_search\("pty"\)/);
+  assert.match(remoteOps, /job_spawn\(\{ command, host \}\)/);
+  assert.doesNotMatch(remoteOps, /pty:\s*true/);
+  assert.match(remoteOps, /job_input\(\{ job_id, text \}\)/);
+  assert.doesNotMatch(remoteOps, /job_input\(\{ job_id, data \}\)/);
+
+  const codeSearch = readPresetFile("skills/code-search/SKILL.md");
+  assert.match(codeSearch, /code_structure/);
+  assert.match(codeSearch, /outline/);
+  assert.match(codeSearch, /search/);
+
+  const scout = readPresetFile("roles/scout/PERSONA.md");
+  assert.match(scout, /code_structure/);
+
+  const skillSearch = readPresetFile("skills/skill-search/SKILL.md");
+  assert.match(skillSearch, /tool_search\("skills"\)/);
+  assert.doesNotMatch(skillSearch, /\bPAI\b/);
+
+  const qualityReviewer = readPresetFile("roles/code-quality-reviewer/PERSONA.md");
+  for (const verdict of ["APPROVED", "APPROVED_WITH_NOTES", "CHANGES_REQUIRED", "BLOCKED"]) {
+    assert.match(qualityReviewer, new RegExp(`\\b${verdict}\\b`));
+  }
+  assert.match(qualityReviewer, /`APPROVED` \+ `No findings`/);
 });

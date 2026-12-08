@@ -236,7 +236,7 @@ export function describeRoles(roles: ReadonlyMap<string, Readonly<RoleDefinition
     const tierTag = role.tier === "coordinator" ? " [L1]" : "";
     return `${role.id}${tierTag} — persona via ${role.channel}${cwd}`;
   });
-  // 中文：角色清单只列事实（persona 走哪个 channel、cwd）。「role 不定路由」那句
-  // 已经写在工具描述里，这里不再重复。
-  return `Configured roles (role — persona channel, cwd): ${rows.join("; ")}.`;
+  // 中文：角色清单只列事实（persona 首选 channel，原生 provider 无对应槽位时回落 user prompt，以及 cwd）。
+  // 「role 不定路由」那句已经写在工具描述里，这里不再重复。
+  return `Configured roles (role — preferred persona channel, falls back to user prompt on native providers without the slot; cwd): ${rows.join("; ")}.`;
 }
