@@ -13,10 +13,11 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type {
   ContentBlockLike,
+  Disposer,
   KagariContext,
   ToolDefinitionLike,
   ToolExecLike,
@@ -33,6 +34,12 @@ import {
   type OutlineNode,
 } from "../lib/ast-outline.ts";
 import { errorCode, errorMessage } from "../lib/errors.ts";
+import {
+  attachJitContexts,
+  createJitOnceTracker,
+  type PostExecuteDecisionWithContexts,
+} from "../lib/jit-context.ts";
+import { parseShellStatements } from "../lib/shell-lex.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -42,7 +49,30 @@ export const inject = ["tools", "workingDirectory"];
 
 export interface CodeStructureConfig {
   readonly binary?: string;
+  /**
+   * Number of raw shell exploration calls (`rg`/`grep`/`find`/`cat`/`sed`...)
+   * in a session without any `code_structure` call before injecting a one-shot
+   * JIT hint. Set to `0` to disable.
+   */
+  readonly exploreHintThreshold?: number;
 }
+
+const DEFAULT_EXPLORE_HINT_THRESHOLD = 5;
+
+const RAW_SHELL_EXPLORE_COMMANDS = new Set([
+  "rg",
+  "grep",
+  "egrep",
+  "fgrep",
+  "find",
+  "fd",
+  "cat",
+  "head",
+  "tail",
+  "sed",
+  "awk",
+  "tree",
+]);
 
 interface ExecFileErrorLike {
   readonly code?: string | number;
@@ -300,6 +330,13 @@ function resolveInt(
 
 export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): void {
   const binary = resolveAstGrepBinary(config.binary);
+  const exploreHintThreshold =
+    typeof config.exploreHintThreshold === "number" && config.exploreHintThreshold >= 0
+      ? Math.floor(config.exploreHintThreshold)
+      : DEFAULT_EXPLORE_HINT_THRESHOLD;
+  const usedCodeStructure = new WeakSet<object>();
+  const rawExploreCounts = new WeakMap<object, number>();
+  const jitTracker = createJitOnceTracker();
 
   const codeStructureTool: CodeStructureToolDefinition = {
     name: "code_structure",
@@ -593,4 +630,57 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
   };
 
   ctx.tools?.register(codeStructureTool);
+
+  // 中文：JIT 情境提示——若同一会话连续多次用裸 bash（rg/grep/find/cat 等）探索代码
+  // 且尚未使用过 `code_structure`，在达到阈值时通过 `additionalContexts` 注入一次性提示，
+  // 零系统提示词开销、不破 KV-Cache、不打扰已使用 `code_structure` 的会话。
+  if (exploreHintThreshold > 0 && typeof ctx.on === "function") {
+    ctx.effect?.((): Disposer | void => {
+      return ctx.on?.(
+        "tools/post-execute",
+        async (
+          exec: ToolExecLike,
+          result: ToolResultLike | undefined,
+          next: () => Promise<PostExecuteDecisionWithContexts>,
+        ) => {
+          const decision = await next();
+          const agent = exec?.agent;
+          if (agent === undefined || agent === null || typeof agent !== "object") return decision;
+
+          if (exec.name === "code_structure") {
+            usedCodeStructure.add(agent);
+            return decision;
+          }
+          if (usedCodeStructure.has(agent) || jitTracker.has(agent, "explore-hint")) {
+            return decision;
+          }
+          if ((exec.name !== "bash" && exec.name !== "pwsh") || result?.isError === true) {
+            return decision;
+          }
+          const cmd = typeof exec.arguments?.command === "string" ? exec.arguments.command : "";
+          if (cmd === "") return decision;
+          const stmts = parseShellStatements(cmd);
+          const isRawExplore = stmts.some((stmt) =>
+            RAW_SHELL_EXPLORE_COMMANDS.has(basename(stmt.command)),
+          );
+          if (!isRawExplore) return decision;
+
+          const count = (rawExploreCounts.get(agent) ?? 0) + 1;
+          rawExploreCounts.set(agent, count);
+          if (count < exploreHintThreshold) return decision;
+          if (!jitTracker.claim(agent, "explore-hint")) return decision;
+
+          return attachJitContexts(decision, [
+            {
+              source: "kagari-code-structure",
+              summary: "code exploration tip",
+              // 中文：一次性提示模型优先使用 `code_structure` 的 AST 大纲与语法检索，
+              // 减少裸 shell 搜索产生的噪声与上下文消耗。
+              text: '[jit-tip] You ran several raw shell search/read commands. For codebases, `code_structure({ action: "outline", path })` returns a compact AST symbol tree / Repo Map and `code_structure({ action: "search", pattern, language })` locates syntax matches cleanly before targeted `read`/`edit`.',
+            },
+          ]);
+        },
+      );
+    }, "kagari-code-structure.jit-explore-hint");
+  }
 }
