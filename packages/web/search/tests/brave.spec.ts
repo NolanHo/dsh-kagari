@@ -21,6 +21,7 @@ function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("Brave result mapping", () => {
@@ -161,6 +162,109 @@ describe("BraveSearchProvider request mapping", () => {
     await new BraveSearchProvider(options).search({ query: "q" }, controller.signal);
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(init.signal).toBe(controller.signal);
+  });
+
+  it("strips trailing slashes from baseURL", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ web: { results: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await new BraveSearchProvider({
+      ...options,
+      baseURL: "https://api.search.brave.test///",
+    }).search({ query: "q" });
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(url).toBe("https://api.search.brave.test/res/v1/web/search?q=q&count=10");
+  });
+
+  it("clamps count to [1, 20]", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ web: { results: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await new BraveSearchProvider({ ...options, minIntervalMs: 0 }).search({
+      query: "q",
+      maxResults: 50,
+    });
+    await new BraveSearchProvider({ ...options, count: 35, minIntervalMs: 0 }).search({
+      query: "q",
+    });
+    await new BraveSearchProvider({ ...options, minIntervalMs: 0 }).search({
+      query: "q",
+      maxResults: 0,
+    });
+
+    const urls = fetchMock.mock.calls.map((call) => (call as unknown as [string])[0]);
+    expect(urls[0]).toContain("count=20");
+    expect(urls[1]).toContain("count=20");
+    expect(urls[2]).toContain("count=1");
+  });
+});
+
+describe("BraveSearchProvider throttle and retries", () => {
+  it("serializes concurrent requests using minIntervalMs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const callTimes: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        callTimes.push(Date.now());
+        return jsonResponse({ web: { results: [] } });
+      }),
+    );
+
+    const provider = new BraveSearchProvider({ ...options, minIntervalMs: 1100 });
+    const all = Promise.all([provider.search({ query: "a" }), provider.search({ query: "b" })]);
+
+    await vi.advanceTimersByTimeAsync(1099);
+    expect(callTimes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await all;
+    expect(callTimes).toHaveLength(2);
+    expect(callTimes[1]! - callTimes[0]!).toBe(1100);
+  });
+
+  it("retries HTTP 429 honoring Retry-After and succeeds", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response("rate limited", { status: 429, headers: { "retry-after": "2" } }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ web: { results: [{ url: "https://a.test", title: "A" }] } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const provider = new BraveSearchProvider({ ...options, minIntervalMs: 0, maxRetries: 2 });
+    const pending = provider.search({ query: "q" });
+
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.sources).toHaveLength(1);
+  });
+
+  it("maps TimeoutError and custom abort reasons to WEB_ABORTED", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new DOMException("timed out", "TimeoutError"))),
+    );
+    await expect(
+      new BraveSearchProvider({ ...options, minIntervalMs: 0 }).search({ query: "q" }),
+    ).rejects.toThrow(expect.objectContaining({ code: "WEB_ABORTED" }));
+
+    const controller = new AbortController();
+    controller.abort("custom reason");
+    await expect(
+      new BraveSearchProvider({ ...options, minIntervalMs: 0 }).search(
+        { query: "q" },
+        controller.signal,
+      ),
+    ).rejects.toThrow(expect.objectContaining({ code: "WEB_ABORTED" }));
   });
 });
 

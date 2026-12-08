@@ -15,17 +15,21 @@ import {
   AcademicSearchProvider,
   ACADEMIC_DEFAULT_COUNT,
   ARXIV_DEFAULT_BASE_URL,
+  ARXIV_MIN_INTERVAL_MS,
   S2_DEFAULT_BASE_URL,
   S2_MIN_INTERVAL_MS,
 } from "./provider.ts";
+import { DEFAULT_MAX_RETRIES } from "../shared.ts";
 
 export {
   ACADEMIC_DEFAULT_COUNT,
   ACADEMIC_PROVIDER_ID,
   ARXIV_DEFAULT_BASE_URL,
+  ARXIV_MIN_INTERVAL_MS,
   AcademicSearchProvider,
   S2_DEFAULT_BASE_URL,
   S2_MIN_INTERVAL_MS,
+  buildArxivSearchQuery,
 } from "./provider.ts";
 export type { AcademicSearchProviderOptions } from "./provider.ts";
 
@@ -45,6 +49,10 @@ export interface Config {
   count?: number;
   /** Minimum interval between Semantic Scholar requests, in milliseconds. Defaults to 1500. */
   minS2IntervalMs?: number;
+  /** Minimum interval between arXiv requests, in milliseconds (0 disables). Defaults to 3000. */
+  minArxivIntervalMs?: number;
+  /** Maximum retries on HTTP 429/503 responses (0 disables). Defaults to 2. */
+  maxRetries?: number;
 }
 
 export const Config: z<Config> = z.object({
@@ -52,6 +60,8 @@ export const Config: z<Config> = z.object({
   s2BaseURL: z.string(),
   count: z.number().step(1).min(1),
   minS2IntervalMs: z.number().step(1).min(1),
+  minArxivIntervalMs: z.number().step(1).min(0),
+  maxRetries: z.number().step(1).min(0),
 });
 
 /** Register the academic search provider with `ctx.web`. */
@@ -62,6 +72,8 @@ export function apply(ctx: Context, config: Config): void {
       s2BaseURL: config.s2BaseURL ?? S2_DEFAULT_BASE_URL,
       count: config.count ?? ACADEMIC_DEFAULT_COUNT,
       minS2IntervalMs: config.minS2IntervalMs ?? S2_MIN_INTERVAL_MS,
+      minArxivIntervalMs: config.minArxivIntervalMs ?? ARXIV_MIN_INTERVAL_MS,
+      maxRetries: config.maxRetries ?? DEFAULT_MAX_RETRIES,
     }),
   );
 }

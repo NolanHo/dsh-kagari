@@ -12,11 +12,19 @@ import type { Context } from "@deepseek-ai/cordis";
 import { launchEnvironmentOf } from "@deepseek-ai/dsh-launch-environment";
 import z from "@deepseek-ai/schemastery";
 import type {} from "@deepseek-ai/dsh-web";
-import { BraveSearchProvider, BRAVE_DEFAULT_BASE_URL, BRAVE_DEFAULT_COUNT } from "./provider.ts";
+import {
+  BraveSearchProvider,
+  BRAVE_DEFAULT_BASE_URL,
+  BRAVE_DEFAULT_COUNT,
+  BRAVE_MIN_INTERVAL_MS,
+} from "./provider.ts";
+import { DEFAULT_MAX_RETRIES } from "../shared.ts";
 
 export {
   BRAVE_DEFAULT_BASE_URL,
   BRAVE_DEFAULT_COUNT,
+  BRAVE_MAX_COUNT,
+  BRAVE_MIN_INTERVAL_MS,
   BRAVE_PROVIDER_ID,
   BraveSearchProvider,
 } from "./provider.ts";
@@ -36,12 +44,18 @@ export interface Config {
   baseURL?: string;
   /** Default result count sent as `count` when a request carries no `maxResults`. */
   count?: number;
+  /** Minimum interval between Brave requests, in milliseconds (0 disables). Defaults to 1100. */
+  minIntervalMs?: number;
+  /** Maximum retries on HTTP 429/503 responses (0 disables). Defaults to 2. */
+  maxRetries?: number;
 }
 
 export const Config: z<Config> = z.object({
   apiKey: z.string(),
   baseURL: z.string(),
   count: z.number().step(1).min(1),
+  minIntervalMs: z.number().step(1).min(0),
+  maxRetries: z.number().step(1).min(0),
 });
 
 /** Register the Brave search provider with `ctx.web`. */
@@ -53,6 +67,8 @@ export function apply(ctx: Context, config: Config): void {
       apiKey: config.apiKey ?? launchEnvironmentOf(ctx).get("BRAVE_API_KEY")?.value ?? "",
       baseURL: config.baseURL ?? BRAVE_DEFAULT_BASE_URL,
       count: config.count ?? BRAVE_DEFAULT_COUNT,
+      minIntervalMs: config.minIntervalMs ?? BRAVE_MIN_INTERVAL_MS,
+      maxRetries: config.maxRetries ?? DEFAULT_MAX_RETRIES,
     }),
   );
 }

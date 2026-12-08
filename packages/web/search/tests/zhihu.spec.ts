@@ -5,7 +5,13 @@ import { ZhihuSearchProvider, ZHIHU_PROVIDER_ID, mapZhihuItem } from "../src/zhi
 import * as zhihuPlugin from "../src/zhihu/index.ts";
 import type { ZhihuSearchItem } from "../src/zhihu/types.ts";
 
-const options = { apiKey: "zhihu-secret", baseURL: "https://developer.zhihu.test", count: 5 };
+const options = {
+  apiKey: "zhihu-secret",
+  baseURL: "https://developer.zhihu.test",
+  count: 5,
+  minIntervalMs: 0,
+  maxRetries: 0,
+};
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -318,6 +324,96 @@ describe("ZhihuSearchProvider error handling", () => {
     await expect(new ZhihuSearchProvider(options).search({ query: "q" })).rejects.toThrow(
       expect.objectContaining({ code: "WEB_ABORTED" }),
     );
+  });
+
+  it("degrades gracefully to zhihu_search results when global_search top-up fails", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("zhihu_search")) {
+        return jsonResponse({
+          Data: { Items: [item({ Url: "https://zhihu.test/1", Title: "InSite" })] },
+        });
+      }
+      return new Response("upstream error", { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await new ZhihuSearchProvider(options).search({ query: "q" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.sources).toEqual([
+      { url: "https://zhihu.test/1", title: "InSite", snippet: "body text" },
+    ]);
+  });
+
+  it("rethrows WEB_ABORTED when global_search top-up is aborted", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("zhihu_search")) {
+        return jsonResponse({
+          Data: { Items: [item({ Url: "https://zhihu.test/1", Title: "InSite" })] },
+        });
+      }
+      controller.abort("cancelled during top-up");
+      throw "cancelled during top-up";
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      new ZhihuSearchProvider(options).search({ query: "q" }, controller.signal),
+    ).rejects.toThrow(expect.objectContaining({ code: "WEB_ABORTED" }));
+  });
+
+  it("maps TimeoutError to WEB_ABORTED", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new DOMException("timed out", "TimeoutError"))),
+    );
+    await expect(new ZhihuSearchProvider(options).search({ query: "q" })).rejects.toThrow(
+      expect.objectContaining({ code: "WEB_ABORTED" }),
+    );
+  });
+
+  it("throttles requests via minIntervalMs and retries 429 honoring Retry-After", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const callTimes: number[] = [];
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => {
+        callTimes.push(Date.now());
+        return new Response("", { status: 429, headers: { "retry-after": "1" } });
+      })
+      .mockImplementationOnce(async () => {
+        callTimes.push(Date.now());
+        return jsonResponse({ Data: { Items: [item({ Url: "https://a.test", Title: "A" })] } });
+      })
+      .mockImplementationOnce(async () => {
+        callTimes.push(Date.now());
+        return jsonResponse({ Data: { Items: [item({ Url: "https://b.test", Title: "B" })] } });
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const provider = new ZhihuSearchProvider({
+      ...options,
+      minIntervalMs: 500,
+      maxRetries: 1,
+    });
+    const pending = provider.search({ query: "q" });
+
+    // Wait for Retry-After (1000ms) -> retry succeeds -> global_search waits 500ms.
+    await vi.advanceTimersByTimeAsync(999);
+    expect(callTimes).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(callTimes).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(500);
+    const result = await pending;
+    expect(callTimes).toHaveLength(3);
+    expect(callTimes[2]! - callTimes[1]!).toBe(500);
+    expect(result.sources.map((source) => source.url)).toEqual([
+      "https://a.test",
+      "https://b.test",
+    ]);
   });
 });
 

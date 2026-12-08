@@ -15,6 +15,17 @@ import type {
   WebSearchSource,
 } from "@deepseek-ai/dsh-web";
 import type { BraveError, BraveSearchResponse, BraveSearchResult } from "./types.ts";
+import {
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  createRateLimiter,
+  fetchWithRetry,
+  isAbortError,
+  isNonNegativeInteger,
+  isPositiveInteger,
+  trimTrailingSlash,
+} from "../shared.ts";
+import type { RateLimiter } from "../shared.ts";
 
 /** Stable id this provider registers under. */
 export const BRAVE_PROVIDER_ID = "brave";
@@ -25,6 +36,12 @@ export const BRAVE_DEFAULT_BASE_URL = "https://api.search.brave.com";
 /** Default result count sent as `count` when a request carries no `maxResults`. */
 export const BRAVE_DEFAULT_COUNT = 10;
 
+/** Maximum `count` accepted by Brave Search API (larger values fail with HTTP 422). */
+export const BRAVE_MAX_COUNT = 20;
+
+/** Default minimum interval between Brave requests, in milliseconds (free tier: 1 req/s). */
+export const BRAVE_MIN_INTERVAL_MS = 1100;
+
 /** Attribution header sent on every request. Bump with the package version. */
 const USER_AGENT = "deepseek-harness/0.0.1";
 
@@ -34,8 +51,14 @@ export interface BraveSearchProviderOptions {
   apiKey: string;
   /** Endpoint base; `/res/v1/web/search` is appended. */
   baseURL: string;
-  /** Default result count sent as `count`; a request's `maxResults` wins. */
+  /** Default result count sent as `count`; a request's `maxResults` wins (clamped to `[1, 20]`). */
   count: number;
+  /** Minimum interval between Brave requests, in milliseconds (0 disables). Defaults to 1100. */
+  minIntervalMs?: number;
+  /** Maximum retries on HTTP 429/503 responses (0 disables). Defaults to 2. */
+  maxRetries?: number;
+  /** Base exponential backoff delay (ms) for retries without `Retry-After`. */
+  retryBaseDelayMs?: number;
 }
 
 /**
@@ -86,34 +109,56 @@ export function mapBraveResponse(response: BraveSearchResponse): WebSearchResult
 export class BraveSearchProvider implements WebSearchProvider {
   readonly id = BRAVE_PROVIDER_ID;
 
-  constructor(private readonly options: BraveSearchProviderOptions) {}
+  private readonly minIntervalMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly limiter: RateLimiter;
+
+  constructor(private readonly options: BraveSearchProviderOptions) {
+    this.minIntervalMs = options.minIntervalMs ?? BRAVE_MIN_INTERVAL_MS;
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+    this.limiter = createRateLimiter(this.minIntervalMs);
+  }
 
   available(): boolean {
     return (
       this.options.apiKey.length > 0 &&
       isValidBaseUrl(this.options.baseURL) &&
-      isPositiveInteger(this.options.count)
+      isPositiveInteger(this.options.count) &&
+      isNonNegativeInteger(this.minIntervalMs) &&
+      isNonNegativeInteger(this.maxRetries)
     );
   }
 
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
-    // A per-request bound wins over the configured default; `count` is always sent.
-    const count = request.maxResults ?? this.options.count;
-    const url = `${this.options.baseURL}/res/v1/web/search?q=${encodeURIComponent(request.query)}&count=${count}`;
+    // A per-request bound wins over the configured default; Brave rejects count > 20 with 422.
+    const rawCount = request.maxResults ?? this.options.count;
+    const count = Math.min(BRAVE_MAX_COUNT, Math.max(1, Math.trunc(rawCount)));
+    const baseURL = trimTrailingSlash(this.options.baseURL);
+    const url = `${baseURL}/res/v1/web/search?q=${encodeURIComponent(request.query)}&count=${count}`;
     let response: Response;
     try {
-      response = await fetch(url, {
-        method: "GET",
-        redirect: "error",
-        headers: {
-          "x-subscription-token": this.options.apiKey,
-          accept: "application/json",
-          "user-agent": USER_AGENT,
+      response = await fetchWithRetry(
+        url,
+        {
+          method: "GET",
+          redirect: "error",
+          headers: {
+            "x-subscription-token": this.options.apiKey,
+            accept: "application/json",
+            "user-agent": USER_AGENT,
+          },
         },
-        ...(signal !== undefined ? { signal } : {}),
-      });
+        {
+          limiter: this.limiter,
+          maxRetries: this.maxRetries,
+          retryBaseDelayMs: this.retryBaseDelayMs,
+          signal,
+        },
+      );
     } catch (error: unknown) {
-      if (isAbortError(error))
+      if (isAbortError(error, signal))
         throw new WebError("Brave search aborted", "WEB_ABORTED", { cause: error });
       throw new WebError(`Brave search request failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
         cause: error,
@@ -131,7 +176,7 @@ export class BraveSearchProvider implements WebSearchProvider {
         // An abort fired mid-body must surface as WEB_ABORTED, not be swallowed
         // into a generic HTTP-error message — cancellation is not a provider
         // error (the seam's cancellation contract).
-        if (isAbortError(error))
+        if (isAbortError(error, signal))
           throw new WebError("Brave search aborted", "WEB_ABORTED", { cause: error });
         // Otherwise: the HTTP status is already captured in `message` above; a
         // malformed/non-JSON error body (normal for gateway 5xx/429s) can only
@@ -144,7 +189,7 @@ export class BraveSearchProvider implements WebSearchProvider {
       const payload = (await response.json()) as BraveSearchResponse;
       return mapBraveResponse(payload);
     } catch (error: unknown) {
-      if (isAbortError(error))
+      if (isAbortError(error, signal))
         throw new WebError("Brave search aborted", "WEB_ABORTED", { cause: error });
       throw new WebError(
         `Brave returned an unprocessable response body: ${String(error)}`,
@@ -158,14 +203,4 @@ export class BraveSearchProvider implements WebSearchProvider {
 /** True when `baseURL` parses as an absolute URL (a cheap local config check). */
 function isValidBaseUrl(baseURL: string): boolean {
   return URL.canParse(baseURL);
-}
-
-/** True for a request limit that can be sent to Brave (a positive whole number). */
-function isPositiveInteger(value: number): boolean {
-  return Number.isInteger(value) && value > 0;
-}
-
-/** True for a fetch/`AbortSignal` abort, surfaced as `WEB_ABORTED`. */
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }

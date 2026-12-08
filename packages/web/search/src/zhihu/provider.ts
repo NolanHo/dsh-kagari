@@ -18,6 +18,18 @@ import type {
   WebSearchSource,
 } from "@deepseek-ai/dsh-web";
 import type { ZhihuSearchItem, ZhihuSearchResponse } from "./types.ts";
+import {
+  DEFAULT_MAX_RETRIES,
+  DEFAULT_RETRY_BASE_DELAY_MS,
+  createRateLimiter,
+  fetchWithRetry,
+  isAbortError,
+  isNonNegativeInteger,
+  isPositiveInteger,
+  isWebAbort,
+  trimTrailingSlash,
+} from "../shared.ts";
+import type { RateLimiter } from "../shared.ts";
 
 /** Stable id this provider registers under. */
 export const ZHIHU_PROVIDER_ID = "zhihu";
@@ -27,6 +39,9 @@ export const ZHIHU_DEFAULT_BASE_URL = "https://developer.zhihu.com";
 
 /** Default per-backend result count when the plugin config omits `count`. */
 export const ZHIHU_DEFAULT_COUNT = 5;
+
+/** Default minimum interval between Zhihu requests, in milliseconds (0 disables). */
+export const ZHIHU_MIN_INTERVAL_MS = 500;
 
 /** Maximum `snippet` length; longer `ContentText` is truncated with an ellipsis. */
 const ZHIHU_SUMMARY_LENGTH = 200;
@@ -45,6 +60,12 @@ export interface ZhihuSearchProviderOptions {
   baseURL: string;
   /** Per-backend result count, also the fallback bound when a request omits `maxResults`. */
   count: number;
+  /** Minimum interval between Zhihu requests, in milliseconds (0 disables). Defaults to 500. */
+  minIntervalMs?: number;
+  /** Maximum retries on HTTP 429/503 responses (0 disables). Defaults to 2. */
+  maxRetries?: number;
+  /** Base exponential backoff delay (ms) for retries without `Retry-After`. */
+  retryBaseDelayMs?: number;
 }
 
 /**
@@ -81,13 +102,25 @@ function summarize(text: string | null | undefined): string {
 export class ZhihuSearchProvider implements WebSearchProvider {
   readonly id = ZHIHU_PROVIDER_ID;
 
-  constructor(private readonly options: ZhihuSearchProviderOptions) {}
+  private readonly minIntervalMs: number;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly limiter: RateLimiter;
+
+  constructor(private readonly options: ZhihuSearchProviderOptions) {
+    this.minIntervalMs = options.minIntervalMs ?? ZHIHU_MIN_INTERVAL_MS;
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+    this.limiter = createRateLimiter(this.minIntervalMs);
+  }
 
   available(): boolean {
     return (
       this.options.apiKey.length > 0 &&
       URL.canParse(this.options.baseURL) &&
-      isPositiveInteger(this.options.count)
+      isPositiveInteger(this.options.count) &&
+      isNonNegativeInteger(this.minIntervalMs) &&
+      isNonNegativeInteger(this.maxRetries)
     );
   }
 
@@ -96,14 +129,20 @@ export class ZhihuSearchProvider implements WebSearchProvider {
     const inSite = await this.fetchBackend("zhihu_search", request.query, count, signal);
     let items = inSite;
     if (inSite.length < count) {
-      const globalItems = await this.fetchBackend("global_search", request.query, count, signal);
-      const seen = new Set<string>();
-      items = [...inSite, ...globalItems].filter((item) => {
-        const url = item.Url?.trim() ?? "";
-        if (url.length === 0 || seen.has(url)) return false;
-        seen.add(url);
-        return true;
-      });
+      try {
+        const globalItems = await this.fetchBackend("global_search", request.query, count, signal);
+        const seen = new Set<string>();
+        items = [...inSite, ...globalItems].filter((item) => {
+          const url = item.Url?.trim() ?? "";
+          if (url.length === 0 || seen.has(url)) return false;
+          seen.add(url);
+          return true;
+        });
+      } catch (error: unknown) {
+        if (isWebAbort(error, signal)) throw error;
+        // Degrade gracefully to the already-fetched in-site `zhihu_search` results
+        // when the optional `global_search` top-up fails.
+      }
     }
     // No local truncation: the seam enforces `maxResults` and sets `truncated`,
     // so an over-cap merged list surfaces the refine-the-query hint to the model.
@@ -128,18 +167,26 @@ export class ZhihuSearchProvider implements WebSearchProvider {
     url.searchParams.set("Offset", "0");
     let response: Response;
     try {
-      response = await fetch(url.toString(), {
-        redirect: "error",
-        headers: {
-          authorization: `Bearer ${this.options.apiKey}`,
-          "x-request-timestamp": String(Math.floor(Date.now() / 1000)),
-          accept: "application/json",
-          "user-agent": USER_AGENT,
+      response = await fetchWithRetry(
+        url.toString(),
+        {
+          redirect: "error",
+          headers: {
+            authorization: `Bearer ${this.options.apiKey}`,
+            "x-request-timestamp": String(Math.floor(Date.now() / 1000)),
+            accept: "application/json",
+            "user-agent": USER_AGENT,
+          },
         },
-        ...(signal !== undefined ? { signal } : {}),
-      });
+        {
+          limiter: this.limiter,
+          maxRetries: this.maxRetries,
+          retryBaseDelayMs: this.retryBaseDelayMs,
+          signal,
+        },
+      );
     } catch (error: unknown) {
-      if (isAbortError(error))
+      if (isAbortError(error, signal))
         throw new WebError("Zhihu search aborted", "WEB_ABORTED", { cause: error });
       throw new WebError(`Zhihu search request failed: ${String(error)}`, "WEB_PROVIDER_ERROR", {
         cause: error,
@@ -152,7 +199,7 @@ export class ZhihuSearchProvider implements WebSearchProvider {
       const payload = (await response.json()) as ZhihuSearchResponse;
       return payload.Data?.Items ?? [];
     } catch (error: unknown) {
-      if (isAbortError(error))
+      if (isAbortError(error, signal))
         throw new WebError("Zhihu search aborted", "WEB_ABORTED", { cause: error });
       throw new WebError(
         `Zhihu returned an unprocessable response body: ${String(error)}`,
@@ -178,19 +225,4 @@ function zhihuHttpError(status: number): WebError {
     );
   }
   return new WebError(`Zhihu API error (HTTP ${status})`, "WEB_PROVIDER_ERROR");
-}
-
-/** Strip trailing slashes so the endpoint path is joined without a double slash. */
-function trimTrailingSlash(baseURL: string): string {
-  return baseURL.replace(/\/+$/, "");
-}
-
-/** True for a request limit that can be sent to Zhihu (a positive whole number). */
-function isPositiveInteger(value: number): boolean {
-  return Number.isInteger(value) && value > 0;
-}
-
-/** True for a fetch/`AbortSignal` abort, surfaced as `WEB_ABORTED`. */
-function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
 }
