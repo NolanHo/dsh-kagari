@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /**
  * Workspace test runner: runs kagari's `node:test` suite and a single shared
- * Vitest workspace process covering all 12 TypeScript packages concurrently.
+ * Vitest workspace process covering every TypeScript package in
+ * `vitest.config.mjs` concurrently.
  *
- * Avoids 12 separate Vitest cold boots while keeping every package's own
- * `vitest.config.ts` and `pnpm --filter <pkg> test` intact.
+ * Avoids separate per-package Vitest cold boots while keeping every package's
+ * own `vitest.config.ts` and `pnpm --filter <pkg> test` intact.
  */
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";

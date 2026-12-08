@@ -1,6 +1,0 @@
-# Retired 2026-11-20: there is no cordis runner profile any more.
-#
-# The controller is `dsh-shellout-runner`, started by a process manager; see
-# examples/dsh-runner.supervisor.conf and docs/execution-plane.md. This empty
-# patch remains only so existing references resolve to a valid patch list.
-[]

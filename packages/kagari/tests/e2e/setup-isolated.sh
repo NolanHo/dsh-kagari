@@ -75,6 +75,7 @@ JS2
       -e "s#/root/\.dsh/session-index\.next\.sqlite#$HOME_DIR/session-index.next.sqlite#g" \
       -e "s#/root/\.dsh/storages/session_projcache/sessions#$HOME_DIR/storages/session_projcache/sessions#g" \
       -e "s#/root/\.dsh/shellout/control\.sock#$ROOT/shellout/control.sock#g" \
+      -e "s#/root/\.dsh/mnemon#$HOME_DIR/mnemon#g" \
       "$SRC_PROFILE/cordis.patch.yml" >"$PROFILE/cordis.patch.yml"
   # Comments may still name the production home; only real values must not.
   if grep -n '/root/\.dsh' "$PROFILE/cordis.patch.yml" | grep -v ':[[:space:]]*#'; then
@@ -92,12 +93,6 @@ JS2
 # Search backends: brave stays the default provider, fetch stays http. The three
 # external search providers (academic/brave/zhihu) arrive through the profile's
 # dsh-web-search bundle.
-# The hub's GitHub poller runs every five minutes by default; a case cannot wait
-# that long, so the isolated home polls every five seconds. Read-only either way.
-- id: hub-github
-  config:
-    pollSeconds: 5
-
 - id: web
   config:
     searchProvider: brave
@@ -209,7 +204,9 @@ cmd_up() {
   # package, so a checkout carries its own personas: no sibling repository and no
   # `KAGARI_ROLES_ROOT` pin. A fixture that resolves the package elsewhere still
   # fails loudly (`agent-preset/invalid`), so say which tree the run used.
-  local src_pkg="${DSH_E2E_KAGARI:-${DSH_SRC_KAGARI:-/data/user/nolanho/code/dsh-kagari/packages/kagari}}"
+  local script_pkg
+  script_pkg="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  local src_pkg="${DSH_E2E_KAGARI:-${DSH_SRC_KAGARI:-$script_pkg}}"
   local roles_root
   roles_root="$(realpath -m "$src_pkg/presets/kagari/roles")"
   [ -d "$roles_root" ] || die "resolved roles root is not a package roles tree: $roles_root"

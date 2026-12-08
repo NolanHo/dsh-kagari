@@ -15,7 +15,7 @@
  *
  * @module dsh-hub/session
  */
-import type { Context } from "cordis";
+import type { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
 import {
   DEFAULT_POLICY,

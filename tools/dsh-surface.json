@@ -105,7 +105,6 @@
     "sessionController",
     "sessionPersistence",
     "sessionProjections",
-    "sessionQuery",
     "sessionSkillCatalog",
     "sessionTitle",
     "sessions",
@@ -147,6 +146,5 @@
     "tools/pre-execute",
     "tools/result",
     "webserver/index-inject"
-  ],
-  "clientEntries": {}
+  ]
 }

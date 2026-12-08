@@ -102,7 +102,7 @@ const host: UserConfig = {
   dts: false,
   sourcemap: true,
   clean: false,
-  external: [/^node:/, "cordis", /^@deepseek-ai\//],
+  external: [/^node:/, /^@deepseek-ai\//],
   define,
   outputOptions: {
     entryFileNames: "index.js",

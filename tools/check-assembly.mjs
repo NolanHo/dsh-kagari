@@ -216,12 +216,6 @@ for (const file of walk(join(ROOT, "packages"), (path) => {
   }
 }
 
-// A client entry registers exactly one factory; two registrations throw at load.
-for (const [file, count] of Object.entries(surface.clientEntries)) {
-  if (count !== 1)
-    problems.push(`${file}: ${count} __ModuleLoader__.load registrations; expected 1`);
-}
-
 for (const { dir, manifest } of clientPackages) {
   if (manifest.dsh.client.platform !== "web") {
     problems.push(
@@ -248,5 +242,5 @@ if (problems.length > 0) {
 }
 console.log(
   `assembly: ${Object.keys(expected).length} recorded compositions, ` +
-    `${Object.keys(surface.clientEntries).length} client entries`,
+    `${clientPackages.length} client packages`,
 );

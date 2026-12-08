@@ -13,6 +13,7 @@ set -eu
 
 ROOT="${DSH_E2E_ROOT:-/tmp/dsh-e2e}"
 HERE=$(cd "$(dirname "$0")" && pwd)
+REPO_ROOT=$(cd "$HERE/../../../.." && pwd)
 export DSH_E2E_ROOT="$ROOT"
 
 echo "== stop a previous round"
@@ -23,9 +24,9 @@ echo "== fixture bundle"
 
 echo "== isolated shellout controller"
 mkdir -p "$ROOT/shellout/bin" "$ROOT/shellout/state"
-cp "${DSH_RUNNER_SUP:-/data/user/nolanho/code/dsh-kagari/packages/shellout/runner-rs/target/release/dsh-runner-sup}" \
+cp "${DSH_RUNNER_SUP:-$REPO_ROOT/packages/shellout/runner-rs/target/release/dsh-runner-sup}" \
   "$ROOT/shellout/bin/sup"
-"${DSH_SHELLOUT_RUNNER:-/data/user/nolanho/code/dsh-kagari/packages/shellout/runner-rs/target/release/dsh-shellout-runner}" \
+"${DSH_SHELLOUT_RUNNER:-$REPO_ROOT/packages/shellout/runner-rs/target/release/dsh-shellout-runner}" \
   --socket "$ROOT/shellout/control.sock" \
   --history "$ROOT/shellout/history.sqlite" \
   --state "$ROOT/shellout/state" \

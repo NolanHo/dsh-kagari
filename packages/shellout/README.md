@@ -54,7 +54,7 @@ The `shell` tool sends no environment for a remote host unless the host entry co
 2. Keep `bash` on the harness-native executor in the host profile, and point the host profile at the controller for the `shell` tool: [examples/host-profile.cordis.patch.yml](examples/host-profile.cordis.patch.yml). The shellout plugin no longer registers `ctx.shell`.
 3. Restart the host once.
 
-[examples/runner-profile.cordis.patch.yml](examples/runner-profile.cordis.patch.yml) is retired: a cordis runner profile is no longer an execution-plane service. The controller is a binary started by a process manager.
+The legacy cordis runner profile is retired: a cordis runner profile is no longer an execution-plane service. The controller is a binary started by a process manager.
 
 ## Verify
 

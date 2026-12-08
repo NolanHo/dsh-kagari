@@ -46,13 +46,7 @@
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
-    "cordis": "^4.0.0-rc.7"
-  },
-  "peerDependenciesMeta": {
-    "cordis": {
-      "optional": true
-    }
+    "@deepseek-ai/cordis": "^4.0.1"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.2.3",

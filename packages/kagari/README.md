@@ -90,7 +90,7 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 flowchart TB
     B["bundle<br/>kagari · better-compact engine · better-goal"] --> R["agent preset：kagari"]
     R --> O["官方行<br/>文件 · 执行 · jobs · skills · plan · 压缩"]
-    R --> K["kagari 插件<br/>调度 · 准入 · 观测 · 等待 · 心跳 · 唤醒"]
+    R --> K["kagari 插件<br/>调度 · 准入 · 观测 · 等待 · 监护"]
     O --> S["子会话"]
     K --> S
     S --> I["internal<br/>native spawn / fork"]
@@ -109,7 +109,7 @@ flowchart TB
 | `interrupt_agent` | 中止当前回合并保留队列，会话仍可寻址                                                                                                                             |
 | `list_agents`     | 枚举子会话目录（含外部 AgentPort 子会话）并展示实时阶段；传入 `agent` 时返回自上次检查以来的只读增量进度摘要（文本/思考/工具增量、近期工具、状态注记与输出尾片） |
 
-子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`presets/kagari/plugins/`）。
+子会话的原文只有一条通道：结算 notice。`wait_agent` 只回答「谁结束了、结束得怎么样」，不复制、不重述，因此不存在重复清算。工具的全部参数与判定细节以运行时的工具描述为准（`src/plugins/`）。
 
 ## 宪法层
 
@@ -145,7 +145,7 @@ preset 注入唯一一条政策与调度纪律 section（`kagari:constitution`�
 
 等待姿态只有一个开关：`delegation.waitByDefault`。它只改建议措辞，不改机制——`subagent` 仍立即返回，`wait_agent` 仍是显式调用。
 
-长等待工具在 Web 里显示 elapsed：`wait_agent` 由 KAGARI client toolview 渲染为标准工具行（前置图标，结果在行内展开），`job_output` 保留 Host 卡片并由 DOM timer 注入；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
+长等待工具在 Web 里显示 elapsed：`wait_agent` 与 `job_output` 都保留 Host 的结构化 `DetailsRow` 卡片，由 DOM timer 装饰器（`src/client/job-timers.ts`）在运行中行头注入实时耗时；有显式 timeout 时显示 `elapsed / limit`，没有时只显示 elapsed，注入失败时保留原卡片并输出 `console.warn`。
 
 Composer 的键盘统一走一条发送策略：Enter 只换行，Cmd/Ctrl+Enter 发送；两者不再分别对应 steer 和 follow，发送按钮与 Cmd/Ctrl+Enter 走同一条默认 follow（排队）路径。需要 steer 时在排队消息行上手动点插话发送。移动端的 GoalBar 收起时只保留阶段、轮次和动作，目标正文通过现有 chevron 展开，不再把操作挤到第二行。
 
@@ -179,15 +179,15 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 角色正文
 
-`presets/kagari/roles/<role>/PERSONA.md` 是 8 个角色的正文（researcher / scout / tdd-tester / implementer / reviewer / code-quality-reviewer / lark / roundtable），`agent.cordis.yml` 的 `rolesRoot: roles` 指向它；`consult` 的 prompt 内联在组件里。正文随包发布，不依赖外部兄弟仓库。
+`presets/kagari/roles/<role>/PERSONA.md` 是 8 个角色的正文（researcher / scout / tdd-tester / implementer / reviewer / code-quality-reviewer / roundtable / coordinator），`agent.cordis.yml` 的 `rolesRoot: roles` 指向它；`consult` 的 prompt 内联在组件里。正文随包发布，不依赖外部兄弟仓库。
 
-- 目录源：`source: <role>` 由 `roles.js` 解析成该目录下的 `PERSONA.md`；`KAGARI_ROLES_ROOT` 仍可整体改指（fork 用），语义不变。
-- 来源与哈希见 [`presets/kagari/roles/README.md`](presets/kagari/roles/README.md)；frontmatter 已剥掉（`roles.js` 运行时本来也会剥），从搬入本包起正文由本仓库维护，分叉是预期的。
+- 目录源：`source: <role>` 由 `src/plugins/spawn/roles.ts` 解析成该目录下的 `PERSONA.md`；`KAGARI_ROLES_ROOT` 仍可整体改指（fork 用），语义不变。
+- 来源与哈希见 [`presets/kagari/roles/README.md`](presets/kagari/roles/README.md)；frontmatter 已剥掉（`roles.ts` 运行时本来也会剥），从搬入本包起正文由本仓库维护，分叉是预期的。
 - `tests/preset.test.mjs` 守住四件事：9 个角色可加载、目录源就是包内文件、渲染出的 prompt 与文件逐字一致、正文不出现兄弟仓库名。
 
 ### 渐进式发现（按需技能）
 
-会话目录是每轮常驻的成本面，所以专门领域的技能可以留在目录外：**由文件系统 provider 提供的**技能在 `SKILL.md` 里写 `disable-model-invocation: true`，目录与 `skill` 工具两侧一起消失，正文改为「读文件」。看不见不等于不存在，补这一环的是 `skill_index` 工具（`plugins/skill-index/`）：
+会话目录是每轮常驻的成本面，所以专门领域的技能可以留在目录外：**由文件系统 provider 提供的**技能在 `SKILL.md` 里写 `disable-model-invocation: true`，目录与 `skill` 工具两侧一起消失，正文改为「读文件」。看不见不等于不存在，补这一环的是 `skill_index` 工具（`src/plugins/skill-index/`）：
 
 - 从 `ctx.skills.snapshot()` 现读，**不生成任何索引文件**，因此不会与部署漂移；
 - 每条带 `state`：`resident`（有目录行，用 `skill` 工具加载）或 `on-demand`（无目录行，`read` 它给的 `path`）；
@@ -221,8 +221,8 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 - 调用方给 `provider` + `model`（缺省落到默认路由），role 只提供 persona 与派发默认值。没有别名表：provider 是宿主自己的名字（`magpie`、`magpie-claude`、`agentport:codex`…），model 是该 provider 接受的产品模型 id；`subagent` 回报实际跑的三元组。
 - 角色把 prompt 渲染成 `user` / `system` / `appendSystem` 三种通道。内置角色与模型别名都在 `presets/kagari/agent.cordis.yml`，本页不复制它们。
-- 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色的渲染不变：它经 AgentPort 运行信封的 `systemPrompt` / `appendSystemPrompt` 传递，`channel: system` 对 external 仍被拒绝，因为外部子会话自己的 system prompt 不能被替换。
-- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`wait_agent` 与心跳都按会话事件时间折叠活动，所以 Codex 长时间思考不会被默认 300s 的停滞判定当成空闲（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
+- 通道按 provider 能力降级：native provider 没有请求的槽位时（`fork` 本身没有启动期 system/append 槽，旧 host 上的 provider 也可能不声明 `systemPrompt`/`appendSystemPrompt`），角色 prompt 合并进 user 消息，`subagent` 不因此失败。external 角色由 `src/plugins/spawn/external-payload.ts` 按 system 优先 / user 兜底组装：`system` 与 `appendSystem` 均经 AgentPort 运行信封的 `appendSystemPrompt` 送达（adapter 不支持或配置强制 `user` 时自动拼到 user 消息顶部），`user` 通道直接拼进 user 消息，不再拒绝 `channel: system` 或静默丢弃角色正文。
+- 长推理不算停滞：AgentPort external 子会话在回合进行中写节流的 `plugin:agentport/activity` 记录，`kagari-watchdog` 的三阶段停滞监护与 `list_agents` 都按会话事件时间折叠活动，所以 Codex 长时间思考不会被流式停滞判定当成冻结（也就不会被上层误中断）。记录字段与节流规则见 [hardening spec](../../.specs/agentport-hardening/spec.md)，AgentPort 侧见其 [README](../agentport/README.md#activity-records)。
 - 复杂或高风险变更不接受单模型批准：两塔并行、互不通气，收集后取并集与最严格结论；分歧本身是一条 finding。
 
 ## 安装
@@ -230,9 +230,9 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.5 <0.2.3`（测试基线 `0.2.2-rc.5`）。包本身 `private: true`，尚未发布 npm。
 
 ```sh
-# 根 workspace 安装会同时构建 AgentPort 的 lib/（lib/ 不入库）
+# 构建 workspace（dsh-kagari 与 dsh-agentport 等 TypeScript 包均编译到 lib/，lib/ 不入库）
 pnpm install
-pnpm --filter dsh-agentport build
+pnpm build
 
 # external 角色：链接本仓库里的子包；只用 internal 角色可跳过
 dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'
@@ -272,23 +272,20 @@ bash packages/kagari/scripts/setup-runtime.sh --verify
         python: /opt/venv/bin/python
 ```
 
-## 类型检查（渐进式）
+## 构建与类型检查
 
-本包是纯 JS 的 preset bundle，不编译、不发 npm，插件直接从 `presets/kagari/plugins/**` 加载。因此类型检查走 **JSDoc + `checkJs`**，不加构建步骤、不改加载路径：
+本包是 TypeScript 包：源码全部位于 `src/`（preset 注册、位于 `src/plugins/` 的 preset 本地插件以及位于 `src/client/` 的浏览器端入口），经 `tsc -p tsconfig.build.json` 编译到 `lib/` 并由 `tsdown` 打包浏览器客户端入口；`presets/kagari/agent.cordis.yml` 中的 `./plugins/...` 在 `src/preset.ts` 加载时解析到构建后的 `lib/` 产物。
 
 ```sh
-pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
+pnpm --filter dsh-kagari build       # 编译 src/ 到 lib/ 并打包客户端入口
+pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --noEmit
 ```
 
-`tsconfig.json` 的 `include` 已覆盖 `presets/kagari/plugins/lib/*.js` 全部 14 个共享 helper（`activity.js`、`brief.js`、`child-log.js`、`child-progress.js`、`delegation.js`、`duration.js`、`name.js`、`pty-runs.js`、`review-children.js`、`sections.js`、`state.js`、`subagents.js`、`tier.js`、`turn-wait-state.js`），新增的 `plugins/lib/*.js` 会自动纳入严格 `checkJs` 检查。
-
-插件本体（`plugins/*/index.js`）尚未纳入：它们依赖宿主注入的 `ctx`，需要先有一份宿主服务的窄接口描述，否则一半字段是 `any`，检查等于没做。
-
-`type: "module"` + `NodeNext`，`strict: true`，`noEmit: true`。`lib` 只列 `ES2022`、`types` 为空：preset 跑在宿主注入的全局对象上，不引用 Node 类型；需要 `AbortSignal` 之类时用结构化 `@typedef` 描述形状，而不是引入 `@types/node`。
+`tsconfig.json` 覆盖 `src/**/*.ts` 与 `src/**/*.tsx`，采用 `module: "NodeNext"`、`strict: true`、`noEmit: true`，`src/types/dsh.ts` 提供宿主注入服务的窄接口类型。
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit`/`jobWaitSeconds` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-watchdog` 只挂一个进程级的 job 循环（不随每个 Agent 复制），`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 profile 的 `dsh-better-compact` 行上），并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML …
+配置的落点是 `presets/kagari/agent.cordis.yml`（包括 `kagari-watchdog` 的 `job` 与 `stalled` 三阶段监护策略）；goal 域的那个行是例外——它自带设置页，`roundLimitMode`/`roundLimit`/`jobWaitSeconds` 可在页面上热改，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 `dsh-better-compact` 行上），配置 `spill-policy` 与 `agent-team`，并关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`）。**轮次策略改在这一行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 仍要重启 DSH。
 
 ## 依赖方向
 
@@ -306,7 +303,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 - **既有 goal 的轮次上限会被压到 1024**：`roundLimitMode: fixed` 下每次准入都解析成 1024，原生时代显式设过更高 cap 的 goal 会被对齐到 1024；已跑过 1024 轮的 goal 因此既不会再续跑也无法 `resume`。要保留旧 cap，把该行换成 `roundLimitMode: agent`。
 - **模型侧没有 `blocked`**：better-goal 的 enhanced 实现只暴露 `get/set/pause/complete/resume`；`pause` 必须先通过 internal review，带原因的阻塞由人类 `/goal fail <reason>` 写入。
 - **不要同时显式安装 `dsh-better-dsh`**：两套 patch 会声明同一批行 id，哪个 config 生效取决于加载顺序（该项目文档称 0.2.2-rc.1 会拒绝对同一 id 写配置）；只保留 kagari 这一个入口。
-- **native 子会话没有 `appendSystem` 槽时会降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色保留独立通道，但 `channel: system` 仍被拒绝。
+- **native / external 通道降级**：native provider 不声明请求的 system/append 槽（`fork` 总是如此）时，角色 prompt 合并进 user 消息；external 角色由 `src/plugins/spawn/external-payload.ts` 优先通过 `appendSystemPrompt` 送达（含 `channel: system` 与 `appendSystem`），adapter 不支持或配置强制 `user` 时自动降级到 user 消息顶部。
 - **`held` 在旧 host 上回退为 deny**：没有 held 决策或 held job 能力的宿主退回旧行为。
 - **目录 / retention / 并发 cursor 预算**：上游没有 kagari 需要的一等公民面。
 
@@ -314,8 +311,8 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 只写实际跑过的命令与观察到的状态。
 
-- 根 `pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（13/13 包，含 `plugins/lib/*.js` 14/14 严格 `checkJs`）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check`、`node tools/check-repo.mjs`（7/7 门禁）与 `node tools/harness-doctor.mjs`（6 ok）在 `main` 上全部通过（2026-12-03）；CI 全量跑在自建 `infra-ci` runner 池（PR 墙钟 ~35s）。
-- 隔离实例（独立 `DSH_HOME=/tmp/dsh-s1-audit/home`、端口 3191，已按 PID 停止并清理）：零插件加载错误与 `skippedBundles`、`GET / -> 200`、真实 Chrome `client-bundles` E2E 6/6 检查通过、实时 `request/header` 挂载 42 个工具并组装 `kagari:constitution` 与 `kagari:discipline`（31,674 chars）。
+- 根 `pnpm build`、`pnpm test`（单一共享 Vitest 进程 + 并行 `node:test`）、`pnpm typecheck`（全部工作区包，含 `dsh-kagari` 严格 TypeScript）、`pnpm lint`（`oxlint --deny-warnings .`，0 warning）、`pnpm fmt:check` 与 `pnpm check:repo`（7/7 门禁）在本地分支全部通过；CI 全量跑在自建 `infra-ci` runner 池。
+- 调度宪法已合并为单一常驻段 `kagari:constitution`（原 `kagari:discipline` 已并入并移除），由 `tests/constitution.test.mjs` 与 `tests/preset.test.mjs` 守住。
 - 本机 `web` profile 把 kagari 选为默认预设，`dsh-agentport` 排在 `dsh-kagari` 之前。
 
 **未验证**：生产 profile 重启后的表现（等待 owner 授权重启）、需要可达上游 LLM 网关的 live 模型回合 E2E（隔离环境中 `magpie` 网关超时）、其它机器与其它 DSH 版本。
@@ -324,12 +321,12 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json
 
 ```sh
 pnpm install
+pnpm build
 pnpm test
-pnpm --filter dsh-agentport test
-pnpm --filter dsh-agentport typecheck
+pnpm typecheck
 ```
 
-代码在 `src/`（preset 注册与压缩后端）、`presets/kagari/`（组合与插件）与 `../agentport/`（external 子会话 provider，TypeScript，需 `pnpm --filter dsh-agentport build`）；`client.js` 是 package 的 `dsh.client` 浏览器入口，负责长等待计时；历史残余收口规格已归档至 [20261020-kagari-residual-spec.md](../../.agents/archive/20261020-kagari-residual-spec.md)。
+代码在 `src/`（preset 注册、`src/plugins/` 本地插件与 `src/client/` 浏览器入口，经 `pnpm --filter dsh-kagari build` 输出到 `lib/`）、`presets/kagari/`（YAML 组合、随包角色正文与随包技能）与 `../agentport/`（external 子会话 provider，TypeScript）；`src/client/index.tsx` 打包为 `dsh.client` 浏览器入口，负责长等待计时、composer 快捷键与外部子会话导航；历史残余收口规格已归档至 [20261020-kagari-residual-spec.md](../../.agents/archive/20261020-kagari-residual-spec.md)。
 
 ## 许可与致谢
 

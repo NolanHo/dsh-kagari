@@ -120,7 +120,6 @@ YML
   for bundle in ${DSH_HUB_BUNDLES:-dsh-hub}; do
     case "$bundle" in
       dsh-hub) package_dir="$REPO_HOME/packages/hub/host" ;;
-      dsh-hub-github) package_dir="$REPO_HOME/packages/hub/github" ;;
       *) package_dir="$REPO_HOME/packages/${bundle#dsh-}" ;;
     esac
     [ -f "$package_dir/package.json" ] || continue
