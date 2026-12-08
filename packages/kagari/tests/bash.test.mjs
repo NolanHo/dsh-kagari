@@ -276,6 +276,27 @@ test("a deadline during preparation reports a timed-out foreground", async () =>
   assert.equal(out.stdout.text, "");
 });
 
+test("surfaces the real shell.execute startup error instead of TypeError on undefined proc", async () => {
+  const job = jobs({ wait: async () => ({ status: "failed", detail: "ENOENT: bad workdir" }) });
+  const tools = new Map();
+  apply({
+    tools: { register: (definition) => tools.set(definition.name, definition) },
+    workingDirectory: { ensure: async () => "/work" },
+    shellEnv: { collect: () => ({}) },
+    jobs: job,
+    shell: {
+      resolve: (request) => ({ ...request, workdir: "/work", timeoutMs: 60_000 }),
+      execute: async () => {
+        throw new Error("ENOENT: bad workdir");
+      },
+    },
+  });
+  await assert.rejects(
+    tools.get("bash").execute({ command: "echo hi", description: "hi" }, exec()),
+    /bash: ENOENT: bad workdir/,
+  );
+});
+
 test("the job writes a progress line while it runs", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
   const job = jobs();

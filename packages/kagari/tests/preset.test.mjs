@@ -84,6 +84,7 @@ test("the bundle carries every role source and no deployment hardcoding", () => 
     .sort();
   assert.deepEqual(shipped, [
     "code-quality-reviewer",
+    "consult",
     "coordinator",
     "implementer",
     "researcher",

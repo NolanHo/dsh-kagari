@@ -225,7 +225,7 @@ test("a detach inside a remote invocation is left alone", async () => {
   const remote = [
     "ssh build-host 'nohup ./serve > /tmp/out.log 2>&1 &'",
     "kubectl exec pod-1 -- sh -c 'nohup ./serve > /tmp/out.log 2>&1 &'",
-    "python3 scripts/pai.py aliyun/cluster dlc job exec pod-1 --region ap-southeast-7 -- sh -c 'nohup setsid sh run.sh 1 > /tmp/cp.log 2>&1 & sleep 5; echo up'",
+    "srun --nodes=1 -- sh -c 'nohup setsid sh run.sh 1 > /tmp/cp.log 2>&1 & sleep 5; echo up'",
   ];
   const { handlers } = harness();
   for (const command of remote) {
@@ -334,7 +334,7 @@ test("falls back to deny when the host lacks the held decision", async () => {
 
 test("held jobs expire and settle killed", async () => {
   const h = harness({ heldTtlMs: 10 });
-  await h.handlers.get("tools/pre-execute")(execution("rm -r ./build"), async () => ({
+  await h.handlers.get("tools/pre-execute")(execution("rm -r ./important-data"), async () => ({
     kind: "allow",
   }));
   assert.deepEqual(await h.getHooks().done, { status: "killed", detail: "held-expired" });
@@ -550,7 +550,7 @@ test("held job_bypass preserves workdir and dispatches remote host via shelloutH
   const localDecision = await handlers.get("tools/pre-execute")(
     {
       name: "bash",
-      arguments: { command: "rm -rf build", workdir: "sub/pkg" },
+      arguments: { command: "rm -rf important-data", workdir: "sub/pkg" },
       agent,
       callId: "c-local",
       signal: new AbortController().signal,
@@ -562,7 +562,7 @@ test("held job_bypass preserves workdir and dispatches remote host via shelloutH
   await tools.get("job_bypass").execute(
     {
       job_id: "bash-held-1",
-      reason: "cleaning stale local subpackage build artifacts before rebuild",
+      reason: "cleaning stale local subpackage data directory before rebuild",
     },
     { agent },
   );
@@ -575,7 +575,7 @@ test("held job_bypass preserves workdir and dispatches remote host via shelloutH
   const remoteDecision = await handlers.get("tools/pre-execute")(
     {
       name: "bash",
-      arguments: { host: "gpu-01", workdir: "/tmp/exp", command: "rm -rf build" },
+      arguments: { host: "gpu-01", workdir: "/tmp/exp", command: "rm -rf important-data" },
       agent,
       callId: "c-remote",
       signal: new AbortController().signal,
@@ -588,7 +588,7 @@ test("held job_bypass preserves workdir and dispatches remote host via shelloutH
   await tools.get("job_bypass").execute(
     {
       job_id: "bash-held-2",
-      reason: "cleaning stale build directory on remote gpu-01 before fresh training run",
+      reason: "cleaning stale data directory on remote gpu-01 before fresh training run",
     },
     { agent },
   );
@@ -598,12 +598,30 @@ test("held job_bypass preserves workdir and dispatches remote host via shelloutH
   assert.equal(remoteStarts.length, 1);
   assert.equal(remoteStarts[0].host, "gpu-01");
   assert.equal(remoteStarts[0].payload.cwd, "/tmp/exp");
-  assert.equal(remoteStarts[0].payload.command, "rm -rf build");
+  assert.equal(remoteStarts[0].payload.command, "rm -rf important-data");
 });
 
-test("kagariAdmission.judge respects remoteHost option for detached-process exemption", () => {
+test("kagariAdmission.judge respects remoteHost option for detached-process and silent-wait exemptions", () => {
   const { getAdmission } = harness();
   const admission = getAdmission();
   assert.equal(admission.judge("nohup ./worker &")?.id, "detached-process");
   assert.equal(admission.judge("nohup ./worker &", { remoteHost: true }), undefined);
+  assert.equal(admission.judge("sleep 120")?.id, "silent-wait");
+  assert.equal(admission.judge("sleep 120", { remoteHost: true }), undefined);
+});
+
+test("recursive-rm exempts safe disposable temp/build dirs while still holding source or glob/traversal paths", () => {
+  const { getAdmission } = harness();
+  const admission = getAdmission();
+  // Safe disposable targets pass without a held round-trip.
+  assert.equal(admission.judge("rm -rf dist"), undefined);
+  assert.equal(admission.judge("rm -rf packages/foo/lib node_modules"), undefined);
+  assert.equal(admission.judge("rm -rf /tmp/kagari-test-123"), undefined);
+  // Non-disposable, root /tmp, glob, variable, or traversal paths remain held/forbidden.
+  assert.equal(admission.judge("rm -rf src")?.id, "recursive-rm");
+  assert.equal(admission.judge("rm -rf /tmp")?.id, "recursive-rm");
+  assert.equal(admission.judge("rm -rf /tmp/*")?.id, "recursive-rm");
+  assert.equal(admission.judge("rm -rf ../dist")?.id, "recursive-rm");
+  assert.equal(admission.judge("rm -rf $BUILD_DIR")?.id, "recursive-rm");
+  assert.equal(admission.judge("rm -rf /")?.policy, "forbidden");
 });

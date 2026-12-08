@@ -181,10 +181,10 @@ test("a named host routes job_spawn through a pty run instead of a local child",
   assert.equal(h.runStarts[0].alias, "mac");
   assert.equal(h.runStarts[0].pty, true);
   assert.equal(h.runStarts[0].command, "python3 -i");
-  // Input follows the run, not a local handle.
+  // Input follows the run, not a local handle; PTY appends CR unless raw: true.
   await h.tools.get("job_input").execute({ job_id: "job-1", text: "print(1)" }, exec());
   const written = Buffer.from(h.runWrites[0].dataBase64, "base64").toString("utf8");
-  assert.equal(written, "print(1)");
+  assert.equal(written, "print(1)\r");
 });
 
 test("close on a pty run sends Ctrl-D instead of closing a stream", async () => {
@@ -356,6 +356,21 @@ test("local job_spawn uses shelloutHosts.startLocal with pty: true when connecte
 
   await tools.get("job_input").execute({ job_id: "job-local-pty", text: "\u0003" }, exec());
   assert.equal(Buffer.from(writes[0].dataBase64, "base64").toString("utf8"), "\u0003");
+
+  // Regular text appends \r on PTY unless raw: true; close: true sends \u0004 without forgetting run.
+  await tools.get("job_input").execute({ job_id: "job-local-pty", text: "echo hi" }, exec());
+  assert.equal(Buffer.from(writes[1].dataBase64, "base64").toString("utf8"), "echo hi\r");
+
+  await tools
+    .get("job_input")
+    .execute({ job_id: "job-local-pty", text: "raw", raw: true, close: true }, exec());
+  assert.equal(Buffer.from(writes[2].dataBase64, "base64").toString("utf8"), "raw\u0004");
+
+  // Unknown job_id fails loud instead of writing blindly to an arbitrary runId.
+  await assert.rejects(
+    tools.get("job_input").execute({ job_id: "unknown-job", text: "hi" }, exec()),
+    /not an interactive job/,
+  );
 });
 
 test("local pipe fallback explicitly reports pty: false and sends control chars without newline", async () => {

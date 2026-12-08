@@ -1,6 +1,6 @@
 # 角色正文（随包）
 
-这 8 个目录是 `kagari-spawn` 的角色载体（`researcher` / `scout` / `tdd-tester` / `implementer` / `reviewer` / `code-quality-reviewer` / `roundtable` / `coordinator`）。`source: <role>` 是目录源，`packages/kagari/src/plugins/spawn/roles.ts`（编译产物落在 `lib/`）读其中的 `PERSONA.md`；`consult` 不在这里，它的 prompt 内联在 `agent.cordis.yml`（合计 9 个内置角色）。
+这 9 个目录是 `kagari-spawn` 的角色载体（`researcher` / `scout` / `tdd-tester` / `implementer` / `reviewer` / `consult` / `code-quality-reviewer` / `roundtable` / `coordinator`）。`source: <role>` 是目录源，`packages/kagari/src/plugins/spawn/roles.ts`（编译产物落在 `lib/`）读其中的 `PERSONA.md`。
 
 ## 来源
 
@@ -17,6 +17,7 @@
 | `reviewer/`              | subagents/reviewer/PERSONA.md              | `d5ee33d609fe86efbbc8e71ce2b971b11ec20f31de5d2aef9250f81ac1dbca50` | 1462 |
 | `code-quality-reviewer/` | subagents/code-quality-reviewer/PERSONA.md | `6b33d3c785414bf6c0c79cc1097f1ad8a3c65196089d2c812786b1049a46fd07` | 2088 |
 | `roundtable/`            | skills/collective-intel/SKILL.md           | `155402df0ec3e4e33a23d08fdf337d6377024e9cf39357294f69fb2cff3bb62d` | 5450 |
+| `consult/`               | 本仓库新增（只读专家顾问）                 | —                                                                  | —    |
 | `coordinator/`           | 本仓库新增（L1 工作流协调者）              | —                                                                  | —    |
 
 ## 谁维护

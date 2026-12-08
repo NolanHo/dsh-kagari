@@ -13,7 +13,7 @@ description: "远程主机、长后台作业与交互式 PTY 操作指南：`bas
 - **本地/远端 Python/Node 脚本**：`bash({ language, code, host })` 或 `bash({ script, host })`——命中预装科学计算/绘图运行时并在 scratch 留痕；单个 `script` 自动上传目标机。
 - **远端持久会话**：`bash({ command, host, tmux })`——绑定目标机 tmux session，适合长驻服务或保留远端环境。
 - **超过 ~60s 的有限长任务**：`bash({ ..., run_in_background: true })`——构建、测试套、下载、训练提前进后台；前景 60s 硬顶不可抬高。
-- **交互式 REPL / TUI**：`job_spawn({ command, host, pty: true })` + `job_input`——本机连 runner 时默认分配 PTY，远端走 `sup` PTY，不靠脆弱管道硬喂。
+- **交互式 REPL / TUI**：先调 `tool_search("pty")` 激活延迟工具，再用 `job_spawn({ command, host })` + `job_input`——本机连 runner 时默认分配 PTY，远端走 `sup` PTY，不靠脆弱管道硬喂。
 - **多文件同步**：单个 `script` 自动上传；代码目录或工作区变更必须先在本地改完，再显式 `rsync` 同步出去验证。未显式授权绝不带 `--delete`。
 
 ## 2. 零轮询等待与条件观测
@@ -26,9 +26,9 @@ description: "远程主机、长后台作业与交互式 PTY 操作指南：`bas
 
 ## 3. 交互式 PTY（`job_spawn` + `job_input`）
 
-1. 启动交互程序：`job_spawn({ command, workdir, host })` 返回 `job_id`。
+1. 激活并启动交互程序：先调 `tool_search("pty")` 激活 `job_spawn`（`job_input` 在 spawn 后自动解锁），再调 `job_spawn({ command, workdir, host })` 返回 `job_id`。
 2. 先等提示符就绪再输入：用 `job_output({ job_id, match: "..." })` 确认程序已就绪，不盲猜延时。
-3. 发送输入与控制字节：`job_input({ job_id, data })`——回车用 `\r`，中断用 `\u0003`（Ctrl-C），文件结束用 `\u0004`（Ctrl-D）。
+3. 发送输入与控制字节：`job_input({ job_id, text })`——回车用 `\r`，中断用 `\u0003`（Ctrl-C），文件结束用 `\u0004`（Ctrl-D）。
 4. 用完收尾：退出程序并确认结算，必要时 `job_kill({ job_id })` 清理，不遗留僵尸 PTY。
 
 ## 4. 远端安全与断线恢复

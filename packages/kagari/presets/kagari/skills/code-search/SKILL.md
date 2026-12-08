@@ -1,6 +1,6 @@
 ---
 name: code-search
-description: "本地代码与文件检索、符号引用追踪、Git 历史检索及 ast-grep 语法级改写规范。先定检索目标再选工具，避免文本近似误判结构归属。"
+description: "本地代码与文件检索、AST 结构导航（优先 `code_structure`）、符号引用追踪、Git 历史检索及 `ast-grep` 可选回退改写规范。先定检索目标再选工具，避免文本近似误判结构归属。"
 ---
 
 # Code Search
@@ -9,16 +9,16 @@ description: "本地代码与文件检索、符号引用追踪、Git 历史检�
 
 ## 工具选型
 
+- **AST 符号导航与结构检查（首选）**：内置 `code_structure({ action: "outline", path })` 看单文件真实 AST 父子嵌套树或目录导出符号 Repo Map；只读 AST 语法/节点类型检索用 `code_structure({ action: "search", pattern | node_kind, language, path })`。
 - **字符串/注释/配置键/日志**：内置 `grep`（或 `rg`）。
 - **路径/文件名定位**：内置 `glob`（或 `rg --files -g`、`fd`）。
-- **定义直属哪个类/函数**：解析器遍历 AST 父子关系（如 Python `ast`）；绝不凭行邻近或行号区间推断。
 - **跨文件精确符号引用**：LSP `findReferences`。
-- **跨格式/变参语法形状与批量改写**：`ast-grep`。
+- **自定义语法形状与批量改写（可选回退）**：`ast-grep` CLI（`code_structure` 覆盖不到的自定义语法形状或预览批量改写时使用）。
 - **Git 跟踪文件与历史**：`git grep`；`git log -S <text>`（增减次数）、`git log -G <regex>`（diff 匹配）。
 
 ## 三条硬规则
 
-1. **结构归属靠 AST 父子关系**：`grep -B1` 会误中 docstring 伪类；行号区间包含会误判嵌套类/局部函数；`documentSymbol` 可能扁平，均不可替代 AST 父子遍历。
+1. **结构归属靠 AST 父子关系**：优先用 `code_structure({ action: "outline" })` 或解析器遍历 AST 父子关系；`grep -B1` 会误中 docstring 伪类，行号区间包含会误判嵌套类/局部函数，`documentSymbol` 可能扁平，均不可替代 AST 父子遍历。
 2. **空结果复核后才能宣告不存在**：单次 0 命中只说明当前查询未中；须换模式、换工具或直读目标文件复核。
 3. **引用位置不等于改动安全**：`findReferences` 仅覆盖 LSP 可解析引用，行为影响以类型检查、测试与 diff 为准。注意当前 stdio LSP 仅接受查询源文件位于 session workspace 内（`outside the workspace` 是边界限制，非无引用）。
 

@@ -42,6 +42,7 @@ import {
 } from "./kanon-client.ts";
 
 const HEALTH_CACHE_TTL_MS = 15_000;
+export const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
 const ALLOWED_WRITE_ROOTS = new Set(["knowledge", "memory", "worklog"]);
 const FORBIDDEN_WRITE_PREFIXES = ["memory/inbox/", "artifacts/", "vault/", "_archive/", "_shelf/"];
 const WORKLOG_FILE_PATTERN = /(^|\/)worklog\.md$/;
@@ -55,6 +56,8 @@ export interface KanonSourceConfig {
   /** Alias for `cwd` retained for backward compatibility. */
   readonly docsRoot?: string;
   readonly timeoutMs?: number;
+  /** Bounded timeout in ms for turn health probes (default 1500). */
+  readonly healthTimeoutMs?: number;
   readonly writeEnabled?: boolean;
   readonly client?: KanonClient;
 }
@@ -178,6 +181,10 @@ function matchToEvidenceItem(match: KanonMatch, revision: string): MemoryEvidenc
 export function createKanonMemorySource(config: KanonSourceConfig = {}): MemorySourceDefinition {
   const docsRoot = resolveKanonDocsRoot(config);
   const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;
+  const healthTimeoutMs =
+    typeof config.healthTimeoutMs === "number" && config.healthTimeoutMs > 0
+      ? Math.floor(config.healthTimeoutMs)
+      : DEFAULT_HEALTH_TIMEOUT_MS;
   const client =
     config.client ??
     new KanonClient({
@@ -249,32 +256,47 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
       },
     },
     create(runtimeCtx): MemorySourceRuntime {
-      let cachedHealth:
-        | { checkedAt: number; revision: string; docCount: number; ok: boolean }
-        | undefined;
+      type HealthSnapshot = { checkedAt: number; revision: string; docCount: number; ok: boolean };
+      let cachedHealth: HealthSnapshot | undefined;
+      let inFlightHealth: Promise<HealthSnapshot> | undefined;
+      let healthEpoch = 0;
 
-      async function probeHealth(signal?: AbortSignal) {
+      async function probeHealth(signal?: AbortSignal): Promise<HealthSnapshot> {
         const now = Date.now();
         if (cachedHealth !== undefined && now - cachedHealth.checkedAt < HEALTH_CACHE_TTL_MS) {
           return cachedHealth;
         }
-        try {
-          const health = await client.health(signal);
-          cachedHealth = {
-            checkedAt: now,
-            revision: `seq:${health.indexedSeq}`,
-            docCount: health.documentCount,
-            ok: true,
-          };
-        } catch {
-          cachedHealth = {
-            checkedAt: now,
-            revision: cachedHealth?.revision ?? "offline",
-            docCount: cachedHealth?.docCount ?? 0,
-            ok: false,
-          };
+        if (inFlightHealth === undefined) {
+          const epoch = healthEpoch;
+          const timeoutSignal = AbortSignal.timeout(healthTimeoutMs);
+          const probeSignal =
+            signal !== undefined ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+          inFlightHealth = (async (): Promise<HealthSnapshot> => {
+            try {
+              const health = await client.health(probeSignal);
+              const snapshot: HealthSnapshot = {
+                checkedAt: Date.now(),
+                revision: `seq:${health.indexedSeq}`,
+                docCount: health.documentCount,
+                ok: true,
+              };
+              if (epoch === healthEpoch) cachedHealth = snapshot;
+              return snapshot;
+            } catch {
+              const snapshot: HealthSnapshot = {
+                checkedAt: Date.now(),
+                revision: cachedHealth?.revision ?? "offline",
+                docCount: cachedHealth?.docCount ?? 0,
+                ok: false,
+              };
+              if (epoch === healthEpoch) cachedHealth = snapshot;
+              return snapshot;
+            } finally {
+              if (epoch === healthEpoch) inFlightHealth = undefined;
+            }
+          })();
         }
-        return cachedHealth;
+        return inFlightHealth;
       }
 
       return {
@@ -469,7 +491,9 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
           await writeFile(tmpPath, finalText, "utf8");
           await rename(tmpPath, absPath);
 
+          healthEpoch += 1;
           cachedHealth = undefined;
+          inFlightHealth = undefined;
           return createMemoryMutationReceipt(
             view.id,
             offer.id,

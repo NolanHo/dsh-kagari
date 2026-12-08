@@ -355,6 +355,27 @@ function nextStepIds(caller: AgentLike): Set<string> {
   return ids;
 }
 
+/** Convert a host abort reason (Error, structured `{ kind }`, or string) into a readable Error. */
+function toAbortError(reason: unknown): Error {
+  if (reason instanceof Error) return reason;
+  let detail: string | undefined;
+  if (typeof reason === "string" && reason.trim() !== "") {
+    detail = reason.trim();
+  } else if (reason !== null && typeof reason === "object") {
+    const rec = reason as { readonly kind?: unknown; readonly message?: unknown };
+    if (typeof rec.message === "string" && rec.message.trim() !== "") {
+      detail = rec.message.trim();
+    } else if (typeof rec.kind === "string" && rec.kind.trim() !== "") {
+      detail = rec.kind.trim();
+    }
+  }
+  const err = new Error(
+    detail === undefined ? "wait_agent aborted" : `wait_agent aborted (${detail})`,
+  );
+  err.name = "AbortError";
+  return err;
+}
+
 /**
  * Wait until `decide` reports readiness, a new next-step inbox message arrives
  * for the caller, the deadline passes, or the caller aborts.
@@ -391,7 +412,7 @@ function waitUntil(
     const onAbort = (): void => {
       if (done) return;
       cleanup();
-      reject(signal?.reason ?? new Error("wait_agent aborted"));
+      reject(toAbortError(signal?.reason));
     };
     const onInbox = (): void => {
       if (done) return;
@@ -721,7 +742,12 @@ export function apply(ctx: KagariContext): void {
         const results: WaitResultEntry[] = [];
         for (const target of targets) {
           const fact = outcomes.get(target.id);
-          if (fact === undefined) continue;
+          if (fact === undefined) {
+            if (timedOut) {
+              results.push({ id: target.id, ref: target.ref, state: "running" });
+            }
+            continue;
+          }
           results.push({
             id: target.id,
             ref: target.ref,

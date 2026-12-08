@@ -437,7 +437,17 @@
     "name": "job_list",
     "parameters": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["all", "active", "finished"],
+          "description": "Filter jobs by lifecycle state: \"all\" (default: all active + recent finished), \"active\" (running/stopping only), or \"finished\" (completed/killed/failed)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum finished jobs to include (default 25, max 200). Active jobs are always included when status is \"all\" or \"active\"."
+        }
+      },
       "required": []
     },
     "outputSchema": {

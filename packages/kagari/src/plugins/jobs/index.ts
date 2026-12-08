@@ -476,26 +476,102 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     },
   });
 
+  const jobListMeta = new WeakMap<
+    PublicJob[],
+    { readonly total: number; readonly omittedFinished: number; readonly status: string }
+  >();
+  const DEFAULT_JOB_LIST_LIMIT = 25;
+  const MAX_JOB_LIST_LIMIT = 200;
+
   tools.register<Record<string, unknown>, PublicJob[]>({
     name: "job_list",
     description:
-      "List your background jobs (running and finished) with their ids, kinds, and statuses.",
-    parameters: { type: "object", properties: {} },
+      "List your background jobs with their ids, kinds, and statuses. Defaults to all active (running/stopping) jobs plus up to 25 most-recent finished jobs to prevent oversized responses; pass `status` or `limit` to filter or expand.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        status: {
+          type: "string",
+          enum: ["all", "active", "finished"],
+          description:
+            'Filter jobs by lifecycle state: "all" (default: all active + recent finished), "active" (running/stopping only), or "finished" (completed/killed/failed).',
+        },
+        limit: {
+          type: "integer",
+          description: `Maximum finished jobs to include (default ${DEFAULT_JOB_LIST_LIMIT}, max ${MAX_JOB_LIST_LIMIT}). Active jobs are always included when status is "all" or "active".`,
+        },
+      },
+    },
     isConcurrencySafe: () => true,
     output: {
       schema: { type: "array", items: PUBLIC_JOB_SCHEMA },
-      render: (_args, jobsList) => [
-        {
-          type: "text",
-          text:
-            jobsList.length === 0
-              ? "(no background jobs)"
-              : jobsList.map((t) => `${t.id} [${t.kind}] ${t.status} — ${t.label}`).join("\n"),
-        },
-      ],
+      render: (_args, jobsList) => {
+        const meta = jobListMeta.get(jobsList);
+        if (jobsList.length === 0) {
+          const emptyText =
+            meta?.status === "active"
+              ? "(no active background jobs)"
+              : meta?.status === "finished"
+                ? "(no finished background jobs)"
+                : "(no background jobs)";
+          return [{ type: "text", text: emptyText }];
+        }
+        const lines = jobsList.map((t) => `${t.id} [${t.kind}] ${t.status} — ${t.label}`);
+        if (meta !== undefined && meta.omittedFinished > 0) {
+          lines.push(
+            `(... ${meta.omittedFinished} earlier finished job(s) omitted; total ${meta.total}. Pass status: "finished" and a larger limit to inspect more.)`,
+          );
+        }
+        return [{ type: "text", text: lines.join("\n") }];
+      },
     },
-    async execute(_args, exec) {
-      return jobs.list(exec.agent?.id).map(publicJob);
+    async execute(args, exec) {
+      const rawStatus = args?.status;
+      const status =
+        rawStatus === undefined
+          ? "all"
+          : rawStatus === "all" || rawStatus === "active" || rawStatus === "finished"
+            ? rawStatus
+            : (() => {
+                throw new Error(
+                  `job_list: "status" must be "all", "active", or "finished", got ${String(rawStatus)}`,
+                );
+              })();
+      let limit = DEFAULT_JOB_LIST_LIMIT;
+      if (args?.limit !== undefined) {
+        if (
+          typeof args.limit !== "number" ||
+          !Number.isSafeInteger(args.limit) ||
+          args.limit < 1 ||
+          args.limit > MAX_JOB_LIST_LIMIT
+        ) {
+          throw new Error(
+            `job_list: "limit" must be an integer in [1, ${MAX_JOB_LIST_LIMIT}], got ${String(args.limit)}`,
+          );
+        }
+        limit = args.limit;
+      }
+      const all = jobs.list(exec.agent?.id).map(publicJob);
+      const isActive = (job: PublicJob): boolean =>
+        job.status === "running" || job.status === "stopping";
+      const active = all.filter(isActive);
+      const finished = all.filter((job) => !isActive(job));
+      let selected: PublicJob[];
+      let omittedFinished = 0;
+      if (status === "active") {
+        selected = active;
+      } else if (status === "finished") {
+        const kept = finished.slice(-limit);
+        omittedFinished = Math.max(0, finished.length - kept.length);
+        selected = kept;
+      } else {
+        const keptFinished = finished.slice(-limit);
+        omittedFinished = Math.max(0, finished.length - keptFinished.length);
+        selected = [...active, ...keptFinished];
+      }
+      jobListMeta.set(selected, { total: all.length, omittedFinished, status });
+      return selected;
     },
     presentCall: () => presentJobCall("List background jobs", "read"),
   });

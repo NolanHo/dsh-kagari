@@ -801,20 +801,29 @@ export function apply(ctx: KagariContext): void {
         const text = (result.content ?? []).map((block) => block.text ?? "").join("");
         return { card: "generic", title: "Input", content: [{ type: "text", text }] };
       },
-      async execute(args, _exec) {
+      async execute(args, exec) {
         const jobId = typeof args.job_id === "string" ? args.job_id : "";
         if (jobId === "") throw new Error('job_input: "job_id" must be a non-empty string');
         const handle = handles.get(jobId);
         if (handle === undefined || handle.stdin === undefined) {
           const hosts = ctx.get?.("shelloutHosts") as ShelloutHostsServiceLike | undefined;
-          if (hosts !== undefined) {
-            const runId = runOf(jobId, ctx.jobs)?.runId ?? jobId;
+          const runRecord = runOf(jobId, ctx.jobs);
+          if (hosts !== undefined && runRecord !== undefined) {
+            if (typeof ctx.jobs?.get === "function" && exec.agent?.id !== undefined) {
+              // Enforce owner fence before writing into a shellout PTY run.
+              ctx.jobs.get(jobId, exec.agent.id);
+            }
             const text = typeof args.text === "string" ? args.text : "";
-            const payload = String(args.close) === "true" ? `${text}\u0004` : text;
+            const suppressNewline = args.raw === true || isControlOnly(text);
+            const withEnter =
+              text === "" || text.endsWith("\r") || text.endsWith("\n") || suppressNewline
+                ? text
+                : `${text}\r`;
+            const close = args.close === true || String(args.close) === "true";
+            const payload = close ? `${withEnter}\u0004` : withEnter;
             const dataBase64 = Buffer.from(payload, "utf8").toString("base64");
-            const written = await hosts.writeRun({ runId, dataBase64 });
-            if (String(args.close) === "true") forgetRun(jobId, ctx.jobs);
-            return { jobId, written, closed: String(args.close) === "true" };
+            const written = await hosts.writeRun({ runId: runRecord.runId, dataBase64 });
+            return { jobId, written, closed: close };
           }
           throw new Error(`job_input: ${jobId} is not an interactive job (no stdin to write)`);
         }

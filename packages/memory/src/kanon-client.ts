@@ -225,8 +225,9 @@ export class KanonClient {
    * - `knowledge`: curated authoritative surface only (`knowledge/`).
    * - `memory`: auto-synthesized session memory documents only (`memory/`).
    * - `worklog`: append-only task milestone logs (`worklog/`).
-   * - `auto` (default): search `knowledge` first; when hits < limit, supplement from `memory`
-   *   with explicit surface provenance so curated knowledge always ranks ahead of memory docs.
+   * - `auto` (default): query `knowledge` and `memory` in parallel, then rank curated
+   *   `knowledge` matches first and fill remaining slots up to `limit` with deduplicated
+   *   `memory` matches.
    */
   async searchTwoStage(
     req: KanonSearchRequest,
@@ -265,22 +266,37 @@ export class KanonClient {
       };
     }
 
-    const knowledgeRes = await this.querySurface("knowledge", { ...req, query, limit }, signal);
-    const seen = new Set(knowledgeRes.matches.map((m) => m.path));
-    const combined: KanonMatch[] = [...knowledgeRes.matches];
-    const searchedSurfaces: KanonResultSurface[] = ["knowledge"];
-    let indexedSeq = knowledgeRes.indexedSeq;
+    const [knowledgeOutcome, memoryOutcome] = await Promise.allSettled([
+      this.querySurface("knowledge", { ...req, query, limit }, signal),
+      this.querySurface("memory", { ...req, query, limit }, signal),
+    ]);
 
-    if (combined.length < limit) {
-      const remaining = limit - combined.length;
-      const memoryRes = await this.querySurface(
-        "memory",
-        { ...req, query, limit: remaining },
-        signal,
-      );
+    if (knowledgeOutcome.status === "rejected" && memoryOutcome.status === "rejected") {
+      throw knowledgeOutcome.reason;
+    }
+
+    const seen = new Set<string>();
+    const combined: KanonMatch[] = [];
+    const searchedSurfaces: KanonResultSurface[] = [];
+    let indexedSeq: number | undefined;
+
+    if (knowledgeOutcome.status === "fulfilled") {
+      searchedSurfaces.push("knowledge");
+      indexedSeq = knowledgeOutcome.value.indexedSeq;
+      for (const m of knowledgeOutcome.value.matches) {
+        if (combined.length >= limit) break;
+        if (!seen.has(m.path)) {
+          seen.add(m.path);
+          combined.push(m);
+        }
+      }
+    }
+
+    if (memoryOutcome.status === "fulfilled") {
       searchedSurfaces.push("memory");
-      indexedSeq = memoryRes.indexedSeq ?? indexedSeq;
-      for (const m of memoryRes.matches) {
+      indexedSeq = indexedSeq ?? memoryOutcome.value.indexedSeq;
+      for (const m of memoryOutcome.value.matches) {
+        if (combined.length >= limit) break;
         if (!seen.has(m.path)) {
           seen.add(m.path);
           combined.push(m);
@@ -292,7 +308,7 @@ export class KanonClient {
       query,
       mode,
       searchedSurfaces,
-      matches: combined.slice(0, limit),
+      matches: combined,
       indexedSeq,
     };
   }

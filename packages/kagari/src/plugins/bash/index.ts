@@ -552,7 +552,10 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
       // Settled while the call waited: the model never saw the id, so the
       // record leaves the registry with this result.
       jobs.remove(jobId, owner);
-      const result = await proc!.result();
+      if (proc === undefined) {
+        throw new Error(`bash: ${view.detail ?? "command failed to start"}`);
+      }
+      const result = await proc.result();
       return {
         kind: "foreground",
         cwd: spec.workdir,

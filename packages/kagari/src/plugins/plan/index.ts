@@ -60,6 +60,11 @@ export interface PlanCommandContext extends KagariContext {
   readonly commands: PlanCommandsServiceLike;
 }
 
+export interface PlanPluginConfig {
+  /** Optional external model alias recommended by `/goplus` (codex-primary mode). */
+  readonly codexPrimaryModel?: string;
+}
+
 export interface PlanContext extends KagariContext {
   readonly planMode: PlanModeServiceLike;
   on(event: string, listener: (...args: any[]) => unknown): Disposer;
@@ -89,7 +94,11 @@ interface PlanGoalNotice {
   readonly source: { readonly kind: "user" };
 }
 
-function goalNotice(codexPrimary = false): PlanGoalNotice {
+function goalNotice(codexPrimary = false, codexPrimaryModel?: string): PlanGoalNotice {
+  const codexDispatchHint =
+    typeof codexPrimaryModel === "string" && codexPrimaryModel.trim() !== ""
+      ? `\`subagent({ model: "${codexPrimaryModel.trim()}" })\``
+      : '`subagent({ provider: "agentport:codex", ... })` (or your configured codex model)';
   return {
     role: "user",
     id: `kagari-plan:go:${randomUUID()}`,
@@ -102,7 +111,7 @@ function goalNotice(codexPrimary = false): PlanGoalNotice {
             : "kagari plan: the owner ran /go — plan mode is over and execution is authorized.",
           "- Create the goal now: call `goal` with action `set` and an objective that opens with the spec file's path, names the spec as the governing contract to follow and to consult whenever you are unsure rather than trusting your memory of it, and then states the motivation — what the work is for and what not doing it costs. The objective is replayed in every automatic round, so that path is how the contract survives compaction.",
           codexPrimary
-            ? '- Implementation goes to codex, not to you: hand each piece over with `subagent({ model: "gpt-6.1-sol" })` and a self-contained brief — it sees none of this conversation and has no kagari tools.'
+            ? `- Implementation goes to codex, not to you: hand each piece over with ${codexDispatchHint} and a self-contained brief — it sees none of this conversation and has no kagari tools.`
             : "- Then execute the plan. The goal carries the work forward without the owner prompting each round; return to them on completion or a real blocker.",
           codexPrimary
             ? "- Your three jobs in this mode: talk with the owner and get the target settled, turn it into one dispatch-ready prompt, and carry codex questions back — answer what you can, escalate real decisions to the owner."
@@ -130,7 +139,7 @@ function inPlanMode(ctx: PlanContext, agent: AgentLike): boolean {
   return state.active || state.pending === true;
 }
 
-export function apply(ctx: PlanContext): void {
+export function apply(ctx: PlanContext, config: PlanPluginConfig = {}): void {
   ctx.effect(
     () =>
       ctx.on(
@@ -166,7 +175,7 @@ export function apply(ctx: PlanContext): void {
       }
       // The notice below is the only account of this transition the model needs.
       const outcome = ctx.planMode.set(agent, false, { narrate: false });
-      agent.steer(goalNotice(codexPrimary));
+      agent.steer(goalNotice(codexPrimary, config.codexPrimaryModel));
       const suffix = codexPrimary
         ? " Execution authorized; this session runs codex-primary — codex implements, the model briefs and verifies."
         : " Execution authorized — the model creates the goal from the plan.";
