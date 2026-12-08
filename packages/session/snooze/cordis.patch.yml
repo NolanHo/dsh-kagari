@@ -1,0 +1,7 @@
+# dsh-session-snooze bundle patch: the profile layer row that mounts this
+# package's host half (which registers nothing) so the Web shell's
+# client-modules scan picks up the `dsh.client` declaration and serves
+# lib/client.js.
+- insert:
+    - id: dsh-session-snooze
+      name: "dsh-session-snooze"

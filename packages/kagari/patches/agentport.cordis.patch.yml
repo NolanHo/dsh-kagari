@@ -1,0 +1,8 @@
+# Umbrella layer 1: external agent providers mount before the `kagari` preset
+# so spawn routing sees registered AgentPort adapters from the first turn.
+- insert:
+    - id: agentport
+      name: "dsh-agentport"
+      config:
+        idleTimeoutMs: 600000
+        maxConcurrent: 8

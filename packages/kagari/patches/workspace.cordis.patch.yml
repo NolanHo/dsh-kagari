@@ -1,0 +1,108 @@
+# Umbrella layer 3: workspace plugins maintained alongside `dsh-kagari`,
+# referenced via pinned dependencies without duplicating source code.
+# Host-private plugins (`dsh-shellout`, `dsh-session-optimize`, and
+# `dsh-web-personal/auth-bypass`) stay opt-in at the deployment profile layer.
+- insert:
+    - id: mnemon-bundle
+      name: dsh-mnemon/bundle
+      group: true
+      disabled: !!js >-
+        (() => {
+          let bundle = ctx[Symbol.for('cordis.entry')];
+          while (bundle && !/(?:^|-)mnemon-bundle$/.test(bundle.options.id)) {
+            bundle = bundle.parent?.ctx.fiber.entry;
+          }
+          if (!bundle?.subgroup) return false;
+          const coreId = bundle.options.id.replace(/-bundle$/, '');
+          const core = [...loader.entries()].find(entry =>
+            entry.parent === bundle.subgroup && entry.options.id === coreId);
+          const disabled = core?.options.disabled;
+          return disabled?.__jsExpr
+            ? Boolean(core.evaluate(disabled.__jsExpr))
+            : Boolean(disabled);
+        })()
+      config:
+        - id: mnemon
+          name: dsh-mnemon
+          config:
+            storageScope: custom
+            dataDir: !!js >-
+              (typeof ctx?.dshHomePath === 'function'
+                ? ctx.dshHomePath('mnemon')
+                : ((process.env.DSH_HOME?.trim() || ((process.env.HOME || process.env.USERPROFILE || '.') + '/.dsh')).replace(/[/\\]+$/, '') + '/mnemon'))
+            runtimeUserScope: storage
+            documentsScope: storage
+            memorySpacesScope: storage
+            routingGuidance: true
+            lifecycleEnabled: true
+            recallMode: guided
+            writebackMode: guided
+            idleReviewMs: 30000
+            idleReview:
+              enabled: true
+              silent: true
+              agentTeams: scoped
+            runtimeMemory:
+              snapshotRefresh: session-start
+              memoryLimitBytes: 4096
+              userLimitBytes: 2048
+            skills:
+              evolution: true
+              autoBacktest: true
+              autoAdopt: false
+            tabEnabled: true
+            writeEnabled: true
+            remoteAccess: read-only
+            timeoutMs: 10000
+            defaultRecallLimit: 10
+            embedding:
+              enabled: false
+              endpoint: http://localhost:11434
+              model: nomic-embed-text
+            recallQuality:
+              policy: strict-v1
+              lowScoreThreshold: 0.25
+              highScoreThreshold: 0.6
+              candidateMultiplier: 3
+              maxMediumResults: 4
+              maxRankedResults: 4
+              maxUnknownResults: 2
+        - id: mnemon-source-runtime
+          name: dsh-mnemon-source-runtime
+        - id: mnemon-source-memory-spaces
+          name: dsh-mnemon-source-memory-spaces
+          config:
+            providers:
+              - use: dsh-mnemon-provider-mnemon-native
+                instanceId: mnemon-native
+        - id: mnemon-source-skills
+          name: dsh-mnemon-source-skills
+        - id: mnemon-strategy-default-three-tier
+          name: dsh-mnemon-strategy-default-three-tier
+        - id: mnemon-strategy-light-context
+          name: dsh-mnemon-strategy-light-context
+        - id: kagari-memory
+          name: dsh-kagari-memory
+          config:
+            endpoint: http://127.0.0.1:39090
+            timeoutMs: 8000
+            writeEnabled: true
+            registerSearchTool: true
+    - id: hub
+      name: "dsh-hub"
+    - id: hub-session
+      name: "dsh-hub/session"
+    - id: dsh-session-recall
+      name: "dsh-session-recall"
+    - id: chrome-tidy
+      name: "dsh-chrome-tidy"
+    - id: web-personal
+      name: "dsh-web-personal"
+    - id: pwa-push
+      name: "dsh-pwa-push"
+    - id: web-search-academic
+      name: "dsh-web-search/academic"
+    - id: web-search-brave
+      name: "dsh-web-search/brave"
+    - id: web-search-zhihu
+      name: "dsh-web-search/zhihu"

@@ -1,0 +1,570 @@
+/**
+ * `kagari-bash` — the single unified command and script execution tool.
+ *
+ * 中文说明：把原本分裂的 `bash`、`shell`（远端）、`script`（python/node）收敛成
+ * 唯一入口 `bash`：
+ * - 三种互斥输入：`command`（shell 命令）、`code` + `language`（python/node 内联
+ *   脚本，本机落 `<DSH_HOME>/scratch/<session>/<call>.{py,mjs}` 并按小时 GC，使用
+ *   可配置的预装解释器）、`script`（本地单脚本，远端调用自动上传）+ 可选 `args`；
+ * - 可选 `host`（已配置或 `~/.ssh/config` 别名）与 `tmux: true`，委托 `shelloutHosts`
+ *   的 per-command supervisor 执行，支持跨连接/跨重启存活；
+ * - 所有模式共享同一套 60 秒固定前景预算（不可按次抬高）：超时不杀进程，而是原地
+ *   promoted 成已登记的后台 job；长任务提前传 `run_in_background: true`。
+ * @module plugins/bash
+ */
+
+import type { KagariContext, ToolExecLike } from "../../types/dsh.ts";
+import { errorMessage } from "../lib/errors.ts";
+import {
+  type BashPluginConfig,
+  buildInterpreterCommand,
+  quote,
+  resolveInterpreter,
+  type ScriptLanguage,
+} from "./interpreters.ts";
+import { type FsServiceLike, materializeScratch, resolveWorkdir, scratchRoot } from "./scratch.ts";
+import { collectScratch } from "./scratch-ledger.ts";
+import {
+  type BashArgs,
+  type BashForegroundResult,
+  type BashJobsServiceLike,
+  type BashResult,
+  bytes,
+  type CollectedStream,
+  deltaText,
+  elapsed,
+  executeViaShellout,
+  FOREGROUND_BUDGET_MS,
+  type JobRunOutcome,
+  type JobStreamRead,
+  type JobViewLike,
+  labelOf,
+  type ShellEnvServiceLike,
+} from "./shellout.ts";
+
+export { resolveInterpreter, type BashPluginConfig, type ScriptLanguage };
+
+export const name = "kagari-bash";
+
+export const inject = ["tools", "shell", "shellEnv", "jobs", "workingDirectory"];
+
+/** Progress line cadence while a job runs. */
+const PROGRESS_INTERVAL_MS = 10_000;
+
+/** 中文：结果三态与宿主 `tool-bash` 逐字对齐——客户端终端卡片按 `kind` 选形态。
+ * 输出 schema 走 `dsh-tools` 的 JSON Schema 子集，对象必填项用 `required` 数组，
+ * 不是参数声明里的逐属性 `required: true`。 */
+const BACKGROUND_PROPERTIES = {
+  kind: { type: "string", const: "background" },
+  jobId: { type: "string" },
+  cwd: { type: "string" },
+  host: { type: "string" },
+  path: { type: "string" },
+};
+
+const PROMOTED_PROPERTIES = {
+  kind: { type: "string", const: "promoted" },
+  cwd: { type: "string" },
+  jobId: { type: "string" },
+  timeoutMs: { type: "number" },
+  output: { type: "string" },
+  host: { type: "string" },
+  path: { type: "string" },
+};
+
+const COLLECTED = {
+  type: "object",
+  additionalProperties: false,
+  required: ["text", "truncated"],
+  properties: {
+    text: { type: "string" },
+    truncated: { type: "boolean" },
+    spillPath: { type: "string" },
+  },
+};
+
+const FOREGROUND_PROPERTIES = {
+  kind: { type: "string", const: "foreground" },
+  cwd: { type: "string" },
+  exitCode: { oneOf: [{ type: "integer" }, { type: "null" }] },
+  signal: { oneOf: [{ type: "string" }, { type: "null" }] },
+  timedOut: { type: "boolean" },
+  aborted: { type: "boolean" },
+  timeoutMs: { type: "number" },
+  stdout: COLLECTED,
+  stderr: COLLECTED,
+  host: { type: "string" },
+  path: { type: "string" },
+};
+
+interface ObservedStreamLike {
+  readFrom(from: number): JobStreamRead;
+}
+
+interface RawCollectedStreamLike {
+  readonly text?: string;
+  readonly truncated?: boolean;
+  readonly spillPath?: string;
+}
+
+interface ShellProcessResultLike {
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+  readonly aborted: boolean;
+  readonly timeoutMs: number;
+  readonly stdout?: RawCollectedStreamLike;
+  readonly stderr?: RawCollectedStreamLike;
+}
+
+interface ShellProcessLike {
+  readonly pid?: number;
+  readonly status?: string;
+  readonly exitCode: number | null;
+  readonly signal?: string | null;
+  readonly done: Promise<unknown>;
+  readonly observed: {
+    readonly stdout: ObservedStreamLike;
+    readonly stderr: ObservedStreamLike;
+  };
+  kill(): void;
+  result(): Promise<ShellProcessResultLike>;
+}
+
+interface ShellSpecLike {
+  readonly workdir: string;
+}
+
+interface HostShellServiceLike {
+  resolve(request: Record<string, unknown>): ShellSpecLike;
+  execute(spec: ShellSpecLike): Promise<ShellProcessLike>;
+}
+
+interface BashToolRegistrarLike {
+  register(definition: {
+    readonly name: string;
+    readonly description: string;
+    readonly parameters: Record<string, unknown>;
+    readonly output: {
+      readonly schema: Record<string, unknown>;
+      readonly render: (
+        args: Record<string, unknown>,
+        value: BashResult,
+      ) => readonly { readonly type: "text"; readonly text: string }[];
+      readonly presentationMeta: (
+        args: Record<string, unknown>,
+        value: BashResult,
+      ) => Record<string, unknown>;
+    };
+    execute(args: BashArgs, exec: ToolExecLike): Promise<BashResult>;
+  }): unknown;
+}
+
+/**
+ * The progress line shown for a running local job.
+ *
+ * 中文：这行是「进程还活着且在产出」的唯一可见事实——它由我们自己按 10 秒打点，
+ * 不依赖输出增长，也不依赖宿主的 `updateProgress` 调用方（宿主从不调用）。
+ */
+function progressLine(startedAt: number, proc: ShellProcessLike | undefined): string {
+  const out = proc?.observed?.stdout;
+  const produced = out === undefined ? 0 : out.readFrom(0).nextOffset;
+  const pid = proc?.pid === undefined ? "" : ` · pid ${proc.pid}`;
+  return `running ${elapsed(Date.now() - startedAt)} · ${bytes(produced)}${pid}`;
+}
+
+/** Validate the mutually exclusive source parameters. */
+function validateSource(args: BashArgs): void {
+  const sourceKeys: readonly (keyof BashArgs)[] = ["command", "code", "script"];
+  const present = sourceKeys.filter((key) => args?.[key] !== undefined);
+  if (present.length !== 1) {
+    throw new Error('bash: provide exactly one of "command", "code", or "script"');
+  }
+  if (
+    args.command !== undefined &&
+    (typeof args.command !== "string" || args.command.trim() === "")
+  ) {
+    throw new Error('bash: "command" must be a non-empty string');
+  }
+  if (args.code !== undefined) {
+    if (typeof args.code !== "string" || args.code.trim() === "") {
+      throw new Error('bash: "code" must be a non-empty string');
+    }
+    if (args.language !== "python" && args.language !== "node") {
+      throw new Error('bash: "code" requires "language" set to "python" or "node"');
+    }
+  }
+  if (args.script !== undefined && (typeof args.script !== "string" || args.script.trim() === "")) {
+    throw new Error('bash: "script" must be a non-empty string');
+  }
+  if (args.language !== undefined && args.language !== "python" && args.language !== "node") {
+    throw new Error('bash: "language" must be "python" or "node"');
+  }
+  if (args.args !== undefined) {
+    if (args.command !== undefined) {
+      throw new Error('bash: "args" requires "script" or "code", not "command"');
+    }
+    if (!Array.isArray(args.args) || !args.args.every((item) => typeof item === "string")) {
+      throw new Error('bash: "args" must be an array of strings');
+    }
+  }
+}
+
+/** Strip a collected stream to the model-facing shape. */
+function collected(stream: RawCollectedStreamLike | undefined): CollectedStream {
+  return {
+    text: stream?.text ?? "",
+    truncated: stream?.truncated === true,
+    ...(stream?.spillPath === undefined ? {} : { spillPath: stream.spillPath }),
+  };
+}
+
+/** Foreground text: optional host header, stdout, stderr, then the exit fact. */
+function renderForeground(value: BashForegroundResult): string {
+  const parts: string[] = [];
+  if (typeof value.host === "string" && value.host !== "") parts.push(`host: ${value.host}`);
+  if (value.stdout.text !== "") parts.push(value.stdout.text.replace(/\n$/, ""));
+  if (value.stderr.text !== "") parts.push(`[stderr]\n${value.stderr.text.replace(/\n$/, "")}`);
+  if (value.stdout.truncated) parts.push("[stdout truncated; full stream in the spill file]");
+  if (value.signal !== null) parts.push(`[signal: ${value.signal}]`);
+  else if (value.aborted) parts.push("[aborted]");
+  else if (value.timedOut) parts.push(`[timed out after ${value.timeoutMs}ms]`);
+  else if (value.exitCode !== null && value.exitCode !== 0) {
+    parts.push(`[exit code: ${value.exitCode}]`);
+  }
+  return parts.length === 0 ? "(no output)" : parts.join("\n");
+}
+
+export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
+  // Periodic GC for local python/node scratch files written by `bash({ language, code })`.
+  collectScratch(scratchRoot());
+  if (typeof ctx.effect === "function") {
+    const gcTimer = setInterval(() => collectScratch(scratchRoot()), 60 * 60 * 1000);
+    gcTimer.unref?.();
+    ctx.effect(
+      () => () => {
+        clearInterval(gcTimer);
+      },
+      "kagari-bash.scratch-gc",
+    );
+  }
+
+  const tools = ctx.tools as unknown as BashToolRegistrarLike;
+  const shell = ctx.shell as unknown as HostShellServiceLike;
+  const shellEnv = ctx.shellEnv as unknown as ShellEnvServiceLike;
+  const jobs = ctx.jobs as unknown as BashJobsServiceLike;
+
+  tools.register({
+    name: "bash",
+    description:
+      // 中文：唯一的命令与脚本执行入口——覆盖本机命令、本机/远端 Python/Node 脚本与
+      // 远端主机执行。前景预算写死 60 秒且不可按次抬高；长任务提前 run_in_background: true，
+      // 超过 60 秒会原地 promoted 成后台 job。写多行逻辑或 Python/Node 代码时用 language+code，
+      // 走配置的预装解释器并在 scratch 留痕；远端执行传 host（单脚本自动上传，目录仍需 rsync）。
+      "Run one shell command, inline Python/Node script, or local script file — locally or on a configured remote `host`. " +
+      'Provide exactly one of `command`, `code` (with `language: "python" | "node"`, using the configured runtime and writing an auditable local scratch file), or `script` (local file path; auto-uploaded when `host` is set, with optional `args`). ' +
+      "The foreground budget is 60 seconds and cannot be raised: anything longer must pass `run_in_background: true` up front and returns a job id immediately (`job_output` to read/wait, `job_kill` to stop). " +
+      'A command still running at the budget is kept as that same job and returns `kind: "promoted"` with the output so far — collect or kill it at once. ' +
+      "Set `tmux: true` to run inside a persistent tmux session via the host execution service. " +
+      "Never wrap commands in `timeout`: it competes with the budget and a pipe hides its exit code.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        command: {
+          type: "string",
+          description: "Shell command line to run (mutually exclusive with `code` and `script`).",
+        },
+        code: {
+          type: "string",
+          description:
+            "Complete inline Python or Node script source (requires `language`; mutually exclusive with `command` and `script`). Local calls keep a scratch copy under `$DSH_HOME/scratch`.",
+        },
+        language: {
+          type: "string",
+          enum: ["python", "node"],
+          description:
+            "Configured interpreter for `code` (required with `code`) or to force the interpreter for `script`.",
+        },
+        script: {
+          type: "string",
+          description:
+            "Local single script file to run (mutually exclusive with `command` and `code`). Uploaded automatically when `host` is set; multi-file workspaces must be synced explicitly.",
+        },
+        args: {
+          type: "array",
+          items: { type: "string" },
+          description: "Arguments appended to `script` or `code` (not valid with `command`).",
+        },
+        description: {
+          type: "string",
+          description: "A short (5-10 word) description of what this command does, for display.",
+        },
+        workdir: {
+          type: "string",
+          description:
+            "Working directory for this command. Local: defaults to the session workspace (relative paths resolve against it). Remote: existing path on the host.",
+        },
+        host: {
+          type: "string",
+          description:
+            "Configured host alias (or `~/.ssh/config` alias) to execute on via the remote supervisor. Omit to run locally.",
+        },
+        tmux: {
+          type: "boolean",
+          description:
+            "Run inside a persistent tmux session for programs that need a terminal. Defaults to false.",
+        },
+        run_in_background: {
+          type: "boolean",
+          description: "Run in the background and return a job id immediately. No timeout applies.",
+        },
+      },
+    },
+    output: {
+      schema: {
+        oneOf: [
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind", "jobId", "cwd"],
+            properties: BACKGROUND_PROPERTIES,
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["kind", "cwd", "jobId", "timeoutMs", "output"],
+            properties: PROMOTED_PROPERTIES,
+          },
+          {
+            type: "object",
+            additionalProperties: false,
+            required: [
+              "kind",
+              "cwd",
+              "exitCode",
+              "signal",
+              "timedOut",
+              "aborted",
+              "timeoutMs",
+              "stdout",
+              "stderr",
+            ],
+            properties: FOREGROUND_PROPERTIES,
+          },
+        ],
+      },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text:
+            value.kind === "background"
+              ? `started background job ${value.jobId}${value.host ? ` on ${value.host}` : ""}${value.path ? `\nscript: ${value.path}` : ""}`
+              : value.kind === "promoted"
+                ? `${value.output}${
+                    value.output.endsWith("\n") || value.output === "" ? "" : "\n"
+                  }[still running after ${value.timeoutMs}ms; kept as job ${value.jobId}${value.host ? ` on ${value.host}` : ""}]`
+                : value.kind === "foreground"
+                  ? renderForeground(value)
+                  : `finished ${String((value as { kind?: unknown }).kind)}`,
+        },
+      ],
+      presentationMeta: (_args, value) => ({
+        cwd: value.cwd,
+        ...(value.host === undefined ? {} : { host: value.host }),
+        ...(value.path === undefined ? {} : { path: value.path }),
+      }),
+    },
+    async execute(args, exec) {
+      validateSource(args);
+      const sessionCwd =
+        exec.agent === undefined
+          ? undefined
+          : await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
+
+      const hasHost = typeof args.host === "string" && args.host !== "";
+      if (hasHost || args.tmux === true) {
+        return await executeViaShellout(ctx, args, exec, sessionCwd);
+      }
+
+      const workdir = resolveWorkdir(args.workdir, sessionCwd);
+      const owner = exec.agent?.id;
+      const controller = new AbortController();
+      const dshEnv = shellEnv.collect(exec);
+      const startedAt = Date.now();
+      const scriptArgs = Array.isArray(args.args) ? (args.args as readonly string[]) : undefined;
+
+      let commandLine: string;
+      let scriptPath: string | undefined;
+      let settleScratchFile: (() => void) | undefined;
+      if (typeof args.command === "string") {
+        commandLine = args.command;
+      } else if (typeof args.code === "string") {
+        const language = args.language as ScriptLanguage;
+        const scratch = await materializeScratch(
+          ctx,
+          { code: args.code, language },
+          workdir ?? sessionCwd,
+          exec,
+        );
+        scriptPath = scratch.path;
+        settleScratchFile = scratch.settle;
+        const interpreter = resolveInterpreter(language, config);
+        commandLine = buildInterpreterCommand(interpreter, scriptPath, scriptArgs);
+      } else {
+        const scriptInput = args.script as string;
+        const fsService =
+          typeof ctx.get === "function" ? (ctx.get("fs") as FsServiceLike | undefined) : undefined;
+        if (fsService !== undefined && typeof fsService.resolve === "function") {
+          const target = await fsService.resolve(scriptInput, {
+            cwd: workdir ?? sessionCwd,
+            signal: exec.signal,
+          });
+          scriptPath = fsService.processPath(target);
+        } else {
+          scriptPath = resolveWorkdir(scriptInput, workdir ?? sessionCwd) ?? scriptInput;
+        }
+        if (args.language === "python" || args.language === "node") {
+          const interpreter = resolveInterpreter(args.language, config);
+          commandLine = buildInterpreterCommand(interpreter, scriptPath, scriptArgs);
+        } else {
+          const parts = [quote(scriptPath), ...(scriptArgs ?? []).map(quote)];
+          commandLine = parts.join(" ");
+        }
+      }
+
+      // Resolve before registering so the spec's absolute workdir is known even
+      // when the process never starts (preparation timeout).
+      const spec = shell.resolve({
+        command: commandLine,
+        ...(workdir === undefined ? {} : { workdir }),
+        dshEnv,
+        timeoutMs: FOREGROUND_BUDGET_MS,
+        onExpiry: "none",
+        signal: controller.signal,
+      });
+
+      let proc: ShellProcessLike | undefined;
+      let tick: ReturnType<typeof setInterval> | undefined;
+      const jobId = jobs.start({
+        kind: "bash",
+        label: labelOf(args),
+        ...(owner === undefined ? {} : { owner }),
+        toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+        output: [
+          {
+            channel: "stdout",
+            read: (from) =>
+              proc === undefined
+                ? { text: "", nextOffset: from, lossy: false }
+                : proc.observed.stdout.readFrom(from),
+          },
+          {
+            channel: "stderr",
+            read: (from) =>
+              proc === undefined
+                ? { text: "", nextOffset: from, lossy: false }
+                : proc.observed.stderr.readFrom(from),
+          },
+        ],
+        run: (job) => {
+          const done = (async (): Promise<JobRunOutcome> => {
+            try {
+              proc = await shell.execute(spec);
+              tick = setInterval(
+                () => job.updateProgress(progressLine(startedAt, proc)),
+                PROGRESS_INTERVAL_MS,
+              );
+              await proc.done;
+              return proc.status === "killed"
+                ? { status: "killed", detail: `signal ${proc.signal ?? "unknown"}` }
+                : {
+                    status: "completed",
+                    detail:
+                      proc.exitCode === null ? "signal terminated" : `exit code: ${proc.exitCode}`,
+                  };
+            } catch (error) {
+              return {
+                status: "failed",
+                detail: errorMessage(error),
+              };
+            } finally {
+              if (tick !== undefined) clearInterval(tick);
+              settleScratchFile?.();
+            }
+          })();
+          return {
+            cancel: () => {
+              controller.abort();
+              proc?.kill();
+            },
+            done,
+          };
+        },
+      });
+
+      const extraMeta = scriptPath === undefined ? {} : { path: scriptPath };
+
+      if (args.run_in_background === true) {
+        return { kind: "background", jobId, cwd: spec.workdir, ...extraMeta };
+      }
+
+      let view: JobViewLike;
+      try {
+        view = await jobs.wait(jobId, FOREGROUND_BUDGET_MS, owner, exec.signal);
+      } catch {
+        controller.abort();
+        proc?.kill();
+        throw new Error("bash: the call was aborted; the command was stopped");
+      }
+
+      if (view.status === "running" || view.status === "stopping") {
+        if (proc === undefined) {
+          // Preparation never finished: nothing runs, so the budget is a
+          // deadline on preparation rather than a promotion.
+          controller.abort();
+          const stopped = await jobs.wait(jobId, 1_000, owner).catch(() => undefined);
+          void stopped;
+          return {
+            kind: "foreground",
+            cwd: spec.workdir,
+            exitCode: null,
+            signal: null,
+            timedOut: true,
+            aborted: false,
+            timeoutMs: FOREGROUND_BUDGET_MS,
+            stdout: { text: "", truncated: false },
+            stderr: { text: "", truncated: false },
+            ...extraMeta,
+          };
+        }
+        const read = jobs.read(jobId, owner);
+        return {
+          kind: "promoted",
+          cwd: spec.workdir,
+          jobId,
+          timeoutMs: FOREGROUND_BUDGET_MS,
+          output: deltaText(read.chunks),
+          ...extraMeta,
+        };
+      }
+
+      // Settled while the call waited: the model never saw the id, so the
+      // record leaves the registry with this result.
+      jobs.remove(jobId, owner);
+      const result = await proc!.result();
+      return {
+        kind: "foreground",
+        cwd: spec.workdir,
+        exitCode: result.exitCode,
+        signal: result.signal,
+        timedOut: result.timedOut,
+        aborted: result.aborted,
+        timeoutMs: result.timeoutMs,
+        stdout: collected(result.stdout),
+        stderr: collected(result.stderr),
+        ...extraMeta,
+      };
+    },
+  });
+}

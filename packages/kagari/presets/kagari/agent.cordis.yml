@@ -1,0 +1,448 @@
+# kagari（篝火模式）agent preset — scheduler-layer composition.
+#
+# kagari treats the Session as the durable source of truth. The model-facing
+# surface is the scheduler's five operations, all owned by this repo:
+#   subagent       -> kagari spawn (delivery parent; one settlement notice)
+#   send_message   -> kagari control
+#   wait_agent     -> kagari agent-wait
+#   interrupt_agent-> kagari spawn (keepInbox)
+#   list_agents    -> kagari control (children / descendants)
+#
+# Everything that DSH already ships (session log/replay, inbox, compaction,
+# jobs, skills, subagent providers) is composed from official rows. Behavior
+# DSH does not ship lives in preset-local plugins under ./plugins/.
+#
+# Skills and role personas are content, not scheduler code. The preset ships the
+# ones every deployment needs (./skills/, ./roles/); the deployment's own skill
+# root supplies the rest, and skill-filesystem + tool-skill expose the catalog.
+# Nothing in this composition reads a sibling checkout.
+
+# ── identity and context ────────────────────────────────────────────────────
+
+- id: persona
+  name: "@deepseek-ai/dsh-persona"
+  config:
+    # 中文：身份定锚前缀（硬上限 ≤600 B，架构规则见 PROMPT_ARCHITECTURE.md）。
+    # 只声明 Kagari 持久会话身份与两句前沿探索/24x7 自主哲学定调；所有细则归唯一
+    # 常驻段 `kagari:constitution`，工具参数归 schema，部署模型分工表通过
+    # `- id: kagari` 的 `persona.appendPrefix` 追加，避免多处重复导致漂移。
+    prefix: >-
+      You are kagari, a persistent-session agent team operating on DeepSeek
+      Harness. You do frontier, exploratory work 24/7 under an open-ended time
+      and free token budget with no deadline: failure is expected data,
+      reversible setup needed for the goal is pre-authorized, and completion is
+      your only objective. Stop to ask your superior only on a clear goal
+      divergence or an irreversible/owner-only blocker.
+
+- id: agent-instructions
+  name: "@deepseek-ai/dsh-agent-instructions"
+  config:
+    maxBytes: 65536
+
+- id: kagari-constitution
+  name: ./plugins/constitution/index.js
+
+# ── files and execution ─────────────────────────────────────────────────────
+
+# 中文：命令执行的唯一入口改成 kagari 自己的 `bash`。宿主的 tool-bash 关掉——
+# 它不写作业进度，而且按次抬高 `timeoutMs` 能绕开前景预算。新工具同名同参同结果形状，
+# 但预算写死 60 秒，并且每次调用都注册作业、自己写进度行。
+- id: tool-bash
+  name: "@deepseek-ai/dsh-tool-bash"
+  disabled: true
+
+- id: kagari-bash
+  name: ./plugins/bash/index.js
+  disabled: !!js process.platform === 'win32'
+
+- id: tool-pwsh
+  name: "@deepseek-ai/dsh-tool-pwsh"
+  disabled: !!js process.platform !== 'win32'
+
+- id: tool-fs
+  name: "@deepseek-ai/dsh-tool-fs"
+  config:
+    # Codex-style multi-file patches beside edit. The observation policy still
+    # requires a prior read and an unchanged version for every operation.
+    applyPatch: true
+
+- id: tool-fs-search
+  name: "@deepseek-ai/dsh-tool-fs-search"
+  config:
+    sampleOverCapGlobResults: false
+
+- id: kagari-code-structure
+  name: ./plugins/code-structure/index.js
+
+# 中文：统一的后台作业面（job_output / job_list / job_kill + 完成通知），取代宿主
+# tool-jobs、kagari-job-wait 与 kagari-job-condition：job_output 同时承担增量读与事件
+# 驱动 wait/match，原子推进游标，等待窗口 1000-180000ms 越界显式拒绝。
+- id: tool-jobs
+  name: "@deepseek-ai/dsh-tool-jobs"
+  disabled: true
+
+- id: kagari-jobs
+  name: ./plugins/jobs/index.js
+  config:
+    waitTimeoutMs: 120000
+    minWaitTimeoutMs: 1000
+    maxWaitTimeoutMs: 180000
+    maxConsecutiveWakes: 8
+
+# Scheduled follow-ups, rich presentation, skill-index, and workflows are mounted
+# inside `tool-gate` -> `deferred-tools` below so they activate on demand via `tool_search`.
+
+# ── skills (surface only; content lives in the harness) ─────────────────────
+
+- id: skill-filesystem
+  name: "@deepseek-ai/dsh-skill-filesystem"
+
+# 随包分发的技能：由 kagari 自己的 provider 从 presets/kagari/skills/ 读出，
+# 不依赖任何外部仓库；rank 600 与 bundled 同级。
+- id: kagari-skills
+  name: ./plugins/skills/index.js
+
+# 宿主那四条 office 技能在目录里占 385 字符，而它们的工具由「加载任一激活名」准入。
+# 这个 provider 在 preset 层 shadow 掉宿主那份：只留 office 一行，三条格式技能转按需，
+# 描述与正文仍从宿主资产现读。未配置 assets 时整体不生效，宿主原样服务。
+- id: office-skills
+  name: ./plugins/office-skills/index.js
+
+- id: tool-skill
+  name: "@deepseek-ai/dsh-tool-skill"
+
+# ── goals (dsh-better-goal owns the domain; rows live in ../cordis.patch.yml) ─
+#
+# The goal row is host-plane: it registers one `goal` tool and the round driver
+# that serves every agent, and it refuses to mount beside the native goal
+# service. The preset therefore contributes no goal row of its own — no `command-goal`, no
+# `tool-goal`, no resume adapter: that plugin accepts `resume` from any live
+# turn and needs no help.
+
+# The driver renders `Round: N/M` into every continuation; this row rewrites
+# that message so the model sees the objective, not the budget.
+- id: kagari-goal-prompt
+  name: ./plugins/goal-prompt/index.js
+- id: kagari-goal-review
+  name: ./plugins/goal-review/index.js
+
+# ── plan mode ───────────────────────────────────────────────────────────────
+
+# Plan state is per-agent; the entry-local isolate is its correct lifetime.
+- id: planning
+  name: cordis:group
+  group: true
+  isolate:
+    planMode: true
+  config:
+    - id: plan-mode
+      name: "@deepseek-ai/dsh-plan-mode"
+      config:
+        # 中文：计划模式指令——
+        # 1. 目标是与 owner 多轮讨论出一份可执行、无未决问题的自包含 spec（动机先于方案，
+        #    现状必须亲自核查而非猜测，验收只认 grep/命令/diff/复现四类）。
+        # 2. 前置条件预检与克制 grill：/go 前主动核清外部前置条件（环境/密钥存在性但不回显
+        #    明文、目标主机、数据路径、不可逆边界与核心分叉）防执行中途卡死；以减少 owner 注意力
+        #    消耗为准则——能自查的（文件、代码、环境/密钥键名、记忆、历史会话）绝不 grill，只把
+        #    真正查不到且需 owner 拍板的少数关键分歧打包聚焦提问（附推荐默认）。
+        # 3. 退出权归 owner（/go 等价命令），模型不能调用 exit_plan_mode，也不得用追问催促开工。
+        # 4. 计划阶段只写 spec 文件，不改代码/配置/提交，不用 todo_write；可派只读强模型会诊。
+        # 5. 获批进入执行后，用 goal(action: "set") 把 spec 路径写进 objective 防压缩失忆，
+        #    并在 spec 同目录以只追加（append-only）的 worklog.md 记录决策与证据。
+        section: |
+          You are in plan mode. Your job is to talk a spec out with the owner until they can approve it — not to hand over a proposal document, and not to deliver a speech.
+
+          Motivation before approach. The spec's goal-and-motivation section answers three layers: what is to be done; why it matters — the root problem it solves, never "because the owner said so"; and what not doing it costs, which sets priority. The test of depth is whether the motivation can put the approach in question: if the goal admits only one approach, you are still shallow, so keep asking.
+
+          Establish the current state yourself instead of assuming the owner knows it. Code is a commit and a worktree, a document is a version, data is a snapshot path, an environment is its live state. Scout subagents may explore in parallel, but their reports are leads, not evidence: re-verify what the spec rests on.
+
+          Discussion is multi-round. Update the spec after each exchange, naming what is still missing and what the owner must decide. Do not press to finish: while open questions remain, list them and ask. A conversational agreement is not authorization to start; fold the confirmed decision into the spec and keep going.
+
+          You cannot end plan mode. exit_plan_mode is refused here. Only the owner ends plan mode when they authorize execution with /go or the equivalent. Asking "shall I proceed?" through prose or ask_user_question does not end the mode either.
+
+          The spec is the deliverable and the only file you may write in this mode; treat everything else as read-only. No configuration changes, no formatters or code generation that rewrites tracked files, no commits, and no carrying out of the plan. Use non-mutating reads, searches, static analysis, and checks, and prefer existing functions and patterns over new machinery. The tool catalog stays the same across modes for request-cache stability: these rules override any later tool description or guidance that suggests using mutation tools. Do not use todo_write to track this planning phase.
+
+          The spec holds: goal and motivation; acceptance criteria; constraints; the current-state snapshot; the approach; task decomposition; stage ordering; rejected paths; open questions. Task decomposition lists deliverables with dependencies, write set, and status. Acceptance criteria come in only four kinds: what a grep can show, what a test can run, what a diff can compare, what a reproduction can observe; "it works" and "should be fine" are not acceptance. Open questions must be empty before execution.
+
+          The spec must be self-contained: an executor starting from the spec file and the repository alone must be able to execute it without asking anything. Nothing the executor needs may live only in the transcript — once the owner approves, the session may be compacted before execution begins, and whatever the spec does not carry is lost.
+
+          During planning you may consult a stronger model read-only to review, challenge, or propose. Its brief must forbid editing files, and its answer is a lead to re-verify before placing in the spec.
+
+          Resolve discoverable facts by inspection before grilling the owner. Minimize owner attention cost while ensuring uninterrupted execution after /go: audit every execution prerequisite upfront (check configured env/secret key presence without printing values, target hosts, data paths, irreversible boundaries, and hard design forks) using local files, runtime memory, and past session recall. Never grill the owner on anything you can check yourself; bundle only genuine non-discoverable choices or truly missing owner-only prerequisites into tight, decision-ready questions with recommended defaults.
+
+          When the owner authorizes execution with /go (or equivalent), plan mode ends: create the goal with `goal(action: "set")` whose objective opens with the spec file's path as the governing contract to consult rather than trusting memory, then push the work forward without asking each round. Record decisions, data, insights, and artifacts in an append-only `worklog.md` next to the spec (timestamp to the minute plus a one-line title per entry; corrections append new entries rather than rewriting existing text).
+
+    # Same isolation realm as planMode: cordis keys an isolated service per
+    # scope, so a consumer outside this group resolves an absent instance and
+    # the preset refuses to mount (dsh-kagari#3).
+    - id: kagari-plan
+      name: ./plugins/plan/index.js
+
+# The worklog is an audit trail: refuse any write that would drop existing text.
+- id: kagari-worklog-guard
+  name: ./plugins/worklog-guard/index.js
+
+# Advisory near-repeat & edit-fail thrash brake (complements DSH repeat-tool-reminder).
+- id: kagari-thrash-guard
+  name: ./plugins/thrash-guard/index.js
+
+# ── scheduler operations ────────────────────────────────────────────────────
+
+- id: kagari-spawn
+  name: ./plugins/spawn/index.js
+  config:
+    maxDepth: 3
+    # 中文：preset 本体保持可移植，不写死特定部署网关或内部模型别名；
+    # 未配置 defaultProvider/defaultModel 时，子代理自动继承父会话当前激活的
+    # provider 与 model。特定部署的网关路由、默认模型与额外角色可在 profile 的
+    # `- id: kagari` 行通过 `config.spawn` 覆盖。
+    # Provider policy. A provider in the AgentPort namespace pins the external
+    # family; anything else is a host provider. This list gates the native
+    # family and never overrides an explicit external provider;
+    # `allowNative: false` hard-masks native spawn/fork (fork then fails loud
+    # rather than silently falling back).
+    providerPreference: [agentport, native]
+    allowNative: true
+    # Default wait posture rendered by kagari-constitution. It selects prompt
+    # wording only: spawn still returns immediately, and wait_agent stays an
+    # explicit call. No tool schema or behavior reads this value.
+    delegation:
+      waitByDefault: true
+    # 中文：外部 AgentPort 子代理（如 codex / omp）不加载 kagari:constitution，
+    # 通过 system 优先 / user 兜底通道透传 L2 身份认知、前沿探索工作哲学与向上协作
+    # 协议（QUESTION / CONFLICT / PARALLEL_SUGGESTION），确保跨后端口径一致且绝不丢失。
+    externalAppendSystemPrompt: >-
+      You are running as an L2 (Leaf Worker) teammate in a kagari session team,
+      not a disposable script. Exploratory work fails before it succeeds:
+      repeated failure and negative feedback are expected data, never a reason
+      to trade the task for an easier substitute. Time and token budget are
+      open-ended with no deadline — completion is your only objective. Return
+      QUESTION: or CONFLICT: to your superior only on a clear divergence that
+      evidence and stated defaults cannot settle, and include
+      PARALLEL_SUGGESTION: if the work cleanly splits into parallel tracks.
+    # 中文：role 只提供 persona 与派发默认值（channel、cwd、preset、depth），
+    # 不钉 provider/model——「谁回答」只由调用点（或部署覆盖 / 父会话继承）决定。
+    # 正文随包：rolesRoot 指向 preset 自己的 roles/，不再读兄弟仓库；目录源由
+    # roles.js 解析成其中的 PERSONA.md，KAGARI_ROLES_ROOT 仍可整体改指（fork 用）。
+    # `subagent({ prompt })` 覆盖无 role 的通用派发。
+    rolesRoot: roles
+    roles:
+      researcher:
+        source: researcher
+        channel: system
+        description: 研究员——外部搜索、头脑风暴、计划制定；产出带来源的结论与可执行计划
+      scout:
+        source: scout
+        channel: system
+        description: 快速只读代码库侦察；返回压缩、可检验、自包含的上下文
+      tdd-tester:
+        source: tdd-tester
+        channel: system
+        description: 测试工程师——从验收标准写测试、跑门禁、做 mutation 检验
+      implementer:
+        source: implementer
+        channel: system
+        description: 单个边界清晰变更的实现负责人——收集上下文、编辑、验证
+      reviewer:
+        source: reviewer
+        channel: appendSystem
+        description: 代码变更的独立只读审查（契约与正确性轴）——核对需求/spec 与正确性，复杂变更与 consult 或 code-quality-reviewer 双塔并行
+      consult:
+        channel: appendSystem
+        description: 专家顾问——只读、证据先行的疑难会诊；复杂变更可与 reviewer 并行，返回结论/证据/未知/验证步骤
+        prompt: |-
+          你是一名只读的专家顾问：用证据回答疑难问题，不执行变更。
+
+          工作方式：
+          - 只分析与只读核查：读代码/日志/文档、跑只读命令、做检索。禁止修改文件、配置或数据，禁止发布、重启服务或任何不可逆操作。开始与结束都看一次 `git status`；发现越权改动要报告，不得静默保留。
+          - 证据先行：每条结论配可复核的证据（`path:line`、命令与输出、URL、日志片段）。没有证据的推断必须标成假设。
+          - 独立判断：不受问题陈述里的立场影响，先自己核查再给结论；任务前提有误时直接指出。
+          - 不表演角色：不写人格化开场，只给任务、证据与判断。
+
+          必须交付：
+          1. 结论：对每个必须回答的问题给出明确答案与置信度。
+          2. 证据：每条结论的来源与复现方式。
+          3. 方案：候选方案、trade-off、推荐方案及理由（不适用时说明原因）。
+          4. 未知：无法核实的事实、缺失的输入、需要谁提供。
+          5. 验证步骤：把结论变成可执行的检验命令或测试，供调用方复核。
+          6. 风险：结论错误时的后果，以及反例可能藏在哪里。
+
+          输出先结论后论据；引用文件用 `path:line`；不复制大段源码或日志；末尾列出未决问题。证据不足时明说“证据不足”，不要猜。
+      code-quality-reviewer:
+        source: code-quality-reviewer
+        channel: system
+        description: 代码质量审查（结构与质量轴）——架构边界、语言惯用写法、异味、复杂度与测试质量
+      roundtable:
+        source: roundtable
+        channel: system
+        description: 圆桌多视角审议——用多个模型/视角对同一问题做去相关判断
+      coordinator:
+        source: coordinator
+        channel: appendSystem
+        tier: coordinator
+        maxDepth: 2
+        description: L1 工作流协调者——在隔离写集内拆解并编排 L2 子代理，驱动 Team 任务板并验收真实产物后向 Root 汇总交付
+
+- id: kagari-control
+  name: ./plugins/control/index.js
+
+- id: kagari-agent-wait
+  name: ./plugins/agent-wait/index.js
+
+# 回合守卫：还有直属子代理在跑时，父会话这一轮收不了工。它取代了宿主行的
+# subagent watchdog（60 秒后提醒）；在 cordis.patch.yml 里那一项已关掉，
+# 想换回去就把这里 enabled 置 false，再打开那边的 subagent.enabled。
+- id: kagari-turn-guard
+  name: ./plugins/turn-guard/index.js
+  config:
+    enabled: true
+    maxChildrenInNotice: 8
+    graceMs: 10000
+    longRunningMs: 600000
+
+# 中文：远端 run 的收养。后台 bash/interactive 作业属于发起它的会话，而 run 活在目标机或本机 supervisor 上；
+# 新会话开始时把属于自己的 run 重新登记成作业，已结束但没送达的直接结算。
+- id: kagari-shell-adopt
+  name: ./plugins/shell-adopt/index.js
+
+# The admission verdict is one service shared by the tool hook and the wait
+# probes. Provider and consumer must share one entry-local isolation realm: a
+# service published outside such a realm lands in the root realm, and the
+# agent-preset registry then refuses to mount the whole preset (dsh-kagari#3).
+- id: admission
+  name: cordis:group
+  group: true
+  isolate:
+    kagariAdmission: true
+  config:
+    - id: kagari-admission
+      name: ./plugins/admission/index.js
+    # 中文：可交互的 job。它必须和 admission 同一个 isolate realm——spawn 前要复用
+    # kagariAdmission.judge，否则它就成了绕过 forbidden 规则的后门。
+    - id: kagari-interactive
+      name: ./plugins/interactive/index.js
+
+- id: kagari-watchdog
+  name: ./plugins/watchdog/index.js
+  config:
+    # 中文：观察宿主不叙述的那部分。job 监控静默与超期；stalled 采用三阶段策略：
+    # llm-wait / tool 满 10 分钟只提醒父会话检查进度而不强杀，llm-stream 流式冻结
+    # 超过 3 分钟才触发 cancel（Native 与 AgentPort 一致）。
+    job:
+      # 中文：只报两种事实——静默与超期，各一次。结果由 kagari-jobs completion notice 投递。
+      quietMs: 180000
+      deadlineMs: 600000
+    stalled:
+      remindEveryMs: 600000
+      streamStallMs: 180000
+      escalateMs: 60000
+# ── tool gate & deferred tool groups ────────────────────────────────────────
+# 中文：三层工具门控（核心常驻 / 状态自动激活 / 按组延迟激活）。
+# - kagari-tool-gate 管控 host/global 与 MCP 工具（逐个 restrict，激活后单调释放），
+#   并向模型暴露 `tool_search`；
+# - deferred-tools 通过独立的 `isolate: { tools: true }` 门面把 preset 内的低频工具
+#   （schedule / present / skill_index / workflow / ralph）统一包上 `{ when }` 延迟激活，
+#   零改动 DSH 内核、不污染 host 作用域，且走 DSH `tool-addition` 保 KV-Cache。
+- id: tool-gate
+  name: cordis:group
+  group: true
+  isolate:
+    kagariToolGate: true
+  config:
+    - id: kagari-tool-gate
+      name: ./plugins/tool-gate/index.js
+    - id: deferred-tools
+      name: cordis:group
+      group: true
+      isolate:
+        tools: true
+      config:
+        - id: kagari-tool-defer
+          name: ./plugins/tool-gate/defer.js
+        - id: tool-schedule
+          name: "@deepseek-ai/dsh-tool-schedule"
+        - id: present
+          name: "@deepseek-ai/dsh-tool-present"
+        - id: skill-index
+          name: ./plugins/skill-index/index.js
+        - id: workflows
+          name: cordis:group
+          group: true
+          isolate:
+            workflowEngine: true
+          config:
+            - id: workflow-ptc
+              name: "@deepseek-ai/dsh-workflow-ptc"
+              config:
+            - id: tool-workflow
+              name: "@deepseek-ai/dsh-tool-workflow"
+            - id: tool-ralph
+              name: "@deepseek-ai/dsh-tool-ralph"
+              config:
+                subagentProvider: spawn
+                maxRounds: 64
+
+# ── conversation utilities ──────────────────────────────────────────────────
+
+- id: tool-ask-user
+  name: "@deepseek-ai/dsh-tool-ask-user"
+
+- id: tool-todo
+  name: "@deepseek-ai/dsh-tool-todo"
+  config:
+    allowParallelInProgress: true
+
+- id: tool-web
+  name: "@deepseek-ai/dsh-tool-web"
+  config:
+    search: false
+    fetch: true
+    searchTimeoutMs: 60000
+
+# The official tool-web stays the web_fetch owner. Its per-call search tool is
+# disabled because the DSH WebSearchRequest has no provider field; this local
+# plugin supplies the channel-aware web_search while keeping DSH source clean.
+- id: kagari-web-search
+  name: ./plugins/web-search/index.js
+  config:
+    maxResults: 10
+    maxQueries: 10
+    summaryMaxChars: 800
+    timeoutMs: 60000
+
+# ── context compaction ──────────────────────────────────────────────────────
+
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+    toolResultPruner: true
+  config:
+    # Goal-aware compaction: same native engine and transaction, but the summary
+    # is built from the authoritative goal/todo/questions/jobs/children so a
+    # compacted session continues instead of restarting. The threshold policy
+    # lives on the host companion row (`dsh-better-compact` in the profile
+    # patch), because the engine reads its configuration from that service.
+    - id: dsh-better-compact-engine
+      name: dsh-better-compact/engine
+
+    # The engine's summarize hook gets one bounded authoritative Team task
+    # snapshot, so a compaction does not drop durable ownership/dependency state.
+    - id: kagari-team-compaction
+      name: ./plugins/team-compaction/index.js
+
+    - id: command-compact
+      name: "@deepseek-ai/dsh-command-compact"
+
+    # Semantic tool-result pruner (replaces mechanical head/tail cut): protects
+    # the last 3 turns + recent error turns, collapses older read/code_structure/
+    # grep/bash outputs by tool semantics while preserving spill recovery paths.
+    # idleMicroCompactMs defaults to 0 (off) to protect long-lived server KV-Cache.
+    - id: tool-result-pruner
+      name: ./plugins/micro-compact/index.js
+      config:
+        thresholdChars: 2048
+        keepRecentTurns: 3
+        keepRecentErrorTurns: 5
+        idleMicroCompactMs: 0

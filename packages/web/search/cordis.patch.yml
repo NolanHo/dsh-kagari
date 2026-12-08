@@ -1,0 +1,41 @@
+# dsh-web-search bundle patch: one row per provider, all inserted into the
+# profile's plugin stack when the profile bundles this package. Each row
+# registers its backend into the host's `ctx.web` seam.
+#
+# Every key below is a flat field of the corresponding provider's Config, with
+# the default shown beside it. Uncomment a line to change it; an empty config
+# runs the defaults. Academic needs no credential; Brave and Zhihu read their
+# credentials from the environment when omitted.
+- insert:
+    - id: web-search-academic
+      name: "dsh-web-search/academic"
+      config:
+        # arXiv Atom API query endpoint.
+        # arxivBaseURL: https://export.arxiv.org/api/query
+        # Semantic Scholar Graph API base; `/paper/search` is appended.
+        # s2BaseURL: https://api.semanticscholar.org/graph/v1
+        # Per-backend result count. Must be a positive integer.
+        # count: 5
+        # Minimum interval between Semantic Scholar requests, in milliseconds.
+        # minS2IntervalMs: 1500
+    - id: web-search-brave
+      name: "dsh-web-search/brave"
+      config:
+        # Brave API key. Falls back to `$BRAVE_API_KEY`; empty makes the
+        # provider unavailable.
+        # apiKey: !!js process.env.BRAVE_API_KEY
+        # Endpoint base; `/res/v1/web/search` is appended.
+        # baseURL: https://api.search.brave.com
+        # Default result count when a request carries no `maxResults`.
+        # count: 10
+    - id: web-search-zhihu
+      name: "dsh-web-search/zhihu"
+      config:
+        # Zhihu access secret. Falls back to `$ZHIHU_ACCESS_SECRET`; empty makes
+        # the provider unavailable.
+        # apiKey: !!js process.env.ZHIHU_ACCESS_SECRET
+        # Endpoint base; `/api/v1/content/<backend>` is appended.
+        # baseURL: https://developer.zhihu.com
+        # Per-backend result count and the fallback bound when a request
+        # carries no `maxResults`. Must be a positive integer.
+        # count: 5

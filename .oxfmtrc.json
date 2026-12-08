@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "ignorePatterns": [
+    "**/node_modules/**",
+    "**/lib/**",
+    "**/dist/**",
+    "**/.worktrees/**",
+    "**/vendor/**",
+    "pnpm-lock.yaml",
+    "packages/shellout/docs/*.html",
+    "**/presets/kagari/roles/**/PERSONA.md"
+  ]
+}

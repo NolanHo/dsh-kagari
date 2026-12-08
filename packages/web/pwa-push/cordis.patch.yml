@@ -1,0 +1,6 @@
+# dsh-pwa-push bundle patch: the host row that mounts the Web Push delivery
+# half. No `config:` block — every key carries its default in Config (see the
+# README). A deployment that wants its own values writes them here.
+- insert:
+    - id: pwa-push
+      name: "dsh-pwa-push"

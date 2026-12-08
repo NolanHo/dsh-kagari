@@ -1,0 +1,635 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { apply as applyToolGate } from "../lib/plugins/tool-gate/index.js";
+import { apply as applyToolDefer } from "../lib/plugins/tool-gate/defer.js";
+import { apply as applyAdmission } from "../lib/plugins/admission/index.js";
+import { apply as applyInteractive } from "../lib/plugins/interactive/index.js";
+import { apply as applySkillIndex } from "../lib/plugins/skill-index/index.js";
+import { isToolActivated } from "../lib/plugins/lib/tool-gate-state.js";
+import { clearAgentTier, markAgentTier } from "../lib/plugins/lib/tier.js";
+
+function makeHarness({ globalTools = [], teamEnabled = false, cwd = process.cwd() } = {}) {
+  const registered = new Map();
+  const listeners = new Map();
+  const provided = new Map();
+
+  const ctx = {
+    provide(name, value) {
+      provided.set(name, value);
+    },
+    get(name) {
+      if (name === "agentTeams") return { isEnabled: () => teamEnabled };
+      if (name === "workingDirectory") return { ensure: async () => cwd };
+      return provided.get(name);
+    },
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    agents: { list: () => [] },
+    tools: {
+      definitions() {
+        return globalTools.map((name) => ({ name }));
+      },
+      register(def, options = {}) {
+        registered.set(def.name, { def, options });
+        return () => registered.delete(def.name);
+      },
+    },
+  };
+
+  function makeAgent(id, header = {}) {
+    const denied = new Set();
+    const agent = {
+      id,
+      session: { header },
+      ctx: {
+        tools: {
+          restrict({ deny = [] }) {
+            for (const name of deny) denied.add(name);
+            return () => {
+              for (const name of deny) denied.delete(name);
+            };
+          },
+        },
+      },
+    };
+    return { agent, denied };
+  }
+
+  async function emit(event, payload) {
+    const list = listeners.get(event) ?? [];
+    for (const fn of list) {
+      await fn(payload, async () => ({ kind: "enter", messages: [] }));
+    }
+  }
+
+  return { ctx, registered, provided, makeAgent, emit };
+}
+
+test("tool-gate restricts deferred host/MCP tools and activates groups monotonically via tool_search", async () => {
+  const h = makeHarness({
+    globalTools: [
+      "read",
+      "bash",
+      "exa_search",
+      "exa_fetch",
+      "session_recall",
+      "create_worktree",
+      "mcp__playwright__navigate",
+      "mcp__playwright__click",
+      "mcp__siyuan__search",
+    ],
+  });
+
+  applyToolGate(h.ctx);
+  const { agent, denied } = h.makeAgent("root-1");
+  await h.emit("agent/created", { agent, source: "user" });
+
+  // Core tools stay unrestricted; deferred & MCP tools start restricted.
+  assert.equal(denied.has("read"), false);
+  assert.equal(denied.has("bash"), false);
+  assert.equal(denied.has("exa_search"), true);
+  assert.equal(denied.has("session_recall"), true);
+  assert.equal(denied.has("mcp__playwright__navigate"), true);
+  assert.equal(denied.has("mcp__playwright__click"), true);
+  assert.equal(denied.has("mcp__siyuan__search"), true);
+
+  const searchTool = h.registered.get("tool_search").def;
+  assert.equal(searchTool.isConcurrencySafe(), true);
+
+  // Query "*" lists groups without activating anything.
+  const listed = await searchTool.execute({ query: "*" }, { agent });
+  assert.deepEqual(listed.activated, []);
+  assert.ok(listed.groups.some((g) => g.id === "mcp:playwright" && !g.active));
+  assert.ok(listed.groups.some((g) => g.id === "mcp:siyuan" && !g.active));
+  assert.equal(denied.has("mcp__playwright__navigate"), true);
+
+  // Activate mcp:playwright — releases both playwright tools, keeps siyuan deferred.
+  const res = await searchTool.execute({ query: "mcp:playwright" }, { agent });
+  assert.deepEqual(res.activated, ["mcp__playwright__click", "mcp__playwright__navigate"]);
+  assert.equal(denied.has("mcp__playwright__navigate"), false);
+  assert.equal(denied.has("mcp__playwright__click"), false);
+  assert.equal(denied.has("mcp__siyuan__search"), true);
+
+  // Second call reports alreadyActive (monotonic).
+  const again = await searchTool.execute({ query: "mcp:playwright" }, { agent });
+  assert.deepEqual(again.activated, []);
+  assert.deepEqual(again.alreadyActive, ["mcp__playwright__click", "mcp__playwright__navigate"]);
+
+  // Activate pty unlocks job_spawn via shared WeakMap state.
+  assert.equal(isToolActivated(agent, "job_spawn"), false);
+  await searchTool.execute({ query: "pty" }, { agent });
+  assert.equal(isToolActivated(agent, "job_spawn"), true);
+});
+
+test("kagari-tool-defer wraps preset-scoped tools with when predicates activated by tool_search", async () => {
+  const h = makeHarness();
+  applyToolGate(h.ctx);
+
+  let deferredFacade;
+  applyToolDefer({
+    kagariToolGate: h.provided.get("kagariToolGate"),
+    provide(name, value) {
+      if (name === "tools") deferredFacade = value;
+    },
+  });
+  assert.ok(deferredFacade);
+
+  // Simulate official preset plugins registering inside `deferred-tools`.
+  deferredFacade.register({
+    name: "schedule_create",
+    description: "stub",
+    parameters: { type: "object", properties: {} },
+    output: { schema: { type: "string" }, render: () => [] },
+    execute: async () => "ok",
+  });
+  deferredFacade.register({
+    name: "workflow",
+    description: "stub",
+    parameters: { type: "object", properties: {} },
+    output: { schema: { type: "string" }, render: () => [] },
+    execute: async () => "ok",
+  });
+
+  const { agent } = h.makeAgent("root-2");
+  await h.emit("agent/created", { agent, source: "user" });
+
+  const schedWhen = h.registered.get("schedule_create").options.when;
+  const wfWhen = h.registered.get("workflow").options.when;
+  assert.equal(await schedWhen({ agent }), false);
+  assert.equal(await wfWhen({ agent }), false);
+
+  const searchTool = h.registered.get("tool_search").def;
+  const res = await searchTool.execute({ query: "schedule" }, { agent });
+  assert.deepEqual(res.activated, ["schedule_create"]);
+  assert.equal(await schedWhen({ agent }), true);
+  assert.equal(await wfWhen({ agent }), false);
+});
+
+test("tool-gate auto-activates team_task_* for leads and lsp when workspace has source files", async () => {
+  const tsDir = mkdtempSync(join(tmpdir(), "kagari-lsp-ts-"));
+  const mdDir = mkdtempSync(join(tmpdir(), "kagari-lsp-md-"));
+  try {
+    writeFileSync(join(tsDir, "app.ts"), "export const x = 1;\n");
+    writeFileSync(join(mdDir, "notes.md"), "# Notes\n");
+
+    const hTs = makeHarness({
+      globalTools: ["team_task_create", "team_task_list", "lsp"],
+      teamEnabled: true,
+      cwd: tsDir,
+    });
+    applyToolGate(hTs.ctx);
+
+    const { agent: rootAgent, denied: rootDenied } = hTs.makeAgent("root-ts");
+    const { agent: workerAgent, denied: workerDenied } = hTs.makeAgent("worker-ts", {
+      parentSession: "root-ts",
+      delegationDepth: 2,
+    });
+
+    await hTs.emit("agent/created", { agent: rootAgent, source: "user" });
+    await hTs.emit("agent/created", { agent: workerAgent, source: "user" });
+
+    // Step-1 readiness: serial agent/created already synced team_task_* and lsp before step 1 resolve().
+    assert.equal(rootDenied.has("team_task_create"), false);
+    assert.equal(rootDenied.has("lsp"), false);
+    assert.equal(workerDenied.has("team_task_create"), true);
+    assert.equal(workerDenied.has("lsp"), false);
+    assert.equal(isToolActivated(rootAgent, "job_spawn"), false);
+
+    // Markdown-only workspace keeps lsp deferred until explicitly searched.
+    const hMd = makeHarness({ globalTools: ["lsp"], teamEnabled: false, cwd: mdDir });
+    applyToolGate(hMd.ctx);
+    const { agent: mdAgent, denied: mdDenied } = hMd.makeAgent("root-md");
+    await hMd.emit("agent/created", { agent: mdAgent, source: "user" });
+    assert.equal(mdDenied.has("lsp"), true);
+  } finally {
+    rmSync(tsDir, { recursive: true, force: true });
+    rmSync(mdDir, { recursive: true, force: true });
+  }
+});
+
+test("tool-gate restricts late-registered MCP tools on tools/change and trims L2 worker surface", async () => {
+  const globalTools = ["read", "goal", "exa_search"];
+  const h = makeHarness({ globalTools });
+  applyToolGate(h.ctx);
+
+  const { agent: rootAgent, denied: rootDenied } = h.makeAgent("root-late");
+  const { agent: workerAgent, denied: workerDenied } = h.makeAgent("worker-late", {
+    parentSession: "root-late",
+    delegationDepth: 2,
+  });
+
+  await h.emit("agent/created", { agent: rootAgent, source: "user" });
+  await h.emit("agent/created", { agent: workerAgent, source: "user" });
+
+  // Root keeps goal; L2 worker restricts goal and hides root-only groups from tool_search.
+  assert.equal(rootDenied.has("goal"), false);
+  assert.equal(workerDenied.has("goal"), true);
+
+  const searchTool = h.registered.get("tool_search").def;
+  const workerList = await searchTool.execute({ query: "*" }, { agent: workerAgent });
+  assert.equal(
+    workerList.groups.some((g) => g.id === "schedule" || g.id === "workflow" || g.id === "recall"),
+    false,
+  );
+
+  // Late MCP server finishes handshake AFTER agent/created -> tools/change must restrict it.
+  globalTools.push(
+    "mcp__siyuan__search",
+    "mcp__playwright__click",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+    "read_mcp_resource",
+  );
+  await h.emit("tools/change", {});
+  assert.equal(rootDenied.has("mcp__siyuan__search"), true);
+  assert.equal(rootDenied.has("mcp__playwright__click"), true);
+  assert.equal(rootDenied.has("list_mcp_resources"), true);
+  assert.equal(rootDenied.has("list_mcp_resource_templates"), true);
+  assert.equal(rootDenied.has("read_mcp_resource"), true);
+
+  // Activating mcp:resources unlocks all three MCP resource tools together.
+  await searchTool.execute({ query: "mcp:resources" }, { agent: rootAgent });
+  assert.equal(rootDenied.has("list_mcp_resources"), false);
+  assert.equal(rootDenied.has("list_mcp_resource_templates"), false);
+  assert.equal(rootDenied.has("read_mcp_resource"), false);
+
+  // Activate mcp:playwright, then simulate a new tool arriving on that already-active server.
+  await searchTool.execute({ query: "mcp:playwright" }, { agent: rootAgent });
+  assert.equal(rootDenied.has("mcp__playwright__click"), false);
+  globalTools.push("mcp__playwright__screenshot");
+  await h.emit("tools/change", {});
+  assert.equal(rootDenied.has("mcp__playwright__screenshot"), false);
+  assert.equal(rootDenied.has("mcp__siyuan__search"), true);
+
+  // Disposed agent stops receiving new restrictions.
+  await h.emit("agent/disposed", { agent: workerAgent });
+  globalTools.push("mcp__late__op");
+  await h.emit("tools/change", {});
+  assert.equal(rootDenied.has("mcp__late__op"), true);
+  assert.equal(workerDenied.has("mcp__late__op"), false);
+});
+
+test("tool-gate trims dsh-mnemon surface on main dialogue while preserving idle/skill review and mnemon-* subagents", async () => {
+  const h = makeHarness({
+    globalTools: [
+      "read",
+      "mnemon_recall",
+      "kanon_search",
+      "mnemon_view_action",
+      "mnemon_remember",
+      "mnemon_runtime_memory",
+      "mnemon_subagent_result",
+      "mnemon_view_route",
+      "mnemon_related",
+      "mnemon_memory_bodies",
+      "mnemon_status",
+      "mnemon_link",
+      "mnemon_forget",
+      "mnemon_memory_body_create",
+      "mnemon_memory_body_update",
+      "mnemon_memory_body_merge",
+    ],
+  });
+  applyToolGate(h.ctx);
+  const { agent, denied } = h.makeAgent("root-mem");
+  await h.emit("agent/created", { agent, source: "user" });
+
+  // Core read tools + review admission / idle-review prerequisite tools stay visible on parent.
+  assert.equal(denied.has("mnemon_recall"), false);
+  assert.equal(denied.has("kanon_search"), false);
+  assert.equal(denied.has("mnemon_runtime_memory"), false);
+  assert.equal(denied.has("mnemon_subagent_result"), false);
+
+  // Explicit memory-space write tools start deferred in tool_search("memory").
+  assert.equal(denied.has("mnemon_view_action"), true);
+  assert.equal(denied.has("mnemon_remember"), true);
+
+  // Redundant/management tools stay hidden from main dialogue and absent from tool_search catalog.
+  assert.equal(denied.has("mnemon_view_route"), true);
+  assert.equal(denied.has("mnemon_memory_body_create"), true);
+  assert.equal(denied.has("mnemon_status"), true);
+
+  const searchTool = h.registered.get("tool_search").def;
+  const listed = await searchTool.execute({ query: "*" }, { agent });
+  const memGroup = listed.groups.find((g) => g.id === "memory");
+  assert.ok(memGroup);
+  assert.deepEqual(memGroup.tools, ["mnemon_view_action", "mnemon_remember"]);
+
+  // Activating `memory` unlocks only the explicit write tools; redundant tools stay hidden.
+  const act = await searchTool.execute({ query: "memory" }, { agent });
+  assert.deepEqual(act.activated, ["mnemon_view_action", "mnemon_remember"]);
+  assert.equal(denied.has("mnemon_remember"), false);
+  assert.equal(denied.has("mnemon_memory_body_create"), true);
+  assert.equal(denied.has("mnemon_view_route"), true);
+
+  // Mnemon-managed background subagents (skill review, idle review, standalone tasks) are exempt.
+  const { agent: skillChild, denied: skillDenied } = h.makeAgent(
+    "mnemon-run-v1-00000000-0000-4000-8000-000000000001",
+    { parentSession: "root-mem", delegationDepth: 1 },
+  );
+  const { agent: reviewChild, denied: reviewDenied } = h.makeAgent("child-of-owner", {
+    parentSession: "mnemon-review-owner-v1-00000000-0000-4000-8000-000000000002",
+    delegationDepth: 1,
+  });
+  await h.emit("agent/created", { agent: skillChild, source: "subagent" });
+  await h.emit("agent/created", { agent: reviewChild, source: "subagent" });
+  assert.equal(skillDenied.size, 0);
+  assert.equal(reviewDenied.size, 0);
+});
+
+test("job_bypass, job_input, and skill_index wire conditional activation and concurrency flags", async () => {
+  const registered = new Map();
+  const baseCtx = {
+    provide: () => {},
+    get: () => undefined,
+    effect: (run) => {
+      const d = run();
+      return typeof d === "function" ? d : () => {};
+    },
+    on: () => () => {},
+    jobs: {
+      start: () => "j1",
+      wait: async () => ({ status: "completed" }),
+      events: { subscribe: () => () => {} },
+    },
+    shell: {
+      resolve: (x) => x,
+      execute: async () => ({ done: Promise.resolve(), status: "done" }),
+    },
+    shellEnv: { collect: () => ({}) },
+    workingDirectory: { ensure: async () => process.cwd() },
+    subprocess: {},
+    skills: { snapshot: async () => ({ skills: [], complete: true }) },
+    tools: {
+      register(def, options = {}) {
+        registered.set(def.name, { def, options });
+        return () => {};
+      },
+    },
+  };
+
+  applyAdmission(baseCtx);
+  applyInteractive(baseCtx);
+  applySkillIndex(baseCtx);
+
+  const agent = { id: "a1" };
+  assert.equal(registered.get("job_bypass").options.when({ agent }), false);
+  assert.equal(registered.get("job_input").options.when({ agent }), false);
+  // Without kagari-tool-gate mounted, job_spawn defaults to enabled.
+  assert.equal(registered.get("job_spawn").options.when({ agent }), true);
+  assert.equal(registered.get("skill_index").def.isConcurrencySafe(), true);
+});
+
+test("tool-gate grants team_task_* to explicit L1 coordinators while restricting goal, and enables Team on resumed L0 roots", async () => {
+  let teamOn = false;
+  const h = makeHarness({
+    globalTools: ["read", "goal", "team_task_create", "team_task_list"],
+    teamEnabled: false,
+  });
+  // Override agentTeams mock to support setEnabled auto-enable on resumed L0 root.
+  const origGet = h.ctx.get;
+  h.ctx.get = (name) => {
+    if (name === "agentTeams") {
+      return {
+        isEnabled: () => teamOn,
+        setEnabled: async (_agent, enabled) => {
+          teamOn = enabled;
+        },
+      };
+    }
+    return origGet(name);
+  };
+  applyToolGate(h.ctx);
+
+  const { agent: rootAgent, denied: rootDenied } = h.makeAgent("resumed-root");
+  const { agent: coordAgent, denied: coordDenied } = h.makeAgent("coord-l1", {
+    parentSession: "resumed-root",
+    delegationDepth: 1,
+  });
+  const { agent: workerAgent, denied: workerDenied } = h.makeAgent("worker-l2", {
+    parentSession: "coord-l1",
+    delegationDepth: 2,
+  });
+
+  markAgentTier("coord-l1", "coordinator");
+  markAgentTier("worker-l2", "worker");
+  try {
+    await h.emit("agent/created", { agent: rootAgent, source: "resume" });
+    await h.emit("agent/created", { agent: coordAgent, source: "subagent" });
+    await h.emit("agent/created", { agent: workerAgent, source: "subagent" });
+
+    assert.equal(teamOn, true, "resumed L0 root automatically enables Agent Teams");
+    assert.equal(rootDenied.has("team_task_create"), false);
+    assert.equal(rootDenied.has("goal"), false);
+
+    // L1 Coordinator gets Team tools, restricts root-only `goal`.
+    assert.equal(coordDenied.has("team_task_create"), false);
+    assert.equal(coordDenied.has("team_task_list"), false);
+    assert.equal(coordDenied.has("goal"), true);
+
+    // L2 Worker restricts both Team tools and `goal`.
+    assert.equal(workerDenied.has("team_task_create"), true);
+    assert.equal(workerDenied.has("goal"), true);
+  } finally {
+    clearAgentTier("coord-l1");
+    clearAgentTier("worker-l2");
+  }
+});
+
+test("tool-gate does not recurse when tools.restrict() synchronously emits tools/change and ignores non-preset agents", async () => {
+  const globalTools = [
+    "read",
+    "bash",
+    "exa_search",
+    "exa_fetch",
+    "session_recall",
+    "mcp__playwright__click",
+  ];
+  const listeners = new Map();
+  const registered = new Map();
+  const liveAgents = [];
+
+  function emitSync(event, payload) {
+    for (const fn of listeners.get(event) ?? []) {
+      fn(payload);
+    }
+  }
+
+  function makeLiveAgent(id) {
+    const activeRestrictions = [];
+    let restrictCalls = 0;
+    const agent = {
+      id,
+      session: { header: {} },
+      ctx: {
+        tools: {
+          restrict({ deny = [] }) {
+            restrictCalls += 1;
+            const entry = new Set(deny);
+            activeRestrictions.push(entry);
+            // Match real DSH ToolsService.restrict(): emit tools/change synchronously BEFORE returning dispose.
+            emitSync("tools/change", {});
+            return () => {
+              const idx = activeRestrictions.indexOf(entry);
+              if (idx !== -1) activeRestrictions.splice(idx, 1);
+              emitSync("tools/change", {});
+            };
+          },
+        },
+      },
+    };
+    liveAgents.push(agent);
+    return {
+      agent,
+      isDenied: (name) => activeRestrictions.some((set) => set.has(name)),
+      getRestrictCalls: () => restrictCalls,
+      getRestrictionCount: () => activeRestrictions.length,
+    };
+  }
+
+  const ctx = {
+    provide: () => {},
+    get: () => undefined,
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    agents: { list: () => [...liveAgents] },
+    tools: {
+      definitions: () => globalTools.map((name) => ({ name })),
+      register(def, options = {}) {
+        registered.set(def.name, { def, options });
+        return () => registered.delete(def.name);
+      },
+    },
+  };
+
+  // Pre-existing non-preset (e.g. standard) agent already live before kagari mounts.
+  const standardBefore = makeLiveAgent("standard-before");
+  applyToolGate(ctx);
+  assert.equal(
+    standardBefore.getRestrictCalls(),
+    0,
+    "must not restrict pre-existing non-preset agents on mount",
+  );
+
+  // Kagari agent created via scoped agent/created.
+  const kagari = makeLiveAgent("kagari-1");
+  for (const fn of listeners.get("agent/created") ?? []) {
+    await fn({ agent: kagari.agent, source: "user" });
+  }
+
+  // Exactly 4 deferred tools (exa_search, exa_fetch, session_recall, mcp__playwright__click) -> exactly 4 restrict() calls, zero recursion!
+  assert.equal(kagari.getRestrictCalls(), 4);
+  assert.equal(kagari.getRestrictionCount(), 4);
+  assert.equal(kagari.isDenied("exa_search"), true);
+  assert.equal(kagari.isDenied("mcp__playwright__click"), true);
+  assert.equal(kagari.isDenied("read"), false);
+
+  // Another non-preset agent created later triggers a global tools/change event; must stay untouched.
+  const standardAfter = makeLiveAgent("standard-after");
+  emitSync("tools/change", {});
+  assert.equal(standardBefore.getRestrictCalls(), 0);
+  assert.equal(standardAfter.getRestrictCalls(), 0);
+  assert.equal(kagari.getRestrictCalls(), 4);
+
+  // tool_search cleanly lifts the single restriction (no leaked duplicate restrictions left behind!).
+  const searchTool = registered.get("tool_search").def;
+  const res = await searchTool.execute({ query: "mcp:playwright" }, { agent: kagari.agent });
+  assert.deepEqual(res.activated, ["mcp__playwright__click"]);
+  assert.equal(kagari.isDenied("mcp__playwright__click"), false);
+  assert.equal(kagari.getRestrictionCount(), 3);
+
+  // Late MCP tool registered later still gets restricted once on tracked kagari agent only.
+  globalTools.push("mcp__siyuan__search");
+  emitSync("tools/change", {});
+  assert.equal(kagari.isDenied("mcp__siyuan__search"), true);
+  assert.equal(kagari.getRestrictCalls(), 5);
+  assert.equal(standardBefore.getRestrictCalls(), 0);
+  assert.equal(standardAfter.getRestrictCalls(), 0);
+});
+
+test("tool-gate supports 0.2.3 getAll() tool listing and enter_worktree/exit_worktree in git group", async () => {
+  const globalTools = ["read", "enter_worktree", "exit_worktree"];
+  const listeners = new Map();
+  const registered = new Map();
+  const ctx = {
+    provide: () => {},
+    get: () => undefined,
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    agents: { list: () => [] },
+    tools: {
+      // Simulate DSH 0.2.3+ ToolsService which exposes getAll() without definitions().
+      getAll: () => globalTools.map((name) => ({ name })),
+      register(def, options = {}) {
+        registered.set(def.name, { def, options });
+        return () => registered.delete(def.name);
+      },
+    },
+  };
+
+  applyToolGate(ctx);
+  const denied = new Set();
+  const agent = {
+    id: "root-023",
+    session: { header: {} },
+    ctx: {
+      tools: {
+        restrict({ deny = [] }) {
+          for (const name of deny) denied.add(name);
+          return () => {
+            for (const name of deny) denied.delete(name);
+          };
+        },
+      },
+    },
+  };
+  for (const fn of listeners.get("agent/created") ?? []) {
+    await fn({ agent, source: "user" });
+  }
+
+  assert.equal(denied.has("read"), false);
+  assert.equal(denied.has("enter_worktree"), true);
+  assert.equal(denied.has("exit_worktree"), true);
+
+  const searchTool = registered.get("tool_search").def;
+  const res = await searchTool.execute({ query: "git" }, { agent });
+  assert.deepEqual(res.activated, ["enter_worktree", "exit_worktree"]);
+  assert.equal(denied.has("enter_worktree"), false);
+  assert.equal(denied.has("exit_worktree"), false);
+});

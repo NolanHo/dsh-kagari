@@ -1,0 +1,42 @@
+{
+  "name": "dsh-kagari-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Workspace for the kagari agent preset, AgentPort, and personal DSH extension packages.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git"
+  },
+  "type": "module",
+  "scripts": {
+    "test": "node tools/run-tests.mjs",
+    "test:packages": "pnpm -r --if-present test",
+    "test:kagari": "pnpm --filter dsh-kagari test",
+    "test:agentport": "pnpm --filter dsh-agentport test",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --parallel --if-present typecheck",
+    "lint": "oxlint --deny-warnings .",
+    "fmt": "oxfmt .",
+    "fmt:check": "oxfmt --check .",
+    "check:changed": "node tools/check-changed.mjs",
+    "check:surface": "node tools/check-surface.mjs",
+    "check:versions": "node tools/check-versions.mjs",
+    "check:docs": "node tools/check-docs.mjs",
+    "check:deps": "node tools/check-deps.mjs",
+    "check:locale": "node tools/check-locale.mjs",
+    "check:assembly": "node tools/check-assembly.mjs",
+    "check:hygiene": "node tools/check-hygiene.mjs",
+    "check:repo": "node tools/check-repo.mjs"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
+    "oxfmt": "0.78.0",
+    "oxlint": "1.93.0"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "packageManager": "pnpm@11.20.0"
+}

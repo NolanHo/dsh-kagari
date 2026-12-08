@@ -1,0 +1,79 @@
+{
+  "packages/kagari/patches/agentport.cordis.patch.yml": {
+    "disabled": [],
+    "insert": ["agentport"]
+  },
+  "packages/kagari/cordis.patch.yml": {
+    "disabled": [
+      "compaction-basic",
+      "goal",
+      "goal-round-driver",
+      "command-goal",
+      "tool-goal",
+      "ui-goal"
+    ],
+    "insert": ["kagari", "kagari-compaction", "dsh-better-compact", "dsh-better-goal"]
+  },
+  "packages/kagari/patches/workspace.cordis.patch.yml": {
+    "disabled": [],
+    "insert": [
+      "mnemon-bundle",
+      "hub",
+      "hub-session",
+      "dsh-session-recall",
+      "chrome-tidy",
+      "web-personal",
+      "pwa-push",
+      "web-search-academic",
+      "web-search-brave",
+      "web-search-zhihu"
+    ]
+  },
+  "packages/kagari/patches/community.cordis.patch.yml": {
+    "disabled": [],
+    "insert": [
+      "cost-meter",
+      "dsh-context",
+      "dsh-rewind-plugin",
+      "better-sidebar",
+      "ui-neartoken-provider"
+    ]
+  },
+  "packages/kagari/presets/kagari/agent.cordis.yml": {
+    "rows": [
+      "persona",
+      "agent-instructions",
+      "kagari-constitution",
+      "tool-bash",
+      "kagari-bash",
+      "tool-pwsh",
+      "tool-fs",
+      "tool-fs-search",
+      "kagari-code-structure",
+      "tool-jobs",
+      "kagari-jobs",
+      "skill-filesystem",
+      "kagari-skills",
+      "office-skills",
+      "tool-skill",
+      "kagari-goal-prompt",
+      "kagari-goal-review",
+      "planning",
+      "kagari-worklog-guard",
+      "kagari-thrash-guard",
+      "kagari-spawn",
+      "kagari-control",
+      "kagari-agent-wait",
+      "kagari-turn-guard",
+      "kagari-shell-adopt",
+      "admission",
+      "kagari-watchdog",
+      "tool-gate",
+      "tool-ask-user",
+      "tool-todo",
+      "tool-web",
+      "kagari-web-search",
+      "compaction"
+    ]
+  }
+}

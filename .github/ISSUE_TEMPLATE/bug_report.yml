@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug or regression in dsh-kagari or one of its packages.
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected package
+      options:
+        - dsh-kagari
+        - dsh-agentport
+        - dsh-shellout
+        - dsh-kagari-memory
+        - dsh-hub
+        - dsh-session-optimize
+        - dsh-session-recall
+        - dsh-session-snooze
+        - dsh-web-search
+        - dsh-web-personal
+        - dsh-chrome-tidy
+        - dsh-pwa-push
+        - Other / Workspace
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: DSH version, Node.js version, OS
+      placeholder: "DSH 0.2.2-rc.5 / Node 24 / Linux"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal config snippet (redact any keys/tokens) and steps.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      render: text

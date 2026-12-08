@@ -1,0 +1,465 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  apply,
+  createKanonMemorySource,
+  KanonClient,
+  registerKanonSearchTool,
+  validateKanonWritePath,
+} from "../src/index.ts";
+
+function stubFetch(
+  routes: Record<string, (body?: Record<string, unknown>) => unknown>,
+): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const path = new URL(url).pathname;
+    const handler = routes[path];
+    if (!handler) {
+      return new Response("not found", { status: 404 });
+    }
+    const body =
+      typeof init?.body === "string" && init.body.length > 0
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+    const data = handler(body);
+    return new Response(JSON.stringify(data), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+}
+
+describe("KanonClient two-stage search", () => {
+  it("queries knowledge first and falls back to memory when knowledge hits < limit", async () => {
+    const calls: Array<{ surface?: unknown; query?: unknown; limit?: unknown }> = [];
+    const client = new KanonClient({
+      endpoint: "http://127.0.0.1:39090",
+      fetchImpl: stubFetch({
+        "/v1/query": (body) => {
+          calls.push({ surface: body?.surface, query: body?.query, limit: body?.limit });
+          if (body?.surface === "knowledge") {
+            return {
+              index: { indexed_seq: 42 },
+              matches: [
+                {
+                  path: "knowledge/projects/dsh-kagari/README.md",
+                  title: "dsh-kagari",
+                  heading: "dsh-kagari",
+                  score: 950,
+                  snippet: "scheduler preset docs",
+                },
+              ],
+            };
+          }
+          return {
+            index: { indexed_seq: 42 },
+            matches: [
+              {
+                path: "memory/2026/12/a1b2c3d4.md",
+                title: "工具门控复盘",
+                heading: "工具门控复盘",
+                score: 520,
+                snippet: "首轮保持 2 个记忆读工具",
+              },
+            ],
+          };
+        },
+      }),
+    });
+
+    const res = await client.searchTwoStage({ query: "dsh-kagari", limit: 4 });
+    expect(calls).toEqual([
+      { surface: "knowledge", query: "dsh-kagari", limit: 4 },
+      { surface: "memory", query: "dsh-kagari", limit: 3 },
+    ]);
+    expect(res.searchedSurfaces).toEqual(["knowledge", "memory"]);
+    expect(res.matches).toHaveLength(2);
+    expect(res.matches[0]?.surface).toBe("knowledge");
+    expect(res.matches[1]?.surface).toBe("memory");
+  });
+
+  it("skips memory fallback when knowledge already satisfies limit", async () => {
+    const surfaces: unknown[] = [];
+    const client = new KanonClient({
+      fetchImpl: stubFetch({
+        "/v1/query": (body) => {
+          surfaces.push(body?.surface);
+          return {
+            matches: [
+              { path: "knowledge/a.md", title: "A", score: 100 },
+              { path: "knowledge/b.md", title: "B", score: 90 },
+            ],
+          };
+        },
+      }),
+    });
+    const res = await client.searchTwoStage({ query: "a", limit: 2 });
+    expect(surfaces).toEqual(["knowledge"]);
+    expect(res.matches).toHaveLength(2);
+  });
+
+  it("infers surface from explicit pathPrefix under auto mode", async () => {
+    const surfaces: unknown[] = [];
+    const client = new KanonClient({
+      fetchImpl: stubFetch({
+        "/v1/query": (body) => {
+          surfaces.push(body?.surface);
+          return {
+            matches: [
+              {
+                path: `${String(body?.pathPrefix ?? "worklog/")}worklog.md`,
+                title: "Log",
+                score: 90,
+              },
+            ],
+          };
+        },
+      }),
+    });
+    const wl = await client.searchTwoStage({ query: "cutover", pathPrefix: "worklog/2026-12/" });
+    expect(wl.searchedSurfaces).toEqual(["worklog"]);
+    const mem = await client.searchTwoStage({ query: "cutover", pathPrefix: "memory/2026/" });
+    expect(mem.searchedSurfaces).toEqual(["memory"]);
+    const kn = await client.searchTwoStage({ query: "cutover", pathPrefix: "knowledge/ops/" });
+    expect(kn.searchedSurfaces).toEqual(["knowledge"]);
+    expect(surfaces).toEqual(["worklog", "memory", "knowledge"]);
+  });
+});
+
+describe("validateKanonWritePath", () => {
+  it("allows knowledge/, memory/, and worklog/ markdown paths and rejects artifacts, inbox, and traversal", () => {
+    expect(validateKanonWritePath("knowledge/ops/test.md")).toEqual({
+      relPath: "knowledge/ops/test.md",
+      surface: "knowledge",
+    });
+    expect(validateKanonWritePath("memory/projects/demo.md")).toEqual({
+      relPath: "memory/projects/demo.md",
+      surface: "memory",
+    });
+    expect(validateKanonWritePath("worklog/2026-12/03-demo/worklog.md")).toEqual({
+      relPath: "worklog/2026-12/03-demo/worklog.md",
+      surface: "worklog",
+    });
+    expect(() => validateKanonWritePath("artifacts/datasets/train.md")).toThrow(/artifacts/);
+    expect(() => validateKanonWritePath("memory/inbox/raw.md")).toThrow(/memory\/inbox/);
+    expect(() => validateKanonWritePath("../outside.md")).toThrow(/escapes/);
+    expect(() => validateKanonWritePath("/etc/passwd.md")).toThrow(/relative/);
+    expect(() => validateKanonWritePath("knowledge/ops/script.sh")).toThrow(/\.md/);
+  });
+});
+
+describe("createKanonMemorySource & kanon_search tool", () => {
+  it("implements dsh-mnemon narrative Source facts, projection, search, and atomic write", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-memory-"));
+    try {
+      const client = new KanonClient({
+        fetchImpl: stubFetch({
+          "/v1/index/health": () => ({
+            root: dir,
+            current_seq: 10,
+            indexed_seq: 10,
+            lag: 0,
+            document_count: 123,
+            stale: false,
+          }),
+          "/v1/query": (body) =>
+            body?.surface === "knowledge"
+              ? {
+                  index: { indexed_seq: 10 },
+                  matches: [
+                    {
+                      path: "knowledge/ops/service.md",
+                      title: "Service runbook",
+                      heading: "Restart",
+                      score: 800,
+                      snippet: "supervisorctl restart dsh-web",
+                    },
+                  ],
+                }
+              : { index: { indexed_seq: 10 }, matches: [] },
+        }),
+      });
+
+      const sourceDef = createKanonMemorySource({ cwd: dir, client });
+      expect(sourceDef.manifest.role).toBe("narrative");
+      expect(sourceDef.manifest.typeId).toBe("kanon");
+
+      const runtime = sourceDef.create({
+        sourceInstanceKey: "kagari-kanon-source",
+        provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+      });
+
+      const facts = await runtime.facts({
+        scope: { storage: "global" },
+        scenario: "turn",
+        budget: {
+          maxProjectionCharacters: 4000,
+          maxRoutes: 4,
+          maxActions: 4,
+          maxEvidenceResults: 6,
+          maxEvidenceCharacters: 4000,
+        },
+      });
+      expect(facts.availability).toBe("ready");
+      expect(facts.role).toBe("narrative");
+      expect(facts.routeIds).toEqual(["search"]);
+
+      const proj = await runtime.project({
+        scope: { storage: "global" },
+        sourceInstanceKey: "kagari-kanon-source",
+        expectedRevision: facts.revision,
+        includeProjection: true,
+        mode: "routed",
+        maxCharacters: 600,
+      });
+      expect(proj.fragments[0]?.text).toContain("123 docs indexed");
+      expect(proj.readGrant?.schema).toBe("kanon-docs/v1");
+
+      const evidence = await runtime.query!({
+        view: { id: "v1", scope: { storage: "global" } },
+        route: {
+          id: "kagari-kanon-source:search",
+          sourceInstanceKey: "kagari-kanon-source",
+          sourceRouteId: "search",
+          description: "search",
+          capability: "search",
+          inputSchema: {},
+          readGrantId: proj.readGrant!.id,
+          maxCalls: 6,
+        },
+        grant: proj.readGrant!,
+        input: { query: "restart", limit: 4 },
+      });
+      expect(evidence.items).toHaveLength(1);
+      expect(evidence.items[0]?.id).toBe("knowledge/ops/service.md");
+      expect(evidence.items[0]?.text).toContain("[knowledge] knowledge/ops/service.md");
+
+      const receipt = await runtime.mutate!({
+        view: { id: "v1", scope: { storage: "global" } },
+        offer: {
+          id: "kagari-kanon-source:write",
+          sourceInstanceKey: "kagari-kanon-source",
+          sourceActionId: "write",
+          description: "write",
+          capability: "write",
+          inputSchema: {},
+        },
+        input: {
+          path: "knowledge/projects/demo/note.md",
+          title: "Demo Note",
+          content: "Verified design decision.",
+        },
+      });
+      expect(receipt.status).toBe("succeeded");
+      const written = readFileSync(join(dir, "knowledge/projects/demo/note.md"), "utf8");
+      expect(written).toContain('title: "Demo Note"');
+      expect(written).toContain("Verified design decision.");
+
+      // Test named `kanon_search` tool
+      let registeredTool: Record<string, unknown> | undefined;
+      registerKanonSearchTool(
+        {
+          register(def) {
+            registeredTool = def;
+            return () => {};
+          },
+        },
+        { client, cwd: dir },
+      );
+      expect(registeredTool).toBeDefined();
+      const tool = registeredTool!;
+      expect(tool.name).toBe("kanon_search");
+      expect(String(tool.description)).toContain(dir);
+      expect((tool.isConcurrencySafe as () => boolean)()).toBe(true);
+      const toolOut = (await (
+        tool.execute as (
+          args: unknown,
+          exec: unknown,
+        ) => Promise<{ text: string; matches: unknown[] }>
+      )({ query: "restart" }, {})) as { text: string; matches: unknown[] };
+      expect(toolOut.matches).toHaveLength(1);
+      expect(toolOut.text).toContain("knowledge/ops/service.md");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("operates read-only without a hardcoded docs root when cwd/docsRoot is omitted", async () => {
+    const client = new KanonClient({
+      fetchImpl: stubFetch({
+        "/v1/index/health": () => ({
+          root: "",
+          current_seq: 1,
+          indexed_seq: 1,
+          lag: 0,
+          document_count: 5,
+          stale: false,
+        }),
+        "/v1/query": () => ({
+          index: { indexed_seq: 1 },
+          matches: [
+            {
+              path: "knowledge/ops/test.md",
+              title: "Test",
+              heading: "Test",
+              score: 100,
+              snippet: "ok",
+            },
+          ],
+        }),
+      }),
+    });
+
+    const sourceDef = createKanonMemorySource({ client });
+    expect(sourceDef.manifest.actions).toEqual([]);
+    expect(sourceDef.manifest.capabilities).not.toContain("write");
+
+    const runtime = sourceDef.create({
+      sourceInstanceKey: "kagari-kanon-source",
+      provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+    });
+    const receipt = await runtime.mutate!({
+      view: { id: "v1", scope: { storage: "global" } },
+      offer: {
+        id: "kagari-kanon-source:write",
+        sourceInstanceKey: "kagari-kanon-source",
+        sourceActionId: "write",
+        description: "write",
+        capability: "write",
+        inputSchema: {},
+      },
+      input: { path: "knowledge/a.md", content: "hi" },
+    });
+    expect(receipt.status).toBe("failed");
+
+    let toolDef: Record<string, unknown> | undefined;
+    registerKanonSearchTool(
+      {
+        register(def) {
+          toolDef = def;
+          return () => {};
+        },
+      },
+      { client },
+    );
+    expect(toolDef).toBeDefined();
+    expect(String(toolDef!.description)).not.toContain("/root/docs");
+    const out = (await (
+      toolDef!.execute as (
+        args: unknown,
+        exec: unknown,
+      ) => Promise<{ docsRoot: string; text: string }>
+    )({ query: "test" }, {})) as { docsRoot: string; text: string };
+    expect(out.docsRoot).toBe("");
+    expect(out.text).toContain("knowledge/ops/test.md");
+
+    const patchText = readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8");
+    expect(patchText).not.toContain("/root/docs");
+    expect(patchText).toContain("storageScope: custom");
+  });
+
+  it("enforces append-only writes on existing worklog.md files", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-memory-worklog-"));
+    try {
+      const client = new KanonClient({ fetchImpl: stubFetch({}) });
+      const runtime = createKanonMemorySource({ cwd: dir, client }).create({
+        sourceInstanceKey: "kagari-kanon-source",
+        provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+      });
+      const offer = {
+        id: "kagari-kanon-source:write",
+        sourceInstanceKey: "kagari-kanon-source",
+        sourceActionId: "write",
+        description: "write",
+        capability: "write" as const,
+        inputSchema: {},
+      };
+      const view = { id: "v1", scope: { storage: "global" as const } };
+
+      // Creating a new worklog.md succeeds.
+      const created = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "worklog/2026-12/04-demo/worklog.md",
+          title: "Demo Worklog",
+          content: "## Entry 1\nStarted work.",
+        },
+      });
+      expect(created.status).toBe("succeeded");
+      const initial = readFileSync(join(dir, "worklog/2026-12/04-demo/worklog.md"), "utf8");
+      expect(initial).toContain("## Entry 1");
+
+      // Rewriting / dropping earlier entries fails and leaves disk untouched.
+      const refused = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "worklog/2026-12/04-demo/worklog.md",
+          content: "## Entry 2\nRewrote history.",
+        },
+      });
+      expect(refused.status).toBe("failed");
+      expect(readFileSync(join(dir, "worklog/2026-12/04-demo/worklog.md"), "utf8")).toBe(initial);
+
+      // Prefix-preserving append succeeds without duplicating frontmatter.
+      const appended = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "worklog/2026-12/04-demo/worklog.md",
+          content: `${initial}\n## Entry 2\nFinished work.\n`,
+        },
+      });
+      expect(appended.status).toBe("succeeded");
+      const afterAppend = readFileSync(join(dir, "worklog/2026-12/04-demo/worklog.md"), "utf8");
+      expect(afterAppend.startsWith(initial)).toBe(true);
+      expect(afterAppend).toContain("## Entry 2");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("mounts into Cordis ctx reactively via ctx.inject for optional mnemonMemory", () => {
+    const installed: unknown[] = [];
+    const registered: string[] = [];
+    let deferredCallback: ((scope: unknown) => void) | undefined;
+    const mnemonService = {
+      installContributions(contrib: unknown) {
+        installed.push(contrib);
+        return () => {};
+      },
+    };
+    const ctx = {
+      inject(services: readonly string[], callback: (scope: unknown) => void) {
+        expect(services).toEqual(["mnemonMemory"]);
+        deferredCallback = callback;
+      },
+      get() {
+        return undefined;
+      },
+      tools: {
+        register(def: { name: string }) {
+          registered.push(def.name);
+          return () => {};
+        },
+      },
+      effect(fn: () => () => void) {
+        return fn();
+      },
+    };
+    apply(ctx as never, { endpoint: "http://127.0.0.1:39090" });
+    expect(installed).toHaveLength(0);
+    expect(registered).toEqual(["kanon_search"]);
+    // Simulate dsh-mnemon starting asynchronously after kagari-memory.
+    deferredCallback?.({
+      get: (service: string) => (service === "mnemonMemory" ? mnemonService : undefined),
+      mnemonMemory: mnemonService,
+      effect: (fn: () => () => void) => fn(),
+    });
+    expect(installed).toHaveLength(1);
+  });
+});

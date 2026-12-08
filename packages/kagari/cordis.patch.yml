@@ -1,0 +1,76 @@
+# dsh-kagari bundle patch: registers the kagari (篝火) agent preset along with
+# the companion compaction engine and goal domain rows. The preset composition
+# and its local plugins live under presets/.
+#
+# Compaction belongs to dsh-better-compact: its goal mode feeds the durable
+# goal, todos, open questions, running jobs and children into the summary, which
+# covers what kagari used to do for manual /compact and extends it to automatic
+# pressure. The engine reads its configuration from the host companion row, so
+# dsh-better-compact must be mounted in the same profile.
+- id: compaction-basic
+  disabled: true
+
+# Tighten write-time spill cap (dsh-base defaults to 12500 tokens ~50KB) so
+# oversized tool results spill to files before entering history — zero KV-Cache loss.
+- id: spill-policy
+  config:
+    maxInlineTokens: 4500
+
+# ── teams: every kagari session starts with Agent Teams on ─────────────────
+# The collaboration model assumes the task board is available (see the
+# constitution's `Carriers` section), so the bundle turns it on at session
+# creation instead of leaving every session to enable it by hand. A patch row
+# replaces the whole config, so the base row's maxTasks is restated here.
+- id: agent-team
+  config:
+    maxTasks: 256
+    defaultEnabled: true
+
+- insert:
+    - id: kagari
+      name: "dsh-kagari"
+    - id: kagari-compaction
+      name: "dsh-better-compact/engine"
+    - id: dsh-better-compact
+      name: "dsh-better-compact"
+      config:
+        mode: goal
+
+# ── goals: dsh-better-goal owns the domain ──────────────────────────────────
+# One `goal` tool, one round driver, one GoalBar — a single owner for the goal
+# domain instead of kagari's own adapters around the native rows. The plugin
+# refuses to mount while the native goal service is live, so the five native
+# rows stay disabled here (the same set dsh-better-goal's own bundle patch
+# disables). DSH does not apply a transitive dependency's bundle patch, which is
+# why this package repeats them.
+#
+# `roundLimitMode: fixed` is what kagari's posture needs from that ownership:
+# the cap is resolved by the host at every admission, and the tool schema carries
+# no `max_goal_rounds` parameter for the model to estimate against. The value
+# stays readable through `goal(action: "get")`, exactly as the native record was.
+#
+# `jobWaitSeconds: 60` keeps the continuation driver from serializing on the
+# background jobs kagari runs for every long command. Measured over one
+# deployment's 9929 jobs: p75 = 10 s, p90 = 207 s, while the default 2400 s
+# window delayed a round by 36 minutes on average and still started it with a
+# job running 86% of the time. A minute covers the short tail; anything longer
+# is a real long run that the round prompt names and the model collects.
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: ui-goal
+  disabled: true
+
+- insert:
+    - id: dsh-better-goal
+      name: "dsh-better-goal"
+      config:
+        implementation: enhanced
+        roundLimitMode: fixed
+        roundLimit: 1024
+        jobWaitSeconds: 60

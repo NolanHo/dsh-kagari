@@ -1,0 +1,461 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { apply } from "../lib/plugins/admission/index.js";
+
+const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
+const execution = (command) => ({
+  name: "bash",
+  arguments: { command },
+  agent,
+  callId: "call-1",
+  rootCallId: "root-1",
+  signal: new AbortController().signal,
+});
+
+function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
+  const handlers = new Map();
+  const tools = new Map();
+  const toolOptions = new Map();
+  const services = new Map();
+  const hooksByJob = new Map();
+  let jobSpec;
+  let hooks;
+  // The real registry calls `spec.run` *before* it commits the record, so a
+  // `wait` from inside `run` hits JOB_NOT_FOUND. The fake reproduces that
+  // ordering: a harness that allowed the wait would pass while the silence
+  // silently never armed in production.
+  let committed = false;
+  const releaseCalls = [];
+  const waits = [];
+  const jobs = {
+    supportsHeldJobs: heldJobsSupported,
+    wait(id, timeoutMs, owner, signal) {
+      if (!committed) return Promise.reject(new Error(`unknown job ${id}`));
+      const record = { id, timeoutMs, owner, aborted: false };
+      waits.push(record);
+      signal?.addEventListener?.("abort", () => {
+        record.aborted = true;
+      });
+      return new Promise(() => {});
+    },
+    start(spec) {
+      jobSpec = spec;
+      hooks = spec.run({ id: "bash-held" });
+      hooksByJob.set("bash-held", hooks);
+      committed = true;
+      return "bash-held";
+    },
+    release(id, caller) {
+      releaseCalls.push(caller);
+      if (!heldJobsSupported) throw new Error("held jobs are not supported");
+      const jobHooks = hooksByJob.get(id);
+      if (jobHooks === undefined) return "not-held";
+      jobHooks.start?.();
+      return "released";
+    },
+  };
+  const ctx = {
+    tools: {
+      register(definition, registerOptions) {
+        tools.set(definition.name, definition);
+        toolOptions.set(definition.name, registerOptions);
+      },
+      supportsHeldDecision: heldSupported,
+    },
+    provide(name, value) {
+      services.set(name, value);
+    },
+    on(name, handler) {
+      handlers.set(name, handler);
+      return () => handlers.delete(name);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    jobs,
+    get(name) {
+      return name === "jobs" ? jobs : undefined;
+    },
+    workingDirectory: { ensure: async () => "/work" },
+    shellEnv: { collect: () => ({}) },
+    shell: {
+      resolve: (request) => ({ ...request, timeoutMs: request.timeoutMs ?? 120_000 }),
+      execute: async () => ({
+        done: Promise.resolve(),
+        status: "completed",
+        exitCode: 0,
+        signal: null,
+        observed: {
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        },
+        kill: () => true,
+      }),
+    },
+  };
+  apply(ctx, config);
+  return {
+    handlers,
+    tools,
+    toolOptions,
+    getJobSpec: () => jobSpec,
+    getHooks: () => hooks,
+    getReleaseCalls: () => releaseCalls,
+    getWaits: () => waits,
+    getAdmission: () => services.get("kagariAdmission"),
+  };
+}
+
+test("publishes the compiled rules as the kagariAdmission service", () => {
+  const h = harness({
+    rules: [
+      { id: "no-marker", pattern: "printf marker", policy: "forbidden", reason: "test rule" },
+      { id: "slow-scan", pattern: "scan /slow", policy: "held", reason: "slow scan" },
+    ],
+  });
+  const admission = h.getAdmission();
+  assert.equal(typeof admission.judge, "function");
+  assert.equal(admission.judge("ls -la"), undefined);
+  assert.equal(admission.judge(""), undefined);
+  assert.deepEqual(admission.judge("printf marker"), {
+    policy: "forbidden",
+    id: "no-marker",
+    reason: "test rule",
+  });
+  assert.deepEqual(admission.judge("scan /slow now"), {
+    policy: "held",
+    id: "slow-scan",
+    reason: "slow scan",
+  });
+});
+
+test("a long timeout wrapper around a poll loop is held with the job_output match advice", () => {
+  const { getAdmission } = harness();
+  const admission = getAdmission();
+  const verdict = admission.judge(
+    "timeout 3600 bash -c 'while ! grep -q ready run.log; do sleep 10; done'",
+  );
+  assert.equal(verdict?.policy, "held");
+  assert.equal(verdict?.id, "poll-loop");
+  assert.match(verdict?.reason ?? "", /job_output\(\{ job_id, match \}\)/);
+  // A short wait, or a loop without a wrapper, is not this rule's business.
+  assert.equal(admission.judge("timeout 5 bash -c 'sleep 1'"), undefined);
+  assert.equal(admission.judge("bash -c 'while read -r l; do echo $l; done'"), undefined);
+});
+
+test("denies forbidden commands before dispatch", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(execution("rm -rf /"), async () => ({
+    kind: "allow",
+  }));
+  assert.equal(decision.kind, "deny");
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/);
+  assert.equal(decision.info.code, "KAGARI_FORBIDDEN");
+});
+
+test("a pattern kill is refused before dispatch", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution('pkill -9 -f "verl.trainer"'),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "deny");
+  assert.match(decision.reason, /KAGARI_FORBIDDEN/);
+  // The refusal names the replacement: an exact PID, not a pattern.
+  assert.match(decision.reason, /pgrep -a/);
+});
+
+test("kill for an exact pid stays allowed", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("kill -TERM 41233"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.deepEqual(decision, { kind: "allow" });
+});
+
+test("a long silent sleep is held and names what to use instead", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("curl -s -m 300 .../create_model; sleep 120; curl -s .../retrieve_future"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.equal(decision.meta.rule, "silent-wait");
+  // The result must say which replacement covers the wait, not just refuse.
+  assert.match(decision.content[0].text, /background job/);
+  assert.match(decision.content[0].text, /start it as a background job/);
+});
+
+test("a long sleep expressed in minutes is held too", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("sleep 2m && echo done"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+});
+
+test("a short sleep stays allowed", async () => {
+  const { handlers } = harness();
+  for (const command of ["sleep 5", "sleep 30; echo tick", "sleep 0.5"]) {
+    const decision = await handlers.get("tools/pre-execute")(execution(command), async () => ({
+      kind: "allow",
+    }));
+    assert.deepEqual(decision, { kind: "allow" }, command);
+  }
+});
+
+test("a local detach is refused, not merely held", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    execution("nohup bash /tmp/launch.sh > /tmp/out.log 2>&1 &"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "deny");
+  assert.equal(decision.info.code, "KAGARI_FORBIDDEN");
+  assert.match(decision.reason, /detached-process/);
+  assert.match(decision.reason, /use run_in_background/);
+});
+
+test("a detach inside a remote invocation is left alone", async () => {
+  // A DSH job cannot manage a process on another machine, so the managed
+  // alternative the rule points at does not exist there.
+  const remote = [
+    "ssh build-host 'nohup ./serve > /tmp/out.log 2>&1 &'",
+    "kubectl exec pod-1 -- sh -c 'nohup ./serve > /tmp/out.log 2>&1 &'",
+    "python3 scripts/pai.py aliyun/cluster dlc job exec pod-1 --region ap-southeast-7 -- sh -c 'nohup setsid sh run.sh 1 > /tmp/cp.log 2>&1 & sleep 5; echo up'",
+  ];
+  const { handlers } = harness();
+  for (const command of remote) {
+    const decision = await handlers.get("tools/pre-execute")(execution(command), async () => ({
+      kind: "allow",
+    }));
+    assert.deepEqual(decision, { kind: "allow" }, command);
+  }
+});
+
+test("a detach on a remote host via bash({ host }) is exempt from detached-process", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(
+    {
+      ...execution("nohup ./serve > /tmp/out.log 2>&1 &"),
+      arguments: { command: "nohup ./serve > /tmp/out.log 2>&1 &", host: "gpu-1" },
+    },
+    async () => ({ kind: "allow" }),
+  );
+  assert.deepEqual(decision, { kind: "allow" });
+});
+
+test("mentioning the word is not detaching it", async () => {
+  // A forbidden rule has no release, so the match must be the act, not the text:
+  // searching for the word, or quoting it inside a heredoc, stays allowed.
+  const mentions = [
+    'grep -rn "nohup" docs/',
+    "rg 'disown' packages/",
+    "cat <<'EOF' > /tmp/note.md\nrun it under nohup when the host restarts\nEOF",
+  ];
+  const { handlers } = harness();
+  for (const command of mentions) {
+    const decision = await handlers.get("tools/pre-execute")(execution(command), async () => ({
+      kind: "allow",
+    }));
+    assert.deepEqual(decision, { kind: "allow" }, command);
+  }
+});
+
+test("passes ordinary commands through to next", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/pre-execute")(execution("ls -la"), async () => ({
+    kind: "allow",
+  }));
+  assert.deepEqual(decision, { kind: "allow" });
+});
+
+test("registers a held job and returns a successful held result", async () => {
+  const h = harness();
+  const decision = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name x"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.match(decision.content[0].text, /job bash-held is held/);
+  assert.match(decision.content[0].text, /job_bypass\(\{ job_id: "bash-held", reason:/);
+  assert.equal(decision.value.jobId, "bash-held");
+  assert.equal(decision.value.kind, "held");
+  assert.deepEqual(decision.meta, { kind: "held", jobId: "bash-held", rule: "unbounded-scan" });
+  assert.equal(h.getJobSpec().kind, "bash");
+  assert.equal(h.getJobSpec().owner, "agent-1");
+  assert.equal(h.getJobSpec().held, true);
+
+  const bypass = await h.tools
+    .get("job_bypass")
+    .execute(
+      { job_id: "bash-held", reason: "the manager needs the built artifact before the next step" },
+      { agent },
+    );
+  assert.deepEqual(bypass, {
+    accepted: true,
+    jobId: "bash-held",
+    justification: "the manager needs the built artifact before the next step",
+  });
+  assert.deepEqual(h.getReleaseCalls(), ["agent-1"]);
+  assert.deepEqual(await h.getHooks().done, { status: "completed", detail: "exit code: 0" });
+});
+
+test("falls back to a counted job when the host lacks held jobs", async () => {
+  const h = harness({}, true, false);
+  const decision = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name x"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "held");
+  assert.equal(h.getJobSpec().held, undefined);
+
+  const bypass = await h.tools.get("job_bypass").execute({
+    job_id: "bash-held",
+    reason: "the manager needs the built artifact before the next step",
+  });
+  assert.equal(bypass.accepted, true);
+  assert.deepEqual(await h.getHooks().done, { status: "completed", detail: "exit code: 0" });
+});
+
+test("falls back to deny when the host lacks the held decision", async () => {
+  const h = harness({}, false);
+  const decision = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name x"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(decision.kind, "deny");
+  assert.equal(decision.info.code, "KAGARI_HELD");
+  assert.match(decision.reason, /job bash-held is held/);
+});
+
+test("held jobs expire and settle killed", async () => {
+  const h = harness({ heldTtlMs: 10 });
+  await h.handlers.get("tools/pre-execute")(execution("rm -r ./build"), async () => ({
+    kind: "allow",
+  }));
+  assert.deepEqual(await h.getHooks().done, { status: "killed", detail: "held-expired" });
+});
+
+test("reports unknown bypass ids without releasing anything", async () => {
+  const h = harness();
+  const bypass = await h.tools.get("job_bypass").execute({
+    job_id: "bash-missing",
+    reason: "checking that an unknown id is reported instead of thrown",
+  });
+  assert.deepEqual(bypass, {
+    accepted: false,
+    jobId: "bash-missing",
+    reason: "no held job bash-missing",
+  });
+});
+
+test("rewrites the native promotion warning", async () => {
+  const { handlers } = harness();
+  const decision = await handlers.get("tools/post-execute")(
+    { name: "bash" },
+    {
+      isError: false,
+      value: { kind: "promoted", jobId: "bash-7", timeoutMs: 120_000, output: "tail" },
+    },
+    async () => ({ kind: "accept" }),
+  );
+  assert.equal(decision.kind, "accept");
+  const text = decision.content[0].text;
+  assert.match(text, /background job bash-7/);
+  assert.match(text, /job_output\("bash-7"\)/);
+  assert.match(text, /tmux\/systemd/);
+});
+
+test("job_bypass has call and result cards", () => {
+  const h = harness();
+  const tool = h.tools.get("job_bypass");
+  assert.deepEqual(tool.presentCall({ job_id: "bash-held" }), {
+    card: "generic",
+    title: "Release bash-held",
+  });
+  const result = {
+    content: [{ type: "text", text: "job bash-held released" }],
+    isError: false,
+    meta: { accepted: true, jobId: "bash-held" },
+  };
+  assert.deepEqual(tool.presentResult({}, result), {
+    card: "generic",
+    title: "Held job released",
+    content: result.content,
+  });
+});
+
+test("a held command keeps its settlement silent until the model releases it", async () => {
+  const h = harness();
+  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  // The waiter is what tells the host the completion was already delivered, so
+  // an ignored hold expires without a "finished [killed, held-expired]" notice.
+  const [waiter] = h.getWaits();
+  assert.ok(waiter, "a held job registers a waiter");
+  assert.equal(waiter.id, "bash-held");
+  assert.equal(waiter.owner, "agent-1");
+  assert.equal(waiter.aborted, false);
+
+  // Releasing hands the notice back before the command runs.
+  await h.tools
+    .get("job_bypass")
+    .execute(
+      { job_id: "bash-held", reason: "the manager needs the built artifact before the next step" },
+      { agent },
+    );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.getWaits()[0].aborted, true);
+});
+
+test("a held command that nobody releases stays awaited", async () => {
+  const h = harness();
+  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  // No bypass: the waiter must still be live, so expiry cannot wake the model.
+  assert.equal(h.getWaits()[0].aborted, false);
+});
+
+test("releasing a held job demands a justification", async () => {
+  const h = harness();
+  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  const tool = h.tools.get("job_bypass");
+  // The reflex release is what the reason requirement exists to stop.
+  await assert.rejects(tool.execute({ job_id: "bash-held" }), /"reason" must state why/);
+  await assert.rejects(tool.execute({ job_id: "bash-held", reason: "needed" }), /must state why/);
+  const released = await tool.execute(
+    {
+      job_id: "bash-held",
+      reason: "the deployment script reads this artifact before the next stage starts",
+    },
+    { agent },
+  );
+  assert.equal(released.accepted, true);
+  assert.match(
+    tool.output.render({}, released)[0].text,
+    /released: the deployment script reads this artifact/,
+  );
+});
+
+test("evicts sawHeldAgent entry when an agent is disposed", async () => {
+  const h = harness();
+  const when = h.toolOptions.get("job_bypass")?.when;
+  assert.equal(typeof when, "function");
+  assert.equal(when({ agent }), false);
+
+  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  assert.equal(when({ agent }), true);
+
+  h.handlers.get("agent/disposed")({ agent });
+  assert.equal(when({ agent }), false);
+});

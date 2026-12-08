@@ -1,0 +1,70 @@
+{
+  "name": "dsh-hub",
+  "version": "0.1.0",
+  "description": "DSH plugin: a human inbox — session attention, own data panels and external IM entries in one durable, host-authoritative list.",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./shared": {
+      "types": "./lib/types/shared.d.ts",
+      "default": "./lib/shared.js"
+    },
+    "./session": {
+      "types": "./lib/types/session/index.d.ts",
+      "default": "./lib/session.js"
+    },
+    "./package.json": "./package.json",
+    "./client": {
+      "types": "./lib/types/client/index.d.ts",
+      "default": "./lib/client.js"
+    }
+  },
+  "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.0",
+    "react": "^18.3.1",
+    "tsdown": "^0.22.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-client-ui-layout": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-workspace": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/schemastery": "^3.18.5",
+    "react": "^18.2.0 || ^19.0.0"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.2.3",
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session"
+      ]
+    }
+  }
+}

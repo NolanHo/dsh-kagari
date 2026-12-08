@@ -1,0 +1,26 @@
+# Host profile layer: native bash owns ctx.shell; the shellout plugin exposes
+# only the named-host `shell` tool.
+# Put this file in the profile's cordis.patch.yml (or in a bundle it mounts).
+
+- id: bash-sandbox
+  disabled: true
+
+- insert:
+    - id: bash-local
+      name: "@deepseek-ai/dsh-bash-local"
+    - id: shellout
+      name: "dsh-shellout"
+      config:
+        # Must match the controller's --socket.
+        socketPath: /srv/dsh/shellout/control.sock
+        # Only these aliases (plus the account's ssh config, by default) can
+        # be used with the shell tool.
+        hosts:
+          mint-dev-2700x-worker-3:
+            target: mint-dev-2700x-worker-3
+            # Optional per-host overrides:
+            # root: /root/.dsh-shellout
+            # cwd: /root
+            # env:
+            #   PATH: /usr/local/bin:/usr/bin:/bin
+            # envFile: /etc/dsh/shell.env

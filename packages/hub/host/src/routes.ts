@@ -1,0 +1,273 @@
+/**
+ * HTTP surface of the hub, mounted at `/plugins/dsh-hub/api` on the host's
+ * webserver row:
+ *
+ *   POST /ingest   adapter delivery (bearer token, or the browser fence)
+ *   GET  /items    query the durable list (browser fence)
+ *   POST /mark     read / done / archived transitions (browser fence)
+ *   GET  /health   counters for probes and the isolation checks
+ *
+ * Every response uses the shared envelope: `{ok:true,value}` or
+ * `{ok:false,error:{code,message}}`.
+ *
+ * @module dsh-hub/routes
+ */
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { hubIngestSchema, hubMarkSchema, hubQuerySchema, HUB_PAGE_DEFAULT } from "./shared.ts";
+import type { HubStore } from "./store.ts";
+import { HubValidationError } from "./store.ts";
+import { isTrustedApiRequest } from "./fence.ts";
+import { bearerOf, HubError, readJsonBody, tokenMatches, writeError, writeOk } from "./wire.ts";
+
+/** Route prefix every client and adapter addresses. */
+export const API_PREFIX = "/plugins/dsh-hub/api";
+
+/** Interval of the SSE heartbeat comment, in milliseconds. */
+const STREAM_HEARTBEAT_MS = 15_000;
+
+/**
+ * Most events one stream may queue while the socket is backed up. A client that
+ * falls further behind than this is dropped instead of buffered without bound:
+ * it reconnects and rebuilds from the snapshot frame.
+ */
+const STREAM_BACKLOG_MAX = 500;
+
+/**
+ * Encode one server-sent event.
+ * @param event - event name (`snapshot`, `item`, `update`, `removed`).
+ * @param data - serializable payload.
+ * @returns the frame as it goes on the wire.
+ */
+function eventChunk(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+/**
+ * Hold the response open as an SSE stream: one snapshot frame, then every
+ * durable change in write order, with a heartbeat comment so an idle stream
+ * still proves itself alive.
+ * @param response - the node response to take over.
+ * @param store - the opened store.
+ * @param since - replay entries with a sequence above this value.
+ * @param includeArchived - whether the snapshot carries archived entries too.
+ */
+function openStream(
+  response: ServerResponse,
+  store: HubStore,
+  since: number,
+  includeArchived: boolean,
+): void {
+  response.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  let closed = false;
+  let blocked = false;
+  const queue: string[] = [];
+  let off = (): void => {};
+  const stop = (): void => {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    off();
+  };
+  const pump = (): void => {
+    if (closed) return;
+    while (queue.length > 0) {
+      const chunk = queue.shift() as string;
+      if (response.write(chunk) === false) {
+        blocked = true;
+        return;
+      }
+    }
+    blocked = false;
+  };
+  const push = (chunk: string): void => {
+    if (closed) return;
+    queue.push(chunk);
+    if (queue.length > STREAM_BACKLOG_MAX) {
+      stop();
+      response.destroy();
+      return;
+    }
+    if (!blocked) pump();
+  };
+  const heartbeat = setInterval(() => {
+    push(": ping\n\n");
+  }, STREAM_HEARTBEAT_MS);
+  push(
+    eventChunk("snapshot", {
+      items: store.list(includeArchived ? { since, includeArchived: true } : { since }),
+      newestSeq: store.newestSeq,
+    }),
+  );
+  off = store.subscribe((change) => {
+    if (change.type === "removed") push(eventChunk("removed", { id: change.id }));
+    else push(eventChunk(change.type, change.item));
+  });
+  response.on("drain", pump);
+  response.on("close", stop);
+  response.on("error", stop);
+}
+
+/** What the handler needs from its owner. */
+export interface HubRouteOptions {
+  /** The store, once the domain is open. */
+  readonly store: () => Promise<HubStore>;
+  /** Bearer token for adapter deliveries; absent disables the token path. */
+  readonly token: () => string | undefined;
+  /** Non-loopback authorities this deployment serves (read per request). */
+  readonly trustedHosts: () => readonly string[];
+}
+
+/** Convert a thrown value into the wire failure the route answers with. */
+function toHubError(error: unknown): HubError {
+  if (error instanceof HubError) return error;
+  if (error instanceof HubValidationError) return new HubError("bad-request", error.message);
+  return new HubError("internal", error instanceof Error ? error.message : "internal error", 500);
+}
+
+/**
+ * The store, or `unavailable` when the domain never opened. A route must say
+ * "not yet" instead of reporting an internal failure for a store that a later
+ * request may still find open.
+ * @param options - route options holding the store accessor.
+ * @returns the opened store.
+ */
+async function storeReady(options: HubRouteOptions): Promise<HubStore> {
+  try {
+    return await options.store();
+  } catch (error) {
+    throw new HubError(
+      "unavailable",
+      error instanceof Error ? error.message : "the hub store is not open",
+      503,
+    );
+  }
+}
+
+/** Body of one request, parsed as JSON; `{}` when empty. */
+async function bodyOf(request: IncomingMessage): Promise<unknown> {
+  return readJsonBody(request);
+}
+
+/**
+ * Build the request handler for the hub prefix route.
+ * @param options - store accessor, token accessor, trusted authorities.
+ * @returns a node request handler.
+ */
+export function createHubHandler(
+  options: HubRouteOptions,
+): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
+  return async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const rest = url.pathname.startsWith(API_PREFIX)
+      ? url.pathname.slice(API_PREFIX.length)
+      : url.pathname;
+    const path = rest.replace(/\/+$/, "") === "" ? "/" : rest.replace(/\/+$/, "");
+    const method = request.method ?? "GET";
+    try {
+      const fenceOpen = isTrustedApiRequest(request, options.trustedHosts());
+      const token = options.token();
+      const bearer = bearerOf(request.headers.authorization);
+
+      if (path === "/health" && method === "GET") {
+        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        const store = await storeReady(options);
+        return writeOk(response, { entries: store.size(), newestSeq: store.newestSeq });
+      }
+
+      if (path === "/ingest" && method === "POST") {
+        // Adapters present a bearer token; a browser page may also deliver
+        // through the fence, which keeps local development token-free.
+        const authorized = token !== undefined ? tokenMatches(bearer, token) : fenceOpen;
+        if (!authorized) throw new HubError("forbidden", "ingest requires the hub token", 403);
+        const body = await bodyOf(request);
+        const parsed = hubIngestSchema.safeParse(body);
+        if (!parsed.success) {
+          throw new HubError(
+            "bad-request",
+            parsed.error.issues
+              .map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`)
+              .join("; "),
+          );
+        }
+        const store = await storeReady(options);
+        const result = await store.ingest(parsed.data);
+        return writeOk(
+          response,
+          { id: result.item.id, seq: result.item.seq, deduped: result.deduped },
+          result.deduped ? 200 : 201,
+        );
+      }
+
+      if (path === "/items" && method === "GET") {
+        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        const limitParam = url.searchParams.get("limit");
+        const parsed = hubQuerySchema.safeParse({
+          status: url.searchParams.get("status") ?? undefined,
+          kind: url.searchParams.get("kind") ?? undefined,
+          source: url.searchParams.get("source") ?? undefined,
+          since: url.searchParams.get("since") ?? undefined,
+          limit: limitParam ?? HUB_PAGE_DEFAULT,
+          includeArchived: url.searchParams.get("includeArchived") ?? undefined,
+        });
+        if (!parsed.success) {
+          throw new HubError(
+            "bad-request",
+            parsed.error.issues
+              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+              .join("; "),
+          );
+        }
+        const store = await storeReady(options);
+        return writeOk(response, { items: store.list(parsed.data) });
+      }
+
+      if (path === "/mark" && method === "POST") {
+        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        const body = await bodyOf(request);
+        const parsed = hubMarkSchema.safeParse(body);
+        if (!parsed.success) {
+          throw new HubError(
+            "bad-request",
+            parsed.error.issues
+              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+              .join("; "),
+          );
+        }
+        const store = await storeReady(options);
+        const updated = await store.mark(parsed.data.ids, parsed.data.status);
+        return writeOk(response, { updated });
+      }
+
+      if (path === "/stream" && method === "GET") {
+        if (!fenceOpen) throw new HubError("forbidden", "untrusted request", 403);
+        // Validate both parameters through the shared schema, so a cursor that
+        // is not a whole number is refused instead of silently truncated by
+        // `parseInt` — a cursor read as a smaller number replays the list.
+        const parsed = hubQuerySchema.safeParse({
+          since: url.searchParams.get("since") ?? undefined,
+          includeArchived: url.searchParams.get("includeArchived") ?? undefined,
+        });
+        if (!parsed.success) {
+          throw new HubError(
+            "bad-request",
+            parsed.error.issues
+              .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+              .join("; "),
+          );
+        }
+        const store = await storeReady(options);
+        openStream(response, store, parsed.data.since ?? 0, parsed.data.includeArchived === true);
+        return;
+      }
+
+      throw new HubError("not-found", `no route for ${method} ${path}`, 404);
+    } catch (error) {
+      writeError(response, toHubError(error));
+    }
+  };
+}

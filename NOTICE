@@ -1,0 +1,55 @@
+dsh-kagari
+Copyright 2026 Nolan Ho
+
+This product includes software developed at:
+
+  packages/agentport — originally published as the separate `dsh-agentport`
+  repository under the MIT License, and merged here on 2026-11-14. The original
+  notice follows and is reproduced in packages/agentport/LICENSE.
+
+    MIT License
+
+    Copyright (c) 2026 Nolan Ho
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+This product includes software developed at:
+
+  omdsh-dev/dsh-better-dsh (https://github.com/omdsh-dev/dsh-better-dsh),
+  package `@oh-my-dsh/dsh-better-subagent` at commit 676af7673ef0, revision
+  read 2026-11-19, under the Apache License 2.0.
+
+  Derived files:
+
+    packages/kagari/presets/kagari/plugins/agent-wait/index.js
+      from packages/dsh-better-subagent/src/wait-subagent.js
+    packages/kagari/presets/kagari/plugins/turn-guard/index.js
+      from packages/dsh-better-subagent/src/child-exit-guard.js
+
+  Changed from the original: the timeout floor is five minutes instead of
+  fifteen, the arguments and result shape are this preset's, the durable log is
+  read through the session persistence service instead of the host session
+  query service, and the CLI adapters, settings panel, and HTTP API were not
+  taken.
+
+DeepSeek Harness packages (@deepseek-ai/*) are used under the MIT License.
+The preset's skill text outside `packages/kagari/presets/kagari/skills/` belongs
+to the `nolanho-harness` repository and keeps that repository's copyright and
+license. The bundled skills and the bundled role prompts are maintained in this
+repository.

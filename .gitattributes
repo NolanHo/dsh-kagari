@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.sh text eol=lf
+
+# Keep GitHub Linguist stats focused on production source code (TypeScript + Rust).
+tools/** linguist-vendored
+**/tests/** linguist-documentation
+**/test/** linguist-documentation
+**/scripts/** linguist-documentation
+**/*.html linguist-generated

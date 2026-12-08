@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Public-safe GitHub-hosted runners: never run untrusted pull_request workflows
+  # on self-hosted runners.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/shellout/runner-rs
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Fast static gates (peers, lint, fmt)
+        run: |
+          set -euo pipefail
+          pnpm peers check & p1=$!
+          pnpm lint & p2=$!
+          pnpm fmt:check & p3=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          exit "$rc"
+      # Build TS artifacts (`lib/`) and debug Rust bins in parallel before tests
+      # and repo gates: `dsh-session-recall` client tests and `dsh-shellout`
+      # host tests both consume built outputs.
+      - name: Build workspace and shellout debug bins
+        run: |
+          set -euo pipefail
+          pnpm build & p1=$!
+          cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins & p2=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          exit "$rc"
+      - name: Test, typecheck, and repo gates (parallel)
+        run: |
+          set -euo pipefail
+          pnpm test & p1=$!
+          pnpm typecheck & p2=$!
+          node tools/check-repo.mjs & p3=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          exit "$rc"
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/shellout/runner-rs
+      - run: cargo fmt --manifest-path packages/shellout/runner-rs/Cargo.toml -- --check
+      - run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
+      - if: github.event_name != 'pull_request'
+        run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+
+  # Acceptance runs against the real controller and the real supervisor. L1
+  # drives the supervisor binary alone; L2 boots the controller with `stub-ssh.sh`.
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/shellout/runner-rs
+      - run: cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+      - name: L1 supervisor acceptance
+        run: bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
+      - name: L2 service acceptance
+        run: bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
+
+  # Manual darwin verification for macOS `proc_pidinfo` path.
+  acceptance-macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+      - name: cargo test (supervisor targets)
+        run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml --test sup --test tmux --test render -- --test-threads=1
+      - name: L1 supervisor acceptance (darwin)
+        run: bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup

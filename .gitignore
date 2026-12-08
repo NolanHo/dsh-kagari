@@ -1,0 +1,12 @@
+node_modules
+*.log
+.DS_Store
+.worktrees/
+packages/*/lib
+packages/*/*/lib
+target/
+
+**/.task-tmp/
+
+# Generated diagram delivery receipts (archify), regenerated on demand
+packages/shellout/docs/*.delivery.json

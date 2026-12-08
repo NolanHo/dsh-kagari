@@ -1,0 +1,328 @@
+// Derived index for the persistence provider: one cached snapshot per stored
+// Session plus the artifact identity it was read from, so a listing refreshes only
+// the Sessions whose files changed instead of re-reading the whole corpus.
+//
+// The JSONL logs stay authoritative. Every cached row is a copy of what
+// `SessionPersistence.list()` returned for that Session at that file identity; a
+// changed identity re-reads that one Session through the backend, and a vanished
+// artifact drops its row.
+import { mkdirSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/** One stored Session's cached list entry. */
+export interface Row {
+  header: { id: string; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
+/** Filesystem identity of one Session's current log artifact. */
+export interface ArtifactIdentity {
+  size: number;
+  mtime: number;
+}
+
+interface IndexState {
+  db?: DatabaseSync;
+  rows?: Map<string, Row>;
+  identities?: Map<string, ArtifactIdentity>;
+  listed: number;
+  refreshed: number;
+  fellBack: number;
+  /** Last time the corpus identity walk found no change. */
+  catalogCheckedAt?: number;
+  /** Last completed corpus walk for the full listing. */
+  listCheckedAt?: number;
+}
+
+const STATES = new Map<string, IndexState>();
+
+const DDL = [
+  `CREATE TABLE IF NOT EXISTS rows (
+     session_id TEXT PRIMARY KEY,
+     record_json TEXT NOT NULL
+   ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS files (
+     session_id TEXT PRIMARY KEY,
+     size INTEGER NOT NULL,
+     mtime REAL NOT NULL
+   ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS rows_origin
+     ON rows(json_extract(record_json, '$.header.origin'))`,
+];
+
+/** Diagnostics stay off unless `DSH_SESSION_INDEX_DEBUG` is set. */
+export const debug = (...parts: unknown[]): void => {
+  if (process.env.DSH_SESSION_INDEX_DEBUG === undefined) return;
+  console.log("[session-optimize]", ...parts);
+};
+
+/**
+ * @param key - index path that identifies one state bucket.
+ * @returns the mutable state for that bucket.
+ */
+export function stateFor(key: string): IndexState {
+  let state = STATES.get(key);
+  if (state === undefined) {
+    state = { listed: 0, refreshed: 0, fellBack: 0 };
+    STATES.set(key, state);
+  }
+  return state;
+}
+
+/** Close and remove one index bucket from the in-memory registry. */
+export function disposeState(key: string): void {
+  const state = STATES.get(key);
+  if (state === undefined) return;
+  try {
+    state.db?.close();
+  } catch {
+    // Closing an already-closed handle is not an error worth surfacing.
+  }
+  state.db = undefined;
+  state.rows = undefined;
+  state.identities = undefined;
+  state.catalogCheckedAt = undefined;
+  state.listCheckedAt = undefined;
+  STATES.delete(key);
+}
+
+/** @param key - index path bucket. @returns counters for diagnostics and probes. */
+export function statsFor(key: string): {
+  listed: number;
+  refreshed: number;
+  fellBack: number;
+  cachedRows: number;
+} {
+  const state = stateFor(key);
+  return {
+    listed: state.listed,
+    refreshed: state.refreshed,
+    fellBack: state.fellBack,
+    cachedRows: state.rows?.size ?? 0,
+  };
+}
+
+/**
+ * Walk the corpus and record each stored Session's current artifact identity.
+ *
+ * Synchronous on purpose: 9,694 `stat` calls through the shared libuv pool measured
+ * 1.2–7 s inside the running server, versus ~195 ms of blocking syscalls, and the
+ * listing is a request-scoped read.
+ * @param root - the JSONL backend's session root.
+ * @param signal - optional cancellation checked between directories.
+ * @returns session id to artifact identity, for one artifact per Session.
+ */
+export function scanCorpus(root: string, signal?: AbortSignal): Map<string, ArtifactIdentity> {
+  const identities = new Map<string, ArtifactIdentity>();
+  let workspaceEntries;
+  try {
+    workspaceEntries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return identities;
+  }
+  for (const workspace of workspaceEntries) {
+    signal?.throwIfAborted?.();
+    if (!workspace.isDirectory()) continue;
+    const workspacePath = join(root, workspace.name);
+    let sessionEntries;
+    try {
+      sessionEntries = readdirSync(workspacePath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const session of sessionEntries) {
+      if (!session.isDirectory()) continue;
+      const sessionPath = join(workspacePath, session.name);
+      let artifact: { size: number; mtime: number } | undefined;
+      let files;
+      try {
+        files = readdirSync(sessionPath, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        if (!file.isFile() || !/^session\..*\.jsonl(\.zstd)?$/.test(file.name)) continue;
+        try {
+          const stats = statSync(join(sessionPath, file.name));
+          const candidate = { size: stats.size, mtime: stats.mtimeMs };
+          if (artifact === undefined || candidate.mtime > artifact.mtime) artifact = candidate;
+        } catch {
+          continue;
+        }
+      }
+      if (artifact !== undefined) identities.set(session.name, artifact);
+    }
+  }
+  return identities;
+}
+
+function openIndex(indexPath: string, state: IndexState): DatabaseSync {
+  if (state.db !== undefined) return state.db;
+  mkdirSync(dirname(indexPath), { recursive: true });
+  const db = new DatabaseSync(indexPath);
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA busy_timeout = 2000");
+  for (const statement of DDL) db.exec(statement);
+  state.db = db;
+  return db;
+}
+
+/**
+ * Read the catalog rows through SQL, optionally excluding subagent Sessions.
+ * @param indexPath - index database path.
+ * @param state - bucket state owning the database handle.
+ * @param includeSubagents - keep `origin: "subagent"` rows.
+ * @returns parsed snapshots, or undefined when the database is unavailable.
+ */
+export function catalogRows(
+  indexPath: string,
+  state: IndexState,
+  includeSubagents: boolean,
+): Row[] | undefined {
+  try {
+    const db = openIndex(indexPath, state);
+    const statement = includeSubagents
+      ? "SELECT record_json FROM rows"
+      : "SELECT record_json FROM rows WHERE COALESCE(json_extract(record_json, '$.header.origin'), '') != 'subagent'";
+    const rows: Row[] = [];
+    for (const record of db.prepare(statement).all() as Array<{ record_json: string }>) {
+      try {
+        rows.push(JSON.parse(record.record_json) as Row);
+      } catch {
+        // One unreadable row costs one Session, not the listing.
+      }
+    }
+    return rows;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read the cached rows and identities into memory.
+ * @param indexPath - index database path.
+ * @param state - bucket state to populate; a malformed index leaves it empty.
+ */
+export function loadIndex(indexPath: string, state: IndexState): void {
+  const rows = new Map<string, Row>();
+  const identities = new Map<string, ArtifactIdentity>();
+  try {
+    const db = openIndex(indexPath, state);
+    for (const record of db.prepare("SELECT session_id, record_json FROM rows").all() as Array<{
+      session_id: string;
+      record_json: string;
+    }>) {
+      try {
+        rows.set(record.session_id, JSON.parse(record.record_json) as Row);
+      } catch {
+        // A single unreadable row costs one Session, not the index.
+      }
+    }
+    for (const file of db.prepare("SELECT session_id, size, mtime FROM files").all() as Array<{
+      session_id: string;
+      size: number;
+      mtime: number;
+    }>) {
+      identities.set(file.session_id, { size: file.size, mtime: file.mtime });
+    }
+  } catch {
+    rows.clear();
+    identities.clear();
+  }
+  state.rows = rows;
+  state.identities = identities;
+}
+
+/**
+ * Replace the stored rows and identities in one transaction.
+ * @param indexPath - index database path.
+ * @param state - bucket state owning the live maps.
+ * @param rows - rows to store, keyed by Session id.
+ * @param identities - artifact identities to store for those rows.
+ */
+export function persistIndex(
+  indexPath: string,
+  state: IndexState,
+  rows: Map<string, Row>,
+  identities: Map<string, ArtifactIdentity>,
+): void {
+  try {
+    const db = openIndex(indexPath, state);
+    db.exec("BEGIN");
+    db.exec("DELETE FROM rows");
+    db.exec("DELETE FROM files");
+    const insertRow = db.prepare("INSERT INTO rows (session_id, record_json) VALUES (?, ?)");
+    for (const [id, row] of rows) insertRow.run(id, JSON.stringify(row));
+    const insertFile = db.prepare("INSERT INTO files (session_id, size, mtime) VALUES (?, ?, ?)");
+    for (const [id, identity] of identities) insertFile.run(id, identity.size, identity.mtime);
+    db.exec("COMMIT");
+  } catch (error) {
+    debug("persist failed:", String((error as Error)?.message ?? error));
+    try {
+      state.db?.exec("ROLLBACK");
+    } catch {
+      // A failed rollback leaves the previous committed state in place.
+    }
+  }
+  state.rows = rows;
+  state.identities = identities;
+}
+
+/**
+ * Incrementally apply changed and removed rows in one short SQLite transaction
+ * instead of deleting and re-inserting all 11k+ rows on every single change.
+ * @param indexPath - index database path.
+ * @param state - bucket state owning the live maps.
+ * @param rows - updated full row map.
+ * @param identities - updated full identity map.
+ * @param changed - session ids whose row or identity changed.
+ * @param removed - session ids removed from the corpus.
+ */
+export function persistIndexDelta(
+  indexPath: string,
+  state: IndexState,
+  rows: Map<string, Row>,
+  identities: Map<string, ArtifactIdentity>,
+  changed: readonly string[],
+  removed: readonly string[],
+): void {
+  try {
+    const db = openIndex(indexPath, state);
+    db.exec("BEGIN");
+    if (removed.length > 0) {
+      const delRow = db.prepare("DELETE FROM rows WHERE session_id = ?");
+      const delFile = db.prepare("DELETE FROM files WHERE session_id = ?");
+      for (const id of removed) {
+        delRow.run(id);
+        delFile.run(id);
+      }
+    }
+    if (changed.length > 0) {
+      const upsertRow = db.prepare(
+        "INSERT OR REPLACE INTO rows (session_id, record_json) VALUES (?, ?)",
+      );
+      const delRow = db.prepare("DELETE FROM rows WHERE session_id = ?");
+      const upsertFile = db.prepare(
+        "INSERT OR REPLACE INTO files (session_id, size, mtime) VALUES (?, ?, ?)",
+      );
+      for (const id of changed) {
+        const row = rows.get(id);
+        if (row !== undefined) upsertRow.run(id, JSON.stringify(row));
+        else delRow.run(id);
+        const identity = identities.get(id);
+        if (identity !== undefined) upsertFile.run(id, identity.size, identity.mtime);
+      }
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    debug("persist delta failed:", String((error as Error)?.message ?? error));
+    try {
+      state.db?.exec("ROLLBACK");
+    } catch {
+      // A failed rollback leaves the previous committed state in place.
+    }
+  }
+  state.rows = rows;
+  state.identities = identities;
+}

@@ -1,0 +1,1294 @@
+[
+  {
+    "plugin": "kagari-bash",
+    "name": "bash",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command line to run (mutually exclusive with `code` and `script`)."
+        },
+        "code": {
+          "type": "string",
+          "description": "Complete inline Python or Node script source (requires `language`; mutually exclusive with `command` and `script`). Local calls keep a scratch copy under `$DSH_HOME/scratch`."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["python", "node"],
+          "description": "Configured interpreter for `code` (required with `code`) or to force the interpreter for `script`."
+        },
+        "script": {
+          "type": "string",
+          "description": "Local single script file to run (mutually exclusive with `command` and `code`). Uploaded automatically when `host` is set; multi-file workspaces must be synced explicitly."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Arguments appended to `script` or `code` (not valid with `command`)."
+        },
+        "description": {
+          "type": "string",
+          "description": "A short (5-10 word) description of what this command does, for display."
+        },
+        "workdir": {
+          "type": "string",
+          "description": "Working directory for this command. Local: defaults to the session workspace (relative paths resolve against it). Remote: existing path on the host."
+        },
+        "host": {
+          "type": "string",
+          "description": "Configured host alias (or `~/.ssh/config` alias) to execute on via the remote supervisor. Omit to run locally."
+        },
+        "tmux": {
+          "type": "boolean",
+          "description": "Run inside a persistent tmux session for programs that need a terminal. Defaults to false."
+        },
+        "run_in_background": {
+          "type": "boolean",
+          "description": "Run in the background and return a job id immediately. No timeout applies."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "jobId", "cwd"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "background"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "cwd", "jobId", "timeoutMs", "output"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "promoted"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "timeoutMs": {
+              "type": "number"
+            },
+            "output": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "cwd",
+            "exitCode",
+            "signal",
+            "timedOut",
+            "aborted",
+            "timeoutMs",
+            "stdout",
+            "stderr"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "foreground"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "exitCode": {
+              "oneOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "signal": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "timedOut": {
+              "type": "boolean"
+            },
+            "aborted": {
+              "type": "boolean"
+            },
+            "timeoutMs": {
+              "type": "number"
+            },
+            "stdout": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "truncated"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "stderr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "truncated"],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "spillPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "host": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "plugin": "kagari-code-structure",
+    "name": "code_structure",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["outline", "search"],
+          "description": "\"outline\" for AST file skeleton / directory Repo Map; \"search\" for read-only AST syntax/kind search."
+        },
+        "path": {
+          "type": "string",
+          "description": "Target file or directory path (relative to workspace or absolute). Defaults to the session workspace root."
+        },
+        "depth": {
+          "type": "integer",
+          "description": "Outline only: directory traversal depth or file nesting depth (1-4, default 2)."
+        },
+        "max_lines": {
+          "type": "integer",
+          "description": "Outline only: maximum output lines (20-400, default 200)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["all", "exports", "functions", "classes", "types"],
+          "description": "Outline only: filter symbol categories (default \"all\")."
+        },
+        "pattern": {
+          "type": "string",
+          "description": "Search only: ast-grep pattern (e.g. \"fetch($URL)\", \"foo($$$ARGS)\"). Mutually exclusive with `node_kind`."
+        },
+        "node_kind": {
+          "type": "string",
+          "description": "Search only: Tree-sitter node kind (e.g. \"function_definition\", \"class_declaration\"). Mutually exclusive with `pattern`."
+        },
+        "language": {
+          "type": "string",
+          "description": "Search only: language alias (ts, tsx, js, py, rs, go, c, cpp, java). Auto-inferred when `path` is a single file."
+        },
+        "max_matches": {
+          "type": "integer",
+          "description": "Search only: max returned hits (1-200, default 50)."
+        }
+      },
+      "required": ["action"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action", "target", "text"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["outline", "search"]
+        },
+        "target": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "count": {
+          "type": "number"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-spawn",
+    "name": "interrupt_agent",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "A direct child's name or durable session id."
+        }
+      },
+      "required": ["agent"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interrupted", "childId"],
+      "properties": {
+        "interrupted": {
+          "type": "boolean"
+        },
+        "childId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-admission",
+    "name": "job_bypass",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Held job id from the admission response."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release."
+        }
+      },
+      "required": ["job_id", "reason"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "jobId"],
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-interactive",
+    "name": "job_input",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by `job_spawn`."
+        },
+        "text": {
+          "type": "string",
+          "description": "Text or keystrokes to write."
+        },
+        "close": {
+          "type": "boolean",
+          "description": "Close stdin / send Ctrl-D after writing."
+        },
+        "raw": {
+          "type": "boolean",
+          "description": "Send `text` verbatim without appending a trailing newline."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobId", "written", "closed"],
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "written": {
+          "type": "number"
+        },
+        "closed": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-jobs",
+    "name": "job_kill",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by the tool that started the background work."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional short reason, recorded in the log and forwarded to the job."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome", "job"],
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "enum": ["cancellation-requested", "already-finished"]
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "label", "status", "startedAt"],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": ["running", "stopping", "completed", "killed", "failed"]
+            },
+            "detail": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "integer"
+            },
+            "finishedAt": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-jobs",
+    "name": "job_list",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "label", "status", "startedAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "stopping", "completed", "killed", "failed"]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "integer"
+          },
+          "finishedAt": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-jobs",
+    "name": "job_output",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "job_id": {
+          "type": "string",
+          "description": "Job id returned by the tool that started the background work."
+        },
+        "wait": {
+          "type": "boolean",
+          "description": "Block until the job finishes or `timeout_ms` expires; a timed-out wait leaves the job running. Defaults to false (implied when `match` is set)."
+        },
+        "match": {
+          "type": "string",
+          "description": "Text to wait for in the job's output (implies waiting). Returns as soon as found, or at once if the job settles without matching."
+        },
+        "regex": {
+          "type": "boolean",
+          "description": "Treat `match` as a regular expression instead of a literal substring."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Max wait in milliseconds with `wait: true` or `match`: defaults to 120000ms; must be within 1000-180000ms."
+        },
+        "tail": {
+          "type": "integer",
+          "description": "Optional max trailing lines (1-2000) to return from the consumed unread output; earlier lines in the chunk are omitted while the cursor still advances."
+        }
+      },
+      "required": ["job_id"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "job"],
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "job": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "kind", "label", "status", "startedAt"],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": ["running", "stopping", "completed", "killed", "failed"]
+            },
+            "detail": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "integer"
+            },
+            "finishedAt": {
+              "type": "integer"
+            }
+          }
+        },
+        "waitState": {
+          "type": "string",
+          "enum": ["matched", "settled", "timeout", "steered"]
+        },
+        "elapsedMs": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-interactive",
+    "name": "job_spawn",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command to run."
+        },
+        "workdir": {
+          "type": "string",
+          "description": "Working directory. Defaults to the session workspace."
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional configured host alias. Omit to start a local PTY job."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short label for the job."
+        },
+        "cols": {
+          "type": "integer",
+          "description": "Optional terminal width in columns for a PTY run."
+        },
+        "rows": {
+          "type": "integer",
+          "description": "Optional terminal height in rows for a PTY run."
+        }
+      },
+      "required": ["command"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobId", "cwd", "pty"],
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "pty": {
+          "type": "boolean"
+        },
+        "host": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-control",
+    "name": "list_agents",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Optional direct child name or durable session id to inspect in detail (returns incremental progress delta since your last check and resets the reminder timer)."
+        },
+        "tail_chars": {
+          "type": "integer",
+          "description": "Optional maximum tail characters when inspecting `agent` (default 1500, max 8000)."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["children", "descendants"],
+          "description": "children (default) or descendants (ignored when `agent` is set)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["running", "inactive", "dormant", "settled"],
+          "description": "Optional status filter; dormant/settled are aliases for inactive."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id"],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "settled": {
+                "type": "boolean"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "lastActivityAt": {
+                "type": "number"
+              },
+              "lastActivityKind": {
+                "type": "string"
+              },
+              "adapter": {
+                "type": "string"
+              },
+              "usageBrief": {
+                "type": "string"
+              },
+              "briefComplete": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "goal": {
+                    "type": "boolean"
+                  },
+                  "acceptance": {
+                    "type": "boolean"
+                  },
+                  "constraints": {
+                    "type": "boolean"
+                  },
+                  "scope": {
+                    "type": "boolean"
+                  },
+                  "interaction": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "parent": {
+                "type": "string"
+              },
+              "depth": {
+                "type": "number"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "childId": {
+                "type": "string"
+              },
+              "settledAt": {
+                "type": "number"
+              },
+              "attempts": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id", "status", "settled"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inspection"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "adapter": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "carrier": {
+              "type": "string"
+            },
+            "phase": {
+              "type": "string"
+            },
+            "turnElapsedMs": {
+              "type": "number"
+            },
+            "phaseElapsedMs": {
+              "type": "number"
+            },
+            "silentMs": {
+              "type": "number"
+            },
+            "lastActivityKind": {
+              "type": "string"
+            },
+            "firstCheck": {
+              "type": "boolean"
+            },
+            "sinceLastCheckMs": {
+              "type": "number"
+            },
+            "totals": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "textChars",
+                "reasoningChars",
+                "toolCallCount",
+                "toolErrorCount",
+                "eventCount"
+              ],
+              "properties": {
+                "textChars": {
+                  "type": "number"
+                },
+                "reasoningChars": {
+                  "type": "number"
+                },
+                "toolCallCount": {
+                  "type": "number"
+                },
+                "toolErrorCount": {
+                  "type": "number"
+                },
+                "eventCount": {
+                  "type": "number"
+                }
+              }
+            },
+            "delta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["textChars", "reasoningChars", "toolCalls", "toolErrors", "events"],
+              "properties": {
+                "textChars": {
+                  "type": "number"
+                },
+                "reasoningChars": {
+                  "type": "number"
+                },
+                "toolCalls": {
+                  "type": "number"
+                },
+                "toolErrors": {
+                  "type": "number"
+                },
+                "events": {
+                  "type": "number"
+                }
+              }
+            },
+            "recentTools": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "name", "status", "startedAt"],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "startedAt": {
+                    "type": "number"
+                  },
+                  "finishedAt": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "newText": {
+              "type": "string"
+            },
+            "textTail": {
+              "type": "string"
+            },
+            "reasoningTail": {
+              "type": "string"
+            },
+            "usageBrief": {
+              "type": "string"
+            },
+            "lastNote": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["message", "at"],
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "plugin": "kagari-control",
+    "name": "send_message",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "Direct child name from `list_agents`, durable session id, or the literal \"parent\" to address this session's own parent (a running child may message its parent)."
+        },
+        "message": {
+          "type": "string",
+          "description": "Message to deliver."
+        }
+      },
+      "required": ["agent", "message"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messageId"],
+      "properties": {
+        "messageId": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-skill-index",
+    "name": "skill_index",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["skills", "complete"],
+      "properties": {
+        "complete": {
+          "type": "boolean"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "description", "state", "source", "provider"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": ["resident", "on-demand"]
+              },
+              "source": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "whenToUse": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "resourceBase": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind"],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["directory", "url", "opaque"]
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-spawn",
+    "name": "subagent",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "First user message for the child. Role personas are prepended by the tool."
+        },
+        "role": {
+          "type": "string",
+          "description": "Configured role id. It supplies the persona, its channel, cwd and spawn defaults; the provider and model come from the call."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short display label for the child."
+        },
+        "task_id": {
+          "type": "string",
+          "description": "Team task to bind this child to. The task must be ready and unowned; the call reassigns it to the child, so no separate team_task_update is needed. The result carries the task revision for a single-call complete."
+        },
+        "name": {
+          "type": "string",
+          "description": "Durable independent name; internal children store it in the title log, external AgentPort children use it as the label."
+        },
+        "preset": {
+          "type": "string",
+          "description": "Preset id for an internal child composition; omission joins the parent preset. External roles reject it."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Host provider name: a native LLM provider or an AgentPort provider (`agentport:codex`, `agentport:codex:<harness>`). Normally omit it: each model already carries its own default backend (or inherits the parent session's provider), and naming a provider replaces it. Write one only when the default route is failing or you are deliberately comparing backends."
+        },
+        "model": {
+          "type": "string",
+          "description": "Product model id. Omitting `provider` uses this model's own default backend, which is the recommended call. A native-only family (`deepseek-*`) always routes native; an explicit external provider with such a model is refused."
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "description": "Reasoning effort for this child, overriding the role's effort. The provider validates the value."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute working directory for the child."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["coordinator", "worker"],
+          "description": "Explicit task tier for a native child: worker (L2, default) or coordinator (L1, allows further delegation and shared Team coordination). External children are always L2."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["spawn", "fork"],
+          "description": "Native execution mode: spawn starts a fresh child (default), fork seeds it with the parent completed-turn prefix. External AgentPort children reject it."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["childId"],
+      "properties": {
+        "childId": {
+          "type": "string"
+        },
+        "external": {
+          "type": "boolean"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "messageId": {
+          "type": "string"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "reasoningEffort": {
+          "type": "string"
+        },
+        "promptInjection": {
+          "type": "string"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "taskRevision": {
+          "type": "number"
+        },
+        "taskBindError": {
+          "type": "string"
+        },
+        "briefComplete": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "goal": {
+              "type": "boolean"
+            },
+            "acceptance": {
+              "type": "boolean"
+            },
+            "constraints": {
+              "type": "boolean"
+            },
+            "scope": {
+              "type": "boolean"
+            },
+            "interaction": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-tool-gate",
+    "name": "tool_search",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Group id, tool name, keyword (e.g. \"schedule\", \"workflow\", \"pty\", \"mcp:playwright\"), or \"*\" to list all available deferred groups without activating them."
+        }
+      },
+      "required": ["query"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["activated", "alreadyActive", "groups"],
+      "properties": {
+        "activated": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alreadyActive": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "summary", "tools", "active"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "active": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-agent-wait",
+    "name": "wait_agent",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          ],
+          "description": "A direct child's name from `list_agents`, or its durable session id. A string or an array of them."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Shared wait window in milliseconds: default 300000 (5m), accepted range 10000–600000 (10s–10m). Values outside this range are refused rather than clamped. Omit for the default."
+        }
+      },
+      "required": ["agent"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timedOut"],
+      "properties": {
+        "timedOut": {
+          "type": "boolean"
+        },
+        "inboxArrived": {
+          "type": "boolean"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "stopReason": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "plugin": "kagari-web-search",
+    "name": "web_search",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "queries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "1–10 search queries; their results are merged."
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional search provider ids. Each named channel is queried and its sources are merged; omit to use the configured default."
+        }
+      },
+      "required": ["queries"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources", "truncated"],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "publishedAt": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+]

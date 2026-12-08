@@ -1,0 +1,84 @@
+/**
+ * Every preset plugin must declare the services it touches.
+ *
+ * cordis resolves services through a proxy that refuses an undeclared one
+ * ("cannot get property <name> without inject"), and the agent-preset registry
+ * turns that into `agent-preset/invalid`, which blocks **every** new session
+ * rather than just the offending row. The unit tests cannot see this: they
+ * hand the plugin a plain `ctx` object, so the proxy is not in the path. The
+ * bug this guards (job-condition and interactive calling `ctx.tools` without
+ * declaring it) shipped exactly that way and was found only by booting a real
+ * instance.
+ *
+ * Optional services stay out of `inject`; they are read with `ctx.get(name)`,
+ * which returns undefined instead of throwing, so those lookups are ignored
+ * here.
+ */
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const PLUGINS = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "plugins");
+
+/** Context members that are not services and need no declaration. */
+const CONTEXT_MEMBERS = new Set([
+  "on",
+  "waterfall",
+  "emit",
+  "get",
+  "extend",
+  "plugin",
+  "inject",
+  "effect",
+  "scope",
+  "isolate",
+  "fiber",
+  "reflect",
+  "logger",
+  "runtime",
+  "loader",
+  "root",
+  "registry",
+  "set",
+  "provide",
+]);
+
+/** Service names a plugin body reads as `ctx.<name>` (comments stripped). */
+function usedServices(source) {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const used = new Set();
+  for (const match of stripped.matchAll(/\bctx\.([a-zA-Z][a-zA-Z0-9_]*)/g)) {
+    if (!CONTEXT_MEMBERS.has(match[1])) used.add(match[1]);
+  }
+  return used;
+}
+
+/** Service names a plugin declares in `export const inject = [...]`. */
+function declaredServices(source) {
+  const match = /export const inject = \[([^\]]*)\]/.exec(source);
+  if (match === null) return new Set();
+  return new Set([...match[1].matchAll(/"([^"]+)"/g)].map((entry) => entry[1]));
+}
+
+test("every plugin declares each service it reads from ctx", () => {
+  const problems = [];
+  for (const entry of readdirSync(PLUGINS, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === "lib") continue;
+    const dir = join(PLUGINS, entry.name);
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith(".ts")) continue;
+      const source = readFileSync(join(dir, file), "utf8");
+      if (!/export\s+(?:async\s+)?function\s+apply\b/.test(source)) continue;
+      const declared = declaredServices(source);
+      const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
+      if (missing.length > 0) problems.push(`${entry.name}/${file}: ${missing.join(", ")}`);
+    }
+  }
+  assert.deepEqual(
+    problems,
+    [],
+    `undeclared ctx services (add them to inject, or read them with ctx.get):\n${problems.join("\n")}`,
+  );
+});

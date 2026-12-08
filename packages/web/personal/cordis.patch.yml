@@ -1,0 +1,8 @@
+# dsh-web-personal bundle patch: the personal web layer's host row. The host
+# half contributes the skin stylesheet and pre-plugin boot script; the Web
+# shell's client-modules scan then serves lib/client.js from the `dsh.client`
+# declaration. The auth-bypass subpath is deliberately not mounted here: a
+# profile must opt into it explicitly.
+- insert:
+    - id: web-personal
+      name: "dsh-web-personal"

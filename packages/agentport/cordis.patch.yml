@@ -1,0 +1,11 @@
+# dsh-agentport bundle patch.
+#
+# One host-plane row owns every external-agent provider. Adapters are
+# enabled by their presence on PATH or by an explicit `providers` entry; the
+# row itself never requires Codex, Claude Code, or OMP to be installed.
+- insert:
+    - id: agentport
+      name: "dsh-agentport"
+      config:
+        idleTimeoutMs: 600000
+        maxConcurrent: 8

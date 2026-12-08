@@ -1,0 +1,143 @@
+/**
+ * Host aliases are the only thing the model names, so a wrong one has to be
+ * answered with the configured names rather than with a shell error from
+ * whatever machine the typo happened to reach.
+ */
+import { describe, expect, it } from "vitest";
+
+import { ShelloutHosts } from "../src/dsh/host-service.ts";
+import {
+  resolveHost,
+  splitTarget,
+  sshWordsFor,
+  suggestAliases,
+  type Hosts,
+} from "../src/dsh/hosts.ts";
+import { resolveConfig } from "../src/dsh/provider.ts";
+
+const hosts: Hosts = {
+  "gpu-a": {
+    target: "root@gpu-a.example",
+    root: "/root/.dsh-shellout",
+    cwd: "/workspace",
+  },
+  "gpu-b": { target: "root@gpu-b.example" },
+  lab: { target: "lab-1.example.test" },
+};
+
+describe("host registry", () => {
+  it("resolves a configured alias", () => {
+    expect(resolveHost(hosts, "lab").target).toBe("lab-1.example.test");
+  });
+
+  it("answers an unknown alias with the closest configured ones", () => {
+    const suggestions = suggestAliases(hosts, "gpu-c");
+    expect(suggestions).toContain("gpu-a");
+    expect(suggestions).toContain("gpu-b");
+    expect(() => resolveHost(hosts, "gpu-c")).toThrow(/Did you mean gpu-a, gpu-b/);
+  });
+
+  it("accepts a name the ssh config defines, but not an unconfigured address", () => {
+    const aliases = ["gpu-a", "workstation"];
+    expect(resolveHost(hosts, "workstation", { aliases })).toEqual({ target: "workstation" });
+    expect(() => resolveHost({}, "root@192.0.2.5:2222", { aliases })).toThrow(/unknown host/);
+    expect(resolveHost({ db: { target: "root@192.0.2.5:2222" } }, "db")).toEqual({
+      target: "root@192.0.2.5:2222",
+    });
+    // Without the ssh list the same name is refused, so the fallback is what
+    // makes it work rather than a loosened check.
+    expect(() => resolveHost(hosts, "workstation")).toThrow(/unknown host/);
+  });
+
+  it("accepts bracketed IPv6 destinations", () => {
+    const entry = resolveHost({ six: { target: "root@[::1]:22" } }, "six");
+    expect(splitTarget(entry.target)).toEqual({ destination: "root@[::1]", port: "22" });
+  });
+
+  it("rejects an ssh option-looking target", () => {
+    expect(() => resolveHost({ bad: { target: "-oProxyCommand=sh" } }, "bad")).toThrow(
+      /invalid ssh target/,
+    );
+    expect(() => resolveHost({}, "-oProxyCommand=sh", { aliases: ["-oProxyCommand=sh"] })).toThrow(
+      /invalid ssh target/,
+    );
+  });
+
+  it("says so when nothing is close and lists what exists", () => {
+    expect(() => resolveHost(hosts, "zzzzzzzzzz")).toThrow(/Known hosts: gpu-a, gpu-b, lab/);
+    expect(() => resolveHost({}, "anything")).toThrow(/No hosts are configured/);
+  });
+
+  it("carries a port written into the target", () => {
+    expect(splitTarget("root@192.0.2.5:2222")).toEqual({
+      destination: "root@192.0.2.5",
+      port: "2222",
+    });
+    expect(splitTarget("mac-1.example.test")).toEqual({ destination: "mac-1.example.test" });
+    // A host that already names its port keeps it, and is not given a second one.
+    const entry = { target: "root@192.0.2.5:2222", ssh: ["ssh", "-p", "2200"] };
+    expect(sshWordsFor(entry)).toEqual(["ssh", "-p", "2200"]);
+    expect(sshWordsFor({ target: "root@192.0.2.5:2222" })).toEqual([
+      "ssh",
+      "-o",
+      "BatchMode=yes",
+      "-p",
+      "2222",
+    ]);
+  });
+});
+
+describe("ShelloutHosts local execution & registerTool option", () => {
+  it("defaults registerTool to true and allows suppressing the standalone shell tool", () => {
+    expect(resolveConfig({}).registerTool).toBe(true);
+    expect(resolveConfig({ registerTool: false }).registerTool).toBe(false);
+  });
+
+  it("tracks connection liveness and omits host on wire for startLocal/runLocal", async () => {
+    const calls: { method: string; payload: unknown }[] = [];
+    const hosts = new ShelloutHosts({
+      hosts: {},
+      autoAliases: false,
+      config: resolveConfig({}),
+    });
+    expect(hosts.isConnected()).toBe(false);
+
+    hosts.setServiceClient({
+      request: async (method: string, payload: unknown) => {
+        calls.push({ method, payload });
+        return {
+          runId: "local-1",
+          state: "running",
+          carrier: "sup",
+          tmux: false,
+          timeoutMs: 600_000,
+        };
+      },
+      close() {},
+    } as never);
+    expect(hosts.isConnected()).toBe(true);
+
+    await hosts.startLocal(
+      { runId: "local-1", command: "bash -i", cwd: "/work", timeoutMs: 600_000, pty: true },
+      { owner: "session-1", jobRef: "job-1" },
+    );
+    expect(calls[0]!.method).toBe("supStart");
+    expect((calls[0]!.payload as Record<string, unknown>).host).toBeUndefined();
+    expect((calls[0]!.payload as Record<string, unknown>).pty).toBe(true);
+    expect((calls[0]!.payload as Record<string, unknown>).owner).toBe("session-1");
+
+    const written = await hosts.writeRun({
+      runId: "local-1",
+      dataBase64: Buffer.from("hi\n").toString("base64"),
+    });
+    expect(calls[1]!.method).toBe("supWrite");
+    expect(calls[1]!.payload).toEqual({
+      runId: "local-1",
+      data: Buffer.from("hi\n").toString("base64"),
+    });
+    expect(written).toBeUndefined();
+
+    hosts.close();
+    expect(hosts.isConnected()).toBe(false);
+  });
+});

@@ -1,0 +1,404 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  apply,
+  compileMatch,
+  jobTimingNote,
+  name,
+  resolveTimeout,
+} from "../lib/plugins/jobs/index.js";
+
+function createHarness(config = {}) {
+  const tools = new Map();
+  const sections = [];
+  const controllers = [];
+  const jobSubscribers = new Set();
+  const eventHandlers = new Map();
+  const inboxMessages = [];
+  const followups = [];
+  const injects = [];
+
+  const agent = {
+    id: "agent-1",
+    status: "idle",
+    inbox: {
+      nextStep: [],
+      remove(messageId) {
+        const idx = inboxMessages.findIndex((m) => m.id === messageId);
+        if (idx >= 0) inboxMessages.splice(idx, 1);
+      },
+    },
+    followup(msg) {
+      followups.push(msg);
+      inboxMessages.push(msg);
+    },
+    inject(msg) {
+      injects.push(msg);
+      inboxMessages.push(msg);
+    },
+  };
+
+  /** In-memory job records mirroring dsh-jobs semantics (read cursor vs readAt). */
+  const records = new Map();
+  const waiters = new Map();
+
+  const emitJobEvent = (event) => {
+    for (const listener of Array.from(jobSubscribers)) listener(event);
+  };
+
+  const addJob = (
+    id,
+    { status = "running", label = "cmd", startedAt = Date.now(), finishedAt, kind = "bash" } = {},
+  ) => {
+    const rec = {
+      id,
+      kind,
+      label,
+      owner: agent.id,
+      status,
+      startedAt,
+      finishedAt: status === "running" ? undefined : (finishedAt ?? Date.now()),
+      detail: status === "running" ? undefined : "exit code: 0",
+      chunks: [],
+      readCursor: 0,
+      outputLimitBytes: undefined,
+      result: undefined,
+    };
+    records.set(id, rec);
+    return rec;
+  };
+
+  const pushOutput = (id, text, channel = "stdout") => {
+    const rec = records.get(id);
+    rec.chunks.push({ channel, text });
+    emitJobEvent({ type: "output", id, job: snapshot(rec) });
+  };
+
+  const settleJob = (id, status = "completed", detail = "exit code: 0") => {
+    const rec = records.get(id);
+    rec.status = status;
+    rec.detail = detail;
+    rec.finishedAt = Date.now();
+    const pendingWaiters = waiters.get(id) ?? [];
+    const awaited = pendingWaiters.length > 0;
+    waiters.delete(id);
+    for (const resolve of pendingWaiters) resolve(snapshot(rec));
+    emitJobEvent({ type: "settled", job: snapshot(rec), cause: "producer", awaited });
+  };
+
+  const snapshot = (rec) => ({
+    id: rec.id,
+    kind: rec.kind,
+    label: rec.label,
+    owner: rec.owner,
+    status: rec.status,
+    detail: rec.detail,
+    startedAt: rec.startedAt,
+    finishedAt: rec.finishedAt,
+    outputLimitBytes: rec.outputLimitBytes,
+    output: {
+      total: rec.chunks.reduce((sum, c) => sum + Buffer.byteLength(c.text), 0),
+      spillPaths: [],
+    },
+  });
+
+  const jobs = {
+    attachController(label) {
+      controllers.push(label);
+      return () => {};
+    },
+    events: {
+      subscribe(_filter, listener) {
+        jobSubscribers.add(listener);
+        return () => jobSubscribers.delete(listener);
+      },
+    },
+    list() {
+      return [...records.values()].map(snapshot);
+    },
+    get(id) {
+      const rec = records.get(id);
+      if (rec === undefined) throw new Error(`unknown job ${id}`);
+      return snapshot(rec);
+    },
+    readAt(id, from) {
+      const rec = records.get(id);
+      if (rec === undefined) throw new Error(`unknown job ${id}`);
+      const slice = rec.chunks.slice(from);
+      return { chunks: slice, next: rec.chunks.length, lossy: false };
+    },
+    read(id) {
+      const rec = records.get(id);
+      if (rec === undefined) throw new Error(`unknown job ${id}`);
+      const slice = rec.chunks.slice(rec.readCursor);
+      rec.readCursor = rec.chunks.length;
+      const result = rec.result;
+      rec.result = undefined;
+      return { chunks: slice, lossy: false, result, job: snapshot(rec) };
+    },
+    wait(id, timeoutMs, _owner, signal) {
+      const rec = records.get(id);
+      if (rec === undefined) return Promise.reject(new Error(`unknown job ${id}`));
+      if (rec.status !== "running" && rec.status !== "stopping") {
+        return Promise.resolve(snapshot(rec));
+      }
+      return new Promise((resolve, reject) => {
+        const list = waiters.get(id) ?? [];
+        const onResolve = (value) => {
+          clearTimeout(timer);
+          signal?.removeEventListener?.("abort", onAbort);
+          resolve(value);
+        };
+        const onAbort = () => {
+          clearTimeout(timer);
+          const idx = list.indexOf(onResolve);
+          if (idx >= 0) list.splice(idx, 1);
+          const err = new Error("aborted");
+          err.name = "AbortError";
+          reject(err);
+        };
+        const timer = setTimeout(() => {
+          const idx = list.indexOf(onResolve);
+          if (idx >= 0) list.splice(idx, 1);
+          signal?.removeEventListener?.("abort", onAbort);
+          resolve(snapshot(rec));
+        }, timeoutMs);
+        list.push(onResolve);
+        waiters.set(id, list);
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener?.("abort", onAbort, { once: true });
+      });
+    },
+    kill(id) {
+      const rec = records.get(id);
+      if (rec === undefined) throw new Error(`unknown job ${id}`);
+      if (rec.status !== "running" && rec.status !== "stopping") return "already-finished";
+      rec.status = "stopping";
+      return "requested";
+    },
+  };
+
+  const ctx = {
+    jobs,
+    tools: {
+      register(def) {
+        tools.set(def.name, def);
+      },
+    },
+    systemPrompt: {
+      getSectionOrder: () => 1600,
+      section(sec) {
+        sections.push(sec);
+        return () => {};
+      },
+    },
+    get(key) {
+      if (key === "agents") return { get: (id) => (id === agent.id ? agent : undefined) };
+      return undefined;
+    },
+    on(event, handler) {
+      const list = eventHandlers.get(event) ?? [];
+      list.push(handler);
+      eventHandlers.set(event, list);
+      return () => {
+        const idx = list.indexOf(handler);
+        if (idx >= 0) list.splice(idx, 1);
+      };
+    },
+    effect(fn) {
+      fn();
+      return () => {};
+    },
+  };
+
+  apply(ctx, config);
+  const exec = (overrides = {}) => ({
+    agent,
+    signal: new AbortController().signal,
+    ...overrides,
+  });
+
+  return {
+    tools,
+    sections,
+    controllers,
+    agent,
+    addJob,
+    pushOutput,
+    settleJob,
+    followups,
+    injects,
+    inboxMessages,
+    emitHostEvent(event, payload) {
+      for (const h of eventHandlers.get(event) ?? []) h(payload);
+    },
+    exec,
+  };
+}
+
+test("registers job_output, job_list, job_kill and attaches controller", () => {
+  const h = createHarness();
+  assert.equal(name, "kagari-jobs");
+  assert.deepEqual([...h.tools.keys()].sort(), ["job_kill", "job_list", "job_output"]);
+  assert.deepEqual(h.controllers, ["kagari-jobs"]);
+  assert.equal(h.sections[0].name, "tool:jobs");
+});
+
+test("resolveTimeout enforces explicit bounds and refuses out-of-range values", () => {
+  assert.equal(resolveTimeout(undefined), 120_000);
+  assert.equal(resolveTimeout(1_000), 1_000);
+  assert.equal(resolveTimeout(180_000), 180_000);
+  assert.throws(() => resolveTimeout(500), /below the 1000ms floor/);
+  assert.throws(() => resolveTimeout(180_001), /exceeds the 180000ms cap/);
+  assert.throws(() => resolveTimeout(Number.NaN), /must be a number/);
+});
+
+test("compileMatch supports literal substrings, regexes, and rejects invalid inputs", () => {
+  assert.equal(compileMatch(undefined, false), undefined);
+  assert.throws(() => compileMatch(undefined, true), /requires "match"/);
+  assert.throws(() => compileMatch("", false), /non-empty string/);
+  assert.equal(compileMatch("ready.").test("ready!"), false);
+  assert.equal(compileMatch("ready.", true).test("ready!"), true);
+  assert.throws(() => compileMatch("[unclosed", true), /invalid regex/);
+});
+
+test("job_output immediate read consumes unread delta once", async () => {
+  const h = createHarness();
+  h.addJob("bash-1");
+  h.pushOutput("bash-1", "line 1\n");
+  const out1 = await h.tools.get("job_output").execute({ job_id: "bash-1" }, h.exec());
+  assert.equal(out1.text, "line 1\n");
+  assert.equal(out1.waitState, undefined);
+
+  const out2 = await h.tools.get("job_output").execute({ job_id: "bash-1" }, h.exec());
+  assert.equal(out2.text, "");
+});
+
+test("job_output with match wakes event-driven and atomically advances the read cursor", async () => {
+  const h = createHarness();
+  h.addJob("bash-1");
+  const tool = h.tools.get("job_output");
+
+  const pending = tool.execute({ job_id: "bash-1", match: "READY", timeout_ms: 5_000 }, h.exec());
+  setTimeout(() => {
+    h.pushOutput("bash-1", "booting...\n");
+    h.pushOutput("bash-1", "server READY on :8080\n");
+  }, 15);
+
+  const matched = await pending;
+  assert.equal(matched.waitState, "matched");
+  assert.match(matched.text, /server READY on :8080/);
+  assert.equal(matched.job.status, "running");
+
+  // Cursor was atomically advanced: a subsequent read must NOT replay the matched output.
+  const follow = await tool.execute({ job_id: "bash-1" }, h.exec());
+  assert.equal(follow.text, "");
+});
+
+test("job_output with match fails fast on settlement without emitting a duplicate completion notice", async () => {
+  const h = createHarness();
+  h.addJob("bash-1");
+  const tool = h.tools.get("job_output");
+
+  const pending = tool.execute(
+    { job_id: "bash-1", match: "NEVER_APPEARS", timeout_ms: 5_000 },
+    h.exec(),
+  );
+  setTimeout(() => {
+    h.pushOutput("bash-1", "fatal error\n");
+    h.settleJob("bash-1", "failed", "exit code: 1");
+  }, 15);
+
+  const settled = await pending;
+  assert.equal(settled.waitState, "settled");
+  assert.equal(settled.job.status, "failed");
+  assert.match(settled.text, /fatal error/);
+  assert.equal(h.followups.length, 0, "awaited settlement must not send a duplicate notice");
+  assert.equal(h.injects.length, 0);
+
+  // Subsequent read sees nothing left to replay.
+  const after = await tool.execute({ job_id: "bash-1" }, h.exec());
+  assert.equal(after.text, "");
+});
+
+test("job_output wait returns early when the user steers the agent", async () => {
+  const h = createHarness();
+  h.addJob("bash-1");
+  const tool = h.tools.get("job_output");
+
+  const pending = tool.execute({ job_id: "bash-1", wait: true, timeout_ms: 5_000 }, h.exec());
+  setTimeout(() => {
+    h.agent.inbox.nextStep.push({ id: "u-1", source: { kind: "user" } });
+    h.emitHostEvent("agent/inbox/inserted", { agent: h.agent });
+  }, 15);
+
+  const result = await pending;
+  assert.equal(result.waitState, "steered");
+  assert.match(result.job.detail, /user steered/);
+});
+
+test("completion notice delivers inline for small outputs and withdraws if job_output reads first", async () => {
+  const h = createHarness();
+  h.addJob("bash-1", { label: "pytest" });
+  h.pushOutput("bash-1", "3 passed\n");
+  h.settleJob("bash-1", "completed", "exit code: 0");
+
+  assert.equal(h.followups.length, 1);
+  assert.match(h.followups[0].content[0].text, /3 passed/);
+
+  // Reading before the notice is logged withdraws it and preserves the held output.
+  const out = await h.tools.get("job_output").execute({ job_id: "bash-1" }, h.exec());
+  assert.match(out.text, /3 passed/);
+  assert.equal(h.inboxMessages.length, 0);
+});
+
+test("jobTimingNote annotates long-running jobs after wait", async () => {
+  assert.equal(jobTimingNote({ startedAt: 1_000 }, 30_000), undefined);
+  assert.equal(jobTimingNote({ startedAt: 0 }, 90_000), "job running 1m 30s");
+  assert.equal(jobTimingNote({ startedAt: 0, finishedAt: 120_000 }), "job ran 2m 0s");
+
+  const h = createHarness();
+  h.addJob("bash-long", { status: "completed", startedAt: Date.now() - 95_000 });
+  const out = await h.tools
+    .get("job_output")
+    .execute({ job_id: "bash-long", wait: true, timeout_ms: 5_000 }, h.exec());
+  assert.match(out.text, /\[job ran /);
+});
+
+test("job_list and job_kill suppress duplicate notices on model-requested kills", async () => {
+  const h = createHarness();
+  h.addJob("bash-1", { label: "build" });
+  const list = await h.tools.get("job_list").execute({}, h.exec());
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, "bash-1");
+
+  const killed = await h.tools.get("job_kill").execute({ job_id: "bash-1" }, h.exec());
+  assert.equal(killed.outcome, "cancellation-requested");
+  h.settleJob("bash-1", "killed", "signal SIGTERM");
+  assert.equal(h.followups.length, 0);
+});
+
+test("job_output({ tail }) keeps only the last N unread lines and advances cursor atomically", async () => {
+  const h = createHarness();
+  h.addJob("bash-noisy", { label: "build" });
+  h.pushOutput("bash-noisy", "line-1\nline-2\nline-3\nline-4\nline-5\n");
+
+  const trimmed = await h.tools
+    .get("job_output")
+    .execute({ job_id: "bash-noisy", tail: 2 }, h.exec());
+  assert.equal(trimmed.text, "[... omitted 3 earlier lines ...]\nline-4\nline-5\n");
+
+  // Cursor advanced past all 5 lines, so a follow-up read returns empty.
+  const next = await h.tools.get("job_output").execute({ job_id: "bash-noisy" }, h.exec());
+  assert.equal(next.text, "");
+
+  // Invalid tail bounds fail loud.
+  await assert.rejects(
+    h.tools.get("job_output").execute({ job_id: "bash-noisy", tail: 0 }, h.exec()),
+    /"tail" must be an integer within 1-2000/,
+  );
+  await assert.rejects(
+    h.tools.get("job_output").execute({ job_id: "bash-noisy", tail: 5000 }, h.exec()),
+    /"tail" must be an integer within 1-2000/,
+  );
+});
