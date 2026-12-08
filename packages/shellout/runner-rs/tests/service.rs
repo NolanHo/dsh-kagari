@@ -1,11 +1,12 @@
 //! Service-side sup driver: a flaky ssh transport must reconnect at the same
 //! offset and preserve terminal facts, without duplicating a command.
 
+#[allow(dead_code)]
 #[path = "../src/supclient.rs"]
 mod supclient;
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use supclient::{Host, RunRequest, SupService};
 
@@ -16,7 +17,7 @@ fn scratch(name: &str) -> PathBuf {
     root
 }
 
-fn flaky_ssh(root: &PathBuf, fail_reads: u32) -> PathBuf {
+fn flaky_ssh(root: &Path, fail_reads: u32) -> PathBuf {
     let path = root.join("ssh");
     let script = format!(
         r#"#!/bin/sh

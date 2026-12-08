@@ -4,16 +4,23 @@
 //! execution record, and every endpoint reads it without contacting the
 //! controller or a target.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 use crate::store::Store;
 
 const RECENT_LIMIT: usize = 50;
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+const MAX_REQUEST_BYTES: usize = 4096;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Hub {
     pub store: Option<Arc<Store>>,
@@ -136,24 +143,184 @@ fn percent_decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// Return true when a `Host` header names a loopback host (`localhost`,
+/// `127.0.0.0/8`, or `[::1]`) with an optional valid TCP port.
+fn is_loopback_host(raw: &str) -> bool {
+    let value = raw.trim();
+    if value.is_empty() {
+        return false;
+    }
+    let host = if let Some(rest) = value.strip_prefix('[') {
+        let Some((addr, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty() {
+            let Some(port) = after.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+        }
+        addr
+    } else if let Some((h, port)) = value.rsplit_once(':') {
+        if port.is_empty() || port.parse::<u16>().is_err() {
+            return false;
+        }
+        h
+    } else {
+        value
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Guard a loopback listener against DNS rebinding via the HTTP `Host` header.
+fn validate_loopback_host(request: &str) -> Result<(), (&'static str, &'static str)> {
+    let mut lines = request.lines();
+    let request_line = lines.next().unwrap_or("");
+    let http_version = request_line.split_whitespace().nth(2).unwrap_or("");
+    let mut host_value: Option<&str> = None;
+    for line in lines {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("host") {
+                if host_value.is_some() {
+                    return Err(("400 Bad Request", "duplicate host header"));
+                }
+                host_value = Some(value.trim());
+            }
+        }
+    }
+    match host_value {
+        Some(host) if is_loopback_host(host) => Ok(()),
+        Some(_) => Err(("403 Forbidden", "forbidden host")),
+        None if http_version.eq_ignore_ascii_case("HTTP/1.0") => Ok(()),
+        None => Err(("400 Bad Request", "missing host header")),
+    }
+}
+
+async fn read_http_head(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while buf.len() < MAX_REQUEST_BYTES {
+        let limit = (MAX_REQUEST_BYTES - buf.len()).min(chunk.len());
+        let n = socket.read(&mut chunk[..limit]).await?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.windows(2).any(|w| w == b"\n\n") {
+            break;
+        }
+    }
+    Ok(buf)
+}
+
+async fn write_response(
+    socket: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await?;
+    socket.shutdown().await
+}
+
+async fn handle_connection(
+    mut socket: TcpStream,
+    hub: Arc<Hub>,
+    loopback_only: bool,
+    read_timeout: Duration,
+) {
+    let bytes = match tokio::time::timeout(read_timeout, read_http_head(&mut socket)).await {
+        Ok(Ok(bytes)) if !bytes.is_empty() => bytes,
+        Ok(Ok(_)) | Ok(Err(_)) => {
+            let _ = socket.shutdown().await;
+            return;
+        }
+        Err(_) => {
+            let _ = tokio::time::timeout(
+                REQUEST_WRITE_TIMEOUT,
+                write_response(
+                    &mut socket,
+                    "408 Request Timeout",
+                    "text/plain",
+                    "request timeout",
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let request = String::from_utf8_lossy(&bytes);
+    let (status, content_type, body) = if loopback_only {
+        if let Err((status, message)) = validate_loopback_host(&request) {
+            (status, "text/plain", message.to_string())
+        } else {
+            let first_line = request.lines().next().unwrap_or("");
+            let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            hub.response(path, query).await
+        }
+    } else {
+        let first_line = request.lines().next().unwrap_or("");
+        let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        hub.response(path, query).await
+    };
+    let _ = tokio::time::timeout(
+        REQUEST_WRITE_TIMEOUT,
+        write_response(&mut socket, status, content_type, &body),
+    )
+    .await;
+}
+
+async fn serve_listener(
+    listener: TcpListener,
+    hub: Arc<Hub>,
+    max_connections: usize,
+    read_timeout: Duration,
+) -> std::io::Result<()> {
+    let permits = Arc::new(Semaphore::new(max_connections));
+    let loopback_only = listener
+        .local_addr()
+        .map(|addr| addr.ip().is_loopback())
+        .unwrap_or(false);
+    loop {
+        let (mut socket, _) = listener.accept().await?;
+        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+            // Close excess connections immediately instead of queueing unbounded tasks.
+            let _ = socket.shutdown().await;
+            continue;
+        };
+        let hub = Arc::clone(&hub);
+        tokio::spawn(async move {
+            let _permit = permit;
+            handle_connection(socket, hub, loopback_only, read_timeout).await;
+        });
+    }
+}
+
 pub async fn serve(address: String, hub: Arc<Hub>) -> std::io::Result<()> {
     let listener = TcpListener::bind(&address).await?;
     eprintln!("hub listening on http://{address}");
-    loop {
-        let (mut socket, _) = listener.accept().await?;
-        let hub = Arc::clone(&hub);
-        tokio::spawn(async move {
-            let mut buffer = [0u8; 4096];
-            let read = socket.read(&mut buffer).await.unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..read]);
-            let target = request.split_whitespace().nth(1).unwrap_or("/");
-            let (path, query) = target.split_once('?').unwrap_or((target, ""));
-            let (status, content_type, body) = hub.response(path, query).await;
-            let response = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.shutdown().await;
-        });
-    }
+    serve_listener(
+        listener,
+        hub,
+        MAX_CONCURRENT_CONNECTIONS,
+        REQUEST_READ_TIMEOUT,
+    )
+    .await
 }
 
 pub fn open_store(path: &Path) -> Option<Arc<Store>> {
@@ -251,5 +418,124 @@ mod tests {
     fn query_decode_handles_unicode_and_malformed_escapes() {
         assert_eq!(percent_decode("a%2Fb%20%E4%B8%AD+%"), "a/b 中 %");
         assert_eq!(percent_decode("%中%GG"), "%中%GG");
+    }
+
+    #[test]
+    fn loopback_host_check_allows_loopback_and_rejects_rebinding_hosts() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST:7788"));
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.0.0.1:7788"));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("[::1]:7788"));
+
+        assert!(!is_loopback_host(""));
+        assert!(!is_loopback_host("evil.com"));
+        assert!(!is_loopback_host("evil.com:7788"));
+        assert!(!is_loopback_host("localhost.evil.com"));
+        assert!(!is_loopback_host("192.168.1.10:7788"));
+        assert!(!is_loopback_host("0.0.0.0:7788"));
+        assert!(!is_loopback_host("127.0.0.1:99999"));
+        assert!(!is_loopback_host("::1"));
+    }
+
+    #[tokio::test]
+    async fn serve_rejects_non_loopback_host_headers_on_loopback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = Arc::new(Hub::new(None));
+        let server = tokio::spawn(serve_listener(listener, hub, 8, Duration::from_secs(2)));
+
+        let send = |raw: &'static str| async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(raw.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).await.unwrap();
+            out
+        };
+
+        let ok = send("GET /health HTTP/1.1\r\nHost: 127.0.0.1:7788\r\n\r\n").await;
+        assert!(ok.starts_with("HTTP/1.1 200 OK\r\n"), "got {ok:?}");
+
+        let ok_localhost = send("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+        assert!(
+            ok_localhost.starts_with("HTTP/1.1 200 OK\r\n"),
+            "got {ok_localhost:?}"
+        );
+
+        let forbidden = send("GET /health HTTP/1.1\r\nHost: evil.example:7788\r\n\r\n").await;
+        assert!(
+            forbidden.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "got {forbidden:?}"
+        );
+
+        let missing = send("GET /health HTTP/1.1\r\n\r\n").await;
+        assert!(
+            missing.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "got {missing:?}"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn serve_times_out_idle_slowloris_connections() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = Arc::new(Hub::new(None));
+        let server = tokio::spawn(serve_listener(listener, hub, 8, Duration::from_millis(80)));
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        // Send an incomplete request head and stall.
+        stream.write_all(b"GET /health HTTP/1.1\r\n").await.unwrap();
+        let mut out = String::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_string(&mut out))
+            .await
+            .expect("idle connection should time out promptly")
+            .unwrap();
+        assert!(
+            out.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+            "got {out:?}"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn serve_bounds_concurrent_connections_and_closes_excess() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = Arc::new(Hub::new(None));
+        let server = tokio::spawn(serve_listener(listener, hub, 2, Duration::from_secs(2)));
+
+        // Hold both permits open with idle connections.
+        let held1 = TcpStream::connect(addr).await.unwrap();
+        let held2 = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // A third connection exceeds the semaphore and is closed immediately.
+        let mut excess = TcpStream::connect(addr).await.unwrap();
+        let mut buf = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), excess.read_to_end(&mut buf))
+            .await
+            .expect("excess connection should close immediately")
+            .unwrap();
+        assert!(buf.is_empty());
+
+        // Dropping the held connections releases permits so subsequent requests succeed.
+        drop(held1);
+        drop(held2);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let mut ok_stream = TcpStream::connect(addr).await.unwrap();
+        ok_stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        ok_stream.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "got {out:?}");
+
+        server.abort();
     }
 }

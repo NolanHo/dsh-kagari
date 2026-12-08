@@ -72,32 +72,34 @@ function baseSpecifier(specifier) {
 
 function importsOf(text) {
   const found = [];
+  // Strip single-line and block comments so commented examples don't false-positive.
+  const stripped = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  // Match both single-line and multi-line `import ... from "..."` / `export ... from "..."`,
+  // skipping pure type-only imports/exports (`import type` / `export type`).
+  const fromRe = /^\s*(?:import|export)\s+(?!type\b)[\s\S]*?\bfrom\s+["']([^"']+)["']/gm;
+  for (const match of stripped.matchAll(fromRe)) {
+    // Reject mixed blocks where every specifier is `type Foo` or statement crossed a semicolon.
+    if (match[0].includes(";")) continue;
+    found.push(match[1]);
+  }
   const patterns = [
-    /^\s*(?:import|export)\b[^;\n]*?\bfrom\s+["']([^"']+)["']/gm,
     /^\s*import\s+["']([^"']+)["']/gm,
     /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
     /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
   ];
   for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) found.push(match[1]);
+    for (const match of stripped.matchAll(pattern)) found.push(match[1]);
   }
   return found;
 }
 
-const workspaceNames = new Set(manifests().map(({ manifest }) => manifest.name));
 const problems = [];
 
 for (const { dir, manifest } of manifests()) {
-  const declared = new Set();
-  for (const section of [
-    "dependencies",
-    "devDependencies",
-    "peerDependencies",
-    "optionalDependencies",
-  ]) {
+  const declared = new Set([manifest.name]);
+  for (const section of ["dependencies", "peerDependencies", "optionalDependencies"]) {
     for (const name of Object.keys(manifest[section] ?? {})) declared.add(name);
   }
-  for (const name of workspaceNames) declared.add(name);
 
   const roots = [join(dir, "src")];
   if (existsSync(join(dir, "presets"))) roots.push(join(dir, "presets"));

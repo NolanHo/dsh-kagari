@@ -42,6 +42,8 @@ pub fn open_pair(cols: u16, rows: u16) -> std::io::Result<(RawFd, RawFd)> {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    // macOS `libc::openpty` takes `*mut winsize` while Linux takes `*const winsize`.
+    #[allow(clippy::unnecessary_mut_passed)]
     let rc = unsafe {
         libc::openpty(
             &mut master,
@@ -132,7 +134,7 @@ pub unsafe fn supervise(
         Ok(pair) => pair,
         Err(err) => {
             let _ = fsutil::write_atomic(jobdir, "rc", b"signal:UNKNOWN\n");
-            let _ = fsutil::write_atomic(jobdir, "state", format!("settled\n").as_bytes());
+            let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
             eprintln!("phase: start, error: cannot open control channel: {err}");
             libc::_exit(1);
         }
@@ -204,7 +206,7 @@ pub unsafe fn supervise(
         // The size file is tiny; reading it a few times a second is cheaper
         // than building a watcher into a fork's child.
         size_tick = size_tick.wrapping_add(1);
-        if size_tick % 10 == 0 {
+        if size_tick.is_multiple_of(10) {
             apply_size(master, jobdir);
         }
 

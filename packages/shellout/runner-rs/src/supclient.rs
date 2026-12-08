@@ -631,6 +631,7 @@ impl SupService {
 
     /// Create the placeholder session, attach `pipe-pane`, and only then send
     /// the command line. The command itself runs from `<root>/tmux/<name>/`.
+    #[allow(clippy::too_many_arguments)]
     async fn start_tmux(
         &self,
         host: Option<&Host>,
@@ -889,6 +890,7 @@ impl SupService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn launch(
         &self,
         host: Option<&Host>,
@@ -1302,6 +1304,75 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Upper bound on the SSH `ControlPath` directory length so `<dir>/%C` (40 hex
+/// chars) plus OpenSSH's 17-byte atomic rename suffix and NUL stay under
+/// macOS's 104-byte `sockaddr_un.sun_path` limit (44 + 1 + 40 + 18 = 103).
+const MAX_CONTROL_DIR_LEN: usize = 44;
+
+/// Ensure `candidate` is a real, non-symlink `0700` directory owned by `uid`,
+/// returning `<candidate>/%C` when valid and short enough for Unix sockets.
+fn ensure_private_control_dir(candidate: &Path, uid: u32) -> Option<String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let dir_str = candidate.to_str()?;
+    if dir_str.len() > MAX_CONTROL_DIR_LEN {
+        return None;
+    }
+    if dir_str
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '%' || c == '"')
+    {
+        return None;
+    }
+
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(candidate) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+
+    let meta = std::fs::symlink_metadata(candidate).ok()?;
+    if !meta.file_type().is_dir() || meta.uid() != uid {
+        return None;
+    }
+    if (meta.mode() & 0o777) != 0o700 {
+        std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).ok()?;
+        let meta = std::fs::symlink_metadata(candidate).ok()?;
+        if !meta.file_type().is_dir() || meta.uid() != uid || (meta.mode() & 0o777) != 0o700 {
+            return None;
+        }
+    }
+    Some(format!("{dir_str}/%C"))
+}
+
+fn prepare_control_path(
+    xdg_runtime_dir: Option<&str>,
+    tmp_base: &Path,
+    uid: u32,
+    pid: u32,
+) -> Option<String> {
+    if let Some(xdg) = xdg_runtime_dir.filter(|value| !value.is_empty()) {
+        if let Some(path) = ensure_private_control_dir(&Path::new(xdg).join("dsh-so"), uid) {
+            return Some(path);
+        }
+    }
+    if let Some(path) = ensure_private_control_dir(&tmp_base.join(format!("dsh-so-{uid}")), uid) {
+        return Some(path);
+    }
+    ensure_private_control_dir(&tmp_base.join(format!("dsh-so-{uid}-{pid}")), uid)
+}
+
+fn default_control_path() -> Option<String> {
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+    let uid = unsafe { libc::geteuid() };
+    prepare_control_path(xdg.as_deref(), Path::new("/tmp"), uid, std::process::id())
+}
+
 fn ssh_command(host: &Host, line: &str) -> Command {
     let mut words = host
         .ssh
@@ -1330,13 +1401,18 @@ fn ssh_command(host: &Host, line: &str) -> Command {
         // fresh SSH handshake. Keep one master per target for a minute and let
         // OpenSSH multiplex the request. An explicit ControlMaster or
         // ControlPath word remains the caller's decision.
-        words.push("-o".into());
-        words.push("ControlMaster=auto".into());
-        words.push("-o".into());
-        words.push("ControlPersist=60s".into());
-        if !carries_path {
+        if carries_path {
             words.push("-o".into());
-            words.push("ControlPath=/tmp/dsh-shellout-%C".into());
+            words.push("ControlMaster=auto".into());
+            words.push("-o".into());
+            words.push("ControlPersist=60s".into());
+        } else if let Some(control_path) = default_control_path() {
+            words.push("-o".into());
+            words.push("ControlMaster=auto".into());
+            words.push("-o".into());
+            words.push("ControlPersist=60s".into());
+            words.push("-o".into());
+            words.push(format!("ControlPath={control_path}"));
         }
     }
     let (program, rest) = words.split_first().expect("ssh words are non-empty");
@@ -1385,6 +1461,8 @@ mod tests {
 
     #[test]
     fn ssh_defaults_to_a_reusable_control_master() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
         let host = Host {
             target: "target".into(),
             ssh: None,
@@ -1404,9 +1482,73 @@ mod tests {
         assert!(args
             .windows(2)
             .any(|pair| pair == ["-o", "ControlPersist=60s"]));
-        assert!(args
+        let control_path = args
             .windows(2)
-            .any(|pair| pair == ["-o", "ControlPath=/tmp/dsh-shellout-%C"]));
+            .find_map(|pair| {
+                (pair[0] == "-o")
+                    .then(|| pair[1].strip_prefix("ControlPath="))
+                    .flatten()
+            })
+            .expect("default ssh command should include a ControlPath");
+        assert_ne!(control_path, "/tmp/dsh-shellout-%C");
+        let dir = control_path
+            .strip_suffix("/%C")
+            .expect("ControlPath should end with /%C");
+        // `%C` expands to 40 hex chars; keep room for OpenSSH's temp suffix under macOS's 104-byte limit.
+        assert!(dir.len() + 1 + 40 + 18 <= 103);
+        let meta = std::fs::symlink_metadata(dir).expect("control dir should exist");
+        assert!(meta.file_type().is_dir());
+        assert_eq!(meta.uid(), unsafe { libc::geteuid() });
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn control_path_uses_xdg_or_falls_back_to_private_tmp_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let uid = unsafe { libc::geteuid() };
+        let pid = std::process::id();
+        let scratch = PathBuf::from(format!("/tmp/dso-{pid}"));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        let xdg = scratch.join("xdg");
+        std::fs::create_dir_all(&xdg).unwrap();
+        let chosen = prepare_control_path(Some(xdg.to_str().unwrap()), &scratch, uid, pid)
+            .expect("short XDG_RUNTIME_DIR should be used");
+        assert_eq!(chosen, format!("{}/dsh-so/%C", xdg.display()));
+        let xdg_meta = std::fs::symlink_metadata(xdg.join("dsh-so")).unwrap();
+        assert_eq!(xdg_meta.permissions().mode() & 0o777, 0o700);
+
+        // Overly long XDG_RUNTIME_DIR falls back to `<tmp_base>/dsh-so-<uid>`.
+        let long_xdg = format!("/tmp/{}", "a".repeat(60));
+        let fallback = prepare_control_path(Some(&long_xdg), &scratch, uid, pid)
+            .expect("fallback dir should succeed");
+        let fallback_dir = scratch.join(format!("dsh-so-{uid}"));
+        assert_eq!(fallback, format!("{}/%C", fallback_dir.display()));
+        let fb_meta = std::fs::symlink_metadata(&fallback_dir).unwrap();
+        assert_eq!(fb_meta.permissions().mode() & 0o777, 0o700);
+
+        // Pre-existing overly permissive directory owned by us is tightened to 0700.
+        std::fs::set_permissions(&fallback_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let tightened = prepare_control_path(None, &scratch, uid, pid).unwrap();
+        assert_eq!(tightened, format!("{}/%C", fallback_dir.display()));
+        let tightened_meta = std::fs::symlink_metadata(&fallback_dir).unwrap();
+        assert_eq!(tightened_meta.permissions().mode() & 0o777, 0o700);
+
+        // A symlink at `<tmp_base>/dsh-so-<uid>` is rejected and falls back to the pid-scoped dir.
+        std::fs::remove_dir_all(&fallback_dir).unwrap();
+        std::os::unix::fs::symlink(&xdg, &fallback_dir).unwrap();
+        let pid_fallback = prepare_control_path(None, &scratch, uid, pid)
+            .expect("pid fallback should be used when primary path is a symlink");
+        let pid_dir = scratch.join(format!("dsh-so-{uid}-{pid}"));
+        assert_eq!(pid_fallback, format!("{}/%C", pid_dir.display()));
+        assert!(std::fs::symlink_metadata(&pid_dir)
+            .unwrap()
+            .file_type()
+            .is_dir());
+
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 
     #[test]
@@ -1430,9 +1572,7 @@ mod tests {
                 .count(),
             1
         );
-        assert!(!args
-            .iter()
-            .any(|word| word == "ControlPath=/tmp/dsh-shellout-%C"));
+        assert!(!args.iter().any(|word| word.starts_with("ControlPath=")));
     }
 
     #[test]

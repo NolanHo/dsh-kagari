@@ -14,6 +14,7 @@ import {
   type SessionListLike,
   type SessionStatusLike,
 } from "./attention.ts";
+import { fallbackTranslate, type HubTranslate } from "./i18n.ts";
 import type { HubKindRegistry } from "./kinds.ts";
 import type { HubClientStore, HubItem } from "./stream.ts";
 
@@ -32,6 +33,8 @@ export interface HubPanelProps {
   useSessionStatus?: SessionSelectorHook<ReadonlyMap<string, SessionStatusLike>>;
   /** The shell's Session list hook; absent outside the web shell. */
   useSessions?: SessionSelectorHook<SessionListLike>;
+  /** Translator bound to the active shell locale; falls back to browser locale. */
+  t?: HubTranslate;
 }
 
 const NO_STATUS: ReadonlyMap<string, SessionStatusLike> = new Map();
@@ -140,6 +143,7 @@ const SEVERITY_COLOR: Record<HubItem["severity"], string> = {
  */
 export function HubPanel(props: HubPanelProps): React.ReactElement {
   const { store, kinds } = props;
+  const t = props.t ?? fallbackTranslate;
   const openSession = (sessionId: string): void => {
     // Settle first: navigation may throw for a Session the shell no longer
     // knows, and the acknowledgement must not depend on it succeeding.
@@ -177,9 +181,13 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
   return (
     <div style={S.page}>
       <header style={S.header}>
-        <h2 style={S.title}>收件箱</h2>
+        <h2 style={S.title}>{t("inbox")}</h2>
         <span style={S.meta}>
-          {total} 条待处理 · {snapshot.unread} 条未读 · {snapshot.connected ? "实时" : "离线"}
+          {t("headerMeta", {
+            total,
+            unread: snapshot.unread,
+            status: snapshot.connected ? t("statusLive") : t("statusOffline"),
+          })}
         </span>
         {snapshot.error === undefined ? null : <span style={S.failure}>{snapshot.error}</span>}
       </header>
@@ -188,9 +196,9 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
         <div style={S.tabs}>
           {(
             [
-              ["unread", `未读 ${String(attention.length + unread.length)}`],
-              ["read", `已读 ${String(read.length)}`],
-              ["archived", `归档 ${String(archived.length)}`],
+              ["unread", t("tabUnread", { count: attention.length + unread.length })],
+              ["read", t("tabRead", { count: read.length })],
+              ["archived", t("tabArchived", { count: archived.length })],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -205,7 +213,7 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
         </div>
 
         {tab === "unread" && attention.length > 0 ? (
-          <div style={S.section}>会话 · {attention.length}</div>
+          <div style={S.section}>{t("sectionSession", { count: attention.length })}</div>
         ) : null}
         {tab === "unread"
           ? attention.map((row) => (
@@ -221,8 +229,8 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
                 <div style={S.body}>
                   <span style={S.rowTitle as object}>{row.title}</span>
                   <span style={S.rowMeta}>
-                    <span>{attentionLabel(row.kind)}</span>
-                    <span>会话</span>
+                    <span>{attentionLabel(row.kind, t)}</span>
+                    <span>{t("sessionTag")}</span>
                   </span>
                   <div style={S.actions}>
                     <button
@@ -231,7 +239,7 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
                         openSession(row.sessionId);
                       }}
                     >
-                      打开会话
+                      {t("openSession")}
                     </button>
                   </div>
                 </div>
@@ -241,13 +249,11 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
 
         {tab === "unread" && attention.length === 0 && shown.length === 0 ? (
           <div style={S.empty}>
-            {snapshot.items.length === 0
-              ? "还没有条目。适配器投递后，这里会出现第一封。"
-              : "没有未读条目。"}
+            {snapshot.items.length === 0 ? t("emptyInitial") : t("emptyUnread")}
           </div>
         ) : null}
         {tab !== "unread" && shown.length === 0 ? (
-          <div style={S.empty}>{tab === "read" ? "还没有已读条目。" : "归档是空的。"}</div>
+          <div style={S.empty}>{tab === "read" ? t("emptyRead") : t("emptyArchived")}</div>
         ) : null}
         {shown.map((item) => renderRow(item))}
       </div>
@@ -270,8 +276,8 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
             <span style={S.rowMeta}>
               <span>{item.source}</span>
               <span>{kinds.label(item.kind) ?? item.kind}</span>
-              <span>{relative(item.createdAt)}</span>
-              {item.status === "unread" ? <span>未读</span> : null}
+              <span>{relative(item.createdAt, t)}</span>
+              {item.status === "unread" ? <span>{t("unreadTag")}</span> : null}
             </span>
             {renderActions(item)}
           </div>
@@ -288,8 +294,8 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
           <span style={S.rowMeta}>
             <span>{item.source}</span>
             <span>{kinds.label(item.kind) ?? item.kind}</span>
-            <span>{relative(item.createdAt)}</span>
-            {item.status === "unread" ? <span>未读</span> : null}
+            <span>{relative(item.createdAt, t)}</span>
+            {item.status === "unread" ? <span>{t("unreadTag")}</span> : null}
           </span>
           {open && item.body !== undefined ? <p style={S.text}>{item.body}</p> : null}
           {open && item.payload !== undefined ? (
@@ -311,12 +317,12 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
               openSession(item.link?.sessionId ?? "");
             }}
           >
-            打开会话
+            {t("openSession")}
           </button>
         )}
         {item.link?.url === undefined ? null : (
           <a style={S.button} href={item.link.url} target="_blank" rel="noreferrer">
-            打开链接
+            {t("openLink")}
           </a>
         )}
         {item.status === "unread" ? (
@@ -326,7 +332,7 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
               void store.mark([item.id], "read");
             }}
           >
-            标为已读
+            {t("markRead")}
           </button>
         ) : null}
         {item.status === "archived" ? (
@@ -336,7 +342,7 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
               void store.mark([item.id], "read");
             }}
           >
-            移出归档
+            {t("unarchive")}
           </button>
         ) : (
           <button
@@ -345,7 +351,7 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
               void store.mark([item.id], "archived");
             }}
           >
-            归档
+            {t("archive")}
           </button>
         )}
       </div>
@@ -353,10 +359,10 @@ export function HubPanel(props: HubPanelProps): React.ReactElement {
   }
 }
 
-function relative(timestamp: number): string {
+function relative(timestamp: number, t: HubTranslate): string {
   const delta = Date.now() - timestamp;
-  if (delta < 60_000) return "刚刚";
-  if (delta < 3_600_000) return `${Math.floor(delta / 60_000)} 分钟前`;
-  if (delta < 86_400_000) return `${Math.floor(delta / 3_600_000)} 小时前`;
-  return `${Math.floor(delta / 86_400_000)} 天前`;
+  if (delta < 60_000) return t("justNow");
+  if (delta < 3_600_000) return t("minutesAgo", { count: Math.floor(delta / 60_000) });
+  if (delta < 86_400_000) return t("hoursAgo", { count: Math.floor(delta / 3_600_000) });
+  return t("daysAgo", { count: Math.floor(delta / 86_400_000) });
 }

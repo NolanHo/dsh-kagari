@@ -461,6 +461,7 @@ fn home_from_passwd() -> PathBuf {
 ///
 /// `ready` is written with `ok` only after the command is executing and all
 /// state files are on disk; the parent prints `started` from that.
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn run_supervisor(
     jobdir: &Path,
     name: &str,

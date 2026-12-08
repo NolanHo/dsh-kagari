@@ -578,7 +578,12 @@ export function apply(ctx: KagariContext): void {
       if (typeof args?.agent === "string" && args.agent.trim() !== "") {
         const ref = args.agent.trim();
         const entries = await directChildren(ctx, parent.id, exec.signal);
-        const resolvedId = (await resolveChildRef(ctx, parent, ref, entries, exec.signal)) ?? ref;
+        const resolvedId = await resolveChildRef(ctx, parent, ref, entries, exec.signal);
+        if (resolvedId === undefined) {
+          throw new Error(
+            `list_agents: "${ref}" is not a direct child of this agent (call list_agents without arguments to see your children)`,
+          );
+        }
         const entry = entries.find((candidate) => candidate.id === resolvedId);
         const external = entry !== undefined && isExternal(entry);
         const tailChars =

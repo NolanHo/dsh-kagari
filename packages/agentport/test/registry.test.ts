@@ -84,6 +84,31 @@ describe("AgentPortRegistry", () => {
       expect(filesAfter).toContain(backup!);
     }
   });
+
+  it("backs up corrupt registry when a child entry is null or malformed instead of throwing TypeError", async () => {
+    for (const [label, body] of [
+      ["null child entry", JSON.stringify({ version: 1, children: { c1: null } })],
+      [
+        "missing required fields",
+        JSON.stringify({ version: 1, children: { c1: { childId: "c1" } } }),
+      ],
+    ] as const) {
+      const dir = await mkdtemp(join(tmpdir(), "agentport-corrupt-entry-"));
+      cleanup.push(dir);
+      const path = join(dir, "sessions.json");
+      await writeFile(path, body, "utf8");
+      const warnings: string[] = [];
+      const registry = new AgentPortRegistry(path, { warn: (m) => warnings.push(m) });
+      await registry.load();
+      expect(registry.list(), label).toEqual([]);
+      expect(warnings.length, label).toBeGreaterThan(0);
+      const files = await readdir(dir);
+      expect(
+        files.some((f) => f.startsWith("sessions.json.corrupt-")),
+        label,
+      ).toBe(true);
+    }
+  });
 });
 
 describe("EventQueue", () => {

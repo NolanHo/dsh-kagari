@@ -528,11 +528,28 @@ export function apply(ctx: KagariContext): void {
         for (const notify of Array.from(listeners)) notify();
       },
     );
+    const offDisposed = ctx.on("agent/disposed", (rawPayload: unknown) => {
+      const rec =
+        rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
+          ? (rawPayload as { readonly agent?: { readonly id?: unknown }; readonly id?: unknown })
+          : undefined;
+      const disposedId =
+        typeof rec?.agent?.id === "string"
+          ? rec.agent.id
+          : typeof rec?.id === "string"
+            ? rec.id
+            : undefined;
+      if (disposedId !== undefined) {
+        started.delete(disposedId);
+        settled.delete(disposedId);
+      }
+    });
     return () => {
       offStart?.();
       offEnd?.();
       offStatus?.();
       offInbox?.();
+      offDisposed?.();
     };
   }, "kagari-agent-wait.lifecycle");
 

@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2021"
 description = "Execution plane for DSH-shellout: spawns, supervises and captures agent-issued processes"
 license = "Apache-2.0"
-repository = "https://github.com/NolanHo/DSH-shellout"
+repository = "https://github.com/NolanHo/dsh-kagari"
 
 [[bin]]
 name = "dsh-shellout-runner"

@@ -127,10 +127,8 @@
     "workingDirectory"
   ],
   "events": [
-    "agent/assistant-stream",
     "agent/created",
     "agent/disposed",
-    "agent/error",
     "agent/inbox/claimed",
     "agent/inbox/inserted",
     "agent/pre-step",

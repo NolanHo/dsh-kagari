@@ -292,6 +292,7 @@ impl Store {
     ///
     /// Only `starting` and `running` rows are updated; a repeated or late
     /// settlement leaves a terminal row alone. `state` must be terminal.
+    #[allow(clippy::too_many_arguments)]
     pub fn sup_finish(
         &self,
         id: &str,
@@ -425,7 +426,7 @@ impl Store {
 
 /// Column names of `sup_runs`, for guards that add a column to an old history.
 fn sup_columns(connection: &Connection) -> rusqlite::Result<Vec<String>> {
-    if !has_sup_table(connection).map_err(|error| rusqlite::Error::InvalidParameterName(error))? {
+    if !has_sup_table(connection).map_err(rusqlite::Error::InvalidParameterName)? {
         return Ok(Vec::new());
     }
     let mut statement = connection.prepare("PRAGMA table_info(sup_runs)")?;

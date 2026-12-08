@@ -66,6 +66,7 @@ interface ScopeBinding {
   owner?: KagariContext;
   disposeStatus?: Disposer;
   disposeEvent?: Disposer;
+  disposeDisposed?: Disposer;
   disposeStream?: Disposer;
 }
 
@@ -408,11 +409,40 @@ function mountBindingListeners(
   );
   binding.disposeEvent = typeof offEvent === "function" ? offEvent : () => {};
 
+  const offDisposed = owner.on("agent/disposed", (rawPayload: unknown) => {
+    const rec =
+      rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
+        ? (rawPayload as { readonly agent?: { readonly id?: unknown }; readonly id?: unknown })
+        : undefined;
+    const disposedId =
+      typeof rec?.agent?.id === "string"
+        ? rec.agent.id
+        : typeof rec?.id === "string"
+          ? rec.id
+          : undefined;
+    if (disposedId === undefined) return;
+    untrackNativeChild(store, disposedId);
+    const prefix = `${disposedId}\0`;
+    const suffix = `\0${disposedId}`;
+    for (const key of store.watermarks.keys()) {
+      if (key.startsWith(prefix) || key.endsWith(suffix)) store.watermarks.delete(key);
+    }
+    for (const key of store.checkedAt.keys()) {
+      if (key.startsWith(prefix) || key.endsWith(suffix)) store.checkedAt.delete(key);
+    }
+  });
+  binding.disposeDisposed = typeof offDisposed === "function" ? offDisposed : () => {};
+
   syncStreamSubscription(store);
 }
 
 function unmountBindingListeners(binding: ScopeBinding): void {
-  for (const fn of [binding.disposeStream, binding.disposeEvent, binding.disposeStatus]) {
+  for (const fn of [
+    binding.disposeStream,
+    binding.disposeDisposed,
+    binding.disposeEvent,
+    binding.disposeStatus,
+  ]) {
     if (typeof fn === "function") {
       try {
         fn();
@@ -422,6 +452,7 @@ function unmountBindingListeners(binding: ScopeBinding): void {
     }
   }
   binding.disposeStream = undefined;
+  binding.disposeDisposed = undefined;
   binding.disposeEvent = undefined;
   binding.disposeStatus = undefined;
   binding.owner = undefined;

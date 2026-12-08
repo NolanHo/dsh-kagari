@@ -118,7 +118,11 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
           writeJson(res, 405, { error: "method not allowed" });
           return;
         }
-        writeJson(res, 200, { publicKey: await deps.publicKey() });
+        try {
+          writeJson(res, 200, { publicKey: await deps.publicKey() });
+        } catch (error) {
+          writeError(res, 500, error);
+        }
       }),
     }),
   );
@@ -128,47 +132,65 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
       kind: "exact",
       path: `${apiPrefix}/subscriptions`,
       handler: fenced(async (req, res) => {
-        try {
-          if (req.method === "GET") {
+        if (req.method === "GET") {
+          try {
             const subscriptions = await deps.store.list();
             writeJson(res, 200, {
               count: subscriptions.length,
               endpoints: subscriptions.map((entry) => entry.endpoint),
             });
+          } catch (error) {
+            writeError(res, 500, error);
+          }
+          return;
+        }
+        if (req.method === "POST") {
+          let body: unknown;
+          try {
+            body = await readJsonBody(req);
+          } catch (error) {
+            writeError(res, 400, error);
             return;
           }
-          if (req.method === "POST") {
-            const agent = req.headers["user-agent"];
-            const record = parseSubscription(
-              await readJsonBody(req),
-              typeof agent === "string" ? agent : undefined,
-            );
-            if (typeof record === "string") {
-              writeJson(res, 400, { error: record });
-              return;
-            }
+          const agent = req.headers["user-agent"];
+          const record = parseSubscription(body, typeof agent === "string" ? agent : undefined);
+          if (typeof record === "string") {
+            writeJson(res, 400, { error: record });
+            return;
+          }
+          try {
             const subscriptions = await deps.store.upsert(record, deps.settings.maxSubscriptions);
             writeJson(res, 200, { count: subscriptions.length });
+          } catch (error) {
+            writeError(res, 500, error);
+          }
+          return;
+        }
+        if (req.method === "DELETE") {
+          let body: unknown;
+          try {
+            body = await readJsonBody(req);
+          } catch (error) {
+            writeError(res, 400, error);
             return;
           }
-          if (req.method === "DELETE") {
-            const body = await readJsonBody(req);
-            const endpoint =
-              typeof body === "object" && body !== null
-                ? (body as { endpoint?: unknown }).endpoint
-                : undefined;
-            if (typeof endpoint !== "string" || endpoint === "") {
-              writeJson(res, 400, { error: "endpoint must be a non-empty string" });
-              return;
-            }
+          const endpoint =
+            typeof body === "object" && body !== null
+              ? (body as { endpoint?: unknown }).endpoint
+              : undefined;
+          if (typeof endpoint !== "string" || endpoint === "") {
+            writeJson(res, 400, { error: "endpoint must be a non-empty string" });
+            return;
+          }
+          try {
             const subscriptions = await deps.store.remove(endpoint);
             writeJson(res, 200, { count: subscriptions.length });
-            return;
+          } catch (error) {
+            writeError(res, 500, error);
           }
-          writeJson(res, 405, { error: "method not allowed" });
-        } catch (error) {
-          writeError(res, 400, error);
+          return;
         }
+        writeJson(res, 405, { error: "method not allowed" });
       }),
     }),
   );

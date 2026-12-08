@@ -96,7 +96,7 @@ fn parse_environment(block: &[u8]) -> Result<Vec<(CString, CString)>, String> {
     }
     let mut fields: Vec<&[u8]> = block.split(|byte| *byte == 0).collect();
     fields.pop();
-    if fields.len() % 2 != 0 {
+    if !fields.len().is_multiple_of(2) {
         return Err("phase: env, environment block ends after a key".to_string());
     }
     let mut seen = HashSet::new();

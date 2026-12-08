@@ -9,6 +9,8 @@
  * @module dsh-hub/client/attention
  */
 
+import { formatHubMessage, type HubTranslate } from "./i18n.ts";
+
 /** One Session's status as the shell publishes it (structural subset). */
 export interface SessionStatusLike {
   readonly running?: boolean | undefined;
@@ -97,17 +99,23 @@ export function deriveAttention(
   return rows;
 }
 
-/** Human label for an attention kind. */
-export function attentionLabel(kind: string): string {
+/**
+ * Human label for an attention kind.
+ * @param kind - domain interaction kind or `"completed"`.
+ * @param t - optional translator; defaults to the built-in `zh` dictionary.
+ * @returns localized label, or `kind` verbatim for unknown kinds.
+ */
+export function attentionLabel(kind: string, t?: HubTranslate): string {
+  const resolve: HubTranslate = t ?? ((key, params) => formatHubMessage("zh", key, params));
   switch (kind) {
     case "approval":
-      return "等待审批";
+      return resolve("attentionApproval");
     case "question":
-      return "等待回答";
+      return resolve("attentionQuestion");
     case "plan-review":
-      return "计划待审";
+      return resolve("attentionPlanReview");
     case "completed":
-      return "跑完了，还没看";
+      return resolve("attentionCompleted");
     default:
       return kind;
   }

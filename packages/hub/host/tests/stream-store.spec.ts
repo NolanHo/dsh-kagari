@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  API_PREFIX,
   HubClientStore,
   countUnread,
   mergeSnapshot,
@@ -153,6 +154,8 @@ describe("HubClientStore", () => {
 
   it("asks the host for archived entries on both surfaces", () => {
     const { store, stream } = connected();
+    expect(API_PREFIX).toBe("plugins/dsh-hub/api");
+    expect(stream.url.startsWith("plugins/dsh-hub/api/stream")).toBe(true);
     expect(stream.url).toContain("includeArchived=1");
     store.dispose();
   });

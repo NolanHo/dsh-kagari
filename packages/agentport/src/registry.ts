@@ -54,7 +54,11 @@ export class AgentPortRegistry {
       return;
     }
     for (const [childId, record] of Object.entries(parsed.children)) {
-      if (record.childId !== childId) continue;
+      if (!isChildRecord(record) || record.childId !== childId) {
+        this.#records.clear();
+        await this.#backupCorrupt(`invalid child record for "${childId}"`);
+        return;
+      }
       this.#records.set(childId, record);
     }
   }
@@ -127,10 +131,30 @@ function isNotFound(error: unknown): boolean {
   );
 }
 
+function isChildRecord(value: unknown): value is AgentPortChildRecord {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const r = value as Partial<Record<keyof AgentPortChildRecord, unknown>>;
+  return (
+    typeof r.childId === "string" &&
+    r.childId !== "" &&
+    typeof r.parentId === "string" &&
+    typeof r.adapter === "string" &&
+    r.adapter !== "" &&
+    typeof r.remoteId === "string" &&
+    typeof r.cwd === "string" &&
+    typeof r.label === "string" &&
+    typeof r.createdAt === "number" &&
+    Number.isFinite(r.createdAt)
+  );
+}
+
 function isRegistryFile(value: unknown): value is RegistryFile {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as { version?: unknown; children?: unknown };
   return (
-    candidate.version === 1 && typeof candidate.children === "object" && candidate.children !== null
+    candidate.version === 1 &&
+    typeof candidate.children === "object" &&
+    candidate.children !== null &&
+    !Array.isArray(candidate.children)
   );
 }

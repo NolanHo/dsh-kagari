@@ -514,6 +514,28 @@ export function apply(ctx: KagariContext): void {
   const subprocess = ctx.subprocess as unknown as HostSubprocessServiceLike;
   const tools = ctx.tools as unknown as InteractiveToolRegistrarLike;
 
+  if (typeof ctx.on === "function") {
+    ctx.effect?.(() => {
+      const offDisposed = ctx.on?.("agent/disposed", (rawPayload: unknown) => {
+        const rec =
+          rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
+            ? (rawPayload as { readonly agent?: { readonly id?: unknown }; readonly id?: unknown })
+            : undefined;
+        const disposedId =
+          typeof rec?.agent?.id === "string"
+            ? rec.agent.id
+            : typeof rec?.id === "string"
+              ? rec.id
+              : undefined;
+        if (disposedId !== undefined) interactiveAgents.delete(disposedId);
+      });
+      return () => {
+        offDisposed?.();
+        interactiveAgents.clear();
+      };
+    }, "kagari-interactive.agent-disposed");
+  }
+
   if (typeof jobs?.events?.subscribe === "function") {
     ctx.effect?.(
       () =>

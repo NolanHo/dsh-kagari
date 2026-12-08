@@ -102,19 +102,48 @@ describe("ShelloutHosts local execution & registerTool option", () => {
     });
     expect(hosts.isConnected()).toBe(false);
 
-    hosts.setServiceClient({
-      request: async (method: string, payload: unknown) => {
-        calls.push({ method, payload });
-        return {
-          runId: "local-1",
-          state: "running",
-          carrier: "sup",
-          tmux: false,
-          timeoutMs: 600_000,
-        };
-      },
-      close() {},
-    } as never);
+    let supConnected = true;
+    let supClosed = 0;
+    let killClosed = 0;
+    let watchClosed = 0;
+    hosts.setServiceClient(
+      {
+        get connected() {
+          return supConnected;
+        },
+        request: async (method: string, payload: unknown) => {
+          calls.push({ method, payload });
+          return {
+            runId: "local-1",
+            state: "running",
+            carrier: "sup",
+            tmux: false,
+            timeoutMs: 600_000,
+          };
+        },
+        close() {
+          supClosed += 1;
+          supConnected = false;
+        },
+      } as never,
+      {
+        close() {
+          killClosed += 1;
+        },
+      } as never,
+      {
+        close() {
+          watchClosed += 1;
+        },
+      } as never,
+    );
+    expect(hosts.isConnected()).toBe(true);
+
+    // Dropping the underlying runner socket must flip isConnected() to false
+    // so callers fall back instead of routing through a dead control plane.
+    supConnected = false;
+    expect(hosts.isConnected()).toBe(false);
+    supConnected = true;
     expect(hosts.isConnected()).toBe(true);
 
     await hosts.startLocal(
@@ -139,5 +168,9 @@ describe("ShelloutHosts local execution & registerTool option", () => {
 
     hosts.close();
     expect(hosts.isConnected()).toBe(false);
+    expect(supClosed).toBe(1);
+    expect(killClosed).toBe(1);
+    expect(watchClosed).toBe(1);
+    await expect(hosts.listRuns()).resolves.toEqual([]);
   });
 });

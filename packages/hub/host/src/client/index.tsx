@@ -19,6 +19,14 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionListLike, SessionStatusLike } from "./attention.ts";
+import {
+  LOCALE_NS,
+  en,
+  fallbackTranslate,
+  zh,
+  type HubTranslate,
+  type LocaleServiceLike,
+} from "./i18n.ts";
 import { HubKindRegistry } from "./kinds.ts";
 import { HubPanel, type SessionSelectorHook } from "./panel.tsx";
 import { HubClientStore, type HubNotice, type HubSnapshot } from "./stream.ts";
@@ -68,8 +76,9 @@ interface OverlaySeatProps extends SeatHooks {
 }
 
 /** Sidebar glyph: a tray, with the unread count when there is one. */
-function HubIcon(props: { alerting?: number }): React.ReactElement {
+function HubIcon(props: { alerting?: number; t?: HubTranslate }): React.ReactElement {
   const alerting = props.alerting ?? 0;
+  const t = props.t ?? fallbackTranslate;
   return (
     <span style={{ position: "relative", display: "inline-flex" }}>
       <svg
@@ -88,7 +97,7 @@ function HubIcon(props: { alerting?: number }): React.ReactElement {
       </svg>
       {alerting === 0 ? null : (
         <span
-          aria-label={`${alerting} 条待处理`}
+          aria-label={t("pendingBadge", { count: alerting })}
           style={{
             position: "absolute",
             top: -4,
@@ -119,10 +128,11 @@ function HubIcon(props: { alerting?: number }): React.ReactElement {
  */
 function NoticeCard(props: {
   notice: HubNotice;
+  t: HubTranslate;
   onOpen: (notice: HubNotice) => void;
   onDismiss: (id: string) => void;
 }): React.ReactElement {
-  const { notice, onOpen, onDismiss } = props;
+  const { notice, t, onOpen, onDismiss } = props;
   useEffect(() => {
     const timer = setTimeout(() => {
       onDismiss(notice.id);
@@ -173,7 +183,7 @@ function NoticeCard(props: {
         {notice.title}
       </button>
       <button
-        aria-label="关闭"
+        aria-label={t("close")}
         style={{
           background: "transparent",
           border: "none",
@@ -223,6 +233,7 @@ function NoticeGate(props: {
   notice: HubNotice;
   store: HubClientStore;
   retain: RetainHook;
+  t: HubTranslate;
   onOpen: (notice: HubNotice) => void;
   onDismiss: (id: string) => void;
 }): React.ReactElement | null {
@@ -235,7 +246,14 @@ function NoticeGate(props: {
     if (reading && sessionId !== "") void props.store.ackSession(sessionId);
   }, [reading, sessionId, props.store]);
   if (reading) return null;
-  return <NoticeCard notice={props.notice} onOpen={props.onOpen} onDismiss={props.onDismiss} />;
+  return (
+    <NoticeCard
+      notice={props.notice}
+      t={props.t}
+      onOpen={props.onOpen}
+      onDismiss={props.onDismiss}
+    />
+  );
 }
 
 /**
@@ -254,6 +272,54 @@ export function apply(ctx: Context): void {
     "dsh-hub.client",
   );
   client.provide("hubKinds", kinds);
+
+  // Register bilingual dictionaries when the shell's locale service is present;
+  // fall back cleanly to document/browser locale otherwise.
+  let boundTranslate: HubTranslate | undefined;
+  let localeRevision = 0;
+  const localeListeners = new Set<() => void>();
+  const notifyLocale = (): void => {
+    localeRevision += 1;
+    for (const listener of localeListeners) listener();
+  };
+  const subscribeLocale = (listener: () => void): (() => void) => {
+    localeListeners.add(listener);
+    return () => {
+      localeListeners.delete(listener);
+    };
+  };
+  const getLocaleRevision = (): number => localeRevision;
+  const translate: HubTranslate = (key, params) => {
+    if (boundTranslate !== undefined) {
+      const value = boundTranslate(key, params);
+      if (value !== "" && value !== key) return value;
+    }
+    return fallbackTranslate(key, params);
+  };
+  const useLocaleRevision = (): number =>
+    useSyncExternalStore(subscribeLocale, getLocaleRevision, getLocaleRevision);
+
+  ctx.inject(["locale" as never], (lctx: Context) => {
+    const locale = (lctx as unknown as ClientContext).get("locale") as
+      | LocaleServiceLike
+      | undefined;
+    if (locale === undefined) return;
+    lctx.effect(() => {
+      const unregister = locale.register(LOCALE_NS, { zh, en });
+      const unsubscribe = locale.subscribe?.(notifyLocale);
+      const bound = locale.bind(LOCALE_NS) as HubTranslate;
+      boundTranslate = bound;
+      notifyLocale();
+      return () => {
+        unsubscribe?.();
+        unregister();
+        if (boundTranslate === bound) {
+          boundTranslate = undefined;
+          notifyLocale();
+        }
+      };
+    }, "dsh-hub.locale");
+  });
 
   /** Read the live snapshot from any surface that has the store in scope. */
   const useSnapshot = (): HubSnapshot =>
@@ -277,12 +343,31 @@ export function apply(ctx: Context): void {
   /** Sidebar glyph with the unread count: the badge half of the notify policy. */
   function BadgedIcon(): React.ReactElement {
     const snapshot = useSnapshot();
-    return <HubIcon alerting={snapshot.alerting} />;
+    useLocaleRevision();
+    return <HubIcon alerting={snapshot.alerting} t={translate} />;
+  }
+
+  /** Main panel subscribed to locale changes. */
+  function LocalizedHubPanel(props: MainSeatProps): React.ReactElement {
+    useLocaleRevision();
+    return (
+      <HubPanel
+        store={store}
+        kinds={kinds}
+        openSession={openSession}
+        t={translate}
+        {...(props?.useSessionStatus === undefined
+          ? {}
+          : { useSessionStatus: props.useSessionStatus })}
+        {...(props?.useSessions === undefined ? {} : { useSessions: props.useSessions })}
+      />
+    );
   }
 
   /** Push notices: the reach half of the notify policy. */
   function NoticeLayer(props: { retain?: RetainHook }): React.ReactElement | null {
     const snapshot = useSnapshot();
+    useLocaleRevision();
     const retain = props?.retain ?? noRetain;
     if (snapshot.notices.length === 0) return null;
     return (
@@ -304,6 +389,7 @@ export function apply(ctx: Context): void {
             notice={notice}
             store={store}
             retain={retain}
+            t={translate}
             onOpen={openNotice}
             onDismiss={dismissNotice}
           />
@@ -314,15 +400,7 @@ export function apply(ctx: Context): void {
 
   client.slots.inject("main", () =>
     client.slots.register({ name: "main", key: PANEL_ID }, (props: MainSeatProps) => (
-      <HubPanel
-        store={store}
-        kinds={kinds}
-        openSession={openSession}
-        {...(props?.useSessionStatus === undefined
-          ? {}
-          : { useSessionStatus: props.useSessionStatus })}
-        {...(props?.useSessions === undefined ? {} : { useSessions: props.useSessions })}
-      />
+      <LocalizedHubPanel {...props} />
     )),
   );
 
@@ -364,7 +442,7 @@ export function apply(ctx: Context): void {
         order: ROW_ORDER,
         // The label is projected once by the sidebar, so a count here would go
         // stale; the badge in the icon is the one live number.
-        label: () => "收件箱",
+        label: () => translate("inbox"),
       },
       BadgedIcon,
     ),
