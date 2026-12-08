@@ -385,3 +385,45 @@ describe("GET /stream", () => {
     expect(log.status).toBe(400);
   });
 });
+
+describe("connection.requestRejection delegation", () => {
+  it("returns 401 on protected routes and token-less ingest when connection rejects as unauthenticated", async () => {
+    const store = await openStore();
+    const handler = createHubHandler({
+      store: async () => store,
+      token: () => undefined,
+      requestRejection: (req) => (req.headers.cookie === "dsh=ok" ? undefined : 401),
+    });
+
+    const unauthItems = await call(
+      handler,
+      fakeRequest({ url: `${API_PREFIX}/items`, headers: LOOPBACK }),
+    );
+    expect(unauthItems.status).toBe(401);
+    expect(unauthItems.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+
+    const unauthIngest = await call(
+      handler,
+      fakeRequest({
+        url: `${API_PREFIX}/ingest`,
+        method: "POST",
+        headers: LOOPBACK,
+        body: JSON.stringify({ kind: "note", source: "probe", title: "blocked" }),
+      }),
+    );
+    expect(unauthIngest.status).toBe(401);
+    expect(store.list()).toHaveLength(0);
+
+    const authedIngest = await call(
+      handler,
+      fakeRequest({
+        url: `${API_PREFIX}/ingest`,
+        method: "POST",
+        headers: { ...LOOPBACK, cookie: "dsh=ok" },
+        body: JSON.stringify({ kind: "note", source: "probe", title: "allowed" }),
+      }),
+    );
+    expect(authedIngest.status).toBe(201);
+    expect(store.list()).toHaveLength(1);
+  });
+});

@@ -54,8 +54,8 @@ export const INSPECTOR_READ_ONLY_TOOLS: ReadonlySet<string> = Object.freeze(
     "session_recall",
     "mnemon_recall",
     "kanon_search",
-    "kanon_read",
     "skill_index",
+    "tool_search",
   ]),
 );
 
@@ -162,8 +162,8 @@ function completedTurnPrefix(agent: AgentLike): readonly SessionEventLike[] {
   const events = agent?.session?.snapshotEvents?.() ?? [];
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event?.type === "turn/end" && typeof event.seq === "number") {
-      return events.slice(0, event.seq + 1);
+    if (event?.type === "turn/end") {
+      return events.slice(0, index + 1);
     }
   }
   return [];
@@ -252,148 +252,154 @@ function parseReview(
 export function apply(ctx: KagariContext): void {
   ctx.effect?.((): Disposer | void => {
     if (typeof ctx.on !== "function") return undefined;
-    return ctx.on("tools/pre-execute", async (exec: ToolExecLike, next: () => Promise<unknown>) => {
-      const agent = exec.agent;
-      if (agent !== undefined && isReviewChild(agent.id)) {
-        const mode: ReviewAction = reviewChildAction(agent.id) ?? "complete";
-        if (exec.name === "goal") {
-          return {
-            kind: "deny",
-            reason: "KAGARI_GOAL_REVIEW_REJECTED: the Inspector Sidecar cannot operate a goal.",
-            info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_REVIEW_REJECTED" },
-          };
-        }
-        if (exec.name === undefined || !INSPECTOR_READ_ONLY_TOOLS.has(exec.name)) {
-          const code =
-            mode === "pause"
-              ? "KAGARI_GOAL_PAUSE_REVIEW_READ_ONLY"
-              : "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY";
-          return {
-            kind: "deny",
-            reason: `${code}: Inspector Sidecar (${mode}) is strictly read-only and cannot invoke "${exec.name}".`,
-            info: { name: "KagariGoalReviewError", code },
-          };
-        }
-        const policy = REVIEWS[mode];
-        if (Number.isFinite(policy.maxToolCalls)) {
-          const count = incrementReviewToolCalls(agent.id);
-          if (count > policy.maxToolCalls) {
+    return ctx.on(
+      "tools/pre-execute",
+      async (exec: ToolExecLike, next: () => Promise<unknown>) => {
+        const agent = exec.agent;
+        if (agent !== undefined && isReviewChild(agent.id)) {
+          const mode: ReviewAction = reviewChildAction(agent.id) ?? "complete";
+          if (exec.name === "goal") {
             return {
               kind: "deny",
-              reason: `KAGARI_GOAL_PAUSE_REVIEW_BUDGET: pause inspection budget (${policy.maxToolCalls} fast read-only checks) reached; emit your final JSON verdict now.`,
-              info: {
-                name: "KagariGoalReviewError",
-                code: "KAGARI_GOAL_PAUSE_REVIEW_BUDGET",
-              },
+              reason: "KAGARI_GOAL_REVIEW_REJECTED: the Inspector Sidecar cannot operate a goal.",
+              info: { name: "KagariGoalReviewError", code: "KAGARI_GOAL_REVIEW_REJECTED" },
             };
           }
-        }
-        return next();
-      }
-      if (exec.name !== "goal") return next();
-      if (agent === undefined) return next();
-      const action = exec.arguments?.action;
-      if (action !== "pause" && action !== "complete") return next();
-      const policy = REVIEWS[action];
-      // Ordinary historical forks may carry parentSession without being a
-      // subagent; use the host's origin marker, not presence alone.
-      if (
-        agent.session?.header?.origin === "subagent" &&
-        agent.session.header.parentSession !== undefined
-      ) {
-        return next();
-      }
-      const objective = goalObjective(ctx, agent);
-      const assistantText = latestAssistantText(agent);
-      const prompt = reviewPrompt(action, objective, assistantText, exec.arguments);
-      let child: CreatedReviewChild | undefined;
-      const childId = randomUUID();
-      markReviewChild(childId, action);
-      const timeout = new AbortController();
-      const timer = setTimeout(() => timeout.abort(), policy.timeoutMs);
-      timer.unref();
-      const signal =
-        exec.signal === undefined ? timeout.signal : AbortSignal.any([exec.signal, timeout.signal]);
-      try {
-        const seed = completedTurnPrefix(agent);
-        const parentPresets = agent.ctx?.get?.("agentPresets") as
-          | AgentPresetsServiceLike
-          | undefined;
-        const preset = parentPresets?.composedPreset?.(agent.ctx);
-        const agentRegistry = ctx.agents as ReviewAgentRegistry | undefined;
-        if (agentRegistry === undefined || typeof agentRegistry.create !== "function") {
-          throw new Error("agents.create unavailable");
-        }
-        child = await agentRegistry.create({
-          sessionId: childId,
-          meta: reviewChildMeta(agent, seed.length > 0, preset),
-          seed,
-          inheritedEventCount: seed.length,
-          agentOptions: {
-            ...agent.options,
-            subagentDepth: (agent.session?.header?.delegationDepth ?? 0) + 1,
-          },
-          signal,
-          setup: async (childCtx: KagariContext) => {
-            const presets = childCtx.get?.("agentPresets") as AgentPresetsServiceLike | undefined;
-            if (typeof presets?.mount === "function") {
-              await presets.mount(childCtx, preset);
-              return;
+          if (exec.name === undefined || !INSPECTOR_READ_ONLY_TOOLS.has(exec.name)) {
+            const code =
+              mode === "pause"
+                ? "KAGARI_GOAL_PAUSE_REVIEW_READ_ONLY"
+                : "KAGARI_GOAL_COMPLETE_REVIEW_READ_ONLY";
+            return {
+              kind: "deny",
+              reason: `${code}: Inspector Sidecar (${mode}) is strictly read-only and cannot invoke "${exec.name}".`,
+              info: { name: "KagariGoalReviewError", code },
+            };
+          }
+          const policy = REVIEWS[mode];
+          if (Number.isFinite(policy.maxToolCalls)) {
+            const count = incrementReviewToolCalls(agent.id);
+            if (count > policy.maxToolCalls) {
+              return {
+                kind: "deny",
+                reason: `KAGARI_GOAL_PAUSE_REVIEW_BUDGET: pause inspection budget (${policy.maxToolCalls} fast read-only checks) reached; emit your final JSON verdict now.`,
+                info: {
+                  name: "KagariGoalReviewError",
+                  code: "KAGARI_GOAL_PAUSE_REVIEW_BUDGET",
+                },
+              };
             }
-            presets?.composeFrom?.(childCtx, agent.ctx);
-          },
-        });
-        markReviewChild(child.agent.id, action);
-        child.agent.followup?.({
-          role: "user",
-          id: randomUUID(),
-          content: [{ type: "text", text: prompt }],
-          source: { kind: "user" },
-        });
-        const timeoutFailure = new Promise<never>((_, reject) => {
-          const fail = (): void => reject(new Error(`${action} review timed out`));
-          if (timeout.signal.aborted) fail();
-          else timeout.signal.addEventListener("abort", fail, { once: true });
-        });
-        const aborted = new Promise<never>((_, reject) => {
-          const fail = (): void => reject(signal.reason ?? new Error(`${action} review aborted`));
-          if (signal.aborted) fail();
-          else signal.addEventListener("abort", fail, { once: true });
-        });
-        await Promise.race([child.agent.whenIdle(), timeoutFailure, aborted]);
-        const review = parseReview({
-          output: [{ type: "text", text: latestAssistantText(child.agent, seed.length) }],
-        });
-        if (review === undefined) {
+          }
+          return next();
+        }
+        if (exec.name !== "goal") return next();
+        if (agent === undefined) return next();
+        const action = exec.arguments?.action;
+        if (action !== "pause" && action !== "complete") return next();
+        const policy = REVIEWS[action];
+        // Ordinary historical forks may carry parentSession without being a
+        // subagent; use the host's origin marker, not presence alone.
+        if (
+          agent.session?.header?.origin === "subagent" &&
+          agent.session.header.parentSession !== undefined
+        ) {
+          return next();
+        }
+        const objective = goalObjective(ctx, agent);
+        const assistantText = latestAssistantText(agent);
+        const prompt = reviewPrompt(action, objective, assistantText, exec.arguments);
+        let child: CreatedReviewChild | undefined;
+        const childId = randomUUID();
+        markReviewChild(childId, action);
+        const timeout = new AbortController();
+        const timer = setTimeout(() => timeout.abort(), policy.timeoutMs);
+        timer.unref();
+        const signal =
+          exec.signal === undefined
+            ? timeout.signal
+            : AbortSignal.any([exec.signal, timeout.signal]);
+        try {
+          const seed = completedTurnPrefix(agent);
+          const parentPresets = agent.ctx?.get?.("agentPresets") as
+            | AgentPresetsServiceLike
+            | undefined;
+          const preset = parentPresets?.composedPreset?.(agent.ctx);
+          const agentRegistry = ctx.agents as ReviewAgentRegistry | undefined;
+          if (agentRegistry === undefined || typeof agentRegistry.create !== "function") {
+            throw new Error("agents.create unavailable");
+          }
+          child = await agentRegistry.create({
+            sessionId: childId,
+            meta: reviewChildMeta(agent, seed.length > 0, preset),
+            seed,
+            inheritedEventCount: seed.length,
+            agentOptions: {
+              ...agent.options,
+              subagentDepth: (agent.session?.header?.delegationDepth ?? 0) + 1,
+            },
+            signal,
+            setup: async (childCtx: KagariContext) => {
+              const presets = childCtx.get?.("agentPresets") as AgentPresetsServiceLike | undefined;
+              if (typeof presets?.mount === "function") {
+                await presets.mount(childCtx, preset);
+                return;
+              }
+              presets?.composeFrom?.(childCtx, agent.ctx);
+            },
+          });
+          markReviewChild(child.agent.id, action);
+          child.agent.followup?.({
+            role: "user",
+            id: randomUUID(),
+            content: [{ type: "text", text: prompt }],
+            source: { kind: "user" },
+          });
+          const timeoutFailure = new Promise<never>((_, reject) => {
+            const fail = (): void => reject(new Error(`${action} review timed out`));
+            if (timeout.signal.aborted) fail();
+            else timeout.signal.addEventListener("abort", fail, { once: true });
+          });
+          const aborted = new Promise<never>((_, reject) => {
+            const fail = (): void => reject(signal.reason ?? new Error(`${action} review aborted`));
+            if (signal.aborted) fail();
+            else signal.addEventListener("abort", fail, { once: true });
+          });
+          await Promise.race([child.agent.whenIdle(), timeoutFailure, aborted]);
+          const review = parseReview({
+            output: [{ type: "text", text: latestAssistantText(child.agent, seed.length) }],
+          });
+          if (review === undefined) {
+            return {
+              kind: "deny",
+              reason: `${policy.code}: the review produced no valid decision; continue independent work or provide concrete evidence.`,
+              info: { name: "KagariGoalReviewError", code: policy.code },
+            };
+          }
+          if (review.allow === true) return next();
           return {
             kind: "deny",
-            reason: `${policy.code}: the review produced no valid decision; continue independent work or provide concrete evidence.`,
+            reason: `${policy.code}: ${review.reason}`,
             info: { name: "KagariGoalReviewError", code: policy.code },
           };
+        } catch (error) {
+          return {
+            kind: "deny",
+            reason: `${policy.code}: review unavailable (${errorMessage(error)}); continue independent work.`,
+            info: { name: "KagariGoalReviewError", code: policy.code },
+          };
+        } finally {
+          clearTimeout(timer);
+          try {
+            child?.agent.cancel?.({ kind: "parent" });
+          } catch {
+            /* already settled */
+          }
+          clearReviewChild(childId);
+          if (child !== undefined) clearReviewChild(child.agent.id);
+          await child?.dispose?.().catch(() => {});
         }
-        if (review.allow === true) return next();
-        return {
-          kind: "deny",
-          reason: `${policy.code}: ${review.reason}`,
-          info: { name: "KagariGoalReviewError", code: policy.code },
-        };
-      } catch (error) {
-        return {
-          kind: "deny",
-          reason: `${policy.code}: review unavailable (${errorMessage(error)}); continue independent work.`,
-          info: { name: "KagariGoalReviewError", code: policy.code },
-        };
-      } finally {
-        clearTimeout(timer);
-        try {
-          child?.agent.cancel?.({ kind: "parent" });
-        } catch {
-          /* already settled */
-        }
-        clearReviewChild(childId);
-        if (child !== undefined) clearReviewChild(child.agent.id);
-        await child?.dispose?.().catch(() => {});
-      }
-    });
+      },
+      { prepend: true },
+    );
   }, "kagari-goal-review.pre-execute");
 }

@@ -146,7 +146,7 @@ interface ShelloutWatchEvent extends ShelloutStreamPart {
   readonly stream: StreamName;
 }
 
-interface ShelloutHostsServiceLike {
+export interface ShelloutHostsServiceLike {
   readonly maxTimeoutMs?: number;
   entryFor?(host: string): { readonly cwd?: string } | undefined;
   startOn(
@@ -172,6 +172,245 @@ interface ShelloutHostsServiceLike {
     readonly maxMs: number;
   }): Promise<ShelloutStreamPart>;
   killRun?(runId: string): Promise<unknown> | unknown;
+}
+
+export interface ShelloutRunController {
+  readonly runId: string;
+  readonly host?: string;
+  readonly cwd?: string;
+  readonly displayCwd: string;
+  readonly scriptPath?: string;
+  readonly streams: Record<StreamName, BoundedStreamBuffer>;
+  readStream(from: number, channel: StreamName): JobStreamRead;
+  run(job: {
+    readonly id: string;
+    updateProgress?: (line: string) => void;
+  }): Promise<JobRunOutcome>;
+  cancel(): void;
+  hasStarted(): boolean;
+  getFinalFacts(): ShelloutStreamPart | undefined;
+}
+
+/**
+ * Prepare a reusable shellout run driver shared by `kagari-bash` and
+ * `kagari-admission` (when releasing a held remote/tmux command via `job_bypass`).
+ */
+export async function prepareShelloutRun(
+  ctx: KagariContext,
+  args: BashArgs,
+  exec: ToolExecLike,
+  options: {
+    readonly sessionCwd?: string;
+    readonly host?: string;
+    readonly tmux?: boolean;
+  },
+): Promise<ShelloutRunController> {
+  const { sessionCwd, host, tmux = false } = options;
+  const hosts =
+    typeof ctx.get === "function"
+      ? (ctx.get("shelloutHosts") as ShelloutHostsServiceLike | undefined)
+      : undefined;
+  if (hosts === undefined) {
+    throw new Error(
+      `bash: ${host !== undefined ? `host ${host}` : "tmux"} needs the shellout host service (mount dsh-shellout)`,
+    );
+  }
+  const language =
+    args.language === "python" || args.language === "node"
+      ? (args.language as ScriptLanguage)
+      : undefined;
+
+  let supCommand: string | undefined;
+  let supScript: string | undefined;
+  let scriptPath: string | undefined;
+  if (typeof args.command === "string") {
+    supCommand = args.command;
+  } else if (typeof args.code === "string") {
+    supScript = withShebang(args.code, language);
+  } else if (typeof args.script === "string") {
+    const loaded = await readLocalScript(ctx, args.script, sessionCwd, exec);
+    scriptPath = loaded.path;
+    supScript = withShebang(loaded.text, language);
+  }
+
+  const cwd =
+    typeof args.workdir === "string" && args.workdir !== ""
+      ? host === undefined
+        ? resolveWorkdir(args.workdir, sessionCwd)
+        : args.workdir
+      : host === undefined
+        ? sessionCwd
+        : hosts.entryFor?.(host)?.cwd;
+  const displayCwd = cwd ?? (host === undefined ? (sessionCwd ?? ".") : "(remote default)");
+  const owner = exec.agent?.id;
+  const runId = randomUUID();
+  const timeoutMs =
+    typeof hosts.maxTimeoutMs === "number" && hosts.maxTimeoutMs > 0
+      ? hosts.maxTimeoutMs
+      : DEFAULT_SUP_TIMEOUT_MS;
+
+  const shellEnv = ctx.shellEnv as unknown as ShellEnvServiceLike;
+  const requestPayload: Record<string, unknown> = {
+    runId,
+    ...(supCommand === undefined ? {} : { command: supCommand }),
+    ...(supScript === undefined ? {} : { script: supScript }),
+    ...(args.args === undefined ? {} : { args: args.args }),
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(host === undefined ? { env: shellEnv.collect(exec) } : {}),
+    timeoutMs,
+    ...(tmux ? { tmux: true } : {}),
+  };
+
+  const streams: Record<StreamName, BoundedStreamBuffer> = {
+    stdout: new BoundedStreamBuffer(),
+    stderr: new BoundedStreamBuffer(),
+  };
+  const decoders: Record<StreamName, TextDecoder> = {
+    stdout: new TextDecoder(),
+    stderr: new TextDecoder(),
+  };
+  let cancelled = false;
+  let started = false;
+  let finalFacts: ShelloutStreamPart | undefined;
+  const watchAbort = new AbortController();
+
+  const decodeChunk = (stream: StreamName, part: ShelloutStreamPart): string => {
+    const raw = Buffer.from(part.dataBase64 ?? "", "base64");
+    let text = decoders[stream].decode(raw, { stream: !part.settled });
+    if (part.settled) text += decoders[stream].decode();
+    return text;
+  };
+
+  return {
+    runId,
+    host,
+    cwd,
+    displayCwd,
+    scriptPath,
+    streams,
+    readStream: (from: number, channel: StreamName): JobStreamRead => streams[channel].read(from),
+    hasStarted: () => started,
+    getFinalFacts: () => finalFacts,
+    cancel: () => {
+      cancelled = true;
+      watchAbort.abort();
+      void hosts.killRun?.(runId);
+    },
+    run: async (job): Promise<JobRunOutcome> => {
+      const startedAt = Date.now();
+      try {
+        if (host !== undefined) {
+          await hosts.startOn(host, requestPayload, {
+            ...(owner === undefined ? {} : { owner }),
+            jobRef: job.id,
+          });
+        } else if (typeof hosts.startLocal === "function") {
+          await hosts.startLocal(requestPayload, {
+            ...(owner === undefined ? {} : { owner }),
+            jobRef: job.id,
+          });
+        } else {
+          throw new Error("bash: shellout host service does not support local tmux runs");
+        }
+        started = true;
+      } catch (error) {
+        return {
+          status: "failed",
+          detail: errorMessage(error),
+        };
+      }
+
+      const offsets: Record<StreamName, number> = { stdout: 0, stderr: 0 };
+      const settled = new Set<StreamName>();
+      let failures = 0;
+
+      for (;;) {
+        if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+        try {
+          if (typeof hosts.watchRun === "function") {
+            const activeStreams: StreamName[] = (["stdout", "stderr"] as const).filter(
+              (stream) => !settled.has(stream),
+            );
+            for await (const event of hosts.watchRun({
+              runId,
+              streams: activeStreams,
+              offsets,
+              maxWaitMs: 15_000,
+              signal: watchAbort.signal,
+            })) {
+              if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+              streams[event.stream].append(decodeChunk(event.stream, event));
+              offsets[event.stream] = event.nextOffset;
+              if (event.settled) {
+                settled.add(event.stream);
+                finalFacts ??= event;
+              }
+              const total = streams.stdout.totalChars + streams.stderr.totalChars;
+              job.updateProgress?.(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
+              if (settled.size === 2) break;
+            }
+          } else {
+            const [out, err] = await Promise.all([
+              settled.has("stdout")
+                ? Promise.resolve(undefined)
+                : hosts.readRun({
+                    runId,
+                    stream: "stdout",
+                    offset: offsets.stdout,
+                    maxMs: 5_000,
+                  }),
+              settled.has("stderr")
+                ? Promise.resolve(undefined)
+                : hosts.readRun({
+                    runId,
+                    stream: "stderr",
+                    offset: offsets.stderr,
+                    maxMs: 5_000,
+                  }),
+            ]);
+            const entries: readonly (readonly [StreamName, ShelloutStreamPart | undefined])[] = [
+              ["stdout", out],
+              ["stderr", err],
+            ];
+            for (const [streamName, part] of entries) {
+              if (part === undefined) continue;
+              streams[streamName].append(decodeChunk(streamName, part));
+              offsets[streamName] = part.nextOffset;
+              if (part.settled) {
+                settled.add(streamName);
+                finalFacts ??= part;
+              }
+            }
+          }
+          failures = 0;
+        } catch (error) {
+          if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+          failures += 1;
+          if (failures > 20) {
+            return {
+              status: "failed",
+              detail: errorMessage(error),
+            };
+          }
+          const waitMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          continue;
+        }
+        if (settled.size !== 2) continue;
+        if (finalFacts === undefined) {
+          return { status: "completed", detail: "exit facts unavailable" };
+        }
+        if (finalFacts.timedOut) return { status: "completed", detail: "timed out on the host" };
+        if (finalFacts.signal !== null && finalFacts.signal !== undefined) {
+          return { status: "killed", detail: `signal ${finalFacts.signal}` };
+        }
+        if (finalFacts.exitCode === null || finalFacts.exitCode === undefined) {
+          return { status: "failed", detail: "run settled without exit facts" };
+        }
+        return { status: "completed", detail: `exit code: ${finalFacts.exitCode}` };
+      }
+    },
+  };
 }
 
 /** Human byte size for the progress line. */

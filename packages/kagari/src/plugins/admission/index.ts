@@ -37,6 +37,7 @@ import type {
 } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { clearHeldJob, markHeldJob } from "../lib/held-jobs.ts";
+import { isReviewChild } from "../lib/review-children.ts";
 import { parseShellStatements } from "../lib/shell-lex.ts";
 import {
   type AdmissionVerdict,
@@ -44,6 +45,13 @@ import {
   judgeShellStatements,
 } from "../lib/shell-policy.ts";
 import { recordJobStarted } from "../lib/turn-wait-state.ts";
+import {
+  buildInterpreterCommand,
+  resolveInterpreter,
+  type ScriptLanguage,
+} from "../bash/interpreters.ts";
+import { materializeScratch, resolveWorkdir } from "../bash/scratch.ts";
+import { type BashArgs, prepareShelloutRun } from "../bash/shellout.ts";
 
 export const name = "kagari-admission";
 
@@ -84,6 +92,9 @@ interface HeldRecord {
   jobId: string;
   readonly rule: AdmissionVerdict;
   readonly command: string;
+  readonly host?: string;
+  readonly workdir?: string;
+  readonly tmux?: boolean;
   readonly ttlMs: number;
   readonly gate: Deferred<string>;
   readonly heldByJobs: boolean;
@@ -304,9 +315,14 @@ function deferred<T>(): Deferred<T> {
 }
 
 function heldText(record: HeldRecord): string {
+  const targetParts: string[] = [];
+  if (record.host !== undefined) targetParts.push(`host=${record.host}`);
+  if (record.tmux === true) targetParts.push("tmux=true");
+  if (record.workdir !== undefined) targetParts.push(`workdir=${record.workdir}`);
   const lines = [
     `[job ${record.jobId} is held by kagari admission — not executed]`,
     `- matched rule: ${record.rule.id} ("${record.command}")`,
+    ...(targetParts.length > 0 ? [`- target: ${targetParts.join(", ")}`] : []),
     `- reason: ${record.rule.reason}`,
     `- to confirm execution: job_bypass({ job_id: "${record.jobId}", reason: "<why this must run as written>" })`,
     `- to cancel: job_kill("${record.jobId}") — or do nothing; held jobs auto-cancel after ${record.ttlMs}ms`,
@@ -343,19 +359,44 @@ async function hold(
   const shellEnv = ctx.shellEnv as unknown as HostShellEnvServiceLike;
   const jobs = ctx.jobs as unknown as HostJobsServiceLike;
 
-  const cwd = await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
+  const args = (exec.arguments ?? {}) as BashArgs;
+  const host = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
+  const tmux = args.tmux === true;
+  const requestedWorkdir =
+    typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : undefined;
+  const sessionCwd = await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
+  const useShellout = host !== undefined || tmux;
+
+  const shelloutRun = useShellout
+    ? await prepareShelloutRun(ctx, args, exec, { sessionCwd, host, tmux })
+    : undefined;
+
+  const localWorkdir = useShellout
+    ? undefined
+    : (resolveWorkdir(requestedWorkdir, sessionCwd) ?? sessionCwd);
   const sandboxPolicy = ctx.get?.("sandboxPolicy") as SandboxPolicyServiceLike | undefined;
   const policy =
     sandboxPolicy === undefined
       ? undefined
       : sandboxPolicy.resolve({ session: exec.agent.session });
-  const spec = shell.resolve({
-    command,
-    workdir: cwd,
-    dshEnv: shellEnv.collect(exec),
-    onExpiry: "kill",
-    ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-  });
+  const inlineCode =
+    !useShellout &&
+    typeof args.code === "string" &&
+    args.code !== "" &&
+    (args.language === "python" || args.language === "node")
+      ? { code: args.code, language: args.language as ScriptLanguage }
+      : undefined;
+  const spec =
+    useShellout || inlineCode !== undefined
+      ? undefined
+      : shell.resolve({
+          command,
+          workdir: localWorkdir,
+          dshEnv: shellEnv.collect(exec),
+          onExpiry: "kill",
+          ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+        });
+
   const controller = new AbortController();
   const gate = deferred<string>();
   // Declared before `start` because the quiet waiter is armed once it returns,
@@ -363,17 +404,26 @@ async function hold(
   const silence = new AbortController();
   const heldByJobs = jobs.supportsHeldJobs === true && typeof jobs.release === "function";
   let proc: ShellProcessLike | undefined;
+  const displayWorkdir = useShellout
+    ? (shelloutRun?.cwd ?? requestedWorkdir)
+    : requestedWorkdir !== undefined
+      ? localWorkdir
+      : undefined;
+  const label = host !== undefined ? `@${host}: ${command}` : command;
   const record: HeldRecord = {
     jobId: "",
     rule,
     command,
+    ...(host === undefined ? {} : { host }),
+    ...(displayWorkdir === undefined ? {} : { workdir: displayWorkdir }),
+    ...(tmux ? { tmux: true } : {}),
     ttlMs,
     gate,
     heldByJobs,
   };
   const jobId = jobs.start({
     kind: "bash",
-    label: command,
+    label,
     owner: exec.agent.id,
     ...(heldByJobs ? { held: true } : {}),
     toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
@@ -381,16 +431,20 @@ async function hold(
       {
         channel: "stdout",
         read: (from) =>
-          proc === undefined
-            ? { text: "", nextOffset: from, lossy: false }
-            : proc.observed.stdout.readFrom(from),
+          shelloutRun !== undefined
+            ? shelloutRun.readStream(from, "stdout")
+            : proc === undefined
+              ? { text: "", nextOffset: from, lossy: false }
+              : proc.observed.stdout.readFrom(from),
       },
       {
         channel: "stderr",
         read: (from) =>
-          proc === undefined
-            ? { text: "", nextOffset: from, lossy: false }
-            : proc.observed.stderr.readFrom(from),
+          shelloutRun !== undefined
+            ? shelloutRun.readStream(from, "stderr")
+            : proc === undefined
+              ? { text: "", nextOffset: from, lossy: false }
+              : proc.observed.stderr.readFrom(from),
       },
     ],
     run: (job) => {
@@ -406,8 +460,35 @@ async function hold(
       const execute = (): Promise<JobRunOutcome> => {
         if (execution !== undefined) return execution;
         execution = (async (): Promise<JobRunOutcome> => {
+          let settleScratch: (() => void) | undefined;
           try {
-            proc = await shell.execute({ ...spec, signal: controller.signal });
+            if (shelloutRun !== undefined) {
+              const outcome = await shelloutRun.run(job);
+              held.delete(job.id);
+              clearHeldJob(ctx.jobs, job.id);
+              return outcome;
+            }
+            let effectiveSpec = spec;
+            if (inlineCode !== undefined) {
+              const scratch = await materializeScratch(ctx, inlineCode, localWorkdir, exec);
+              settleScratch = scratch.settle;
+              const scriptArgs = Array.isArray(args.args)
+                ? args.args.filter((item): item is string => typeof item === "string")
+                : [];
+              const runCmd = buildInterpreterCommand(
+                resolveInterpreter(inlineCode.language),
+                scratch.path,
+                scriptArgs,
+              );
+              effectiveSpec = shell.resolve({
+                command: runCmd,
+                workdir: localWorkdir,
+                dshEnv: shellEnv.collect(exec),
+                onExpiry: "kill",
+                ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+              });
+            }
+            proc = await shell.execute({ ...effectiveSpec, signal: controller.signal });
             await proc.done;
             held.delete(job.id);
             clearHeldJob(ctx.jobs, job.id);
@@ -422,6 +503,8 @@ async function hold(
               status: "failed",
               detail: errorMessage(error),
             };
+          } finally {
+            settleScratch?.();
           }
         })();
         return execution;
@@ -450,6 +533,7 @@ async function hold(
         cancel: (reason) => {
           gate.resolve(reason ?? "killed");
           controller.abort();
+          shelloutRun?.cancel();
           proc?.kill();
           held.delete(job.id);
           clearHeldJob(ctx.jobs, job.id);
@@ -541,10 +625,14 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
       /**
        * Judge one command against the admission rules.
        * @param command - the command line about to run.
+       * @param options - optional execution context (`remoteHost` exempts local detach rules).
        * @returns matched verdict or `undefined`.
        */
-      judge(command: string): AdmissionVerdict | undefined {
-        return evaluateCommand(command);
+      judge(
+        command: string,
+        options?: { readonly remoteHost?: boolean },
+      ): AdmissionVerdict | undefined {
+        return evaluateCommand(command, options);
       },
     }),
   );
@@ -576,6 +664,9 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
         async (rawExec, rawNext) => {
           const exec = rawExec as ToolExecLike;
           const next = rawNext as () => unknown;
+          // Inspector Sidecars (`kagari-goal-review`) enforce strict read-only denial
+          // themselves; never register held jobs for them ahead of goal-review.
+          if (exec.agent !== undefined && isReviewChild(exec.agent.id)) return next();
           if (exec.name !== "bash" && exec.name !== "pwsh") return next();
           const command = exec.arguments?.command;
           const code = exec.arguments?.code;

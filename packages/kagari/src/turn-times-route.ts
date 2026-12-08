@@ -35,6 +35,8 @@ interface SessionsServiceLike {
 }
 
 interface PersistenceStatLike {
+  readonly revision?: string | number;
+  readonly sizeBytes?: number;
   readonly size?: number;
   readonly byteLength?: number;
   readonly mtimeMs?: number;
@@ -54,10 +56,7 @@ interface OpenedSessionLike {
 
 interface PersistenceServiceLike {
   stat?(sessionId: string): Promise<PersistenceStatLike | undefined>;
-  open?(
-    sessionId: string,
-    options?: { readonly access?: "read" | "write" },
-  ): Promise<OpenedSessionLike | undefined>;
+  open?(sessionId: string, access?: "read" | "write"): Promise<OpenedSessionLike | undefined>;
   read?(sessionId: string): Promise<readonly RawSessionEvent[] | undefined>;
 }
 
@@ -69,60 +68,23 @@ interface WebServerServiceLike {
   }): Disposer;
 }
 
-interface WebStartupLike {
-  readonly trustedHosts?: readonly string[];
+interface ConnectionServiceLike {
+  requestRejection(request: IncomingMessage): number | undefined;
 }
 
-function headerValue(
-  headers: Record<string, string | string[] | undefined>,
-  name: string,
-): string | undefined {
-  const value = headers[name];
-  return typeof value === "string" ? value : undefined;
-}
-
-function parseAuthority(authority: string): URL | undefined {
-  try {
-    return new URL(`http://${authority}`);
-  } catch {
-    return undefined;
+/** Build a non-empty cache stamp from known persistence stat fields, or `""` when unversioned. */
+function cacheStampOf(stat: PersistenceStatLike | undefined): string {
+  if (stat === undefined) return "";
+  const parts = [
+    stat.revision,
+    stat.sizeBytes ?? stat.size ?? stat.byteLength,
+    stat.mtimeMs,
+    stat.eventCount,
+  ];
+  if (parts.every((value) => value === undefined || value === null || value === "")) {
+    return "";
   }
-}
-
-function isLoopbackHost(hostname: string): boolean {
-  if (hostname === "localhost" || hostname === "[::1]") return true;
-  const parts = hostname.split(".");
-  return (
-    parts.length === 4 &&
-    parts[0] === "127" &&
-    parts.every((part) => /^\d{1,3}$/u.test(part) && Number(part) <= 255)
-  );
-}
-
-function isTrustedRequest(request: IncomingMessage, trustedHosts: readonly string[]): boolean {
-  const host = headerValue(request.headers, "host");
-  if (host === undefined) return false;
-  const hostUrl = parseAuthority(host);
-  if (hostUrl === undefined) return false;
-  const trusted =
-    isLoopbackHost(hostUrl.hostname) ||
-    trustedHosts.some((entry) => {
-      const parsed = parseAuthority(entry);
-      if (parsed === undefined) return false;
-      return entry.includes(":")
-        ? parsed.host === hostUrl.host
-        : parsed.hostname === hostUrl.hostname;
-    });
-  if (!trusted) return false;
-  if (headerValue(request.headers, "sec-fetch-site") === "cross-site") return false;
-  const origin = headerValue(request.headers, "origin");
-  if (origin === undefined) return true;
-  try {
-    const originUrl = new URL(origin);
-    return originUrl.hostname === hostUrl.hostname;
-  } catch {
-    return false;
-  }
+  return parts.map((value) => String(value ?? "")).join(":");
 }
 
 function hasTextBlock(content: unknown): boolean {
@@ -281,20 +243,29 @@ export function installTurnTimesRoute(ctx: KagariContext): void {
     { readonly stamp: string; readonly turns: Record<string, TurnTimeRecord> }
   >();
 
-  ctx.inject(["webServer", "sessionPersistence"], (scoped) => {
+  ctx.inject(["webServer", "sessionPersistence", "connection"], (scoped) => {
     const web = scoped.get?.("webServer") as WebServerServiceLike | undefined;
     const persistence = scoped.get?.("sessionPersistence") as PersistenceServiceLike | undefined;
-    if (typeof web?.register !== "function" || persistence === undefined) return;
+    const connection = scoped.get?.("connection") as ConnectionServiceLike | undefined;
+    if (
+      typeof web?.register !== "function" ||
+      persistence === undefined ||
+      typeof connection?.requestRejection !== "function"
+    ) {
+      return;
+    }
 
     const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
       if (request.method !== "GET") {
         writeJson(response, 405, { ok: false, error: "method not allowed" });
         return;
       }
-      const trustedHosts =
-        (scoped.get?.("webStartup") as WebStartupLike | undefined)?.trustedHosts ?? [];
-      if (!isTrustedRequest(request, trustedHosts)) {
-        writeJson(response, 403, { ok: false, error: "forbidden" });
+      const rejection = connection.requestRejection(request);
+      if (rejection !== undefined) {
+        writeJson(response, rejection, {
+          ok: false,
+          error: rejection === 403 ? "untrusted browser origin" : "not authenticated",
+        });
         return;
       }
       let sessionId = "";
@@ -322,10 +293,7 @@ export function installTurnTimesRoute(ctx: KagariContext): void {
         // Cold path: stat-keyed LRU over persisted session log.
         const stat =
           typeof persistence.stat === "function" ? await persistence.stat(sessionId) : undefined;
-        const stamp =
-          stat === undefined
-            ? ""
-            : `${String(stat.size ?? stat.byteLength ?? "")}:${String(stat.mtimeMs ?? "")}:${String(stat.eventCount ?? "")}`;
+        const stamp = cacheStampOf(stat);
         if (stamp !== "") {
           const cached = cache.get(sessionId);
           if (cached !== undefined && cached.stamp === stamp) {
@@ -336,7 +304,7 @@ export function installTurnTimesRoute(ctx: KagariContext): void {
 
         let events: readonly RawSessionEvent[] = [];
         if (typeof persistence.open === "function") {
-          const opened = await persistence.open(sessionId, { access: "read" });
+          const opened = await persistence.open(sessionId, "read");
           if (opened !== undefined) events = await readEventsFromOpened(opened);
         } else if (typeof persistence.read === "function") {
           const raw = await persistence.read(sessionId);

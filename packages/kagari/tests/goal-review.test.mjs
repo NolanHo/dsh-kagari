@@ -291,3 +291,95 @@ test("Inspector Sidecar allows bounded fast read-only checks on pause and strict
     clearReviewChild("rev-complete");
   }
 });
+
+test("Inspector Sidecar registers with prepend: true, allows read-only tool_search, and slices prefix by array index", async () => {
+  let preExecOptions;
+  let capturedSeed;
+  const sparseSeqEvents = [
+    { type: "user/message", seq: 10 },
+    { type: "turn/end", seq: 11 },
+    {
+      type: "assistant/message",
+      seq: 12,
+      data: { message: { content: [{ type: "text", text: "latest" }] } },
+    },
+  ];
+  let handler;
+  apply({
+    on(name, cb, options) {
+      if (name === "tools/pre-execute") {
+        handler = cb;
+        preExecOptions = options;
+      }
+      return () => {};
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    get(name) {
+      return name === "goals" ? { get: () => ({ objective: "check sparse seq" }) } : undefined;
+    },
+    agents: {
+      async create(opts) {
+        capturedSeed = opts.seed;
+        const evs = [...(opts.seed ?? [])];
+        return {
+          agent: {
+            id: "rev-sparse",
+            options: opts.agentOptions,
+            session: {
+              header: { id: "rev-sparse", origin: "subagent", parentSession: "session-1" },
+              snapshotEvents: () => evs,
+            },
+            status: "idle",
+            followup() {
+              evs.push({
+                type: "assistant/message",
+                data: {
+                  message: {
+                    content: [{ type: "text", text: '{"allow":true,"reason":"verified"}' }],
+                  },
+                },
+              });
+            },
+            whenIdle: async () => {},
+            cancel() {},
+          },
+          dispose: async () => {},
+        };
+      },
+    },
+  });
+
+  assert.deepEqual(preExecOptions, { prepend: true });
+  await handler(
+    {
+      name: "goal",
+      arguments: { action: "pause" },
+      agent: {
+        ...agent,
+        session: {
+          header: { id: "session-1", cwd: "/workspace", delegationDepth: 0 },
+          snapshotEvents: () => sparseSeqEvents,
+        },
+      },
+      signal: new AbortController().signal,
+    },
+    async () => ({ kind: "accept" }),
+  );
+  // Array index 1 is `turn/end`, so prefix must include only indices 0..1 (length 2), not seq+1=12.
+  assert.equal(capturedSeed.length, 2);
+  assert.equal(capturedSeed[1].type, "turn/end");
+
+  markReviewChild("rev-tool-search", "pause");
+  try {
+    const decision = await handler(
+      { name: "tool_search", agent: { id: "rev-tool-search" }, arguments: { query: "recall" } },
+      async () => ({ kind: "accept" }),
+    );
+    assert.equal(decision.kind, "accept");
+  } finally {
+    clearReviewChild("rev-tool-search");
+  }
+});
