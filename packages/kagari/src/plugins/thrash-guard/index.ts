@@ -11,6 +11,7 @@
  * 用户新消息（`agent/pre-step`）、一次成功的验证命令或任何实质性推进工具立即清零对应计数。
  */
 
+import { editedPathsOf } from "../lib/code-files.ts";
 import {
   attachJitContexts,
   type JitNoticeSpec,
@@ -110,30 +111,6 @@ function resultText(result: ToolResultLike | undefined): string {
     )
     .map((block) => block.text ?? "")
     .join("\n");
-}
-
-/**
- * Extract the target file path(s) modified by `edit`, `write`, or `apply_patch`.
- */
-function editedPathsOf(
-  toolName: string | undefined,
-  args: Record<string, unknown> | undefined,
-): string[] {
-  if (toolName === "edit" || toolName === "write") {
-    const p = args?.path ?? args?.file_path ?? args?.filePath;
-    return typeof p === "string" && p.trim() !== "" ? [p.trim()] : [];
-  }
-  if (toolName === "apply_patch") {
-    const raw = args?.patch ?? args?.input;
-    if (typeof raw !== "string") return [];
-    const paths: string[] = [];
-    for (const line of raw.split(/\r?\n/u)) {
-      const m = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/u.exec(line.trim());
-      if (m !== null && m[1] !== undefined) paths.push(m[1].trim());
-    }
-    return paths;
-  }
-  return [];
 }
 
 /**

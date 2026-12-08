@@ -15,48 +15,12 @@
  */
 
 import { readdirSync, statSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, join } from "node:path";
+import { CODE_FILE_EXTENSIONS, editedPathsOf, hasCodeFilePath } from "../plugins/lib/code-files.ts";
 import { isReadOnlyBashCommand, parseShellStatements } from "../plugins/lib/shell-lex.ts";
 import { readSessionJsonlText } from "./zstd-frames.ts";
 
-/** File extensions treated as source code for unverified-edit tracking. */
-export const CODE_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
-  ".ts",
-  ".tsx",
-  ".mts",
-  ".cts",
-  ".js",
-  ".jsx",
-  ".mjs",
-  ".cjs",
-  ".py",
-  ".pyi",
-  ".rs",
-  ".go",
-  ".c",
-  ".cc",
-  ".cpp",
-  ".cxx",
-  ".h",
-  ".hpp",
-  ".java",
-  ".kt",
-  ".swift",
-  ".rb",
-  ".php",
-  ".cs",
-  ".sh",
-  ".bash",
-  ".zsh",
-  ".sql",
-  ".vue",
-  ".svelte",
-  ".css",
-  ".scss",
-  ".less",
-  ".zig",
-  ".lua",
-]);
+export { CODE_FILE_EXTENSIONS, hasCodeFilePath };
 
 /** Read-only shell exploration commands compared against `code_structure` / `grep` / `read`. */
 const SHELL_EXPLORE_FAMILIES = new Set([
@@ -395,38 +359,6 @@ function extractContentText(content: unknown): string {
     }
   }
   return parts.join("\n");
-}
-
-/** Extract file paths modified by `edit`, `write`, or `apply_patch` tool arguments. */
-function editedPathsOf(
-  toolName: string,
-  args: Record<string, unknown> | undefined,
-): readonly string[] {
-  if (args === undefined) return [];
-  if (toolName === "edit" || toolName === "write") {
-    const raw = args.path ?? args.file_path ?? args.filePath;
-    return typeof raw === "string" && raw.trim() !== "" ? [raw.trim()] : [];
-  }
-  if (toolName === "apply_patch") {
-    const raw = args.patch ?? args.input;
-    if (typeof raw !== "string") return [];
-    const paths: string[] = [];
-    for (const line of raw.split(/\r?\n/u)) {
-      const m = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/u.exec(line.trim());
-      if (m !== null && m[1] !== undefined) paths.push(m[1].trim());
-    }
-    return paths;
-  }
-  return [];
-}
-
-/** Whether any path in `paths` targets a recognized source-code file extension. */
-export function hasCodeFilePath(paths: readonly string[]): boolean {
-  for (const p of paths) {
-    const ext = extname(p).toLowerCase();
-    if (ext !== "" && CODE_FILE_EXTENSIONS.has(ext)) return true;
-  }
-  return false;
 }
 
 /** Whether a parsed session exhibits Kagari preset markers. */

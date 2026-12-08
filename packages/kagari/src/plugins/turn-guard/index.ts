@@ -33,13 +33,18 @@ import type {
   KagariContext,
   PluginNoticeMessage,
   SubagentEntry,
+  ToolExecLike,
+  ToolResultLike,
 } from "../../types/dsh.ts";
 import { attachChildProgress, liveChildProgress } from "../lib/child-progress.ts";
+import { CODE_FILE_EXTENSIONS, codeFilePathsOf, editedPathsOf } from "../lib/code-files.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { isHeldJob } from "../lib/held-jobs.ts";
 import { isMnemonAgentId, isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { createNoticeMessage, deliverNotice } from "../lib/notice.ts";
+import { isReadOnlyBashCommand } from "../lib/shell-lex.ts";
 import { childStatus, directChildren } from "../lib/subagents.ts";
+import { isWorkerTier, resolvePromptTier } from "../lib/tier.ts";
 import {
   clearAgentWaitState,
   clearChildStarted,
@@ -56,7 +61,8 @@ import {
 
 export const name = "kagari-turn-guard";
 
-export const inject = ["agents", "subagents"];
+// Declaring `"tools"` ensures `tools/result` reaches this plugin in scoped DSH hosts.
+export const inject = ["agents", "subagents", "tools"];
 
 export const DEFAULTS = {
   enabled: true,
@@ -65,6 +71,12 @@ export const DEFAULTS = {
   graceMs: 10_000,
   /** Children older than this are treated as long-running async work. */
   longRunningMs: 600_000,
+  /** Nudge once when a turn with code edits tries to finish without running verification. */
+  verifyEdits: true,
+  /** Whether leaf L2 workers also receive the one-shot unverified-edit finish nudge. */
+  verifyWorkers: true,
+  /** Max edited file paths listed in the unverified-edit finish notice. */
+  maxEditedFilesInNotice: 6,
 };
 
 export interface TurnGuardConfig {
@@ -72,6 +84,16 @@ export interface TurnGuardConfig {
   readonly maxChildrenInNotice?: number;
   readonly graceMs?: number;
   readonly longRunningMs?: number;
+  readonly verifyEdits?: boolean;
+  readonly verifyWorkers?: boolean;
+  readonly verifyCodeExtensions?: readonly string[];
+  readonly maxEditedFilesInNotice?: number;
+}
+
+interface EditVerifyState {
+  readonly editedFiles: Set<string>;
+  nudgedForTurn?: number;
+  nudgedThisCycle: boolean;
 }
 
 export interface GuardNoticeTiming {
@@ -248,6 +270,37 @@ export function buildGuardNotice(
 }
 
 /**
+ * Build the one-shot verification-first finish nudge when code edits in the turn
+ * have not been followed by a verification command or diagnostic check.
+ * @param files - edited source-code file paths in the current turn.
+ * @param maxShown - maximum paths to list explicitly.
+ * @param id - optional message id override.
+ * @returns a user-role plugin notice.
+ */
+export function buildUnverifiedEditNotice(
+  files: readonly string[],
+  maxShown = DEFAULTS.maxEditedFilesInNotice,
+  id?: string,
+): PluginNoticeMessage {
+  const shown = files.slice(0, maxShown);
+  const more = files.length > shown.length ? ` (+${files.length - shown.length} more)` : "";
+  // 中文：验证闭环一次性提醒——仅在本轮修改了代码文件且尚未跑过非只读验证命令/LSP 检查时
+  // 触发至多 1 次，引导模型运行测试/构建/类型检查，或显式披露未验证原因；绝不无限拦截。
+  const lines = [
+    `kagari turn guard: ${files.length} unverified code edit(s) in this turn without running verification${more}:`,
+    ...shown.map((filePath) => `- ${filePath}`),
+    "",
+    "Run the relevant verification command (tests, build, typecheck, or lint) before finishing, or if verification cannot run in this environment, explicitly report what remains executed-but-unverified and why.",
+  ];
+  const notice = createNoticeMessage(
+    "plugin:kagari-turn-guard",
+    lines.join("\n"),
+    `kagari turn guard: ${files.length} unverified code edit(s)`,
+  );
+  return id === undefined ? notice : { ...notice, id };
+}
+
+/**
  * Wait briefly for a child settlement, a job settlement, or a parent next-step inbox event.
  */
 function waitGrace(
@@ -309,9 +362,15 @@ function waitGrace(
  */
 export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
   const settings = { ...DEFAULTS, ...config };
+  const codeExtensions: ReadonlySet<string> =
+    Array.isArray(config.verifyCodeExtensions) && config.verifyCodeExtensions.length > 0
+      ? new Set(config.verifyCodeExtensions.map((ext) => String(ext).toLowerCase()))
+      : CODE_FILE_EXTENSIONS;
   attachChildProgress(ctx);
-  /** agentId -> the turn number that already received a nudge. */
+  /** agentId -> the turn number that already received an active-work nudge. */
   const nudged = new Map<string, number | undefined>();
+  /** agentId -> unverified code edits tracked in the active turn. */
+  const editVerify = new Map<string, EditVerifyState>();
   /** Live grace-wait listeners notified on `subagent/end`. */
   const childEndWaiters = new Set<(childId: string) => void>();
   /** Live grace-wait listeners notified on `jobs` settlement. */
@@ -360,6 +419,30 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
     const runningJobs = activeJobs(ctx, agent.id);
     if (running.length === 0 && runningJobs.length === 0) {
       nudged.delete(agent.id);
+      if (settings.verifyEdits === true) {
+        if (settings.verifyWorkers === false && isWorkerTier(resolvePromptTier({ agent }))) {
+          return;
+        }
+        const verifyState = editVerify.get(agent.id);
+        if (verifyState === undefined || verifyState.editedFiles.size === 0) return;
+        if (verifyState.nudgedForTurn === payload.turn || verifyState.nudgedThisCycle) {
+          ctx.logger?.warn?.(
+            `kagari turn guard: ${verifyState.editedFiles.size} unverified code edit(s) remain after nudge; allowing turn ${payload.turn} to end`,
+          );
+          return;
+        }
+        const notice = buildUnverifiedEditNotice(
+          [...verifyState.editedFiles],
+          settings.maxEditedFilesInNotice,
+        );
+        if (typeof agent.steer === "function") {
+          agent.steer(notice);
+        } else {
+          deliverNotice(agent, notice);
+        }
+        verifyState.nudgedForTurn = payload.turn;
+        verifyState.nudgedThisCycle = true;
+      }
       return;
     }
 
@@ -489,12 +572,72 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
         for (const notify of Array.from(inboxWaiters.get(recipient.id) ?? [])) notify();
       },
     );
+    const offToolResult = ctx.on(
+      "tools/result",
+      (exec: ToolExecLike | undefined, result: ToolResultLike | undefined) => {
+        if (settings.verifyEdits !== true) return;
+        const agent = exec?.agent;
+        if (agent === undefined || typeof agent.id !== "string" || isMnemonManagedAgent(agent)) {
+          return;
+        }
+        const toolName = exec?.name;
+        if (toolName === "edit" || toolName === "write" || toolName === "apply_patch") {
+          if (result?.isError === true) return;
+          const codeFiles = codeFilePathsOf(
+            editedPathsOf(toolName, exec?.arguments),
+            codeExtensions,
+          );
+          if (codeFiles.length === 0) return;
+          let state = editVerify.get(agent.id);
+          if (state === undefined) {
+            state = { editedFiles: new Set(), nudgedThisCycle: false };
+            editVerify.set(agent.id, state);
+          }
+          for (const filePath of codeFiles) state.editedFiles.add(filePath);
+          state.nudgedThisCycle = false;
+          return;
+        }
+
+        const state = editVerify.get(agent.id);
+        if (state === undefined || state.editedFiles.size === 0) return;
+
+        if (toolName === "lsp") {
+          if (result?.isError !== true) {
+            state.editedFiles.clear();
+            state.nudgedThisCycle = false;
+          }
+          return;
+        }
+
+        if (toolName === "bash" || toolName === "pwsh") {
+          // Held or admission-denied commands never executed, so they do not verify edits.
+          const val = result?.value as { readonly kind?: unknown } | undefined;
+          if (val?.kind === "held") return;
+          if (result?.isError === true) {
+            const firstText = Array.isArray(result.content) ? result.content[0]?.text : undefined;
+            if (
+              typeof firstText === "string" &&
+              (firstText.includes("KAGARI_FORBIDDEN") || firstText.includes("KAGARI_ADMISSION"))
+            ) {
+              return;
+            }
+          }
+          const cmd = typeof exec?.arguments?.command === "string" ? exec.arguments.command : "";
+          const readOnly = cmd !== "" && isReadOnlyBashCommand(cmd);
+          if (!readOnly) {
+            state.editedFiles.clear();
+            state.nudgedThisCycle = false;
+          }
+        }
+      },
+    );
     const offStatus = ctx.on(
       "agent/status",
       ({ agent, status }: { readonly agent?: AgentLike; readonly status?: string } = {}) => {
         if (agent === undefined || typeof agent.id !== "string") return;
         if (status !== "running") {
           nudged.delete(agent.id);
+          editVerify.delete(agent.id);
           clearWaitTimedOut(ctx.agents, agent.id);
           clearJobWaitTimedOut(ctx.agents, agent.id);
         }
@@ -513,6 +656,7 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
             : undefined;
       if (disposedId === undefined) return;
       nudged.delete(disposedId);
+      editVerify.delete(disposedId);
       inboxWaiters.delete(disposedId);
       clearAgentWaitState(ctx.agents, disposedId);
     });
@@ -522,9 +666,11 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
       offEnd?.();
       offJobs?.();
       offInbox?.();
+      offToolResult?.();
       offStatus?.();
       offDisposed?.();
       nudged.clear();
+      editVerify.clear();
       childEndWaiters.clear();
       jobEndWaiters.clear();
       inboxWaiters.clear();
