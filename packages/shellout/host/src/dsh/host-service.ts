@@ -242,7 +242,7 @@ export class ShelloutHosts {
 
   /** Whether the control-plane connection to the runner is currently live. */
   isConnected(): boolean {
-    return !this.closed && this.supClient !== undefined;
+    return !this.closed && this.supClient?.connected === true;
   }
 
   /**
@@ -618,8 +618,10 @@ export class ShelloutHosts {
 
   close(): void {
     this.closed = true;
+    this.supClient?.close();
     this.killClient?.close();
     this.watchClient?.close();
+    this.supClient = undefined;
     this.killClient = undefined;
     this.watchClient = undefined;
   }

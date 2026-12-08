@@ -56,6 +56,7 @@ function openStream(
   store: HubStore,
   since: number,
   includeArchived: boolean,
+  activeStreams: Set<() => void>,
 ): void {
   response.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
@@ -72,6 +73,11 @@ function openStream(
     closed = true;
     clearInterval(heartbeat);
     off();
+    activeStreams.delete(close);
+  };
+  const close = (): void => {
+    stop();
+    response.end();
   };
   const pump = (): void => {
     if (closed) return;
@@ -97,16 +103,20 @@ function openStream(
   const heartbeat = setInterval(() => {
     push(": ping\n\n");
   }, STREAM_HEARTBEAT_MS);
+  heartbeat.unref?.();
+  activeStreams.add(close);
   push(
     eventChunk("snapshot", {
       items: store.list(includeArchived ? { since, includeArchived: true } : { since }),
       newestSeq: store.newestSeq,
     }),
   );
-  off = store.subscribe((change) => {
-    if (change.type === "removed") push(eventChunk("removed", { id: change.id }));
-    else push(eventChunk(change.type, change.item));
-  });
+  if (!closed) {
+    off = store.subscribe((change) => {
+      if (change.type === "removed") push(eventChunk("removed", { id: change.id }));
+      else push(eventChunk(change.type, change.item));
+    });
+  }
   response.on("drain", pump);
   response.on("close", stop);
   response.on("error", stop);
@@ -155,15 +165,20 @@ async function bodyOf(request: IncomingMessage): Promise<unknown> {
   return readJsonBody(request);
 }
 
+/** Request handler returned by {@link createHubHandler}, with SSE teardown. */
+export type HubHandler = ((request: IncomingMessage, response: ServerResponse) => Promise<void>) & {
+  /** Close every open SSE stream and release its heartbeat timer and listener. */
+  closeStreams(): void;
+};
+
 /**
  * Build the request handler for the hub prefix route.
  * @param options - store accessor, token accessor, trusted authorities.
- * @returns a node request handler.
+ * @returns a node request handler with `closeStreams()` for plugin disposal.
  */
-export function createHubHandler(
-  options: HubRouteOptions,
-): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
-  return async (request, response) => {
+export function createHubHandler(options: HubRouteOptions): HubHandler {
+  const activeStreams = new Set<() => void>();
+  const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? "/", "http://localhost");
     const rest = url.pathname.startsWith(API_PREFIX)
       ? url.pathname.slice(API_PREFIX.length)
@@ -281,7 +296,13 @@ export function createHubHandler(
           );
         }
         const store = await storeReady(options);
-        openStream(response, store, parsed.data.since ?? 0, parsed.data.includeArchived === true);
+        openStream(
+          response,
+          store,
+          parsed.data.since ?? 0,
+          parsed.data.includeArchived === true,
+          activeStreams,
+        );
         return;
       }
 
@@ -290,4 +311,9 @@ export function createHubHandler(
       writeError(response, toHubError(error));
     }
   };
+  return Object.assign(handler, {
+    closeStreams(): void {
+      for (const close of activeStreams) close();
+    },
+  });
 }

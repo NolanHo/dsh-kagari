@@ -54,8 +54,8 @@ export interface HubSnapshot {
   readonly notices: readonly HubNotice[];
 }
 
-/** Prefix of every hub route. */
-export const API_PREFIX = "/plugins/dsh-hub/api";
+/** Document-relative prefix of every hub route so subpath proxies resolve cleanly. */
+export const API_PREFIX = "plugins/dsh-hub/api";
 
 /** Most notices the overlay may hold at once. */
 const NOTICES_MAX = 4;

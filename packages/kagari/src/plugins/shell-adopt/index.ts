@@ -418,6 +418,30 @@ export function apply(ctx: KagariContext, config: ShellAdoptConfig = {}): ShellA
     if (state.inFlight !== undefined) state.deadlineExpired = true;
   };
 
+  ctx.effect?.(() => {
+    const offDisposed = ctx.on?.("agent/disposed", (rawPayload: unknown) => {
+      const rec =
+        rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
+          ? (rawPayload as { readonly agent?: { readonly id?: unknown }; readonly id?: unknown })
+          : undefined;
+      const disposedId =
+        typeof rec?.agent?.id === "string"
+          ? rec.agent.id
+          : typeof rec?.id === "string"
+            ? rec.id
+            : undefined;
+      if (disposedId !== undefined) {
+        adopted.delete(disposedId);
+        progress.delete(disposedId);
+      }
+    });
+    return () => {
+      offDisposed?.();
+      adopted.clear();
+      progress.clear();
+    };
+  }, "kagari-shell-adopt.agent-disposed");
+
   ctx.effect?.(
     () =>
       ctx.on?.(

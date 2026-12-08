@@ -19,7 +19,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
-import { hubDomainSpec, type HubStorageDomain } from "./domain.ts";
+import { hubDomainSpec, type HubDomainHandle, type HubStorageDomain } from "./domain.ts";
 import { API_PREFIX, createHubHandler } from "./routes.ts";
 import { HUB_DEFAULT_RETENTION, HubStore, type HubRetention } from "./store.ts";
 import type {
@@ -150,24 +150,48 @@ export function apply(ctx: Context, config: Config = {}): void {
   // has no webserver, and an in-process producer still deserves a hub).
   ctx.inject(["storageDomain"], (sctx: Context) => {
     const services = sctx as unknown as HubHostServices;
+    let disposed = false;
+    let openedDomain: HubDomainHandle | undefined;
+    let openedStore: HubStore | undefined;
+    sctx.effect(
+      () => () => {
+        disposed = true;
+        if (openedStore !== undefined) {
+          const toClose = openedStore;
+          openedStore = undefined;
+          openedDomain = undefined;
+          void toClose.close();
+        } else if (openedDomain !== undefined) {
+          const toClose = openedDomain;
+          openedDomain = undefined;
+          void toClose.close();
+        }
+      },
+      "dsh-hub.domain",
+    );
     const ready: Promise<HubStore> = (async () => {
       const domain = await services.storageDomain.open(hubDomainSpec);
+      if (disposed) {
+        await domain.close();
+        throw new Error("dsh-hub disposed while opening storage domain");
+      }
+      openedDomain = domain;
       const store = await HubStore.open(domain, { retention });
-      sctx.effect(
-        () => () => {
-          void store.close();
-        },
-        "dsh-hub.domain",
-      );
+      if (disposed) {
+        openedDomain = undefined;
+        await store.close();
+        throw new Error("dsh-hub disposed while opening store");
+      }
+      openedStore = store;
       console.info("dsh-hub: domain open", { entries: store.size(), newestSeq: store.newestSeq });
       const swept = await store.sweep();
-      if (swept > 0) console.info(`dsh-hub: swept ${swept} expired entries`);
+      if (!disposed && swept > 0) console.info(`dsh-hub: swept ${swept} expired entries`);
       return store;
     })();
     // A failed open must not take the host down; every route reports
     // `unavailable` instead until the domain is there.
     ready.catch((error) => {
-      console.warn("dsh-hub: store unavailable", error);
+      if (!disposed) console.warn("dsh-hub: store unavailable", error);
     });
 
     // Age entries out while the host runs, not only when it restarts.
@@ -191,10 +215,17 @@ export function apply(ctx: Context, config: Config = {}): void {
         token: tokenOf,
         requestRejection: (request) => webServices.connection.requestRejection(request),
       });
-      wctx.effect(
-        () => webServices.webServer.register({ kind: "prefix", path: API_PREFIX, handler }),
-        "dsh-hub.routes",
-      );
+      wctx.effect(() => {
+        const unregister = webServices.webServer.register({
+          kind: "prefix",
+          path: API_PREFIX,
+          handler,
+        });
+        return () => {
+          unregister();
+          handler.closeStreams();
+        };
+      }, "dsh-hub.routes");
     });
     // Consumption path: a human message in the Session behind an entry means
     // the human is there, so the linked entries settle themselves. Subagent

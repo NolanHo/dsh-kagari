@@ -72,11 +72,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: packages/shellout/runner-rs
       - run: cargo fmt --manifest-path packages/shellout/runner-rs/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path packages/shellout/runner-rs/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
       - if: github.event_name != 'pull_request'
         run: cargo build --release --manifest-path packages/shellout/runner-rs/Cargo.toml --bins

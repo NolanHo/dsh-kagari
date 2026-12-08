@@ -96,14 +96,14 @@ fn parse_environment(block: &[u8]) -> Result<Vec<(CString, CString)>, String> {
     }
     let mut fields: Vec<&[u8]> = block.split(|byte| *byte == 0).collect();
     fields.pop();
-    if fields.len() % 2 != 0 {
+    if !fields.len().is_multiple_of(2) {
         return Err("phase: env, environment block ends after a key".to_string());
     }
     let mut seen = HashSet::new();
     let mut environment = Vec::with_capacity(fields.len() / 2);
-    for pair in fields.chunks_exact(2) {
-        let key = pair[0];
-        let value = pair[1];
+    for [key, value] in fields.as_chunks::<2>().0 {
+        let key = *key;
+        let value = *value;
         if !valid_env_key(key) {
             return Err("phase: env, environment key is not [A-Za-z_][A-Za-z0-9_]*".to_string());
         }

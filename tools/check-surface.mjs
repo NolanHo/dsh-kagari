@@ -122,6 +122,7 @@ function collectYamlSurface(node, surface) {
 }
 
 const INJECT = /\b(?:inject|ctx\.inject)\s*=\s*\[([^\]]*)\]|\bctx\.inject\(\s*\[([^\]]*)\]/g;
+const INJECT_OBJ = /\bexport\s+const\s+inject\s*=\s*\{([\s\S]*?)\}\s*(?:as\s+const)?\s*;/g;
 const STRING = /["']([^"']+)["']/g;
 const EVENT = /\bctx\.(?:on|waterfall)\(\s*["']([^"']+)["']/g;
 
@@ -130,6 +131,17 @@ function collectSourceSurface(file, surface) {
   for (const match of text.matchAll(INJECT)) {
     const body = match[1] ?? match[2] ?? "";
     for (const value of body.matchAll(STRING)) surface.services.add(value[1]);
+  }
+  for (const match of text.matchAll(INJECT_OBJ)) {
+    const body = match[1] ?? "";
+    for (const keyMatch of body.matchAll(
+      /^\s*(?:["']([^"']+)["']|([A-Za-z_$][A-Za-z0-9_$]*))\s*:/gm,
+    )) {
+      const key = keyMatch[1] ?? keyMatch[2];
+      if (key !== undefined && key !== "required" && key !== "optional") {
+        surface.services.add(key);
+      }
+    }
   }
   for (const match of text.matchAll(EVENT)) surface.events.add(match[1]);
 }
@@ -165,9 +177,14 @@ function derive() {
   const sourceFiles = walk(join(ROOT, "packages"), (path) => {
     if (!SOURCE_EXTENSIONS.has(path.slice(path.lastIndexOf(".")))) return false;
     if (path.endsWith(".d.ts")) return false;
-    if (path.includes(`${join("src", "__tests__")}`) || path.includes(`${join("src", "tests")}`))
+    if (
+      path.includes(`${join("src", "__tests__")}`) ||
+      path.includes(`${join("src", "tests")}`) ||
+      path.includes(`${join("src", "test")}`)
+    ) {
       return false;
-    if (path.includes(`${join("tests", "")}`)) return false;
+    }
+    if (path.includes(`${join("tests", "")}`) || /(?:^|\/)test\//.test(path)) return false;
     return true;
   });
   for (const file of sourceFiles) collectSourceSurface(file, surface);

@@ -149,13 +149,14 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
   ctx.inject(["hub"], (injected) => {
     const hub = injected.get("hub") as HubServiceLike | undefined;
     if (hub === undefined) return;
-    hubDelivery = true;
     injected.effect(() => {
+      hubDelivery = true;
       let off: (() => void) | undefined;
       let disposed = false;
       const timers = new Set<ReturnType<typeof setTimeout>>();
       void hub
         .subscribe((change) => {
+          if (disposed) return;
           // `update` matters too: a Session that finishes again refreshes its
           // entry (back to unread), and that refresh is what deserves a ring.
           if (change.type !== "item" && change.type !== "update") return;
@@ -181,21 +182,25 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
           }
           const timer = setTimeout(() => {
             timers.delete(timer);
+            if (disposed) return;
             void hub
               .get?.([item.id])
               .then(async (items) => {
+                if (disposed) return;
                 const fresh = items[0];
                 if (fresh === undefined || fresh.notify !== "push") return;
                 if (fresh.status !== undefined && fresh.status !== "unread") return;
                 await broadcast({ title: fresh.title, body: fresh.body ?? "", tag: fresh.id });
               })
               .catch((error: unknown) => {
+                if (disposed) return;
                 logger.warn(
                   "broadcast failed: %s",
                   error instanceof Error ? error.message : String(error),
                 );
               });
           }, settings.delaySeconds * 1000);
+          timer.unref?.();
           timers.add(timer);
         })
         .then((dispose) => {
@@ -203,6 +208,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
           else off = dispose;
         })
         .catch((error: unknown) => {
+          if (disposed) return;
           logger.warn(
             "hub subscription failed: %s",
             error instanceof Error ? error.message : String(error),
@@ -210,6 +216,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
         });
       return () => {
         disposed = true;
+        hubDelivery = false;
         for (const timer of timers) clearTimeout(timer);
         timers.clear();
         off?.();
@@ -238,9 +245,21 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
   });
 
   ctx.inject(["webServer", "connection"], (injected) => {
+    let disposed = false;
+    let disposeRoutes: (() => void) | undefined;
+    injected.effect(
+      () => () => {
+        disposed = true;
+        const unmount = disposeRoutes;
+        disposeRoutes = undefined;
+        unmount?.();
+      },
+      "pwa-push routes",
+    );
     void readWorkerSource(import.meta.url)
       .then((source) => {
-        const dispose = registerPushRoutes(injected, {
+        if (disposed) return;
+        const unmount = registerPushRoutes(injected, {
           settings,
           store,
           publicKey: async () => (await vapid.ensure(generateVapidKeys)).publicKey,
@@ -248,12 +267,15 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
           pluginName: PLUGIN_NAME,
           pluginVersion: PLUGIN_VERSION,
         });
-        // `effect(execute)` runs execute now and disposes its RESULT later; handing
-        // it the disposer itself would unregister every route on the spot.
-        injected.effect(() => dispose, "pwa-push routes");
+        if (disposed) {
+          unmount();
+          return;
+        }
+        disposeRoutes = unmount;
         logger.info("serving %s and %s/subscriptions", settings.workerPath, settings.apiPrefix);
       })
       .catch((error: unknown) => {
+        if (disposed) return;
         logger.error(
           "cannot read the packaged service worker: %s",
           error instanceof Error ? error.message : String(error),

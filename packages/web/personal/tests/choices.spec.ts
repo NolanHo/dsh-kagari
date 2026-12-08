@@ -75,7 +75,10 @@ describe("client activation", () => {
     apply(ctx);
     expect(overrideTokens).toHaveBeenCalledWith("web-personal", DEPLOYMENT_TOKENS);
     expect(setTheme).toHaveBeenCalledWith("dark");
-    expect(labels).toEqual(["dsh-web-personal: palette tokens"]);
+    expect(labels).toEqual([
+      "dsh-web-personal: palette tokens",
+      "dsh-web-personal: dark base theme",
+    ]);
   });
 
   it("leaves the theme untouched when the reader opted out", () => {

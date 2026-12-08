@@ -110,6 +110,13 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
   }
   const capacityHint = (): string =>
     `configured adapters: ${availableAdapters.join(", ")}; harnesses: ${harnessIds.length === 0 ? "none" : harnessIds.join(", ")}`;
+  // Validate every configured harness BEFORE initializing the service or registering
+  // providers/bridges so a misconfiguration fails loud with zero partial side effects.
+  for (const [harnessId, harness] of Object.entries(resolved.harnesses)) {
+    if (harness.adapter !== undefined && adapters.has(harness.adapter)) {
+      runtimeFor(harness.adapter, harnessId);
+    }
+  }
   const service = new AgentPortService(
     ctx,
     resolved.maxConcurrent,
@@ -123,6 +130,8 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
       turnWatchdogMs: resolved.turnWatchdogMs,
     },
   );
+  // Register teardown before awaiting init() so scope disposal during startup still cleans up.
+  ctx.effect(() => () => service.disposeAll(), "agentport: dispose children");
   await service.init();
   installComposerBridge(ctx, service);
   installCatalogBridge(ctx, service);
@@ -134,11 +143,4 @@ export async function apply(ctx: Context, config: AgentPortConfig): Promise<void
       ),
     );
   }
-  for (const [harnessId, harness] of Object.entries(resolved.harnesses)) {
-    if (harness.adapter !== undefined && adapters.has(harness.adapter)) {
-      runtimeFor(harness.adapter, harnessId);
-    }
-  }
-
-  ctx.effect(() => () => service.disposeAll(), "agentport: dispose children");
 }

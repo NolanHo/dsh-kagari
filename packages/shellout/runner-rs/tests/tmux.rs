@@ -4,6 +4,7 @@
 //! `tmux` is installed; they use a private `TMUX_TMPDIR` and a unique session
 //! name, so no production or user tmux server is touched.
 
+#[allow(dead_code)]
 #[path = "../src/tmux.rs"]
 mod tmux;
 

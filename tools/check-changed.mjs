@@ -46,17 +46,40 @@ if (changed.size === 0) {
   process.exit(0);
 }
 
-const manifests = workspaceManifests(ROOT).map(({ dir, manifest }) => ({
-  dir: relative(ROOT, dir),
-  name: manifest.name,
-  hasBuild: Boolean(manifest.scripts?.build),
-  hasTest: Boolean(manifest.scripts?.test),
-  hasTypecheck: Boolean(manifest.scripts?.typecheck),
-}));
+const manifests = workspaceManifests(ROOT).map(({ dir, manifest }) => {
+  const deps = new Set([
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.peerDependencies ?? {}),
+    ...Object.keys(manifest.optionalDependencies ?? {}),
+  ]);
+  return {
+    dir: relative(ROOT, dir),
+    name: manifest.name,
+    deps,
+    hasBuild: Boolean(manifest.scripts?.build),
+    hasTest: Boolean(manifest.scripts?.test),
+    hasTypecheck: Boolean(manifest.scripts?.typecheck),
+  };
+});
+
+// Build reverse workspace dependency graph so modifying a shared package (e.g.
+// dsh-shellout-protocol) also tests every downstream workspace consumer.
+const reverseDeps = new Map(manifests.map((pkg) => [pkg.name, new Set()]));
+for (const pkg of manifests) {
+  for (const dep of pkg.deps) {
+    if (reverseDeps.has(dep)) reverseDeps.get(dep).add(pkg.name);
+  }
+}
 
 const affected = new Set();
 let runAllTests = false;
+let runRustTests = false;
 for (const file of changed) {
+  if (file.startsWith("packages/shellout/runner-rs/")) {
+    runRustTests = true;
+    affected.add("dsh-shellout");
+    continue;
+  }
   const owner = manifests.find((pkg) => file === pkg.dir || file.startsWith(`${pkg.dir}/`));
   if (owner) {
     affected.add(owner.name);
@@ -70,14 +93,38 @@ for (const file of changed) {
   }
 }
 
+// Expand affected set transitively across reverse workspace dependents.
+if (!runAllTests && affected.size > 0) {
+  const queue = [...affected];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const dependent of reverseDeps.get(cur) ?? []) {
+      if (!affected.has(dependent)) {
+        affected.add(dependent);
+        queue.push(dependent);
+      }
+    }
+  }
+}
+
 console.log(
   `check-changed: ${changed.size} file(s) changed → ${
     runAllTests ? "full suite" : affected.size > 0 ? [...affected].join(", ") : "docs/meta only"
-  }`,
+  }${runRustTests ? " + rust" : ""}`,
 );
 
 runOrExit("pnpm", ["lint"]);
 runOrExit("pnpm", ["fmt:check"]);
+
+if (runRustTests) {
+  runOrExit("cargo", [
+    "test",
+    "--manifest-path",
+    "packages/shellout/runner-rs/Cargo.toml",
+    "--",
+    "--test-threads=1",
+  ]);
+}
 
 if (runAllTests) {
   runOrExit("pnpm", ["build"]);

@@ -38,6 +38,12 @@ export class ShelloutRpcError extends Error {
   }
 }
 
+/** Default local deadline for each heartbeat ping. */
+const DEFAULT_PING_TIMEOUT_MS = 5_000;
+
+/** Consecutive ping timeouts before the socket is torn down as dead. */
+const MAX_CONSECUTIVE_PING_TIMEOUTS = 2;
+
 /** Connection options. */
 export interface ClientOptions {
   /** How to reach the runner; `socketPath` is a shorthand for the socket form. */
@@ -52,6 +58,8 @@ export interface ClientOptions {
   readonly connectTimeoutMs?: number;
   /** Boot-lease ping cadence. */
   readonly heartbeatMs?: number;
+  /** Local deadline for each heartbeat ping; defaults to 5_000ms. */
+  readonly pingTimeoutMs?: number;
   /** Retry delay after a dropped connection; `undefined` disables reconnect. */
   readonly reconnectDelayMs?: number;
 }
@@ -120,6 +128,9 @@ export class ShelloutClient {
   private readonly disconnectListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<() => void>();
   private heartbeat: NodeJS.Timeout | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
+  private consecutivePingTimeouts = 0;
+  private pingInFlight = false;
   private closed = false;
   private current: Duplex;
 
@@ -270,16 +281,34 @@ export class ShelloutClient {
     this.closed = true;
     if (this.heartbeat !== undefined) clearInterval(this.heartbeat);
     this.heartbeat = undefined;
+    this.clearReconnectTimer();
+    this.failPending("runner connection closed");
     this.current.destroy();
     for (const listener of this.closeListeners) listener();
   }
 
   private async ping(): Promise<void> {
-    if (!this.connected) return;
+    if (!this.connected || this.pingInFlight) return;
+    const socket = this.current;
+    const deadlineMs = this.options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS;
+    this.pingInFlight = true;
     try {
-      await this.request("ping", { bootId: this.options.bootId });
-    } catch {
-      // The next socket event decides whether this is a loss; a failed ping is not fatal.
+      await this.request("ping", { bootId: this.options.bootId }, { deadlineMs });
+      if (this.current === socket) {
+        this.consecutivePingTimeouts = 0;
+      }
+    } catch (error: unknown) {
+      if (this.closed || this.current !== socket || socket.destroyed) return;
+      const timedOut =
+        error instanceof ShelloutRpcError && /did not answer within/.test(error.message);
+      if (!timedOut) return;
+      this.consecutivePingTimeouts += 1;
+      if (this.consecutivePingTimeouts >= MAX_CONSECUTIVE_PING_TIMEOUTS) {
+        this.consecutivePingTimeouts = 0;
+        socket.destroy();
+      }
+    } finally {
+      this.pingInFlight = false;
     }
   }
 
@@ -299,7 +328,7 @@ export class ShelloutClient {
       /* Handled by the close path. */
     });
     socket.on("close", () => {
-      this.onSocketClosed();
+      this.onSocketClosed(socket);
     });
   }
 
@@ -316,8 +345,26 @@ export class ShelloutClient {
     waiter.resolve(frame.payload);
   }
 
-  private onSocketClosed(): void {
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+  }
+
+  private scheduleReconnect(delayMs: number): void {
     if (this.closed) return;
+    this.clearReconnectTimer();
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.reconnect();
+    }, delayMs);
+    this.reconnectTimer.unref();
+  }
+
+  private onSocketClosed(socket: Duplex): void {
+    if (this.closed || this.current !== socket) return;
+    this.consecutivePingTimeouts = 0;
     const reconnect = this.options.reconnectDelayMs;
     if (reconnect === undefined || reconnect <= 0) {
       this.failPending("runner connection closed");
@@ -326,9 +373,7 @@ export class ShelloutClient {
     }
     this.failPending("runner connection closed");
     for (const listener of this.disconnectListeners) listener();
-    setTimeout(() => {
-      void this.reconnect();
-    }, reconnect);
+    this.scheduleReconnect(reconnect);
   }
 
   private async reconnect(): Promise<void> {
@@ -340,6 +385,10 @@ export class ShelloutClient {
       ).catch((error: Error) => {
         throw new ShelloutRpcError("protocol", error.message);
       });
+      if (this.closed) {
+        socket.destroy();
+        return;
+      }
       // Same rule as the first connect: a transport that already started must
       // not survive a failed handshake, or each retry leaks another session.
       const { trailing } = await withDeadline(
@@ -352,6 +401,11 @@ export class ShelloutClient {
           ? error
           : new ShelloutRpcError("protocol", error.message);
       });
+      if (this.closed) {
+        socket.destroy();
+        return;
+      }
+      this.consecutivePingTimeouts = 0;
       this.current = socket;
       this.attach(socket);
       // The runner replays this boot's retained settlements on this connection,
@@ -362,9 +416,7 @@ export class ShelloutClient {
       for (const listener of this.reconnectListeners) listener();
     } catch {
       if (this.closed) return;
-      setTimeout(() => {
-        void this.reconnect();
-      }, this.options.reconnectDelayMs ?? 1_000);
+      this.scheduleReconnect(this.options.reconnectDelayMs ?? 1_000);
     }
   }
 
@@ -374,6 +426,7 @@ export class ShelloutClient {
     this.closed = true;
     if (this.heartbeat !== undefined) clearInterval(this.heartbeat);
     this.heartbeat = undefined;
+    this.clearReconnectTimer();
     for (const listener of this.closeListeners) listener();
   }
 

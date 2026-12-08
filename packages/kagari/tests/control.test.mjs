@@ -790,6 +790,17 @@ test("list_agents({ agent }) falls back to durable session tail for settled chil
   assert.match(list.output.render({ agent: "child-done" }, info)[0].text, /final findings summary/);
 });
 
+test("list_agents({ agent }) rejects unknown or non-child refs instead of returning a false settled status", async () => {
+  const h = harness({
+    children: [{ id: "child-real", mode: "continuable", label: "scout" }],
+  });
+  const list = h.tools.get("list_agents");
+  await assert.rejects(
+    list.execute({ agent: "nonexistent-child" }, exec()),
+    /not a direct child of this agent/,
+  );
+});
+
 test("list_agents hides internal mnemon-* background agents in children and descendants scopes", async () => {
   const h = harness({
     children: [

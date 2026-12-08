@@ -33,6 +33,11 @@ export interface DeploymentThemeService {
    */
   overrideTokens(source: string, tokens: ThemeTokenOverrides): () => void;
   /**
+   * Read the current theme snapshot when exposed by the theme service.
+   * @returns snapshot carrying the persisted preference, if available.
+   */
+  getTheme?(): { readonly preference?: string };
+  /**
    * Switch the base palette preference.
    * @param id - a registered theme id, here `dark`.
    */
@@ -76,5 +81,16 @@ export function apply(ctx: DeploymentSkinContext): void {
     () => ctx.theme.overrideTokens("web-personal", DEPLOYMENT_TOKENS),
     "dsh-web-personal: palette tokens",
   );
-  ctx.theme.setTheme("dark");
+  ctx.effect(() => {
+    const previous = ctx.theme.getTheme?.()?.preference;
+    ctx.theme.setTheme("dark");
+    return () => {
+      if (previous !== undefined && previous !== "dark") {
+        const current = ctx.theme.getTheme?.()?.preference;
+        if (current === undefined || current === "dark") {
+          ctx.theme.setTheme(previous);
+        }
+      }
+    };
+  }, "dsh-web-personal: dark base theme");
 }

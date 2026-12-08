@@ -384,6 +384,29 @@ describe("GET /stream", () => {
     );
     expect(log.status).toBe(400);
   });
+
+  it("closes all active SSE streams on closeStreams() and stops delivering", async () => {
+    const store = await openStore();
+    const handler = createHubHandler({
+      store: async () => store,
+      token: () => TOKEN,
+      trustedHosts: () => [],
+    });
+    const first = fakeResponse();
+    const second = fakeResponse();
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), first.response);
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), second.response);
+
+    handler.closeStreams();
+
+    expect(first.log.ended).toBe(true);
+    expect(second.log.ended).toBe(true);
+    const firstWritten = first.log.text();
+    const secondWritten = second.log.text();
+    await store.ingest({ kind: "note", source: "probe", title: "after-dispose" });
+    expect(first.log.text()).toBe(firstWritten);
+    expect(second.log.text()).toBe(secondWritten);
+  });
 });
 
 describe("connection.requestRejection delegation", () => {

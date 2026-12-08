@@ -244,4 +244,52 @@ describe("push routes", () => {
     dispose();
     expect(server.registrations).toHaveLength(0);
   });
+
+  it("returns 400 on malformed JSON bodies", async () => {
+    const { server, settings } = await harness();
+    for (const method of ["POST", "DELETE"]) {
+      const res = response();
+      await server.handler(`${settings.apiPrefix}/subscriptions`)(
+        request(method, "{not-valid-json"),
+        res,
+      );
+      expect(res.captured.status).toBe(400);
+    }
+  });
+
+  it("returns 500 when subscription store I/O fails", async () => {
+    const { settings, server, store } = await harness();
+    store.list = async () => {
+      throw new Error("EIO: disk read failed");
+    };
+    store.upsert = async () => {
+      throw new Error("ENOSPC: disk full");
+    };
+    store.remove = async () => {
+      throw new Error("EROFS: read-only filesystem");
+    };
+
+    const getRes = response();
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(request("GET"), getRes);
+    expect(getRes.captured.status).toBe(500);
+    expect(JSON.parse(getRes.captured.body)).toMatchObject({ error: "EIO: disk read failed" });
+
+    const postRes = response();
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(
+      request("POST", subscription),
+      postRes,
+    );
+    expect(postRes.captured.status).toBe(500);
+    expect(JSON.parse(postRes.captured.body)).toMatchObject({ error: "ENOSPC: disk full" });
+
+    const deleteRes = response();
+    await server.handler(`${settings.apiPrefix}/subscriptions`)(
+      request("DELETE", JSON.stringify({ endpoint: "https://push.example/device-1" })),
+      deleteRes,
+    );
+    expect(deleteRes.captured.status).toBe(500);
+    expect(JSON.parse(deleteRes.captured.body)).toMatchObject({
+      error: "EROFS: read-only filesystem",
+    });
+  });
 });
