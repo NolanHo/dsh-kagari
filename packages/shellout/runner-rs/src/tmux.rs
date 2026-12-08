@@ -150,23 +150,25 @@ pub fn prepare_script(
     .unwrap();
     writeln!(script, "rm -rf \"$dir\"").unwrap();
     writeln!(script, "mkdir -p \"$dir\"").unwrap();
+    writeln!(script, "chmod 700 \"$dir\"").unwrap();
 
     // The pane runs a placeholder that never prompts and keeps the terminal
-    // free of echoed input, then turns the literal line from `send-keys`
-    // into the real process via `exec` (same pid, so signals keep working).
+    // free of echoed input, then reads the numeric deadline from `send-keys`
+    // and execs `$dir/wrapper` directly without re-evaluating `$dir` in a shell.
     let pane = "#!/bin/sh\n\
                 case $0 in */*) dir=${0%/*} ;; *) dir=. ;; esac\n\
                 stty -echo -onlcr 2>/dev/null || true\n\
                 : > \"$dir/ready\"\n\
-                IFS= read -r line || exit 1\n\
-                exec /bin/sh -c \"$line\"\n";
+                IFS= read -r limit || exit 1\n\
+                exec \"$dir/wrapper\" \"$limit\"\n";
     writeln!(script, "cat > \"$dir/pane\" <<'DSH_TMUX_PANE'").unwrap();
     script.push_str(pane);
     writeln!(script, "DSH_TMUX_PANE").unwrap();
     writeln!(script, "chmod 700 \"$dir/pane\"").unwrap();
 
-    // The wrapper owns the exit status. It never `exec`s the command so it
-    // can write `rc` afterwards.
+    // The wrapper owns the exit status and process-group teardown. It never
+    // `exec`s the command so it can write `rc` afterwards and clean up the
+    // child's process group on signal or deadline.
     let wrapper = "#!/bin/sh\n\
                    case $0 in */*) dir=${0%/*} ;; *) dir=. ;; esac\n\
                    rc=$dir/rc\n\
@@ -174,28 +176,51 @@ pub fn prepare_script(
                    write_rc() {\n\
                      printf '%s\\n' \"$1\" >\"$tmp\" 2>/dev/null && mv -f \"$tmp\" \"$rc\" 2>/dev/null\n\
                    }\n\
-                   trap 'write_rc signal:HUP; exit 129' HUP\n\
-                   trap 'write_rc signal:TERM; exit 143' TERM\n\
-                   trap 'write_rc signal:INT; exit 130' INT\n\
+                   child=\n\
+                   watch=\n\
+                   kill_child() {\n\
+                     sig=$1\n\
+                     [ -n \"$child\" ] || return 0\n\
+                     kill -\"$sig\" -\"$child\" 2>/dev/null || kill -\"$sig\" \"$child\" 2>/dev/null || true\n\
+                   }\n\
+                   on_signal() {\n\
+                     sig=$1\n\
+                     code=$2\n\
+                     trap '' HUP TERM INT\n\
+                     if [ -n \"$watch\" ]; then\n\
+                       kill -TERM \"$watch\" 2>/dev/null || true\n\
+                     fi\n\
+                     kill_child TERM\n\
+                     write_rc \"signal:$sig\"\n\
+                     if [ -n \"$child\" ] && (kill -0 -\"$child\" 2>/dev/null || kill -0 \"$child\" 2>/dev/null); then\n\
+                       sleep 1 2>/dev/null || true\n\
+                       kill_child KILL\n\
+                     fi\n\
+                     exit \"$code\"\n\
+                   }\n\
+                   trap 'on_signal HUP 129' HUP\n\
+                   trap 'on_signal TERM 143' TERM\n\
+                   trap 'on_signal INT 130' INT\n\
                    limit=${1:-0}\n\
+                   set -m 2>/dev/null || true\n\
                    \"$dir/launch\" </dev/tty >/dev/tty 2>&1 &\n\
                    child=$!\n\
-                   watch=\n\
+                   set +m 2>/dev/null || true\n\
                    if [ \"$limit\" -gt 0 ] 2>/dev/null; then\n\
                      (\n\
                        sleep \"$limit\"\n\
                        : >\"$dir/timed_out\" 2>/dev/null\n\
-                       kill -TERM \"$child\" 2>/dev/null\n\
-                       sleep 1 2>/dev/null\n\
-                       kill -KILL \"$child\" 2>/dev/null\n\
+                       kill -TERM -\"$child\" 2>/dev/null || kill -TERM \"$child\" 2>/dev/null || true\n\
+                       sleep 1 2>/dev/null || true\n\
+                       kill -KILL -\"$child\" 2>/dev/null || kill -KILL \"$child\" 2>/dev/null || true\n\
                      ) &\n\
                      watch=$!\n\
                    fi\n\
                    wait \"$child\"\n\
                    code=$?\n\
                    if [ -n \"$watch\" ]; then\n\
-                     kill \"$watch\" 2>/dev/null\n\
-                     wait \"$watch\" 2>/dev/null\n\
+                     kill \"$watch\" 2>/dev/null || true\n\
+                     wait \"$watch\" 2>/dev/null || true\n\
                    fi\n\
                    if [ -f \"$dir/timed_out\" ]; then\n\
                      code=124\n\
@@ -207,37 +232,40 @@ pub fn prepare_script(
     writeln!(script, "DSH_TMUX_WRAPPER").unwrap();
     writeln!(script, "chmod 700 \"$dir/wrapper\"").unwrap();
 
-    // The launch line is written by the source shell so `$dir` resolves on
-    // the target while every argument keeps its exact shell-quoted bytes.
+    // The launch script resolves `$dir` from its own `$0` at runtime so no
+    // metacharacter in `host.root` or `$HOME` is ever re-parsed as shell code.
     writeln!(script, "printf '%s\\n' '#!/bin/sh' > \"$dir/launch\"").unwrap();
-    if caller_environment.is_empty() {
+    writeln!(
+        script,
+        "printf '%s\\n' 'case $0 in */*) dir=${{0%/*}} ;; *) dir=. ;; esac' >> \"$dir/launch\""
+    )
+    .unwrap();
+    for (key, value) in caller_environment {
         writeln!(
             script,
-            "printf 'exec \"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
-            quote(&suffix)
-        )
-        .unwrap();
-    } else {
-        for (key, value) in caller_environment {
-            writeln!(
-                script,
-                "printf '%s\\n' {} >> \"$dir/launch\"",
-                quote(&format!("export {key}={}", quote(value)))
-            )
-            .unwrap();
-        }
-        writeln!(
-            script,
-            "printf 'exec \"%s/cmd\"%s\\n' \"$dir\" {} >> \"$dir/launch\"",
-            quote(&suffix)
+            "printf '%s\\n' {} >> \"$dir/launch\"",
+            quote(&format!("export {key}={}", quote(value)))
         )
         .unwrap();
     }
+    writeln!(
+        script,
+        "printf '%s\\n' {} >> \"$dir/launch\"",
+        quote(&format!("exec \"$dir/cmd\"{suffix}"))
+    )
+    .unwrap();
     writeln!(script, "chmod 700 \"$dir/launch\"").unwrap();
 
     // stdin is the command bytes, exactly like `sup start`.
     writeln!(script, "cat > \"$dir/cmd\"").unwrap();
     writeln!(script, "chmod 700 \"$dir/cmd\"").unwrap();
+    // Single-quote `$dir` once before handing any shell command string to tmux
+    // (`new-session`, `new-window`, and `pipe-pane` execute via `$SHELL -c`).
+    writeln!(
+        script,
+        "qdir=$(printf '%s' \"$dir\" | sed \"s/'/'\\\\\\\\''/g\")"
+    )
+    .unwrap();
 
     if supports_env_options(version) {
         writeln!(
@@ -248,11 +276,11 @@ pub fn prepare_script(
         for (key, value) in environment(&session) {
             writeln!(script, "  -e \"{key}={value}\" \\").unwrap();
         }
-        writeln!(script, "  \"$dir/pane\")").unwrap();
+        writeln!(script, "  \"'$qdir/pane'\")").unwrap();
     } else {
         writeln!(
             script,
-            "base=$(tmux new-session -d -P -F '#{{window_index}}' -s \"$session\" -c \"$cwd\" \"$dir/pane\")"
+            "base=$(tmux new-session -d -P -F '#{{window_index}}' -s \"$session\" -c \"$cwd\" \"'$qdir/pane'\")"
         )
         .unwrap();
         // Set the session environment before the pane that will run the
@@ -262,7 +290,7 @@ pub fn prepare_script(
         }
         writeln!(
             script,
-            "win=$(tmux new-window -d -P -F '#{{window_index}}' -t \"$session\" -c \"$cwd\" \"$dir/pane\")"
+            "win=$(tmux new-window -d -P -F '#{{window_index}}' -t \"$session\" -c \"$cwd\" \"'$qdir/pane'\")"
         )
         .unwrap();
         writeln!(script, "tmux kill-window -t \"$session:$base\"").unwrap();
@@ -281,11 +309,11 @@ pub fn prepare_script(
     .unwrap();
     writeln!(
         script,
-        "tmux pipe-pane -O -t \"$target\" \"cat >> \\\"$dir/stdout.log\\\"\""
+        "tmux pipe-pane -O -t \"$target\" \"cat >> '$qdir/stdout.log'\""
     )
     .unwrap();
     // Wait for the pane to drain its own start-up and disable echo before the
-    // command line is typed. Without this marker a loaded host can capture the
+    // deadline is typed. Without this marker a loaded host can capture the
     // typed line itself in the pipe log.
     writeln!(script, "i=0").unwrap();
     writeln!(script, "while [ ! -f \"$dir/ready\" ]; do").unwrap();
@@ -293,11 +321,7 @@ pub fn prepare_script(
     writeln!(script, "  if [ \"$i\" -gt 200 ]; then exit 3; fi").unwrap();
     writeln!(script, "  sleep 0.01 2>/dev/null || sleep 1").unwrap();
     writeln!(script, "done").unwrap();
-    writeln!(
-        script,
-        "tmux send-keys -t \"$target\" -l \"exec \\\"$dir/wrapper\\\" {seconds}\""
-    )
-    .unwrap();
+    writeln!(script, "tmux send-keys -t \"$target\" -l \"{seconds}\"").unwrap();
     writeln!(script, "tmux send-keys -t \"$target\" Enter").unwrap();
     script
 }

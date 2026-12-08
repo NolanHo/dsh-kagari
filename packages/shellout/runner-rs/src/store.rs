@@ -3,9 +3,17 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+
+/// Default row cap applied to `sup_list` so unbounded history cannot blow frame caps or memory.
+pub const DEFAULT_SUP_LIST_LIMIT: usize = 500;
+/// Number of terminal `sup_runs` rows retained before older rows are pruned.
+pub const MAX_TERMINAL_RETENTION: usize = 2_000;
+/// SQLite lock wait budget shared by both reader and writer connections.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One row of the supervisor-plane index.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +60,7 @@ impl Store {
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -68,6 +77,7 @@ impl Store {
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         }
         let mut connection = Connection::open(path)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
         // History records argv, so the database is owner-only from the moment it
         // exists; the default umask would leave it world-readable.
         {
@@ -75,6 +85,7 @@ impl Store {
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
         let transaction = connection.transaction()?;
         // Local compatibility history is gone. Drop its tables rather than
         // leaving a second, unread execution model behind.
@@ -112,7 +123,14 @@ impl Store {
                 ))?;
             }
         }
+        transaction.execute_batch(
+            "CREATE INDEX IF NOT EXISTS sup_runs_owner_state
+             ON sup_runs(owner, state, started_at DESC);",
+        )?;
         transaction.commit()?;
+        if let Err(error) = prune_terminal_runs_conn(&connection, MAX_TERMINAL_RETENTION) {
+            eprintln!("shellout store: startup retention prune failed: {error}");
+        }
         Ok(Self {
             connection: Mutex::new(connection),
         })
@@ -196,11 +214,25 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
-    /// Every supervisor-plane row, optionally narrowed by owner and liveness.
+    /// Bounded list of supervisor-plane rows, optionally narrowed by owner and
+    /// liveness, omitting `stdout`/`stderr` blobs to avoid unnecessary I/O and
+    /// memory pressure.
     ///
     /// `owner` is the caller's opaque session id: `Some("")` selects the runs
     /// nobody claimed, which is how a host lists work it must not adopt.
+    #[allow(dead_code)]
     pub fn sup_list(&self, owner: Option<&str>, live_only: bool) -> Result<Vec<SupRunRow>, String> {
+        self.sup_list_limited(owner, live_only, DEFAULT_SUP_LIST_LIMIT)
+    }
+
+    /// Bounded list of supervisor-plane rows with an explicit row cap, omitting
+    /// `stdout`/`stderr` blobs from the SQL projection.
+    pub fn sup_list_limited(
+        &self,
+        owner: Option<&str>,
+        live_only: bool,
+        limit: usize,
+    ) -> Result<Vec<SupRunRow>, String> {
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
         if !has_sup_table(&connection)? {
             return Ok(Vec::new());
@@ -208,7 +240,8 @@ impl Store {
         let mut sql = String::from(
             "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                     out_offset, err_offset, started_at, finished_at, state,
-                    exit_code, signal, timed_out, keep, stdout, stderr, owner, job_ref
+                    exit_code, signal, timed_out, keep, '' AS stdout, '' AS stderr,
+                    owner, job_ref
              FROM sup_runs",
         );
         let mut filters = Vec::new();
@@ -222,13 +255,17 @@ impl Store {
             sql.push_str(" WHERE ");
             sql.push_str(&filters.join(" AND "));
         }
-        sql.push_str(" ORDER BY started_at DESC, id DESC");
+        let limit_param = if owner.is_some() { "?2" } else { "?1" };
+        sql.push_str(&format!(
+            " ORDER BY started_at DESC, id DESC LIMIT {limit_param}"
+        ));
         let mut statement = connection
             .prepare(&sql)
             .map_err(|error| error.to_string())?;
+        let cap = limit.max(1) as i64;
         let mut rows = match owner {
-            Some(value) => statement.query(params![value]),
-            None => statement.query([]),
+            Some(value) => statement.query(params![value, cap]),
+            None => statement.query(params![cap]),
         }
         .map_err(|error| error.to_string())?;
         let mut runs = Vec::new();
@@ -310,7 +347,7 @@ impl Store {
             ));
         }
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
-        connection
+        let changed = connection
             .execute(
                 "UPDATE sup_runs
                  SET state = ?2, exit_code = ?3, signal = ?4, timed_out = ?5,
@@ -327,8 +364,22 @@ impl Store {
                     finished_at
                 ],
             )
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if changed > 0 {
+            if let Err(error) = prune_terminal_runs_conn(&connection, MAX_TERMINAL_RETENTION) {
+                eprintln!("shellout store: retention prune failed: {error}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete oldest terminal (`exited`/`killed`/`lost`, `keep = 0`) rows beyond
+    /// `max_keep` so history stays bounded. Active (`starting`/`running`) and
+    /// `keep = 1` rows are never pruned.
+    #[allow(dead_code)]
+    pub fn prune_terminal_runs(&self, max_keep: usize) -> Result<usize, String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        prune_terminal_runs_conn(&connection, max_keep)
     }
 
     /// Update the resume offsets of one row.
@@ -446,6 +497,37 @@ fn has_sup_table(connection: &Connection) -> Result<bool, String> {
              )",
             [],
             |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn prune_terminal_runs_conn(connection: &Connection, max_keep: usize) -> Result<usize, String> {
+    if !has_sup_table(connection)? {
+        return Ok(0);
+    }
+    let terminal_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sup_runs
+             WHERE state IN ('exited', 'killed', 'lost') AND keep = 0",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if terminal_count <= max_keep as i64 {
+        return Ok(0);
+    }
+    connection
+        .execute(
+            "DELETE FROM sup_runs
+             WHERE state IN ('exited', 'killed', 'lost')
+               AND keep = 0
+               AND id NOT IN (
+                 SELECT id FROM sup_runs
+                 WHERE state IN ('exited', 'killed', 'lost') AND keep = 0
+                 ORDER BY COALESCE(finished_at, started_at) DESC, started_at DESC, id DESC
+                 LIMIT ?1
+               )",
+            params![max_keep as i64],
         )
         .map_err(|error| error.to_string())
 }
@@ -803,5 +885,105 @@ mod tests {
         assert_eq!(rows[0].err_offset, 7);
         // An unknown id is a no-op, not an error: a late drain may race a prune.
         store.update_sup_offsets("gone", 1, 1).unwrap();
+    }
+
+    #[test]
+    fn sup_list_omits_output_blobs_enforces_limit_and_creates_owner_state_index() {
+        let path = DatabasePath::new();
+        let store = Store::open(&path.0).unwrap();
+        for i in 0..5 {
+            let mut row = sup_row(&format!("run-{i}"));
+            row.owner = "sess-1".to_string();
+            row.started_at = 1_000 + i;
+            store.save_sup_run(row).unwrap();
+            store
+                .sup_finish(
+                    &format!("run-{i}"),
+                    "exited",
+                    Some(0),
+                    None,
+                    false,
+                    "large-stdout-blob",
+                    "large-stderr-blob",
+                    2_000 + i,
+                )
+                .unwrap();
+        }
+        let limited = store.sup_list_limited(Some("sess-1"), false, 2).unwrap();
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].id, "run-4");
+        assert_eq!(limited[1].id, "run-3");
+        // Output blobs are omitted by sup_list_limited, while sup_get still reads them.
+        assert!(limited[0].stdout.is_empty());
+        assert!(limited[0].stderr.is_empty());
+        let full = store.sup_get("run-4").unwrap().unwrap();
+        assert_eq!(full.stdout, "large-stdout-blob");
+        assert_eq!(full.stderr, "large-stderr-blob");
+
+        // Read-only open works alongside writable store with busy_timeout configured.
+        let ro = Store::open_read_only(&path.0).unwrap();
+        assert_eq!(ro.sup_count().unwrap(), 5);
+        let has_index: i64 = {
+            let conn = ro.connection.lock().unwrap();
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'sup_runs_owner_state'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(has_index, 1);
+    }
+
+    #[test]
+    fn prune_terminal_runs_keeps_newest_and_preserves_running_and_pinned() {
+        let path = DatabasePath::new();
+        let store = Store::open(&path.0).unwrap();
+
+        for i in 0..8 {
+            let mut row = sup_row(&format!("term-{i}"));
+            row.started_at = 1_000 + i;
+            store.save_sup_run(row).unwrap();
+            store
+                .sup_finish(
+                    &format!("term-{i}"),
+                    "exited",
+                    Some(0),
+                    None,
+                    false,
+                    "",
+                    "",
+                    2_000 + i,
+                )
+                .unwrap();
+        }
+        let mut pinned = sup_row("pinned-old");
+        pinned.started_at = 100;
+        pinned.keep = true;
+        store.save_sup_run(pinned).unwrap();
+        store
+            .sup_finish("pinned-old", "exited", Some(0), None, false, "", "", 200)
+            .unwrap();
+
+        let mut active = sup_row("active-1");
+        active.state = "running".to_string();
+        active.started_at = 50;
+        store.save_sup_run(active).unwrap();
+
+        let deleted = store.prune_terminal_runs(3).unwrap();
+        assert_eq!(deleted, 5);
+        let remaining: Vec<String> = store
+            .sup_list(None, false)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(remaining.len(), 5);
+        for expected in ["term-7", "term-6", "term-5", "pinned-old", "active-1"] {
+            assert!(
+                remaining.iter().any(|id| id == expected),
+                "expected {expected} to survive prune, got {remaining:?}"
+            );
+        }
     }
 }

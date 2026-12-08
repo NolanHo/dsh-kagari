@@ -101,9 +101,7 @@ fn caller_environment_is_exported_before_exec() {
         &environment,
     );
     let export = script.find("TOKEN=").expect("export line");
-    let exec = script
-        .find("printf 'exec \"%s/cmd\"%s\\n'")
-        .expect("exec line");
+    let exec = script.find("exec \"$dir/cmd\"").expect("exec line");
     assert!(export < exec, "caller environment must precede exec");
     assert!(
         !script.contains("exec TOKEN="),
@@ -142,9 +140,11 @@ fn arguments_are_shell_quoted_into_the_launch_line() {
         &Default::default(),
     );
     // Argument fidelity is proven end-to-end by `live_arguments_reach_the_command`;
-    // the builder must route the quoted suffix through the launch file.
-    assert!(script.contains("printf 'exec \"%s/cmd\"%s\\n' \"$dir\" "));
+    // the builder must route the quoted suffix through the launch file without
+    // interpolating `$dir` into generated shell code.
+    assert!(script.contains("'exec \"$dir/cmd\" '\\''a b'\\'' '\\''it'\\''\\'\\'''\\''s'\\'''"));
     assert!(script.contains("'#!/bin/sh' > \"$dir/launch\""));
+    assert!(!script.contains("exec /bin/sh -c \"$line\""));
 }
 
 #[test]
@@ -376,4 +376,94 @@ fn live_kill_settles_with_a_signal() {
             .is_some_and(|rc| rc.starts_with("signal:")),
         "kill did not yield a signal fact: {terminal:?}"
     );
+}
+
+#[test]
+fn live_root_with_shell_metacharacters_does_not_inject_commands() {
+    let scratch = Scratch::new("inject");
+    if scratch.version().is_none() {
+        eprintln!("skipping: tmux is not installed");
+        return;
+    }
+    let sentinel = scratch.root.join("pwned");
+    let tricky_root = scratch.root.join(format!(
+        "r\"$(touch {})`touch {}`'end",
+        sentinel.display(),
+        sentinel.display()
+    ));
+    std::fs::create_dir_all(&tricky_root).unwrap();
+    let version = scratch.version();
+    let quoted_root = tmux::quote(&tricky_root.display().to_string());
+    let prepare = tmux::prepare_script(
+        &quoted_root,
+        &scratch.name,
+        ".",
+        20_000,
+        version,
+        &["arg1".to_string()],
+        &Default::default(),
+    );
+    let out = scratch.shell(&prepare, Some(b"#!/bin/sh\nprintf 'safe:%s\\n' \"$1\"\n"));
+    assert!(
+        out.status.success(),
+        "prepare failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let wait = scratch.shell(
+        &tmux::wait_script(&quoted_root, &scratch.name, 20_000),
+        None,
+    );
+    assert!(
+        wait.status.success(),
+        "wait failed: {}",
+        String::from_utf8_lossy(&wait.stderr)
+    );
+    let terminal = tmux::parse_state(&String::from_utf8_lossy(&wait.stdout)).expect("state");
+    assert_eq!(terminal.rc.as_deref(), Some("0"));
+    let log = scratch.shell(
+        &tmux::read_log_script(&quoted_root, &scratch.name, 64_000),
+        None,
+    );
+    assert!(log.status.success());
+    assert_eq!(String::from_utf8_lossy(&log.stdout), "safe:arg1\n");
+    assert!(
+        !sentinel.exists(),
+        "shell metacharacters in root executed a command"
+    );
+}
+
+#[test]
+fn live_timeout_terminates_child_process_group() {
+    let scratch = Scratch::new("pgrp-timeout");
+    if scratch.version().is_none() {
+        eprintln!("skipping: tmux is not installed");
+        return;
+    }
+    let pid_file = scratch.root.join("grandchild.pid");
+    let script = format!(
+        "#!/bin/sh\nsleep 30 &\necho $! > {}\nwait\n",
+        tmux::quote(&pid_file.display().to_string())
+    );
+    let out = scratch.prepare(&script, 1_000, &[]);
+    assert!(
+        out.status.success(),
+        "prepare failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let terminal = scratch.wait(15_000);
+    assert!(terminal.timed_out, "expected timeout: {terminal:?}");
+    assert_eq!(terminal.rc.as_deref(), Some("124"));
+    let grandchild: i32 = std::fs::read_to_string(&pid_file)
+        .expect("grandchild pid written")
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while unsafe { libc::kill(grandchild, 0) } == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grandchild {grandchild} survived tmux timeout"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }

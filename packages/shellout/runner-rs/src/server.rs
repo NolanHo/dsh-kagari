@@ -13,11 +13,15 @@ use tokio::task::JoinSet;
 
 use crate::protocol::{error_reply, reply, write_frame, Envelope, Frames, HelloRequest};
 use crate::render::{render as render_stream, RenderOptions};
-use crate::store::{Store, SupRunRow};
+use crate::store::{Store, SupRunRow, DEFAULT_SUP_LIST_LIMIT};
 use crate::supclient::{RunRequest, SupService};
 
 /// Protocol revision this runner accepts.
 const SUPPORTED_PROTOCOLS: [&str; 1] = ["2.0"];
+
+/// Minimum negotiated `maxFrameBytes` floor so a tiny client handshake cannot
+/// prevent even error replies from being framed.
+const MIN_MAX_FRAME_BYTES: usize = 64 * 1024;
 
 /// Requests one connection may have executing at once.
 ///
@@ -96,11 +100,19 @@ where
     let permits = Arc::new(Semaphore::new(MAX_INFLIGHT_REQUESTS));
     let mut tasks = JoinSet::new();
 
+    let mut write_error: Option<std::io::Error> = None;
+
     loop {
         let frame = tokio::select! {
             // Reap completed tasks before reading another frame so a long-lived
             // connection does not retain one join handle per request.
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => continue,
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Ok(Err(error)) = result {
+                    write_error = Some(error);
+                    break;
+                }
+                continue;
+            }
             frame = frames.next(max_frame_bytes) => frame,
         };
         let envelope = match frame {
@@ -111,9 +123,15 @@ where
         // `hello` mutates connection state and must finish before anything
         // else on this connection is dispatched.
         if envelope.method == "hello" || boot_id.is_none() {
+            let req_id = envelope.id;
             let reply_value = dispatch(envelope, &config, &mut boot_id, &mut max_frame_bytes).await;
             let mut writer = writer.lock().await;
-            write_frame(&mut *writer, &reply_value, max_frame_bytes).await?;
+            if let Err(error) =
+                write_reply_or_error(&mut *writer, req_id, &reply_value, max_frame_bytes).await
+            {
+                write_error = Some(error);
+                break;
+            }
             continue;
         }
 
@@ -126,19 +144,42 @@ where
         let task_config = config.clone();
         let task_boot = boot_id.clone();
         let task_max = max_frame_bytes;
+        let req_id = envelope.id;
         tasks.spawn(async move {
             let _permit = permit;
             let mut task_boot = task_boot;
             let mut task_max = task_max;
             let reply_value = dispatch(envelope, &task_config, &mut task_boot, &mut task_max).await;
             let mut writer = task_writer.lock().await;
-            let _ = write_frame(&mut *writer, &reply_value, task_max).await;
+            write_reply_or_error(&mut *writer, req_id, &reply_value, task_max).await
         });
     }
 
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
-    Ok(())
+    match write_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Write a reply frame; if the reply exceeds `max_frame_bytes` (`InvalidData`),
+/// fall back to a compact `error_reply` so the client receives a prompt error
+/// instead of hanging forever. Other I/O errors propagate to close the stream.
+async fn write_reply_or_error<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    req_id: u64,
+    reply_value: &Value,
+    max_frame_bytes: usize,
+) -> std::io::Result<()> {
+    match write_frame(writer, reply_value, max_frame_bytes).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            let fallback = error_reply(req_id, "protocol", &error.to_string());
+            write_frame(writer, &fallback, max_frame_bytes).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn dispatch(
@@ -189,30 +230,34 @@ async fn dispatch(
             let cwd = request.cwd.clone();
             let started_at = epoch_millis();
             if let Some(store) = store.as_ref() {
-                let _ = store.save_sup_run(SupRunRow {
-                    owner: String::new(),
-                    job_ref: String::new(),
-                    id: run_id.clone(),
-                    host,
-                    host_json,
-                    carrier: carrier.to_string(),
-                    cmd: command,
-                    cwd,
-                    root,
-                    pid: None,
-                    start_ticks: None,
-                    out_offset: 0,
-                    err_offset: 0,
-                    started_at,
-                    finished_at: None,
-                    state: "starting".to_string(),
-                    exit_code: None,
-                    signal: None,
-                    timed_out: false,
-                    keep: false,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                });
+                log_store_err(
+                    "save_sup_run",
+                    &run_id,
+                    store.save_sup_run(SupRunRow {
+                        owner: String::new(),
+                        job_ref: String::new(),
+                        id: run_id.clone(),
+                        host,
+                        host_json,
+                        carrier: carrier.to_string(),
+                        cmd: command,
+                        cwd,
+                        root,
+                        pid: None,
+                        start_ticks: None,
+                        out_offset: 0,
+                        err_offset: 0,
+                        started_at,
+                        finished_at: None,
+                        state: "starting".to_string(),
+                        exit_code: None,
+                        signal: None,
+                        timed_out: false,
+                        keep: false,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    }),
+                );
             }
             match sup.run(request).await {
                 Ok(mut result) => {
@@ -225,20 +270,28 @@ async fn dispatch(
                         } else {
                             "exited"
                         };
-                        let _ = store.sup_finish(
+                        log_store_err(
+                            "sup_finish",
                             &run_id,
-                            state,
-                            result.exit_code.map(i64::from),
-                            result.signal.as_deref(),
-                            result.timed_out,
-                            &result.stdout,
-                            &result.stderr,
-                            epoch_millis(),
+                            store.sup_finish(
+                                &run_id,
+                                state,
+                                result.exit_code.map(i64::from),
+                                result.signal.as_deref(),
+                                result.timed_out,
+                                &result.stdout,
+                                &result.stderr,
+                                epoch_millis(),
+                            ),
                         );
-                        let _ = store.update_sup_offsets(
+                        log_store_err(
+                            "update_sup_offsets",
                             &run_id,
-                            result.stdout.len() as i64,
-                            result.stderr.len() as i64,
+                            store.update_sup_offsets(
+                                &run_id,
+                                result.stdout.len() as i64,
+                                result.stderr.len() as i64,
+                            ),
                         );
                     }
                     reply(
@@ -249,15 +302,19 @@ async fn dispatch(
                 }
                 Err(failure) => {
                     if let Some(store) = store.as_ref() {
-                        let _ = store.sup_finish(
+                        log_store_err(
+                            "sup_finish",
                             &run_id,
-                            "lost",
-                            None,
-                            None,
-                            false,
-                            "",
-                            &failure.message,
-                            epoch_millis(),
+                            store.sup_finish(
+                                &run_id,
+                                "lost",
+                                None,
+                                None,
+                                false,
+                                "",
+                                &failure.message,
+                                epoch_millis(),
+                            ),
                         );
                     }
                     sup_error_reply(id, failure)
@@ -305,30 +362,34 @@ async fn dispatch(
                 Err(failure) => return sup_error_reply(id, failure),
             };
             if let Some(store) = config.store.clone() {
-                let _ = store.save_sup_run(SupRunRow {
-                    id: run_id.clone(),
-                    host: host_label,
-                    host_json,
-                    carrier: started.carrier.to_string(),
-                    cmd: command,
-                    cwd: None,
-                    root: String::new(),
-                    pid: None,
-                    start_ticks: None,
-                    out_offset: 0,
-                    err_offset: 0,
-                    started_at: epoch_millis(),
-                    finished_at: None,
-                    state: "running".to_string(),
-                    exit_code: None,
-                    signal: None,
-                    timed_out: false,
-                    keep: false,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    owner,
-                    job_ref,
-                });
+                log_store_err(
+                    "save_sup_run",
+                    &run_id,
+                    store.save_sup_run(SupRunRow {
+                        id: run_id.clone(),
+                        host: host_label,
+                        host_json,
+                        carrier: started.carrier.to_string(),
+                        cmd: command,
+                        cwd: None,
+                        root: String::new(),
+                        pid: None,
+                        start_ticks: None,
+                        out_offset: 0,
+                        err_offset: 0,
+                        started_at: epoch_millis(),
+                        finished_at: None,
+                        state: "running".to_string(),
+                        exit_code: None,
+                        signal: None,
+                        timed_out: false,
+                        keep: false,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        owner,
+                        job_ref,
+                    }),
+                );
             }
             reply(
                 id,
@@ -433,55 +494,156 @@ async fn dispatch(
                     Ok(bytes) => bytes,
                     Err(failure) => return sup_error_reply(id, failure),
                 };
-                let listed = sup
-                    .list_all(host.as_ref())
-                    .await
-                    .ok()
-                    .and_then(|jobs| jobs.into_iter().find(|job| job.name == run_id));
-                let mut settled = false;
-                if let Some(job) = listed.as_ref().filter(|job| is_settled(&job.state)) {
-                    let (code, job_signal) = parse_rc(job.rc.as_deref());
-                    exit_code = code;
-                    signal = job_signal.clone();
-                    timed_out = job.timed_out;
-                    let full_out = sup
-                        .read_final(host.as_ref(), run_id, "stdout", DEFAULT_READ_LIMIT as usize)
-                        .await;
-                    let full_err = sup
-                        .read_final(host.as_ref(), run_id, "stderr", DEFAULT_READ_LIMIT as usize)
-                        .await;
-                    let full_out_text = full_out
-                        .as_ref()
-                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                        .unwrap_or_default();
-                    let full_err_text = full_err
-                        .as_ref()
-                        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                        .unwrap_or_default();
-                    let settled_state = settle_state(&job.state, signal.as_deref());
-                    let _ = store.sup_finish(
-                        run_id,
-                        settled_state,
-                        exit_code,
-                        signal.as_deref(),
-                        job.timed_out,
-                        &full_out_text,
-                        &full_err_text,
-                        epoch_millis(),
-                    );
-                    if let Ok(raw) = sup
-                        .read_final_from(
-                            host.as_ref(),
-                            run_id,
-                            stream,
-                            offset,
-                            DEFAULT_READ_LIMIT as usize,
-                        )
-                        .await
-                    {
-                        settled = raw.len() < DEFAULT_READ_LIMIT as usize;
-                        bytes = raw;
+                let mut listed = sup.list_one(host.as_ref(), run_id).await;
+                if let Ok(Some(ref job)) = listed {
+                    if !job.alive && !is_settled(&job.state) && job.rc.is_none() {
+                        // Brief grace in case the child just exited and the
+                        // supervisor is mid-rename on `rc`/`state`.
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        listed = sup.list_one(host.as_ref(), run_id).await;
                     }
+                }
+                let mut settled = false;
+                match listed {
+                    Ok(Some(job)) if is_settled(&job.state) || (!job.alive && job.rc.is_some()) => {
+                        let (code, job_signal) = parse_rc(job.rc.as_deref());
+                        exit_code = code;
+                        signal = job_signal.clone();
+                        timed_out = job.timed_out;
+                        let full_out = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stdout",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await;
+                        let full_err = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stderr",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await;
+                        let full_out_text = full_out
+                            .as_ref()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                            .unwrap_or_default();
+                        let full_err_text = full_err
+                            .as_ref()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                            .unwrap_or_default();
+                        let effective_state = if is_settled(&job.state) {
+                            job.state.as_str()
+                        } else {
+                            "settled"
+                        };
+                        let settled_state = settle_state(effective_state, signal.as_deref());
+                        log_store_err(
+                            "sup_finish",
+                            run_id,
+                            store.sup_finish(
+                                run_id,
+                                settled_state,
+                                exit_code,
+                                signal.as_deref(),
+                                job.timed_out,
+                                &full_out_text,
+                                &full_err_text,
+                                epoch_millis(),
+                            ),
+                        );
+                        sup.forget(run_id);
+                        if let Ok(raw) = sup
+                            .read_final_from(
+                                host.as_ref(),
+                                run_id,
+                                stream,
+                                offset,
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await
+                        {
+                            settled = raw.len() < DEFAULT_READ_LIMIT as usize;
+                            bytes = raw;
+                        }
+                    }
+                    Ok(Some(job)) if !job.alive => {
+                        let full_out = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stdout",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await;
+                        let full_err = sup
+                            .read_final(
+                                host.as_ref(),
+                                run_id,
+                                "stderr",
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await;
+                        let full_out_text = full_out
+                            .as_ref()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                            .unwrap_or_default();
+                        let full_err_text = full_err
+                            .as_ref()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                            .unwrap_or_default();
+                        log_store_err(
+                            "sup_finish",
+                            run_id,
+                            store.sup_finish(
+                                run_id,
+                                "lost",
+                                None,
+                                None,
+                                job.timed_out,
+                                &full_out_text,
+                                &full_err_text,
+                                epoch_millis(),
+                            ),
+                        );
+                        sup.forget(run_id);
+                        if let Ok(raw) = sup
+                            .read_final_from(
+                                host.as_ref(),
+                                run_id,
+                                stream,
+                                offset,
+                                DEFAULT_READ_LIMIT as usize,
+                            )
+                            .await
+                        {
+                            settled = raw.len() < DEFAULT_READ_LIMIT as usize;
+                            bytes = raw;
+                        } else {
+                            settled = true;
+                        }
+                    }
+                    Ok(None) => {
+                        log_store_err(
+                            "sup_finish",
+                            run_id,
+                            store.sup_finish(
+                                run_id,
+                                "lost",
+                                None,
+                                None,
+                                false,
+                                "",
+                                "the job directory is missing",
+                                epoch_millis(),
+                            ),
+                        );
+                        sup.forget(run_id);
+                        settled = true;
+                    }
+                    Ok(Some(_)) | Err(_) => {}
                 }
                 (bytes, settled)
             };
@@ -490,7 +652,11 @@ async fn dispatch(
                 "stdout" => (next_offset, row.err_offset.max(0) as u64),
                 _ => (row.out_offset.max(0) as u64, next_offset),
             };
-            let _ = store.update_sup_offsets(run_id, out as i64, err as i64);
+            log_store_err(
+                "update_sup_offsets",
+                run_id,
+                store.update_sup_offsets(run_id, out as i64, err as i64),
+            );
             // A complete first page can be rendered with the same pure renderer
             // `supRun` uses; larger pages stay raw so the reader can page them.
             let text = if settled {
@@ -621,7 +787,13 @@ async fn dispatch(
                 .and_then(Value::as_str)
                 .map(|value| value == "running")
                 .unwrap_or(false);
-            match store.sup_list(owner, live_only) {
+            let limit = envelope
+                .payload
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|value| (value as usize).clamp(1, DEFAULT_SUP_LIST_LIMIT))
+                .unwrap_or(DEFAULT_SUP_LIST_LIMIT);
+            match store.sup_list_limited(owner, live_only, limit) {
                 Ok(rows) => reply(
                     id,
                     "supList",
@@ -670,7 +842,30 @@ async fn dispatch(
                 return error_reply(id, "sup", "bad supKill: runId is required");
             }
             match sup.kill(run_id).await {
-                Ok(killed) => reply(id, "supKill", json!({ "killed": killed })),
+                Ok(true) => reply(id, "supKill", json!({ "killed": true })),
+                Ok(false) => {
+                    let row = match config.store.as_ref() {
+                        Some(store) => match store.sup_get(run_id) {
+                            Ok(row) => row,
+                            Err(error) => return error_reply(id, "store", &error),
+                        },
+                        None => None,
+                    };
+                    let Some(row) = row else {
+                        return reply(id, "supKill", json!({ "killed": false }));
+                    };
+                    if matches!(row.state.as_str(), "exited" | "killed" | "lost") {
+                        return reply(id, "supKill", json!({ "killed": false }));
+                    }
+                    let host = match host_from_row(&row) {
+                        Ok(host) => host,
+                        Err(error) => return error_reply(id, "sup", &error),
+                    };
+                    match sup.kill_target(host.as_ref(), run_id, &row.carrier).await {
+                        Ok(()) => reply(id, "supKill", json!({ "killed": true })),
+                        Err(failure) => sup_error_reply(id, failure),
+                    }
+                }
                 Err(failure) => sup_error_reply(id, failure),
             }
         }
@@ -691,7 +886,8 @@ async fn dispatch(
                 );
             }
             if let Some(host_max) = request.max_frame_bytes {
-                *max_frame_bytes = (*max_frame_bytes).min(host_max);
+                let floor = MIN_MAX_FRAME_BYTES.min(config.max_frame_bytes);
+                *max_frame_bytes = host_max.clamp(floor, config.max_frame_bytes);
             }
             *boot_id = Some(request.boot_id.clone());
             reply(
@@ -812,6 +1008,12 @@ fn slice_bytes(bytes: &[u8], offset: u64, limit: usize) -> Vec<u8> {
     let start = (offset as usize).min(bytes.len());
     let end = start.saturating_add(limit).min(bytes.len());
     bytes[start..end].to_vec()
+}
+
+fn log_store_err(op: &str, run_id: &str, result: Result<(), String>) {
+    if let Err(error) = result {
+        eprintln!("shellout store: {op}({run_id}) failed: {error}");
+    }
 }
 
 fn sup_error_reply(id: u64, failure: crate::supclient::Failure) -> Value {
@@ -984,5 +1186,253 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("unknown runId"));
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-server-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake_sup_artifact(dir: &Path, script: &str) -> std::path::PathBuf {
+        let path = dir.join("fake-sup");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn hello_clamps_max_frame_bytes_to_safe_floor() {
+        let mut cfg = config();
+        cfg.max_frame_bytes = 8 * 1024 * 1024;
+        let mut boot = None;
+        let mut cap = cfg.max_frame_bytes;
+        let response = dispatch(
+            request(
+                "req",
+                "hello",
+                json!({"protocol": "2.0", "bootId": "b1", "maxFrameBytes": 128}),
+            ),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(response["kind"], "res");
+        assert_eq!(cap, MIN_MAX_FRAME_BYTES);
+        assert_eq!(response["payload"]["maxFrameBytes"], MIN_MAX_FRAME_BYTES);
+    }
+
+    #[tokio::test]
+    async fn handle_stream_sends_error_reply_on_oversized_response_frame() {
+        let store = temp_store("oversize");
+        for i in 0..20 {
+            store
+                .save_sup_run(crate::store::SupRunRow {
+                    id: format!("run-very-long-identifier-{i:04}"),
+                    host: "local".into(),
+                    host_json: String::new(),
+                    carrier: "sup".into(),
+                    cmd: "echo hello world with plenty of payload bytes".into(),
+                    cwd: Some("/tmp/some/directory".into()),
+                    root: "/tmp".into(),
+                    pid: Some(i),
+                    start_ticks: None,
+                    out_offset: 0,
+                    err_offset: 0,
+                    started_at: 1_000 + i,
+                    finished_at: None,
+                    state: "running".into(),
+                    exit_code: None,
+                    signal: None,
+                    timed_out: false,
+                    keep: false,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    owner: "owner-1".into(),
+                    job_ref: String::new(),
+                })
+                .unwrap();
+        }
+        let mut cfg = config();
+        cfg.max_frame_bytes = 512;
+        cfg.store = Some(store);
+
+        let (mut client, server) = tokio::io::duplex(16 * 1024);
+        let (server_read, server_write) = tokio::io::split(server);
+        let server_task =
+            tokio::spawn(async move { handle_stream(server_read, server_write, cfg).await });
+
+        write_frame(
+            &mut client,
+            &json!({"id": 1, "kind": "req", "method": "hello", "payload": {"protocol": "2.0", "bootId": "b1"}}),
+            512,
+        )
+        .await
+        .unwrap();
+        let (mut client_read, mut client_write) = tokio::io::split(client);
+        let mut frames = Frames::new(&mut client_read);
+        let hello = frames.next(512).await.unwrap().unwrap();
+        assert_eq!(hello.kind, "res");
+
+        write_frame(
+            &mut client_write,
+            &json!({"id": 2, "kind": "req", "method": "supList", "payload": {}}),
+            512,
+        )
+        .await
+        .unwrap();
+        let reply_frame = tokio::time::timeout(std::time::Duration::from_secs(2), frames.next(512))
+            .await
+            .expect("oversized reply must fall back to compact error instead of hanging")
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply_frame.id, 2);
+        assert_eq!(reply_frame.kind, "err");
+        assert_eq!(reply_frame.payload["code"], "protocol");
+
+        drop(client_write);
+        drop(client_read);
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn sup_kill_falls_back_to_store_for_adopted_runs_after_restart() {
+        let dir = temp_dir("kill-fallback");
+        let log_path = dir.join("sup.log");
+        let artifact = fake_sup_artifact(
+            &dir,
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\nif [ \"$1\" = list ]; then echo '#fmt\t2'; exit 0; fi\nif [ \"$1\" = kill ]; then echo killed; exit 0; fi\nexit 0\n",
+                log_path.display()
+            ),
+        );
+        let store = temp_store("kill-fallback");
+        store
+            .save_sup_run(crate::store::SupRunRow {
+                id: "adopted-run-1".into(),
+                host: "local".into(),
+                host_json: String::new(),
+                carrier: "sup".into(),
+                cmd: "sleep 30".into(),
+                cwd: None,
+                root: dir.display().to_string(),
+                pid: Some(12345),
+                start_ticks: None,
+                out_offset: 0,
+                err_offset: 0,
+                started_at: 1_000,
+                finished_at: None,
+                state: "running".into(),
+                exit_code: None,
+                signal: None,
+                timed_out: false,
+                keep: false,
+                stdout: String::new(),
+                stderr: String::new(),
+                owner: "session-a".into(),
+                job_ref: String::new(),
+            })
+            .unwrap();
+
+        // Fresh SupService has an empty in-memory `runs` map (post-restart).
+        let sup = Arc::new(SupService::new(dir.join("root"), artifact, 30_000, 64_000));
+        let mut cfg = config();
+        cfg.sup = Some(sup);
+        cfg.store = Some(store);
+        let mut boot = Some("b1".into());
+        let mut cap = 65_536;
+
+        let response = dispatch(
+            request("req", "supKill", json!({"runId": "adopted-run-1"})),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(response["kind"], "res");
+        assert_eq!(response["payload"]["killed"], true);
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(
+            log.lines().any(|line| line == "kill adopted-run-1"),
+            "expected kill invocation in log, got:\n{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sup_read_queries_single_job_and_settles_dead_unsettled_job_as_lost() {
+        let dir = temp_dir("read-lost");
+        let log_path = dir.join("sup.log");
+        let artifact = fake_sup_artifact(
+            &dir,
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$1\" in\n  list)\n    if [ \"$#\" -eq 1 ]; then echo '#fmt\t2'; else printf '%s\trunning\t-\t0\t0\t99999\t0\t0\t1\\n' \"$2\"; fi\n    exit 0\n    ;;\n  read)\n    exit 10\n    ;;\nesac\nexit 0\n",
+                log_path.display()
+            ),
+        );
+        let store = temp_store("read-lost");
+        store
+            .save_sup_run(crate::store::SupRunRow {
+                id: "dead-run-1".into(),
+                host: "local".into(),
+                host_json: String::new(),
+                carrier: "sup".into(),
+                cmd: "sleep 30".into(),
+                cwd: None,
+                root: dir.display().to_string(),
+                pid: Some(99999),
+                start_ticks: None,
+                out_offset: 0,
+                err_offset: 0,
+                started_at: 1_000,
+                finished_at: None,
+                state: "running".into(),
+                exit_code: None,
+                signal: None,
+                timed_out: false,
+                keep: false,
+                stdout: String::new(),
+                stderr: String::new(),
+                owner: "session-a".into(),
+                job_ref: String::new(),
+            })
+            .unwrap();
+
+        let sup = Arc::new(SupService::new(dir.join("root"), artifact, 30_000, 64_000));
+        let mut cfg = config();
+        cfg.sup = Some(sup);
+        cfg.store = Some(Arc::clone(&store));
+        let mut boot = Some("b1".into());
+        let mut cap = 65_536;
+
+        let response = dispatch(
+            request(
+                "req",
+                "supRead",
+                json!({"runId": "dead-run-1", "stream": "stdout", "offset": 0, "maxMs": 0}),
+            ),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(response["kind"], "res");
+        assert_eq!(response["payload"]["settled"], true);
+        let row = store.sup_get("dead-run-1").unwrap().unwrap();
+        assert_eq!(row.state, "lost");
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(
+            log.lines().any(|line| line == "list dead-run-1"),
+            "expected single-job `list dead-run-1` invocation, got:\n{log}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

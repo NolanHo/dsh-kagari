@@ -810,3 +810,126 @@ fn write_rejects_a_run_without_a_terminal() {
         "stderr was {stderr:?}"
     );
 }
+
+#[test]
+fn job_directories_and_cmd_have_0700_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("perms");
+    let out = scratch.start("perm1", b"#!/bin/sh\nexit 0\n", 5_000, &[]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(scratch.wait_rc("perm1", Duration::from_secs(5)), "0");
+
+    let jobs_mode = fs::metadata(scratch.root.join("jobs"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let jobdir_mode = fs::metadata(scratch.job("perm1"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    let cmd_mode = fs::metadata(scratch.job("perm1").join("cmd"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(jobs_mode, 0o700);
+    assert_eq!(jobdir_mode, 0o700);
+    assert_eq!(cmd_mode, 0o700);
+}
+
+#[test]
+fn pty_write_control_fails_promptly_after_job_exits() {
+    let scratch = Scratch::new("pty-dead-write");
+    let mut command = scratch.base();
+    command
+        .args(["start", "--pty", "pty-done"])
+        .arg(&scratch.root)
+        .arg("5000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"#!/bin/sh\necho bye\nexit 0\n")
+        .unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+    scratch.wait_settled("pty-done", Duration::from_secs(5));
+
+    // Wait briefly for the supervisor to finish closing control_read and exit.
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    let mut write = scratch.base();
+    write
+        .args(["write", "pty-done"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut handle = write.spawn().unwrap();
+    let _ = handle.stdin.take().unwrap().write_all(b"late\n");
+    let out = handle.wait_with_output().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "write_control blocked on dead FIFO for {:?}",
+        started.elapsed()
+    );
+    assert!(!out.status.success(), "write must fail on a settled job");
+    assert!(
+        stderr(&out).contains("job is no longer running"),
+        "unexpected stderr: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn pty_settles_promptly_when_grandchild_holds_slave_fd() {
+    let scratch = Scratch::new("pty-grandchild");
+    let pid_file = scratch.root.join("holder.pid");
+    // Spawn a grandchild that ignores SIGTERM and holds the PTY slave open,
+    // while the direct child exits immediately. The bounded post-exit drain
+    // must still write rc=0 and state=settled promptly.
+    let script = format!(
+        "#!/bin/sh\n(trap '' TERM; echo $$ > {}; sleep 30) &\nfor i in 1 2 3 4 5 6 7 8 9 10; do [ -f {} ] && break; sleep 0.02; done\necho done-parent\nexit 0\n",
+        pid_file.display(),
+        pid_file.display()
+    );
+    let mut command = scratch.base();
+    command
+        .args(["start", "--pty", "pty-gc"])
+        .arg(&scratch.root)
+        .arg("10000")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+
+    let started = Instant::now();
+    assert_eq!(scratch.wait_rc("pty-gc", Duration::from_secs(3)), "0");
+    let fields = scratch.wait_settled("pty-gc", Duration::from_secs(3));
+    assert_eq!(fields[1], "settled");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "pty settle stalled for {:?}",
+        started.elapsed()
+    );
+    // Clean up the test's stubborn grandchild.
+    if let Ok(text) = fs::read_to_string(&pid_file) {
+        if let Ok(pid) = text.trim().parse::<i32>() {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}

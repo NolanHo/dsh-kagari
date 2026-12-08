@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
-import { resolvePromptParts } from "../attachments.ts";
+import { resolvePromptParts, stagedAttachmentPath } from "../attachments.ts";
 import { AgentPortError } from "../error.ts";
 import { EventQueue } from "../event-queue.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
@@ -464,17 +464,24 @@ async function ompPromptInput(parts: readonly ResolvedPromptPart[]): Promise<Omp
   const texts: string[] = [];
   const images: { type: "image"; data: string; mimeType: string }[] = [];
   let tempDir: string | undefined;
-  for (const part of parts) {
-    if (part.type === "text") {
-      texts.push(part.text);
-    } else if (part.type === "image") {
-      images.push({ type: "image", data: part.data, mimeType: part.mediaType });
-    } else {
-      tempDir ??= await mkdtemp(join(tmpdir(), "agentport-omp-"));
-      const path = join(tempDir, part.name);
-      await writeFile(path, part.data);
-      texts.push(`[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`);
+  try {
+    let stagedIndex = 0;
+    for (const part of parts) {
+      if (part.type === "text") {
+        texts.push(part.text);
+      } else if (part.type === "image") {
+        images.push({ type: "image", data: part.data, mimeType: part.mediaType });
+      } else {
+        tempDir ??= await mkdtemp(join(tmpdir(), "agentport-omp-"));
+        const path = stagedAttachmentPath(tempDir, stagedIndex++, part.name);
+        await writeFile(path, part.data);
+        texts.push(`[attached file: ${part.name} (${part.bytes} bytes)]\n${path}`);
+      }
     }
+  } catch (error) {
+    if (tempDir !== undefined)
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
   return {
     message: texts.join("\n"),

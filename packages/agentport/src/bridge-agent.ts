@@ -545,7 +545,19 @@ export class BridgeAgent implements Agent {
       progress.phaseStartedAt = at;
     };
 
-    const watchdog = armTurnWatchdog(this.#turnWatchdogMs);
+    const promptController = new AbortController();
+    const forwardAbort = (): void => {
+      promptController.abort(controller.signal.reason);
+    };
+    if (controller.signal.aborted) {
+      forwardAbort();
+    } else {
+      controller.signal.addEventListener("abort", forwardAbort, { once: true });
+    }
+    const watchdog = armTurnWatchdog(this.#turnWatchdogMs, () => {
+      promptController.abort(TURN_WATCHDOG_EXPIRED);
+      void this.#adapter.cancel(this.#remote).catch(() => undefined);
+    });
     this.#turnWatchdog = watchdog;
 
     try {
@@ -556,7 +568,7 @@ export class BridgeAgent implements Agent {
         this.#adapter.prompt(
           this.#remote,
           messages.flatMap((message) => [...message.content]),
-          controller.signal,
+          promptController.signal,
           this.#runtime,
         ),
         watchdog,
@@ -695,14 +707,19 @@ export class BridgeAgent implements Agent {
       if (watchdog.fired) failure = turnWatchdogFailure(this.#adapter.id, this.#turnWatchdogMs);
     } catch (error) {
       thrown = error;
-      // Keep fields already recorded from a terminal `turn_end` (status,
-      // product error details); the rejection only supplies the scalar error.
-      failure = {
-        ...failure,
-        message: error instanceof Error ? error.message : String(error),
-        code: controller.signal.aborted ? "ABORTED" : failureCode(error),
-      };
+      if (watchdog.fired && !controller.signal.aborted) {
+        failure = turnWatchdogFailure(this.#adapter.id, this.#turnWatchdogMs);
+      } else {
+        // Keep fields already recorded from a terminal `turn_end` (status,
+        // product error details); the rejection only supplies the scalar error.
+        failure = {
+          ...failure,
+          message: error instanceof Error ? error.message : String(error),
+          code: controller.signal.aborted ? "ABORTED" : failureCode(error),
+        };
+      }
     } finally {
+      controller.signal.removeEventListener("abort", forwardAbort);
       watchdog.disarm();
       if (this.#turnWatchdog === watchdog) this.#turnWatchdog = undefined;
       if (this.#liveProgress === progress) this.#liveProgress = undefined;
@@ -895,7 +912,7 @@ function failureCode(error: unknown): string {
  * settles and {@link watchdogIterator} waits on the adapter alone.
  * @param deadlineMs - silence the turn tolerates before it ends itself.
  */
-function armTurnWatchdog(deadlineMs: number): TurnWatchdog {
+function armTurnWatchdog(deadlineMs: number, onExpire?: () => void): TurnWatchdog {
   const expiry = Promise.withResolvers<typeof TURN_WATCHDOG_EXPIRED>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -905,6 +922,7 @@ function armTurnWatchdog(deadlineMs: number): TurnWatchdog {
     if (timer !== undefined) clearTimeout(timer);
     timer = setTimeout(() => {
       fired = true;
+      onExpire?.();
       expiry.resolve(TURN_WATCHDOG_EXPIRED);
     }, deadlineMs);
     // A pending deadline on an otherwise idle agent must not hold the host open.

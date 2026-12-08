@@ -273,6 +273,7 @@ impl SupService {
             // The tmux carrier has no artifact and no job directory.
             self.ensure(host.as_ref()).await?;
         }
+        let redacted_host = host.as_ref().map(redact_host_env);
         {
             let mut runs = self
                 .runs
@@ -281,7 +282,7 @@ impl SupService {
             runs.insert(
                 name.clone(),
                 RunTarget {
-                    host: host.clone(),
+                    host: redacted_host.clone(),
                     name: name.clone(),
                     carrier,
                 },
@@ -352,7 +353,7 @@ impl SupService {
             return Err(error);
         }
         Ok(Begun {
-            host,
+            host: redacted_host,
             name,
             carrier,
             timeout_ms,
@@ -429,22 +430,49 @@ impl SupService {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout);
-        let mut jobs = Vec::new();
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() != 9 {
-                continue;
-            }
-            jobs.push(ListedJob {
-                name: fields[0].to_string(),
-                state: fields[1].to_string(),
-                rc: (fields[2] != "-").then(|| fields[2].to_string()),
-                timed_out: fields[3] == "1",
-                alive: fields[4] == "1",
-                pid: fields[5].parse().ok(),
-            });
-        }
+        let jobs = text
+            .lines()
+            .filter(|line| !line.is_empty())
+            .filter_map(parse_listed_job)
+            .collect();
         Ok(jobs)
+    }
+
+    /// Inspect a single job under one target root via `sup list <name>`.
+    ///
+    /// Returns `Ok(None)` when the job directory does not exist (exit code 2).
+    pub async fn list_one(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+    ) -> Result<Option<ListedJob>, Failure> {
+        validate_name(name).map_err(|error| Failure::new("read", error))?;
+        self.ensure(host).await?;
+        let output = self
+            .invoke(host, &["list", name], None, CONTROL_TIMEOUT)
+            .await?;
+        if output.status.code() == Some(2) {
+            return Ok(None);
+        }
+        if !output.status.success() {
+            return Err(Failure::new(
+                "read",
+                stderr_text(&output.stderr).unwrap_or_else(|| "cannot inspect job".into()),
+            ));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(text
+            .lines()
+            .filter(|line| !line.is_empty())
+            .filter_map(parse_listed_job)
+            .find(|job| job.name == name))
+    }
+
+    /// Drop a run from the in-memory live target table once settled or killed.
+    pub fn forget(&self, id: &str) {
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.remove(id);
+        }
     }
 
     /// Read one stream from an offset, optionally waiting for bytes.
@@ -462,6 +490,7 @@ impl SupService {
         limit: usize,
         wait_ms: u64,
     ) -> Result<Vec<u8>, Failure> {
+        self.ensure(host).await?;
         let limit = limit.max(1).to_string();
         let wait = wait_ms.to_string();
         // The target may legitimately hold this request for `wait_ms`; give the
@@ -517,6 +546,7 @@ impl SupService {
         offset: u64,
         cap: usize,
     ) -> Result<Vec<u8>, Failure> {
+        self.ensure(host).await?;
         let limit = cap.max(1).to_string();
         let output = self
             .invoke(
@@ -542,23 +572,38 @@ impl SupService {
     /// @returns whether a kill request was issued.
     pub async fn kill(&self, id: &str) -> Result<bool, Failure> {
         let target = {
-            let runs = self
+            let mut runs = self
                 .runs
                 .lock()
                 .map_err(|error| Failure::new("kill", error.to_string()))?;
-            runs.get(id)
-                .map(|target| (target.host.clone(), target.name.clone(), target.carrier))
+            runs.remove(id)
         };
-        let Some((host, name, carrier)) = target else {
+        let Some(target) = target else {
             return Ok(false);
         };
+        self.kill_target(target.host.as_ref(), &target.name, target.carrier)
+            .await?;
+        Ok(true)
+    }
+
+    /// Terminate an explicitly addressed target (used both by live runs and for
+    /// restart-adopted runs recovered from the durable store).
+    pub async fn kill_target(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+        carrier: &str,
+    ) -> Result<(), Failure> {
+        validate_name(name).map_err(|error| Failure::new("kill", error))?;
         if carrier == "tmux" {
-            self.kill_tmux(host.as_ref(), &name).await?;
+            self.kill_tmux(host, name).await?;
         } else {
-            self.invoke(host.as_ref(), &["kill", &name], None, CONTROL_TIMEOUT)
+            self.ensure(host).await?;
+            self.invoke(host, &["kill", name], None, CONTROL_TIMEOUT)
                 .await?;
         }
-        Ok(true)
+        self.forget(name);
+        Ok(())
     }
 
     /// Push bytes into a pty run's control channel.
@@ -1249,9 +1294,33 @@ fn valid_environment_key(key: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+fn redact_host_env(host: &Host) -> Host {
+    let mut copy = host.clone();
+    copy.env = None;
+    copy
+}
+
+fn parse_listed_job(line: &str) -> Option<ListedJob> {
+    let fields: Vec<&str> = line.split('\t').collect();
+    if fields.len() != 9 {
+        return None;
+    }
+    Some(ListedJob {
+        name: fields[0].to_string(),
+        state: fields[1].to_string(),
+        rc: (fields[2] != "-").then(|| fields[2].to_string()),
+        timed_out: fields[3] == "1",
+        alive: fields[4] == "1",
+        pid: fields[5].parse().ok(),
+    })
+}
+
 fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 64 {
         return Err("invalid run id length".into());
+    }
+    if name == "." || name == ".." {
+        return Err("dot components are not allowed".into());
     }
     if name
         .chars()
@@ -1437,6 +1506,8 @@ mod tests {
         assert!(validate_name("0190f3a2-7c41").is_ok());
         assert!(validate_name("my test").is_err());
         assert!(validate_name("../x").is_err());
+        assert!(validate_name(".").is_err());
+        assert!(validate_name("..").is_err());
         assert!(validate_name("").is_err());
         assert!(validate_name(&"x".repeat(65)).is_err());
     }
@@ -1634,5 +1705,40 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn host_env_is_redacted_and_forget_clears_live_run_entry() {
+        let mut env = BTreeMap::new();
+        env.insert("API_SECRET".into(), "super-secret".into());
+        let host = Host {
+            target: "prod".into(),
+            ssh: Some(vec!["ssh".into()]),
+            root: Some("/srv/sup".into()),
+            cwd: Some("/srv/app".into()),
+            env: Some(env),
+        };
+        let redacted = redact_host_env(&host);
+        assert!(redacted.env.is_none());
+        assert_eq!(redacted.target, "prod");
+        assert_eq!(redacted.root.as_deref(), Some("/srv/sup"));
+
+        let service = SupService::new(
+            PathBuf::from("/tmp/sup-root"),
+            PathBuf::from("/tmp/sup-bin"),
+            30_000,
+            64_000,
+        );
+        service.runs.lock().unwrap().insert(
+            "run-1".into(),
+            RunTarget {
+                host: Some(redacted),
+                name: "run-1".into(),
+                carrier: "sup",
+            },
+        );
+        assert!(service.runs.lock().unwrap().contains_key("run-1"));
+        service.forget("run-1");
+        assert!(!service.runs.lock().unwrap().contains_key("run-1"));
     }
 }
