@@ -56,6 +56,7 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  const stopController = new AbortController();
 
   const closeConnection = (): void => {
     connection?.kill?.close();
@@ -70,8 +71,13 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
    * @returns true when the control plane answered.
    */
   const connectOnce = async (): Promise<boolean> => {
-    const sup = await connectWithRetry(resolved);
+    if (stopped) return false;
+    const sup = await connectWithRetry(resolved, stopController.signal);
     if (sup === undefined) return false;
+    if (stopped) {
+      sup.close();
+      return false;
+    }
     // A kill request must not share the connection whose supRun is blocked
     // waiting for the command. Keep a second local service connection for
     // cancellation only.
@@ -131,6 +137,7 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
   ctx.effect(
     () => () => {
       stopped = true;
+      stopController.abort();
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       closeConnection();
     },
@@ -176,7 +183,7 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     });
   }
 
-  if (!(await connectOnce())) {
+  if (!(await connectOnce()) && !stopped) {
     ctx.logger?.warn?.(
       `shellout: ${described(resolved)} did not answer within ${String(resolved.connectRetryMs)} ms; ` +
         (exposesTool
@@ -192,18 +199,38 @@ function described(config: { transport: { path?: string } }): string {
   return `runner socket ${String(config.transport.path)}`;
 }
 
+/** Wait for `ms` or return early when `signal` aborts. */
+function waitRetryDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
- * Try to connect until the configured deadline.
+ * Try to connect until the configured deadline or plugin disposal.
  * @param config - resolved plugin configuration.
- * @returns the connected client, or undefined when the deadline passed.
+ * @param signal - abort signal fired when the plugin is disposed.
+ * @returns the connected client, or undefined when stopped or the deadline passed.
  */
 async function connectWithRetry(
   config: ResolvedShelloutConfig,
+  signal: AbortSignal,
 ): Promise<ShelloutClient | undefined> {
   const deadline = Date.now() + config.connectRetryMs;
   for (;;) {
+    if (signal.aborted) return undefined;
     try {
-      return await ShelloutClient.connect({
+      const client = await ShelloutClient.connect({
         transport: config.transport,
         socketPath: config.socketPath,
         bootId: randomUUID(),
@@ -212,11 +239,14 @@ async function connectWithRetry(
         heartbeatMs: config.heartbeatMs,
         reconnectDelayMs: config.reconnectDelayMs,
       });
+      if (signal.aborted) {
+        client.close();
+        return undefined;
+      }
+      return client;
     } catch {
-      if (Date.now() >= deadline) return undefined;
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 250);
-      });
+      if (signal.aborted || Date.now() >= deadline) return undefined;
+      await waitRetryDelay(250, signal);
     }
   }
 }

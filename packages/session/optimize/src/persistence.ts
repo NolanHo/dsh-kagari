@@ -19,6 +19,7 @@ import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
 import {
   catalogRows,
   debug,
+  disposeState,
   loadIndex,
   persistIndex,
   persistIndexDelta,
@@ -82,15 +83,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     );
     ctx.effect(
       () => () => {
-        const state = stateFor(this.indexKey);
-        try {
-          state.db?.close();
-        } catch {
-          // Closing an already-closed handle is not an error worth surfacing.
-        }
-        state.db = undefined;
-        state.rows = undefined;
-        state.identities = undefined;
+        disposeState(this.indexKey);
       },
       "session-optimize: index handle",
     );
@@ -108,7 +101,11 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
 
   /** @param header - new Session header. @param options - backend create options. */
   async create(header: any, options?: any): Promise<any> {
-    return (await this.innerReady).create(header, options);
+    const handle = await (await this.innerReady).create(header, options);
+    const state = stateFor(this.indexKey);
+    state.catalogCheckedAt = undefined;
+    state.listCheckedAt = undefined;
+    return handle;
   }
 
   /** @param id - Session id. @param access - read or write. @param options - cancellation. */
@@ -148,15 +145,38 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       }
     }
     const snapshot = await (await this.innerReady).stat(id, options);
-    if (snapshot !== undefined && state.rows !== undefined && state.identities !== undefined) {
-      const snapLocation = snapshot.location as { kind?: string; path?: string } | undefined;
-      if (snapLocation?.kind === "jsonl" && typeof snapLocation.path === "string") {
-        try {
-          const info = await fsStat(snapLocation.path);
-          state.rows.set(id, snapshot as Row);
-          state.identities.set(id, { size: info.size, mtime: info.mtimeMs });
-        } catch {
-          // Non-fatal: cache refreshes on the next listing.
+    state.catalogCheckedAt = undefined;
+    state.listCheckedAt = undefined;
+    if (state.rows !== undefined && state.identities !== undefined) {
+      if (snapshot === undefined) {
+        if (state.rows.delete(id) || state.identities.delete(id)) {
+          persistIndexDelta(
+            this.listSettings.indexPath,
+            state,
+            state.rows,
+            state.identities,
+            [],
+            [id],
+          );
+        }
+      } else {
+        const snapLocation = snapshot.location as { kind?: string; path?: string } | undefined;
+        if (snapLocation?.kind === "jsonl" && typeof snapLocation.path === "string") {
+          try {
+            const info = await fsStat(snapLocation.path);
+            state.rows.set(id, snapshot as Row);
+            state.identities.set(id, { size: info.size, mtime: info.mtimeMs });
+            persistIndexDelta(
+              this.listSettings.indexPath,
+              state,
+              state.rows,
+              state.identities,
+              [id],
+              [],
+            );
+          } catch {
+            // Non-fatal: cache refreshes on the next listing.
+          }
         }
       }
     }

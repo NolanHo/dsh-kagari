@@ -303,3 +303,42 @@ test("ephemeral mnemon-* and goal-review children skip shell adoption RPCs", asy
   await h.step({ id: "regular-session-1" });
   assert.equal(service.listCalls(), 1, "regular sessions still run adoption");
 });
+
+test("adopted runs bound stdout/stderr growth and report lossy reads after wrap", async () => {
+  const { MAX_STREAM_BUFFER_CHARS } = await import("../lib/plugins/lib/stream-buffer.js");
+  const registry = jobs();
+  const chunk = "x".repeat(400_000);
+  const marker = "ADOPTED-TAIL";
+  const service = hosts({
+    rows: [row({ id: "run-big", state: "running" })],
+    reads: {
+      "run-big": {
+        stdout: [
+          { stdout: chunk, nextOffset: 400_000, settled: false },
+          { stdout: chunk, nextOffset: 800_000, settled: false },
+          {
+            stdout: `${chunk}${marker}`,
+            nextOffset: 1_200_000 + marker.length,
+            settled: true,
+            exitCode: 0,
+          },
+        ],
+        stderr: [{ settled: true }, { settled: true }, { settled: true }],
+      },
+    },
+  });
+  const h = harness({ service, registry });
+  await h.step({ id: "agent-1" });
+  const spec = registry.started[0];
+  await spec.hooks.done;
+
+  const fromStart = spec.output[0].read(0);
+  assert.equal(fromStart.lossy, true);
+  assert.equal(fromStart.text.length, MAX_STREAM_BUFFER_CHARS);
+  assert.ok(fromStart.text.endsWith(marker));
+  assert.equal(fromStart.nextOffset, 1_200_000 + marker.length);
+
+  const fromEnd = spec.output[0].read(fromStart.nextOffset);
+  assert.equal(fromEnd.lossy, false);
+  assert.equal(fromEnd.text, "");
+});

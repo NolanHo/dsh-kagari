@@ -70,6 +70,23 @@ export function stateFor(key: string): IndexState {
   return state;
 }
 
+/** Close and remove one index bucket from the in-memory registry. */
+export function disposeState(key: string): void {
+  const state = STATES.get(key);
+  if (state === undefined) return;
+  try {
+    state.db?.close();
+  } catch {
+    // Closing an already-closed handle is not an error worth surfacing.
+  }
+  state.db = undefined;
+  state.rows = undefined;
+  state.identities = undefined;
+  state.catalogCheckedAt = undefined;
+  state.listCheckedAt = undefined;
+  STATES.delete(key);
+}
+
 /** @param key - index path bucket. @returns counters for diagnostics and probes. */
 export function statsFor(key: string): {
   listed: number;

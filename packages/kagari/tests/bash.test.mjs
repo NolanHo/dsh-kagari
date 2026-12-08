@@ -483,3 +483,69 @@ test("remote host executes through shelloutHosts with unified foreground and pro
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("remote shellout execution bounds stdout/stderr buffers and preserves the tail", async () => {
+  const { MAX_STREAM_BUFFER_CHARS } = await import("../lib/plugins/lib/stream-buffer.js");
+  const chunkSize = 300_000;
+  const tailMarker = "FINAL-TAIL-MARKER";
+  const hosts = {
+    maxTimeoutMs: 600_000,
+    entryFor: () => ({ cwd: "/srv/app" }),
+    async startOn(host, req) {
+      return { runId: req.runId, host };
+    },
+    async *watchRun() {
+      let offset = 0;
+      for (let i = 0; i < 4; i += 1) {
+        const text = `${String(i).repeat(chunkSize)}`;
+        offset += text.length;
+        yield {
+          stream: "stdout",
+          nextOffset: offset,
+          dataBase64: Buffer.from(text).toString("base64"),
+          settled: false,
+          exitCode: null,
+          signal: null,
+          timedOut: false,
+        };
+      }
+      offset += tailMarker.length;
+      yield {
+        stream: "stdout",
+        nextOffset: offset,
+        dataBase64: Buffer.from(tailMarker).toString("base64"),
+        settled: true,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      };
+      yield {
+        stream: "stderr",
+        nextOffset: 0,
+        dataBase64: "",
+        settled: true,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+      };
+    },
+    async killRun() {
+      return true;
+    },
+  };
+
+  const job = jobs({ wait: async () => ({ status: "completed" }) });
+  const { tool } = harness({ job, services: { shelloutHosts: hosts } });
+  const out = await tool.execute(
+    { host: "gpu-1", command: "yes", description: "noisy remote" },
+    exec(),
+  );
+  assert.equal(out.kind, "foreground");
+  assert.equal(out.stdout.truncated, true);
+  assert.equal(out.stdout.text.length, MAX_STREAM_BUFFER_CHARS);
+  assert.ok(out.stdout.text.endsWith(tailMarker));
+  const streamRead = job.seen.spec.output[0].read(0);
+  assert.equal(streamRead.lossy, true);
+  assert.equal(streamRead.text.length, MAX_STREAM_BUFFER_CHARS);
+  assert.equal(streamRead.nextOffset, chunkSize * 4 + tailMarker.length);
+});

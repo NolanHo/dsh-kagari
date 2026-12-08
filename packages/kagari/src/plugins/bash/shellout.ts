@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 
 import type { KagariContext, ToolExecLike } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
+import { BoundedStreamBuffer } from "../lib/stream-buffer.ts";
 import { type ScriptLanguage, withShebang } from "./interpreters.ts";
 import { readLocalScript, resolveWorkdir } from "./scratch.ts";
 
@@ -284,7 +285,10 @@ export async function executeViaShellout(
     ...(tmux ? { tmux: true } : {}),
   };
 
-  const streams: Record<StreamName, string> = { stdout: "", stderr: "" };
+  const streams: Record<StreamName, BoundedStreamBuffer> = {
+    stdout: new BoundedStreamBuffer(),
+    stderr: new BoundedStreamBuffer(),
+  };
   const decoders: Record<StreamName, TextDecoder> = {
     stdout: new TextDecoder(),
     stderr: new TextDecoder(),
@@ -294,11 +298,8 @@ export async function executeViaShellout(
   let finalFacts: ShelloutStreamPart | undefined;
   const startedAt = Date.now();
 
-  const readJobStream = (from: number, channel: StreamName): JobStreamRead => ({
-    text: streams[channel].slice(from),
-    nextOffset: streams[channel].length,
-    lossy: false,
-  });
+  const readJobStream = (from: number, channel: StreamName): JobStreamRead =>
+    streams[channel].read(from);
 
   const decodeChunk = (stream: StreamName, part: ShelloutStreamPart): string => {
     const raw = Buffer.from(part.dataBase64 ?? "", "base64");
@@ -360,13 +361,13 @@ export async function executeViaShellout(
                 signal: watchAbort.signal,
               })) {
                 if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
-                streams[event.stream] += decodeChunk(event.stream, event);
+                streams[event.stream].append(decodeChunk(event.stream, event));
                 offsets[event.stream] = event.nextOffset;
                 if (event.settled) {
                   settled.add(event.stream);
                   finalFacts ??= event;
                 }
-                const total = streams.stdout.length + streams.stderr.length;
+                const total = streams.stdout.totalChars + streams.stderr.totalChars;
                 job.updateProgress(`running ${elapsed(Date.now() - startedAt)} · ${bytes(total)}`);
                 if (settled.size === 2) break;
               }
@@ -395,7 +396,7 @@ export async function executeViaShellout(
               ];
               for (const [streamName, part] of entries) {
                 if (part === undefined) continue;
-                streams[streamName] += decodeChunk(streamName, part);
+                streams[streamName].append(decodeChunk(streamName, part));
                 offsets[streamName] = part.nextOffset;
                 if (part.settled) {
                   settled.add(streamName);
@@ -503,8 +504,8 @@ export async function executeViaShellout(
     timedOut: finalFacts?.timedOut === true,
     aborted: false,
     timeoutMs: FOREGROUND_BUDGET_MS,
-    stdout: { text: streams.stdout, truncated: false },
-    stderr: { text: streams.stderr, truncated: false },
+    stdout: { text: streams.stdout.text, truncated: streams.stdout.truncated },
+    stderr: { text: streams.stderr.text, truncated: streams.stderr.truncated },
     ...extraMeta,
   };
 }

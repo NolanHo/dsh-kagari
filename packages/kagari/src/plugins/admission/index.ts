@@ -549,6 +549,26 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
     }),
   );
 
+  ctx.effect?.(() => {
+    const offDisposed = eventsCtx.on("agent/disposed", (rawPayload) => {
+      const record =
+        rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
+          ? (rawPayload as { readonly agent?: AgentLike; readonly id?: unknown })
+          : undefined;
+      const disposedId =
+        typeof record?.agent?.id === "string"
+          ? record.agent.id
+          : typeof record?.id === "string"
+            ? record.id
+            : undefined;
+      if (disposedId !== undefined) sawHeldAgent.delete(disposedId);
+    });
+    return () => {
+      offDisposed();
+      sawHeldAgent.clear();
+    };
+  }, "kagari-admission.agent-disposed");
+
   ctx.effect?.(
     () =>
       eventsCtx.on(

@@ -31,6 +31,7 @@ import { errorMessage } from "../lib/errors.ts";
 import { isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { rememberRun } from "../lib/pty-runs.ts";
 import { isReviewChild } from "../lib/review-children.ts";
+import { BoundedStreamBuffer } from "../lib/stream-buffer.ts";
 
 export const name = "kagari-shell-adopt";
 
@@ -168,21 +169,21 @@ function outcome(facts: ShelloutStreamPart): JobRunOutcome {
   return { status: "completed", detail: `exit code: ${facts.exitCode}` };
 }
 
-/** Drain one terminal stream from the controller's durable job bytes. */
-async function readWhole(
+/** Drain one terminal stream from the controller's durable job bytes into a bounded buffer. */
+async function drainTerminalStream(
   hosts: ShelloutHostsServiceLike,
   runId: string,
   stream: StreamName,
-): Promise<{ readonly text: string; readonly facts: ShelloutStreamPart }> {
+  appendPart: (channel: StreamName, part: ShelloutStreamPart) => void,
+): Promise<ShelloutStreamPart> {
   let offset = 0;
-  const chunks: Buffer[] = [];
   let facts: ShelloutStreamPart;
   for (let attempt = 0; attempt < 1000; attempt += 1) {
     facts = await hosts.readRun({ runId, stream, offset, maxMs: 0 });
-    chunks.push(Buffer.from(facts.dataBase64 ?? "", "base64"));
+    appendPart(stream, facts);
     offset = facts.nextOffset;
     if (facts.settled) {
-      return { text: Buffer.concat(chunks).toString("utf8"), facts };
+      return facts;
     }
   }
   throw new Error(`adopted run ${runId} did not settle while reading ${stream}`);
@@ -201,7 +202,10 @@ function adopt(
   row: ShelloutRunRow,
 ): string {
   const jobs = ctx.jobs as unknown as HostJobsServiceLike;
-  const streams: Record<StreamName, string> = { stdout: "", stderr: "" };
+  const streams: Record<StreamName, BoundedStreamBuffer> = {
+    stdout: new BoundedStreamBuffer(),
+    stderr: new BoundedStreamBuffer(),
+  };
   const decoders: Record<StreamName, TextDecoder> = {
     stdout: new TextDecoder(),
     stderr: new TextDecoder(),
@@ -209,15 +213,14 @@ function adopt(
   const readStream = (
     from: number,
     channel: StreamName,
-  ): { readonly text: string; readonly nextOffset: number; readonly lossy: boolean } => ({
-    text: streams[channel].slice(from),
-    nextOffset: streams[channel].length,
-    lossy: false,
-  });
+  ): { readonly text: string; readonly nextOffset: number; readonly lossy: boolean } =>
+    streams[channel].read(from);
   const append = (channel: StreamName, part: ShelloutStreamPart): void => {
     const bytesPart = Buffer.from(part.dataBase64 ?? "", "base64");
-    streams[channel] += decoders[channel].decode(bytesPart, { stream: !part.settled });
-    if (part.settled) streams[channel] += decoders[channel].decode();
+    const decoded =
+      decoders[channel].decode(bytesPart, { stream: !part.settled }) +
+      (part.settled ? decoders[channel].decode() : "");
+    streams[channel].append(decoded);
   };
 
   if (DONE_STATES.has(row.state)) {
@@ -234,16 +237,14 @@ function adopt(
       run: (job) => {
         const done = (async (): Promise<JobRunOutcome> => {
           try {
-            const [out, err] = await Promise.all([
-              readWhole(hosts, row.id, "stdout"),
-              readWhole(hosts, row.id, "stderr"),
+            const [outFacts] = await Promise.all([
+              drainTerminalStream(hosts, row.id, "stdout", append),
+              drainTerminalStream(hosts, row.id, "stderr", append),
             ]);
-            streams.stdout = out.text;
-            streams.stderr = err.text;
             job.updateProgress(
-              `settled ${formatShortDuration(Date.now() - startedAt)} · ${bytes(streams.stdout.length)}`,
+              `settled ${formatShortDuration(Date.now() - startedAt)} · ${bytes(streams.stdout.totalChars)}`,
             );
-            return outcome(out.facts);
+            return outcome(outFacts);
           } catch (error) {
             return {
               status: "failed",
@@ -305,7 +306,7 @@ function adopt(
           settledOut ||= out.settled;
           settledErr ||= err.settled;
           job.updateProgress(
-            `adopted, running ${formatShortDuration(Date.now() - startedAt)} · ${bytes(streams.stdout.length + streams.stderr.length)}`,
+            `adopted, running ${formatShortDuration(Date.now() - startedAt)} · ${bytes(streams.stdout.totalChars + streams.stderr.totalChars)}`,
           );
           if (settledOut && settledErr) {
             return outcome(out.settled ? out : err);

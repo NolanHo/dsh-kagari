@@ -41,7 +41,6 @@ export interface AgentPortRuntimeSnapshot {
 
 /** Rendered prompt channels persisted with a child. */
 export interface AgentPortPromptSnapshot {
-  readonly system?: string;
   readonly appendSystem?: string;
   readonly user: readonly ContentBlock[];
 }

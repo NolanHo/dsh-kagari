@@ -89,7 +89,7 @@ describe("resolveHarness", () => {
     permission: "reject",
     providers: {},
     harnesses: {
-      reviewer: { adapter: "omp", systemPrompt: "review" },
+      reviewer: { adapter: "omp", appendSystemPrompt: "review" },
       coder: { adapter: "codex" },
     },
   };
@@ -101,7 +101,7 @@ describe("resolveHarness", () => {
   it("resolves a harness that targets the running adapter", () => {
     expect(resolveHarness("reviewer", "omp", config)).toEqual({
       adapter: "omp",
-      systemPrompt: "review",
+      appendSystemPrompt: "review",
     });
   });
 

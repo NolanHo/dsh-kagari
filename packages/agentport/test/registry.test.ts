@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -42,6 +42,47 @@ describe("AgentPortRegistry", () => {
     };
     expect(raw.version).toBe(1);
     expect(Object.keys(raw.children)).toEqual(["child-1"]);
+  });
+
+  it("warns and backs up corrupt JSON or invalid schema instead of silently wiping sessions.json", async () => {
+    for (const [label, body] of [
+      ["malformed JSON", "{not valid json"],
+      ["invalid schema", JSON.stringify({ version: 99, children: null })],
+    ] as const) {
+      const dir = await mkdtemp(join(tmpdir(), "agentport-registry-corrupt-"));
+      cleanup.push(dir);
+      const path = join(dir, "sessions.json");
+      await writeFile(path, body, "utf8");
+
+      const warnings: string[] = [];
+      const registry = new AgentPortRegistry(path, {
+        warn(message) {
+          warnings.push(message);
+        },
+      });
+      await registry.load();
+
+      expect(warnings.length, label).toBe(1);
+      expect(warnings[0], label).toContain(".corrupt-");
+      const files = await readdir(dir);
+      const backup = files.find((name) => name.startsWith("sessions.json.corrupt-"));
+      expect(backup, label).toBeDefined();
+      expect(await readFile(join(dir, backup!), "utf8"), label).toBe(body);
+
+      // Next write succeeds cleanly and preserves the backup file.
+      await registry.set({
+        childId: "child-fresh",
+        parentId: "parent-1",
+        adapter: "omp",
+        remoteId: "remote-fresh",
+        cwd: "/tmp",
+        label: "fresh",
+        createdAt: 2,
+      });
+      const filesAfter = await readdir(dir);
+      expect(filesAfter).toContain("sessions.json");
+      expect(filesAfter).toContain(backup!);
+    }
   });
 });
 

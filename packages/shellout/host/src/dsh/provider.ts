@@ -9,6 +9,7 @@
  * @module dsh-shellout/provider
  */
 
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { TransportOptions } from "../core/transport.js";
@@ -76,7 +77,7 @@ export function resolveConfig(
   config: ShelloutConfig = {},
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedShelloutConfig {
-  const home = env.DSH_HOME ?? join(env.HOME ?? "/root", ".dsh");
+  const home = env.DSH_HOME ?? join(env.HOME ?? homedir(), ".dsh");
   const socketPath = config.socketPath ?? join(home, "shellout", "control.sock");
   return {
     socketPath,

@@ -170,7 +170,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       const originalProjections = controller.projections.bind(controller);
       const originalList =
         typeof controller.list === "function" ? controller.list.bind(controller) : undefined;
-      const inflightLists = new Map<string, Promise<SessionListValue>>();
+      interface InflightList {
+        promise: Promise<SessionListValue>;
+        readonly controller: AbortController;
+        waiters: number;
+      }
+      const inflightLists = new Map<string, InflightList>();
 
       const restoreFollow = replace(
         controller,
@@ -221,8 +226,9 @@ export function apply(ctx: Context, config: Config = {}): void {
           return fastProjections(branch, window, request, signal, originalProjections);
         },
       );
-      // Coalesce simultaneous in-flight `session/list` calls with the same cursor
-      // (strictly behavior-preserving: zero TTL caching, zero payload mutation).
+      // Coalesce simultaneous in-flight `session/list` calls with identical request
+      // parameters (strictly behavior-preserving: zero TTL caching, zero payload
+      // mutation), aborting the underlying call once every waiter cancels.
       const restoreList =
         originalList === undefined
           ? () => {}
@@ -234,18 +240,40 @@ export function apply(ctx: Context, config: Config = {}): void {
                 signal: AbortSignal,
               ): Promise<SessionListValue> {
                 signal.throwIfAborted();
-                const key = request.cursor ?? "";
-                let pending = inflightLists.get(key);
-                if (pending === undefined) {
-                  const run = originalList(request, new AbortController().signal);
-                  pending = run.finally(() => {
-                    if (inflightLists.get(key) === pending) inflightLists.delete(key);
+                const key = stableSerialize(request);
+                let entry = inflightLists.get(key);
+                if (entry === undefined) {
+                  const ac = new AbortController();
+                  const current: InflightList = {
+                    promise: undefined as unknown as Promise<SessionListValue>,
+                    controller: ac,
+                    waiters: 0,
+                  };
+                  const pending = originalList(request, ac.signal).finally(() => {
+                    if (inflightLists.get(key) === current) inflightLists.delete(key);
                   });
                   // Prevent unhandled rejections if every waiter aborts before `run` rejects.
                   void pending.catch(() => {});
-                  inflightLists.set(key, pending);
+                  current.promise = pending;
+                  entry = current;
+                  inflightLists.set(key, entry);
                 }
-                return await raceAbort(pending, signal);
+                entry.waiters += 1;
+                let released = false;
+                const release = (aborted: boolean): void => {
+                  if (released) return;
+                  released = true;
+                  entry.waiters -= 1;
+                  if (aborted && entry.waiters === 0) {
+                    if (inflightLists.get(key) === entry) inflightLists.delete(key);
+                    entry.controller.abort(signal.reason);
+                  }
+                };
+                try {
+                  return await raceAbort(entry.promise, signal);
+                } finally {
+                  release(signal.aborted);
+                }
               },
             );
 
@@ -1009,6 +1037,19 @@ function replaceMethod<T extends object, K extends keyof T>(
     }
     Object.defineProperty(target, method, original);
   };
+}
+
+function stableSerialize(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableSerialize(item)).join(",")}]`;
+  const keys = Object.keys(value as Record<string, unknown>).sort();
+  const entries: string[] = [];
+  for (const key of keys) {
+    const entryVal = (value as Record<string, unknown>)[key];
+    if (entryVal === undefined) continue;
+    entries.push(`${JSON.stringify(key)}:${stableSerialize(entryVal)}`);
+  }
+  return `{${entries.join(",")}}`;
 }
 
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {

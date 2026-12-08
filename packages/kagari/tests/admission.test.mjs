@@ -15,6 +15,7 @@ const execution = (command) => ({
 function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   const handlers = new Map();
   const tools = new Map();
+  const toolOptions = new Map();
   const services = new Map();
   const hooksByJob = new Map();
   let jobSpec;
@@ -55,8 +56,9 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   };
   const ctx = {
     tools: {
-      register(definition) {
+      register(definition, registerOptions) {
         tools.set(definition.name, definition);
+        toolOptions.set(definition.name, registerOptions);
       },
       supportsHeldDecision: heldSupported,
     },
@@ -96,6 +98,7 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   return {
     handlers,
     tools,
+    toolOptions,
     getJobSpec: () => jobSpec,
     getHooks: () => hooks,
     getReleaseCalls: () => releaseCalls,
@@ -440,4 +443,19 @@ test("releasing a held job demands a justification", async () => {
     tool.output.render({}, released)[0].text,
     /released: the deployment script reads this artifact/,
   );
+});
+
+test("evicts sawHeldAgent entry when an agent is disposed", async () => {
+  const h = harness();
+  const when = h.toolOptions.get("job_bypass")?.when;
+  assert.equal(typeof when, "function");
+  assert.equal(when({ agent }), false);
+
+  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  assert.equal(when({ agent }), true);
+
+  h.handlers.get("agent/disposed")({ agent });
+  assert.equal(when({ agent }), false);
 });
