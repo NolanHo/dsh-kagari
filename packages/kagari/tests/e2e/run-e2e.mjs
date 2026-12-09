@@ -142,9 +142,9 @@ for (const testCase of selected) {
   for (const [label, passed, detail] of row.checks) {
     const shown =
       detail === undefined ? "" : ` — ${String(detail).replace(/\s+/g, " ").slice(0, 150)}`;
-    console.log(`   ${passed ? "ok  " : "FAIL"} ${label}${shown}`);
+    console.log(`   ${passed ? "ok  " : "FAIL"} ${String(label)}${shown}`);
   }
-  if (row.error !== undefined) console.log(`   error: ${row.error}`);
+  if (row.error !== undefined) console.log(`   error: ${String(row.error)}`);
 }
 
 const report = {
@@ -160,7 +160,7 @@ const report = {
     known: results.filter((entry) => entry.known !== undefined).map((entry) => entry.id),
     coveredPlugins: [
       ...new Set(results.filter((entry) => entry.ok).flatMap((entry) => entry.covers)),
-    ].sort(),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
   },
   consoleErrors: [...new Set(results.flatMap((row) => row.consoleErrors ?? []))].slice(0, 20),
   httpFailures: [...new Set(results.flatMap((row) => row.httpFailures ?? []))].slice(0, 20),

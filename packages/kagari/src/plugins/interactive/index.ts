@@ -523,7 +523,7 @@ export function apply(ctx: KagariContext): void {
       presentCall(args) {
         return {
           card: "terminal",
-          title: `Spawn ${String(args?.description ?? "interactive job")}`,
+          title: `Spawn ${typeof args?.description === "string" && args.description !== "" ? args.description : "interactive job"}`,
         };
       },
       presentResult(_args, result) {
@@ -702,7 +702,7 @@ export function apply(ctx: KagariContext): void {
         return {
           card: "terminal",
           title: `Type into ${typeof args?.job_id === "string" ? args.job_id : "job"}`,
-          content: [{ type: "text", text: String(args?.text ?? "") }],
+          content: [{ type: "text", text: typeof args?.text === "string" ? args.text : "" }],
         };
       },
       presentResult(_args, result) {

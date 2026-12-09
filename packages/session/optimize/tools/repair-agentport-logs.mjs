@@ -168,7 +168,7 @@ if (APPLY) {
     try {
       mkdirSync(dirname(backup), { recursive: true });
       execFileSync("cp", ["-a", path, backup]);
-      const staged = `${path}.repair-tmp`;
+      const staged = `${String(path)}.repair-tmp`;
       execFileSync("cp", ["-a", repaired, staged]);
       execFileSync("chmod", ["600", staged]);
       execFileSync("chown", ["root:root", staged]);

@@ -142,18 +142,15 @@ function inPlanMode(ctx: PlanContext, agent: AgentLike): boolean {
 export function apply(ctx: PlanContext, config: PlanPluginConfig = {}): void {
   ctx.effect(
     () =>
-      ctx.on(
-        "tools/pre-execute",
-        async (exec: ToolExecLike, next: () => Promise<unknown> | unknown) => {
-          if (exec.name !== EXIT_TOOL || exec.agent === undefined) return next();
-          if (!inPlanMode(ctx, exec.agent)) return next();
-          return {
-            kind: "deny",
-            reason: EXIT_REFUSED,
-            info: { name: "KagariPlanError", code: "KAGARI_PLAN_OWNER_ONLY" },
-          };
-        },
-      ),
+      ctx.on("tools/pre-execute", async (exec: ToolExecLike, next: () => unknown) => {
+        if (exec.name !== EXIT_TOOL || exec.agent === undefined) return next();
+        if (!inPlanMode(ctx, exec.agent)) return next();
+        return {
+          kind: "deny",
+          reason: EXIT_REFUSED,
+          info: { name: "KagariPlanError", code: "KAGARI_PLAN_OWNER_ONLY" },
+        };
+      }),
     "kagari-plan.exit-refusal",
   );
 

@@ -69,7 +69,7 @@ export interface AgentPortReleaseResult {
 interface LiveChild {
   readonly agent: BridgeAgent;
   record: AgentPortChildRecord;
-  detachAgent: () => void;
+  detachAgent: () => Promise<void> | void;
   detachSession: () => void;
   readonly stored?: SessionHandle;
   readonly ready: Promise<void>;
@@ -300,7 +300,7 @@ export class AgentPortService {
         }
         this.#clearIdleTimer(live);
         await agent.dispose().catch(() => undefined);
-        live.detachAgent();
+        await Promise.resolve(live.detachAgent()).catch(() => undefined);
         live.detachSession();
         await stored.close().catch(() => undefined);
         await this.#registry.delete(session.id).catch(() => undefined);
@@ -701,7 +701,7 @@ export class AgentPortService {
       try {
         await child.agent.dispose();
       } finally {
-        child.detachAgent();
+        await Promise.resolve(child.detachAgent()).catch(() => undefined);
         child.detachSession();
         await child.stored?.close().catch(() => undefined);
       }
@@ -737,7 +737,7 @@ export class AgentPortService {
       }
       this.#clearIdleTimer(child);
       await child.agent.dispose().catch(() => undefined);
-      child.detachAgent();
+      await Promise.resolve(child.detachAgent()).catch(() => undefined);
       child.detachSession();
       await child.stored?.close().catch(() => undefined);
     }
@@ -1048,7 +1048,7 @@ export class AgentPortService {
           `agentport: failed to stop released child "${childId}": ${error instanceof Error ? error.message : String(error)}`,
         );
       });
-      child.detachAgent();
+      await Promise.resolve(child.detachAgent()).catch(() => undefined);
       child.detachSession();
       await child.stored?.close().catch(() => undefined);
     })();
@@ -1173,7 +1173,7 @@ export class AgentPortService {
         this.#turnWatchdogMs,
       );
       const detachSession = agent.ctx.sessions.enter(session);
-      let detachAgent: () => void;
+      let detachAgent: () => Promise<void> | void;
       try {
         agent.ctx.sessions.announce(session);
         detachAgent = this.#ctx.agents.register(agent);

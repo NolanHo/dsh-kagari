@@ -109,7 +109,7 @@ describe("truncateTitle", () => {
   it("ellipsizes past the budget without splitting a character", () => {
     const title = "把会话标题带进通知里并且长得不像话的一个标题";
     const shortened = truncateTitle(title, 10);
-    expect([...shortened]).toHaveLength(10);
+    expect(Array.from(shortened)).toHaveLength(10);
     expect(shortened.endsWith("…")).toBe(true);
     expect(title.startsWith(shortened.slice(0, -1))).toBe(true);
   });

@@ -32,7 +32,7 @@ const REASON_COPY: Record<NotifiableReason, { title: string; body: string }> = {
 export function truncateTitle(text: string, max: number): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (collapsed === "") return "";
-  const characters = [...collapsed];
+  const characters = Array.from(collapsed);
   if (characters.length <= max) return collapsed;
   return `${characters
     .slice(0, Math.max(1, max - 1))

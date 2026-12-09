@@ -102,9 +102,9 @@ export function turnEndCancelCause(signal: AbortSignal): TurnEndCancelCause {
       reason:
         typeof hookReason === "string"
           ? hookReason
-          : hookReason === undefined
-            ? ""
-            : String(hookReason),
+          : typeof hookReason === "number" || typeof hookReason === "boolean"
+            ? String(hookReason)
+            : "",
     };
   }
   return { kind: "user" };

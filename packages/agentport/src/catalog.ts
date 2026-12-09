@@ -31,6 +31,7 @@ type BridgedRow = SubagentDescendantListEntry & {
 export function installCatalogBridge(ctx: Context, service: AgentPortService): void {
   const runtime = unwrapService(ctx.subagents);
   const originalDescriptor = Object.getOwnPropertyDescriptor(runtime, "listDescendants");
+  // oxlint-disable-next-line typescript/unbound-method -- preserved for explicit .call(this, ...)
   const original = runtime.listDescendants;
   if (typeof original !== "function") return;
 

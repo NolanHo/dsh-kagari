@@ -45,6 +45,7 @@ export function bootDocument(
     location: { search },
   };
   if (storage !== undefined) fakeGlobal.localStorage = storage;
+  // oxlint-disable-next-line typescript/no-implied-eval -- test executes generated inline classic boot script
   new Function("document", "globalThis", deploymentBootScript())(
     { documentElement: root },
     fakeGlobal,

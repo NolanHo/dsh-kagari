@@ -127,6 +127,13 @@ export function boundedDescription(description: unknown): string {
   return `${normalized.slice(0, DESCRIPTION_MAX_LENGTH - 3)}...`;
 }
 
+function coerceLocatorString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (value instanceof URL) return value.href;
+  return JSON.stringify(value) ?? "";
+}
+
 /**
  * Normalise one provider resource base for the listing.
  * @param base - provider-declared resource base.
@@ -135,8 +142,8 @@ export function boundedDescription(description: unknown): string {
 export function normalizeResourceBase(base: RawSkillResourceBase): NormalizedResourceBase {
   return {
     kind: String(base.kind),
-    ...(base.path === undefined ? {} : { path: String(base.path) }),
-    ...(base.url === undefined ? {} : { url: String(base.url) }),
+    ...(base.path === undefined ? {} : { path: coerceLocatorString(base.path) }),
+    ...(base.url === undefined ? {} : { url: coerceLocatorString(base.url) }),
     ...(base.description === undefined
       ? {}
       : { description: boundedDescription(base.description) }),
@@ -168,7 +175,7 @@ export function indexEntries(skills: readonly SkillSummaryInput[]): SkillIndexEn
       source: String(skill.source),
       provider: String(skill.provider),
       ...(skill.whenToUse === undefined ? {} : { whenToUse: boundedDescription(skill.whenToUse) }),
-      ...(skill.path === undefined ? {} : { path: String(skill.path) }),
+      ...(skill.path === undefined ? {} : { path: coerceLocatorString(skill.path) }),
       ...(skill.resourceBase === undefined
         ? {}
         : { resourceBase: normalizeResourceBase(skill.resourceBase) }),

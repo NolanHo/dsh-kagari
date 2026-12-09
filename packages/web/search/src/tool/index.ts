@@ -36,7 +36,7 @@ export interface ToolDefinitionLike {
   readonly description?: string;
   readonly parameters?: Record<string, unknown>;
   readonly output?: { readonly schema?: Record<string, unknown> };
-  execute(args: Record<string, unknown>, exec: ToolExecLike): Promise<unknown> | unknown;
+  execute(args: Record<string, unknown>, exec: ToolExecLike): unknown;
 }
 
 export interface ToolsServiceLike {

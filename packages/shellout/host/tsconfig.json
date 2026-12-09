@@ -4,9 +4,8 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "types": ["node"],
-    "baseUrl": "../../..",
     "paths": {
-      "dsh-shellout-protocol": ["packages/shellout/protocol/src/index.ts"]
+      "dsh-shellout-protocol": ["../protocol/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "tests/**/*.ts"]

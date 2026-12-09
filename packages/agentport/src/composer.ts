@@ -72,8 +72,11 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
   const originalPromptDescriptor = Object.getOwnPropertyDescriptor(runtime, "prompt");
   const originalSendMessageDescriptor = Object.getOwnPropertyDescriptor(runtime, "sendMessage");
   const originalInterruptDescriptor = Object.getOwnPropertyDescriptor(runtime, "interrupt");
+  // oxlint-disable-next-line typescript/unbound-method -- preserved for explicit .call(this, ...)
   const originalPrompt = runtime.prompt;
+  // oxlint-disable-next-line typescript/unbound-method -- preserved for explicit .call(this, ...)
   const originalSendMessage = runtime.sendMessage;
+  // oxlint-disable-next-line typescript/unbound-method -- preserved for explicit .call(this, ...)
   const originalInterrupt = runtime.interrupt;
 
   Object.defineProperty(runtime, "prompt", {

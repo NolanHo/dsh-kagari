@@ -55,10 +55,33 @@ materialize every header in JavaScript.
 The inherited `load()` path still resolves a child by id through the corpus, so direct links
 and unarchiving keep working. Search visibility uses the same `listSessions` set.
 
-## `./history` — windowed cold reads
+## `./history` — windowed cold reads & lazy `session/list`
 
-Replaces the live controller's public `follow`, `page`, and `projections` methods and delegates
-to the saved originals whenever a gate cannot prove an answer. The window reader:
+Replaces the live controller's public `follow`, `page`, `events`, `projections`, and `list`
+methods and delegates to the saved originals whenever a gate cannot prove an answer.
+
+### Lazy `session/list` projection pruning
+
+`session/list` coalesces simultaneous in-flight calls with identical request parameters (zero TTL
+caching) and, when `lazySessionList` is enabled (default `true`), prunes each `SessionSummary`'s
+`projections.values` down to `listProjectionKeys` without mutating the source payload or
+synthesizing missing keys. Rows whose filtered `projections.values` become empty omit
+`projections` (matching upstream `hintsOf` semantics).
+
+Default `listProjectionKeys`:
+
+- DSH core list consumers: `title`, `sessionListMetadata`, `subagentCatalog`, `subagent`, `agentPreset`, `tokenUsage`
+- Sidebar/context plugins (`dsh-better-sidebar`, `dsh-context`): `agentTeam`, `subagentTiming`, `tokenUsage`
+- `dsh-kagari`: `turnOutline`
+
+Per-session projections (`goal`, `better-goal-history`, `plan`, `todos`, `inbox`, `permissions`,
+`forgeChangeRequests`, etc.) are omitted from `session/list` and remain untouched on single-session
+`follow` and `projections` reads. Set `lazySessionList: false` to disable pruning, or pass a custom
+`listProjectionKeys` array to override the whitelist.
+
+### Windowed history reads
+
+The window reader:
 
 - reads only the Zstandard frames needed for the requested page;
 - restores projections from `<cacheRoot>/<session-id>.json` with the public
@@ -140,3 +163,15 @@ writing.
   different cache backend disables the fast projection path, not the page path.
 - The controller adapter depends on the public method signatures of
   `@deepseek-ai/dsh-api-session-controller` 0.2.2-rc.5; the package pins that range.
+- **Runtime loader (`tsx`) requirement**: `pnpm build` compiles `src/` to `lib/` via
+  `tsconfig.build.json` to verify emit and declarations, but `package.json` `exports`
+  intentionally remain on `./src/*.ts` and require a TypeScript-capable ESM loader such as
+  `tsx` (`node --import tsx/esm`, which DSH's source launch uses). Under plain Node 24+,
+  `./history` (along with `window.ts`, `frames.ts`, and `preindex.ts`) imports upstream
+  `@deepseek-ai/*/src/*.ts` subpaths inside `node_modules/`
+  (`@deepseek-ai/dsh-api-session-controller/src/history.ts`,
+  `@deepseek-ai/dsh-api-session-controller/src/history/listener.ts`, and
+  `@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts`), which plain Node rejects with
+  `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`. All three entrypoints stay on `./src/*.ts`
+  so `persistence`, `query`, and `history` share one `store.ts` module instance without
+  bundling frozen copies of upstream DSH internals.

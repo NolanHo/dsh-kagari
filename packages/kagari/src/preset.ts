@@ -105,6 +105,7 @@ const jsTag = {
     if (typeof data !== "string" || data.trim() === "") {
       throw new Error("kagari: empty !!js expression in agent.cordis.yml");
     }
+    // oxlint-disable-next-line typescript/no-implied-eval -- evaluates trusted !!js scalars in agent.cordis.yml
     return Function(`"use strict"; return (${data})`)();
   },
 };

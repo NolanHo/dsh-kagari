@@ -49,8 +49,8 @@ const MAX_SUGGESTION_DISTANCE = 3;
 
 /** Levenshtein distance, bounded by the shorter string. */
 function distance(left: string, right: string): number {
-  const a = [...left.toLowerCase()];
-  const b = [...right.toLowerCase()];
+  const a = Array.from(left.toLowerCase());
+  const b = Array.from(right.toLowerCase());
   const rows = a.length + 1;
   const columns = b.length + 1;
   let previous = Array.from({ length: columns }, (_, index) => index);

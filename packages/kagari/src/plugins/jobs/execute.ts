@@ -327,8 +327,14 @@ export function createJobsExecutor(options: JobsExecutorOptions): JobsExecutor {
           : rawStatus === "all" || rawStatus === "active" || rawStatus === "finished"
             ? rawStatus
             : (() => {
+                const renderedStatus =
+                  typeof rawStatus === "string" ||
+                  typeof rawStatus === "number" ||
+                  typeof rawStatus === "boolean"
+                    ? String(rawStatus)
+                    : JSON.stringify(rawStatus);
                 throw new Error(
-                  `job_list: "status" must be "all", "active", or "finished", got ${String(rawStatus)}`,
+                  `job_list: "status" must be "all", "active", or "finished", got ${renderedStatus}`,
                 );
               })();
       let limit = DEFAULT_JOB_LIST_LIMIT;
@@ -339,8 +345,14 @@ export function createJobsExecutor(options: JobsExecutorOptions): JobsExecutor {
           args.limit < 1 ||
           args.limit > MAX_JOB_LIST_LIMIT
         ) {
+          const renderedLimit =
+            typeof args.limit === "string" ||
+            typeof args.limit === "number" ||
+            typeof args.limit === "boolean"
+              ? String(args.limit)
+              : JSON.stringify(args.limit);
           throw new Error(
-            `job_list: "limit" must be an integer in [1, ${MAX_JOB_LIST_LIMIT}], got ${String(args.limit)}`,
+            `job_list: "limit" must be an integer in [1, ${MAX_JOB_LIST_LIMIT}], got ${renderedLimit}`,
           );
         }
         limit = args.limit;

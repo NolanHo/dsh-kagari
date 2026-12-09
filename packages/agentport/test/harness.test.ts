@@ -65,34 +65,33 @@ describe("harnessRuntime", () => {
 });
 
 describe("validateHarnesses", () => {
-  const empty: Config = {
-    idleTimeoutMs: 1,
-    turnWatchdogMs: 1,
-    maxConcurrent: 1,
-    permission: "reject",
-    providers: {},
-    harnesses: {},
-  };
-
   it("rejects a harness without an adapter", () => {
     expect(() =>
-      validateHarnesses({ ...empty, harnesses: { broken: {} as HarnessConfig } }),
+      validateHarnesses({
+        idleTimeoutMs: 1,
+        turnWatchdogMs: 1,
+        maxConcurrent: 1,
+        permission: "reject",
+        providers: {},
+        harnesses: { broken: {} as HarnessConfig },
+      }),
     ).toThrow("agentport/harness-unsupported");
   });
 });
 
 describe("resolveHarness", () => {
-  const config: Config = {
+  const makeConfig = (harnesses: Config["harnesses"]): Config => ({
     idleTimeoutMs: 1,
     turnWatchdogMs: 1,
     maxConcurrent: 1,
     permission: "reject",
     providers: {},
-    harnesses: {
-      reviewer: { adapter: "omp", appendSystemPrompt: "review" },
-      coder: { adapter: "codex" },
-    },
-  };
+    harnesses,
+  });
+  const config: Config = makeConfig({
+    reviewer: { adapter: "omp", appendSystemPrompt: "review" },
+    coder: { adapter: "codex" },
+  });
 
   it("selects no harness when none was requested", () => {
     expect(resolveHarness(undefined, "omp", config)).toBeUndefined();
@@ -109,9 +108,7 @@ describe("resolveHarness", () => {
     expect(() => resolveHarness("ghost", "omp", config)).toThrow(
       'agentport/harness-unknown: harness "ghost" is not configured (available: reviewer, coder)',
     );
-    expect(() => resolveHarness("ghost", "omp", { ...config, harnesses: {} })).toThrow(
-      "(available: none)",
-    );
+    expect(() => resolveHarness("ghost", "omp", makeConfig({}))).toThrow("(available: none)");
   });
 
   it("rejects a harness that targets another adapter", () => {

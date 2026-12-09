@@ -44,6 +44,30 @@ const MAX_UNWRAP_DEPTH = 8;
 /** When a fast opening attaches the Agent behind the Session. */
 export type Activation = "eager" | "on-prompt";
 
+/**
+ * Default projection keys retained on each `session/list` summary row when
+ * `lazySessionList` is enabled.
+ *
+ * Covers DSH core list consumers (`title`, `sessionListMetadata`,
+ * `subagentCatalog`, `subagent`, `agentPreset`, `tokenUsage`),
+ * `dsh-better-sidebar` / `dsh-context` (`agentTeam`, `subagentTiming`,
+ * `tokenUsage`), and `dsh-kagari` (`turnOutline`). Per-session projections
+ * such as `goal`, `better-goal-history`, `plan`, `todos`, `inbox`,
+ * `permissions`, and `forgeChangeRequests` are omitted from list rows and
+ * loaded on demand when a Session is opened via `follow` or `projections`.
+ */
+export const DEFAULT_LIST_PROJECTION_KEYS: readonly string[] = Object.freeze([
+  "title",
+  "sessionListMetadata",
+  "subagentCatalog",
+  "subagent",
+  "agentPreset",
+  "tokenUsage",
+  "agentTeam",
+  "subagentTiming",
+  "turnOutline",
+]);
+
 /** Loader configuration. */
 export interface Config extends WindowConfig {
   /** `eager` schedules the same background activation the core opening requests; `on-prompt` leaves it to the first prompt. */
@@ -54,6 +78,10 @@ export interface Config extends WindowConfig {
   readonly openingMaxMessages?: number;
   /** Maximum serialized opening records; the oldest complete boundary is trimmed above it. */
   readonly maxOpeningBytes?: number;
+  /** Prune non-whitelisted projection keys from `session/list` summary rows; defaults to `true`. */
+  readonly lazySessionList?: boolean;
+  /** Projection keys kept on `session/list` summary rows when `lazySessionList` is enabled. */
+  readonly listProjectionKeys?: readonly string[];
 }
 
 /** Resolved loader configuration. */
@@ -67,6 +95,8 @@ interface ResolvedConfig extends Config {
   readonly openingMaxMessages: number;
   readonly maxOpeningBytes: number;
   readonly activation: Activation;
+  readonly lazySessionList: boolean;
+  readonly listProjectionKeysSet: ReadonlySet<string>;
 }
 
 interface SkillListRequestLike {
@@ -155,6 +185,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     openingMaxMessages: config.openingMaxMessages ?? 500,
     maxOpeningBytes: config.maxOpeningBytes ?? 0,
     activation: config.activation ?? "on-prompt",
+    lazySessionList: config.lazySessionList ?? true,
+    listProjectionKeys: config.listProjectionKeys,
+    listProjectionKeysSet: new Set(config.listProjectionKeys ?? DEFAULT_LIST_PROJECTION_KEYS),
   };
 
   ctx.inject(
@@ -228,8 +261,10 @@ export function apply(ctx: Context, config: Config = {}): void {
         },
       );
       // Coalesce simultaneous in-flight `session/list` calls with identical request
-      // parameters (strictly behavior-preserving: zero TTL caching, zero payload
-      // mutation), aborting the underlying call once every waiter cancels.
+      // parameters (zero TTL caching), aborting the underlying call once every
+      // waiter cancels. When `lazySessionList` is enabled (default), prune each
+      // summary row's `projections.values` down to the configured whitelist
+      // without mutating the source payload or touching single-session reads.
       const restoreList =
         originalList === undefined
           ? () => {}
@@ -250,9 +285,15 @@ export function apply(ctx: Context, config: Config = {}): void {
                     controller: ac,
                     waiters: 0,
                   };
-                  const pending = originalList(request, ac.signal).finally(() => {
-                    if (inflightLists.get(key) === current) inflightLists.delete(key);
-                  });
+                  const pending = originalList(request, ac.signal)
+                    .then((value) =>
+                      resolved.lazySessionList
+                        ? pruneSessionList(value, resolved.listProjectionKeysSet)
+                        : value,
+                    )
+                    .finally(() => {
+                      if (inflightLists.get(key) === current) inflightLists.delete(key);
+                    });
                   // Prevent unhandled rejections if every waiter aborts before `run` rejects.
                   void pending.catch(() => {});
                   current.promise = pending;
@@ -1086,6 +1127,62 @@ function replaceMethod<T extends object, K extends keyof T>(
     }
     Object.defineProperty(target, method, original);
   };
+}
+
+/**
+ * Filter each `session/list` summary row's `projections.values` down to the
+ * configured whitelist without mutating the source payload, synthesizing
+ * missing keys, or altering row count, order, or non-projection metadata.
+ * Rows whose filtered `projections.values` become empty omit `projections`,
+ * matching upstream `hintsOf` semantics.
+ *
+ * @param result - original `session/list` response value.
+ * @param allowedKeys - whitelist of projection keys to retain.
+ * @returns pruned `SessionListValue` (or `result` unchanged when no row changed).
+ */
+export function pruneSessionList(
+  result: SessionListValue,
+  allowedKeys: ReadonlySet<string>,
+): SessionListValue {
+  if (typeof result !== "object" || result === null || !Array.isArray(result.items)) {
+    return result;
+  }
+  let changed = false;
+  const nextItems = result.items.map((item) => {
+    if (typeof item !== "object" || item === null) return item;
+    const projections = item.projections;
+    if (typeof projections !== "object" || projections === null) return item;
+    const rawValues = projections.values as Readonly<Record<string, unknown>> | undefined;
+    if (typeof rawValues !== "object" || rawValues === null) return item;
+
+    const filtered: Record<string, unknown> = {};
+    let kept = 0;
+    let dropped = 0;
+    for (const [key, val] of Object.entries(rawValues)) {
+      if (allowedKeys.has(key)) {
+        filtered[key] = val;
+        kept += 1;
+      } else {
+        dropped += 1;
+      }
+    }
+    if (dropped === 0 && kept > 0) return item;
+    changed = true;
+    if (kept === 0) {
+      const rest = { ...item };
+      delete (rest as { projections?: unknown }).projections;
+      return rest;
+    }
+    return {
+      ...item,
+      projections: {
+        ...projections,
+        values: filtered as typeof projections.values,
+      },
+    };
+  });
+  if (!changed) return result;
+  return { ...result, items: nextItems };
 }
 
 function stableSerialize(value: unknown): string {

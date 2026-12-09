@@ -89,7 +89,9 @@ test("every plugin declares each service it reads from ctx", () => {
       const source = readFileSync(join(dir, file), "utf8");
       if (!/export\s+(?:async\s+)?function\s+apply\b/.test(source)) continue;
       const declared = declaredServices(source);
-      const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
+      const missing = [...usedServices(source)]
+        .filter((name) => !declared.has(name))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       if (missing.length > 0) problems.push(`${entry.name}/${file}: ${missing.join(", ")}`);
     }
   }
@@ -100,7 +102,9 @@ test("every plugin declares each service it reads from ctx", () => {
       `${label} must export apply()`,
     );
     const declared = declaredServices(source);
-    const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
+    const missing = [...usedServices(source)]
+      .filter((name) => !declared.has(name))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     if (missing.length > 0) problems.push(`${label}: ${missing.join(", ")}`);
   }
   assert.deepEqual(

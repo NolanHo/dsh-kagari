@@ -80,7 +80,7 @@ interface GoalsServiceLike {
 
 interface AgentPresetsServiceLike {
   composedPreset?(ctx: KagariContext | undefined): string | undefined;
-  mount?(childCtx: KagariContext, preset: string | undefined): Promise<unknown> | unknown;
+  mount?(childCtx: KagariContext, preset: string | undefined): unknown;
   composeFrom?(childCtx: KagariContext, parentCtx: KagariContext | undefined): unknown;
 }
 

@@ -753,7 +753,12 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
         if (exec?.agent === undefined) {
           throw new Error("job_bypass: releasing a held job requires a calling agent");
         }
-        const jobId = typeof args.job_id === "string" ? args.job_id : String(args.job_id ?? "");
+        const jobId =
+          typeof args.job_id === "string"
+            ? args.job_id
+            : typeof args.job_id === "number"
+              ? String(args.job_id)
+              : "";
         const record = held.get(jobId);
         if (record === undefined) {
           return { accepted: false, jobId, reason: `no held job ${jobId}` };
