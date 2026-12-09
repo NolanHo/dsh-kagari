@@ -346,6 +346,7 @@ pub fn open_store(path: &Path) -> Option<Arc<Store>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};

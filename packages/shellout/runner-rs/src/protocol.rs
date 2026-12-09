@@ -82,10 +82,10 @@ impl<'a, R: AsyncRead + Unpin> Frames<'a, R> {
 
     /// Split off one complete frame, leaving any later bytes buffered.
     fn take(&mut self, max_frame_bytes: usize) -> io::Result<Option<Envelope>> {
-        if self.buffer.len() < 4 {
+        let Some(&header) = self.buffer.first_chunk::<4>() else {
             return Ok(None);
-        }
-        let length = u32::from_be_bytes(self.buffer[..4].try_into().expect("four bytes")) as usize;
+        };
+        let length = u32::from_be_bytes(header) as usize;
         if length == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "empty frame"));
         }
@@ -123,7 +123,16 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
             format!("outgoing frame of {} bytes exceeds the cap", body.len()),
         ));
     }
-    writer.write_all(&(body.len() as u32).to_be_bytes()).await?;
+    let frame_len = u32::try_from(body.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "outgoing frame of {} bytes exceeds the u32 frame limit",
+                body.len()
+            ),
+        )
+    })?;
+    writer.write_all(&frame_len.to_be_bytes()).await?;
     writer.write_all(&body).await?;
     writer.flush().await
 }
@@ -144,6 +153,7 @@ pub fn error_reply(id: u64, code: &str, message: &str) -> serde_json::Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

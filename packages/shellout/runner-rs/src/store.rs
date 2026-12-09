@@ -2,7 +2,7 @@
 //! hub reads summaries and fetches captured output only through detail lookups.
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -606,7 +606,30 @@ fn sup_summary(row: &rusqlite::Row<'_>, argv: Vec<String>) -> rusqlite::Result<V
     }))
 }
 
+/// Run a blocking SQLite operation on Tokio's blocking thread pool so async
+/// workers are never stalled on disk I/O or SQLite lock contention.
+pub async fn with_store<T, F>(store: &Arc<Store>, op: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Store) -> Result<T, String> + Send + 'static,
+{
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || op(&store))
+        .await
+        .map_err(|error| format!("store task failed: {error}"))?
+}
+
+/// Current Unix timestamp in milliseconds, returning `0` on clock error or overflow.
+pub fn epoch_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};

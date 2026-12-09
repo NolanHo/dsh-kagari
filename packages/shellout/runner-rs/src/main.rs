@@ -92,8 +92,8 @@ fn main() -> std::io::Result<()> {
                 let store = hub::open_store(&paths.history);
                 let hub = Arc::new(hub::Hub::new(store));
                 return tokio::select! {
-                    result = hub::serve(paths.listen,hub) => result,
-                    _ = shutdown_signal() => Ok(()),
+                    result = hub::serve(paths.listen, hub) => result,
+                    result = shutdown_signal() => result,
                 };
             }
             if mode != "executor" {
@@ -106,7 +106,10 @@ fn main() -> std::io::Result<()> {
             // connections.
             let _socket_claim = lock::SocketLock::acquire(&paths.socket)?;
             let _claim = lock::StateLock::acquire(&paths.state)?;
-            let cwd = arg_value("--cwd").unwrap_or(std::env::current_dir()?.display().to_string());
+            let cwd = match arg_value("--cwd") {
+                Some(cwd) => cwd,
+                None => std::env::current_dir()?.display().to_string(),
+            };
             let sup_root = paths
                 .state
                 .parent()
@@ -116,24 +119,28 @@ fn main() -> std::io::Result<()> {
                 .parent()
                 .map(|parent| parent.join("dsh-runner-sup"))
                 .unwrap_or_else(|| PathBuf::from("dsh-runner-sup"));
+            let max_output_bytes =
+                usize::try_from(arg_number("--max-output-bytes", 64_000)).unwrap_or(usize::MAX);
+            let max_frame_bytes = usize::try_from(arg_number(
+                "--max-frame-bytes",
+                protocol::DEFAULT_MAX_FRAME_BYTES as u64,
+            ))
+            .unwrap_or(usize::MAX);
             let sup = Arc::new(supclient::SupService::new(
                 sup_root,
                 artifact,
                 arg_number("--max-timeout-ms", 600_000),
-                arg_number("--max-output-bytes", 64_000) as usize,
+                max_output_bytes,
             ));
             let mut config = server::Config {
                 socket_path: paths.socket.clone(),
                 cwd,
                 sup: Some(sup),
                 store: None,
-                max_frame_bytes: arg_number(
-                    "--max-frame-bytes",
-                    protocol::DEFAULT_MAX_FRAME_BYTES as u64,
-                ) as usize,
+                max_frame_bytes,
                 timeout_ms: arg_number("--timeout-ms", 120_000),
                 max_timeout_ms: arg_number("--max-timeout-ms", 600_000),
-                max_output_bytes: arg_number("--max-output-bytes", 64_000) as usize,
+                max_output_bytes,
             };
             let store = match store::Store::open(&paths.history) {
                 Ok(store) => Some(Arc::new(store)),
@@ -184,13 +191,15 @@ fn main() -> std::io::Result<()> {
             tokio::select! {
                 result = server::serve(config) => result,
                 result = dashboard_future => result,
-                _ = shutdown_signal() => Ok(()),
+                result = shutdown_signal() => result,
             }
         })
 }
 
-async fn shutdown_signal() {
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("SIGTERM handler");
-    tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+async fn shutdown_signal() -> std::io::Result<()> {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        _ = term.recv() => Ok(()),
+        result = tokio::signal::ctrl_c() => result,
+    }
 }

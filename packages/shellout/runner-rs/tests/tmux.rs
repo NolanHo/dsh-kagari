@@ -4,6 +4,8 @@
 //! `tmux` is installed; they use a private `TMUX_TMPDIR` and a unique session
 //! name, so no production or user tmux server is touched.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 #[allow(dead_code)]
 #[path = "../src/tmux.rs"]
 mod tmux;
@@ -459,6 +461,7 @@ fn live_timeout_terminates_child_process_group() {
         .parse()
         .unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    // SAFETY: Signal `0` only checks process existence without delivering a signal.
     while unsafe { libc::kill(grandchild, 0) } == 0 {
         assert!(
             std::time::Instant::now() < deadline,

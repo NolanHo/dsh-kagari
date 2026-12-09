@@ -116,7 +116,7 @@ fn parse_environment(block: &[u8]) -> Result<Vec<(CString, CString)>, String> {
             continue;
         }
         environment.push((
-            CString::new(key).expect("validated env key has no NUL"),
+            CString::new(key).map_err(|_| "phase: env, environment key contains NUL")?,
             CString::new(value).map_err(|_| "phase: env, environment value contains NUL")?,
         ));
     }
@@ -252,6 +252,7 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
             )
         }
     };
+    // SAFETY: `lock` owns a valid open descriptor for the duration of the call.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return fail(IO_ERROR, "phase: start, error: cannot lock job directory");
     }
@@ -290,6 +291,8 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
         }
     };
 
+    // SAFETY: `dsh-runner-sup` is single-threaded with no background threads;
+    // the child immediately runs supervisor setup and never returns.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         let err = io::Error::last_os_error();
@@ -302,6 +305,9 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
     if pid == 0 {
         // Supervisor.  It inherits the lock fd and keeps it until exit.
         process::close_fd(ready_read);
+        // SAFETY: We are in the single-threaded post-fork supervisor child, and
+        // `ready_write`, `exec_read`, and `exec_write` are valid open pipe fds
+        // exclusively owned by this process.
         unsafe {
             process::run_supervisor(
                 &jobdir,
@@ -324,6 +330,8 @@ pub fn start(ctx: &Ctx, args: &[OsString]) -> i32 {
 
     let mut report = Vec::new();
     {
+        // SAFETY: `ready_read` is a valid open pipe fd created by `pipe_cloexec`
+        // and exclusively owned by the parent here.
         let mut pipe = unsafe { File::from_raw_fd(ready_read) };
         let _ = pipe.read_to_end(&mut report);
     }
@@ -361,8 +369,10 @@ fn lock_held(jobdir: &Path) -> bool {
     let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
         return false;
     };
+    // SAFETY: `file` owns a valid open descriptor for the duration of the call.
     let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
     if !held {
+        // SAFETY: `file` owns a valid open descriptor that we just locked above.
         unsafe {
             libc::flock(file.as_raw_fd(), libc::LOCK_UN);
         }
@@ -596,7 +606,7 @@ fn pump(
     file.seek(SeekFrom::Start(position))?;
     let mut remaining = cap - sent;
     let mut written = 0u64;
-    let mut buf = [0u8; 64 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     while remaining > 0 {
         let want = remaining.min(buf.len() as u64) as usize;
         let read = match file.read(&mut buf[..want]) {

@@ -53,7 +53,7 @@ impl ExecSpec {
             })?);
         }
         let mut fallback_argv = Vec::with_capacity(tail.len() + 2);
-        fallback_argv.push(CString::new("/bin/sh").expect("static string"));
+        fallback_argv.push(c"/bin/sh".to_owned());
         fallback_argv.extend(argv.iter().cloned());
         Ok(Self {
             cwd,
@@ -89,8 +89,11 @@ fn start_identity(pid: libc::pid_t) -> Option<StartIdentity> {
 
 #[cfg(target_os = "macos")]
 fn start_identity(pid: libc::pid_t) -> Option<StartIdentity> {
+    // SAFETY: `libc::proc_bsdinfo` is a plain C struct where all-zero bytes are
+    // a valid initial representation before `proc_pidinfo` populates it.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `&mut info` points to a valid `proc_bsdinfo` buffer of `size` bytes.
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
@@ -191,6 +194,7 @@ pub fn signal_name(signal: libc::c_int) -> &'static str {
 /// Fork a pipe with both ends close-on-exec.
 pub fn pipe_cloexec() -> io::Result<(RawFd, RawFd)> {
     let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: `fds` is a valid 2-element `c_int` array writable by `pipe(2)`.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -201,6 +205,7 @@ pub fn pipe_cloexec() -> io::Result<(RawFd, RawFd)> {
 }
 
 fn set_cloexec(fd: RawFd) {
+    // SAFETY: `fd` is a valid open pipe descriptor created by `pipe_cloexec`.
     unsafe {
         let flags = libc::fcntl(fd, libc::F_GETFD);
         if flags >= 0 {
@@ -211,15 +216,23 @@ fn set_cloexec(fd: RawFd) {
 
 pub fn close_fd(fd: RawFd) {
     if fd >= 0 {
+        // SAFETY: `fd` is a non-negative descriptor owned by the caller to close.
         unsafe {
             libc::close(fd);
         }
     }
 }
 
+/// Write all of `bytes` to a raw file descriptor, stopping on error or EOF.
+///
+/// # Safety
+///
+/// `fd` must be a valid open writable file descriptor owned by this process.
 unsafe fn write_fd(fd: RawFd, bytes: &[u8]) {
     let mut off = 0;
     while off < bytes.len() {
+        // SAFETY: `bytes[off..]` is a valid slice of length `bytes.len() - off`,
+        // and the caller guarantees `fd` is a valid open writable descriptor.
         let written = unsafe {
             libc::write(
                 fd,
@@ -234,10 +247,17 @@ unsafe fn write_fd(fd: RawFd, bytes: &[u8]) {
     }
 }
 
+/// Read from a raw file descriptor until EOF or a non-`EINTR` error.
+///
+/// # Safety
+///
+/// `fd` must be a valid open readable file descriptor owned by this process.
 unsafe fn read_fd_to_end(fd: RawFd) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 1024];
     loop {
+        // SAFETY: `buf` is a valid writable stack buffer of `buf.len()` bytes,
+        // and the caller guarantees `fd` is a valid open readable descriptor.
         let read = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
         if read == 0 {
             break;
@@ -256,6 +276,9 @@ unsafe fn read_fd_to_end(fd: RawFd) -> Vec<u8> {
 fn report_failure(jobdir: &Path, ready: RawFd, message: &str) -> ! {
     let _ = fsutil::write_atomic(jobdir, "state", b"failed\n");
     let line = format!("err\t{message}\n");
+    // SAFETY: `ready` is the supervisor's open readiness pipe write end, and
+    // `_exit(1)` immediately terminates the forked supervisor without running
+    // parent atexit handlers.
     unsafe {
         write_fd(ready, line.as_bytes());
         close_fd(ready);
@@ -285,6 +308,8 @@ fn dup2_checked(from: RawFd, to: RawFd) -> io::Result<()> {
     if from == to {
         return Ok(());
     }
+    // SAFETY: `from` is an open descriptor owned by this process and `to` is a
+    // target stdio slot (0/1/2); invalid descriptors fail cleanly with EBADF.
     if unsafe { libc::dup2(from, to) } < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -337,10 +362,17 @@ fn describe_exec_error(record: &[u8], cmd: &Path) -> String {
     }
 }
 
-/// Command side of the second fork.  Never returns.
+/// Command side of the second fork. Never returns.
+///
+/// # Safety
+///
+/// Must be called only in the single-threaded post-fork command child, with
+/// `exec_status` as a valid open `O_CLOEXEC` pipe write descriptor.
 unsafe fn exec_command(spec: &ExecSpec, exec_status: RawFd) -> ! {
     let mut argv: Vec<*const libc::c_char> = spec.argv.iter().map(|arg| arg.as_ptr()).collect();
     argv.push(std::ptr::null());
+    // SAFETY: `spec.cmd` and every `spec.argv` entry are valid NUL-terminated
+    // `CString`s alive across the call, and `argv` is NULL-terminated.
     unsafe {
         libc::execv(spec.cmd.as_ptr(), argv.as_ptr());
     }
@@ -351,6 +383,9 @@ unsafe fn exec_command(spec: &ExecSpec, exec_status: RawFd) -> ! {
         let mut fallback: Vec<*const libc::c_char> =
             spec.fallback_argv.iter().map(|arg| arg.as_ptr()).collect();
         fallback.push(std::ptr::null());
+        // SAFETY: `spec.fallback_argv` starts with `c"/bin/sh"` and every entry
+        // is a valid NUL-terminated `CString` alive across the call; `fallback`
+        // is NULL-terminated.
         unsafe {
             libc::execv(fallback[0], fallback.as_ptr());
         }
@@ -367,6 +402,8 @@ unsafe fn exec_command(spec: &ExecSpec, exec_status: RawFd) -> ! {
         ("launch", format!("errno {errno}"))
     };
     let record = format!("{kind}\t{detail}\0");
+    // SAFETY: Caller guarantees `exec_status` is a valid open pipe write fd,
+    // and `_exit(127)` terminates the forked child without unwinding.
     unsafe {
         write_fd(exec_status, record.as_bytes());
         close_fd(exec_status);
@@ -381,28 +418,37 @@ fn baseline_environment(name: &str) {
         .map(PathBuf::from)
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(home_from_passwd);
+    let home_c = CString::new(home.as_os_str().as_bytes()).unwrap_or_else(|_| c"/".to_owned());
     clear_environment();
-    let vars: [(&str, String); 9] = [
+    let static_vars: [(&CStr, &CStr); 7] = [
         (
-            "PATH",
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
+            c"PATH",
+            c"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         ),
-        ("HOME", home.to_string_lossy().into_owned()),
-        ("LANG", "C.UTF-8".to_string()),
-        ("LC_ALL", "C.UTF-8".to_string()),
-        ("TERM", "dumb".to_string()),
-        ("NO_COLOR", "1".to_string()),
-        ("PAGER", "cat".to_string()),
-        ("GIT_PAGER", "cat".to_string()),
-        ("DSH_JOB_ID", name.to_string()),
+        (c"LANG", c"C.UTF-8"),
+        (c"LC_ALL", c"C.UTF-8"),
+        (c"TERM", c"dumb"),
+        (c"NO_COLOR", c"1"),
+        (c"PAGER", c"cat"),
+        (c"GIT_PAGER", c"cat"),
     ];
-    for (key, value) in vars {
+    for (key, value) in static_vars {
+        // SAFETY: Both `key` and `value` are valid NUL-terminated static C
+        // strings, and this runs in the single-threaded post-fork child.
         unsafe {
-            libc::setenv(
-                CString::new(key).unwrap().as_ptr(),
-                CString::new(value).unwrap().as_ptr(),
-                1,
-            );
+            libc::setenv(key.as_ptr(), value.as_ptr(), 1);
+        }
+    }
+    // SAFETY: `c"HOME"` and `home_c` are valid NUL-terminated C strings in the
+    // single-threaded post-fork child.
+    unsafe {
+        libc::setenv(c"HOME".as_ptr(), home_c.as_ptr(), 1);
+    }
+    if let Ok(job_id) = CString::new(name) {
+        // SAFETY: `c"DSH_JOB_ID"` and `job_id` are valid NUL-terminated C
+        // strings in the single-threaded post-fork child.
+        unsafe {
+            libc::setenv(c"DSH_JOB_ID".as_ptr(), job_id.as_ptr(), 1);
         }
     }
 }
@@ -411,6 +457,8 @@ fn baseline_environment(name: &str) {
 /// overriding baseline defaults. `DSH_JOB_ID` is already filtered out.
 fn apply_environment(environment: &[(CString, CString)]) {
     for (key, value) in environment {
+        // SAFETY: `key` and `value` are valid NUL-terminated `CString`s, and
+        // this runs in the single-threaded post-fork child before `execv`.
         unsafe {
             libc::setenv(key.as_ptr(), value.as_ptr(), 1);
         }
@@ -424,6 +472,7 @@ fn apply_environment(environment: &[(CString, CString)]) {
 /// because unsetting mutates the environment being walked.
 fn clear_environment() {
     #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: Runs in the single-threaded post-fork child before `execv`.
     unsafe {
         libc::clearenv();
     }
@@ -435,6 +484,8 @@ fn clear_environment() {
             .collect();
         for name in names {
             if let Ok(key) = CString::new(name) {
+                // SAFETY: `key` is a valid NUL-terminated `CString`, and this
+                // runs in the single-threaded post-fork child before `execv`.
                 unsafe {
                     libc::unsetenv(key.as_ptr());
                 }
@@ -444,6 +495,8 @@ fn clear_environment() {
 }
 
 fn home_from_passwd() -> PathBuf {
+    // SAFETY: Runs in the single-threaded post-fork child; `entry` and
+    // `(*entry).pw_dir` are checked non-null before reading the C string.
     unsafe {
         let entry = libc::getpwuid(libc::geteuid());
         if entry.is_null() || (*entry).pw_dir.is_null() {
@@ -457,10 +510,16 @@ fn home_from_passwd() -> PathBuf {
     }
 }
 
-/// Supervisor half of `start`.  Runs in the first child and never returns.
+/// Supervisor half of `start`. Runs in the first child and never returns.
 ///
 /// `ready` is written with `ok` only after the command is executing and all
 /// state files are on disk; the parent prints `started` from that.
+///
+/// # Safety
+///
+/// Must be called only in the single-threaded post-fork supervisor child.
+/// `ready`, `exec_read`, and `exec_write` must be valid open pipe descriptors
+/// exclusively owned by this supervisor process.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn run_supervisor(
     jobdir: &Path,
@@ -473,6 +532,9 @@ pub unsafe fn run_supervisor(
     exec_read: RawFd,
     exec_write: RawFd,
 ) -> ! {
+    // SAFETY: Ignoring SIGHUP, starting a new session via `setsid`, and calling
+    // `chdir` with `spec.cwd` (a valid NUL-terminated `CString`) are safe in
+    // this single-threaded supervisor process.
     unsafe {
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
         if libc::setsid() < 0 {
@@ -583,6 +645,8 @@ pub unsafe fn run_supervisor(
         );
     }
 
+    // SAFETY: The supervisor is single-threaded; the child sets its process
+    // group, configures environment/stdio, and calls `execv` or `_exit`.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         let err = io::Error::last_os_error();
@@ -594,6 +658,8 @@ pub unsafe fn run_supervisor(
     }
     if pid == 0 {
         // Command.
+        // SAFETY: We are in the single-threaded post-fork command child;
+        // `exec_write` is a valid open pipe fd, and `exec_command` never returns.
         unsafe {
             libc::setpgid(0, 0);
             libc::signal(libc::SIGHUP, libc::SIG_DFL);
@@ -624,6 +690,8 @@ pub unsafe fn run_supervisor(
         close_fd(slave);
     }
     close_fd(exec_write);
+    // SAFETY: Caller guarantees `exec_read` is a valid open pipe read fd owned
+    // by this supervisor.
     let failure = unsafe { read_fd_to_end(exec_read) };
     close_fd(exec_read);
     if !failure.is_empty() {
@@ -642,12 +710,16 @@ pub unsafe fn run_supervisor(
             "phase: start, error: cannot write state file",
         );
     }
+    // SAFETY: Caller guarantees `ready` is a valid open pipe write fd owned by
+    // this supervisor.
     unsafe {
         write_fd(ready, b"ok\n");
         close_fd(ready);
     }
 
     if let Some(master) = pty_master {
+        // SAFETY: `master` is a valid open non-blocking PTY master fd owned by
+        // this single-threaded supervisor, and `pid` is our direct child.
         unsafe { crate::sup::pty::supervise(jobdir, name, pid, deadline_ms, master) }
     }
     supervise(jobdir, name, pid, deadline_ms)
@@ -659,6 +731,8 @@ fn supervise(jobdir: &Path, name: &str, pid: libc::pid_t, deadline_ms: u64) -> !
     let mut status: libc::c_int = 0;
     let mut timed_out = false;
     'wait: loop {
+        // SAFETY: `pid` is our direct child process and `&mut status` is a
+        // valid writable stack pointer.
         let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if reaped == pid {
             break;
@@ -671,6 +745,8 @@ fn supervise(jobdir: &Path, name: &str, pid: libc::pid_t, deadline_ms: u64) -> !
                 // only fact we have rather than inventing success.
                 let _ = fsutil::write_atomic(jobdir, "rc", b"signal:UNKNOWN\n");
                 let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
+                // SAFETY: Terminates the forked supervisor cleanly without
+                // running parent atexit handlers.
                 unsafe { libc::_exit(0) };
             }
         }
@@ -681,12 +757,15 @@ fn supervise(jobdir: &Path, name: &str, pid: libc::pid_t, deadline_ms: u64) -> !
                 signal_job(pid, libc::SIGTERM);
                 let grace = Instant::now();
                 loop {
+                    // SAFETY: `pid` is our direct child and `&mut status` is a
+                    // valid writable stack pointer.
                     let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
                     if reaped == pid || reaped < 0 {
                         break 'wait;
                     }
                     if grace.elapsed() >= Duration::from_millis(KILL_GRACE_MS) {
                         signal_job(pid, libc::SIGKILL);
+                        // SAFETY: Blocking wait on our direct child after SIGKILL.
                         unsafe {
                             libc::waitpid(pid, &mut status, 0);
                         }
@@ -709,6 +788,7 @@ fn supervise(jobdir: &Path, name: &str, pid: libc::pid_t, deadline_ms: u64) -> !
     let _ = fsutil::write_atomic(jobdir, "rc", format!("{rc}\n").as_bytes());
     let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
     terminate_survivors(name);
+    // SAFETY: Terminates the forked supervisor cleanly after settling state.
     unsafe { libc::_exit(0) }
 }
 
@@ -757,6 +837,7 @@ pub fn job_survivors(name: &str) -> Vec<libc::pid_t> {
 
 pub fn terminate_survivors(name: &str) {
     for pid in job_survivors(name) {
+        // SAFETY: `pid` is a positive non-init PID matched by `DSH_JOB_ID`.
         unsafe {
             libc::kill(pid, libc::SIGTERM);
         }
@@ -767,8 +848,10 @@ pub fn terminate_survivors(name: &str) {
 /// `setpgid` did not take effect.  The fallback matters: a missed group lead
 /// would otherwise make the deadline timer unable to kill anything.
 pub fn signal_job(pid: libc::pid_t, signal: libc::c_int) {
+    // SAFETY: `pid` is a positive job leader PID; `-pid` targets its process group.
     let group = unsafe { libc::kill(-pid, signal) };
     if group != 0 {
+        // SAFETY: Fallback to signaling the leader PID directly if process group signaling failed.
         unsafe {
             libc::kill(pid, signal);
         }
@@ -776,6 +859,7 @@ pub fn signal_job(pid: libc::pid_t, signal: libc::c_int) {
 }
 
 fn job_running(pid: libc::pid_t) -> bool {
+    // SAFETY: Signal `0` performs an existence check without delivering a signal.
     unsafe { libc::kill(-pid, 0) == 0 || libc::kill(pid, 0) == 0 }
 }
 
