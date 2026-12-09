@@ -431,6 +431,33 @@ test("hands the goal domain to dsh-better-goal", () => {
   assert.equal(goal.config.jobWaitSeconds, 60);
 });
 
+test("mounts dsh-better-ptc and dsh-better-ask-user with canonical row IDs and 24/7 defaults", () => {
+  const patch = parse(readFileSync(new URL("../cordis.patch.yml", import.meta.url), "utf8"));
+  const disabled = patch.filter((row) => row.disabled === true).map((row) => row.id);
+  // dsh-better-ask-user replaces the official Web question card; DSH does not
+  // apply transitive bundle patches, so kagari disables ui-user-questions here.
+  assert.ok(disabled.includes("ui-user-questions"), "ui-user-questions must be disabled");
+
+  const inserted = patch.flatMap((row) => row.insert ?? []);
+  const ptc = inserted.find((row) => row.id === "dsh-better-ptc");
+  assert.ok(ptc, "the bundle inserts the canonical dsh-better-ptc row");
+  assert.equal(ptc.name, "dsh-better-ptc");
+
+  const ask = inserted.find((row) => row.id === "dsh-better-ask-user");
+  assert.ok(ask, "the bundle inserts the canonical dsh-better-ask-user row");
+  assert.equal(ask.name, "dsh-better-ask-user");
+  assert.equal(ask.config.questionTimeoutSeconds, 120);
+  assert.equal(ask.config.timeoutBehavior, "native");
+  assert.equal(ask.config.goalTimeoutBehavior, "default");
+
+  // dsh-better-ask-user shadows the preset's base ask_user_question tool; the
+  // base tool-ask-user row must remain enabled as the shadow probe point.
+  const preset = loadPreset();
+  const baseAsk = preset.plugins.find((row) => row.id === "tool-ask-user");
+  assert.ok(baseAsk, "tool-ask-user must stay mounted for dsh-better-ask-user to shadow");
+  assert.equal(baseAsk.disabled, undefined);
+});
+
 test("a relative rolesRoot yields to KAGARI_ROLES_ROOT", () => {
   // The composition always ships a relative default, so without this the
   // variable could never take effect — and a worktree checkout is exactly the

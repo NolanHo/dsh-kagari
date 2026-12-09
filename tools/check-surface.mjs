@@ -133,6 +133,7 @@ const DATA_ATTR = /\bdata-[a-z][a-z0-9-]*/g;
 const NON_HOST_ROW_IDS = new Set(["bash-local", "better-sidebar", "kagari-bash", "mnemon-bundle"]);
 /** Services provided by this repo or community plugins rather than upstream DSH core. */
 const NON_HOST_SERVICES = new Set([
+  "betterPtc",
   "hub",
   "kagariAdmission",
   "kagariToolGate",

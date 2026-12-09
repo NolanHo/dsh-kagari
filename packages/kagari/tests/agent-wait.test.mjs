@@ -452,3 +452,119 @@ test("subagent/start records parentSessionId and wait_agent resolves durable ses
   assert.equal(out.results[0].ref, "审查助手");
   assert.equal(out.results[0].state, "done");
 });
+
+test("registers wait_agent with betterPtc synchronously via ctx.get and disposes on unload", () => {
+  const registered = [];
+  let disposed = 0;
+  const cleanups = [];
+  apply({
+    get(key) {
+      if (key === "betterPtc") {
+        return {
+          register(toolName) {
+            registered.push(toolName);
+            return () => {
+              disposed += 1;
+            };
+          },
+        };
+      }
+      return undefined;
+    },
+    tools: { register() {} },
+    on: () => () => {},
+    effect(run) {
+      const cleanup = run();
+      if (typeof cleanup === "function") cleanups.push(cleanup);
+      return () => {};
+    },
+    subagents: { listDescendants: async () => [], resolveName: async () => undefined },
+    agents: { get: () => undefined },
+    sessionPersistence: {
+      open: async () => {
+        throw new Error("unused");
+      },
+    },
+  });
+  assert.deepEqual(registered, ["wait_agent"]);
+  assert.equal(disposed, 0);
+  for (const fn of cleanups) fn();
+  assert.equal(disposed, 1);
+});
+
+test("registers wait_agent reactively via ctx.inject when betterPtc mounts later and disposes on unload", () => {
+  const registered = [];
+  let disposed = 0;
+  const pendingInjects = [];
+  const scopeCleanups = [];
+  apply({
+    get: () => undefined,
+    inject(deps, callback) {
+      pendingInjects.push({ deps, callback });
+    },
+    tools: { register() {} },
+    on: () => () => {},
+    effect(run) {
+      run();
+      return () => {};
+    },
+    subagents: { listDescendants: async () => [], resolveName: async () => undefined },
+    agents: { get: () => undefined },
+    sessionPersistence: {
+      open: async () => {
+        throw new Error("unused");
+      },
+    },
+  });
+
+  // Plugin mounted cleanly before betterPtc became available.
+  assert.equal(registered.length, 0);
+  assert.equal(pendingInjects.length, 1);
+  assert.deepEqual(pendingInjects[0].deps, ["betterPtc"]);
+
+  // Simulate dsh-better-ptc mounting later.
+  pendingInjects[0].callback({
+    betterPtc: {
+      register(toolName) {
+        registered.push(toolName);
+        return () => {
+          disposed += 1;
+        };
+      },
+    },
+    effect(run) {
+      const cleanup = run();
+      if (typeof cleanup === "function") scopeCleanups.push(cleanup);
+      return () => {};
+    },
+  });
+  assert.deepEqual(registered, ["wait_agent"]);
+  assert.equal(disposed, 0);
+
+  for (const fn of scopeCleanups) fn();
+  assert.equal(disposed, 1);
+});
+
+test("mounts cleanly without errors when betterPtc is absent", () => {
+  const tools = new Map();
+  apply({
+    get: () => undefined,
+    inject() {
+      // Never invokes callback when betterPtc is absent.
+    },
+    tools: { register: (def) => tools.set(def.name, def) },
+    on: () => () => {},
+    effect(run) {
+      run();
+      return () => {};
+    },
+    subagents: { listDescendants: async () => [], resolveName: async () => undefined },
+    agents: { get: () => undefined },
+    sessionPersistence: {
+      open: async () => {
+        throw new Error("unused");
+      },
+    },
+  });
+  assert.ok(tools.has("wait_agent"));
+});

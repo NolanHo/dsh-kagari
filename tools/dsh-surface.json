@@ -96,6 +96,7 @@
     "tool-web",
     "tool-workflow",
     "ui-goal",
+    "ui-user-questions",
     "workflow-ptc"
   ],
   "services": [

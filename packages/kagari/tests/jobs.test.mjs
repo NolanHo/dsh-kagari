@@ -666,3 +666,132 @@ test("job_output with match respects byte-offset ring cursors (matching DSH jobs
   // Simulate job removal clearing cursor state cleanly.
   for (const sub of subscribers) sub({ type: "removed", job: snapshot() });
 });
+
+test("registers job_output with betterPtc synchronously via ctx.get and disposes on unload", () => {
+  const registered = [];
+  let disposed = 0;
+  const cleanups = [];
+  apply({
+    jobs: {
+      attachController: () => () => {},
+      events: { subscribe: () => () => {} },
+      list: () => [],
+      get: () => undefined,
+      read: () => ({ chunks: [] }),
+      wait: async () => ({ status: "completed" }),
+      kill: () => "requested",
+      start: () => "j-1",
+      remove: () => {},
+    },
+    tools: { register() {} },
+    systemPrompt: { getSectionOrder: () => 1600, section: () => () => {} },
+    get(key) {
+      if (key === "betterPtc") {
+        return {
+          register(toolName) {
+            registered.push(toolName);
+            return () => {
+              disposed += 1;
+            };
+          },
+        };
+      }
+      return undefined;
+    },
+    on: () => () => {},
+    effect(run) {
+      const cleanup = run();
+      if (typeof cleanup === "function") cleanups.push(cleanup);
+      return () => {};
+    },
+  });
+  assert.deepEqual(registered, ["job_output"]);
+  assert.equal(disposed, 0);
+  for (const fn of cleanups) fn();
+  assert.equal(disposed, 1);
+});
+
+test("registers job_output reactively via ctx.inject when betterPtc mounts later and disposes on unload", () => {
+  const registered = [];
+  let disposed = 0;
+  const pendingInjects = [];
+  const scopeCleanups = [];
+  apply({
+    jobs: {
+      attachController: () => () => {},
+      events: { subscribe: () => () => {} },
+      list: () => [],
+      get: () => undefined,
+      read: () => ({ chunks: [] }),
+      wait: async () => ({ status: "completed" }),
+      kill: () => "requested",
+      start: () => "j-1",
+      remove: () => {},
+    },
+    tools: { register() {} },
+    systemPrompt: { getSectionOrder: () => 1600, section: () => () => {} },
+    get: () => undefined,
+    inject(deps, callback) {
+      pendingInjects.push({ deps, callback });
+    },
+    on: () => () => {},
+    effect(run) {
+      run();
+      return () => {};
+    },
+  });
+
+  assert.equal(registered.length, 0);
+  assert.equal(pendingInjects.length, 1);
+  assert.deepEqual(pendingInjects[0].deps, ["betterPtc"]);
+
+  pendingInjects[0].callback({
+    betterPtc: {
+      register(toolName) {
+        registered.push(toolName);
+        return () => {
+          disposed += 1;
+        };
+      },
+    },
+    effect(run) {
+      const cleanup = run();
+      if (typeof cleanup === "function") scopeCleanups.push(cleanup);
+      return () => {};
+    },
+  });
+  assert.deepEqual(registered, ["job_output"]);
+  assert.equal(disposed, 0);
+
+  for (const fn of scopeCleanups) fn();
+  assert.equal(disposed, 1);
+});
+
+test("mounts kagari-jobs cleanly without errors when betterPtc is absent", () => {
+  const tools = new Map();
+  apply({
+    jobs: {
+      attachController: () => () => {},
+      events: { subscribe: () => () => {} },
+      list: () => [],
+      get: () => undefined,
+      read: () => ({ chunks: [] }),
+      wait: async () => ({ status: "completed" }),
+      kill: () => "requested",
+      start: () => "j-1",
+      remove: () => {},
+    },
+    tools: { register: (def) => tools.set(def.name, def) },
+    systemPrompt: { getSectionOrder: () => 1600, section: () => () => {} },
+    get: () => undefined,
+    inject() {},
+    on: () => () => {},
+    effect(run) {
+      run();
+      return () => {};
+    },
+  });
+  assert.ok(tools.has("job_output"));
+  assert.ok(tools.has("job_list"));
+  assert.ok(tools.has("job_kill"));
+});

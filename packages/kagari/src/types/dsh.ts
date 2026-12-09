@@ -467,6 +467,10 @@ export interface SystemPromptServiceLike {
   [key: string]: unknown;
 }
 
+export interface BetterPtcServiceLike {
+  register(toolName: string): Disposer;
+}
+
 export interface KagariLoggerLike {
   info?(...args: unknown[]): void;
   warn?(...args: unknown[]): void;
@@ -502,6 +506,7 @@ export interface KagariContext {
     register(definition: object): Promise<Disposer> | Disposer;
   };
   readonly kagariAdmission?: AdmissionServiceLike;
+  readonly betterPtc?: BetterPtcServiceLike;
   readonly logger?: KagariLoggerLike;
   get?(name: string): unknown;
   set?(name: string, value: unknown): void;
