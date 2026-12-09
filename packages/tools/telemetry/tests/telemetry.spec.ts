@@ -1,9 +1,8 @@
-import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
 import * as zlib from "node:zlib";
+import { describe, expect, it } from "vitest";
 import {
   analyzeSessionList,
   analyzeSessionsDir,
@@ -12,7 +11,7 @@ import {
   formatTelemetryReport,
   hasCodeFilePath,
   scanZstdFrames,
-} from "../lib/telemetry/index.js";
+} from "../src/index.ts";
 
 function makeSyntheticSessionEvents() {
   return [
@@ -263,122 +262,125 @@ function makeSyntheticSessionEvents() {
   ];
 }
 
-test("analyzeSessionList computes KV-cache, tool_search, guards, spill, and verification metrics", () => {
-  const report = analyzeSessionList([makeSyntheticSessionEvents()]);
+describe("dsh-kagari-telemetry", () => {
+  it("analyzeSessionList computes KV-cache, tool_search, guards, spill, and verification metrics", () => {
+    const report = analyzeSessionList([makeSyntheticSessionEvents()]);
 
-  assert.equal(report.corpus.sessionsAnalyzed, 1);
-  assert.equal(report.corpus.rootSessions, 1);
-  assert.equal(report.corpus.subagentSessions, 0);
-  assert.equal(report.corpus.totalTurns, 3);
-  assert.equal(report.corpus.llmRetries, 1);
+    expect(report.corpus.sessionsAnalyzed).toBe(1);
+    expect(report.corpus.rootSessions).toBe(1);
+    expect(report.corpus.subagentSessions).toBe(0);
+    expect(report.corpus.totalTurns).toBe(3);
+    expect(report.corpus.llmRetries).toBe(1);
 
-  assert.equal(report.kvCache.stepsWithUsage, 2);
-  assert.equal(report.kvCache.warmStepsWithUsage, 1);
-  assert.equal(report.kvCache.warmHitRate, 0.8);
-  assert.equal(report.kvCache.overallHitRate, Math.round((9600 / 22000) * 10000) / 10000);
+    expect(report.kvCache.stepsWithUsage).toBe(2);
+    expect(report.kvCache.warmStepsWithUsage).toBe(1);
+    expect(report.kvCache.warmHitRate).toBe(0.8);
+    expect(report.kvCache.overallHitRate).toBe(Math.round((9600 / 22000) * 10000) / 10000);
 
-  assert.equal(report.context.microCompactCount, 1);
-  assert.equal(report.context.microCompactShadowedTokens, 4200);
-  assert.equal(report.context.fullCompactCount, 1);
-  assert.equal(report.context.fullCompactShadowedTokens, 18000);
-  assert.equal(report.context.spillCount, 1);
-  assert.equal(report.context.totalSpilledBytes, 12345);
+    expect(report.context.microCompactCount).toBe(1);
+    expect(report.context.microCompactShadowedTokens).toBe(4200);
+    expect(report.context.fullCompactCount).toBe(1);
+    expect(report.context.fullCompactShadowedTokens).toBe(18000);
+    expect(report.context.spillCount).toBe(1);
+    expect(report.context.totalSpilledBytes).toBe(12345);
 
-  assert.equal(report.tools.toolSearch.totalCalls, 2);
-  assert.equal(report.tools.toolSearch.hitCalls, 1);
-  assert.equal(report.tools.toolSearch.zeroHitCalls, 1);
-  assert.equal(report.tools.toolSearch.hitRate, 0.5);
-  assert.equal(report.tools.toolSearch.activatedTools.session_recall, 1);
+    expect(report.tools.toolSearch.totalCalls).toBe(2);
+    expect(report.tools.toolSearch.hitCalls).toBe(1);
+    expect(report.tools.toolSearch.zeroHitCalls).toBe(1);
+    expect(report.tools.toolSearch.hitRate).toBe(0.5);
+    expect(report.tools.toolSearch.activatedTools.session_recall).toBe(1);
 
-  assert.equal(report.tools.exploration.codeStructureOutline, 1);
-  assert.equal(report.tools.exploration.bashExploreCalls, 1);
+    expect(report.tools.exploration.codeStructureOutline).toBe(1);
+    expect(report.tools.exploration.bashExploreCalls).toBe(1);
 
-  assert.equal(report.guards.thrash.total, 1);
-  assert.equal(report.guards.thrash.cmdFail, 1);
-  assert.equal(report.guards.thrash.escalationHint, 1);
-  assert.equal(report.guards.admission.forbidden, 1);
-  assert.equal(report.guards.admission.forbiddenByRule["pattern-kill"], 1);
-  assert.equal(report.guards.admission.held, 1);
-  assert.equal(report.guards.admission.heldByRule["recursive-rm"], 1);
-  assert.equal(report.guards.admission.bypassAccepted, 1);
-  assert.equal(report.guards.turnGuard.activeWorkNudges, 1);
-  assert.equal(report.guards.watchdog.streamStallCancels, 1);
+    expect(report.guards.thrash.total).toBe(1);
+    expect(report.guards.thrash.cmdFail).toBe(1);
+    expect(report.guards.thrash.escalationHint).toBe(1);
+    expect(report.guards.admission.forbidden).toBe(1);
+    expect(report.guards.admission.forbiddenByRule["pattern-kill"]).toBe(1);
+    expect(report.guards.admission.held).toBe(1);
+    expect(report.guards.admission.heldByRule["recursive-rm"]).toBe(1);
+    expect(report.guards.admission.bypassAccepted).toBe(1);
+    expect(report.guards.turnGuard.activeWorkNudges).toBe(1);
+    expect(report.guards.watchdog.streamStallCancels).toBe(1);
 
-  assert.equal(report.verification.turnsWithCodeEdits, 2);
-  assert.equal(report.verification.turnsVerifiedAfterEdit, 1);
-  assert.equal(report.verification.turnsEndedUnverified, 1);
-  assert.equal(report.verification.unverifiedFinishRate, 0.5);
+    expect(report.verification.turnsWithCodeEdits).toBe(2);
+    expect(report.verification.turnsVerifiedAfterEdit).toBe(1);
+    expect(report.verification.turnsEndedUnverified).toBe(1);
+    expect(report.verification.unverifiedFinishRate).toBe(0.5);
 
-  assert.equal(report.delegation.spawnCalls, 1);
-  assert.equal(report.delegation.byRole.reviewer, 1);
+    expect(report.delegation.spawnCalls).toBe(1);
+    expect(report.delegation.byRole.reviewer).toBe(1);
 
-  // Zero-PII check: report JSON must not contain session ids, paths, or prompt contents.
-  const serialized = JSON.stringify(report);
-  assert.ok(!serialized.includes("sess-1"));
-  assert.ok(!serialized.includes("/tmp/demo"));
-  assert.ok(!serialized.includes("src/app.ts"));
-});
+    // Zero-PII check: report JSON must not contain session ids, paths, or prompt contents.
+    const serialized = JSON.stringify(report);
+    expect(serialized).not.toContain("sess-1");
+    expect(serialized).not.toContain("/tmp/demo");
+    expect(serialized).not.toContain("src/app.ts");
+  });
 
-test("multi-frame zstd scanner/decoder handles concatenated frames and torn trailing bytes", (t) => {
-  const compress = zlib.zstdCompressSync;
-  if (typeof compress !== "function") {
-    t.skip("Node runtime lacks zlib.zstdCompressSync");
-    return;
-  }
+  const nativeZstdCompress = (zlib as { readonly zstdCompressSync?: (buf: Buffer) => Buffer })
+    .zstdCompressSync;
 
-  const events = makeSyntheticSessionEvents();
-  const frame1 = compress(Buffer.from(`${JSON.stringify(events[0])}\n`, "utf8"));
-  const frame2 = compress(
-    Buffer.from(
-      `${events
-        .slice(1, 6)
-        .map((e) => JSON.stringify(e))
-        .join("\n")}\n`,
-      "utf8",
-    ),
+  it.skipIf(typeof nativeZstdCompress !== "function")(
+    "multi-frame zstd scanner/decoder handles concatenated frames and torn trailing bytes",
+    () => {
+      const compress = nativeZstdCompress!;
+      const events = makeSyntheticSessionEvents();
+      const frame1 = compress(Buffer.from(`${JSON.stringify(events[0])}\n`, "utf8"));
+      const frame2 = compress(
+        Buffer.from(
+          `${events
+            .slice(1, 6)
+            .map((e) => JSON.stringify(e))
+            .join("\n")}\n`,
+          "utf8",
+        ),
+      );
+      const tornTail = frame2.subarray(0, 6);
+      const combined = Buffer.concat([frame1, frame2, tornTail]);
+
+      const scan = scanZstdFrames(combined);
+      expect(scan.frames.length).toBe(2);
+      expect(scan.tornStart).toBe(frame1.length + frame2.length);
+
+      const decoded = decompressZstdFrames(combined);
+      const lines = decoded.trim().split("\n");
+      expect(lines.length).toBe(6);
+
+      // End-to-end directory scan over both .jsonl and .jsonl.zstd files
+      const root = mkdtempSync(join(tmpdir(), "kagari-telemetry-test-"));
+      try {
+        const dirA = join(root, "--demo--", "sess-a");
+        const dirB = join(root, "--demo--", "sess-b");
+        mkdirSync(dirA, { recursive: true });
+        mkdirSync(dirB, { recursive: true });
+        writeFileSync(join(dirA, "session.v4.jsonl.zstd"), Buffer.concat([frame1, frame2]));
+        writeFileSync(
+          join(dirB, "session.v4.jsonl"),
+          `${events.map((e) => JSON.stringify(e)).join("\n")}\n`,
+        );
+
+        const report = analyzeSessionsDir(root, { days: 0 });
+        expect(report.corpus.filesDiscovered).toBe(2);
+        expect(report.corpus.sessionsAnalyzed).toBe(2);
+
+        const deltas = diffTelemetryReports(report, report);
+        expect(deltas.length).toBeGreaterThanOrEqual(6);
+        expect(deltas.every((d) => d.delta === 0 || d.delta === null)).toBe(true);
+
+        const formatted = formatTelemetryReport(report, report);
+        expect(formatted).toContain("# Kagari Harness Telemetry Report");
+        expect(formatted).toContain("## 5. Baseline Diff");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
   );
-  const tornTail = frame2.subarray(0, 6);
-  const combined = Buffer.concat([frame1, frame2, tornTail]);
 
-  const scan = scanZstdFrames(combined);
-  assert.equal(scan.frames.length, 2);
-  assert.equal(scan.tornStart, frame1.length + frame2.length);
-
-  const decoded = decompressZstdFrames(combined);
-  const lines = decoded.trim().split("\n");
-  assert.equal(lines.length, 6);
-
-  // End-to-end directory scan over both .jsonl and .jsonl.zstd files
-  const root = mkdtempSync(join(tmpdir(), "kagari-telemetry-test-"));
-  try {
-    const dirA = join(root, "--demo--", "sess-a");
-    const dirB = join(root, "--demo--", "sess-b");
-    mkdirSync(dirA, { recursive: true });
-    mkdirSync(dirB, { recursive: true });
-    writeFileSync(join(dirA, "session.v4.jsonl.zstd"), Buffer.concat([frame1, frame2]));
-    writeFileSync(
-      join(dirB, "session.v4.jsonl"),
-      `${events.map((e) => JSON.stringify(e)).join("\n")}\n`,
-    );
-
-    const report = analyzeSessionsDir(root, { days: 0 });
-    assert.equal(report.corpus.filesDiscovered, 2);
-    assert.equal(report.corpus.sessionsAnalyzed, 2);
-
-    const deltas = diffTelemetryReports(report, report);
-    assert.ok(deltas.length >= 6);
-    assert.ok(deltas.every((d) => d.delta === 0 || d.delta === null));
-
-    const formatted = formatTelemetryReport(report, report);
-    assert.ok(formatted.includes("# Kagari Harness Telemetry Report"));
-    assert.ok(formatted.includes("## 5. Baseline Diff"));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("hasCodeFilePath distinguishes source code from prose/config docs", () => {
-  assert.equal(hasCodeFilePath(["packages/kagari/src/index.ts"]), true);
-  assert.equal(hasCodeFilePath(["scripts/deploy.py"]), true);
-  assert.equal(hasCodeFilePath(["README.md", "docs/notes.txt"]), false);
+  it("hasCodeFilePath distinguishes source code from prose/config docs", () => {
+    expect(hasCodeFilePath(["packages/kagari/src/index.ts"])).toBe(true);
+    expect(hasCodeFilePath(["scripts/deploy.py"])).toBe(true);
+    expect(hasCodeFilePath(["README.md", "docs/notes.txt"])).toBe(false);
+  });
 });

@@ -1,7 +1,7 @@
 /**
  * Structural admission rule evaluator and command classifiers built on top of
  * the POSIX shell lexer (`shell-lex.ts`).
- * @module plugins/lib/shell-policy
+ * @module shell-policy
  */
 import {
   extractCommandSubstitutions,
@@ -463,7 +463,8 @@ export function isReadOnlyBashCommand(command: string): boolean {
       let i = 0;
       while (i < stmt.args.length && (stmt.args[i]?.startsWith("-") ?? false)) {
         const flag = stmt.args[i];
-        i += flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree" ? 2 : 1;
+        i +=
+          flag === "-C" || flag === "-c" || flag === "--git-dir" || flag === "--work-tree" ? 2 : 1;
       }
       const sub = stmt.args[i];
       if (sub !== undefined && READONLY_GIT_SUBCOMMANDS.has(sub)) continue;
@@ -484,7 +485,8 @@ export function isReadOnlyBashCommand(command: string): boolean {
     }
     if (cmd === "find") {
       const mutates = stmt.args.some(
-        (a) => a === "-delete" || a === "-exec" || a === "-execdir" || a === "-ok" || a === "-okdir",
+        (a) =>
+          a === "-delete" || a === "-exec" || a === "-execdir" || a === "-ok" || a === "-okdir",
       );
       if (!mutates) continue;
     }

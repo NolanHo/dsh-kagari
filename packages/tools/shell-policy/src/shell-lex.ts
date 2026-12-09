@@ -4,7 +4,7 @@
  * Splits POSIX shell strings respecting single/double quotes, backslash
  * escapes, comments, and heredocs (`<<EOF ... EOF`) so admission rules and
  * guards inspect only real command tokens and unquoted redirection targets.
- * @module plugins/lib/shell-lex
+ * @module shell-lex
  */
 
 export interface ShellStatement {
@@ -788,10 +788,7 @@ export function parseShellStatements(input: string): ShellStatement[] {
       continue;
     }
     if (ch === "(") {
-      if (
-        hasToken &&
-        (current.endsWith("$") || current.endsWith("<") || current.endsWith(">"))
-      ) {
+      if (hasToken && (current.endsWith("$") || current.endsWith("<") || current.endsWith(">"))) {
         const closeIdx = scanBalancedParen(cleaned, i);
         if (closeIdx !== -1) {
           current += cleaned.slice(i, closeIdx + 1);
@@ -933,11 +930,3 @@ export function parseShellStatements(input: string): ShellStatement[] {
   }
   return result;
 }
-
-export {
-  commandFamilyOf,
-  isReadOnlyBashCommand,
-  judgeInlineCode,
-  judgeShellStatements,
-  type AdmissionVerdict,
-} from "./shell-policy.ts";

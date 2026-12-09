@@ -1,7 +1,7 @@
 /**
  * Shared helpers for identifying code-file paths modified by editing tools
  * (`edit`, `write`, `apply_patch`).
- * @module plugins/lib/code-files
+ * @module code-files
  */
 
 import { extname } from "node:path";

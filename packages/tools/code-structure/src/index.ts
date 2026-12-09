@@ -7,22 +7,16 @@
  *   目录返回按导出符号密度排序的 Repo Map（受 `max_lines` 硬上限约束）；
  * - `action: "search"`：只读 `ast-grep` 语法模式 / 节点类型检索（绝不执行 `-U` 原地改写），
  *   定位后由 `edit` / `apply_patch` 完成单文件或批量改写；0 命中自动附复核清单。
- * @module plugins/code-structure
+ * @module dsh-code-structure
  */
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import type {
-  ContentBlockLike,
-  Disposer,
-  KagariContext,
-  ToolDefinitionLike,
-  ToolExecLike,
-  ToolResultLike,
-} from "../../types/dsh.ts";
+import { parseShellStatements } from "dsh-shell-policy";
 import {
   buildAstTree,
   formatFileOutline,
@@ -32,14 +26,103 @@ import {
   type AstMatchLike,
   type LangSpec,
   type OutlineNode,
-} from "../lib/ast-outline.ts";
-import { errorCode, errorMessage } from "../lib/errors.ts";
-import {
-  attachJitContexts,
-  createJitOnceTracker,
-  type PostExecuteDecisionWithContexts,
-} from "../lib/jit-context.ts";
-import { parseShellStatements } from "../lib/shell-lex.ts";
+} from "./ast-outline.ts";
+
+export {
+  buildAstTree,
+  formatFileOutline,
+  formatRepoMap,
+  langByAlias,
+  langByExtension,
+  type AstMatchLike,
+  type LangSpec,
+  type OutlineNode,
+};
+
+type Disposer = () => void;
+
+interface ContentBlockLike {
+  readonly type: string;
+  readonly text?: string;
+  readonly [key: string]: unknown;
+}
+
+interface AgentLike {
+  readonly id: string;
+  readonly [key: string]: unknown;
+}
+
+interface ToolExecLike {
+  readonly agent?: AgentLike;
+  readonly name?: string;
+  readonly arguments?: Record<string, unknown>;
+  readonly signal?: AbortSignal;
+  readonly [key: string]: unknown;
+}
+
+interface ToolResultLike {
+  readonly content?: readonly ContentBlockLike[];
+  readonly value?: unknown;
+  readonly isError?: boolean;
+  readonly [key: string]: unknown;
+}
+
+interface ToolDefinitionLike {
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters?: Record<string, unknown>;
+  readonly output?: { readonly schema?: Record<string, unknown> };
+  execute(args: Record<string, unknown>, exec: ToolExecLike): Promise<unknown> | unknown;
+}
+
+interface PostExecuteDecisionWithContexts {
+  readonly kind?: string;
+  readonly additionalContexts?: readonly unknown[];
+  readonly [key: string]: unknown;
+}
+
+export interface CodeStructureContext {
+  readonly tools?: {
+    register(definition: ToolDefinitionLike, options?: Record<string, unknown>): Disposer;
+  };
+  readonly workingDirectory?: {
+    ensure(agent: AgentLike, signal?: AbortSignal): Promise<string>;
+  };
+  on?(event: string, listener: (...args: any[]) => unknown): Disposer;
+  effect?(run: () => Disposer | void, label?: string): Disposer;
+  readonly [key: string]: unknown;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" ? code : undefined;
+  }
+  return undefined;
+}
+
+function attachOneShotJitNotice<T extends PostExecuteDecisionWithContexts>(
+  decision: T,
+  source: string,
+  text: string,
+  summary: string,
+): T {
+  const notice = {
+    role: "user" as const,
+    id: randomUUID(),
+    content: [{ type: "text" as const, text }],
+    source: { kind: source, form: "notice" as const, summary },
+  };
+  const existing = Array.isArray(decision?.additionalContexts) ? decision.additionalContexts : [];
+  return {
+    ...decision,
+    additionalContexts: [notice, ...existing],
+  };
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -370,7 +453,7 @@ function resolveInt(
   return raw;
 }
 
-export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): void {
+export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {}): void {
   const binary = resolveAstGrepBinary(config.binary);
   const exploreHintThreshold =
     typeof config.exploreHintThreshold === "number" && config.exploreHintThreshold >= 0
@@ -378,7 +461,7 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
       : DEFAULT_EXPLORE_HINT_THRESHOLD;
   const usedCodeStructure = new WeakSet<object>();
   const rawExploreCounts = new WeakMap<object, number>();
-  const jitTracker = createJitOnceTracker();
+  const hintedAgents = new WeakSet<object>();
 
   const codeStructureTool: CodeStructureToolDefinition = {
     name: "code_structure",
@@ -705,7 +788,7 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
             usedCodeStructure.add(agent);
             return decision;
           }
-          if (usedCodeStructure.has(agent) || jitTracker.has(agent, "explore-hint")) {
+          if (usedCodeStructure.has(agent) || hintedAgents.has(agent)) {
             return decision;
           }
           if ((exec.name !== "bash" && exec.name !== "pwsh") || result?.isError === true) {
@@ -722,17 +805,16 @@ export function apply(ctx: KagariContext, config: CodeStructureConfig = {}): voi
           const count = (rawExploreCounts.get(agent) ?? 0) + 1;
           rawExploreCounts.set(agent, count);
           if (count < exploreHintThreshold) return decision;
-          if (!jitTracker.claim(agent, "explore-hint")) return decision;
+          hintedAgents.add(agent);
 
-          return attachJitContexts(decision, [
-            {
-              source: "kagari-code-structure",
-              summary: "code exploration tip",
-              // 中文：一次性提示模型优先使用 `code_structure` 的 AST 大纲与语法检索，
-              // 减少裸 shell 搜索产生的噪声与上下文消耗。
-              text: '[jit-tip] You ran several raw shell search/read commands. For codebases, `code_structure({ action: "outline", path })` returns a compact AST symbol tree / Repo Map and `code_structure({ action: "search", pattern, language })` locates syntax matches cleanly before targeted `read`/`edit`.',
-            },
-          ]);
+          return attachOneShotJitNotice(
+            decision,
+            "kagari-code-structure",
+            // 中文：一次性提示模型优先使用 `code_structure` 的 AST 大纲与语法检索，
+            // 减少裸 shell 搜索产生的噪声与上下文消耗。
+            '[jit-tip] You ran several raw shell search/read commands. For codebases, `code_structure({ action: "outline", path })` returns a compact AST symbol tree / Repo Map and `code_structure({ action: "search", pattern, language })` locates syntax matches cleanly before targeted `read`/`edit`.',
+            "code exploration tip",
+          );
         },
       );
     }, "kagari-code-structure.jit-explore-hint");

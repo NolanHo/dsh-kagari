@@ -22,10 +22,10 @@ import { apply as applyBash } from "../packages/kagari/lib/plugins/bash/index.js
 import { apply as applyJobs } from "../packages/kagari/lib/plugins/jobs/index.js";
 import { apply as applyAdmission } from "../packages/kagari/lib/plugins/admission/index.js";
 import { apply as applyInteractive } from "../packages/kagari/lib/plugins/interactive/index.js";
-import { apply as applyWebSearch } from "../packages/kagari/lib/plugins/web-search/index.js";
+import { apply as applyWebSearch } from "../packages/web/search/lib/tool.js";
 import { apply as applySkillIndex } from "../packages/kagari/lib/plugins/skill-index/index.js";
 import { apply as applyToolGate } from "../packages/kagari/lib/plugins/tool-gate/index.js";
-import { apply as applyCodeStructure } from "../packages/kagari/lib/plugins/code-structure/index.js";
+import { apply as applyCodeStructure } from "../packages/tools/code-structure/lib/index.js";
 
 /**
  * Every preset plugin that registers a model-facing tool, with the config it

@@ -1,5 +1,6 @@
 /**
- * tsdown build for dsh-web-search: three host-half ESM entries. `cordis` and
+ * tsdown build for dsh-web-search: four host-half ESM entries (academic, brave,
+ * zhihu providers + channel-aware web_search tool). `cordis` and
  * every `@deepseek-ai/` package stay external — the profile's module graph
  * resolves them at load time — so each provider registers into the `ctx.web`
  * seam the host already owns. `fast-xml-parser` is inlined for the academic
@@ -45,7 +46,7 @@ const define = {
   "import.meta.resolve": "undefined",
 };
 
-const host = (name: "academic" | "brave" | "zhihu"): UserConfig => ({
+const host = (name: "academic" | "brave" | "zhihu" | "tool"): UserConfig => ({
   entry: { [name]: `src/${name}/index.ts` },
   outDir: "lib",
   format: "esm",
@@ -62,4 +63,4 @@ const host = (name: "academic" | "brave" | "zhihu"): UserConfig => ({
   },
 });
 
-export default [host("academic"), host("brave"), host("zhihu")];
+export default [host("academic"), host("brave"), host("zhihu"), host("tool")];

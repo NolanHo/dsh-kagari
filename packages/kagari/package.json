@@ -32,8 +32,7 @@
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",
     "test": "node --test tests/*.test.mjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "telemetry": "node scripts/telemetry.mjs"
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "dsh-agentport": "workspace:*",
@@ -41,6 +40,7 @@
     "dsh-better-goal": "0.4.5",
     "dsh-better-sidebar": "0.33.0",
     "dsh-chrome-tidy": "workspace:*",
+    "dsh-code-structure": "workspace:*",
     "dsh-context": "0.91.0",
     "dsh-cost-meter": "1.9.105",
     "dsh-hub": "workspace:*",
@@ -49,7 +49,9 @@
     "dsh-neartoken": "0.27.2",
     "dsh-pwa-push": "workspace:*",
     "dsh-rewind-plugin": "0.26.0",
+    "dsh-session-micro-compact": "workspace:*",
     "dsh-session-recall": "workspace:*",
+    "dsh-shell-policy": "workspace:*",
     "dsh-web-personal": "workspace:*",
     "dsh-web-search": "workspace:*",
     "yaml": "^2.9.0"

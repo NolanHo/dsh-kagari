@@ -15,12 +15,39 @@
  * message while the no-channel path keeps working.
  */
 
-import type {
-  KagariContext,
-  SystemPromptServiceLike,
-  ToolExecLike,
-  ToolsServiceLike,
-} from "../../types/dsh.ts";
+type Disposer = () => void;
+
+export interface ToolExecLike {
+  readonly agent?: {
+    readonly id?: string;
+    readonly session?: {
+      requestContext?(): { readonly provider?: string } | undefined;
+    };
+    readonly [key: string]: unknown;
+  };
+  readonly signal?: AbortSignal;
+  readonly [key: string]: unknown;
+}
+
+export interface ToolDefinitionLike {
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters?: Record<string, unknown>;
+  readonly output?: { readonly schema?: Record<string, unknown> };
+  execute(args: Record<string, unknown>, exec: ToolExecLike): Promise<unknown> | unknown;
+}
+
+export interface ToolsServiceLike {
+  register(definition: ToolDefinitionLike, options?: Record<string, unknown>): Disposer;
+  get?(name: string, scope?: unknown, toolSet?: unknown): unknown;
+  readonly [key: string]: unknown;
+}
+
+export interface SystemPromptServiceLike {
+  section(definition: Record<string, unknown>): Disposer;
+  getSectionOrder?(id: string): number | undefined;
+  readonly [key: string]: unknown;
+}
 
 export interface WebSearchSource {
   readonly url: string;
@@ -62,12 +89,11 @@ export interface WebSearchConfig {
   readonly timeoutMs?: number;
 }
 
-export interface WebSearchContext extends KagariContext {
-  readonly tools: ToolsServiceLike & {
-    get?(name: string, scope?: unknown, toolSet?: unknown): unknown;
-  };
+export interface WebSearchContext {
+  readonly tools: ToolsServiceLike;
   readonly web: WebServiceLike;
   readonly systemPrompt: SystemPromptServiceLike;
+  readonly [key: string]: unknown;
 }
 
 interface SearchRequest {
