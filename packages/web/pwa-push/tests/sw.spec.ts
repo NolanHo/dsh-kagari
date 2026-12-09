@@ -47,7 +47,7 @@ async function loadWorker(clients: FakeClient[]) {
     client.focus = async () => {
       focused.push(client);
     };
-  // eslint-disable-next-line no-new-func -- the worker source is browser script, not a module
+  // oxlint-disable-next-line typescript/no-implied-eval -- the worker source is a classic browser script, not a module
   new Function("self", source)(self);
   return { handlers, notifications, opened, focused };
 }

@@ -127,7 +127,7 @@ async function createOmpHarness(): Promise<OmpHarness> {
         stderr: child.stderr,
         collected: {
           stderr: {
-            readFrom: async () => ({ text: Buffer.concat(chunks).toString("utf8") }),
+            readFrom: () => ({ text: Buffer.concat(chunks).toString("utf8") }),
           },
         },
         done,

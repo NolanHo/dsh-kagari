@@ -217,9 +217,13 @@ export function fitWithSuffix(
 }
 
 export function boundSummary(text: unknown, max = 140): string {
-  const single = String(text ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const raw =
+    typeof text === "string"
+      ? text
+      : typeof text === "number" || typeof text === "boolean"
+        ? String(text)
+        : "";
+  const single = raw.replace(/\s+/g, " ").trim();
   return single.length <= max ? single : `${single.slice(0, max - 1)}…`;
 }
 

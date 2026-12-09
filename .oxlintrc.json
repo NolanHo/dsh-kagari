@@ -18,13 +18,44 @@
     "eqeqeq": ["error", "always"],
     "no-shadow": "error",
     "typescript/consistent-type-imports": "error",
-    "typescript/no-explicit-any": "error"
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "allowForKnownSafeCalls": [
+          { "from": "package", "name": ["test", "describe", "it"], "package": "node:test" }
+        ]
+      }
+    ],
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-for-in-array": "error",
+    "typescript/no-array-delete": "error",
+    "typescript/no-implied-eval": "error",
+    "typescript/no-base-to-string": "error"
   },
   "overrides": [
     {
       "files": ["packages/**/src/**/*.ts", "packages/**/src/**/*.tsx"],
       "rules": {
         "typescript/no-non-null-assertion": "error"
+      }
+    },
+    {
+      "files": [
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/tests/**/*.mjs",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/test/**/*.mjs",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/*.test.ts",
+        "**/*.test.mjs"
+      ],
+      "rules": {
+        "typescript/unbound-method": "off"
       }
     }
   ]

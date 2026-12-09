@@ -120,7 +120,9 @@ describe("KanonClient two-stage search", () => {
     const resolvers = new Map<string, (response: Response) => void>();
     const client = new KanonClient({
       fetchImpl: ((_input: string | URL | Request, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { surface?: string };
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          surface?: string;
+        };
         const surface = String(body.surface ?? "");
         started.push(surface);
         return new Promise<Response>((resolve) => {
@@ -174,7 +176,9 @@ describe("KanonClient two-stage search", () => {
   it("tolerates single-surface failure in auto mode and throws when both surfaces fail", async () => {
     const partialClient = new KanonClient({
       fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { surface?: string };
+        const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as {
+          surface?: string;
+        };
         if (body.surface === "memory") {
           return new Response("boom", { status: 500 });
         }
@@ -208,7 +212,7 @@ describe("KanonClient two-stage search", () => {
           return {
             matches: [
               {
-                path: `${String(body?.pathPrefix ?? "worklog/")}worklog.md`,
+                path: `${typeof body?.pathPrefix === "string" ? body.pathPrefix : "worklog/"}worklog.md`,
                 title: "Log",
                 score: 90,
               },

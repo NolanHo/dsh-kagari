@@ -59,11 +59,12 @@ export function assertLosslessJson(value, path = "value") {
       assert.ok(isPlainRecord(node), `${currentPath} must be a plain JSON object`);
       for (const key of Reflect.ownKeys(node)) {
         assert.equal(typeof key, "string", `${currentPath} has non-string own key ${String(key)}`);
+        const propName = String(key);
         assert.ok(
-          Object.prototype.propertyIsEnumerable.call(node, key),
-          `${currentPath}.${key} must be enumerable`,
+          Object.prototype.propertyIsEnumerable.call(node, propName),
+          `${currentPath}.${propName} must be enumerable`,
         );
-        walk(node[key], `${currentPath}.${key}`, ancestors);
+        walk(node[propName], `${currentPath}.${propName}`, ancestors);
       }
     } finally {
       ancestors.delete(node);
@@ -149,7 +150,7 @@ export function validateJsonSchema(schema, value, path = "value") {
     case "null":
       return value === null ? checkScalar() : [`"${path}" must be null`];
     default:
-      return [`"${path}" has unsupported schema type "${String(schema.type)}"`];
+      return [`"${path}" has unsupported schema type "${JSON.stringify(schema.type)}"`];
   }
 }
 

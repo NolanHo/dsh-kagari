@@ -47,7 +47,7 @@ function walkMarkdown(dir) {
     if (entry.isDirectory()) found.push(...walkMarkdown(child));
     else if (entry.name.endsWith(".md")) found.push(child);
   }
-  return found.sort();
+  return found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 /** Model-visible text: prompt sections, roles, skills, the package description, and the docs. */

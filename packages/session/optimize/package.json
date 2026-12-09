@@ -12,6 +12,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
+    "build": "rm -rf lib && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

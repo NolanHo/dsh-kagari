@@ -25,6 +25,7 @@ describe("injected boot script", () => {
   it("parses as a classic script and is safe to embed in a script element", () => {
     const script = deploymentBootScript();
     expect(script).not.toContain("</script");
+    // oxlint-disable-next-line typescript/no-implied-eval -- test verifies generated inline classic boot script parses cleanly
     expect(() => new Function("document", "globalThis", script)).not.toThrow();
     expect(script).toContain("dataset.dshTheme");
     expect(script).toContain("dataset.reduceMotion");

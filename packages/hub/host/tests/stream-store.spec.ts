@@ -122,6 +122,10 @@ class FakeStream {
   }
 }
 
+function requestUrl(input: RequestInfo | URL): string {
+  return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+}
+
 describe("HubClientStore", () => {
   const originalEventSource = globalThis.EventSource;
   const originalFetch = globalThis.fetch;
@@ -129,7 +133,7 @@ describe("HubClientStore", () => {
   beforeEach(() => {
     globalThis.EventSource = FakeStream as unknown as typeof EventSource;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = requestUrl(input);
       const value = url.includes("/mark") ? { updated: 1 } : { items: [] };
       return {
         ok: true,
@@ -278,7 +282,7 @@ describe("HubClientStore", () => {
       release = resolve;
     });
     globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = requestUrl(input);
       if (url.includes("/mark")) {
         await gate;
         return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
@@ -346,7 +350,7 @@ describe("HubClientStore", () => {
     });
     let marks = 0;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
-      if (String(input).includes("/mark")) {
+      if (requestUrl(input).includes("/mark")) {
         marks += 1;
         await gate;
         return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };
@@ -382,7 +386,7 @@ describe("HubClientStore", () => {
     });
     let marks = 0;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
-      if (String(input).includes("/mark")) {
+      if (requestUrl(input).includes("/mark")) {
         marks += 1;
         await gate;
         return { ok: true, status: 200, json: async () => ({ ok: true, value: { updated: 1 } }) };

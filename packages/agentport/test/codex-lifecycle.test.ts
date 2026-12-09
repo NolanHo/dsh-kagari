@@ -342,7 +342,7 @@ async function harness(extraEnv: Readonly<Record<string, string>> = {}): Promise
         stderr: child.stderr,
         collected: {
           stderr: {
-            readFrom: async () => ({ text: Buffer.concat(chunks).toString("utf8") }),
+            readFrom: () => ({ text: Buffer.concat(chunks).toString("utf8") }),
           },
         },
         done,

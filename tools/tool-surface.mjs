@@ -153,7 +153,7 @@ export async function captureToolSurface() {
   for (const { plugin, apply, config } of PLUGINS) {
     const collect = (definition) => captured.push(normalize(definition, plugin));
     try {
-      await apply(makeContext(collect), config);
+      await Promise.resolve(apply(makeContext(collect), config));
     } catch (error) {
       throw new Error(
         `tool-surface: ${plugin} did not mount, so its tools are missing from the surface: ` +

@@ -13,17 +13,17 @@ import type { PushState } from "./state.ts";
 /** The actions the row's control runs. */
 export interface PushRowFace {
   /** Ask for permission and register this browser with the host. */
-  enable(): void;
+  readonly enable: () => void;
   /** Forget this browser on the host and in the push service. */
-  disable(): void;
+  readonly disable: () => void;
 }
 
 /** Props the slot runtime and the plugin's inject face hand the row. */
 export interface PushRowProps extends PushRowFace {
   /** Snapshot hook over the plugin's push state (`hooks.push`). */
-  usePush<T>(select: (state: PushState) => T): T;
+  readonly usePush: <T>(select: (state: PushState) => T) => T;
   /** Localized copy for this plugin's namespace. */
-  t(key: string, params?: Readonly<Record<string, string | number>>): string;
+  readonly t: (key: string, params?: Readonly<Record<string, string | number>>) => string;
 }
 
 const rowStyle = { display: "flex", flexDirection: "column" as const, gap: 6 };

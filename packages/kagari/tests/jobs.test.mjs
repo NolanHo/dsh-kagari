@@ -240,7 +240,10 @@ function createHarness(config = {}) {
 test("registers job_output, job_list, job_kill and attaches controller", () => {
   const h = createHarness();
   assert.equal(name, "kagari-jobs");
-  assert.deepEqual([...h.tools.keys()].sort(), ["job_kill", "job_list", "job_output"]);
+  assert.deepEqual(
+    [...h.tools.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    ["job_kill", "job_list", "job_output"],
+  );
   assert.deepEqual(h.controllers, ["kagari-jobs"]);
   assert.equal(h.sections[0].name, "tool:jobs");
 });

@@ -81,7 +81,7 @@ function topoSort(names) {
     visited.add(name);
     ordered.push(name);
   }
-  for (const name of [...remaining].sort()) visit(name);
+  for (const name of [...remaining].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) visit(name);
   return ordered;
 }
 

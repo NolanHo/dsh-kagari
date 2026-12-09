@@ -64,7 +64,12 @@ export interface SpawnExecutionRuntime {
 function extractActivationStart(raw: Record<string, unknown>): ActivationStartResult {
   const resultCandidate = raw.result as { readonly then?: unknown } | undefined;
   return {
-    childId: typeof raw.childId === "string" ? raw.childId : String(raw.childId ?? ""),
+    childId:
+      typeof raw.childId === "string"
+        ? raw.childId
+        : typeof raw.childId === "number"
+          ? String(raw.childId)
+          : "",
     ...(typeof raw.messageId === "string" ? { messageId: raw.messageId } : {}),
     ...(typeof resultCandidate?.then === "function"
       ? { result: raw.result as Promise<unknown> }
@@ -97,7 +102,13 @@ function resolveTeamTaskBinding(
       "subagent: only L0 Root Lead or L1 Coordinator may bind a Team task to a new child",
     );
   }
-  const task = team.getTask(parent, String(rawTaskId));
+  const taskId =
+    typeof rawTaskId === "string"
+      ? rawTaskId
+      : typeof rawTaskId === "number"
+        ? String(rawTaskId)
+        : "";
+  const task = team.getTask(parent, taskId);
   if (task.ownerId !== undefined || task.status !== "pending") {
     throw new Error(
       `subagent: task ${task.id} is ${task.status}${task.ownerId === undefined ? "" : " and already owned"}; only a ready, unowned task can be bound`,
@@ -277,8 +288,14 @@ export async function executeSubagent(
         : undefined;
   if (args.role !== undefined && role === undefined) {
     const available = [...roles.keys()].join(", ");
+    const renderedRole =
+      typeof args.role === "string"
+        ? args.role
+        : typeof args.role === "number" || typeof args.role === "boolean"
+          ? String(args.role)
+          : JSON.stringify(args.role);
     throw new Error(
-      `subagent: unknown role "${String(args.role)}" (configured: ${available === "" ? "(none)" : available})`,
+      `subagent: unknown role "${renderedRole}" (configured: ${available === "" ? "(none)" : available})`,
     );
   }
   if (args.tier !== undefined && args.tier !== "coordinator" && args.tier !== "worker") {

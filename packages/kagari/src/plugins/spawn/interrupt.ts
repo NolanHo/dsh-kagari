@@ -17,7 +17,12 @@ export async function executeInterruptAgent(
 ): Promise<InterruptOutput> {
   const parent = exec.agent;
   if (parent === undefined) throw new Error("interrupt_agent requires a calling agent");
-  const agentRef = typeof args.agent === "string" ? args.agent : String(args.agent ?? "");
+  const agentRef =
+    typeof args.agent === "string"
+      ? args.agent
+      : typeof args.agent === "number"
+        ? String(args.agent)
+        : "";
   const children = await directChildren(ctx, parent.id, exec.signal);
   const targetId = await resolveChildRef(ctx, parent, agentRef, children, exec.signal);
   if (targetId === undefined) {
@@ -31,7 +36,7 @@ export async function executeInterruptAgent(
   const service = ctx.subagents;
   if (typeof service?.interrupt === "function") {
     try {
-      service.interrupt(targetId, { kind: "ancestor", agent: parent });
+      await service.interrupt(targetId, { kind: "ancestor", agent: parent });
     } catch {
       // A child that settled between the check and the signal, or one this
       // caller does not own, is not an interrupted turn.

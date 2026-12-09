@@ -191,7 +191,7 @@ export interface SessionPersistenceLike {
 }
 
 export interface SessionTitleServiceLike {
-  set?(session: unknown, title: string): Promise<unknown> | unknown;
+  set?(session: unknown, title: string): unknown;
   rename?(session: unknown, title: string): { readonly title?: string };
 }
 
@@ -520,6 +520,6 @@ export interface KagariContext {
   waterfall?(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect?(run: () => Disposer | void, label?: string): Disposer;
   inject?(deps: readonly string[], callback: (ctx: KagariContext) => unknown): Disposer | void;
-  plugin?(plugin: unknown, config?: unknown): Promise<unknown> | unknown;
+  plugin?(plugin: unknown, config?: unknown): unknown;
   [key: string]: unknown;
 }

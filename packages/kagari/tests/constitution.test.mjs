@@ -249,8 +249,8 @@ test("every section carries its load-bearing rule", () => {
   const bodies = blocks(text);
 
   assert.deepEqual(
-    [...bodies.keys()].sort(),
-    Object.keys(ANCHORS).sort(),
+    [...bodies.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    Object.keys(ANCHORS).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     "every heading needs an anchor set, and every anchor set needs its heading",
   );
   for (const [heading, patterns] of Object.entries(ANCHORS)) {
@@ -521,7 +521,7 @@ test("stays portable: no absolute paths, endpoints, accounts, vendor names, or C
   assert.deepEqual(
     languageNames()
       .filter((language) => new RegExp(`\\b${language}\\b`, "i").test(expression))
-      .sort(),
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
     ["chinese", "english"],
     "the expression section names only the reply language and the artifact language",
   );

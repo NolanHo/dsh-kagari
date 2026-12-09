@@ -134,7 +134,10 @@ test("the bundle ships all 7 portable workflow skills within byte budgets", asyn
     "remote-ops": 3584,
     "skill-search": 2048,
   };
-  assert.deepEqual([...byName.keys()].sort(), Object.keys(expected).sort());
+  assert.deepEqual(
+    [...byName.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+    Object.keys(expected).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
   for (const [skillName, maxEntryBytes] of Object.entries(expected)) {
     const skill = byName.get(skillName);
     assert.ok(skill, `${skillName} is missing from ${skillsDir}`);

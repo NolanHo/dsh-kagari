@@ -44,9 +44,13 @@ const MAX_TASK_CHARS = 240;
  * Clip one model-facing field and collapse its whitespace.
  */
 function clipped(value: unknown, limit = MAX_TASK_CHARS): string {
-  const text = String(value ?? "")
-    .replace(/\s+/gu, " ")
-    .trim();
+  const raw =
+    typeof value === "string"
+      ? value
+      : typeof value === "number" || typeof value === "boolean"
+        ? String(value)
+        : "";
+  const text = raw.replace(/\s+/gu, " ").trim();
   return text.length <= limit ? text : `${text.slice(0, Math.max(0, limit - 1))}…`;
 }
 
@@ -150,6 +154,7 @@ export function apply(ctx: TeamCompactionContext): void {
   const originalDescriptor = hadOwnSummarize
     ? Object.getOwnPropertyDescriptor(rawEngine, "summarize")
     : undefined;
+  // oxlint-disable-next-line typescript/unbound-method -- preserved for explicit .call(this, ...)
   const original = rawEngine.summarize;
   const wrapped = async function summarizeWithTeamState(
     this: unknown,

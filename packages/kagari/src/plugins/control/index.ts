@@ -454,7 +454,12 @@ export function apply(ctx: KagariContext): void {
         ],
         presentationMeta: (args: Record<string, unknown>, value: SendMessageOutput) => ({
           messageId: value.messageId,
-          agent: String(args.agent ?? ""),
+          agent:
+            typeof args.agent === "string"
+              ? args.agent
+              : typeof args.agent === "number"
+                ? String(args.agent)
+                : "",
         }),
       },
       presentCall(args: Record<string, unknown>) {
@@ -481,7 +486,11 @@ export function apply(ctx: KagariContext): void {
         const sender = exec.agent;
         if (sender === undefined) throw new Error("send_message requires a calling agent");
         let targetId = (
-          typeof args.agent === "string" ? args.agent : String(args.agent ?? "")
+          typeof args.agent === "string"
+            ? args.agent
+            : typeof args.agent === "number"
+              ? String(args.agent)
+              : ""
         ).trim();
         if (targetId === "parent") {
           const parentId = sender.session?.header?.parentSession;
@@ -530,7 +539,12 @@ export function apply(ctx: KagariContext): void {
           [
             {
               type: "text",
-              text: typeof args.message === "string" ? args.message : String(args.message ?? ""),
+              text:
+                typeof args.message === "string"
+                  ? args.message
+                  : typeof args.message === "number" || typeof args.message === "boolean"
+                    ? String(args.message)
+                    : "",
             },
           ],
           { signal: exec.signal },

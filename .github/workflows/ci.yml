@@ -31,20 +31,19 @@ jobs:
           workspaces: packages/shellout/runner-rs
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
-      - name: Fast static gates (peers, lint, fmt)
+      - name: Fast static gates (peers, fmt)
         run: |
           set -euo pipefail
           pnpm peers check & p1=$!
-          pnpm lint & p2=$!
-          pnpm fmt:check & p3=$!
+          pnpm fmt:check & p2=$!
           rc=0
           wait "$p1" || rc=1
           wait "$p2" || rc=1
-          wait "$p3" || rc=1
           exit "$rc"
-      # Build TS artifacts (`lib/`) and debug Rust bins in parallel before tests
-      # and repo gates: `dsh-session-recall` client tests and `dsh-shellout`
-      # host tests both consume built outputs.
+      # Build TS artifacts (`lib/`) and debug Rust bins in parallel before tests,
+      # typecheck, type-aware lint, and repo gates: workspace consumers,
+      # `dsh-session-recall` client tests, and `dsh-shellout` host tests consume
+      # built outputs.
       - name: Build workspace and shellout debug bins
         run: |
           set -euo pipefail
@@ -54,16 +53,18 @@ jobs:
           wait "$p1" || rc=1
           wait "$p2" || rc=1
           exit "$rc"
-      - name: Test, typecheck, and repo gates (parallel)
+      - name: Test, typecheck, lint, and repo gates (parallel)
         run: |
           set -euo pipefail
           pnpm test & p1=$!
           pnpm typecheck & p2=$!
-          node tools/check-repo.mjs & p3=$!
+          pnpm lint & p3=$!
+          node tools/check-repo.mjs & p4=$!
           rc=0
           wait "$p1" || rc=1
           wait "$p2" || rc=1
           wait "$p3" || rc=1
+          wait "$p4" || rc=1
           exit "$rc"
 
   rust:

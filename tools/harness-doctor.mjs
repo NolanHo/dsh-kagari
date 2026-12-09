@@ -203,7 +203,7 @@ if (!STATIC) {
         ? db.prepare("SELECT count(*) AS n FROM rows WHERE kind = ?").get("persistence")
         : db.prepare("SELECT count(*) AS n FROM rows").get();
       db.close();
-      ok("index", `${row.n} cached Session rows at ${INDEX}`);
+      ok("index", `${String(row.n)} cached Session rows at ${INDEX}`);
     } catch (error) {
       warn("index", `cannot read ${INDEX}: ${error.message}`);
     }

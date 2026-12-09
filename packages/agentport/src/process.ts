@@ -53,7 +53,8 @@ export function spawnManaged(
   const stderrTail = async (): Promise<string> => {
     const reader = handle.collected.stderr;
     if (reader === undefined) return "";
-    return (await reader.readFrom(0)).text.trim();
+    const read = await Promise.resolve(reader.readFrom(0));
+    return read.text.trim();
   };
   return { handle, stdin: handle.stdin, stdout: handle.stdout, stderrTail };
 }

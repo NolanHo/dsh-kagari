@@ -72,7 +72,10 @@ export interface SettlementCoordinator {
   consumePendingNotice(id: string, body: JobReadBody): void;
   clearSuppressedSettlement(id: string): void;
   markKilledByModel(id: string): void;
-  finalizeJobContent(exec: ToolExecLike, result: ToolResultLike): readonly TextBlock[] | undefined;
+  readonly finalizeJobContent: (
+    exec: ToolExecLike,
+    result: ToolResultLike,
+  ) => readonly TextBlock[] | undefined;
   attachListeners(): void;
 }
 

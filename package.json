@@ -16,7 +16,7 @@
     "test:agentport": "pnpm --filter dsh-agentport test",
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --parallel --if-present typecheck",
-    "lint": "oxlint --deny-warnings .",
+    "lint": "oxlint --type-aware --deny-warnings .",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
     "check:changed": "node tools/check-changed.mjs",
@@ -34,7 +34,8 @@
     "@deepseek-ai/cordis": "^4.1.0",
     "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
     "oxfmt": "0.78.0",
-    "oxlint": "1.93.0"
+    "oxlint": "1.93.0",
+    "oxlint-tsgolint": "^7.0.2009"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

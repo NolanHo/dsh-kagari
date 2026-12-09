@@ -164,7 +164,7 @@ function harness(config) {
 }
 
 /** Register a bash job and deliver the tool result that detaches it from the call. */
-async function running(h, id = "bash-1", overrides = {}, value = undefined) {
+async function running(h, id = "bash-1", overrides = {}, value) {
   const job = h.addJob(id, overrides);
   h.register(job);
   await h.post(

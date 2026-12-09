@@ -242,14 +242,15 @@ function derive() {
     collectSourceSurface(file, surface);
   }
 
+  const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   return {
-    hostPackages: [...surface.hostPackages].sort(),
-    subpathImports: [...surface.subpathImports].sort(),
-    rowNames: [...surface.rowNames].sort(),
-    rowIds: [...surface.rowIds].sort(),
-    services: [...surface.services].sort(),
-    events: [...surface.events].sort(),
-    domSelectors: [...surface.domSelectors].sort(),
+    hostPackages: [...surface.hostPackages].sort(compareStrings),
+    subpathImports: [...surface.subpathImports].sort(compareStrings),
+    rowNames: [...surface.rowNames].sort(compareStrings),
+    rowIds: [...surface.rowIds].sort(compareStrings),
+    services: [...surface.services].sort(compareStrings),
+    events: [...surface.events].sort(compareStrings),
+    domSelectors: [...surface.domSelectors].sort(compareStrings),
   };
 }
 
