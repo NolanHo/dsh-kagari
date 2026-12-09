@@ -32,6 +32,16 @@
     "@deepseek-ai/dsh-workspace",
     "@deepseek-ai/schemastery"
   ],
+  "subpathImports": [
+    "@deepseek-ai/dsh-api-session-controller/src/history.ts",
+    "@deepseek-ai/dsh-api-session-controller/src/history/assistant-stream.ts",
+    "@deepseek-ai/dsh-api-session-controller/src/history/listener.ts",
+    "@deepseek-ai/dsh-api-session-controller/types",
+    "@deepseek-ai/dsh-client-ui-theme/client",
+    "@deepseek-ai/dsh-llm/assistant-stream",
+    "@deepseek-ai/dsh-llm/types",
+    "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts"
+  ],
   "rowNames": [
     "@deepseek-ai/dsh-agent-instructions",
     "@deepseek-ai/dsh-bash-local",
@@ -90,11 +100,14 @@
   ],
   "services": [
     "agentPresets",
+    "agentTeams",
     "agents",
     "attachments",
     "commands",
     "compaction",
     "connection",
+    "fs",
+    "goals",
     "hub",
     "jobs",
     "kagariAdmission",
@@ -102,14 +115,18 @@
     "locale",
     "mnemonMemory",
     "planMode",
+    "sandboxPolicy",
     "sessionController",
     "sessionPersistence",
+    "sessionProjectionCache",
     "sessionProjections",
+    "sessionQuery",
     "sessionSkillCatalog",
     "sessionTitle",
     "sessions",
     "shell",
     "shellEnv",
+    "shelloutHosts",
     "skills",
     "slots",
     "storageDomain",
@@ -124,7 +141,8 @@
     "uiWorkspace",
     "web",
     "webServer",
-    "workingDirectory"
+    "workingDirectory",
+    "workspaceRegistry"
   ],
   "events": [
     "agent/created",
@@ -145,5 +163,59 @@
     "tools/pre-execute",
     "tools/result",
     "webserver/index-inject"
-  ]
+  ],
+  "domSelectors": [
+    "data-actions-reveal",
+    "data-chat-call-id",
+    "data-clock",
+    "data-composer-card",
+    "data-composer-composing",
+    "data-composer-input",
+    "data-conversation-session",
+    "data-disclosure-header",
+    "data-expanded",
+    "data-index",
+    "data-phase",
+    "data-plugin",
+    "data-plugin-css",
+    "data-state",
+    "data-subagent-panel",
+    "data-tool",
+    "data-turn-tail"
+  ],
+  "privateCouplings": {
+    "symbols": ["cordis.entry", "cordis.original", "dsh.scope"],
+    "runtimeMembers": [
+      "admit",
+      "authenticatedUrl",
+      "authorizeIndex",
+      "browserPeer",
+      "deriveEventMessage",
+      "getSectionOrder",
+      "inheritedEventCount",
+      "listDescendants",
+      "requestRejection",
+      "searchProviders",
+      "summarize"
+    ],
+    "sessionEventTypes": [
+      "agent/inbox/spliced",
+      "approval/asked",
+      "assistant/attempt",
+      "assistant/message",
+      "compaction/prune",
+      "deliverables/presented",
+      "model/selection",
+      "request/header",
+      "step/end",
+      "step/start",
+      "subagent/catalog",
+      "subagent/descriptor",
+      "tool/call",
+      "tool/result",
+      "turn/end",
+      "turn/start",
+      "user/message"
+    ]
+  }
 }
