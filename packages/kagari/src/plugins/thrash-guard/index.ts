@@ -227,7 +227,14 @@ export function apply(ctx: ThrashGuardContext, config: ThrashGuardConfig = {}): 
       return { key: `job_output:${jobId}`, kind: "job", label: `job_output(${jobId})` };
     }
     if (exec.name === "job_list") {
-      const rows = Array.isArray(result?.value) ? result.value : [];
+      const val = result?.value;
+      const rows = Array.isArray(val)
+        ? val
+        : val !== null &&
+            typeof val === "object" &&
+            Array.isArray((val as { readonly jobs?: unknown }).jobs)
+          ? (val as { readonly jobs: readonly unknown[] }).jobs
+          : [];
       const hasLive = rows.some((row: unknown) => {
         if (row === null || typeof row !== "object") return false;
         const status = (row as { status?: unknown }).status;

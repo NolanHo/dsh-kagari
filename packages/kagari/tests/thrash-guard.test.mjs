@@ -314,3 +314,23 @@ test("thrash-guard does not reset failure or edit streaks on background, promote
   );
   assert.equal((await failTest()).additionalContexts, undefined);
 });
+
+test("thrash-guard detects repeated job_list polling for structured Wave N output", async () => {
+  const h = makeHarness({ pollStreak: 2 });
+  const agent = { id: "a7" };
+  const liveList = {
+    isError: false,
+    value: {
+      jobs: [{ id: "j-live", status: "running" }],
+      total: 1,
+      omittedFinished: 0,
+      status: "all",
+    },
+    content: [],
+  };
+  const first = await h.post({ name: "job_list", arguments: {}, agent }, liveList);
+  assert.equal(first.additionalContexts, undefined);
+  const second = await h.post({ name: "job_list", arguments: {}, agent }, liveList);
+  const text = (second.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
+  assert.match(text, /Polled `job_list` 2 times/);
+});

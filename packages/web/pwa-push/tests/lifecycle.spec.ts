@@ -173,8 +173,12 @@ describe("pwa-push Cordis lifecycle", () => {
     expect(unsubscribed).toBe(1);
 
     harness.emit("session/event", session, turnEnd);
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(sent).toHaveLength(1);
+    await vi.waitFor(
+      () => {
+        expect(sent).toHaveLength(1);
+      },
+      { timeout: 2_000 },
+    );
     expect(sent[0]?.tag).toBe("dsh-s1");
   });
 

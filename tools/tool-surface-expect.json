@@ -1200,7 +1200,7 @@
       "type": "object",
       "properties": {
         "agent": {
-          "anyOf": [
+          "oneOf": [
             {
               "type": "string"
             },
@@ -1208,8 +1208,7 @@
               "type": "array",
               "items": {
                 "type": "string"
-              },
-              "minItems": 1
+              }
             }
           ],
           "description": "A direct child's name from `list_agents`, or its durable session id. A string or an array of them."
