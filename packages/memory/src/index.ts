@@ -30,6 +30,8 @@ export {
 export {
   createKanonMemorySource,
   DEFAULT_HEALTH_TIMEOUT_MS,
+  DEFAULT_OFFLINE_BACKOFF_INITIAL_MS,
+  DEFAULT_OFFLINE_BACKOFF_MAX_MS,
   KANON_MEMORY_PLUGIN_DESCRIPTOR,
   resolveKanonDocsRoot,
   validateKanonWritePath,
@@ -55,6 +57,10 @@ export interface KagariMemoryConfig {
   readonly timeoutMs?: number;
   /** Bounded timeout in ms for Kanon turn health probes (default 1500). */
   readonly healthTimeoutMs?: number;
+  /** Initial backoff in ms after an offline health probe before retrying (default 15000). */
+  readonly offlineBackoffInitialMs?: number;
+  /** Maximum exponential backoff in ms while Kanon stays offline (default 300000). */
+  readonly offlineBackoffMaxMs?: number;
   /** Allow controlled writes under `knowledge/`, `memory/`, and `worklog/` via Mnemon actions when `cwd` is set (default true). */
   readonly writeEnabled?: boolean;
   /** Register the `kanon_search` named tool (default true). */
@@ -69,7 +75,9 @@ export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
   const endpoint = config.endpoint?.trim() || DEFAULT_KANON_ENDPOINT;
   const docsRoot = resolveKanonDocsRoot(config);
   const timeoutMs =
-    typeof config.timeoutMs === "number" && config.timeoutMs > 0
+    typeof config.timeoutMs === "number" &&
+    Number.isFinite(config.timeoutMs) &&
+    config.timeoutMs >= 1
       ? Math.floor(config.timeoutMs)
       : DEFAULT_KANON_TIMEOUT_MS;
   const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;
@@ -81,6 +89,8 @@ export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
     cwd: docsRoot,
     timeoutMs,
     healthTimeoutMs: config.healthTimeoutMs,
+    offlineBackoffInitialMs: config.offlineBackoffInitialMs,
+    offlineBackoffMaxMs: config.offlineBackoffMaxMs,
     writeEnabled,
     client,
   });

@@ -43,6 +43,8 @@ import {
 
 const HEALTH_CACHE_TTL_MS = 15_000;
 export const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
+export const DEFAULT_OFFLINE_BACKOFF_INITIAL_MS = 15_000;
+export const DEFAULT_OFFLINE_BACKOFF_MAX_MS = 300_000;
 const ALLOWED_WRITE_ROOTS = new Set(["knowledge", "memory", "worklog"]);
 const FORBIDDEN_WRITE_PREFIXES = ["memory/inbox/", "artifacts/", "vault/", "_archive/", "_shelf/"];
 const WORKLOG_FILE_PATTERN = /(^|\/)worklog\.md$/;
@@ -59,6 +61,10 @@ export interface KanonSourceConfig {
   readonly timeoutMs?: number;
   /** Bounded timeout in ms for turn health probes (default 1500). */
   readonly healthTimeoutMs?: number;
+  /** Initial backoff in ms after an offline health probe before retrying (default 15000). */
+  readonly offlineBackoffInitialMs?: number;
+  /** Maximum exponential backoff in ms while Kanon stays offline (default 300000). */
+  readonly offlineBackoffMaxMs?: number;
   readonly writeEnabled?: boolean;
   readonly client?: KanonClient;
 }
@@ -271,13 +277,24 @@ function matchToEvidenceItem(match: KanonMatch, revision: string): MemoryEvidenc
   };
 }
 
+function resolvePositiveIntMs(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : fallback;
+}
+
 export function createKanonMemorySource(config: KanonSourceConfig = {}): MemorySourceDefinition {
   const docsRoot = resolveKanonDocsRoot(config);
   const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;
-  const healthTimeoutMs =
-    typeof config.healthTimeoutMs === "number" && config.healthTimeoutMs > 0
-      ? Math.floor(config.healthTimeoutMs)
-      : DEFAULT_HEALTH_TIMEOUT_MS;
+  const healthTimeoutMs = resolvePositiveIntMs(config.healthTimeoutMs, DEFAULT_HEALTH_TIMEOUT_MS);
+  const offlineBackoffInitialMs = resolvePositiveIntMs(
+    config.offlineBackoffInitialMs,
+    DEFAULT_OFFLINE_BACKOFF_INITIAL_MS,
+  );
+  const offlineBackoffMaxMs = Math.max(
+    offlineBackoffInitialMs,
+    resolvePositiveIntMs(config.offlineBackoffMaxMs, DEFAULT_OFFLINE_BACKOFF_MAX_MS),
+  );
   const client =
     config.client ??
     new KanonClient({
@@ -349,17 +366,30 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
       },
     },
     create(runtimeCtx): MemorySourceRuntime {
-      type HealthSnapshot = { checkedAt: number; revision: string; docCount: number; ok: boolean };
+      type HealthSnapshot = {
+        checkedAt: number;
+        nextCheckAt: number;
+        revision: string;
+        docCount: number;
+        ok: boolean;
+        consecutiveFailures: number;
+      };
       let cachedHealth: HealthSnapshot | undefined;
       let inFlightHealth: Promise<HealthSnapshot> | undefined;
       let healthEpoch = 0;
+
+      function invalidateHealthCache(): void {
+        healthEpoch += 1;
+        cachedHealth = undefined;
+        inFlightHealth = undefined;
+      }
 
       async function probeHealth(signal?: AbortSignal): Promise<HealthSnapshot> {
         if (signal?.aborted) {
           throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
         }
         const now = Date.now();
-        if (cachedHealth !== undefined && now - cachedHealth.checkedAt < HEALTH_CACHE_TTL_MS) {
+        if (cachedHealth !== undefined && now < cachedHealth.nextCheckAt) {
           return cachedHealth;
         }
         if (inFlightHealth === undefined) {
@@ -370,20 +400,34 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
           inFlightHealth = (async (): Promise<HealthSnapshot> => {
             try {
               const health = await client.health(timeoutSignal);
+              const checkedAt = Date.now();
               const snapshot: HealthSnapshot = {
-                checkedAt: Date.now(),
+                checkedAt,
+                nextCheckAt: checkedAt + HEALTH_CACHE_TTL_MS,
                 revision: `seq:${health.indexedSeq}`,
                 docCount: health.documentCount,
                 ok: true,
+                consecutiveFailures: 0,
               };
               if (epoch === healthEpoch) cachedHealth = snapshot;
               return snapshot;
             } catch {
+              const checkedAt = Date.now();
+              const sameEpochCache = epoch === healthEpoch ? cachedHealth : undefined;
+              const prevFailures =
+                sameEpochCache !== undefined && !sameEpochCache.ok
+                  ? sameEpochCache.consecutiveFailures
+                  : 0;
+              const consecutiveFailures = prevFailures + 1;
+              const shift = Math.min(consecutiveFailures - 1, 30);
+              const backoffMs = Math.min(offlineBackoffMaxMs, offlineBackoffInitialMs * 2 ** shift);
               const snapshot: HealthSnapshot = {
-                checkedAt: Date.now(),
-                revision: cachedHealth?.revision ?? "offline",
-                docCount: cachedHealth?.docCount ?? 0,
+                checkedAt,
+                nextCheckAt: checkedAt + backoffMs,
+                revision: sameEpochCache?.revision ?? "offline",
+                docCount: sameEpochCache?.docCount ?? 0,
                 ok: false,
+                consecutiveFailures,
               };
               if (epoch === healthEpoch) cachedHealth = snapshot;
               return snapshot;
@@ -486,6 +530,9 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             { query, surface, pathPrefix, tags, limit },
             signal,
           );
+          if ((cachedHealth !== undefined && !cachedHealth.ok) || inFlightHealth !== undefined) {
+            invalidateHealthCache();
+          }
           const rev = res.indexedSeq !== undefined ? `seq:${res.indexedSeq}` : "live";
           const items = res.matches.map((match) => matchToEvidenceItem(match, rev));
 
@@ -597,9 +644,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             throw error;
           }
 
-          healthEpoch += 1;
-          cachedHealth = undefined;
-          inFlightHealth = undefined;
+          invalidateHealthCache();
           return createMemoryMutationReceipt(
             view.id,
             offer.id,
