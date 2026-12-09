@@ -126,24 +126,27 @@ export interface LinkedEntryLike {
   readonly status: string;
   /** Host sequence: strictly increasing per stored entry, unlike a clock. */
   readonly seq?: number;
+  /** Host mutation sequence: advances when an existing entry is updated (e.g. re-marked unread). */
+  readonly updatedSeq?: number;
   readonly link?: { readonly sessionId?: string; readonly url?: string };
 }
 
 /**
  * Sessions that still carry an unread entry, with a token that changes whenever
- * another one arrives.
+ * another one arrives or an existing entry is re-marked unread.
  *
  * A Session the human is reading keeps its entries settled; a turn that ends
  * while it is on screen must not raise a reminder for content already in front
  * of them. The caller restricts this to Sessions the main view actually holds —
  * being *listed* is not being read.
  *
- * The token is the highest host `seq` among that Session's unread entries. It
- * exists so a watcher that is already mounted and already acking can notice
- * that *another* entry turned up: a plain "has anything unread" flag would stay
- * true and the effect would never run again. `seq` and not `updatedAt`, because
- * a clock stamp can repeat within one millisecond and two entries landing then
- * would look like no change at all.
+ * The token is the highest host `updatedSeq` (falling back to `seq`) among that
+ * Session's unread entries. It exists so a watcher that is already mounted and
+ * already acking can notice that *another* entry turned up or an older entry
+ * became unread again: a plain "has anything unread" flag would stay true and
+ * the effect would never run again. Sequence numbers and not `updatedAt`,
+ * because a clock stamp can repeat within one millisecond and two entries
+ * landing then would look like no change at all.
  * @param items - the mirrored entries.
  * @returns Session identity → highest unread sequence number.
  */
@@ -153,7 +156,7 @@ export function pendingSessions(items: Iterable<LinkedEntryLike>): Map<string, n
     if (item.status !== "unread") continue;
     const sessionId = item.link?.sessionId;
     if (sessionId === undefined) continue;
-    const stamp = item.seq ?? 0;
+    const stamp = item.updatedSeq ?? item.seq ?? 0;
     const seen = pending.get(sessionId);
     if (seen === undefined || stamp > seen) pending.set(sessionId, stamp);
   }

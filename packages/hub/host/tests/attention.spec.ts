@@ -182,6 +182,19 @@ describe("pendingSessions", () => {
     expect(after.get("s1")).not.toBe(before.get("s1"));
   });
 
+  it("advances the pending stamp when an older item is re-marked unread with a higher updatedSeq", () => {
+    const before = pendingSessions([
+      { status: "unread", seq: 30, updatedSeq: 30, link: { sessionId: "s1" } },
+      { status: "read", seq: 10, updatedSeq: 35, link: { sessionId: "s1" } },
+    ]);
+    const after = pendingSessions([
+      { status: "unread", seq: 30, updatedSeq: 30, link: { sessionId: "s1" } },
+      { status: "unread", seq: 10, updatedSeq: 42, link: { sessionId: "s1" } },
+    ]);
+    expect(before.get("s1")).toBe(30);
+    expect(after.get("s1")).toBe(42);
+  });
+
   it("answers nothing when every entry is settled", () => {
     expect(
       pendingSessions([

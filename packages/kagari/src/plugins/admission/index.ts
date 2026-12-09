@@ -91,6 +91,7 @@ interface Deferred<T> {
 
 interface HeldRecord {
   jobId: string;
+  readonly owner: string;
   readonly rule: AdmissionVerdict;
   readonly command: string;
   readonly host?: string;
@@ -413,6 +414,7 @@ async function hold(
   const label = host !== undefined ? `@${host}: ${command}` : command;
   const record: HeldRecord = {
     jobId: "",
+    owner: exec.agent.id,
     rule,
     command,
     ...(host === undefined ? {} : { host }),
@@ -830,16 +832,37 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
             `job_bypass: "reason" must state why the held command must run (at least ${MIN_BYPASS_REASON} characters); a held rule exists so the release is a decision`,
           );
         }
+        if (exec?.agent === undefined) {
+          throw new Error("job_bypass: releasing a held job requires a calling agent");
+        }
         const jobId = typeof args.job_id === "string" ? args.job_id : String(args.job_id ?? "");
         const record = held.get(jobId);
         if (record === undefined) {
           return { accepted: false, jobId, reason: `no held job ${jobId}` };
         }
+        if (record.owner !== exec.agent.id) {
+          return {
+            accepted: false,
+            jobId,
+            reason: `held job ${jobId} belongs to another session`,
+          };
+        }
+        if (typeof ctx.jobs?.get === "function") {
+          try {
+            ctx.jobs.get(jobId, exec.agent.id);
+          } catch (error) {
+            return {
+              accepted: false,
+              jobId,
+              reason: errorMessage(error),
+            };
+          }
+        }
         if (record.heldByJobs) {
           try {
             // `release` is owner-fenced: an owned held job rejects a caller-less
             // release with "belongs to another session".
-            jobs.release?.(jobId, exec.agent?.id);
+            jobs.release?.(jobId, exec.agent.id);
           } catch (error) {
             return {
               accepted: false,
@@ -850,7 +873,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
         }
         clearHeldJob(ctx.jobs, jobId);
         const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
-        recordJobStarted(agents, exec?.agent?.id, Date.now());
+        recordJobStarted(agents, exec.agent.id, Date.now());
         record.gate.resolve("bypass");
         return { accepted: true, jobId, justification };
       },

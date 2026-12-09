@@ -13,7 +13,8 @@ const execution = (command) => ({
   signal: new AbortController().signal,
 });
 
-function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
+function harness(config = {}, heldSupported = true, heldJobsSupported = true, options = {}) {
+  const { includeJobsGet = true } = options;
   const handlers = new Map();
   const tools = new Map();
   const toolOptions = new Map();
@@ -27,9 +28,22 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
   // silently never armed in production.
   let committed = false;
   const releaseCalls = [];
+  const getCalls = [];
   const waits = [];
   const jobs = {
     supportsHeldJobs: heldJobsSupported,
+    ...(includeJobsGet
+      ? {
+          get(id, caller) {
+            getCalls.push({ id, caller });
+            if (!committed || id !== "bash-held") throw new Error(`unknown job ${id}`);
+            if (caller !== undefined && jobSpec?.owner !== undefined && caller !== jobSpec.owner) {
+              throw new Error(`job ${id} belongs to another session`);
+            }
+            return { id, owner: jobSpec?.owner };
+          },
+        }
+      : {}),
     wait(id, timeoutMs, owner, signal) {
       if (!committed) return Promise.reject(new Error(`unknown job ${id}`));
       const record = { id, timeoutMs, owner, aborted: false };
@@ -103,6 +117,7 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true) {
     getJobSpec: () => jobSpec,
     getHooks: () => hooks,
     getReleaseCalls: () => releaseCalls,
+    getGetCalls: () => getCalls,
     getWaits: () => waits,
     getAdmission: () => services.get("kagariAdmission"),
   };
@@ -314,11 +329,15 @@ test("falls back to a counted job when the host lacks held jobs", async () => {
   assert.equal(decision.kind, "held");
   assert.equal(h.getJobSpec().held, undefined);
 
-  const bypass = await h.tools.get("job_bypass").execute({
-    job_id: "bash-held",
-    reason: "the manager needs the built artifact before the next step",
-  });
+  const bypass = await h.tools.get("job_bypass").execute(
+    {
+      job_id: "bash-held",
+      reason: "the manager needs the built artifact before the next step",
+    },
+    { agent },
+  );
   assert.equal(bypass.accepted, true);
+  assert.deepEqual(h.getGetCalls(), [{ id: "bash-held", caller: "agent-1" }]);
   assert.deepEqual(await h.getHooks().done, { status: "completed", detail: "exit code: 0" });
 });
 
@@ -343,10 +362,13 @@ test("held jobs expire and settle killed", async () => {
 
 test("reports unknown bypass ids without releasing anything", async () => {
   const h = harness();
-  const bypass = await h.tools.get("job_bypass").execute({
-    job_id: "bash-missing",
-    reason: "checking that an unknown id is reported instead of thrown",
-  });
+  const bypass = await h.tools.get("job_bypass").execute(
+    {
+      job_id: "bash-missing",
+      reason: "checking that an unknown id is reported instead of thrown",
+    },
+    { agent },
+  );
   assert.deepEqual(bypass, {
     accepted: false,
     jobId: "bash-missing",
@@ -664,4 +686,134 @@ test("job_bypass mirrors parent L0 sawHeldAgent visibility onto sidecar:inspecto
   } finally {
     clearReviewChild("inspector-bypass-1");
   }
+});
+
+test("job_bypass enforces cross-session ownership fence whether heldByJobs is false or true", async () => {
+  const validReason = "the manager needs the built artifact before the next step";
+  const otherAgent = { id: "agent-2", session: { header: { id: "session-2" } } };
+  const subagent = {
+    id: "child-agent-1",
+    session: { header: { id: "child-session-1", parentSession: agent.id, origin: "subagent" } },
+  };
+
+  for (const heldJobsSupported of [false, true]) {
+    for (const includeJobsGet of [true, false]) {
+      const h = harness({}, true, heldJobsSupported, { includeJobsGet });
+      const decision = await h.handlers.get("tools/pre-execute")(
+        execution("find / -name x"),
+        async () => ({ kind: "allow" }),
+      );
+      assert.equal(decision.kind, "held");
+      const bypassTool = h.tools.get("job_bypass");
+
+      // Missing exec.agent is rejected.
+      await assert.rejects(
+        bypassTool.execute({ job_id: "bash-held", reason: validReason }, {}),
+        /requires a calling agent/,
+      );
+      await assert.rejects(
+        bypassTool.execute({ job_id: "bash-held", reason: validReason }),
+        /requires a calling agent/,
+      );
+
+      // Another session and a subagent cannot bypass the held job.
+      for (const foreign of [otherAgent, subagent]) {
+        const denied = await bypassTool.execute(
+          { job_id: "bash-held", reason: validReason },
+          { agent: foreign },
+        );
+        assert.equal(denied.accepted, false);
+        assert.equal(denied.jobId, "bash-held");
+        assert.match(denied.reason ?? "", /belongs to another session/);
+      }
+      assert.deepEqual(h.getReleaseCalls(), []);
+      assert.equal(h.getWaits()[0].aborted, false);
+
+      // The owning agent still succeeds and releases the job.
+      const allowed = await bypassTool.execute(
+        { job_id: "bash-held", reason: validReason },
+        { agent },
+      );
+      assert.equal(allowed.accepted, true);
+      if (includeJobsGet) {
+        assert.deepEqual(h.getGetCalls(), [{ id: "bash-held", caller: "agent-1" }]);
+      }
+      if (heldJobsSupported) {
+        assert.deepEqual(h.getReleaseCalls(), ["agent-1"]);
+      }
+      assert.deepEqual(await h.getHooks().done, { status: "completed", detail: "exit code: 0" });
+    }
+  }
+});
+
+test("job_bypass rejects when ctx.jobs.get denies access even if heldByJobs is false", async () => {
+  const validReason = "the manager needs the built artifact before the next step";
+  const h = harness({}, true, false, { includeJobsGet: true });
+  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+
+  // Simulate ctx.jobs.get rejecting the job (e.g. already purged or fenced by registry).
+  const originalStart = h.getJobSpec();
+  assert.equal(originalStart.owner, "agent-1");
+  const handlers = new Map();
+  const tools = new Map();
+  const getCalls = [];
+  let hooks;
+  const jobs = {
+    supportsHeldJobs: false,
+    get(id, caller) {
+      getCalls.push({ id, caller });
+      throw new Error(`job ${id} belongs to another session`);
+    },
+    wait: () => new Promise(() => {}),
+    start(spec) {
+      hooks = spec.run({ id: "bash-fenced" });
+      return "bash-fenced";
+    },
+  };
+  apply({
+    tools: {
+      supportsHeldDecision: true,
+      register(def) {
+        tools.set(def.name, def);
+      },
+    },
+    provide() {},
+    on(name, fn) {
+      handlers.set(name, fn);
+      return () => handlers.delete(name);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    jobs,
+    get(name) {
+      return name === "jobs" ? jobs : undefined;
+    },
+    workingDirectory: { ensure: async () => "/work" },
+    shellEnv: { collect: () => ({}) },
+    shell: {
+      resolve: (req) => ({ ...req }),
+      execute: async () => {
+        throw new Error("must not execute when jobs.get denies");
+      },
+    },
+  });
+
+  await handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  const denied = await tools
+    .get("job_bypass")
+    .execute({ job_id: "bash-fenced", reason: validReason }, { agent });
+  assert.deepEqual(denied, {
+    accepted: false,
+    jobId: "bash-fenced",
+    reason: "job bash-fenced belongs to another session",
+  });
+  assert.deepEqual(getCalls, [{ id: "bash-fenced", caller: "agent-1" }]);
+  hooks.cancel("cleanup");
+  await hooks.done;
 });

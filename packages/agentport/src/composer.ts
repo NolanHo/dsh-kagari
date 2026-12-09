@@ -14,7 +14,13 @@ import type { AgentPortChildRecord } from "./types.ts";
 const CORDIS_ORIGINAL = Symbol.for("cordis.original");
 const MAX_UNWRAP_DEPTH = 8;
 
-function unwrapService<T extends object>(value: T): T {
+/**
+ * Follow Cordis's `cordis.original` proxy chain so runtime method patches land
+ * on the underlying service instance rather than an ephemeral context shadow.
+ * @param value - service proxy or raw instance.
+ * @returns the unwrapped target instance.
+ */
+export function unwrapService<T extends object>(value: T): T {
   let current: unknown = value;
   for (let depth = 0; depth < MAX_UNWRAP_DEPTH; depth += 1) {
     const inner = (current as Record<symbol, unknown>)[CORDIS_ORIGINAL];

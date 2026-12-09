@@ -386,6 +386,7 @@ mod tests {
             stderr: String::new(),
             owner: String::new(),
             job_ref: String::new(),
+            pty: false,
         }
     }
 
