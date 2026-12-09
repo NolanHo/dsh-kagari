@@ -613,6 +613,11 @@ test("explicit L0 / L1 / L2 / Sidecar tiering isolates views and identity banner
   assert.equal(coordBlocks.has("Working with the user"), false);
   assert.equal(coordBlocks.has("Expression"), false);
   assert.equal(coordBlocks.has("Deployment verification and test isolation"), false);
+  assert.match(coordBlocks.get("Execution & runtime discipline"), /\*\*Escalate upward:\*\*/);
+  assert.doesNotMatch(
+    blocks(rootText).get("Execution & runtime discipline"),
+    /\*\*Escalate upward:\*\*/,
+  );
 
   // Explicit tier marks override ambient maxDepth / toolSet ambiguity.
   const registered = section(apply);

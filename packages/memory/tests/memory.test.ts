@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   mkdirSync,
   mkdtempSync,
@@ -822,5 +822,136 @@ describe("createKanonMemorySource & kanon_search tool", () => {
     expect(healthCalls).toBe(1);
     expect(factsB.availability).toBe("ready");
     expect(factsB.revision).toBe("seq:11");
+  });
+
+  it("applies exponential backoff when offline, resets on recovery, and clears backoff on successful query", async () => {
+    vi.useFakeTimers();
+    try {
+      let healthCalls = 0;
+      let serverOnline = false;
+      let seq = 1;
+      const client = new KanonClient({
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === "/v1/index/health") {
+            healthCalls += 1;
+            if (!serverOnline) {
+              throw new Error("ECONNREFUSED");
+            }
+            return new Response(
+              JSON.stringify({
+                root: "",
+                current_seq: seq,
+                indexed_seq: seq,
+                lag: 0,
+                document_count: 10,
+                stale: false,
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (pathname === "/v1/query") {
+            if (!serverOnline) return new Response("offline", { status: 503 });
+            return new Response(
+              JSON.stringify({
+                index: { indexed_seq: seq },
+                matches: [{ path: "knowledge/ok.md", title: "OK", score: 100 }],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response("not found", { status: 404 });
+        }) as typeof fetch,
+      });
+
+      const runtime = createKanonMemorySource({
+        client,
+        offlineBackoffInitialMs: 1_000,
+        offlineBackoffMaxMs: 3_500,
+      }).create({
+        sourceInstanceKey: "kagari-kanon-source",
+        provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+      });
+      const req = {
+        scope: { storage: "global" as const },
+        scenario: "turn" as const,
+        budget: {
+          maxProjectionCharacters: 4000,
+          maxRoutes: 4,
+          maxActions: 4,
+          maxEvidenceResults: 6,
+          maxEvidenceCharacters: 4000,
+        },
+      };
+
+      // Failure #1 -> backoff 1000ms
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(1);
+
+      // Failure #2 -> backoff 2000ms
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(2);
+
+      // Failure #3 -> capped at 3500ms (2^2 * 1000 = 4000 -> 3500)
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(3);
+      await vi.advanceTimersByTimeAsync(3_499);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(3);
+
+      // Explicit query succeeds while cached offline -> clears backoff immediately!
+      serverOnline = true;
+      seq = 2;
+      const ev = await runtime.query!({
+        view: { id: "v1", scope: { storage: "global" } },
+        route: {
+          id: "kagari-kanon-source:search",
+          sourceInstanceKey: "kagari-kanon-source",
+          sourceRouteId: "search",
+          description: "search",
+          capability: "search",
+          inputSchema: {},
+          readGrantId: "g1",
+          maxCalls: 6,
+        },
+        grant: {
+          id: "g1",
+          sourceInstanceKey: "kagari-kanon-source",
+          schema: "kanon-docs/v1",
+          value: {},
+          revision: "offline",
+          consistency: "namespace-pinned-live-read",
+        },
+        input: { query: "ok" },
+      });
+      expect(ev.items).toHaveLength(1);
+
+      // Next facts() probes immediately without waiting for the remaining backoff window.
+      const recovered = await runtime.facts(req);
+      expect(healthCalls).toBe(4);
+      expect(recovered.availability).toBe("ready");
+      expect(recovered.revision).toBe("seq:2");
+
+      // If server goes offline again after recovery, backoff restarts from initialMs (1000ms).
+      serverOnline = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(5);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect((await runtime.facts(req)).availability).toBe("degraded");
+      expect(healthCalls).toBe(6);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

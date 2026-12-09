@@ -38,6 +38,11 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/memory'
     endpoint: http://127.0.0.1:39090
     cwd: /path/to/docs
     timeoutMs: 8000
+    healthTimeoutMs: 1500
+    offlineBackoffInitialMs: 15000
+    offlineBackoffMaxMs: 300000
     writeEnabled: true
     registerSearchTool: true
 ```
+
+当 `kanon-server` 未启动或不可达时，回合健康探测自动进入指数退避（默认 `15s → 30s → 60s → 120s → 240s → 300s` 封顶），避免未部署 Kanon 的开源默认安装每回合重复探测；一旦显式查询成功或服务恢复，退避立即归零。
