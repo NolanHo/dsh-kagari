@@ -962,6 +962,172 @@ test("external children scope projection lookup to owning [data-conversation-ses
   assert.deepEqual(opened, ["child-b", "child-a"]);
 });
 
+test("external children scope document.body-portaled subagent panel via uiSession or unique [data-conversation-session]", async () => {
+  function makePortaledRow(ariaLabel) {
+    return {
+      attrs: new Map([["aria-label", ariaLabel]]),
+      children: [],
+      getAttribute(name) {
+        return this.attrs.has(name) ? this.attrs.get(name) : null;
+      },
+      // DSH renders [data-subagent-panel] via createPortal(..., document.body),
+      // so closest("[data-conversation-session]") is always null.
+      closest() {
+        return null;
+      },
+      querySelector(selector) {
+        if (selector === "[data-kagari-child-state]") {
+          return this.children.find((child) => child.attr === "data-kagari-child-state") ?? null;
+        }
+        return null;
+      },
+      appendChild(child) {
+        this.children.push(child);
+      },
+    };
+  }
+
+  function makeSessionContainer(sessionId) {
+    return {
+      getAttribute(attr) {
+        return attr === "data-conversation-session" ? sessionId : null;
+      },
+    };
+  }
+
+  const sessions = {
+    list: {
+      getSnapshot: () => ({
+        byId: {
+          "child-a": { running: true },
+          "child-b": { running: false },
+        },
+        projectionsBySession: {
+          "session-a": {
+            values: {
+              subagentCatalog: [
+                { id: "child-a", mode: "external", label: "worker", name: "agent-1" },
+              ],
+            },
+          },
+          "session-b": {
+            values: {
+              subagentCatalog: [
+                { id: "child-b", mode: "external", label: "worker", name: "agent-1" },
+              ],
+            },
+          },
+        },
+      }),
+    },
+    binding: () => ({ eventSource: { getSnapshot: () => ({ entries: [] }) } }),
+  };
+
+  // Case 1: Portaled panel alongside a single active [data-conversation-session="session-b"].
+  const rowSingle = makePortaledRow("worker agent-1 2m");
+  const docSingle = {
+    ...fakeDocument([rowSingle]),
+    querySelectorAll(selector) {
+      if (selector === '[data-subagent-panel] [role="treeitem"]') return [rowSingle];
+      if (selector === "[data-conversation-session]") return [makeSessionContainer("session-b")];
+      return [];
+    },
+    createElement: () => ({
+      textContent: "",
+      attr: "",
+      style: {},
+      setAttribute(name) {
+        this.attr = name;
+      },
+      append() {},
+      remove() {},
+    }),
+  };
+  const openedSingle = [];
+  const { spec: specSingle } = await loadClient({
+    document: docSingle,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (run) => run(),
+  });
+  const { ctx: ctxSingle } = fakeContext(sessions, {
+    uiWorkspace: { openSession: (id) => openedSingle.push(id) },
+  });
+  specSingle.factory(() => React).apply(ctxSingle);
+  assert.equal(
+    rowSingle.children.length,
+    0,
+    "portaled row scoped to idle session-b must not inherit session-a's running badge",
+  );
+  docSingle.listeners.get("click")({
+    target: { closest: () => rowSingle },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.deepEqual(openedSingle, ["child-b"]);
+
+  // Case 2: Multiple [data-conversation-session] panes on page, disambiguated by uiSession.adapter.current.
+  const rowMulti = makePortaledRow("worker agent-1 2m");
+  const docMulti = {
+    ...fakeDocument([rowMulti]),
+    querySelectorAll(selector) {
+      if (selector === '[data-subagent-panel] [role="treeitem"]') return [rowMulti];
+      if (selector === "[data-conversation-session]") {
+        return [makeSessionContainer("session-b"), makeSessionContainer("session-a")];
+      }
+      return [];
+    },
+    createElement: () => ({
+      textContent: "",
+      attr: "",
+      style: {},
+      setAttribute(name) {
+        this.attr = name;
+      },
+      append() {},
+      remove() {},
+    }),
+  };
+  const openedMulti = [];
+  const { spec: specMulti } = await loadClient({
+    document: docMulti,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (run) => run(),
+  });
+  const { ctx: ctxMulti } = fakeContext(sessions, {
+    uiWorkspace: { openSession: (id) => openedMulti.push(id) },
+    uiSession: {
+      adapter: {
+        current: {
+          getSnapshot: () => ({ key: "session-a" }),
+          subscribe: () => () => {},
+        },
+      },
+    },
+  });
+  specMulti.factory(() => React).apply(ctxMulti);
+  assert.equal(
+    rowMulti.children.length,
+    1,
+    "uiSession active binding scopes portaled row to session-a",
+  );
+  docMulti.listeners.get("click")({
+    target: { closest: () => rowMulti },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.deepEqual(openedMulti, ["child-a"]);
+});
+
 test("external child observer guards null body, ignores self-badge/unrelated mutations, and cancels rAF on dispose", async () => {
   // Null body guard: should not throw or observe.
   let observeCalls = 0;

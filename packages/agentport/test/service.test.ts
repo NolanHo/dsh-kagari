@@ -526,6 +526,8 @@ interface IsolatedService {
 interface IsolatedOptions {
   /** Turn-level watchdog deadline in ms; the service default is 900_000 and `0` disables it. */
   readonly turnWatchdogMs?: number;
+  /** Optional hook invoked when a created persistence handle closes. */
+  readonly onStoredClose?: () => void;
 }
 
 /** Minimal service host for one child transcript and one fake adapter. */
@@ -547,7 +549,12 @@ async function isolatedService(
   });
   ctx.provide("sessionPersistence", {
     async create() {
-      return { async close() {}, async flush() {} };
+      return {
+        async close() {
+          options.onStoredClose?.();
+        },
+        async flush() {},
+      };
     },
     async open() {
       return {
@@ -1441,5 +1448,77 @@ describe("AgentPortService activity and turn causes", () => {
     const added = h.childSession.snapshotEvents().slice(before);
     expect(added.filter((event) => event.type === "turn/start")).toHaveLength(0);
     await h.service.disposeAll();
+  });
+
+  it("tears down subprocess and persistence handles deterministically when startManaged().dispose() runs before publication", async () => {
+    const disposeStarted = Promise.withResolvers<void>();
+    const releaseDispose = Promise.withResolvers<void>();
+    let adapterDisposed = false;
+    let promptCalls = 0;
+    let storedClosed = false;
+
+    const adapter: ExternalAdapter = {
+      id: "pre-publish-dispose",
+      label: "Pre-publish dispose",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-pre-publish", cwd: "/tmp" };
+      },
+      async *prompt() {
+        promptCalls += 1;
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      async cancel() {},
+      async dispose() {
+        disposeStarted.resolve();
+        await releaseDispose.promise;
+        adapterDisposed = true;
+      },
+    };
+
+    const h = await isolatedService(adapter, {
+      onStoredClose: () => {
+        storedClosed = true;
+      },
+    });
+
+    const run = await h.service.startManaged({
+      adapter,
+      runtime: { command: "pre-publish-dispose", args: [], env: {} },
+      parent: h.parent,
+      task: "never publish",
+      label: "pre-publish-dispose",
+    });
+
+    // Dispose immediately before the deferred publication timer fires.
+    let runDisposeSettled = false;
+    const runDisposePromise = run.dispose().then(() => {
+      runDisposeSettled = true;
+    });
+    await disposeStarted.promise;
+    // dispose() must await adapter.dispose() rather than returning while cleanup is still live.
+    await Promise.resolve();
+    expect(runDisposeSettled).toBe(false);
+
+    // Concurrent disposeAll() must also await the in-flight pre-publish cleanup.
+    let disposeAllSettled = false;
+    const disposeAllPromise = h.service.disposeAll().then(() => {
+      disposeAllSettled = true;
+    });
+    await Promise.resolve();
+    expect(disposeAllSettled).toBe(false);
+
+    releaseDispose.resolve();
+    await runDisposePromise;
+    await disposeAllPromise;
+
+    expect(adapterDisposed).toBe(true);
+    expect(storedClosed).toBe(true);
+    expect(promptCalls).toBe(0);
+    expect(h.service.get(run.childId)).toBeUndefined();
+    expect(h.service.record(run.childId)).toBeUndefined();
+    await expect(run.result).rejects.toThrow(/disposed before publication/);
   });
 });

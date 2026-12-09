@@ -128,6 +128,46 @@ function checkRowName(baseDir, name, label, dependencies) {
   );
 }
 
+function isGroupRow(row) {
+  return row?.group === true || row?.name === "cordis:group";
+}
+
+function packageNameOf(specifier) {
+  return specifier.startsWith("@")
+    ? specifier.split("/").slice(0, 2).join("/")
+    : specifier.split("/")[0];
+}
+
+function nestedGroupDependencies(ownerRoot, groupRow, parentDeps) {
+  if (
+    typeof groupRow?.name !== "string" ||
+    groupRow.name.startsWith("cordis:") ||
+    groupRow.name.startsWith(".")
+  ) {
+    return parentDeps;
+  }
+  const pkgName = packageNameOf(groupRow.name);
+  try {
+    const req = createRequire(join(ownerRoot, "package.json"));
+    const manifestPath = req.resolve(`${pkgName}/package.json`);
+    const extra = packageDependencies(dirname(manifestPath));
+    return new Set([...parentDeps, ...extra]);
+  } catch {
+    return parentDeps;
+  }
+}
+
+function walkGroupRows(rows, ownerRoot, dependencies, visit) {
+  if (!Array.isArray(rows)) return;
+  for (const row of rows) {
+    visit(row, dependencies);
+    if (isGroupRow(row) && Array.isArray(row.config)) {
+      const childDeps = nestedGroupDependencies(ownerRoot, row, dependencies);
+      walkGroupRows(row.config, ownerRoot, childDeps, visit);
+    }
+  }
+}
+
 for (const file of walk(join(ROOT, "packages"), (path) => path.endsWith("cordis.patch.yml"))) {
   const root = packageRoot(file);
   const label = relative(ROOT, file);
@@ -141,14 +181,36 @@ for (const file of walk(join(ROOT, "packages"), (path) => path.endsWith("cordis.
   const inserted = [];
   for (const row of rows) {
     if (typeof row?.id === "string") ids.push(row.id);
+    if (isGroupRow(row) && Array.isArray(row.config)) {
+      const childDeps = nestedGroupDependencies(root, row, dependencies);
+      walkGroupRows(row.config, root, childDeps, (nested, deps) => {
+        if (typeof nested?.id === "string") ids.push(nested.id);
+        if (typeof nested?.name === "string" && !nested.name.startsWith("cordis:")) {
+          checkRowName(root, nested.name, label, deps);
+        }
+      });
+    }
     for (const child of row?.insert ?? []) {
       if (typeof child?.id !== "string" || typeof child?.name !== "string") {
         problems.push(`${label}: insert row needs id and name`);
         continue;
       }
-      ids.push(child.id);
       inserted.push(child.id);
-      checkRowName(root, child.name, label, dependencies);
+      walkGroupRows([child], root, dependencies, (entry, deps) => {
+        if (typeof entry?.id !== "string") {
+          problems.push(`${label}: nested row needs an id`);
+        } else {
+          ids.push(entry.id);
+        }
+        if (typeof entry?.name !== "string") {
+          if (!isGroupRow(entry)) {
+            problems.push(`${label}: row ${entry?.id ?? "(no id)"} has no name`);
+          }
+          return;
+        }
+        if (entry.name.startsWith("cordis:")) return;
+        checkRowName(root, entry.name, label, deps);
+      });
     }
     if (row?.disabled === true && typeof row?.id !== "string") {
       problems.push(`${label}: disabled row needs an id`);
@@ -191,16 +253,18 @@ for (const file of walk(join(ROOT, "packages"), (path) => {
     continue;
   }
   const ids = rows.map((row) => row?.id).filter((id) => typeof id === "string");
-  unique(ids, label);
-  for (const row of rows) {
+  const allIds = [];
+  walkGroupRows(rows, root, dependencies, (row, deps) => {
+    if (typeof row?.id === "string") allIds.push(row.id);
     if (typeof row?.name !== "string") {
-      if (row?.group === true || row?.name === "cordis:group") continue;
+      if (isGroupRow(row)) return;
       problems.push(`${label}: row ${row?.id ?? "(no id)"} has no name`);
-      continue;
+      return;
     }
-    if (row.name.startsWith("cordis:")) continue;
-    checkRowName(dirname(file), row.name, label, dependencies);
-  }
+    if (row.name.startsWith("cordis:")) return;
+    checkRowName(dirname(file), row.name, label, deps);
+  });
+  unique(allIds, label);
 
   const expectation = expected[label];
   if (expectation !== undefined) {

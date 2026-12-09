@@ -488,7 +488,7 @@ export function apply(ctx: KagariContext): void {
           if (typeof ctx.subagents?.resolveName === "function") {
             try {
               const candidate = await ctx.subagents.resolveName(sender, targetId, exec.signal);
-              if (typeof candidate === "string" && candidate !== "") {
+              if (typeof candidate === "string" && candidate !== "" && candidate !== targetId) {
                 resolved = candidate;
               }
             } catch {

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -252,6 +253,25 @@ describe("IndexedJsonlPersistence corrupt corpus and unmaterialized creates", ()
         "mat-1",
         "pending-root",
       ]);
+
+      // Disposing via Symbol.asyncDispose (`await using`) clears pendingCreates identically to close().
+      const disposable = await persistence.create({
+        version: 4,
+        id: SessionId("pending-async-dispose"),
+        createdAt: 4,
+        cwd: "/tmp/work",
+        isSeeded: false,
+        delegationDepth: 0,
+      });
+      expect(persistence.pendingCreates.has("pending-async-dispose")).toBe(true);
+      expect(
+        (await persistence.list()).map((r: { header: { id: string } }) => r.header.id),
+      ).toContain("pending-async-dispose");
+      await disposable[Symbol.asyncDispose]();
+      expect(persistence.pendingCreates.size).toBe(0);
+      expect(
+        (await persistence.list()).map((r: { header: { id: string } }) => r.header.id).sort(),
+      ).toEqual(["mat-1", "pending-root"]);
     } finally {
       await fiber.dispose();
     }
@@ -768,6 +788,119 @@ describe("FrameIndex concurrency, fstat verification, and disposal", () => {
       expect(idx.lookup(id, 4, info1.size, info1.mtimeMs)?.at(-1)?.lastSeq).toBe(1);
     } finally {
       idx.dispose();
+    }
+  });
+
+  it("decouples shared lookupOrExtend from an individual caller's AbortSignal", async () => {
+    const dir = await makeTempDir("session-optimize-frame-abort-");
+    const logPath = join(dir, "session.v4.jsonl.zstd");
+    const indexPath = join(dir, "frames-abort.sqlite");
+    const id = SessionId("frame-abort");
+
+    const header = {
+      type: "session",
+      version: 4,
+      id,
+      createdAt: 1,
+      cwd: "/tmp",
+      isSeeded: false,
+      delegationDepth: 0,
+    };
+    await writeFile(
+      logPath,
+      Buffer.concat([
+        zstdCompressSync(`${JSON.stringify(header)}\n`),
+        zstdCompressSync(
+          `${JSON.stringify({ type: "turn/start", seq: 0, time: 1, data: { turn: 0 } })}\n${JSON.stringify({ type: "turn/end", seq: 1, time: 2, data: { turn: 0 } })}\n`,
+        ),
+      ]),
+    );
+    const info1 = await stat(logPath);
+    const idxA = new FrameIndex(indexPath);
+    const idxB = new FrameIndex(indexPath);
+    try {
+      await idxA.build(id, 4, await readFile(logPath), info1.size, info1.mtimeMs);
+      await appendFile(
+        logPath,
+        zstdCompressSync(
+          `${JSON.stringify({ type: "turn/start", seq: 2, time: 3, data: { turn: 1 } })}\n${JSON.stringify({ type: "turn/end", seq: 3, time: 4, data: { turn: 1 } })}\n`,
+        ),
+      );
+      const info2 = await stat(logPath);
+
+      const acA = new AbortController();
+      const acB = new AbortController();
+      const promiseA = idxA.lookupOrExtend(id, 4, logPath, info2.size, info2.mtimeMs, acA.signal);
+      const promiseB = idxB.lookupOrExtend(id, 4, logPath, info2.size, info2.mtimeMs, acB.signal);
+
+      // Caller A aborts immediately while Caller B keeps waiting on the shared extend.
+      const reason = new Error("caller A cancelled");
+      acA.abort(reason);
+
+      await expect(promiseA).rejects.toBe(reason);
+      const resultB = await promiseB;
+      expect(resultB).toBeDefined();
+      expect(resultB?.at(-1)?.lastSeq).toBe(3);
+    } finally {
+      idxA.dispose();
+      idxB.dispose();
+    }
+    expect(hasOpenFrameIndex(indexPath)).toBe(false);
+  });
+
+  it("guards post-dispose lookup() and build() (including mid-yield disposal) from opening SQLite handles", async () => {
+    const dir = await makeTempDir("session-optimize-frame-disposed-");
+    const logPath = join(dir, "session.v4.jsonl.zstd");
+    const indexPath = join(dir, "never-opened.sqlite");
+    const id = SessionId("frame-disposed");
+
+    const header = {
+      type: "session",
+      version: 4,
+      id,
+      createdAt: 1,
+      cwd: "/tmp",
+      isSeeded: false,
+      delegationDepth: 0,
+    };
+    const bytes = Buffer.concat([
+      zstdCompressSync(`${JSON.stringify(header)}\n`),
+      zstdCompressSync(
+        `${JSON.stringify({ type: "turn/start", seq: 0, time: 1, data: { turn: 0 } })}\n`,
+      ),
+      zstdCompressSync(
+        `${JSON.stringify({ type: "turn/end", seq: 1, time: 2, data: { turn: 0 } })}\n`,
+      ),
+    ]);
+    await writeFile(logPath, bytes);
+    const info = await stat(logPath);
+
+    // 1. Direct post-dispose lookup() and build() must not open or create SQLite.
+    const disposed = new FrameIndex(indexPath);
+    disposed.dispose();
+    expect(hasOpenFrameIndex(indexPath)).toBe(false);
+    expect(disposed.lookup(id, 4, info.size, info.mtimeMs)).toBeUndefined();
+    await disposed.build(id, 4, bytes, info.size, info.mtimeMs);
+    expect(hasOpenFrameIndex(indexPath)).toBe(false);
+    expect(existsSync(indexPath)).toBe(false);
+
+    // 2. Disposal during build()'s cooperative macrotask yield must not open SQLite after resuming.
+    const yieldIndexPath = join(dir, "yield-disposed.sqlite");
+    const live = new FrameIndex(yieldIndexPath);
+    let tick = 0;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => {
+      tick += 50;
+      return tick;
+    });
+    try {
+      const building = live.build(id, 4, bytes, info.size, info.mtimeMs);
+      live.dispose();
+      await building;
+      expect(hasOpenFrameIndex(yieldIndexPath)).toBe(false);
+      expect(existsSync(yieldIndexPath)).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+      live.dispose();
     }
   });
 });

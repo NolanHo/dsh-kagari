@@ -383,7 +383,7 @@
   config:
     search: false
     fetch: true
-    searchTimeoutMs: 60000
+    fetchTimeoutMs: 60000
 
 # The official tool-web stays the web_fetch owner. Its per-call search tool is
 # disabled because the DSH WebSearchRequest has no provider field; this local

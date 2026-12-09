@@ -24,19 +24,57 @@ function normalizeLabel(value: string): string {
   return value.trim().replace(/\s+/g, " ");
 }
 
-function owningSessionId(row: Element): string | undefined {
-  if (typeof row.closest !== "function") return undefined;
-  const id = row
-    .closest("[data-conversation-session]")
-    ?.getAttribute?.("data-conversation-session");
-  return typeof id === "string" && id.length > 0 ? id : undefined;
+function activeUiSessionId(context: ClientContext): string | undefined {
+  const snapshot = resolveUiSession(context)?.adapter?.current?.getSnapshot?.();
+  if (typeof snapshot?.key === "string" && snapshot.key.length > 0) {
+    return snapshot.key;
+  }
+  const propId = snapshot?.props?.sessionId;
+  return typeof propId === "string" && propId.length > 0 ? propId : undefined;
+}
+
+function uniqueDocumentSessionId(doc: Document | undefined): string | undefined {
+  if (typeof doc?.querySelectorAll !== "function") return undefined;
+  const containers = doc.querySelectorAll("[data-conversation-session]");
+  const ids = new Set<string>();
+  for (const container of containers) {
+    const id = container.getAttribute?.("data-conversation-session");
+    if (typeof id === "string" && id.length > 0) ids.add(id);
+    if (ids.size > 1) return undefined;
+  }
+  if (ids.size === 1) {
+    const [only] = ids;
+    return only;
+  }
+  return undefined;
+}
+
+function owningSessionId(
+  doc: Document | undefined,
+  context: ClientContext,
+  row: Element,
+): string | undefined {
+  if (typeof row.closest === "function") {
+    const id = row
+      .closest("[data-conversation-session]")
+      ?.getAttribute?.("data-conversation-session");
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  // DSH renders `[data-subagent-panel]` in a `document.body` portal, outside
+  // `[data-conversation-session]`. Resolve via `uiSession`'s active binding
+  // first, then fall back to a unique `[data-conversation-session]` on the page.
+  const uiActive = activeUiSessionId(context);
+  if (uiActive !== undefined) return uiActive;
+  return uniqueDocumentSessionId(doc);
 }
 
 function collectScopedProjections(
+  doc: Document | undefined,
+  context: ClientContext,
   row: Element,
   projections: Readonly<Record<string, SessionProjectionLike | undefined>>,
 ): readonly SessionProjectionLike[] {
-  const sessionId = owningSessionId(row);
+  const sessionId = owningSessionId(doc, context, row);
   if (sessionId === undefined) {
     return Object.values(projections).filter(
       (entry): entry is SessionProjectionLike => entry !== undefined,
@@ -68,6 +106,8 @@ function collectScopedProjections(
  * `"agent-14"`).
  */
 function findMatchingExternalChild(
+  doc: Document | undefined,
+  context: ClientContext,
   row: Element,
   rawLabel: string,
   projections: Readonly<Record<string, SessionProjectionLike | undefined>>,
@@ -78,7 +118,7 @@ function findMatchingExternalChild(
   let bestRank = 0;
   let bestLength = -1;
 
-  for (const projection of collectScopedProjections(row, projections)) {
+  for (const projection of collectScopedProjections(doc, context, row, projections)) {
     for (const candidate of projection.values?.subagentCatalog ?? []) {
       if (candidate.mode !== "external" || typeof candidate.label !== "string") continue;
       const candLabel = normalizeLabel(candidate.label);
@@ -236,7 +276,7 @@ export function installExternalChildStates(
     for (const row of rows) {
       const label = row.getAttribute("aria-label") ?? "";
       if (label === "") continue;
-      const entry = findMatchingExternalChild(row, label, projections);
+      const entry = findMatchingExternalChild(doc, context, row, label, projections);
       if (entry === undefined) continue;
       const state = externalChildRunning(context, entry.id);
       if (state !== "running") {
@@ -283,7 +323,9 @@ export function installExternalChildStates(
     if (mutations.some(isRelevantSubagentMutation)) schedule();
   });
   observer.observe(doc.body, { childList: true, subtree: true });
-  const disposeStatus = resolveUiSession(context)?.sessionStatus?.subscribe?.(schedule);
+  const uiSession = resolveUiSession(context);
+  const disposeStatus = uiSession?.sessionStatus?.subscribe?.(schedule);
+  const disposeCurrent = uiSession?.adapter?.current?.subscribe?.(schedule);
   const disposeList = context.sessions?.list?.subscribe?.(schedule);
   schedule();
   return () => {
@@ -299,6 +341,7 @@ export function installExternalChildStates(
     }
     scheduled = false;
     disposeStatus?.();
+    disposeCurrent?.();
     disposeList?.();
     reported.clear();
     try {
@@ -333,7 +376,7 @@ export function installExternalChildLinks(doc: Document, context: ClientContext)
       if (label === "") return;
       const snapshot = context.sessions?.list?.getSnapshot?.();
       const projections = snapshot?.projectionsBySession ?? {};
-      const entry = findMatchingExternalChild(row, label, projections);
+      const entry = findMatchingExternalChild(doc, context, row, label, projections);
       if (entry === undefined) return;
       event.preventDefault();
       event.stopPropagation();

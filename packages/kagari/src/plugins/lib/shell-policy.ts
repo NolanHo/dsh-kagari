@@ -325,9 +325,15 @@ export function judgeShellStatements(
 
     if (cmd === "timeout") {
       let durationIdx = 0;
-      while (durationIdx < stmt.args.length && (stmt.args[durationIdx]?.startsWith("-") ?? false)) {
-        const flag = stmt.args[durationIdx];
-        durationIdx += flag === "-s" || flag === "-k" ? 2 : 1;
+      while (durationIdx < stmt.args.length) {
+        const flag = stmt.args[durationIdx] ?? "";
+        if (flag === "--") {
+          durationIdx += 1;
+          break;
+        }
+        if (!flag.startsWith("-") || flag === "-") break;
+        durationIdx +=
+          flag === "-s" || flag === "-k" || flag === "--signal" || flag === "--kill-after" ? 2 : 1;
       }
       const seconds = parseSleepSeconds(stmt.args[durationIdx] ?? "");
       const bodyText = stmt.args.slice(durationIdx + 1).join(" ");

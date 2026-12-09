@@ -42,12 +42,14 @@ function walk(dir, out = []) {
 }
 
 function dictionary(text, name) {
-  const match = new RegExp(`const ${name} = \\{([\\s\\S]*?)\\n\\s*\\};`).exec(text);
+  const match = new RegExp(
+    `(?:export\\s+)?const ${name} = \\{([\\s\\S]*?)\\n\\s*\\}(?:\\s+satisfies\\s+[^;]+)?;`,
+  ).exec(text);
   if (match === null) return null;
   const keys = new Set();
   for (const line of match[1].split("\n")) {
-    const key = /^\s{2}([A-Za-z_$][\w$]*)\s*:/.exec(line);
-    if (key !== null) keys.add(key[1]);
+    const key = /^\s{2}(?:([A-Za-z_$][\w$]*)|"([^"]+)"|'([^']+)')\s*:/.exec(line);
+    if (key !== null) keys.add(key[1] ?? key[2] ?? key[3]);
   }
   return keys;
 }

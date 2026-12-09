@@ -77,10 +77,21 @@ export interface ClientSessionsService {
   binding?(sessionId: string): SessionBindingLike | undefined;
 }
 
+export interface ClientUiSessionBindingSnapshot {
+  readonly key?: string;
+  readonly props?: Readonly<Record<string, unknown>>;
+}
+
 export interface ClientUiSessionService {
   readonly sessionStatus?: {
     getSnapshot?(): ReadonlyMap<string, SessionStatusLike> | undefined;
     subscribe?(listener: () => void): ClientDisposer;
+  };
+  readonly adapter?: {
+    readonly current?: {
+      getSnapshot?(): ClientUiSessionBindingSnapshot | undefined;
+      subscribe?(listener: () => void): ClientDisposer;
+    };
   };
 }
 
