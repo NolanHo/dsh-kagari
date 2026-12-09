@@ -2,7 +2,19 @@
   "name": "dsh-session-snooze",
   "version": "0.2.0",
   "description": "DSH web plugin: set and clear a per-session reminder deferral (1h/8h/1d/3d or a custom length) from the session row's ⋯ menu. Expiry is silent.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "session",
+    "snooze"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/session/snooze"
+  },
   "files": [
     "lib/index.js",
     "lib/client.js",
@@ -25,6 +37,10 @@
       "default": "./lib/client.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

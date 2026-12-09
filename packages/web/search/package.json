@@ -2,7 +2,19 @@
   "name": "dsh-web-search",
   "version": "0.1.0",
   "description": "DSH web plugins: academic, Brave, and Zhihu search providers plus the channel-aware web_search tool (./tool) for the DeepSeek Harness web capability seam (ctx.web).",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "search",
+    "web-search"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/web/search"
+  },
   "files": [
     "lib/academic.js",
     "lib/academic.js.map",
@@ -19,8 +31,6 @@
     "LICENSE"
   ],
   "type": "module",
-  "main": "lib/academic.js",
-  "types": "lib/types/academic/index.d.ts",
   "exports": {
     "./academic": {
       "types": "./lib/types/academic/index.d.ts",
@@ -39,6 +49,10 @@
       "default": "./lib/tool.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

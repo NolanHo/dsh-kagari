@@ -8,6 +8,7 @@ import type { ClientDisposer } from "./types.ts";
 
 export const STYLE_ID = "kagari-wait-timer-styles";
 export const COMPOSER_STYLE_ID = "kagari-composer-styles";
+export const SETTINGS_STYLE_ID = "kagari-settings-styles";
 
 export function installStyles(): ClientDisposer {
   if (typeof document === "undefined" || document.getElementById(STYLE_ID) !== null) {
@@ -68,6 +69,56 @@ export function installComposerStyles(): ClientDisposer {
     return () => style.remove();
   } catch (error) {
     console.warn(`kagari composer: style injection failed: ${String(error)}`);
+    return () => {};
+  }
+}
+
+/**
+ * Inject token-backed styles for the Kagari Web Settings section.
+ */
+export function installSettingsStyles(): ClientDisposer {
+  if (typeof document === "undefined" || document.getElementById(SETTINGS_STYLE_ID) !== null) {
+    return () => {};
+  }
+  try {
+    const style = document.createElement("style");
+    style.id = SETTINGS_STYLE_ID;
+    style.textContent = [
+      ".kagari-settings{display:flex;flex-direction:column;gap:20px;padding-bottom:16px}",
+      ".kagari-settings-head{display:flex;flex-direction:column;gap:6px}",
+      ".kagari-settings-title{margin:0;font-size:18px;font-weight:600;line-height:1.35;color:var(--dsw-alias-label-primary)}",
+      ".kagari-settings-intro{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary)}",
+      ".kagari-settings-notice{margin:2px 0 0;padding:8px 12px;border-radius:var(--dsw-radius-md,8px);border:0.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}",
+      ".kagari-settings-banner{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}",
+      ".kagari-settings-group{display:flex;flex-direction:column;gap:4px}",
+      ".kagari-settings-group-title{margin:0 0 4px;font-size:12px;font-weight:600;letter-spacing:0.02em;color:var(--dsw-alias-label-tertiary)}",
+      ".kagari-settings-card{display:flex;flex-direction:column;border:0.5px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-bg-layer-2);padding:0 14px}",
+      ".kagari-settings-row{display:flex;flex-direction:column;gap:6px;padding:12px 0}",
+      ".kagari-settings-row+.kagari-settings-row{border-top:0.5px solid var(--dsw-alias-border-l2)}",
+      ".kagari-settings-row-toggle{flex-direction:row;align-items:center;justify-content:space-between;gap:16px}",
+      ".kagari-settings-row-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}",
+      ".kagari-settings-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px}",
+      ".kagari-settings-label{font-size:13px;font-weight:500;line-height:1.45;color:var(--dsw-alias-label-primary)}",
+      ".kagari-settings-hint{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-tertiary)}",
+      ".kagari-settings-error{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-error,var(--dsw-alias-state-error-primary))}",
+      ".kagari-settings-badges{display:inline-flex;align-items:center;gap:8px;flex:none}",
+      ".kagari-settings-reset-link{border:none;background:none;padding:0;font:inherit;font-size:12px;line-height:1.4;color:var(--dsw-alias-label-secondary);cursor:pointer}",
+      ".kagari-settings-reset-link:hover:not(:disabled){color:var(--dsw-alias-label-primary)}",
+      ".kagari-settings-reset-link:disabled{opacity:0.45;cursor:default}",
+      ".kagari-settings-input{width:100%}",
+      ".kagari-settings-pair-error{margin:0;padding:8px 0 12px;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-error,var(--dsw-alias-state-error-primary))}",
+      ".kagari-settings-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:0.5px solid var(--dsw-alias-border-l2)}",
+      ".kagari-settings-status{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary);min-width:0;flex:1}",
+      ".kagari-settings-status-error{color:var(--dsw-alias-label-error,var(--dsw-alias-state-error-primary))}",
+      ".kagari-settings-actions{display:inline-flex;align-items:center;gap:8px;flex:none}",
+    ].join("");
+    document.head.append(style);
+    return () => {
+      if (typeof style.remove === "function") style.remove();
+      else document.getElementById(SETTINGS_STYLE_ID)?.remove?.();
+    };
+  } catch (error) {
+    console.warn(`kagari settings: style injection failed: ${String(error)}`);
     return () => {};
   }
 }

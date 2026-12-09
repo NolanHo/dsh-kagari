@@ -1,9 +1,20 @@
 {
   "name": "dsh-web-personal",
   "version": "0.1.0",
-  "private": true,
   "description": "Personal DSH web layer: the dusk-blue deployment skin plus the explicit fronting-proxy authentication bypass.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "theme",
+    "web"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/web/personal"
+  },
   "files": [
     "lib/index.js",
     "lib/client.js",
@@ -27,6 +38,10 @@
     },
     "./auth-bypass": "./src/auth-bypass.js",
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

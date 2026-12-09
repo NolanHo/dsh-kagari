@@ -2,7 +2,19 @@
   "name": "dsh-kagari-memory",
   "version": "0.1.0",
   "description": "DSH layered memory bundle: trims dsh-mnemon to per-instance runtime + native spaces + self-evolving skills, bridges a configured Kanon docs tree as its narrative source, and exposes a minimal 2-tool read surface.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "memory",
+    "mnemon"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/memory"
+  },
   "files": [
     "lib/index.js",
     "lib/types/**/*.d.ts",
@@ -21,6 +33,10 @@
     },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

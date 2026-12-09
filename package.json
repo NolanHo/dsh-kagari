@@ -27,6 +27,7 @@
     "check:locale": "node tools/check-locale.mjs",
     "check:assembly": "node tools/check-assembly.mjs",
     "check:hygiene": "node tools/check-hygiene.mjs",
+    "check:pack": "node tools/check-pack.mjs",
     "check:repo": "node tools/check-repo.mjs",
     "smoke": "node tools/runtime-smoke.mjs",
     "prompts": "node tools/render-prompts.mjs",

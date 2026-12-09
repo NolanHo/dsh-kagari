@@ -2,6 +2,13 @@
   "name": "dsh-chrome-tidy",
   "version": "0.1.0",
   "description": "DSH plugin: quiets two pieces of build noise in the Web GUI — the sidebar brand row's build pill becomes a status dot (full string on hover, click to copy), and the empty hero's 预览版 badge becomes the running build's short version.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "ui",
+    "web"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -31,6 +38,10 @@
       "default": "./lib/client.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

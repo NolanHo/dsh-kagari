@@ -1,0 +1,147 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Release execution mode"
+        type: choice
+        default: dry-run
+        options:
+          - dry-run
+          - publish
+      tag:
+        description: "npm dist-tag"
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check peers and formatting
+        run: |
+          set -euo pipefail
+          pnpm peers check
+          pnpm fmt:check
+      - name: Build all packages
+        run: pnpm build
+      - name: Run tests, typecheck, lint, repo gates, and pack gate
+        run: |
+          set -euo pipefail
+          pnpm test
+          pnpm typecheck
+          pnpm lint
+          node tools/check-repo.mjs
+          node tools/check-pack.mjs
+
+  dry-run:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != 'publish'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build all packages
+        run: pnpm build
+      - name: Validate dist-tag and dry-run publish
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          DIST_TAG="${INPUT_TAG:-latest}"
+          if [[ ! "${DIST_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "${DIST_TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "error: invalid npm dist-tag '${DIST_TAG}'" >&2
+            exit 1
+          fi
+          echo "Release mode=dry-run dist-tag=${DIST_TAG}"
+          pnpm -r publish --dry-run --no-git-checks --tag "${DIST_TAG}"
+
+  publish:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build all packages
+        run: pnpm build
+      - name: Verify release versions, tag parity, and tarballs
+        run: |
+          set -euo pipefail
+          node tools/check-pack.mjs
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            echo "Release tag: ${GITHUB_REF_NAME} (semver: ${TAG_VER})"
+            if [[ ! "${TAG_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "error: release tag '${GITHUB_REF_NAME}' is not valid semver" >&2
+              exit 1
+            fi
+            KAGARI_VER="$(node -p 'JSON.parse(require("node:fs").readFileSync("packages/kagari/package.json","utf8")).version')"
+            if [[ "${KAGARI_VER}" != "${TAG_VER}" ]]; then
+              echo "error: packages/kagari/package.json version (${KAGARI_VER}) does not match tag ${GITHUB_REF_NAME} (${TAG_VER})" >&2
+              exit 1
+            fi
+          fi
+      - name: Publish packages to npm (OIDC Trusted Publishing)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+              DIST_TAG="next"
+            else
+              DIST_TAG="latest"
+            fi
+          else
+            DIST_TAG="${INPUT_TAG:-latest}"
+          fi
+          if [[ ! "${DIST_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "${DIST_TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "error: invalid npm dist-tag '${DIST_TAG}'" >&2
+            exit 1
+          fi
+          echo "Release mode=publish dist-tag=${DIST_TAG}"
+          pnpm -r publish --access public --provenance --no-git-checks --tag "${DIST_TAG}"

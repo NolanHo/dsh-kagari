@@ -2,7 +2,19 @@
   "name": "dsh-session-recall",
   "version": "0.1.0",
   "description": "DSH plugin: an Analysis session view and a read-only session_recall tool, both driven by one projection of what the human and the assistant actually said.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "recall",
+    "session"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/session/recall"
+  },
   "files": [
     "lib/index.js",
     "lib/client.js",
@@ -26,6 +38,10 @@
     },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

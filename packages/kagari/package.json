@@ -1,8 +1,15 @@
 {
   "name": "dsh-kagari",
   "version": "0.1.0",
-  "private": true,
   "description": "篝火模式（kagari）：DeepSeek Harness 的会话调度层 agent preset 与本地插件。",
+  "keywords": [
+    "agent-preset",
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "kagari",
+    "multi-agent"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -16,7 +23,8 @@
     "scripts",
     "runtime-packages.json",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -28,6 +36,10 @@
     },
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",
@@ -59,6 +71,9 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "^3.19.0",
     "@types/node": "^22.10.0",
     "@types/react": "^18.3.0",
     "react": "^18.3.1",
@@ -68,8 +83,11 @@
   "peerDependencies": {
     "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.5 <0.2.3",
     "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.5 <0.2.3",
     "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.5 <0.2.3",
     "@deepseek-ai/dsh-client-ui-workspace": ">=0.2.2-rc.5 <0.2.3",
+    "@deepseek-ai/schemastery": "^3.19.0",
     "react": "^18.2.0 || ^19.0.0"
   },
   "engines": {
@@ -91,6 +109,7 @@
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
     }

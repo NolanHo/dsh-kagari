@@ -2,6 +2,13 @@
   "name": "dsh-pwa-push",
   "version": "0.2.0",
   "description": "DSH web plugin: Web Push delivery for the installed PWA — a turn-end notification reaches the phone with the app closed.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "pwa",
+    "web-push"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -31,6 +38,10 @@
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
     }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown && node -e \"const fs=require('node:fs');fs.copyFileSync('src/sw.js','lib/sw.js');fs.chmodSync('lib/sw.js',0o644)\"",
