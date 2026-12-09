@@ -142,7 +142,6 @@ fn main() -> std::io::Result<()> {
                     None
                 }
             };
-            let dashboard_store = store.clone();
             config.store = store.clone();
             // Run startup reconciliation in the background so an unreachable
             // remote host cannot delay binding `control.sock` and serving local
@@ -163,9 +162,16 @@ fn main() -> std::io::Result<()> {
             );
             // The dashboard is opt-in for this process so unit-test services
             // do not contend for a port; a deployment starts it with --listen.
+            // Open a dedicated read-only SQLite connection so dashboard HTTP
+            // reads do not contend on the executor's Mutex<Connection>, falling
+            // back to the shared store only if the history file is not yet openable.
             let dashboard = (arg_present("--listen")
                 || std::env::var_os("DSH_SHELLOUT_LISTEN").is_some())
             .then(|| {
+                let dashboard_store = store::Store::open_read_only(&paths.history)
+                    .map(Arc::new)
+                    .ok()
+                    .or_else(|| store.clone());
                 let hub = Arc::new(hub::Hub::new(dashboard_store));
                 (paths.listen.clone(), hub)
             });

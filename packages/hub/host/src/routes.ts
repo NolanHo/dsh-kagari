@@ -13,7 +13,13 @@
  * @module dsh-hub/routes
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { hubIngestSchema, hubMarkSchema, hubQuerySchema, HUB_PAGE_DEFAULT } from "./shared.ts";
+import {
+  hubIngestSchema,
+  hubMarkSchema,
+  hubQuerySchema,
+  HUB_PAGE_DEFAULT,
+  HUB_PAGE_MAX,
+} from "./shared.ts";
 import type { HubStore } from "./store.ts";
 import { HubValidationError } from "./store.ts";
 import { isTrustedApiRequest } from "./fence.ts";
@@ -31,6 +37,12 @@ const STREAM_HEARTBEAT_MS = 15_000;
  * it reconnects and rebuilds from the snapshot frame.
  */
 const STREAM_BACKLOG_MAX = 500;
+
+/** Default maximum concurrent SSE connections served by one hub instance. */
+export const STREAM_MAX_CONCURRENT = 64;
+
+/** Maximum number of entries carried in an initial SSE snapshot frame. */
+export const STREAM_SNAPSHOT_LIMIT = HUB_PAGE_MAX;
 
 /**
  * Encode one server-sent event.
@@ -58,26 +70,26 @@ function openStream(
   includeArchived: boolean,
   activeStreams: Set<() => void>,
 ): void {
-  response.writeHead(200, {
-    "content-type": "text/event-stream; charset=utf-8",
-    "cache-control": "no-store, no-transform",
-    connection: "keep-alive",
-    "x-accel-buffering": "no",
-  });
+  if (response.destroyed || response.writableEnded) return;
   let closed = false;
   let blocked = false;
   const queue: string[] = [];
   let off = (): void => {};
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
   const stop = (): void => {
     if (closed) return;
     closed = true;
-    clearInterval(heartbeat);
+    if (heartbeat !== undefined) {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+    }
     off();
+    off = (): void => {};
     activeStreams.delete(close);
   };
   const close = (): void => {
     stop();
-    response.end();
+    if (!response.destroyed && !response.writableEnded) response.end();
   };
   const pump = (): void => {
     if (closed) return;
@@ -100,14 +112,33 @@ function openStream(
     }
     if (!blocked) pump();
   };
-  const heartbeat = setInterval(() => {
+  // Attach close/error/drain listeners before starting timers or subscribing
+  // so a premature socket teardown cannot leak the heartbeat or listener.
+  response.on("drain", pump);
+  response.on("close", stop);
+  response.on("error", stop);
+  response.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store, no-transform",
+    connection: "keep-alive",
+    "x-accel-buffering": "no",
+  });
+  if (closed || response.destroyed || response.writableEnded) {
+    stop();
+    return;
+  }
+  heartbeat = setInterval(() => {
     push(": ping\n\n");
   }, STREAM_HEARTBEAT_MS);
   heartbeat.unref?.();
   activeStreams.add(close);
   push(
     eventChunk("snapshot", {
-      items: store.list(includeArchived ? { since, includeArchived: true } : { since }),
+      items: store.list(
+        includeArchived
+          ? { since, includeArchived: true, limit: STREAM_SNAPSHOT_LIMIT }
+          : { since, limit: STREAM_SNAPSHOT_LIMIT },
+      ),
       newestSeq: store.newestSeq,
     }),
   );
@@ -117,9 +148,6 @@ function openStream(
       else push(eventChunk(change.type, change.item));
     });
   }
-  response.on("drain", pump);
-  response.on("close", stop);
-  response.on("error", stop);
 }
 
 /** What the handler needs from its owner. */
@@ -132,6 +160,8 @@ export interface HubRouteOptions {
   readonly trustedHosts?: () => readonly string[];
   /** Host connection service fence (`connection.requestRejection`); enforces Host/Origin + browser auth. */
   readonly requestRejection?: (request: IncomingMessage) => number | undefined;
+  /** Maximum concurrent SSE streams; defaults to {@link STREAM_MAX_CONCURRENT}. */
+  readonly maxStreams?: number;
 }
 
 /** Convert a thrown value into the wire failure the route answers with. */
@@ -296,6 +326,10 @@ export function createHubHandler(options: HubRouteOptions): HubHandler {
           );
         }
         const store = await storeReady(options);
+        const maxStreams = options.maxStreams ?? STREAM_MAX_CONCURRENT;
+        if (activeStreams.size >= maxStreams) {
+          throw new HubError("unavailable", "too many open event streams", 503);
+        }
         openStream(
           response,
           store,

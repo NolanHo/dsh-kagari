@@ -144,6 +144,15 @@ export function splitTarget(target: string): {
   readonly destination: string;
   readonly port?: string;
 } {
+  // Strip brackets from IPv6 host literals (preserving optional `user@`) so
+  // OpenSSH accepts `user@2001:db8::1` instead of rejecting `[2001:db8::1]`.
+  const bracketed = /^((?:[A-Za-z0-9_][A-Za-z0-9._-]*@)?)\[([0-9A-Fa-f:.]+)\](?::(\d+))?$/.exec(
+    target,
+  );
+  if (bracketed !== null) {
+    const destination = `${bracketed[1]}${bracketed[2]}`;
+    return bracketed[3] === undefined ? { destination } : { destination, port: bracketed[3] };
+  }
   const colon = target.lastIndexOf(":");
   if (colon === -1) return { destination: target };
   const port = target.slice(colon + 1);

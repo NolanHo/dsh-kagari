@@ -5,7 +5,13 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import type { RecallQueryEngine } from "../src/host/session-query.ts";
-import { createRecallTool, renderExpansion, renderSearch, validateArgs } from "../src/host/tool.ts";
+import {
+  createRecallTool,
+  RECALL_OUTPUT_MAX,
+  renderExpansion,
+  renderSearch,
+  validateArgs,
+} from "../src/host/tool.ts";
 
 /** Build one engine double whose event search answers a single user hit. */
 function engine(): RecallQueryEngine {
@@ -146,6 +152,28 @@ describe("rendering", () => {
     });
     expect(text).toContain("ANCHOR_NEEDLE");
     expect(text).toContain("omitted seq 1");
+  });
+
+  it("clips an oversized anchor to the UTF-8 byte budget instead of dropping it", () => {
+    const hugeCjk = `ANCHOR_PREFIX ${"测".repeat(4_000)}`;
+    const text = renderExpansion({
+      sessionId: "s-1",
+      turn: {
+        turn: 4,
+        records: [
+          { kind: "user", seq: 10, text: "question" },
+          { kind: "assistant", seq: 11, text: hugeCjk },
+        ],
+      },
+      startSeq: 10,
+      endSeq: 11,
+      anchorSeq: 11,
+    });
+    expect(text).toContain("assistant · seq 11");
+    expect(text).toContain("ANCHOR_PREFIX");
+    expect(text).toContain("[truncated: anchor exceeds output budget]");
+    expect(text).not.toContain("omitted seq 11");
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(RECALL_OUTPUT_MAX + 128);
   });
 
   it("explains an empty result instead of looking broken", () => {

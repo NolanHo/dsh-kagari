@@ -127,9 +127,14 @@ async function harness() {
   return { dir, settings, server, store, dispose };
 }
 
+const VALID_P256DH = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x11)]).toString(
+  "base64url",
+);
+const VALID_AUTH = Buffer.alloc(16, 0x22).toString("base64url");
+
 const subscription = JSON.stringify({
   endpoint: "https://push.example/device-1",
-  keys: { p256dh: "p256dh-value", auth: "auth-value" },
+  keys: { p256dh: VALID_P256DH, auth: VALID_AUTH },
 });
 
 describe("push routes", () => {
@@ -291,5 +296,81 @@ describe("push routes", () => {
     expect(JSON.parse(deleteRes.captured.body)).toMatchObject({
       error: "EROFS: read-only filesystem",
     });
+  });
+
+  it("rejects SSRF endpoints, embedded credentials, oversized fields, and malformed keys", async () => {
+    const { server, settings } = await harness();
+    const post = async (body: unknown, headers: Record<string, string> = {}) => {
+      const res = response();
+      await server.handler(`${settings.apiPrefix}/subscriptions`)(
+        request("POST", JSON.stringify(body), headers),
+        res,
+      );
+      return res.captured.status;
+    };
+
+    const blockedEndpoints = [
+      "http://push.example/1",
+      "https://user:pass@push.example/1",
+      "https://localhost/push",
+      "https://foo.localhost/push",
+      "https://127.0.0.1/push",
+      "https://10.0.0.5/push",
+      "https://172.16.0.1/push",
+      "https://172.31.255.254/push",
+      "https://192.168.1.10/push",
+      "https://169.254.169.254/latest/meta-data",
+      "https://0.0.0.0/push",
+      "https://100.64.0.1/push",
+      "https://[::1]/push",
+      "https://[fc00::1]/push",
+      "https://[fd12:3456::1]/push",
+      "https://[fe80::1]/push",
+      "https://[::ffff:127.0.0.1]/push",
+      "https://[::ffff:169.254.169.254]/push",
+      "https://metadata.google.internal/computeMetadata/v1/",
+      `https://push.example/${"a".repeat(2048)}`,
+    ];
+    for (const endpoint of blockedEndpoints) {
+      expect(
+        await post({ endpoint, keys: { p256dh: VALID_P256DH, auth: VALID_AUTH } }),
+        endpoint,
+      ).toBe(400);
+    }
+
+    // Oversized user-agent
+    expect(
+      await post(
+        { endpoint: "https://push.example/ok", keys: { p256dh: VALID_P256DH, auth: VALID_AUTH } },
+        { "user-agent": "x".repeat(513) },
+      ),
+    ).toBe(400);
+
+    // Invalid key lengths / uncompressed prefix / non-base64
+    const wrongPrefix = Buffer.concat([Buffer.from([0x02]), Buffer.alloc(64, 0x11)]).toString(
+      "base64url",
+    );
+    const shortP256 = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(63, 0x11)]).toString(
+      "base64url",
+    );
+    const shortAuth = Buffer.alloc(15, 0x22).toString("base64url");
+    for (const keys of [
+      { p256dh: wrongPrefix, auth: VALID_AUTH },
+      { p256dh: shortP256, auth: VALID_AUTH },
+      { p256dh: VALID_P256DH, auth: shortAuth },
+      { p256dh: "not!valid!base64", auth: VALID_AUTH },
+    ]) {
+      expect(await post({ endpoint: "https://push.example/ok", keys })).toBe(400);
+    }
+
+    // Standard base64 with valid byte lengths is accepted
+    const stdP256 = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x33)]).toString("base64");
+    const stdAuth = Buffer.alloc(16, 0x44).toString("base64");
+    expect(
+      await post({
+        endpoint: "https://fcm.googleapis.com/fcm/send/abc",
+        keys: { p256dh: stdP256, auth: stdAuth },
+      }),
+    ).toBe(200);
   });
 });

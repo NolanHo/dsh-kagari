@@ -7,8 +7,8 @@
  * with Mnemon's view projection, retrieval budgets, and Turn Memory Bar UI.
  */
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, normalize, posix, resolve } from "node:path";
+import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, normalize, posix, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   COMPOSABLE_MEMORY_API_VERSION,
@@ -46,6 +46,7 @@ export const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
 const ALLOWED_WRITE_ROOTS = new Set(["knowledge", "memory", "worklog"]);
 const FORBIDDEN_WRITE_PREFIXES = ["memory/inbox/", "artifacts/", "vault/", "_archive/", "_shelf/"];
 const WORKLOG_FILE_PATTERN = /(^|\/)worklog\.md$/;
+const SAFE_DOC_TYPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _./-]*$/;
 const WORKLOG_APPEND_ONLY_ERROR =
   "worklog.md is append-only: keep every existing entry as an unchanged prefix and append new entries.";
 
@@ -121,6 +122,96 @@ export function validateKanonWritePath(rawPath: string): {
   return { relPath: normalized, surface: rootSegment as KanonResultSurface };
 }
 
+function isWithinRealRoot(candidate: string, realRoot: string): boolean {
+  return candidate === realRoot || candidate.startsWith(`${realRoot}${sep}`);
+}
+
+function isEnoent(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
+async function resolveDeepestExistingAncestor(targetDir: string): Promise<string> {
+  let cursor = targetDir;
+  for (;;) {
+    try {
+      return await realpath(cursor);
+    } catch (error) {
+      if (!isEnoent(error)) throw error;
+      const parent = dirname(cursor);
+      if (parent === cursor) throw error;
+      cursor = parent;
+    }
+  }
+}
+
+async function assertWritePathInsideRealRoot(
+  docsRoot: string,
+  absPath: string,
+  rawPath: string,
+): Promise<string> {
+  const realRoot = await realpath(docsRoot);
+  const realAncestor = await resolveDeepestExistingAncestor(dirname(absPath));
+  if (!isWithinRealRoot(realAncestor, realRoot)) {
+    throw new Error(`kanon write path escaped docsRoot via symlink: "${rawPath}"`);
+  }
+  try {
+    const stat = await lstat(absPath);
+    if (stat.isSymbolicLink()) {
+      let realTarget: string;
+      try {
+        realTarget = await realpath(absPath);
+      } catch {
+        throw new Error(`kanon write path is a dangling symlink: "${rawPath}"`);
+      }
+      if (!isWithinRealRoot(realTarget, realRoot)) {
+        throw new Error(`kanon write path symlink escaped docsRoot: "${rawPath}"`);
+      }
+    }
+  } catch (error) {
+    if (!isEnoent(error)) throw error;
+  }
+  return realRoot;
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise;
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ?? new DOMException("The operation was aborted.", "AbortError"),
+    );
+  }
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = (): void => {
+      rejectPromise(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolvePromise(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        rejectPromise(error);
+      },
+    );
+  });
+}
+
+function sanitizeDocType(value: string): string {
+  let out = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    out += code <= 0x1f || code === 0x7f ? " " : value[index]!;
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
 function ensureFrontmatter(
   content: string,
   meta: { title?: string; docType?: string; surface: KanonResultSurface },
@@ -130,13 +221,15 @@ function ensureFrontmatter(
     return `${trimmed.trimEnd()}\n`;
   }
   const today = new Date().toISOString().slice(0, 10);
-  const type =
-    meta.docType?.trim() ||
+  const sanitizedDocType = meta.docType === undefined ? undefined : sanitizeDocType(meta.docType);
+  const rawType =
+    sanitizedDocType ||
     (meta.surface === "memory" ? "Memory" : meta.surface === "worklog" ? "Worklog" : "Note");
+  const typeYaml = SAFE_DOC_TYPE_PATTERN.test(rawType) ? rawType : JSON.stringify(rawType);
   const title = meta.title?.trim() || "Untitled";
   return [
     "---",
-    `type: ${type}`,
+    `type: ${typeYaml}`,
     `title: ${JSON.stringify(title)}`,
     "status: active",
     `timestamp: ${today}`,
@@ -262,18 +355,21 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
       let healthEpoch = 0;
 
       async function probeHealth(signal?: AbortSignal): Promise<HealthSnapshot> {
+        if (signal?.aborted) {
+          throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+        }
         const now = Date.now();
         if (cachedHealth !== undefined && now - cachedHealth.checkedAt < HEALTH_CACHE_TTL_MS) {
           return cachedHealth;
         }
         if (inFlightHealth === undefined) {
           const epoch = healthEpoch;
+          // Run the shared health probe strictly under its own timeout signal so
+          // a single caller aborting cannot poison `cachedHealth` for other callers.
           const timeoutSignal = AbortSignal.timeout(healthTimeoutMs);
-          const probeSignal =
-            signal !== undefined ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
           inFlightHealth = (async (): Promise<HealthSnapshot> => {
             try {
-              const health = await client.health(probeSignal);
+              const health = await client.health(timeoutSignal);
               const snapshot: HealthSnapshot = {
                 checkedAt: Date.now(),
                 revision: `seq:${health.indexedSeq}`,
@@ -296,7 +392,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             }
           })();
         }
-        return inFlightHealth;
+        return raceWithAbort(inFlightHealth, signal);
       }
 
       return {
@@ -452,6 +548,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
           if (!normalize(absPath).startsWith(normalizedRoot)) {
             throw new Error(`kanon write path escaped docsRoot: "${rawPath}"`);
           }
+          const realRoot = await assertWritePathInsideRealRoot(docsRoot, absPath, rawPath);
 
           let existingWorklog: string | undefined;
           if (WORKLOG_FILE_PATTERN.test(relPath)) {
@@ -487,9 +584,18 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
           }
 
           await mkdir(dirname(absPath), { recursive: true });
+          const realParent = await realpath(dirname(absPath));
+          if (!isWithinRealRoot(realParent, realRoot)) {
+            throw new Error(`kanon write path escaped docsRoot via symlink: "${rawPath}"`);
+          }
           const tmpPath = `${absPath}.tmp-${process.pid}-${randomUUID()}`;
-          await writeFile(tmpPath, finalText, "utf8");
-          await rename(tmpPath, absPath);
+          try {
+            await writeFile(tmpPath, finalText, "utf8");
+            await rename(tmpPath, absPath);
+          } catch (error) {
+            await unlink(tmpPath).catch(() => undefined);
+            throw error;
+          }
 
           healthEpoch += 1;
           cachedHealth = undefined;

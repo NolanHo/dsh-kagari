@@ -26,6 +26,9 @@ const CANDIDATE_SESSIONS = 3;
 /** Hard ceiling on ranked sessions inspected while backfilling up to `limit`. */
 const MAX_CANDIDATE_SESSIONS = 12;
 
+/** Hard ceiling on cursor pages scanned for a single `scope: "session"` search. */
+const MAX_SESSION_SEARCH_PAGES = 10;
+
 /** Fragments requested per candidate session. */
 const PER_SESSION = 3;
 
@@ -227,20 +230,61 @@ export async function searchRecall(
         'scope "session" requires a session id',
       );
     }
-    const page = await engine.searchEvents(
-      { sessionId: input.session, query: input.query, filters: EVENT_FILTERS, limit },
-      exec,
-    );
-    const hits = page.items
-      .map((item) => toHit(item, {}))
-      .filter((hit): hit is RecallHit => hit !== undefined);
-    const verified = await verifyHits(engine, hits, input.query, limit, signal);
+    const kept: RecallHit[] = [];
+    const seenSeq = new Set<number>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let dropped = 0;
+    let failed = 0;
+    let leftoverUnverified = false;
+    let morePages = false;
+
+    for (
+      let pageIndex = 0;
+      pageIndex < MAX_SESSION_SEARCH_PAGES && kept.length < limit;
+      pageIndex += 1
+    ) {
+      const page = await engine.searchEvents(
+        {
+          sessionId: input.session,
+          query: input.query,
+          filters: EVENT_FILTERS,
+          limit,
+          ...(cursor === undefined ? {} : { cursor }),
+        },
+        exec,
+      );
+      const hits: RecallHit[] = [];
+      for (const item of page.items) {
+        if (seenSeq.has(item.seq)) continue;
+        seenSeq.add(item.seq);
+        const hit = toHit(item, {});
+        if (hit !== undefined) hits.push(hit);
+      }
+      if (hits.length > 0) {
+        const verified = await verifyHits(engine, hits, input.query, limit - kept.length, signal);
+        kept.push(...verified.kept);
+        dropped += verified.dropped;
+        failed += verified.failed;
+        if (verified.consumed < hits.length) leftoverUnverified = true;
+      }
+      if (page.nextCursor === undefined) {
+        morePages = false;
+        break;
+      }
+      morePages = true;
+      if (kept.length >= limit || seenCursors.has(page.nextCursor) || page.items.length === 0) {
+        break;
+      }
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+
     return {
-      hits: verified.kept,
-      truncated:
-        verified.consumed < hits.length || page.nextCursor !== undefined || verified.dropped > 0,
-      unprojectable: verified.dropped,
-      failed: verified.failed,
+      hits: kept,
+      truncated: leftoverUnverified || morePages || dropped > 0,
+      unprojectable: dropped,
+      failed,
     };
   }
 

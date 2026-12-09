@@ -172,6 +172,12 @@ export function fakeResponse(writeResults: readonly boolean[] = [true]): {
     },
   };
   const response = {
+    get destroyed() {
+      return destroyed;
+    },
+    get writableEnded() {
+      return ended;
+    },
     writeHead(nextStatus: number, nextHeaders: Record<string, unknown> = {}) {
       status = nextStatus;
       headers = nextHeaders;

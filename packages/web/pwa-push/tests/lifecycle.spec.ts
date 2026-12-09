@@ -225,4 +225,62 @@ describe("pwa-push Cordis lifecycle", () => {
 
     expect(sendSpy).not.toHaveBeenCalled();
   });
+
+  it("deduplicates repeated hub upserts for the same item.id within delaySeconds", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pwa-push-dedup-"));
+    dirs.push(dir);
+    const store = new SubscriptionStore(dir);
+    await store.upsert(
+      {
+        endpoint: "https://push.example/device-1",
+        keys: { p256dh: "k1", auth: "a1" },
+        createdAt: Date.now(),
+      },
+      10,
+    );
+    const sent: Array<{ title: string; body: string }> = [];
+    vi.spyOn(PushSender.prototype, "send").mockImplementation(async (_sub, message) => {
+      sent.push({ title: message.title, body: message.body });
+      return "sent";
+    });
+
+    const harness = createFakeContext();
+    apply(harness.root.ctx, { stateDir: dir, delaySeconds: 0.05 });
+
+    let listener: ((change: unknown) => void) | undefined;
+    let latestBody = "v1";
+    const hubScope = harness.mountInjection(["hub"], {
+      hub: {
+        subscribe: async (fn: (change: unknown) => void) => {
+          listener = fn;
+          return () => {};
+        },
+        get: async () => [
+          { id: "item-dup", title: "Session", body: latestBody, notify: "push", status: "unread" },
+        ],
+      },
+    });
+    await Promise.resolve();
+
+    listener?.({
+      type: "item",
+      item: { id: "item-dup", title: "Session", body: "v1", notify: "push", status: "unread" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    latestBody = "v2";
+    listener?.({
+      type: "update",
+      item: { id: "item-dup", title: "Session", body: "v2", notify: "push", status: "unread" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    latestBody = "v3";
+    listener?.({
+      type: "update",
+      item: { id: "item-dup", title: "Session", body: "v3", notify: "push", status: "unread" },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    expect(sent).toEqual([{ title: "Session", body: "v3" }]);
+    hubScope.dispose();
+  });
 });

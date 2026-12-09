@@ -137,9 +137,7 @@ export class ShelloutClient {
   private constructor(
     socket: Duplex,
     private readonly options: ClientOptions,
-    /** Descriptor answered by the handshake. */
-    readonly descriptor: RunnerDescriptor,
-    private readonly handshake: HelloResponse,
+    private handshake: HelloResponse,
   ) {
     this.current = socket;
     this.attach(socket);
@@ -147,6 +145,11 @@ export class ShelloutClient {
       void this.ping();
     }, options.heartbeatMs ?? handshake.heartbeatMs);
     this.heartbeat.unref();
+  }
+
+  /** Descriptor answered by the latest handshake. */
+  get descriptor(): RunnerDescriptor {
+    return this.handshake.descriptor;
   }
 
   /**
@@ -175,7 +178,7 @@ export class ShelloutClient {
         ? error
         : new ShelloutRpcError("protocol", error.message);
     });
-    const client = new ShelloutClient(socket, options, hello.descriptor, hello);
+    const client = new ShelloutClient(socket, options, hello);
     for (const frame of trailing) client.dispatch(frame);
     socket.resume();
     return client;
@@ -391,7 +394,7 @@ export class ShelloutClient {
       }
       // Same rule as the first connect: a transport that already started must
       // not survive a failed handshake, or each retry leaks another session.
-      const { trailing } = await withDeadline(
+      const { hello, trailing } = await withDeadline(
         handshakeOn(socket, this.options),
         this.options.connectTimeoutMs ?? 5_000,
         socket,
@@ -405,6 +408,7 @@ export class ShelloutClient {
         socket.destroy();
         return;
       }
+      this.handshake = hello;
       this.consecutivePingTimeouts = 0;
       this.current = socket;
       this.attach(socket);

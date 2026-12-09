@@ -57,20 +57,32 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
   const store = new SubscriptionStore(settings.stateDir);
   const vapid = new VapidStore(settings.stateDir);
   let sender: PushSender | undefined;
+  let senderPromise: Promise<PushSender> | undefined;
 
   /**
    * Resolve the sender, minting the VAPID pair on first use.
+   * Concurrent callers share one in-flight initialization.
    * @returns the sender for this deployment's identity.
    */
   const senderFor = async (): Promise<PushSender> => {
     if (sender !== undefined) return sender;
-    const keys = await vapid.ensure(generateVapidKeys);
-    sender = new PushSender(keys, {
-      subject: settings.subject,
-      ttlSeconds: settings.ttlSeconds,
-      urgency: settings.urgency,
-    });
-    return sender;
+    if (senderPromise !== undefined) return senderPromise;
+    const pending = (async (): Promise<PushSender> => {
+      const keys = await vapid.ensure(generateVapidKeys);
+      sender = new PushSender(keys, {
+        subject: settings.subject,
+        ttlSeconds: settings.ttlSeconds,
+        urgency: settings.urgency,
+        timeoutMs: settings.timeoutMs,
+      });
+      return sender;
+    })();
+    senderPromise = pending;
+    try {
+      return await pending;
+    } finally {
+      if (senderPromise === pending) senderPromise = undefined;
+    }
   };
 
   /**
@@ -153,7 +165,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
       hubDelivery = true;
       let off: (() => void) | undefined;
       let disposed = false;
-      const timers = new Set<ReturnType<typeof setTimeout>>();
+      const timers = new Map<string, ReturnType<typeof setTimeout>>();
       void hub
         .subscribe((change) => {
           if (disposed) return;
@@ -180,8 +192,10 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
             );
             return;
           }
+          const prior = timers.get(item.id);
+          if (prior !== undefined) clearTimeout(prior);
           const timer = setTimeout(() => {
-            timers.delete(timer);
+            if (timers.get(item.id) === timer) timers.delete(item.id);
             if (disposed) return;
             void hub
               .get?.([item.id])
@@ -201,7 +215,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
               });
           }, settings.delaySeconds * 1000);
           timer.unref?.();
-          timers.add(timer);
+          timers.set(item.id, timer);
         })
         .then((dispose) => {
           if (disposed) dispose();
@@ -217,7 +231,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
       return () => {
         disposed = true;
         hubDelivery = false;
-        for (const timer of timers) clearTimeout(timer);
+        for (const timer of timers.values()) clearTimeout(timer);
         timers.clear();
         off?.();
       };

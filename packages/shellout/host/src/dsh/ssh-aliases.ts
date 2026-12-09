@@ -10,7 +10,7 @@
  * describes defaults, not a host, and treating it as a name would accept every
  * typo anyone types.
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -36,8 +36,14 @@ function resolvePath(value: string, base: string): string {
  * @returns the text of each file, outermost first.
  */
 function readConfig(path: string, depth = 0): string[] {
-  if (depth > MAX_INCLUDE_DEPTH || !existsSync(path)) return [];
-  const text = readFileSync(path, "utf8");
+  if (depth > MAX_INCLUDE_DEPTH) return [];
+  let text: string;
+  try {
+    if (!statSync(path).isFile()) return [];
+    text = readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
   const parts = [text];
   for (const line of text.split("\n")) {
     const match = /^\s*Include\s+(.+)$/i.exec(line);
@@ -51,17 +57,27 @@ function readConfig(path: string, depth = 0): string[] {
       // An Include may name a glob in its last segment (`config.d/*.conf`).
       const directory = dirname(resolved);
       const pattern = resolved.slice(directory.length + 1);
-      if (!existsSync(directory)) continue;
+      let entries: string[];
+      try {
+        entries = readdirSync(directory).sort();
+      } catch {
+        continue;
+      }
       const matcher = new RegExp(
         `^${pattern
           .replace(/[.+^${}()|[\]\\]/g, "\\$&")
           .replace(/\*/g, ".*")
           .replace(/\?/g, ".")}$`,
       );
-      for (const entry of readdirSync(directory).sort()) {
+      for (const entry of entries) {
         if (!matcher.test(entry)) continue;
-        if (!statSync(join(directory, entry)).isFile()) continue;
-        parts.push(...readConfig(join(directory, entry), depth + 1));
+        const fullPath = join(directory, entry);
+        try {
+          if (!statSync(fullPath).isFile()) continue;
+        } catch {
+          continue;
+        }
+        parts.push(...readConfig(fullPath, depth + 1));
       }
     }
   }

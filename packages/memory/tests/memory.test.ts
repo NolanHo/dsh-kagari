@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -671,5 +679,148 @@ describe("createKanonMemorySource & kanon_search tool", () => {
     });
     expect(healthCalls).toBe(1);
     expect(proj.fragments[0]?.text).toContain("server offline");
+  });
+
+  it("rejects symlink escapes, cleans up temp files on rename failure, and sanitizes YAML docType", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-memory-sec-"));
+    const outside = mkdtempSync(join(tmpdir(), "kagari-memory-outside-"));
+    try {
+      mkdirSync(join(dir, "knowledge"), { recursive: true });
+      // Directory symlink escaping docsRoot
+      symlinkSync(outside, join(dir, "knowledge", "escape-dir"));
+      // File symlink pointing outside docsRoot
+      writeFileSync(join(outside, "target.md"), "secret", "utf8");
+      symlinkSync(join(outside, "target.md"), join(dir, "knowledge", "escape-file.md"));
+      // Target path that is a directory so rename(tmpPath, absPath) fails with EISDIR
+      mkdirSync(join(dir, "knowledge", "collide.md"), { recursive: true });
+
+      const client = new KanonClient({ fetchImpl: stubFetch({}) });
+      const runtime = createKanonMemorySource({ cwd: dir, client }).create({
+        sourceInstanceKey: "kagari-kanon-source",
+        provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+      });
+      const offer = {
+        id: "kagari-kanon-source:write",
+        sourceInstanceKey: "kagari-kanon-source",
+        sourceActionId: "write",
+        description: "write",
+        capability: "write" as const,
+        inputSchema: {},
+      };
+      const view = { id: "v1", scope: { storage: "global" as const } };
+
+      await expect(
+        runtime.mutate!({
+          view,
+          offer,
+          input: { path: "knowledge/escape-dir/pwn.md", content: "nope" },
+        }),
+      ).rejects.toThrow(/symlink/);
+
+      await expect(
+        runtime.mutate!({
+          view,
+          offer,
+          input: { path: "knowledge/escape-file.md", content: "nope" },
+        }),
+      ).rejects.toThrow(/symlink/);
+
+      // Failed rename must remove the temporary file
+      await expect(
+        runtime.mutate!({
+          view,
+          offer,
+          input: { path: "knowledge/collide.md", content: "body" },
+        }),
+      ).rejects.toThrow();
+      const leftInKnowledge = readdirSync(join(dir, "knowledge"));
+      expect(leftInKnowledge.filter((name) => name.includes(".tmp-"))).toEqual([]);
+
+      // YAML injection in docType must not emit extra frontmatter lines
+      const receipt = await runtime.mutate!({
+        view,
+        offer,
+        input: {
+          path: "knowledge/yaml-safe.md",
+          title: "Safe Title",
+          docType: "Note\nstatus: archived\n---\ninjected",
+          content: "Body text.",
+        },
+      });
+      expect(receipt.status).toBe("succeeded");
+      const written = readFileSync(join(dir, "knowledge/yaml-safe.md"), "utf8");
+      const frontmatter = written.split("---\n")[1] ?? "";
+      expect(frontmatter.split("\n").filter((line) => line.startsWith("status:"))).toEqual([
+        "status: active",
+      ]);
+      expect(frontmatter).toContain('type: "Note status: archived --- injected"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("does not poison cachedHealth when an individual caller aborts probeHealth", async () => {
+    let healthCalls = 0;
+    let resolveHealth: ((response: Response) => void) | undefined;
+    const client = new KanonClient({
+      fetchImpl: ((input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (new URL(url).pathname === "/v1/index/health") {
+          healthCalls += 1;
+          return new Promise<Response>((resolve, reject) => {
+            resolveHealth = resolve;
+            init?.signal?.addEventListener("abort", () => reject(new Error("timeout")), {
+              once: true,
+            });
+          });
+        }
+        return Promise.resolve(new Response("not found", { status: 404 }));
+      }) as typeof fetch,
+    });
+
+    const runtime = createKanonMemorySource({ client, healthTimeoutMs: 2_000 }).create({
+      sourceInstanceKey: "kagari-kanon-source",
+      provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+    });
+    const req = {
+      scope: { storage: "global" as const },
+      scenario: "turn" as const,
+      budget: {
+        maxProjectionCharacters: 4000,
+        maxRoutes: 4,
+        maxActions: 4,
+        maxEvidenceResults: 6,
+        maxEvidenceCharacters: 4000,
+      },
+    };
+
+    const callerA = new AbortController();
+    const pendingA = runtime.facts(req, callerA.signal);
+    const pendingB = runtime.facts(req);
+
+    // Caller A aborts while the shared health fetch is still in flight.
+    callerA.abort(new Error("caller A cancelled"));
+    await expect(pendingA).rejects.toThrow(/caller A cancelled/);
+
+    // Now the backend responds healthy: caller B and subsequent callers must see ready.
+    resolveHealth?.(
+      new Response(
+        JSON.stringify({
+          root: "",
+          current_seq: 11,
+          indexed_seq: 11,
+          lag: 0,
+          document_count: 88,
+          stale: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const factsB = await pendingB;
+    expect(healthCalls).toBe(1);
+    expect(factsB.availability).toBe("ready");
+    expect(factsB.revision).toBe("seq:11");
   });
 });

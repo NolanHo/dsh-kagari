@@ -22,8 +22,10 @@ import type {
 } from "./shell.ts";
 import {
   countReviewPairs,
+  createIncrementalRecallProjector,
   recordText,
   projectRecall,
+  type IncrementalRecallProjector,
   type RecallFile,
   type RecallRecord,
   type RecallTurn,
@@ -632,10 +634,13 @@ function RecallSurface({
   readonly openView?: (view: string, focus: string) => void;
 }): ReactNode {
   const window = useRecall((snapshot) => snapshot);
-  // A live chunk publishes a new revision (and a new window object); memoizing
-  // on the revision keeps unrelated re-renders from re-projecting the window.
+  // Separate durable-entry projection from incremental `assistant/live-chunk`
+  // streaming deltas so each token only folds the new delta instead of
+  // re-running O(N) `projectRecall(window.entries)` across the full history.
+  const projectorRef = useRef<IncrementalRecallProjector | null>(null);
+  projectorRef.current ??= createIncrementalRecallProjector();
   const revision = window.revision;
-  const turns = useMemo(() => projectRecall(window.entries), [window, revision]);
+  const turns = useMemo(() => projectorRef.current!.project(window.entries), [window, revision]);
   const labels = useMemo(() => markdownLabels(t), [t]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");

@@ -16,6 +16,10 @@ import { ShelloutClient } from "../src/core/client.ts";
 
 interface FixtureOptions {
   readonly answerPing?: (attempt: number) => boolean;
+  readonly helloForConnection?: (connection: number) => {
+    readonly cwd?: string;
+    readonly maxFrameBytes?: number;
+  };
 }
 
 interface Fixture {
@@ -44,6 +48,7 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
       for (const frame of decoder.push(chunk)) {
         if (frame.kind !== "req") continue;
         if (frame.method === "hello") {
+          const override = options.helloForConnection?.(connectionCount);
           socket.write(
             encodeFrame({
               id: frame.id,
@@ -52,14 +57,14 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
               payload: {
                 protocol: "2.0",
                 runnerBuild: "test",
-                runnerBootId: "runner-test",
+                runnerBootId: `runner-test-${String(connectionCount)}`,
                 descriptor: {
-                  cwd: "/tmp",
+                  cwd: override?.cwd ?? "/tmp",
                   timeoutMs: 1_000,
                   maxTimeoutMs: 10_000,
                   maxOutputBytes: 64_000,
                 },
-                maxFrameBytes: DEFAULT_MAX_FRAME_BYTES,
+                maxFrameBytes: override?.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES,
                 heartbeatMs: 60_000,
               },
             } satisfies Envelope),
@@ -219,6 +224,34 @@ describe("ShelloutClient request deadlines", () => {
       client.close();
       await new Promise((resolve) => setTimeout(resolve, 180));
       expect(service.connections()).toBe(1);
+    } finally {
+      client.close();
+      await service.close();
+    }
+  });
+
+  it("refreshes handshake and descriptor on reconnect", async () => {
+    const service = await fixture({
+      helloForConnection: (conn) =>
+        conn === 1
+          ? { cwd: "/first", maxFrameBytes: 4096 }
+          : { cwd: "/second", maxFrameBytes: 16384 },
+    });
+    const client = await ShelloutClient.connect({
+      socketPath: service.path,
+      bootId: "reconnect-hello-test",
+      heartbeatMs: 60_000,
+      reconnectDelayMs: 25,
+      connectTimeoutMs: 2_000,
+    });
+    try {
+      expect(client.descriptor.cwd).toBe("/first");
+      const reconnected = new Promise<void>((resolve) => {
+        client.onReconnect(resolve);
+      });
+      for (const socket of service.sockets) socket.destroy();
+      await reconnected;
+      expect(client.descriptor.cwd).toBe("/second");
     } finally {
       client.close();
       await service.close();

@@ -11,6 +11,7 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { isIPv4, isIPv6 } from "node:net";
 import type { PwaPushSettings } from "./config.ts";
 import type { ApiRequest, ApiResponse, ConnectionService, WebServerService } from "./shims.d.ts";
 import type { StoredSubscription, SubscriptionStore } from "./store.ts";
@@ -36,6 +37,148 @@ export interface PushRouteContext {
   connection?: ConnectionService;
 }
 
+/** Maximum accepted length for a push subscription endpoint URL. */
+const MAX_ENDPOINT_LENGTH = 2048;
+
+/** Maximum accepted length for a recorded user-agent header. */
+const MAX_USER_AGENT_LENGTH = 512;
+
+/** Uncompressed P-256 public key byte length (0x04 || X(32) || Y(32)). */
+const P256DH_BYTE_LENGTH = 65;
+
+/** Web Push authentication secret length in bytes (RFC 8291). */
+const AUTH_BYTE_LENGTH = 16;
+
+function isBlockedIpv4Octets(a: number, b: number, _c: number, _d: number): boolean {
+  if (a === 0) return true; // 0.0.0.0/8 unspecified
+  if (a === 10) return true; // 10.0.0.0/8 private
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 shared/CGNAT
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 private
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 private
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function parseIpv6Groups(address: string): number[] | undefined {
+  if (address.includes("%")) return undefined;
+  const lower = address.toLowerCase();
+  const doubleColonParts = lower.split("::");
+  if (doubleColonParts.length > 2) return undefined;
+
+  const parseSide = (side: string): number[] | undefined => {
+    if (side === "") return [];
+    const tokens = side.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]!;
+      if (token.includes(".")) {
+        if (i !== tokens.length - 1 || !isIPv4(token)) return undefined;
+        const octets = token.split(".").map((n) => Number.parseInt(n, 10));
+        groups.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return undefined;
+        groups.push(Number.parseInt(token, 16));
+      }
+    }
+    return groups;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseSide(doubleColonParts[0]!);
+    return groups !== undefined && groups.length === 8 ? groups : undefined;
+  }
+  const left = parseSide(doubleColonParts[0]!);
+  const right = parseSide(doubleColonParts[1]!);
+  if (left === undefined || right === undefined) return undefined;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return undefined;
+  return [...left, ...Array.from({ length: missing }, () => 0), ...right];
+}
+
+function isBlockedIpv6(address: string): boolean {
+  const groups = parseIpv6Groups(address);
+  if (groups === undefined) return true;
+  const g0 = groups[0]!;
+  const g1 = groups[1]!;
+  const allZeroPrefix6 = groups.slice(0, 6).every((g) => g === 0);
+  const allZeroPrefix5 = groups.slice(0, 5).every((g) => g === 0);
+  // :: (unspecified) and ::1 (loopback)
+  if (allZeroPrefix6 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true;
+  // ::ffff:0:0/96 IPv4-mapped
+  if (allZeroPrefix5 && groups[5] === 0xffff) {
+    return isBlockedIpv4Octets(
+      groups[6]! >> 8,
+      groups[6]! & 0xff,
+      groups[7]! >> 8,
+      groups[7]! & 0xff,
+    );
+  }
+  // ::/96 deprecated IPv4-compatible
+  if (allZeroPrefix6) {
+    return isBlockedIpv4Octets(
+      groups[6]! >> 8,
+      groups[6]! & 0xff,
+      groups[7]! >> 8,
+      groups[7]! & 0xff,
+    );
+  }
+  // 64:ff9b::/96 NAT64 well-known prefix
+  if (g0 === 0x0064 && g1 === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+    return isBlockedIpv4Octets(
+      groups[6]! >> 8,
+      groups[6]! & 0xff,
+      groups[7]! >> 8,
+      groups[7]! & 0xff,
+    );
+  }
+  if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((g0 & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+  return false;
+}
+
+function isDisallowedEndpointHost(rawHostname: string): boolean {
+  const unbracketed =
+    rawHostname.startsWith("[") && rawHostname.endsWith("]")
+      ? rawHostname.slice(1, -1)
+      : rawHostname;
+  const host = unbracketed.toLowerCase().replace(/\.+$/, "");
+  if (host === "") return true;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host === "instance-data"
+  ) {
+    return true;
+  }
+  if (isIPv4(host)) {
+    const [a, b, c, d] = host.split(".").map((n) => Number.parseInt(n, 10));
+    return isBlockedIpv4Octets(a!, b!, c!, d!);
+  }
+  if (isIPv6(host)) {
+    return isBlockedIpv6(host);
+  }
+  return false;
+}
+
+function decodeBase64Strict(value: string): Buffer | undefined {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(value)) return undefined;
+  const hasUrlChars = value.includes("-") || value.includes("_");
+  const hasStdChars = value.includes("+") || value.includes("/");
+  if (hasUrlChars && hasStdChars) return undefined;
+  const unpadded = value.replace(/=+$/, "");
+  if (unpadded.length === 0 || unpadded.length % 4 === 1) return undefined;
+  if (value.includes("=") && value.length % 4 !== 0) return undefined;
+  const normalized = unpadded.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+  return Buffer.from(padded, "base64");
+}
+
 /**
  * Parse a subscription body into a stored record.
  * @param body - the parsed JSON body.
@@ -47,8 +190,14 @@ export function parseSubscription(
   userAgent: string | undefined,
 ): StoredSubscription | string {
   if (typeof body !== "object" || body === null) return "body must be a subscription object";
+  if (userAgent !== undefined && userAgent.length > MAX_USER_AGENT_LENGTH) {
+    return `userAgent exceeds ${MAX_USER_AGENT_LENGTH} characters`;
+  }
   const endpoint = (body as { endpoint?: unknown }).endpoint;
   if (typeof endpoint !== "string" || endpoint === "") return "endpoint must be a non-empty string";
+  if (endpoint.length > MAX_ENDPOINT_LENGTH) {
+    return `endpoint exceeds ${MAX_ENDPOINT_LENGTH} characters`;
+  }
   let parsed: URL;
   try {
     parsed = new URL(endpoint);
@@ -56,12 +205,30 @@ export function parseSubscription(
     return "endpoint must be an absolute URL";
   }
   if (parsed.protocol !== "https:") return "endpoint must be an https URL";
+  if (parsed.username !== "" || parsed.password !== "") {
+    return "endpoint must not contain credentials";
+  }
+  if (isDisallowedEndpointHost(parsed.hostname)) {
+    return "endpoint host is not allowed";
+  }
   const keys = (body as { keys?: unknown }).keys;
   if (typeof keys !== "object" || keys === null) return "keys must be an object";
   const p256dh = (keys as { p256dh?: unknown }).p256dh;
   const auth = (keys as { auth?: unknown }).auth;
   if (typeof p256dh !== "string" || p256dh === "") return "keys.p256dh must be a non-empty string";
   if (typeof auth !== "string" || auth === "") return "keys.auth must be a non-empty string";
+  const p256dhBytes = decodeBase64Strict(p256dh);
+  if (
+    p256dhBytes === undefined ||
+    p256dhBytes.byteLength !== P256DH_BYTE_LENGTH ||
+    p256dhBytes[0] !== 0x04
+  ) {
+    return "keys.p256dh must decode to a 65-byte uncompressed P-256 public key";
+  }
+  const authBytes = decodeBase64Strict(auth);
+  if (authBytes === undefined || authBytes.byteLength !== AUTH_BYTE_LENGTH) {
+    return "keys.auth must decode to a 16-byte authentication secret";
+  }
   return {
     endpoint,
     keys: { p256dh, auth },

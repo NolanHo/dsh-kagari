@@ -98,4 +98,23 @@ describe("VapidStore", () => {
     expect(minted).toBe(1);
     expect((await stat(join(dir, "vapid.json"))).mode & 0o777).toBe(0o600);
   });
+
+  it("coalesces concurrent cold-start ensure() calls into one key generation", async () => {
+    const dir = await stateDir();
+    let minted = 0;
+    const generate = () => {
+      minted += 1;
+      return { publicKey: `pub-${minted}`, privateKey: `priv-${minted}` };
+    };
+    const store = new VapidStore(dir);
+    const [a, b, c] = await Promise.all([
+      store.ensure(generate),
+      store.ensure(generate),
+      store.ensure(generate),
+    ]);
+    expect(minted).toBe(1);
+    expect(a).toEqual({ publicKey: "pub-1", privateKey: "priv-1" });
+    expect(b).toEqual(a);
+    expect(c).toEqual(a);
+  });
 });

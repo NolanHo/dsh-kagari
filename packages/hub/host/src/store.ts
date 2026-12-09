@@ -32,8 +32,12 @@ import type {
 export interface HubRetention {
   /** Keep at most this many entries per `kind` (0 = unlimited). */
   readonly maxPerKind: number;
-  /** Drop entries older than this many days (0 = unlimited). */
+  /** Drop read/done/archived entries older than this many days (0 = unlimited). */
   readonly maxAgeDays: number;
+  /** Global cap on total stored entries across all kinds (0 = unlimited; default 2000). */
+  readonly maxTotal?: number;
+  /** Drop even unread entries older than this many days (0 = never; default 90 when maxAgeDays > 0). */
+  readonly maxUnreadAgeDays?: number;
 }
 
 /** Construction options. */
@@ -44,8 +48,13 @@ export interface HubStoreOptions {
   readonly retention?: HubRetention;
 }
 
-/** Default retention: 500 entries per kind, 30 days. */
-export const HUB_DEFAULT_RETENTION: HubRetention = { maxPerKind: 500, maxAgeDays: 30 };
+/** Default retention: 500 entries per kind, 2000 total, 30 days (90 days for unread). */
+export const HUB_DEFAULT_RETENTION: HubRetention = {
+  maxPerKind: 500,
+  maxAgeDays: 30,
+  maxTotal: 2000,
+  maxUnreadAgeDays: 90,
+};
 
 const META_KEY = "state";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -71,6 +80,7 @@ export class HubStore {
   readonly #listeners = new Set<(change: HubChange) => void>();
   #chain: Promise<unknown> = Promise.resolve();
   #newestSeq = 0;
+  #closed = false;
 
   private constructor(
     readonly domain: HubDomainHandle,
@@ -99,6 +109,7 @@ export class HubStore {
 
   /** Subscribe to durable changes. @param listener - receives each change in write order. @returns unsubscribe. */
   subscribe(listener: (change: HubChange) => void): () => void {
+    if (this.#closed) return () => {};
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
@@ -174,6 +185,7 @@ export class HubStore {
             // An upsert can move an entry to another kind, so the per-kind cap
             // has to be re-checked here too.
             await this.#pruneKind(refreshed.kind);
+            await this.#pruneTotal();
             return { item: refreshed, deduped: true };
           }
         }
@@ -203,6 +215,7 @@ export class HubStore {
       this.#newestSeq = seq;
       this.#emit({ type: "item", item });
       await this.#pruneKind(item.kind);
+      await this.#pruneTotal();
       return { item, deduped: false };
     });
   }
@@ -245,8 +258,11 @@ export class HubStore {
       for (const id of ids) {
         const current = this.#entries.get(id);
         if (current === undefined || current.status === status) continue;
-        const next: HubEntryRecord = { ...current, status, updatedAt: now };
+        const nextSeq = this.#newestSeq + 1;
+        const next: HubEntryRecord = { ...current, seq: nextSeq, status, updatedAt: now };
         await this.#entries.put(id, next);
+        await this.#meta.put(META_KEY, { newestSeq: nextSeq });
+        this.#newestSeq = nextSeq;
         updated += 1;
         this.#emit({ type: "update", item: next });
       }
@@ -281,8 +297,11 @@ export class HubStore {
       let updated = 0;
       for (const [id, entry] of this.#entries.entries()) {
         if (entry.status !== "unread" || entry.link?.sessionId !== sessionId) continue;
-        const next: HubEntryRecord = { ...entry, status: "read", updatedAt: now };
+        const nextSeq = this.#newestSeq + 1;
+        const next: HubEntryRecord = { ...entry, seq: nextSeq, status: "read", updatedAt: now };
         await this.#entries.put(id, next);
+        await this.#meta.put(META_KEY, { newestSeq: nextSeq });
+        this.#newestSeq = nextSeq;
         updated += 1;
         this.#emit({ type: "update", item: next });
       }
@@ -291,7 +310,7 @@ export class HubStore {
   }
 
   /**
-   * Drop entries older than the retention window.
+   * Drop entries older than the retention window and enforce the global cap.
    * @returns how many entries were removed.
    */
   sweep(): Promise<number> {
@@ -299,11 +318,24 @@ export class HubStore {
       // Idempotency receipts outlive their entry only by accident: an orphan
       // can never absorb a delivery again, and left alone it grows forever.
       await this.#sweepOrphanReceipts();
-      if (this.#retention.maxAgeDays <= 0) return 0;
-      const cutoff = this.#now() - this.#retention.maxAgeDays * DAY_MS;
+      const now = this.#now();
+      const maxAgeDays = this.#retention.maxAgeDays;
+      const maxUnreadAgeDays =
+        this.#retention.maxUnreadAgeDays ??
+        (maxAgeDays > 0
+          ? Math.max(HUB_DEFAULT_RETENTION.maxUnreadAgeDays ?? 90, maxAgeDays * 3)
+          : 0);
+      const readCutoff = maxAgeDays > 0 ? now - maxAgeDays * DAY_MS : undefined;
+      const unreadCutoff = maxUnreadAgeDays > 0 ? now - maxUnreadAgeDays * DAY_MS : undefined;
       const doomed: string[] = [];
-      for (const [id, entry] of this.#entries.entries()) {
-        if (entry.createdAt < cutoff && entry.status !== "unread") doomed.push(id);
+      if (readCutoff !== undefined || unreadCutoff !== undefined) {
+        for (const [id, entry] of this.#entries.entries()) {
+          if (entry.status === "unread") {
+            if (unreadCutoff !== undefined && entry.createdAt < unreadCutoff) doomed.push(id);
+          } else if (readCutoff !== undefined && entry.createdAt < readCutoff) {
+            doomed.push(id);
+          }
+        }
       }
       for (const id of doomed) {
         const entry = this.#entries.get(id);
@@ -319,7 +351,8 @@ export class HubStore {
         this.#emit({ type: "removed", id });
         if (entry !== undefined) await this.#forgetReceiptQuietly(entry);
       }
-      return doomed.length;
+      const capped = await this.#pruneTotal();
+      return doomed.length + capped;
     });
   }
 
@@ -329,12 +362,14 @@ export class HubStore {
    * domain.
    */
   async close(): Promise<void> {
+    this.#closed = true;
     this.#listeners.clear();
     await this.#chain.catch(() => undefined);
     await this.domain.close();
   }
 
   #serialize<T>(work: () => Promise<T>): Promise<T> {
+    if (this.#closed) return Promise.reject(new Error("dsh-hub: store is closed"));
     const next = this.#chain.then(work, work);
     this.#chain = next.then(
       () => undefined,
@@ -357,6 +392,22 @@ export class HubStore {
       this.#emit({ type: "removed", id: entry.id });
       await this.#forgetReceiptQuietly(entry);
     }
+  }
+
+  async #pruneTotal(): Promise<number> {
+    const max = this.#retention.maxTotal ?? HUB_DEFAULT_RETENTION.maxTotal ?? 0;
+    if (max <= 0) return 0;
+    const rows: HubEntryRecord[] = [];
+    for (const [, entry] of this.#entries.entries()) rows.push(entry);
+    if (rows.length <= max) return 0;
+    rows.sort((left, right) => left.seq - right.seq);
+    const doomed = rows.slice(0, rows.length - max);
+    for (const entry of doomed) {
+      await this.#entries.delete(entry.id);
+      this.#emit({ type: "removed", id: entry.id });
+      await this.#forgetReceiptQuietly(entry);
+    }
+    return doomed.length;
   }
 
   /** Drop the receipt one entry produced, when it still points at that entry. */

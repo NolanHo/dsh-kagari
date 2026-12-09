@@ -324,6 +324,24 @@ export function projectRecall(
   entries: readonly RecallEntryLike[],
   options: ProjectRecallOptions = {},
 ): readonly RecallTurn[] {
+  const base = buildBaseProjection(entries, entries.length, options);
+  return materializeTurns(base, base.liveAttempts, options);
+}
+
+/** Cached projection of a durable prefix before trailing transient streaming chunks. */
+interface BaseProjection {
+  readonly groups: ReadonlyMap<number | null, readonly RecallRecord[]>;
+  readonly settled: ReadonlySet<string>;
+  readonly currentTurn: number | null;
+  readonly liveAttempts: ReadonlyMap<string, LiveAttempt>;
+  readonly durableTurns: readonly RecallTurn[];
+}
+
+function buildBaseProjection(
+  entries: readonly RecallEntryLike[],
+  endIndex: number,
+  options: ProjectRecallOptions,
+): BaseProjection {
   const groups = new Map<number | null, RecallRecord[]>();
   const live = new Map<string, LiveAttempt>();
   /** Turn/step pairs whose durable append message already published. */
@@ -336,25 +354,11 @@ export function projectRecall(
     else records.push(record);
   };
 
-  for (const entry of entries) {
+  for (let index = 0; index < endIndex; index += 1) {
+    const entry = entries[index]!;
     const { event } = entry;
     if (entry.type === "transient") {
-      const delta = liveText(event);
-      if (delta === undefined) continue;
-      const attempt = live.get(delta.attemptId);
-      if (attempt === undefined) {
-        const payload = isPayload(event.data) ? event.data : {};
-        live.set(delta.attemptId, {
-          attemptId: delta.attemptId,
-          turn: readTurn(payload) ?? currentTurn,
-          step: readStep(payload) ?? null,
-          seq: event.seq,
-          text: delta.text,
-        });
-      } else {
-        attempt.seq = event.seq;
-        attempt.text += delta.text;
-      }
+      applyLiveEntry(live, event, currentTurn);
       continue;
     }
     if (entry.type !== "event") continue;
@@ -399,37 +403,217 @@ export function projectRecall(
     }
   }
 
-  const hasNewerDurableAssistant = (turn: number | null, seq: number): boolean =>
-    groups.get(turn)?.some((record) => record.kind === "assistant" && record.seq > seq) === true;
-
-  for (const attempt of live.values()) {
-    if (attempt.text.trim() === "") continue;
-    const key = stepKey(attempt.turn, attempt.step);
-    if (key !== undefined) {
-      if (settled.has(key)) continue;
-    } else if (hasNewerDurableAssistant(attempt.turn, attempt.seq)) {
-      // Without turn/step identity, fall back to order: a durable assistant
-      // message later in the same turn already carries this step's text.
-      continue;
-    }
-    push(attempt.turn, {
-      kind: "assistant-live",
-      seq: attempt.seq,
-      attemptId: attempt.attemptId,
-      text: attempt.text,
-    });
-  }
-
   const assistantPerTurn = options.assistantPerTurn ?? "last";
-  const turns = [...groups].map(([turn, records]) => {
+  const durableTurns = [...groups].map(([turn, records]) => {
     const sorted = records.slice().sort((left, right) => left.seq - right.seq);
     return {
       turn,
       records: assistantPerTurn === "all" ? sorted : lastAssistantOnly(sorted),
     };
   });
-  turns.sort((left, right) => (left.turn ?? -1) - (right.turn ?? -1));
-  return turns;
+  durableTurns.sort((left, right) => (left.turn ?? -1) - (right.turn ?? -1));
+
+  return { groups, settled, currentTurn, liveAttempts: live, durableTurns };
+}
+
+function applyLiveEntry(
+  live: Map<string, LiveAttempt>,
+  event: RecallEntryLike["event"],
+  currentTurn: number | null,
+): void {
+  const delta = liveText(event);
+  if (delta === undefined) return;
+  const attempt = live.get(delta.attemptId);
+  if (attempt === undefined) {
+    const payload = isPayload(event.data) ? event.data : {};
+    live.set(delta.attemptId, {
+      attemptId: delta.attemptId,
+      turn: readTurn(payload) ?? currentTurn,
+      step: readStep(payload) ?? null,
+      seq: event.seq,
+      text: delta.text,
+    });
+  } else {
+    attempt.seq = event.seq;
+    attempt.text += delta.text;
+  }
+}
+
+function materializeTurns(
+  base: BaseProjection,
+  liveAttempts: ReadonlyMap<string, LiveAttempt>,
+  options: ProjectRecallOptions,
+): readonly RecallTurn[] {
+  if (liveAttempts.size === 0) return base.durableTurns;
+
+  const hasNewerDurableAssistant = (turn: number | null, seq: number): boolean =>
+    base.groups.get(turn)?.some((record) => record.kind === "assistant" && record.seq > seq) ===
+    true;
+
+  const liveByTurn = new Map<number | null, RecallRecord[]>();
+  for (const attempt of liveAttempts.values()) {
+    if (attempt.text.trim() === "") continue;
+    const key = stepKey(attempt.turn, attempt.step);
+    if (key !== undefined) {
+      if (base.settled.has(key)) continue;
+    } else if (hasNewerDurableAssistant(attempt.turn, attempt.seq)) {
+      // Without turn/step identity, fall back to order: a durable assistant
+      // message later in the same turn already carries this step's text.
+      continue;
+    }
+    const bucket = liveByTurn.get(attempt.turn);
+    const liveRecord: RecallRecord = {
+      kind: "assistant-live",
+      seq: attempt.seq,
+      attemptId: attempt.attemptId,
+      text: attempt.text,
+    };
+    if (bucket === undefined) liveByTurn.set(attempt.turn, [liveRecord]);
+    else bucket.push(liveRecord);
+  }
+
+  if (liveByTurn.size === 0) return base.durableTurns;
+
+  const assistantPerTurn = options.assistantPerTurn ?? "last";
+  const result: RecallTurn[] = [];
+  const handled = new Set<number | null>();
+  for (const turn of base.durableTurns) {
+    const extra = liveByTurn.get(turn.turn);
+    if (extra === undefined) {
+      result.push(turn);
+      continue;
+    }
+    handled.add(turn.turn);
+    const combined = [...(base.groups.get(turn.turn) ?? []), ...extra].sort(
+      (left, right) => left.seq - right.seq,
+    );
+    result.push({
+      turn: turn.turn,
+      records: assistantPerTurn === "all" ? combined : lastAssistantOnly(combined),
+    });
+  }
+  let addedNewTurn = false;
+  for (const [turnNum, extra] of liveByTurn) {
+    if (handled.has(turnNum)) continue;
+    addedNewTurn = true;
+    const sorted = extra.slice().sort((left, right) => left.seq - right.seq);
+    result.push({
+      turn: turnNum,
+      records: assistantPerTurn === "all" ? sorted : lastAssistantOnly(sorted),
+    });
+  }
+  if (addedNewTurn) {
+    result.sort((left, right) => (left.turn ?? -1) - (right.turn ?? -1));
+  }
+  return result;
+}
+
+/**
+ * Incremental projector for live views: memoizes the durable prefix projection
+ * across streaming `assistant/live-chunk` deltas so each incoming token only
+ * folds the new delta instead of re-scanning the full session history.
+ */
+export interface IncrementalRecallProjector {
+  /** Project the current window entries, reusing cached durable state when unchanged. */
+  project(entries: readonly RecallEntryLike[]): readonly RecallTurn[];
+  /** Number of full durable-prefix recomputations performed (for diagnostics/tests). */
+  readonly durableRecomputes: number;
+}
+
+/**
+ * Create an incremental recall projector for a streaming view instance.
+ * @param options - assistant-prose folding; defaults to the reading surface.
+ * @returns stateful projector reusing durable prefix state across live chunks.
+ */
+export function createIncrementalRecallProjector(
+  options: ProjectRecallOptions = {},
+): IncrementalRecallProjector {
+  let cachedPrefixLen = -1;
+  let cachedFirstEntry: RecallEntryLike | undefined;
+  let cachedLastPrefixEntry: RecallEntryLike | undefined;
+  let cachedFirstSeq: number | undefined;
+  let cachedLastPrefixSeq: number | undefined;
+  let cachedBase: BaseProjection | undefined;
+  let cachedTotalLen = 0;
+  let cachedLastEntry: RecallEntryLike | undefined;
+  let cachedLive = new Map<string, LiveAttempt>();
+  let cachedResult: readonly RecallTurn[] = [];
+  let recomputes = 0;
+
+  return {
+    get durableRecomputes(): number {
+      return recomputes;
+    },
+    project(entries: readonly RecallEntryLike[]): readonly RecallTurn[] {
+      // Find the contiguous tail of transient streaming entries in O(tail).
+      let prefixLen = entries.length;
+      while (prefixLen > 0 && entries[prefixLen - 1]!.type === "transient") {
+        prefixLen -= 1;
+      }
+
+      const firstEntry = prefixLen > 0 ? entries[0] : undefined;
+      const lastPrefixEntry = prefixLen > 0 ? entries[prefixLen - 1] : undefined;
+      const firstSeq = firstEntry?.event.seq;
+      const lastPrefixSeq = lastPrefixEntry?.event.seq;
+
+      const prefixUnchanged =
+        cachedBase !== undefined &&
+        prefixLen === cachedPrefixLen &&
+        firstEntry === cachedFirstEntry &&
+        lastPrefixEntry === cachedLastPrefixEntry &&
+        firstSeq === cachedFirstSeq &&
+        lastPrefixSeq === cachedLastPrefixSeq;
+
+      if (!prefixUnchanged) {
+        cachedBase = buildBaseProjection(entries, prefixLen, options);
+        cachedPrefixLen = prefixLen;
+        cachedFirstEntry = firstEntry;
+        cachedLastPrefixEntry = lastPrefixEntry;
+        cachedFirstSeq = firstSeq;
+        cachedLastPrefixSeq = lastPrefixSeq;
+        cachedTotalLen = prefixLen;
+        cachedLastEntry = lastPrefixEntry;
+        cachedLive = cloneLiveAttempts(cachedBase.liveAttempts);
+        recomputes += 1;
+      }
+
+      const base = cachedBase!;
+      if (entries.length === prefixLen) {
+        cachedTotalLen = prefixLen;
+        cachedLastEntry = lastPrefixEntry;
+        cachedResult = materializeTurns(base, base.liveAttempts, options);
+        return cachedResult;
+      }
+
+      const monotonicAppend =
+        prefixUnchanged &&
+        entries.length >= cachedTotalLen &&
+        (cachedTotalLen === prefixLen || entries[cachedTotalLen - 1] === cachedLastEntry);
+
+      if (monotonicAppend) {
+        if (entries.length === cachedTotalLen) return cachedResult;
+        for (let index = cachedTotalLen; index < entries.length; index += 1) {
+          applyLiveEntry(cachedLive, entries[index]!.event, base.currentTurn);
+        }
+      } else {
+        cachedLive = cloneLiveAttempts(base.liveAttempts);
+        for (let index = prefixLen; index < entries.length; index += 1) {
+          applyLiveEntry(cachedLive, entries[index]!.event, base.currentTurn);
+        }
+      }
+
+      cachedTotalLen = entries.length;
+      cachedLastEntry = entries[entries.length - 1];
+      cachedResult = materializeTurns(base, cachedLive, options);
+      return cachedResult;
+    },
+  };
+}
+
+function cloneLiveAttempts(source: ReadonlyMap<string, LiveAttempt>): Map<string, LiveAttempt> {
+  const copy = new Map<string, LiveAttempt>();
+  for (const [id, attempt] of source) copy.set(id, { ...attempt });
+  return copy;
 }
 
 /**

@@ -162,4 +162,26 @@ describe("age sweep", () => {
     await expect(store.sweep()).resolves.toBe(0);
     expect(receipts(domain)).toHaveLength(0);
   });
+
+  it("enforces global maxTotal across kinds and ages out very old unread entries", async () => {
+    let clock = 1_000;
+    const { domain, store } = await open(
+      { maxPerKind: 0, maxAgeDays: 1, maxTotal: 3, maxUnreadAgeDays: 60 },
+      () => clock,
+    );
+    await store.ingest({ kind: "k1", source: "s", externalId: "e1", title: "one" });
+    await store.ingest({ kind: "k2", source: "s", externalId: "e2", title: "two" });
+    await store.ingest({ kind: "k3", source: "s", externalId: "e3", title: "three" });
+    await store.ingest({ kind: "k4", source: "s", externalId: "e4", title: "four" });
+
+    expect(store.size()).toBe(3);
+    expect(store.list().map((item) => item.title)).toEqual(["four", "three", "two"]);
+    expect(receipts(domain).sort()).toEqual(["s/e2", "s/e3", "s/e4"]);
+
+    // Advance past maxUnreadAgeDays so even unread entries expire on sweep.
+    clock += 61 * 24 * 60 * 60 * 1000;
+    await expect(store.sweep()).resolves.toBe(3);
+    expect(store.size()).toBe(0);
+    expect(receipts(domain)).toHaveLength(0);
+  });
 });
