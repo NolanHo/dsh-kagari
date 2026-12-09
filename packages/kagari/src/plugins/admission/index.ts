@@ -28,473 +28,41 @@
  * @module plugins/admission
  */
 
+import { type AdmissionVerdict, judgeInlineCode } from "dsh-shell-policy";
 import type { AgentLike, KagariContext, ToolExecLike, ToolResultLike } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
-import { clearHeldJob, markHeldJob } from "../lib/held-jobs.ts";
-import {
-  type JobRunOutcome,
-  requireService,
-  type SandboxPolicyServiceLike,
-  type ShellProcessLike,
-} from "../lib/host-services.ts";
+import { clearHeldJob } from "../lib/held-jobs.ts";
+import { requireService } from "../lib/host-services.ts";
 import { isReviewChild } from "../lib/review-children.ts";
 import { resolvePromptTier } from "../lib/tier.ts";
-import {
-  type AdmissionVerdict,
-  judgeInlineCode,
-  judgeShellStatements,
-  parseShellStatements,
-} from "dsh-shell-policy";
 import { recordJobStarted } from "../lib/turn-wait-state.ts";
 import {
-  buildInterpreterCommand,
-  resolveInterpreter,
-  type ScriptLanguage,
-} from "../bash/interpreters.ts";
-import { materializeScratch, resolveWorkdir } from "../bash/scratch.ts";
-import { type BashArgs, prepareShelloutRun } from "../bash/shellout.ts";
+  DEFAULT_HELD_TTL_MS,
+  type HeldRecord,
+  heldText,
+  holdCommand,
+  type JobBypassValue,
+  MIN_BYPASS_REASON,
+  promotedText,
+} from "./held-jobs.ts";
+import {
+  type AdmissionPluginConfig,
+  type AdmissionRuleConfig,
+  createCommandEvaluator,
+} from "./rules.ts";
+
+export type { AdmissionPluginConfig, AdmissionRuleConfig };
 
 export const name = "kagari-admission";
 
 export const inject = ["tools", "jobs", "shell", "shellEnv", "workingDirectory"];
 
-/** Shortest justification a held release accepts, in characters. */
-const MIN_BYPASS_REASON = 24;
-
-const DEFAULT_HELD_TTL_MS = 10 * 60 * 1000;
-/** Waiter horizon for a held job; the registry settles it long before this. */
-const HELD_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
-
-export interface AdmissionRuleConfig {
-  readonly id: string;
-  readonly pattern: string;
-  readonly flags?: string;
-  readonly unless?: string;
-  readonly policy: "forbidden" | "held";
-  readonly reason: string;
-}
-
-export interface AdmissionPluginConfig {
-  readonly rules?: readonly AdmissionRuleConfig[];
-  readonly heldTtlMs?: number;
-}
-
-interface CompiledRule extends AdmissionRuleConfig {
-  readonly regex: RegExp;
-  readonly unlessRegex?: RegExp;
-}
-
-interface Deferred<T> {
-  readonly promise: Promise<T>;
-  readonly resolve: (value: T) => void;
-}
-
-interface HeldRecord {
-  jobId: string;
-  readonly owner: string;
-  readonly rule: AdmissionVerdict;
-  readonly command: string;
-  readonly host?: string;
-  readonly workdir?: string;
-  readonly tmux?: boolean;
-  readonly ttlMs: number;
-  readonly gate: Deferred<string>;
-  readonly heldByJobs: boolean;
-}
-
-interface JobBypassValue {
-  readonly accepted: boolean;
-  readonly jobId: string;
-  readonly reason?: string;
-  readonly justification?: string;
-}
-
-const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
-  {
-    id: "rm-rf-root",
-    pattern: "\\brm\\s+-(?=[a-z]*r)(?=[a-z]*f)[a-z]+\\s+/(?:\\s|$)",
-    policy: "forbidden",
-    reason: "recursive force delete of the filesystem root",
-  },
-  {
-    id: "chmod-777-root",
-    pattern: "\\bchmod\\s+-R\\s+777\\s+/(?:\\s|$)",
-    policy: "forbidden",
-    reason: "recursive world-writable permissions on the root",
-  },
-  {
-    id: "raw-device-write",
-    pattern: "\\bdd\\b[^\\n]*\\bof=/dev/",
-    policy: "forbidden",
-    reason: "raw device write",
-  },
-  {
-    id: "mkfs",
-    pattern: "\\bmkfs(?:\\.[a-z0-9]+)?\\b",
-    policy: "forbidden",
-    reason: "filesystem format",
-  },
-  {
-    id: "unbounded-scan",
-    pattern: "\\b(?:find|rg|du)\\s+/(?:\\s|$)",
-    policy: "held",
-    reason: "unbounded disk scan",
-  },
-  {
-    id: "recursive-rm",
-    pattern: "\\brm\\s+-[a-z]*r",
-    policy: "held",
-    reason: "recursive delete",
-  },
-  {
-    // A pattern kill can match processes the caller never considered; the rule
-    // asks for an exact PID instead, which is also what a human would do.
-    id: "pattern-kill",
-    pattern: "\\b(?:pkill|killall)\\b",
-    policy: "forbidden",
-    reason: "pattern-based process kill; locate the PID with pgrep -a, verify it, then kill <PID>",
-  },
-  {
-    // Detaching leaves a process nothing observes; a managed job settles, streams
-    // and survives the turn — so a local detach is refused outright instead of
-    // held. A held rule is only as strong as the model's willingness to release
-    // it, and the release had become a reflex.
-    //
-    // `unless` keeps the rule honest about what it can actually manage: a detach
-    // nested inside a remote invocation (ssh, a container exec, a scheduler CLI)
-    // starts a process on another machine, where no DSH job can reach it and
-    // run_in_background is not an alternative.
-    //
-    // The pattern only matches the word in COMMAND POSITION (start, after `;` `&`
-    // `|`, or after shell keywords), because a forbidden rule has no escape: a
-    // grep for the word, or a heredoc quoting it, must not be blocked forever.
-    id: "detached-process",
-    pattern:
-      "(?:^|[;&|]|\\bthen\\b|\\bdo\\b|\\belse\\b|\\bexec\\b)\\s*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*\\b(?:nohup|disown)\\b",
-    unless: "\\b(?:ssh|kubectl|oc|docker|podman|gcloud|srun|ray)\\b",
-    policy: "forbidden",
-    reason:
-      "detaching a local background process; use run_in_background (a managed job) instead — a detach inside a remote command is exempt",
-  },
-  {
-    // A long sleep prints nothing, so a live wait renders exactly like a dead
-    // one: neither the owner nor the model can tell "still working" from
-    // "hung" until it ends, and the owner's only recourse is to interrupt.
-    // Held rather than forbidden: a deliberate wait can still be released.
-    id: "silent-wait",
-    pattern: "\\bsleep\\s+(?:[6-9]\\d|\\d{3,})(?:\\.\\d+)?\\b|\\bsleep\\s+\\d+[smh]\\b",
-    policy: "held",
-    reason:
-      "a long silent sleep is indistinguishable from a hung command; " +
-      "start it as a background job when the wait itself must be watchable",
-  },
-  {
-    // The pathology: a producer is started, then a poll loop is wrapped in its
-    // own deadline. Nothing inside the loop can see the producer die, so it
-    // burns the whole wrapper — an hour of turn spent on a fact already false.
-    // `job_output({ job_id, match })` answers that question from the job's own settle event.
-    id: "poll-loop",
-    pattern: "\\btimeout\\s+\\d{3,}[^\\n]*\\b(?:while|until)\\b[^\\n]*\\bsleep\\b",
-    policy: "held",
-    reason:
-      "a long timeout wrapper around a poll loop cannot see its producer die; " +
-      "start the work as a background job and wait on it with job_output({ job_id, match })",
-  },
-  {
-    id: "pipe-to-shell",
-    pattern: "\\bcurl\\b[^\\n]*\\|\\s*(?:ba|z)?sh\\b",
-    policy: "held",
-    reason: "piping a download into a shell",
-  },
-];
-
-/** Resolve on the first of bypass/cancel/expiry. */
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-function heldText(record: HeldRecord): string {
-  const targetParts: string[] = [];
-  if (record.host !== undefined) targetParts.push(`host=${record.host}`);
-  if (record.tmux === true) targetParts.push("tmux=true");
-  if (record.workdir !== undefined) targetParts.push(`workdir=${record.workdir}`);
-  const lines = [
-    `[job ${record.jobId} is held by kagari admission — not executed]`,
-    `- matched rule: ${record.rule.id} ("${record.command}")`,
-    ...(targetParts.length > 0 ? [`- target: ${targetParts.join(", ")}`] : []),
-    `- reason: ${record.rule.reason}`,
-    `- to confirm execution: job_bypass({ job_id: "${record.jobId}", reason: "<why this must run as written>" })`,
-    `- to cancel: job_kill("${record.jobId}") — or do nothing; held jobs auto-cancel after ${record.ttlMs}ms`,
-  ];
-  return lines.join("\n");
-}
-
-function statusOf(proc: ShellProcessLike): string {
-  if (proc.exitCode === null) return `signal ${proc.signal ?? "unknown"}`;
-  return `exit code: ${proc.exitCode}`;
-}
-
-/** Test one compiled rule; a stateful `g`/`y` flag must not skip the next check. */
-function matches(rule: CompiledRule, command: string): boolean {
-  rule.regex.lastIndex = 0;
-  if (!rule.regex.test(command)) return false;
-  // `unless` is the escape hatch the rule itself defines: a rule about local
-  // detachment must not fire on a command that detaches inside another machine,
-  // where the job registry cannot reach the process at all.
-  if (rule.unlessRegex === undefined) return true;
-  rule.unlessRegex.lastIndex = 0;
-  return !rule.unlessRegex.test(command);
-}
-
-async function hold(
-  ctx: KagariContext,
-  exec: ToolExecLike & { readonly agent: AgentLike },
-  command: string,
-  rule: AdmissionVerdict,
-  held: Map<string, HeldRecord>,
-  ttlMs: number,
-): Promise<HeldRecord> {
-  const jobs = requireService(ctx.jobs, name, "jobs");
-
-  const args = (exec.arguments ?? {}) as BashArgs;
-  const host = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
-  const tmux = args.tmux === true;
-  const requestedWorkdir =
-    typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : undefined;
-  const workingDirectory = ctx.workingDirectory;
-  if (workingDirectory === undefined) {
-    throw new Error("kagari-admission: workingDirectory service is unavailable");
-  }
-  const sessionCwd = await workingDirectory.ensure(exec.agent, exec.signal);
-  const useShellout = host !== undefined || tmux;
-
-  const shelloutRun = useShellout
-    ? await prepareShelloutRun(ctx, args, exec, { sessionCwd, host, tmux })
-    : undefined;
-
-  const localWorkdir = useShellout
-    ? undefined
-    : (resolveWorkdir(requestedWorkdir, sessionCwd) ?? sessionCwd);
-  const sandboxPolicy = ctx.get?.("sandboxPolicy") as SandboxPolicyServiceLike | undefined;
-  const policy =
-    sandboxPolicy === undefined
-      ? undefined
-      : sandboxPolicy.resolve?.({ session: exec.agent.session });
-  const inlineCode =
-    !useShellout &&
-    typeof args.code === "string" &&
-    args.code !== "" &&
-    (args.language === "python" || args.language === "node")
-      ? { code: args.code, language: args.language as ScriptLanguage }
-      : undefined;
-  const spec =
-    useShellout || inlineCode !== undefined
-      ? undefined
-      : requireService(ctx.shell, name, "shell").resolve({
-          command,
-          workdir: localWorkdir,
-          dshEnv: requireService(ctx.shellEnv, name, "shellEnv").collect(exec),
-          onExpiry: "kill",
-          ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-        });
-
-  const controller = new AbortController();
-  const gate = deferred<string>();
-  // Declared before `start` because the quiet waiter is armed once it returns,
-  // and the release path aborts it before the command runs.
-  const silence = new AbortController();
-  const heldByJobs = jobs.supportsHeldJobs === true && typeof jobs.release === "function";
-  let proc: ShellProcessLike | undefined;
-  const displayWorkdir = useShellout
-    ? (shelloutRun?.cwd ?? requestedWorkdir)
-    : requestedWorkdir !== undefined
-      ? localWorkdir
-      : undefined;
-  const label = host !== undefined ? `@${host}: ${command}` : command;
-  const record: HeldRecord = {
-    jobId: "",
-    owner: exec.agent.id,
-    rule,
-    command,
-    ...(host === undefined ? {} : { host }),
-    ...(displayWorkdir === undefined ? {} : { workdir: displayWorkdir }),
-    ...(tmux ? { tmux: true } : {}),
-    ttlMs,
-    gate,
-    heldByJobs,
-  };
-  const jobId = jobs.start({
-    kind: "bash",
-    label,
-    owner: exec.agent.id,
-    ...(heldByJobs ? { held: true } : {}),
-    toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
-    output: [
-      {
-        channel: "stdout",
-        read: (from) =>
-          shelloutRun !== undefined
-            ? shelloutRun.readStream(from, "stdout")
-            : proc === undefined
-              ? { text: "", nextOffset: from, lossy: false }
-              : proc.observed.stdout.readFrom(from),
-      },
-      {
-        channel: "stderr",
-        read: (from) =>
-          shelloutRun !== undefined
-            ? shelloutRun.readStream(from, "stderr")
-            : proc === undefined
-              ? { text: "", nextOffset: from, lossy: false }
-              : proc.observed.stderr.readFrom(from),
-      },
-    ],
-    run: (job) => {
-      // Mark before `ctx.jobs.start` emits `registered` so turn-guard never treats
-      // an unexecuted held command as a live background job.
-      markHeldJob(ctx.jobs, job.id);
-      // The quiet waiter cannot be armed from inside `run`: the registry calls
-      // it *before* committing the record, so a `wait` here throws
-      // JOB_NOT_FOUND. That was swallowed by a bare `.catch`, which left no
-      // waiter — and the "held-expired" notice this silence exists to prevent
-      // went out anyway. It is armed after `start` returns; see below.
-      let execution: Promise<JobRunOutcome> | undefined;
-      const execute = (): Promise<JobRunOutcome> => {
-        if (execution !== undefined) return execution;
-        execution = (async (): Promise<JobRunOutcome> => {
-          let settleScratch: (() => void) | undefined;
-          try {
-            if (shelloutRun !== undefined) {
-              const outcome = await shelloutRun.run(job);
-              held.delete(job.id);
-              clearHeldJob(ctx.jobs, job.id);
-              return outcome;
-            }
-            const localShell = requireService(ctx.shell, name, "shell");
-            let effectiveSpec = spec;
-            if (inlineCode !== undefined) {
-              const scratch = await materializeScratch(ctx, inlineCode, localWorkdir, exec);
-              settleScratch = scratch.settle;
-              const scriptArgs = Array.isArray(args.args)
-                ? args.args.filter((item): item is string => typeof item === "string")
-                : [];
-              const runCmd = buildInterpreterCommand(
-                resolveInterpreter(inlineCode.language),
-                scratch.path,
-                scriptArgs,
-              );
-              effectiveSpec = localShell.resolve({
-                command: runCmd,
-                workdir: localWorkdir,
-                dshEnv: requireService(ctx.shellEnv, name, "shellEnv").collect(exec),
-                onExpiry: "kill",
-                ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-              });
-            }
-            proc = await localShell.execute({ ...effectiveSpec, signal: controller.signal });
-            await proc.done;
-            held.delete(job.id);
-            clearHeldJob(ctx.jobs, job.id);
-            return {
-              status: proc.status === "killed" ? "killed" : "completed",
-              detail: statusOf(proc),
-            };
-          } catch (error) {
-            held.delete(job.id);
-            clearHeldJob(ctx.jobs, job.id);
-            return {
-              status: "failed",
-              detail: errorMessage(error),
-            };
-          } finally {
-            settleScratch?.();
-          }
-        })();
-        return execution;
-      };
-      const done = (async (): Promise<JobRunOutcome> => {
-        const verdict = await new Promise<string>((resolve) => {
-          const timer = setTimeout(() => resolve("held-expired"), ttlMs);
-          timer.unref?.();
-          void gate.promise.then((value) => {
-            clearTimeout(timer);
-            resolve(value);
-          });
-        });
-        if (verdict !== "bypass") {
-          held.delete(job.id);
-          clearHeldJob(ctx.jobs, job.id);
-          return { status: "killed", detail: verdict };
-        }
-        // The model released it: give the notice back before the command runs.
-        clearHeldJob(ctx.jobs, job.id);
-        silence.abort();
-        return await execute();
-      })();
-      return {
-        start: execute,
-        cancel: (reason) => {
-          gate.resolve(reason ?? "killed");
-          controller.abort();
-          shelloutRun?.cancel();
-          proc?.kill();
-          held.delete(job.id);
-          clearHeldJob(ctx.jobs, job.id);
-        },
-        done,
-      };
-    },
-  });
-
-  // Hold the settlement silent while the command is only held: the deny result
-  // already told the model what happened, so a later "expired" notice is noise.
-  // Releasing aborts this waiter, and the released command's completion then
-  // notifies normally. Nobody awaits this waiter, so a failure here is logged
-  // rather than swallowed: a silently missing waiter is exactly the bug above.
-  void jobs
-    .wait(jobId, HELD_WAIT_MS, exec.agent.id, silence.signal)
-    .catch((error) =>
-      ctx.logger?.warn?.(
-        `kagari-admission: held job ${jobId} lost its quiet waiter: ${String(error)}`,
-      ),
-    );
-
-  record.jobId = jobId;
-  markHeldJob(ctx.jobs, jobId);
-  held.set(jobId, record);
-  return record;
-}
-
-function promotedText(value: { readonly jobId: string; readonly output?: string }): string {
-  return [
-    `[command moved to background job ${value.jobId} before it finished]`,
-    `- follow up with job_output("${value.jobId}"); stop with job_kill("${value.jobId}")`,
-    "- was a long task intended here? if not, kill it now instead of leaving it running",
-    "- services and long-lived watchers belong in tmux/systemd, not the job registry",
-    ...(value.output === "" || value.output === undefined ? [] : ["", value.output]),
-  ].join("\n");
-}
-
 export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): void {
-  const configuredRules =
-    Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : undefined;
-  const customRules = configuredRules !== undefined;
-  const rules = configuredRules ?? DEFAULT_RULES;
   const ttlMs =
     typeof config.heldTtlMs === "number" && config.heldTtlMs > 0
       ? config.heldTtlMs
       : DEFAULT_HELD_TTL_MS;
-  const compiled: CompiledRule[] = rules.map((rule) => ({
-    ...rule,
-    regex: new RegExp(rule.pattern, rule.flags ?? ""),
-    ...(typeof rule.unless === "string"
-      ? { unlessRegex: new RegExp(rule.unless, rule.flags ?? "") }
-      : {}),
-  }));
+  const evaluateCommand = createCommandEvaluator(config);
   /** jobId -> held record. */
   const held = new Map<string, HeldRecord>();
   /** Agents that have seen at least one held job in this session (monotonic for KV-Cache stability). */
@@ -502,28 +70,6 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
 
   const tools = requireService(ctx.tools, name, "tools");
   const jobs = ctx.jobs;
-
-  /**
-   * Evaluate one shell command: uses POSIX command-position lexing for built-in rules,
-   * or custom regex rules when explicitly configured via `config.rules`.
-   */
-  function evaluateCommand(
-    command: string,
-    options: { readonly remoteHost?: boolean } = {},
-  ): AdmissionVerdict | undefined {
-    if (typeof command !== "string" || command === "") return undefined;
-    if (customRules) {
-      const remoteHost = options.remoteHost === true;
-      const rule = compiled.find((candidate) => {
-        if (remoteHost && candidate.id === "detached-process") return false;
-        return matches(candidate, command);
-      });
-      return rule === undefined
-        ? undefined
-        : { policy: rule.policy, id: rule.id, reason: rule.reason };
-    }
-    return judgeShellStatements(parseShellStatements(command), options);
-  }
 
   // A kagari-owned probe runs outside the bash tool, so the tool hook never
   // sees it; this service gives it the same rules and the same verdict.
@@ -610,8 +156,9 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
               }
               const heldCommand = typeof command === "string" ? command : "";
               try {
-                const record = await hold(
+                const record = await holdCommand(
                   ctx,
+                  name,
                   exec as ToolExecLike & { readonly agent: AgentLike },
                   heldCommand,
                   rule,

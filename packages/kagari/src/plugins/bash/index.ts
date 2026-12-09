@@ -26,10 +26,12 @@ import {
 import {
   type BashPluginConfig,
   buildInterpreterCommand,
+  type PythonReplConfig,
   quote,
   resolveInterpreter,
   type ScriptLanguage,
 } from "./interpreters.ts";
+import { PythonReplManager } from "./python-repl.ts";
 import { type FsServiceLike, materializeScratch, resolveWorkdir, scratchRoot } from "./scratch.ts";
 import { collectScratch } from "./scratch-ledger.ts";
 import {
@@ -45,7 +47,13 @@ import {
   labelOf,
 } from "./shellout.ts";
 
-export { resolveInterpreter, type BashPluginConfig, type ScriptLanguage };
+export {
+  PythonReplManager,
+  resolveInterpreter,
+  type BashPluginConfig,
+  type PythonReplConfig,
+  type ScriptLanguage,
+};
 
 export const name = "kagari-bash";
 
@@ -148,6 +156,24 @@ function validateSource(args: BashArgs): void {
       throw new Error('bash: "args" must be an array of strings');
     }
   }
+  if (args.stateful === true) {
+    if (args.code === undefined || args.language !== "python") {
+      throw new Error('bash: "stateful: true" requires "code" with "language: "python""');
+    }
+    if (typeof args.host === "string" && args.host !== "") {
+      throw new Error(
+        'bash: "stateful: true" is only supported locally (cannot combine with "host")',
+      );
+    }
+    if (args.tmux === true) {
+      throw new Error('bash: "stateful: true" cannot be combined with "tmux: true"');
+    }
+    if (args.run_in_background === true) {
+      throw new Error('bash: "stateful: true" cannot be combined with "run_in_background: true"');
+    }
+  } else if (args.reset === true) {
+    throw new Error('bash: "reset: true" requires "stateful: true"');
+  }
 }
 
 /** Strip a collected stream to the model-facing shape. */
@@ -157,6 +183,18 @@ function collected(stream: RawCollectedStreamLike | undefined): CollectedStream 
     truncated: stream?.truncated === true,
     ...(stream?.spillPath === undefined ? {} : { spillPath: stream.spillPath }),
   };
+}
+
+/** True when `sandboxPolicy.resolve()` returned an active confining policy. */
+function isConfiningSandboxPolicy(policy: unknown): boolean {
+  if (policy === undefined || policy === null) return false;
+  if (
+    typeof policy === "object" &&
+    (policy as { readonly mode?: unknown }).mode === "danger-full-access"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /** Foreground text: optional host header, stdout, stderr, then the exit fact. */
@@ -169,14 +207,14 @@ function renderForeground(value: BashForegroundResult): string {
     parts.push(
       typeof value.stdout.spillPath === "string" && value.stdout.spillPath !== ""
         ? `[stdout truncated; full output: ${value.stdout.spillPath}]`
-        : "[stdout truncated; full stream in the spill file]",
+        : "[stdout truncated]",
     );
   }
   if (value.stderr.truncated) {
     parts.push(
       typeof value.stderr.spillPath === "string" && value.stderr.spillPath !== ""
         ? `[stderr truncated; full output: ${value.stderr.spillPath}]`
-        : "[stderr truncated; full stream in the spill file]",
+        : "[stderr truncated]",
     );
   }
   if (value.signal !== null) parts.push(`[signal: ${value.signal}]`);
@@ -191,6 +229,11 @@ function renderForeground(value: BashForegroundResult): string {
 export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
   // Periodic GC for local python/node scratch files written by `bash({ language, code })`.
   collectScratch(scratchRoot());
+  const pythonRepl = new PythonReplManager({
+    interpreterWords: resolveInterpreter("python", config),
+    ...config.pythonRepl,
+  });
+
   if (typeof ctx.effect === "function") {
     const gcTimer = setInterval(() => collectScratch(scratchRoot()), 60 * 60 * 1000);
     gcTimer.unref?.();
@@ -200,6 +243,40 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
       },
       "kagari-bash.scratch-gc",
     );
+    ctx.effect(() => () => pythonRepl.dispose(), "kagari-bash.python-repl");
+    if (typeof ctx.on === "function") {
+      ctx.effect(() => {
+        const offDisposed = ctx.on?.("agent/disposed", (rawPayload: unknown) => {
+          const rec =
+            rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
+              ? (rawPayload as {
+                  readonly agent?: {
+                    readonly id?: unknown;
+                    readonly session?: { readonly header?: { readonly id?: unknown } };
+                  };
+                  readonly id?: unknown;
+                })
+              : undefined;
+          const sessionId =
+            typeof rec?.agent?.session?.header?.id === "string"
+              ? rec.agent.session.header.id
+              : undefined;
+          const agentId =
+            typeof rec?.agent?.id === "string"
+              ? rec.agent.id
+              : typeof rec?.id === "string"
+                ? rec.id
+                : undefined;
+          if (sessionId !== undefined) void pythonRepl.disposeSession(sessionId);
+          if (agentId !== undefined && agentId !== sessionId) {
+            void pythonRepl.disposeSession(agentId);
+          }
+        });
+        return () => {
+          offDisposed?.();
+        };
+      }, "kagari-bash.python-repl-disposed");
+    }
   }
 
   const tools = requireService(ctx.tools, name, "tools");
@@ -269,6 +346,16 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
           type: "boolean",
           description: "Run in the background and return a job id immediately. No timeout applies.",
         },
+        stateful: {
+          type: "boolean",
+          description:
+            'Keep variables, imports, and functions across calls in a persistent per-session Python REPL (requires `code` with `language: "python"`, local foreground only). Defaults to false.',
+        },
+        reset: {
+          type: "boolean",
+          description:
+            "Reset the persistent Python REPL namespace for this session before running `code` (requires `stateful: true`). Defaults to false.",
+        },
       },
     },
     output: {
@@ -336,6 +423,35 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
       const hasHost = typeof args.host === "string" && args.host !== "";
       if (hasHost || args.tmux === true) {
         return await executeViaShellout(ctx, args, exec, sessionCwd);
+      }
+
+      if (args.stateful === true) {
+        const sandboxPolicyService =
+          typeof ctx.get === "function"
+            ? (ctx.get("sandboxPolicy") as SandboxPolicyServiceLike | undefined)
+            : undefined;
+        const sandboxPolicy = sandboxPolicyService?.resolve?.(
+          exec.agent === undefined ? {} : { session: exec.agent.session },
+        );
+        if (isConfiningSandboxPolicy(sandboxPolicy)) {
+          throw new Error(
+            'bash: "stateful: true" is disabled while sandbox confinement is active; re-run without "stateful: true" so execution runs inside the sandbox',
+          );
+        }
+        const shellEnv = requireService(ctx.shellEnv, name, "shellEnv");
+        const workdir = resolveWorkdir(args.workdir, sessionCwd) ?? sessionCwd ?? process.cwd();
+        const sessionKey = exec.agent?.session?.header?.id ?? exec.agent?.id ?? "default";
+        const scriptArgs = Array.isArray(args.args) ? (args.args as readonly string[]) : undefined;
+        return await pythonRepl.execute({
+          sessionKey,
+          code: args.code as string,
+          cwd: workdir,
+          ...(scriptArgs === undefined ? {} : { args: scriptArgs }),
+          env: shellEnv.collect(exec),
+          reset: args.reset === true,
+          timeoutMs: FOREGROUND_BUDGET_MS,
+          signal: exec.signal,
+        });
       }
 
       const shell = requireService(ctx.shell, name, "shell");
