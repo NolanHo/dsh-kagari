@@ -154,8 +154,10 @@ test("registers one unified bash tool covering shell, remote host, and python/no
     "description",
     "host",
     "language",
+    "reset",
     "run_in_background",
     "script",
+    "stateful",
     "tmux",
     "workdir",
   ]);

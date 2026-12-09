@@ -8,11 +8,21 @@ import { join } from "node:path";
 
 export type ScriptLanguage = "python" | "node";
 
+export interface PythonReplConfig {
+  /** Idle worker eviction timeout in ms (default: 600_000 = 10 minutes; <= 0 disables). */
+  readonly idleTtlMs?: number;
+  /** Maximum captured characters per stream (stdout/stderr) per call (default: 262_144). */
+  readonly maxOutputChars?: number;
+  /** Grace window in ms after SIGINT before escalating to SIGKILL (default: 500). */
+  readonly interruptGraceMs?: number;
+}
+
 export interface BashPluginConfig {
   readonly interpreters?: {
     readonly python?: string | readonly string[];
     readonly node?: string | readonly string[];
   };
+  readonly pythonRepl?: PythonReplConfig;
 }
 
 /** Quote one word for a POSIX shell. */

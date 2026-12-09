@@ -48,6 +48,14 @@
         "run_in_background": {
           "type": "boolean",
           "description": "Run in the background and return a job id immediately. No timeout applies."
+        },
+        "stateful": {
+          "type": "boolean",
+          "description": "Keep variables, imports, and functions across calls in a persistent per-session Python REPL (requires `code` with `language: \"python\"`, local foreground only). Defaults to false."
+        },
+        "reset": {
+          "type": "boolean",
+          "description": "Reset the persistent Python REPL namespace for this session before running `code` (requires `stateful: true`). Defaults to false."
         }
       },
       "required": []
