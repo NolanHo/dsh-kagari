@@ -80,40 +80,50 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     }
     // A kill request must not share the connection whose supRun is blocked
     // waiting for the command. Keep a second local service connection for
-    // cancellation only.
-    const kill = await ShelloutClient.connect({
-      transport: resolved.transport,
-      socketPath: resolved.socketPath,
-      bootId: randomUUID(),
-      clientBuild: "dsh-shellout-kill",
-      connectTimeoutMs: resolved.connectTimeoutMs,
-      heartbeatMs: resolved.heartbeatMs,
-      reconnectDelayMs: resolved.reconnectDelayMs,
-    }).catch(() => undefined);
-    // Reads may hold a request for its full wait window. A separate data-plane
-    // connection keeps supList/supStart/supKill out of that queue.
-    const watch = await ShelloutClient.connect({
-      transport: resolved.transport,
-      socketPath: resolved.socketPath,
-      bootId: randomUUID(),
-      clientBuild: "dsh-shellout-watch",
-      connectTimeoutMs: resolved.connectTimeoutMs,
-      heartbeatMs: resolved.heartbeatMs,
-      reconnectDelayMs: resolved.reconnectDelayMs,
-    }).catch(() => undefined);
-    if (stopped) {
+    // cancellation only. Reads may hold a request for its full wait window, so
+    // a separate data-plane connection keeps supList/supStart/supKill out of
+    // that queue. If either auxiliary plane fails to connect, tear down the
+    // partial set and let the retry loop establish all three together.
+    let kill: ShelloutClient | undefined;
+    let watch: ShelloutClient | undefined;
+    try {
+      kill = await ShelloutClient.connect({
+        transport: resolved.transport,
+        socketPath: resolved.socketPath,
+        bootId: randomUUID(),
+        clientBuild: "dsh-shellout-kill",
+        connectTimeoutMs: resolved.connectTimeoutMs,
+        heartbeatMs: resolved.heartbeatMs,
+        reconnectDelayMs: resolved.reconnectDelayMs,
+      });
+      if (stopped) {
+        kill.close();
+        sup.close();
+        return false;
+      }
+      watch = await ShelloutClient.connect({
+        transport: resolved.transport,
+        socketPath: resolved.socketPath,
+        bootId: randomUUID(),
+        clientBuild: "dsh-shellout-watch",
+        connectTimeoutMs: resolved.connectTimeoutMs,
+        heartbeatMs: resolved.heartbeatMs,
+        reconnectDelayMs: resolved.reconnectDelayMs,
+      });
+    } catch {
       kill?.close();
       watch?.close();
       sup.close();
       return false;
     }
+    if (stopped) {
+      kill.close();
+      watch.close();
+      sup.close();
+      return false;
+    }
     connection = { sup, kill, watch };
     hosts.setServiceClient(sup, kill, watch);
-    if (watch === undefined) {
-      ctx.logger?.warn?.(
-        "shellout: the data-plane connection is unavailable; background output will report a structured failure",
-      );
-    }
     return true;
   };
 

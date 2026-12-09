@@ -431,6 +431,79 @@ describe("searchRecall", () => {
     const result = await searchRecall(search, { query: "same", scope: "all" });
     expect(result.hits).toHaveLength(1);
   });
+
+  it("paginates scope=session across nextCursor when unprojectable hits drop out", async () => {
+    const docs = [
+      userDoc(1, "needle injected 1", "s-1", { sourceKind: "context" }),
+      userDoc(2, "needle injected 2", "s-1", { sourceKind: "context" }),
+      userDoc(3, "needle real 1", "s-1"),
+      userDoc(4, "needle real 2", "s-1"),
+    ];
+    const pages: Record<string, { seqs: number[]; nextCursor?: string }> = {
+      first: { seqs: [1, 2], nextCursor: "p2" },
+      p2: { seqs: [3], nextCursor: "p3" },
+      p3: { seqs: [4] },
+    };
+    const searchEvents = vi.fn(async (request: RecallEventSearchRequest) => {
+      const page = pages[request.cursor ?? "first"]!;
+      return {
+        items: page.seqs.map((seq) => {
+          const doc = docs.find((entry) => entry.seq === seq)!;
+          return {
+            sessionId: doc.sessionId,
+            seq: doc.seq,
+            type: doc.type,
+            time: 1_700_000_000_000 + doc.seq,
+            surface: "current",
+            snippet: doc.text,
+          };
+        }),
+        ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+      };
+    });
+    const result = await searchRecall(makeEngine(docs, { searchEvents }), {
+      query: "needle",
+      scope: "session",
+      session: "s-1",
+      limit: 2,
+    });
+    expect(result.hits.map((hit) => hit.seq)).toEqual([3, 4]);
+    expect(result.unprojectable).toBe(2);
+    expect(searchEvents).toHaveBeenCalledTimes(3);
+  });
+
+  it("caps scope=session pagination at 10 pages when every page is unprojectable", async () => {
+    const docs = Array.from({ length: 12 }, (_, idx) =>
+      userDoc(idx + 1, "needle injected", "s-1", { sourceKind: "context" }),
+    );
+    const searchEvents = vi.fn(async (request: RecallEventSearchRequest) => {
+      const pageNum = request.cursor === undefined ? 0 : Number(request.cursor);
+      const doc = docs[pageNum]!;
+      return {
+        items: [
+          {
+            sessionId: "s-1",
+            seq: doc.seq,
+            type: doc.type,
+            time: 1_700_000_000_000 + doc.seq,
+            surface: "current",
+            snippet: doc.text,
+          },
+        ],
+        nextCursor: pageNum + 1 < docs.length ? String(pageNum + 1) : undefined,
+      };
+    });
+    const result = await searchRecall(makeEngine(docs, { searchEvents }), {
+      query: "needle",
+      scope: "session",
+      session: "s-1",
+      limit: 2,
+    });
+    expect(result.hits).toEqual([]);
+    expect(result.unprojectable).toBe(10);
+    expect(result.truncated).toBe(true);
+    expect(searchEvents).toHaveBeenCalledTimes(10);
+  });
 });
 
 describe("expandRecall", () => {

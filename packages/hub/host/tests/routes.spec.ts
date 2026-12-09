@@ -407,6 +407,100 @@ describe("GET /stream", () => {
     expect(first.log.text()).toBe(firstWritten);
     expect(second.log.text()).toBe(secondWritten);
   });
+
+  it("ignores prematurely destroyed SSE responses without registering stream state", async () => {
+    const store = await openStore();
+    const handler = createHubHandler({
+      store: async () => store,
+      token: () => TOKEN,
+      trustedHosts: () => [],
+      maxStreams: 1,
+    });
+    const dead = fakeResponse();
+    dead.response.destroy();
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), dead.response);
+    expect(dead.log.status).toBeUndefined();
+
+    // Since the dead stream was never registered, the single slot is still free.
+    const live = fakeResponse();
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), live.response);
+    expect(live.log.status).toBe(200);
+    live.log.emit("close");
+  });
+
+  it("returns 503 when concurrent SSE streams reach maxStreams and frees slots on close", async () => {
+    const store = await openStore();
+    const handler = createHubHandler({
+      store: async () => store,
+      token: () => TOKEN,
+      trustedHosts: () => [],
+      maxStreams: 2,
+    });
+    const s1 = fakeResponse();
+    const s2 = fakeResponse();
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), s1.response);
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), s2.response);
+
+    const overflow = fakeResponse();
+    await handler(
+      fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }),
+      overflow.response,
+    );
+    expect(overflow.log.status).toBe(503);
+    expect(overflow.log.json()).toMatchObject({ ok: false, error: { code: "unavailable" } });
+
+    s1.log.emit("close");
+    const s3 = fakeResponse();
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), s3.response);
+    expect(s3.log.status).toBe(200);
+
+    handler.closeStreams();
+  });
+
+  it("bounds initial SSE snapshot size to 500 entries and replays mark() transitions via ?since=", async () => {
+    const store = await HubStore.open(memoryDomain(), {
+      retention: { maxPerKind: 0, maxAgeDays: 0, maxTotal: 0 },
+    });
+    for (let i = 0; i < 510; i += 1) {
+      await store.ingest({ kind: "note", source: "probe", title: `item-${String(i)}` });
+    }
+    const handler = handlerOver(store, { token: TOKEN });
+    const full = fakeResponse();
+    await handler(fakeRequest({ url: `${API_PREFIX}/stream`, headers: LOOPBACK }), full.response);
+    const snapshotLine = full.log
+      .text()
+      .split("\n")
+      .find((line) => line.startsWith("data: "));
+    const snapshot = JSON.parse(snapshotLine!.slice("data: ".length)) as {
+      items: Array<{ id: string; status: string }>;
+      newestSeq: number;
+    };
+    expect(snapshot.items).toHaveLength(500);
+    full.log.emit("close");
+
+    // Marking an older entry advances its seq so a ?since= reconnect sees the status transition.
+    const cursor = snapshot.newestSeq;
+    const targetId = snapshot.items[0]!.id;
+    await store.mark([targetId], "read");
+
+    const resumed = fakeResponse();
+    await handler(
+      fakeRequest({ url: `${API_PREFIX}/stream?since=${String(cursor)}`, headers: LOOPBACK }),
+      resumed.response,
+    );
+    const resumedLine = resumed.log
+      .text()
+      .split("\n")
+      .find((line) => line.startsWith("data: "));
+    const resumedSnapshot = JSON.parse(resumedLine!.slice("data: ".length)) as {
+      items: Array<{ id: string; status: string }>;
+      newestSeq: number;
+    };
+    expect(resumedSnapshot.items).toHaveLength(1);
+    expect(resumedSnapshot.items[0]).toMatchObject({ id: targetId, status: "read" });
+    expect(resumedSnapshot.newestSeq).toBe(cursor + 1);
+    resumed.log.emit("close");
+  });
 });
 
 describe("connection.requestRejection delegation", () => {

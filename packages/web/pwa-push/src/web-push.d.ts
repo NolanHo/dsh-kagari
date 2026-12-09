@@ -23,6 +23,7 @@ declare module "web-push" {
     TTL?: number;
     urgency?: "very-low" | "low" | "normal" | "high";
     contentEncoding?: "aes128gcm" | "aesgcm";
+    timeout?: number;
   }
 
   /** The push service's answer. */

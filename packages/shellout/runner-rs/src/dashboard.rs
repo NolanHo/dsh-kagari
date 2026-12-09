@@ -77,7 +77,7 @@ pre{margin:0 0 12px;padding:11px 13px;background:#0b0d11;border:1px solid #22262
 </div>
 <script>
 const fmt = (ms) => ms == null ? '\u2014' : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s'
-const esc = (text) => String(text).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]))
+const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 let selected = null
 let tab = 'stdout'
 let filter = ''
@@ -108,7 +108,7 @@ async function loadStats() {
     (stats.historyRows == null ? '' : ` · rows: ${stats.historyRows}`)
   const pills = [['sup rows', stats.supRows], ['last started', stats.lastStartedAtMs == null ? null : clock(stats.lastStartedAtMs)]]
   document.getElementById('pills').innerHTML = pills
-    .map(([k, v]) => `<span class="pill">${k}<b>${v == null ? 'unavailable' : v}</b></span>`).join('')
+    .map(([k, v]) => `<span class="pill">${esc(k)}<b>${esc(v == null ? 'unavailable' : v)}</b></span>`).join('')
 }
 
 function detailMarkup(d) {
@@ -117,10 +117,10 @@ function detailMarkup(d) {
   return `
     <div class="dwrap">
       <div class="dhead">
-        <span class="badge ${d.state}">${d.state}</span>
-        <span>exit <b>${d.exitCode == null ? '\u2014' : d.exitCode}</b></span>
-        ${d.signal == null ? '' : `<span>signal <b>${d.signal}</b></span>`}
-        <span>${fmt(d.durationMs != null ? d.durationMs : d.ageMs)}</span>
+        <span class="badge ${esc(d.state)}">${esc(d.state)}</span>
+        <span>exit <b>${d.exitCode == null ? '\u2014' : esc(d.exitCode)}</b></span>
+        ${d.signal == null ? '' : `<span>signal <b>${esc(d.signal)}</b></span>`}
+        <span>${esc(fmt(d.durationMs != null ? d.durationMs : d.ageMs))}</span>
         <span>CWD ${esc(d.cwd)}</span>
         ${d.lossy || d.stdoutLossy || d.stderrLossy || d.stdoutTruncated || d.stderrTruncated ? '<span class="flag">output incomplete (capture or display limit)</span>' : ''}
         <span>${esc(d.id)}</span>
@@ -159,11 +159,11 @@ function render() {
   let html = ''
   for (const e of visible) {
     html += `<tr class="row ${e.id === selected ? 'sel' : ''}" data-id="${esc(e.id)}">
-      <td class="when">${clock(e.startedAtMs)}</td>
+      <td class="when">${esc(clock(e.startedAtMs))}</td>
       <td class="cmd" title="${esc(commandLine(e))}">${esc(commandLine(e))}</td>
-      <td><span class="badge ${e.state}">${e.state}</span></td>
-      <td>${e.exitCode == null ? '\u2014' : e.exitCode}</td>
-      <td>${fmt(e.durationMs != null ? e.durationMs : e.ageMs)}</td>
+      <td><span class="badge ${esc(e.state)}">${esc(e.state)}</span></td>
+      <td>${e.exitCode == null ? '\u2014' : esc(e.exitCode)}</td>
+      <td>${esc(fmt(e.durationMs != null ? e.durationMs : e.ageMs))}</td>
     </tr>`
     if (e.id === selected) {
       html += `<tr class="detail" data-detail><td colspan="5">${detailMarkup(detailCache)}</td></tr>`
@@ -270,4 +270,32 @@ async function tick() {
 }
 tick(); setInterval(tick, 2000)
 </script></body></html>"#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_escapes_quotes_and_all_interpolated_fields() {
+        let html = page();
+        assert!(html.contains(r#"replace(/[&<>"']/g"#));
+        assert!(html.contains("'\"': '&quot;'"));
+        assert!(html.contains("\"'\": '&#39;'"));
+
+        assert!(html.contains("${esc(k)}<b>${esc(v == null ? 'unavailable' : v)}</b>"));
+        assert!(html.contains(r#"<span class="badge ${esc(d.state)}">${esc(d.state)}</span>"#));
+        assert!(html.contains("<span>signal <b>${esc(d.signal)}</b></span>"));
+        assert!(html.contains(r#"<span class="badge ${esc(e.state)}">${esc(e.state)}</span>"#));
+        assert!(html.contains(r#"data-id="${esc(e.id)}""#));
+        assert!(html.contains(r#"title="${esc(commandLine(e))}">${esc(commandLine(e))}</td>"#));
+        assert!(html.contains("<span>CWD ${esc(d.cwd)}</span>"));
+
+        // Ensure no unescaped interpolations remain for dynamic fields.
+        assert!(!html.contains("${d.state}"));
+        assert!(!html.contains("${e.state}"));
+        assert!(!html.contains("${d.signal}"));
+        assert!(!html.contains("${k}"));
+        assert!(!html.contains("${v == null"));
+    }
 }

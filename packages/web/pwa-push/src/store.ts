@@ -172,6 +172,7 @@ export class SubscriptionStore {
 export class VapidStore {
   private readonly file: JsonFile<VapidKeyPair>;
   private cached: VapidKeyPair | undefined;
+  private inFlight: Promise<VapidKeyPair> | undefined;
 
   /**
    * @param stateDir - the plugin's state directory.
@@ -182,19 +183,30 @@ export class VapidStore {
 
   /**
    * Read the stored pair, or generate and persist one.
+   * Concurrent cold-start callers share one in-flight operation so two
+   * conflicting key pairs are never generated.
    * @param generate - the key generator (injected so tests stay deterministic).
    * @returns the pair this deployment signs with.
    */
   async ensure(generate: () => VapidKeyPair): Promise<VapidKeyPair> {
     if (this.cached !== undefined) return this.cached;
-    const stored = await this.file.read();
-    if (stored !== undefined) {
-      this.cached = stored;
-      return stored;
+    if (this.inFlight !== undefined) return this.inFlight;
+    const pending = (async (): Promise<VapidKeyPair> => {
+      const stored = await this.file.read();
+      if (stored !== undefined) {
+        this.cached = stored;
+        return stored;
+      }
+      const created = generate();
+      await this.file.write(created);
+      this.cached = created;
+      return created;
+    })();
+    this.inFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.inFlight === pending) this.inFlight = undefined;
     }
-    const created = generate();
-    await this.file.write(created);
-    this.cached = created;
-    return created;
   }
 }

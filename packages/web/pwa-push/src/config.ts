@@ -52,6 +52,8 @@ export interface PwaPushSettings {
   includeSubagents: boolean;
   /** How long the push service keeps an undelivered message, in seconds. */
   ttlSeconds: number;
+  /** Per-request outbound HTTP timeout for push delivery, in milliseconds. */
+  timeoutMs: number;
   /** Delivery urgency for every message. */
   urgency: PushUrgency;
   /** Cap on stored subscriptions; registering past it evicts the oldest. */
@@ -74,6 +76,7 @@ export const Config = z.object({
   delaySeconds: z.number().min(0).max(3600).default(20),
   includeSubagents: z.boolean().default(false),
   ttlSeconds: z.number().min(0).max(2419200).default(3600),
+  timeoutMs: z.number().min(1000).max(60000).default(10000),
   urgency: z.union(["very-low", "low", "normal", "high"] as const).default("high"),
   maxSubscriptions: z.number().min(1).max(1000).default(20),
   titleMaxLength: z.number().min(8).max(120).default(40),
@@ -98,6 +101,7 @@ export function resolveSettings(config?: Partial<PwaPushSettings>): PwaPushSetti
     delaySeconds: config?.delaySeconds ?? 20,
     includeSubagents: config?.includeSubagents ?? false,
     ttlSeconds: config?.ttlSeconds ?? 3600,
+    timeoutMs: config?.timeoutMs ?? 10_000,
     urgency: config?.urgency ?? "high",
     maxSubscriptions: config?.maxSubscriptions ?? 20,
     titleMaxLength: config?.titleMaxLength ?? 40,

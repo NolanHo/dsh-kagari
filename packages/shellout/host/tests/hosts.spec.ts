@@ -49,9 +49,12 @@ describe("host registry", () => {
     expect(() => resolveHost(hosts, "workstation")).toThrow(/unknown host/);
   });
 
-  it("accepts bracketed IPv6 destinations", () => {
+  it("accepts bracketed IPv6 destinations and strips brackets for OpenSSH", () => {
     const entry = resolveHost({ six: { target: "root@[::1]:22" } }, "six");
-    expect(splitTarget(entry.target)).toEqual({ destination: "root@[::1]", port: "22" });
+    expect(splitTarget(entry.target)).toEqual({ destination: "root@::1", port: "22" });
+    expect(splitTarget("user@[2001:db8::1]")).toEqual({ destination: "user@2001:db8::1" });
+    expect(splitTarget("[2001:db8::1]:2222")).toEqual({ destination: "2001:db8::1", port: "2222" });
+    expect(splitTarget("[2001:db8::1]")).toEqual({ destination: "2001:db8::1" });
   });
 
   it("rejects an ssh option-looking target", () => {
@@ -172,5 +175,43 @@ describe("ShelloutHosts local execution & registerTool option", () => {
     expect(killClosed).toBe(1);
     expect(watchClosed).toBe(1);
     await expect(hosts.listRuns()).resolves.toEqual([]);
+  });
+
+  it("forwards request.env in runOn and startOn", async () => {
+    const calls: { method: string; payload: Record<string, unknown> }[] = [];
+    const service = new ShelloutHosts({
+      hosts: { box: { target: "ops@[2001:db8::1]:2222" } },
+      autoAliases: false,
+      config: resolveConfig({}),
+    });
+    service.setServiceClient({
+      connected: true,
+      request: async (method: string, payload: Record<string, unknown>) => {
+        calls.push({ method, payload });
+        return method === "supRun"
+          ? { stdout: "", stderr: "", exitCode: 0, signal: null, timedOut: false, truncated: false }
+          : { runId: "r-1", state: "running", carrier: "sup", tmux: false, timeoutMs: 1_000 };
+      },
+      close() {},
+    } as never);
+
+    await service.runOn("box", {
+      runId: "r-run",
+      command: "env",
+      timeoutMs: 1_000,
+      env: { FOO: "bar" },
+    });
+    await service.startOn("box", {
+      runId: "r-start",
+      command: "env",
+      timeoutMs: 1_000,
+      env: { BAZ: "qux" },
+    });
+
+    expect(calls[0]!.method).toBe("supRun");
+    expect(calls[0]!.payload.env).toEqual({ FOO: "bar" });
+    expect((calls[0]!.payload.host as Record<string, unknown>).target).toBe("ops@2001:db8::1");
+    expect(calls[1]!.method).toBe("supStart");
+    expect(calls[1]!.payload.env).toEqual({ BAZ: "qux" });
   });
 });

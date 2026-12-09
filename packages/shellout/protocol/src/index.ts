@@ -25,6 +25,8 @@ export type RequestMethod =
   | "supRun"
   | "supStart"
   | "supRead"
+  | "supWrite"
+  | "supResize"
   | "supList"
   | "supClaim"
   | "supKill"

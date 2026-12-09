@@ -2,7 +2,7 @@
  * The parser behind automatic aliases: only literal `Host` names count, the
  * `Include` files count too, and wildcards never make a name valid.
  */
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,5 +45,20 @@ Host * !excluded
 
   it("returns nothing for a missing config", () => {
     expect(aliasesFromSshConfig("/nonexistent/config")).toEqual([]);
+  });
+
+  it("skips broken symlinks and directories in Include without throwing", () => {
+    const root = mkdtempSync(join(tmpdir(), "dsh-ssh-hazard-"));
+    const confDir = join(root, "config.d");
+    mkdirSync(join(confDir, "subdir.conf"), { recursive: true });
+    symlinkSync(join(root, "does-not-exist.conf"), join(confDir, "broken.conf"));
+    writeFileSync(join(confDir, "good.conf"), "Host healthy-box\n  HostName 192.0.2.20\n");
+    writeFileSync(
+      join(root, "config"),
+      "Include config.d\nInclude config.d/*.conf\nInclude broken-direct\nHost main-box\n",
+    );
+    symlinkSync(join(root, "missing-target"), join(root, "broken-direct"));
+
+    expect(aliasesFromSshConfig(join(root, "config"))).toEqual(["healthy-box", "main-box"]);
   });
 });

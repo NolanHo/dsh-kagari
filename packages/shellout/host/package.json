@@ -10,7 +10,8 @@
   },
   "files": [
     "lib",
-    "src"
+    "src",
+    "README.md"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -23,7 +24,8 @@
     "./core": {
       "types": "./lib/core/index.d.ts",
       "default": "./lib/core/index.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",

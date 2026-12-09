@@ -161,6 +161,9 @@ export function renderSearch(
   return `${header}\n${body}\n\n${EXPAND_HINT}\n`;
 }
 
+/** Marker appended when the anchor record itself is clipped to fit the byte budget. */
+const ANCHOR_TRUNCATED_MARKER = "\n   [truncated: anchor exceeds output budget]";
+
 /**
  * Render one expanded turn.
  * @param expansion - projected turn and window facts.
@@ -191,25 +194,35 @@ export function renderExpansion(expansion: RecallExpansion): string {
     return { seq: record.seq, text: `${label} · seq ${record.seq}\n${text}` };
   });
 
-  // The anchor record must survive the byte budget even when earlier records in
-  // the same turn are long; allocate it first, then fill around it in order.
+  // The anchor record must always survive the byte budget: allocate it first,
+  // UTF-8-clipping its body when it alone exceeds the budget, then fill around
+  // it in order.
   const anchor = blocks.find((block) => block.seq === expansion.anchorSeq);
-  const budget = RECALL_OUTPUT_MAX - utf8SizeOf(head) - 8;
-  const chosen = new Set<number>();
+  const budget = Math.max(0, RECALL_OUTPUT_MAX - utf8SizeOf(head) - 8);
+  const chosen = new Map<number, string>();
   let used = 0;
-  const take = (block: { seq: number; text: string } | undefined): void => {
-    if (block === undefined || chosen.has(block.seq)) return;
+  if (anchor !== undefined) {
+    const size = utf8SizeOf(anchor.text) + 1;
+    if (size <= budget) {
+      chosen.set(anchor.seq, anchor.text);
+      used += size;
+    } else {
+      const clipped = clipBlockToBudget(anchor.text, Math.max(0, budget - 1));
+      chosen.set(anchor.seq, clipped);
+      used += utf8SizeOf(clipped) + 1;
+    }
+  }
+  for (const block of blocks) {
+    if (chosen.has(block.seq)) continue;
     const size = utf8SizeOf(block.text) + 1;
-    if (used + size > budget) return;
-    chosen.add(block.seq);
+    if (used + size > budget) continue;
+    chosen.set(block.seq, block.text);
     used += size;
-  };
-  take(anchor);
-  for (const block of blocks) take(block);
+  }
 
   const rendered = blocks
     .filter((block) => chosen.has(block.seq))
-    .map((block) => block.text)
+    .map((block) => chosen.get(block.seq) ?? block.text)
     .join("\n");
   const omitted = blocks.filter((block) => !chosen.has(block.seq)).map((block) => block.seq);
   const note =
@@ -357,6 +370,40 @@ function utf8Size(code: number): number {
 }
 
 /**
+ * Take the longest UTF-8 code-point prefix of `text` fitting inside `maxBytes`.
+ * @param text - source text.
+ * @param maxBytes - byte budget.
+ * @returns prefix whose UTF-8 byte length does not exceed `maxBytes`.
+ */
+function clipUtf8Prefix(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    const size = utf8Size(code);
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * Clip one rendered block to `maxBytes` UTF-8 bytes with a clear truncation marker.
+ * @param text - block text.
+ * @param maxBytes - available byte budget for this block.
+ * @returns clipped block text.
+ */
+function clipBlockToBudget(text: string, maxBytes: number): string {
+  const markerBytes = utf8SizeOf(ANCHOR_TRUNCATED_MARKER);
+  if (maxBytes <= markerBytes) return clipUtf8Prefix(text, maxBytes);
+  const cut = clipUtf8Prefix(text, maxBytes - markerBytes);
+  const lastBreak = cut.lastIndexOf("\n");
+  const body = lastBreak > 0 && lastBreak > cut.length / 2 ? cut.slice(0, lastBreak) : cut;
+  return `${body}${ANCHOR_TRUNCATED_MARKER}`;
+}
+
+/**
  * Bound rendered text to the output budget, counted in UTF-8 bytes so a CJK
  * answer cannot exceed 8KB of context.
  * @param text - rendered result.
@@ -365,17 +412,8 @@ function utf8Size(code: number): number {
 function clip(text: string): string {
   const notice = "\n[truncated: narrow the query or lower limit]\n";
   const budget = RECALL_OUTPUT_MAX - utf8SizeOf(notice);
-  let bytes = 0;
-  let end = 0;
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    const size = utf8Size(code);
-    if (bytes + size > budget) break;
-    bytes += size;
-    end += char.length;
-  }
-  if (end === text.length) return text;
-  const cut = text.slice(0, end);
+  const cut = clipUtf8Prefix(text, budget);
+  if (cut.length === text.length) return text;
   const lastBreak = cut.lastIndexOf("\n");
   // A single long line would lose everything to the line-boundary fallback;
   // keep the code-point prefix in that case.

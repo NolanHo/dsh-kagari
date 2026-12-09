@@ -324,6 +324,14 @@ async function startBackground(
   return `started shell job ${jobId} on ${args.host} (run ${runId})`;
 }
 
+/** Clamp a caller-supplied timeout into `[1, maxTimeoutMs]`, defaulting to 60s. */
+export function resolveTimeoutMs(raw: number | undefined, maxTimeoutMs: number): number {
+  const ceiling = Math.max(1, maxTimeoutMs);
+  const requested =
+    typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 60_000;
+  return Math.min(Math.max(1, requested), ceiling);
+}
+
 /**
  * Register the remote tool once the plugin is mounted.
  * @param ctx - owning context.
@@ -404,6 +412,7 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
             script = new TextDecoder("utf-8", { fatal: true }).decode(resolved.bytes);
           }
           const runId = randomUUID();
+          const timeoutMs = resolveTimeoutMs(args.timeout_ms, options.hosts.maxTimeoutMs);
           if (args.background === true) {
             return await startBackground(
               ctx,
@@ -414,7 +423,7 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
                 ...(script === undefined ? {} : { script }),
                 ...(args.args === undefined ? {} : { args: args.args }),
                 ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-                timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
+                timeoutMs,
                 tmux,
               },
               runId,
@@ -432,7 +441,7 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
               ...(script === undefined ? {} : { script }),
               ...(args.args === undefined ? {} : { args: args.args }),
               ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-              timeoutMs: Math.min(args.timeout_ms ?? 60_000, options.hosts.maxTimeoutMs),
+              timeoutMs,
               tmux,
             });
             return render(host, result, tmux);

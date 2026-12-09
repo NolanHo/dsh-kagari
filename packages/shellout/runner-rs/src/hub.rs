@@ -21,6 +21,7 @@ const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 const MAX_REQUEST_BYTES: usize = 4096;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'";
 
 pub struct Hub {
     pub store: Option<Arc<Store>>,
@@ -53,21 +54,23 @@ impl Hub {
             .find_map(|pair| pair.strip_prefix("id="))
             .map(percent_decode)
             .unwrap_or_default();
-        let Some(store) = self.store.as_ref() else {
+        let Some(store) = self.store.as_ref().map(Arc::clone) else {
             return self.unavailable(path, &id);
         };
-        match path {
+        let path_owned = path.to_string();
+        match tokio::task::spawn_blocking(move || match path_owned.as_str() {
             "/api/stats" => {
                 let rows = store.sup_recent(1).unwrap_or_default();
+                let count = store.sup_count().unwrap_or(0);
                 let document = json!({
                     "history": "available",
-                    "historyRows": store.sup_count().unwrap_or(0),
+                    "historyRows": count,
                     "lastStartedAtMs": rows
                         .first()
                         .and_then(|row| row.get("startedAtMs"))
                         .cloned()
                         .unwrap_or(Value::Null),
-                    "supRows": store.sup_count().unwrap_or(0),
+                    "supRows": count,
                 });
                 ("200 OK", "application/json", document.to_string())
             }
@@ -87,6 +90,15 @@ impl Hub {
                     json!({ "error": "unknown execution" }).to_string(),
                 ),
             },
+        })
+        .await
+        {
+            Ok(reply) => reply,
+            Err(_) => (
+                "500 Internal Server Error",
+                "application/json",
+                json!({ "error": "history query failed" }).to_string(),
+            ),
         }
     }
 
@@ -229,7 +241,7 @@ async fn write_response(
     body: &str,
 ) -> std::io::Result<()> {
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: {CONTENT_SECURITY_POLICY}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     socket.write_all(response.as_bytes()).await?;
@@ -537,5 +549,66 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "got {out:?}");
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn serve_sets_csp_and_nosniff_headers_on_html_and_api() {
+        let store = store();
+        store.save_sup_run(row("sup-hdr")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = Arc::new(Hub::new(Some(store)));
+        let server = tokio::spawn(serve_listener(listener, hub, 8, Duration::from_secs(2)));
+
+        for req in [
+            "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /api/stats HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /api/executions HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ] {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).await.unwrap();
+            assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "got {out:?}");
+            assert!(
+                out.contains(&format!(
+                    "Content-Security-Policy: {CONTENT_SECURITY_POLICY}\r\n"
+                )),
+                "missing CSP header in {out:?}"
+            );
+            assert!(
+                out.contains("X-Content-Type-Options: nosniff\r\n"),
+                "missing nosniff header in {out:?}"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn response_offloads_sqlite_reads_via_spawn_blocking_with_read_only_store() {
+        let path = std::env::temp_dir().join(format!(
+            "dsh-hub-ro-test-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_file(&path);
+        let writer = Store::open(&path).unwrap();
+        writer.save_sup_run(row("sup-ro-1")).unwrap();
+
+        let ro_store = open_store(&path).expect("read-only store should open");
+        let hub = Arc::new(Hub::new(Some(ro_store)));
+
+        let (stats, list, detail) = tokio::join!(
+            hub.response("/api/stats", ""),
+            hub.response("/api/executions", ""),
+            hub.response("/api/execution", "id=sup-ro-1"),
+        );
+        assert_eq!(stats.0, "200 OK");
+        assert_eq!(list.0, "200 OK");
+        assert_eq!(detail.0, "200 OK");
+        let parsed: Value = serde_json::from_str(&detail.2).unwrap();
+        assert_eq!(parsed["id"], "sup-ro-1");
+        let _ = std::fs::remove_file(&path);
     }
 }

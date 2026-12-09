@@ -112,6 +112,41 @@ describe("HubStore.mark", () => {
       first.item.updatedAt,
     );
   });
+
+  it("advances entry seq and newestSeq on mark and markBySession for since replay", async () => {
+    const store = await openStore();
+    const a = await store.ingest({
+      kind: "session.completed",
+      source: "dsh",
+      title: "a",
+      link: { sessionId: "s-replay" },
+    });
+    const b = await store.ingest({ kind: "note", source: "probe", title: "b" });
+    const afterIngestSeq = store.newestSeq;
+    expect(afterIngestSeq).toBe(b.item.seq);
+
+    await store.mark([b.item.id], "read");
+    expect(store.newestSeq).toBe(afterIngestSeq + 1);
+    expect(store.list({ since: afterIngestSeq }).map((item) => item.id)).toEqual([b.item.id]);
+
+    const afterMarkSeq = store.newestSeq;
+    await store.markBySession("s-replay");
+    expect(store.newestSeq).toBe(afterMarkSeq + 1);
+    expect(store.list({ since: afterMarkSeq })).toMatchObject([
+      { id: a.item.id, status: "read", seq: afterMarkSeq + 1 },
+    ]);
+  });
+
+  it("rejects mutations after close()", async () => {
+    const store = await openStore();
+    await store.close();
+    await expect(store.ingest({ kind: "note", source: "probe", title: "late" })).rejects.toThrow(
+      /closed/,
+    );
+    await expect(store.mark(["x"], "read")).rejects.toThrow(/closed/);
+    await expect(store.markBySession("s1")).rejects.toThrow(/closed/);
+    await expect(store.sweep()).rejects.toThrow(/closed/);
+  });
 });
 
 describe("HubStore upsert", () => {

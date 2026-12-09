@@ -30,6 +30,9 @@ export type PushOutcome =
   /** A transient or configuration failure; the subscription stays. */
   | "failed";
 
+/** Default outbound HTTP timeout for Web Push delivery (ms). */
+export const DEFAULT_PUSH_TIMEOUT_MS = 10_000;
+
 /** Delivery parameters that do not vary per message. */
 export interface PushDeliveryOptions {
   /** VAPID `sub` claim. */
@@ -38,6 +41,8 @@ export interface PushDeliveryOptions {
   ttlSeconds: number;
   /** Delivery urgency. */
   urgency: PushUrgency;
+  /** Outbound HTTP timeout in milliseconds; defaults to {@link DEFAULT_PUSH_TIMEOUT_MS}. */
+  timeoutMs?: number;
 }
 
 /**
@@ -79,6 +84,7 @@ export class PushSender {
           },
           TTL: this.options.ttlSeconds,
           urgency: this.options.urgency,
+          timeout: this.options.timeoutMs ?? DEFAULT_PUSH_TIMEOUT_MS,
         },
       );
       return "sent";

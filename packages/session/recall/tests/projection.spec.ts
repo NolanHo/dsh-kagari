@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { RecallEntryLike } from "../src/shared/events.ts";
-import { countReviewPairs, projectRecall, type RecallTurn } from "../src/shared/projection.ts";
+import {
+  countReviewPairs,
+  createIncrementalRecallProjector,
+  projectRecall,
+  type RecallTurn,
+} from "../src/shared/projection.ts";
 
 /** Surface placement a durable message event may carry. */
 type SurfaceOpLike =
@@ -644,5 +649,50 @@ describe("countReviewPairs", () => {
 
   it("is empty for a window without exchanges", () => {
     expect(countReviewPairs([])).toBe(0);
+  });
+});
+
+describe("createIncrementalRecallProjector", () => {
+  it("reuses durable projection across streaming live chunks without full recomputation", () => {
+    const projector = createIncrementalRecallProjector();
+    const durable: RecallEntryLike[] = [
+      turnStart(0, 1),
+      user(1, "first question"),
+      assistant(2, 1, [{ type: "text", text: "first answer" }]),
+      turnStart(3, 2),
+      user(4, "streaming question"),
+    ];
+
+    const initial = projector.project(durable);
+    expect(initial).toEqual(projectRecall(durable));
+    expect(projector.durableRecomputes).toBe(1);
+
+    // Append 50 streaming deltas: durable base must NOT be recomputed.
+    const liveEntries: RecallEntryLike[] = [...durable];
+    for (let i = 0; i < 50; i += 1) {
+      liveEntries.push(
+        liveChunk(5 + i, "attempt-stream", 2, { type: "text-delta", text: `tok${i} ` }, 1),
+      );
+      const projected = projector.project(liveEntries.slice());
+      expect(projector.durableRecomputes).toBe(1);
+      if (i === 49) {
+        expect(projected).toEqual(projectRecall(liveEntries));
+        // Unchanged earlier turn keeps its exact reference.
+        expect(projected[0]).toBe(initial[0]);
+      }
+    }
+
+    // Settling with a durable assistant message recomputes once and replaces live text.
+    const settledEntries: RecallEntryLike[] = [
+      ...liveEntries,
+      assistant(100, 2, [{ type: "text", text: "final settled answer" }]),
+    ];
+    const settled = projector.project(settledEntries);
+    expect(projector.durableRecomputes).toBe(2);
+    expect(settled).toEqual(projectRecall(settledEntries));
+    expect(settled[1]?.records).toEqual([
+      { kind: "user", seq: 4, text: "streaming question" },
+      { kind: "assistant", seq: 100, text: "final settled answer" },
+    ]);
   });
 });
