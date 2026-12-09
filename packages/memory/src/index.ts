@@ -77,7 +77,7 @@ export function apply(ctx: Context, config: KagariMemoryConfig = {}): void {
   const timeoutMs =
     typeof config.timeoutMs === "number" &&
     Number.isFinite(config.timeoutMs) &&
-    config.timeoutMs > 0
+    config.timeoutMs >= 1
       ? Math.floor(config.timeoutMs)
       : DEFAULT_KANON_TIMEOUT_MS;
   const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;

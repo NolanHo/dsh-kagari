@@ -129,7 +129,9 @@ export class KanonClient {
     const rawEndpoint = options.endpoint?.trim() || DEFAULT_KANON_ENDPOINT;
     this.endpoint = rawEndpoint.replace(/\/+$/u, "");
     this.timeoutMs =
-      typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      typeof options.timeoutMs === "number" &&
+      Number.isFinite(options.timeoutMs) &&
+      options.timeoutMs >= 1
         ? Math.floor(options.timeoutMs)
         : DEFAULT_KANON_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? fetch;

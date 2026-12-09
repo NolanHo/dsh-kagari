@@ -277,28 +277,23 @@ function matchToEvidenceItem(match: KanonMatch, revision: string): MemoryEvidenc
   };
 }
 
+function resolvePositiveIntMs(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : fallback;
+}
+
 export function createKanonMemorySource(config: KanonSourceConfig = {}): MemorySourceDefinition {
   const docsRoot = resolveKanonDocsRoot(config);
   const writeEnabled = docsRoot !== undefined && config.writeEnabled !== false;
-  const healthTimeoutMs =
-    typeof config.healthTimeoutMs === "number" &&
-    Number.isFinite(config.healthTimeoutMs) &&
-    config.healthTimeoutMs > 0
-      ? Math.floor(config.healthTimeoutMs)
-      : DEFAULT_HEALTH_TIMEOUT_MS;
-  const offlineBackoffInitialMs =
-    typeof config.offlineBackoffInitialMs === "number" &&
-    Number.isFinite(config.offlineBackoffInitialMs) &&
-    config.offlineBackoffInitialMs > 0
-      ? Math.floor(config.offlineBackoffInitialMs)
-      : DEFAULT_OFFLINE_BACKOFF_INITIAL_MS;
+  const healthTimeoutMs = resolvePositiveIntMs(config.healthTimeoutMs, DEFAULT_HEALTH_TIMEOUT_MS);
+  const offlineBackoffInitialMs = resolvePositiveIntMs(
+    config.offlineBackoffInitialMs,
+    DEFAULT_OFFLINE_BACKOFF_INITIAL_MS,
+  );
   const offlineBackoffMaxMs = Math.max(
     offlineBackoffInitialMs,
-    typeof config.offlineBackoffMaxMs === "number" &&
-      Number.isFinite(config.offlineBackoffMaxMs) &&
-      config.offlineBackoffMaxMs > 0
-      ? Math.floor(config.offlineBackoffMaxMs)
-      : DEFAULT_OFFLINE_BACKOFF_MAX_MS,
+    resolvePositiveIntMs(config.offlineBackoffMaxMs, DEFAULT_OFFLINE_BACKOFF_MAX_MS),
   );
   const client =
     config.client ??
@@ -418,9 +413,10 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
               return snapshot;
             } catch {
               const checkedAt = Date.now();
+              const sameEpochCache = epoch === healthEpoch ? cachedHealth : undefined;
               const prevFailures =
-                epoch === healthEpoch && cachedHealth !== undefined && !cachedHealth.ok
-                  ? cachedHealth.consecutiveFailures
+                sameEpochCache !== undefined && !sameEpochCache.ok
+                  ? sameEpochCache.consecutiveFailures
                   : 0;
               const consecutiveFailures = prevFailures + 1;
               const shift = Math.min(consecutiveFailures - 1, 30);
@@ -428,8 +424,8 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
               const snapshot: HealthSnapshot = {
                 checkedAt,
                 nextCheckAt: checkedAt + backoffMs,
-                revision: cachedHealth?.revision ?? "offline",
-                docCount: cachedHealth?.docCount ?? 0,
+                revision: sameEpochCache?.revision ?? "offline",
+                docCount: sameEpochCache?.docCount ?? 0,
                 ok: false,
                 consecutiveFailures,
               };
@@ -534,7 +530,7 @@ export function createKanonMemorySource(config: KanonSourceConfig = {}): MemoryS
             { query, surface, pathPrefix, tags, limit },
             signal,
           );
-          if (cachedHealth !== undefined && !cachedHealth.ok) {
+          if ((cachedHealth !== undefined && !cachedHealth.ok) || inFlightHealth !== undefined) {
             invalidateHealthCache();
           }
           const rev = res.indexedSeq !== undefined ? `seq:${res.indexedSeq}` : "live";

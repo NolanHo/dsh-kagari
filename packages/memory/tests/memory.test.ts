@@ -954,4 +954,117 @@ describe("createKanonMemorySource & kanon_search tool", () => {
       vi.useRealTimers();
     }
   });
+
+  it("ignores sub-1ms/non-finite timing options and prevents stale in-flight probe from poisoning cache after query()", async () => {
+    vi.useFakeTimers();
+    try {
+      let healthCalls = 0;
+      let rejectPendingHealth: ((err: Error) => void) | undefined;
+      const client = new KanonClient({
+        timeoutMs: 0.5,
+        fetchImpl: ((input: string | URL | Request) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const pathname = new URL(url).pathname;
+          if (pathname === "/v1/index/health") {
+            healthCalls += 1;
+            if (healthCalls === 1) {
+              return new Promise<Response>((_resolve, reject) => {
+                rejectPendingHealth = reject;
+              });
+            }
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  root: "",
+                  current_seq: 5,
+                  indexed_seq: 5,
+                  lag: 0,
+                  document_count: 7,
+                  stale: false,
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }
+          if (pathname === "/v1/query") {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  index: { indexed_seq: 5 },
+                  matches: [{ path: "knowledge/ok.md", title: "OK", score: 100 }],
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          }
+          return Promise.resolve(new Response("not found", { status: 404 }));
+        }) as typeof fetch,
+      });
+      // Fractional timeoutMs < 1 must fall back to DEFAULT_KANON_TIMEOUT_MS rather than flooring to 0.
+      expect(client.timeoutMs).toBeGreaterThanOrEqual(1_000);
+
+      const runtime = createKanonMemorySource({
+        client,
+        healthTimeoutMs: 0.5,
+        offlineBackoffInitialMs: 0.5,
+        offlineBackoffMaxMs: Number.NaN,
+      }).create({
+        sourceInstanceKey: "kagari-kanon-source",
+        provenance: { packageName: "dsh-kagari-memory", entryId: "kagari-memory" },
+      });
+      const req = {
+        scope: { storage: "global" as const },
+        scenario: "turn" as const,
+        budget: {
+          maxProjectionCharacters: 4000,
+          maxRoutes: 4,
+          maxActions: 4,
+          maxEvidenceResults: 6,
+          maxEvidenceCharacters: 4000,
+        },
+      };
+
+      // Start an in-flight health probe while cachedHealth is still undefined.
+      const staleFactsPromise = runtime.facts(req);
+      expect(healthCalls).toBe(1);
+
+      // A concurrent query() succeeds while that probe is still pending -> invalidates epoch.
+      await runtime.query!({
+        view: { id: "v1", scope: { storage: "global" } },
+        route: {
+          id: "kagari-kanon-source:search",
+          sourceInstanceKey: "kagari-kanon-source",
+          sourceRouteId: "search",
+          description: "search",
+          capability: "search",
+          inputSchema: {},
+          readGrantId: "g1",
+          maxCalls: 6,
+        },
+        grant: {
+          id: "g1",
+          sourceInstanceKey: "kagari-kanon-source",
+          schema: "kanon-docs/v1",
+          value: {},
+          revision: "offline",
+          consistency: "namespace-pinned-live-read",
+        },
+        input: { query: "ok" },
+      });
+
+      // Now the stale pre-recovery probe rejects — it must NOT poison cachedHealth.
+      rejectPendingHealth?.(new Error("stale ECONNREFUSED"));
+      const staleFacts = await staleFactsPromise;
+      expect(staleFacts.availability).toBe("degraded");
+
+      // The very next facts() probes immediately and sees ready (not stuck in backoff).
+      const freshFacts = await runtime.facts(req);
+      expect(healthCalls).toBe(2);
+      expect(freshFacts.availability).toBe("ready");
+      expect(freshFacts.revision).toBe("seq:5");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
