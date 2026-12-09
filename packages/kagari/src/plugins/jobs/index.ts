@@ -14,46 +14,29 @@
  * @module plugins/jobs
  */
 
-import type { Disposer, KagariContext, ToolExecLike, ToolResultLike } from "../../types/dsh.ts";
-import { recordJobWaitTimedOut } from "../lib/turn-wait-state.ts";
+import type { Disposer, KagariContext } from "../../types/dsh.ts";
+import { requireService } from "../lib/host-services.ts";
+import { createJobsExecutor, DEFAULT_JOB_LIST_LIMIT, MAX_JOB_LIST_LIMIT } from "./execute.ts";
 import {
-  applyTailLines,
   compileMatch,
   DEFAULT_WAIT_MS,
-  type JobCallPresentation,
-  type JobChunkLike,
   type JobKillValue,
-  type JobListFilter,
   type JobListValue,
   type JobOutputValue,
-  type JobReadSnapshot,
   jobTimingNote,
-  keepTailChars,
   LONG_JOB_MS,
   type MatchPredicate,
   MAX_TAIL_LINES,
   MAX_WAIT_MS,
   MIN_WAIT_MS,
   PUBLIC_JOB_SCHEMA,
-  type PublicJob,
   presentJobCall,
-  publicJob,
-  type RawJobRecord,
-  readBody,
   renderJobOutput,
-  resolveTailLines,
   resolveTimeout,
   statusLine,
-  type TextBlock,
   type WaitBounds,
-  type WaitState,
 } from "./format.ts";
-import {
-  type CompletionDeliveryMode,
-  createSettlementCoordinator,
-  type JobOwnerAgentLike,
-  type JobSettlementEventLike,
-} from "./settlement.ts";
+import { type CompletionDeliveryMode, createSettlementCoordinator } from "./settlement.ts";
 
 export {
   compileMatch,
@@ -72,10 +55,6 @@ export const name = "kagari-jobs";
 
 export const inject = ["tools", "jobs", "systemPrompt"];
 
-/** Fallback poll interval only when a mock registry has no `events.subscribe`. */
-const FALLBACK_TICK_MS = 250;
-/** Pattern scanning window so a chatty job cannot grow wait memory unboundedly. */
-const SCAN_CHARS = 64_000;
 /** Default UTF-8 byte ceiling for inline completion notices. */
 const DEFAULT_INLINE_BYTES = 2048;
 
@@ -86,51 +65,6 @@ export interface JobsPluginConfig {
   readonly completionDelivery?: CompletionDeliveryMode;
   readonly maxConsecutiveWakes?: number;
   readonly inlineOutputBytes?: number;
-}
-
-interface JobRingReadAtResult {
-  readonly next: number;
-  readonly chunks?: readonly JobChunkLike[];
-}
-
-interface HostJobsServiceLike {
-  get(id: string, owner: string | undefined): RawJobRecord;
-  list(owner: string | undefined): readonly RawJobRecord[];
-  read(id: string, owner: string | undefined): JobReadSnapshot;
-  readAt?(id: string, cursor: number, owner: string | undefined): JobRingReadAtResult;
-  wait(
-    id: string,
-    timeoutMs: number,
-    owner: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<unknown>;
-  kill(id: string, owner: string | undefined, reason?: unknown): string;
-  attachController?(id: string): Disposer | undefined;
-  events?: {
-    subscribe(
-      options: { readonly owners: string },
-      listener: (event: JobSettlementEventLike) => void,
-    ): Disposer;
-  };
-}
-
-interface JobsToolRegistrarLike {
-  register<TArgs extends Record<string, unknown>, TValue>(definition: {
-    readonly name: string;
-    readonly description: string;
-    readonly parameters: Record<string, unknown>;
-    readonly finalizeContent?: (
-      exec: ToolExecLike,
-      result: ToolResultLike,
-    ) => readonly TextBlock[] | undefined;
-    readonly output: {
-      readonly schema: Record<string, unknown>;
-      readonly render: (args: TArgs, value: TValue) => readonly TextBlock[];
-    };
-    readonly presentCall?: (args: TArgs) => JobCallPresentation;
-    readonly isConcurrencySafe?: () => boolean;
-    execute(args: TArgs, exec: ToolExecLike): Promise<TValue>;
-  }): unknown;
 }
 
 export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
@@ -162,8 +96,8 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
       ? Math.trunc(config.inlineOutputBytes)
       : DEFAULT_INLINE_BYTES;
 
-  const jobs = ctx.jobs as unknown as HostJobsServiceLike;
-  const tools = ctx.tools as unknown as JobsToolRegistrarLike;
+  const jobs = requireService(ctx.jobs, name, "jobs");
+  const tools = requireService(ctx.tools, name, "tools");
 
   /** Last consumed ring offset per jobId so `match` scans only unread output. */
   const consumedCursors = new Map<string, number>();
@@ -213,21 +147,15 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
 
   settlement.attachListeners();
 
-  /** Per-job serialization queue so concurrent `job_output` calls on the same id stay ordered while distinct jobs run in parallel. */
-  const jobLocks = new Map<string, Promise<void>>();
-  function withJobLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    const prev = jobLocks.get(id) ?? Promise.resolve();
-    const run = prev.then(fn, fn);
-    const tail = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    jobLocks.set(id, tail);
-    void tail.then(() => {
-      if (jobLocks.get(id) === tail) jobLocks.delete(id);
-    });
-    return run;
-  }
+  const executor = createJobsExecutor({
+    ctx,
+    jobs,
+    settlement,
+    consumedCursors,
+    waitDefaultMs,
+    minWaitMs,
+    maxWaitMs,
+  });
 
   tools.register<Record<string, unknown>, JobOutputValue>({
     name: "job_output",
@@ -302,238 +230,8 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
       );
     },
     isConcurrencySafe: () => true,
-    async execute(args, exec) {
-      const id = typeof args?.job_id === "string" ? args.job_id : "";
-      if (id === "") throw new Error('job_output: "job_id" must be a non-empty string');
-      return await withJobLock(id, async () => {
-        const tailLines = resolveTailLines(args.tail);
-        const matcher = compileMatch(args.match, args.regex === true);
-        const shouldWait = args.wait === true || matcher !== undefined;
-        if (args.timeout_ms !== undefined && !shouldWait) {
-          // Still validate range if caller provided timeout_ms, preventing silent typos.
-          resolveTimeout(args.timeout_ms, {
-            defaultMs: waitDefaultMs,
-            minMs: minWaitMs,
-            maxMs: maxWaitMs,
-          });
-        }
-        const timeoutMs = shouldWait
-          ? resolveTimeout(args.timeout_ms, {
-              defaultMs: waitDefaultMs,
-              minMs: minWaitMs,
-              maxMs: maxWaitMs,
-            })
-          : 0;
-
-        const agent = exec.agent as JobOwnerAgentLike | undefined;
-        const owner = agent?.id;
-        const startedAt = Date.now();
-        let endReleasedRead: (() => void) | undefined;
-        let releasedBy: string | undefined;
-        let waitState: WaitState | undefined;
-
-        try {
-          if (shouldWait) {
-            const stopWait = new AbortController();
-            const inputAbort = new AbortController();
-            let matched = false;
-            let scanCursor = consumedCursors.get(id) ?? 0;
-            let seen = "";
-
-            const scanRing = (): boolean => {
-              if (matcher === undefined || typeof jobs.readAt !== "function") return false;
-              try {
-                const snapshot = jobs.readAt(id, scanCursor, owner);
-                scanCursor = snapshot.next;
-                const appended = (snapshot.chunks ?? [])
-                  .filter((chunk) => chunk?.channel !== "log")
-                  .map((chunk) => (typeof chunk?.text === "string" ? chunk.text : ""))
-                  .join("");
-                if (appended !== "") {
-                  seen = keepTailChars(seen + appended, SCAN_CHARS);
-                }
-                return matcher.test(seen);
-              } catch {
-                return false;
-              }
-            };
-
-            const checkInput = (): void => {
-              if (
-                agent === undefined ||
-                !agent.inbox?.nextStep?.some?.((message) => message?.source?.kind === "user")
-              ) {
-                return;
-              }
-              if (endReleasedRead === undefined) {
-                endReleasedRead = settlement.beginReleasedRead(id);
-                releasedBy = "user steered";
-              }
-              inputAbort.abort();
-              stopWait.abort();
-            };
-
-            let unsubInbox: Disposer = () => {};
-            let unsubJobs: Disposer = () => {};
-            let fallbackTimer: ReturnType<typeof setInterval> | undefined;
-            try {
-              unsubInbox =
-                agent === undefined || typeof ctx.on !== "function"
-                  ? () => {}
-                  : ctx.on("agent/inbox/inserted", (payload: { readonly agent?: unknown }) => {
-                      if (payload?.agent === agent) checkInput();
-                    });
-
-              // Check existing ring + pending user steer before blocking.
-              if (scanRing()) {
-                matched = true;
-              } else {
-                checkInput();
-              }
-
-              if (!matched && !inputAbort.signal.aborted) {
-                if (matcher !== undefined) {
-                  if (typeof jobs.events?.subscribe === "function") {
-                    unsubJobs = jobs.events.subscribe({ owners: "scope" }, (event) => {
-                      if (matched || stopWait.signal.aborted) return;
-                      const eventId = event.type === "output" ? event.id : event.job?.id;
-                      if (eventId !== id) return;
-                      if (event.type === "output" || event.type === "settled") {
-                        if (scanRing()) {
-                          matched = true;
-                          stopWait.abort();
-                        }
-                      }
-                    });
-                  } else {
-                    fallbackTimer = setInterval(() => {
-                      if (scanRing()) {
-                        matched = true;
-                        stopWait.abort();
-                      }
-                    }, FALLBACK_TICK_MS);
-                    fallbackTimer.unref?.();
-                  }
-                }
-
-                // Re-scan once after subscribing so output emitted during setup is never missed.
-                if (!matched && scanRing()) {
-                  matched = true;
-                }
-
-                if (!matched && !inputAbort.signal.aborted) {
-                  const combined =
-                    exec.signal === undefined
-                      ? stopWait.signal
-                      : AbortSignal.any([stopWait.signal, exec.signal]);
-                  try {
-                    await jobs.wait(id, timeoutMs, owner, combined);
-                  } catch (error) {
-                    if (!stopWait.signal.aborted) throw error;
-                    if (exec.signal?.aborted) {
-                      const aborted = new Error("wait aborted");
-                      aborted.name = "AbortError";
-                      throw aborted;
-                    }
-                  }
-                }
-              }
-            } finally {
-              unsubJobs();
-              unsubInbox();
-              if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
-            }
-
-            // Final scan catches output emitted right as the job settled.
-            if (!matched && scanRing()) matched = true;
-
-            if (releasedBy !== undefined) {
-              waitState = "steered";
-            } else if (matcher !== undefined) {
-              if (matched) {
-                waitState = "matched";
-              } else {
-                const latest = jobs.get(id, owner);
-                const live = latest.status === "running" || latest.status === "stopping";
-                waitState = live ? "timeout" : "settled";
-              }
-            } else {
-              const latest = jobs.get(id, owner);
-              const live = latest.status === "running" || latest.status === "stopping";
-              if (live) waitState = "timeout";
-            }
-            if (waitState === "timeout") {
-              const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
-              recordJobWaitTimedOut(agents, owner);
-            }
-          }
-
-          const rawRead = jobs.read(id, owner);
-          const rawTotal = rawRead?.job?.output?.total;
-          if (typeof rawTotal === "number" && Number.isSafeInteger(rawTotal) && rawTotal >= 0) {
-            let nextCursor = rawTotal;
-            if (typeof jobs.readAt === "function") {
-              try {
-                const probe = jobs.readAt(id, rawTotal, owner);
-                if (
-                  typeof probe?.next === "number" &&
-                  Number.isSafeInteger(probe.next) &&
-                  probe.next >= 0
-                ) {
-                  nextCursor = probe.next;
-                }
-              } catch {
-                // Keep rawTotal if readAt cannot be probed for this job.
-              }
-            }
-            consumedCursors.set(id, nextCursor);
-          } else if (typeof jobs.readAt === "function") {
-            try {
-              const probe = jobs.readAt(id, consumedCursors.get(id) ?? 0, owner);
-              if (
-                typeof probe?.next === "number" &&
-                Number.isSafeInteger(probe.next) &&
-                probe.next >= 0
-              ) {
-                consumedCursors.set(id, probe.next);
-              }
-            } catch {
-              // Ignore when readAt is unavailable for this job.
-            }
-          }
-          const body = readBody(rawRead);
-          if (tailLines !== undefined) {
-            body.text = applyTailLines(body.text, tailLines);
-          }
-          if (releasedBy !== undefined) settlement.clearSuppressedSettlement(id);
-          settlement.consumePendingNotice(id, body);
-          if (
-            releasedBy !== undefined &&
-            (body.job.status === "running" || body.job.status === "stopping")
-          ) {
-            body.job.detail =
-              body.job.detail === undefined ? releasedBy : `${body.job.detail}; ${releasedBy}`;
-          }
-          if (shouldWait) {
-            const note = jobTimingNote(body.job);
-            if (note !== undefined) {
-              body.text = `${body.text}${body.text.length > 0 && !body.text.endsWith("\n") ? "\n" : ""}[${note}]`;
-            }
-          }
-          return {
-            ...body,
-            ...(waitState === undefined ? {} : { waitState }),
-            ...(shouldWait ? { elapsedMs: Date.now() - startedAt } : {}),
-          };
-        } finally {
-          endReleasedRead?.();
-        }
-      });
-    },
+    execute: (args, exec) => executor.executeJobOutput(args, exec),
   });
-
-  const DEFAULT_JOB_LIST_LIMIT = 25;
-  const MAX_JOB_LIST_LIMIT = 200;
 
   tools.register<Record<string, unknown>, JobListValue>({
     name: "job_list",
@@ -587,52 +285,7 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
         return [{ type: "text", text: lines.join("\n") }];
       },
     },
-    async execute(args, exec) {
-      const rawStatus = args?.status;
-      const status: JobListFilter =
-        rawStatus === undefined
-          ? "all"
-          : rawStatus === "all" || rawStatus === "active" || rawStatus === "finished"
-            ? rawStatus
-            : (() => {
-                throw new Error(
-                  `job_list: "status" must be "all", "active", or "finished", got ${String(rawStatus)}`,
-                );
-              })();
-      let limit = DEFAULT_JOB_LIST_LIMIT;
-      if (args?.limit !== undefined) {
-        if (
-          typeof args.limit !== "number" ||
-          !Number.isSafeInteger(args.limit) ||
-          args.limit < 1 ||
-          args.limit > MAX_JOB_LIST_LIMIT
-        ) {
-          throw new Error(
-            `job_list: "limit" must be an integer in [1, ${MAX_JOB_LIST_LIMIT}], got ${String(args.limit)}`,
-          );
-        }
-        limit = args.limit;
-      }
-      const all = jobs.list(exec.agent?.id).map(publicJob);
-      const isActive = (job: PublicJob): boolean =>
-        job.status === "running" || job.status === "stopping";
-      const active = all.filter(isActive);
-      const finished = all.filter((job) => !isActive(job));
-      let selected: PublicJob[];
-      let omittedFinished = 0;
-      if (status === "active") {
-        selected = active;
-      } else if (status === "finished") {
-        const kept = finished.slice(-limit);
-        omittedFinished = Math.max(0, finished.length - kept.length);
-        selected = kept;
-      } else {
-        const keptFinished = finished.slice(-limit);
-        omittedFinished = Math.max(0, finished.length - keptFinished.length);
-        selected = [...active, ...keptFinished];
-      }
-      return { jobs: selected, total: all.length, omittedFinished, status };
-    },
+    execute: (args, exec) => executor.executeJobList(args, exec),
     presentCall: () => presentJobCall("List background jobs", "read"),
   });
 
@@ -678,17 +331,7 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
         },
       ],
     },
-    async execute(args, exec) {
-      const id = typeof args?.job_id === "string" ? args.job_id : "";
-      if (id === "") throw new Error('job_kill: "job_id" must be a non-empty string');
-      const result = jobs.kill(id, exec.agent?.id, args.reason);
-      if (result === "requested") settlement.markKilledByModel(id);
-      const job = publicJob(jobs.get(id, exec.agent?.id));
-      return {
-        outcome: result === "already-finished" ? "already-finished" : "cancellation-requested",
-        job,
-      };
-    },
+    execute: (args, exec) => executor.executeJobKill(args, exec),
     presentCall: (args) =>
       presentJobCall(`Kill background job ${String(args.job_id)}`, "execute", args.job_id),
   });

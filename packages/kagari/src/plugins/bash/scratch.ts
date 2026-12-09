@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { KagariContext, ToolExecLike } from "../../types/dsh.ts";
+import type { SandboxPolicyServiceLike } from "../lib/host-services.ts";
 import type { ScriptLanguage } from "./interpreters.ts";
 import { fingerprint, recordScratch, settleScratch } from "./scratch-ledger.ts";
 
@@ -40,10 +41,6 @@ export interface FsServiceLike {
     sandboxPolicy: unknown,
   ): Promise<void>;
   processPath(target: unknown): string;
-}
-
-interface SandboxPolicyServiceLike {
-  resolve?(options: { readonly session?: unknown }): unknown;
 }
 
 /** Root for durable local scratch scripts: never inside a working directory. */

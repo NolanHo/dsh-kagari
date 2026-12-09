@@ -45,6 +45,7 @@ import {
 } from "../lib/child-progress.ts";
 import { hostKeyOf, scopeKeyOf } from "../lib/cordis-identity.ts";
 import { formatDuration } from "../lib/duration.ts";
+import type { ScopeBinding } from "../lib/host-services.ts";
 import { isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { createNoticeMessage, deliverNotice } from "../lib/notice.ts";
 import { isReviewChild } from "../lib/review-children.ts";
@@ -89,12 +90,6 @@ interface PendingReminder {
   readonly messageId: string;
   readonly sentAt: number;
   readonly childIds: readonly string[];
-}
-
-interface ScopeBinding {
-  readonly callers: Set<KagariContext>;
-  owner?: KagariContext;
-  disposers: Disposer[];
 }
 
 interface MonitorMember {

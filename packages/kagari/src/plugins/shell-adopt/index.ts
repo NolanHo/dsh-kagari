@@ -28,9 +28,18 @@
 import type { AgentLike, KagariContext } from "../../types/dsh.ts";
 import { formatShortDuration } from "../lib/duration.ts";
 import { errorMessage } from "../lib/errors.ts";
+import {
+  type JobRunOutcome,
+  requireService,
+  type ShelloutHostsServiceLike,
+  type ShelloutRunRow,
+  type ShelloutStreamPart,
+  type StreamName,
+} from "../lib/host-services.ts";
 import { isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { forgetRun, rememberRun } from "../lib/pty-runs.ts";
 import { isReviewChild } from "../lib/review-children.ts";
+import { abortableSleep, formatBytes } from "../lib/runtime-utils.ts";
 import { BoundedStreamBuffer } from "../lib/stream-buffer.ts";
 
 export const name = "kagari-shell-adopt";
@@ -70,71 +79,6 @@ export interface ShellAdoptHandle {
   readonly pass: (agent: AgentLike) => Promise<void>;
 }
 
-type StreamName = "stdout" | "stderr";
-
-interface ShelloutStreamPart {
-  readonly dataBase64?: string;
-  readonly nextOffset: number;
-  readonly settled: boolean;
-  readonly signal?: string | null;
-  readonly timedOut?: boolean;
-  readonly exitCode?: number | null;
-}
-
-interface ShelloutRunRow {
-  readonly id: string;
-  readonly host: string;
-  readonly command: unknown;
-  readonly state: string;
-  readonly carrier?: string;
-  readonly pty?: boolean;
-  readonly owner?: string;
-}
-
-interface ShelloutHostsServiceLike {
-  listRuns(options: {
-    readonly owner: string;
-    readonly state: string;
-  }): Promise<readonly ShelloutRunRow[]>;
-  readRun(options: {
-    readonly runId: string;
-    readonly stream: StreamName;
-    readonly offset: number;
-    readonly maxMs: number;
-  }): Promise<ShelloutStreamPart>;
-  claimRun(options: {
-    readonly runId: string;
-    readonly owner: string;
-    readonly jobRef: string;
-  }): Promise<unknown>;
-  killRun(runId: string): Promise<unknown> | unknown;
-}
-
-interface JobRunOutcome {
-  readonly status: "completed" | "killed" | "failed";
-  readonly detail: string;
-}
-
-interface HostJobsServiceLike {
-  start(spec: {
-    readonly kind: string;
-    readonly label: string;
-    readonly owner?: string;
-    readonly output: readonly {
-      readonly channel: string;
-      readonly read: (from: number) => {
-        readonly text: string;
-        readonly nextOffset: number;
-        readonly lossy: boolean;
-      };
-    }[];
-    readonly run: (job: { readonly id?: string; updateProgress(line: string): void }) => {
-      readonly cancel: () => void;
-      readonly done: Promise<JobRunOutcome>;
-    };
-  }): string;
-}
-
 interface AdoptionState {
   done: boolean;
   failedAt: number;
@@ -153,13 +97,6 @@ function delay(ms: number): Promise<void> {
     const timer = setTimeout(resolve, ms);
     timer.unref?.();
   });
-}
-
-/** Human byte size for the progress line. */
-function bytes(value: number): string {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** Outcome facts for one finished run. */
@@ -188,8 +125,8 @@ async function drainTerminalStream(
   for (let attempt = 0; attempt < 1000; attempt += 1) {
     facts = await hosts.readRun({ runId, stream, offset, maxMs: 0 });
     appendPart(stream, facts);
-    offset = facts.nextOffset;
-    if (facts.settled) {
+    offset = facts.nextOffset ?? offset;
+    if (facts.settled === true) {
       return facts;
     }
   }
@@ -208,7 +145,7 @@ function adopt(
   owner: string | undefined,
   row: ShelloutRunRow,
 ): string {
-  const jobs = ctx.jobs as unknown as HostJobsServiceLike;
+  const jobs = requireService(ctx.jobs, name, "jobs");
   const streams: Record<StreamName, BoundedStreamBuffer> = {
     stdout: new BoundedStreamBuffer(),
     stderr: new BoundedStreamBuffer(),
@@ -249,7 +186,7 @@ function adopt(
               drainTerminalStream(hosts, row.id, "stderr", append),
             ]);
             job.updateProgress(
-              `settled ${formatShortDuration(Date.now() - startedAt)} · ${bytes(streams.stdout.totalChars)}`,
+              `settled ${formatShortDuration(Date.now() - startedAt)} · ${formatBytes(streams.stdout.totalChars)}`,
             );
             return outcome(outFacts);
           } catch (error) {
@@ -323,31 +260,20 @@ function adopt(
               };
             }
             const backoffMs = Math.min(30_000, 1_000 * 2 ** Math.min(consecutiveFailures, 5));
-            await new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, backoffMs);
-              timer.unref?.();
-              cancelWait.signal.addEventListener(
-                "abort",
-                () => {
-                  clearTimeout(timer);
-                  resolve();
-                },
-                { once: true },
-              );
-            });
+            await abortableSleep(backoffMs, cancelWait.signal);
             continue;
           }
           append("stdout", out);
           append("stderr", err);
-          sinceOut = out.nextOffset;
-          sinceErr = err.nextOffset;
-          settledOut ||= out.settled;
-          settledErr ||= err.settled;
+          sinceOut = out.nextOffset ?? sinceOut;
+          sinceErr = err.nextOffset ?? sinceErr;
+          settledOut ||= out.settled === true;
+          settledErr ||= err.settled === true;
           job.updateProgress(
-            `adopted, running ${formatShortDuration(Date.now() - startedAt)} · ${bytes(streams.stdout.totalChars + streams.stderr.totalChars)}`,
+            `adopted, running ${formatShortDuration(Date.now() - startedAt)} · ${formatBytes(streams.stdout.totalChars + streams.stderr.totalChars)}`,
           );
           if (settledOut && settledErr) {
-            return outcome(out.settled ? out : err);
+            return outcome(out.settled === true ? out : err);
           }
         }
       })().finally(forgetIfPty);
@@ -357,7 +283,7 @@ function adopt(
           cancelWait.abort();
           forgetIfPty();
           try {
-            void Promise.resolve(hosts.killRun(row.id)).catch(() => undefined);
+            void Promise.resolve(hosts.killRun?.(row.id)).catch(() => undefined);
           } catch {
             // Best-effort kill during cancellation.
           }
@@ -385,7 +311,7 @@ export function apply(ctx: KagariContext, config: ShellAdoptConfig = {}): ShellA
     const owner = agent.id;
     const seen = adopted.get(owner) ?? new Set<string>();
     adopted.set(owner, seen);
-    const rows = await service.listRuns({ owner, state: "all" });
+    const rows = (await service.listRuns?.({ owner, state: "all" })) ?? [];
     for (const row of rows) {
       if (seen.has(row.id)) continue;
       if (!LIVE_STATES.has(row.state) && !DONE_STATES.has(row.state)) continue;
@@ -395,7 +321,7 @@ export function apply(ctx: KagariContext, config: ShellAdoptConfig = {}): ShellA
       const jobId = adopt(ctx, service, owner, row);
       seen.add(row.id);
       try {
-        await service.claimRun({ runId: row.id, owner, jobRef: jobId });
+        await service.claimRun?.({ runId: row.id, owner, jobRef: jobId });
       } catch {
         // The claim is bookkeeping; the job already exists either way.
       }

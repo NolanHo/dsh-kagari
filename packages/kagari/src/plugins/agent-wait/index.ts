@@ -22,18 +22,21 @@
 import type {
   AgentLike,
   CancellationSignal,
-  Disposer,
   KagariContext,
   SessionEventLike,
   SessionPersistenceHandleLike,
   SubagentEntry,
   ToolExecLike,
-  ToolsServiceLike,
 } from "../../types/dsh.ts";
 import { markChildChecked } from "../lib/child-progress.ts";
 import { resolveTimeoutMs } from "../lib/config.ts";
 import { formatShortDuration } from "../lib/duration.ts";
 import { errorMessage } from "../lib/errors.ts";
+import {
+  type AgentTeamsServiceLike,
+  type ExtendedToolsService,
+  requireService,
+} from "../lib/host-services.ts";
 import { withSessionRead } from "../lib/session-read.ts";
 import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.ts";
 import {
@@ -118,18 +121,7 @@ interface WaitAgentOutput {
   readonly results: readonly WaitResultEntry[];
 }
 
-interface TeamTasksQueryLike {
-  isEnabled?(caller: AgentLike): boolean;
-  listTasks?(caller: AgentLike): readonly {
-    readonly id?: string | number;
-    readonly ownerId?: string;
-    readonly status?: string;
-  }[];
-}
-
-type ExtendedToolsService = ToolsServiceLike & {
-  register(definition: Record<string, unknown>): Disposer;
-};
+type TeamTasksQueryLike = AgentTeamsServiceLike;
 
 /**
  * Validate and resolve the caller's wait window, refusing out-of-range values
@@ -658,8 +650,7 @@ export function apply(ctx: KagariContext): void {
     return { state: "awaiting" };
   }
 
-  const tools = ctx.tools as ExtendedToolsService | undefined;
-  if (tools === undefined) throw new Error("kagari-agent-wait: tools service is unavailable");
+  const tools: ExtendedToolsService = requireService(ctx.tools, name, "tools");
 
   tools.register({
     name: "wait_agent",

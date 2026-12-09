@@ -13,8 +13,16 @@
  * @module plugins/bash
  */
 
-import type { KagariContext, ToolExecLike } from "../../types/dsh.ts";
+import type { KagariContext } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
+import {
+  type JobRunOutcome,
+  type JobViewLike,
+  type RawCollectedStreamLike,
+  requireService,
+  type SandboxPolicyServiceLike,
+  type ShellProcessLike,
+} from "../lib/host-services.ts";
 import {
   type BashPluginConfig,
   buildInterpreterCommand,
@@ -27,7 +35,6 @@ import { collectScratch } from "./scratch-ledger.ts";
 import {
   type BashArgs,
   type BashForegroundResult,
-  type BashJobsServiceLike,
   type BashResult,
   bytes,
   type CollectedStream,
@@ -35,11 +42,7 @@ import {
   elapsed,
   executeViaShellout,
   FOREGROUND_BUDGET_MS,
-  type JobRunOutcome,
-  type JobStreamRead,
-  type JobViewLike,
   labelOf,
-  type ShellEnvServiceLike,
 } from "./shellout.ts";
 
 export { resolveInterpreter, type BashPluginConfig, type ScriptLanguage };
@@ -96,73 +99,6 @@ const FOREGROUND_PROPERTIES = {
   host: { type: "string" },
   path: { type: "string" },
 };
-
-interface ObservedStreamLike {
-  readFrom(from: number): JobStreamRead;
-}
-
-interface RawCollectedStreamLike {
-  readonly text?: string;
-  readonly truncated?: boolean;
-  readonly spillPath?: string;
-}
-
-interface ShellProcessResultLike {
-  readonly exitCode: number | null;
-  readonly signal: string | null;
-  readonly timedOut: boolean;
-  readonly aborted: boolean;
-  readonly timeoutMs: number;
-  readonly stdout?: RawCollectedStreamLike;
-  readonly stderr?: RawCollectedStreamLike;
-}
-
-interface ShellProcessLike {
-  readonly pid?: number;
-  readonly status?: string;
-  readonly exitCode: number | null;
-  readonly signal?: string | null;
-  readonly done: Promise<unknown>;
-  readonly observed: {
-    readonly stdout: ObservedStreamLike;
-    readonly stderr: ObservedStreamLike;
-  };
-  kill(): void;
-  result(): Promise<ShellProcessResultLike>;
-}
-
-interface ShellSpecLike {
-  readonly workdir: string;
-}
-
-interface HostShellServiceLike {
-  resolve(request: Record<string, unknown>): ShellSpecLike;
-  execute(spec: ShellSpecLike): Promise<ShellProcessLike>;
-}
-
-interface SandboxPolicyServiceLike {
-  resolve?(options: { readonly session?: unknown }): unknown;
-}
-
-interface BashToolRegistrarLike {
-  register(definition: {
-    readonly name: string;
-    readonly description: string;
-    readonly parameters: Record<string, unknown>;
-    readonly output: {
-      readonly schema: Record<string, unknown>;
-      readonly render: (
-        args: Record<string, unknown>,
-        value: BashResult,
-      ) => readonly { readonly type: "text"; readonly text: string }[];
-      readonly presentationMeta: (
-        args: Record<string, unknown>,
-        value: BashResult,
-      ) => Record<string, unknown>;
-    };
-    execute(args: BashArgs, exec: ToolExecLike): Promise<BashResult>;
-  }): unknown;
-}
 
 /**
  * The progress line shown for a running local job.
@@ -266,12 +202,9 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
     );
   }
 
-  const tools = ctx.tools as unknown as BashToolRegistrarLike;
-  const shell = ctx.shell as unknown as HostShellServiceLike;
-  const shellEnv = ctx.shellEnv as unknown as ShellEnvServiceLike;
-  const jobs = ctx.jobs as unknown as BashJobsServiceLike;
+  const tools = requireService(ctx.tools, name, "tools");
 
-  tools.register({
+  tools.register<BashArgs, BashResult>({
     name: "bash",
     description:
       // 中文：唯一的命令与脚本执行入口——覆盖本机命令、本机/远端 Python/Node 脚本与
@@ -405,6 +338,9 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
         return await executeViaShellout(ctx, args, exec, sessionCwd);
       }
 
+      const shell = requireService(ctx.shell, name, "shell");
+      const shellEnv = requireService(ctx.shellEnv, name, "shellEnv");
+      const jobs = requireService(ctx.jobs, name, "jobs");
       const workdir = resolveWorkdir(args.workdir, sessionCwd);
       const owner = exec.agent?.id;
       const controller = new AbortController();

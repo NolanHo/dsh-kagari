@@ -10,25 +10,11 @@
  * format untouched.
  */
 
-import type { Disposer, KagariContext } from "../../types/dsh.ts";
+import type { AgentLike, Disposer, KagariContext } from "../../types/dsh.ts";
 import { unwrapService } from "../lib/cordis-identity.ts";
+import type { AgentTeamsServiceLike, TeamTaskLike } from "../lib/host-services.ts";
 
-export interface TeamTaskLike {
-  readonly id?: unknown;
-  readonly status?: string;
-  readonly ownerName?: unknown;
-  readonly ownerId?: unknown;
-  readonly revision?: unknown;
-  readonly ready?: boolean;
-  readonly subject?: unknown;
-  readonly blockedBy?: readonly unknown[];
-  readonly writeScopes?: readonly unknown[];
-}
-
-interface AgentTeamsServiceLike {
-  isEnabled(agent: unknown): boolean;
-  listTasks(agent: unknown): readonly unknown[];
-}
+export type { TeamTaskLike };
 
 export interface SummarizeInput {
   readonly messages: readonly unknown[];
@@ -71,9 +57,12 @@ function activeTasks(ctx: Pick<KagariContext, "get">, agent: unknown): TeamTaskL
       typeof ctx.get === "function"
         ? (ctx.get("agentTeams") as AgentTeamsServiceLike | undefined)
         : undefined;
-    if (teams === undefined || agent === undefined) return [];
-    if (teams.isEnabled(agent) !== true) return [];
-    const tasks = teams.listTasks(agent);
+    if (teams === undefined || agent === undefined || agent === null || typeof agent !== "object") {
+      return [];
+    }
+    const target = agent as AgentLike;
+    if (teams.isEnabled?.(target) !== true) return [];
+    const tasks = teams.listTasks?.(target);
     if (!Array.isArray(tasks)) return [];
     return tasks.filter((task): task is TeamTaskLike => {
       if (task === null || typeof task !== "object") return false;

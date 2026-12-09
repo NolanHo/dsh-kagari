@@ -7,9 +7,38 @@ import { randomUUID } from "node:crypto";
 
 import type { KagariContext, ToolExecLike } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
+import {
+  type HostJobsServiceLike,
+  type HostShellEnvServiceLike,
+  type JobHandleLike,
+  type JobReadResultLike,
+  type JobRunOutcome,
+  type JobStartSpec,
+  type JobStreamChunk,
+  type JobStreamRead,
+  type JobViewLike,
+  requireService,
+  type ShelloutHostsServiceLike,
+  type ShelloutStreamPart,
+  type StreamName,
+} from "../lib/host-services.ts";
+import { abortableSleep, formatBytes } from "../lib/runtime-utils.ts";
 import { BoundedStreamBuffer } from "../lib/stream-buffer.ts";
 import { type ScriptLanguage, withShebang } from "./interpreters.ts";
 import { readLocalScript, resolveWorkdir } from "./scratch.ts";
+
+export type {
+  HostJobsServiceLike as BashJobsServiceLike,
+  HostShellEnvServiceLike as ShellEnvServiceLike,
+  JobHandleLike,
+  JobReadResultLike,
+  JobRunOutcome,
+  JobStartSpec,
+  JobStreamChunk,
+  JobStreamRead,
+  JobViewLike,
+  ShelloutHostsServiceLike,
+};
 
 /** Fixed foreground budget. Deliberately not configurable per call. */
 export const FOREGROUND_BUDGET_MS = 60_000;
@@ -69,112 +98,6 @@ export interface BashForegroundResult {
 
 export type BashResult = BashBackgroundResult | BashPromotedResult | BashForegroundResult;
 
-export interface JobStreamChunk {
-  readonly text?: string;
-  readonly channel?: string;
-}
-
-export interface JobStreamRead {
-  readonly text: string;
-  readonly nextOffset: number;
-  readonly lossy: boolean;
-}
-
-export interface JobRunOutcome {
-  readonly status: "completed" | "killed" | "failed";
-  readonly detail: string;
-}
-
-export interface JobHandleLike {
-  readonly id: string;
-  updateProgress(line: string): void;
-}
-
-export interface JobViewLike {
-  readonly status: string;
-  readonly detail?: string;
-}
-
-export interface JobReadResultLike {
-  readonly chunks?: readonly (string | JobStreamChunk)[];
-}
-
-export interface JobStartSpec {
-  readonly kind: string;
-  readonly label: string;
-  readonly owner?: string;
-  readonly toolCall?: { readonly callId?: string; readonly rootCallId?: unknown };
-  readonly output: readonly {
-    readonly channel: string;
-    readonly read: (from: number) => JobStreamRead;
-  }[];
-  readonly run: (job: JobHandleLike) => {
-    readonly cancel: () => void;
-    readonly done: Promise<JobRunOutcome>;
-  };
-}
-
-export interface BashJobsServiceLike {
-  start(spec: JobStartSpec): string;
-  wait(
-    jobId: string,
-    timeoutMs: number,
-    owner: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<JobViewLike>;
-  read(jobId: string, owner: string | undefined): JobReadResultLike;
-  kill?(jobId: string, owner: string | undefined, reason?: string): unknown;
-  remove(jobId: string, owner: string | undefined): void;
-}
-
-export interface ShellEnvServiceLike {
-  collect(exec: ToolExecLike): Record<string, string | undefined>;
-}
-
-type StreamName = "stdout" | "stderr";
-
-interface ShelloutStreamPart {
-  readonly stream?: StreamName;
-  readonly dataBase64?: string;
-  readonly nextOffset: number;
-  readonly settled?: boolean;
-  readonly timedOut?: boolean;
-  readonly signal?: string | null;
-  readonly exitCode?: number | null;
-}
-
-interface ShelloutWatchEvent extends ShelloutStreamPart {
-  readonly stream: StreamName;
-}
-
-export interface ShelloutHostsServiceLike {
-  readonly maxTimeoutMs?: number;
-  entryFor?(host: string): { readonly cwd?: string } | undefined;
-  startOn(
-    host: string,
-    payload: Record<string, unknown>,
-    options: { readonly owner?: string; readonly jobRef: string },
-  ): Promise<unknown>;
-  startLocal?(
-    payload: Record<string, unknown>,
-    options: { readonly owner?: string; readonly jobRef: string },
-  ): Promise<unknown>;
-  watchRun?(options: {
-    readonly runId: string;
-    readonly streams: readonly StreamName[];
-    readonly offsets: Record<StreamName, number>;
-    readonly maxWaitMs: number;
-    readonly signal?: AbortSignal;
-  }): AsyncIterable<ShelloutWatchEvent>;
-  readRun(options: {
-    readonly runId: string;
-    readonly stream: StreamName;
-    readonly offset: number;
-    readonly maxMs: number;
-  }): Promise<ShelloutStreamPart>;
-  killRun?(runId: string): Promise<unknown> | unknown;
-}
-
 export interface ShelloutRunController {
   readonly runId: string;
   readonly host?: string;
@@ -190,23 +113,6 @@ export interface ShelloutRunController {
   cancel(): void;
   hasStarted(): boolean;
   getFinalFacts(): ShelloutStreamPart | undefined;
-}
-
-/** Abort-aware sleep that cleans up both timer and abort listener immediately on wake/abort. */
-function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 /**
@@ -267,14 +173,14 @@ export async function prepareShelloutRun(
       ? hosts.maxTimeoutMs
       : DEFAULT_SUP_TIMEOUT_MS;
 
-  const shellEnv = ctx.shellEnv as unknown as ShellEnvServiceLike;
+  const shellEnv = ctx.shellEnv;
   const requestPayload: Record<string, unknown> = {
     runId,
     ...(supCommand === undefined ? {} : { command: supCommand }),
     ...(supScript === undefined ? {} : { script: supScript }),
     ...(args.args === undefined ? {} : { args: args.args }),
     ...(cwd === undefined ? {} : { cwd }),
-    ...(host === undefined ? { env: shellEnv.collect(exec) } : {}),
+    ...(host === undefined && shellEnv !== undefined ? { env: shellEnv.collect(exec) } : {}),
     timeoutMs,
     ...(tmux ? { tmux: true } : {}),
   };
@@ -400,8 +306,8 @@ export async function prepareShelloutRun(
             for (const [streamName, part] of entries) {
               if (part === undefined) continue;
               streams[streamName].append(decodeChunk(streamName, part));
-              offsets[streamName] = part.nextOffset;
-              if (part.settled) {
+              offsets[streamName] = part.nextOffset ?? offsets[streamName];
+              if (part.settled === true) {
                 settled.add(streamName);
                 finalFacts ??= part;
               }
@@ -442,9 +348,7 @@ export async function prepareShelloutRun(
 
 /** Human byte size for the progress line. */
 export function bytes(value: number): string {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  return formatBytes(value);
 }
 
 /** Elapsed time as `2m14s` / `41s`. */
@@ -537,8 +441,8 @@ export async function executeViaShellout(
       ? hosts.maxTimeoutMs
       : DEFAULT_SUP_TIMEOUT_MS;
 
-  const shellEnv = ctx.shellEnv as unknown as ShellEnvServiceLike;
-  const jobs = ctx.jobs as unknown as BashJobsServiceLike;
+  const shellEnv = ctx.shellEnv;
+  const jobs = requireService(ctx.jobs, "kagari-bash", "jobs");
 
   const requestPayload: Record<string, unknown> = {
     runId,
@@ -546,7 +450,7 @@ export async function executeViaShellout(
     ...(supScript === undefined ? {} : { script: supScript }),
     ...(args.args === undefined ? {} : { args: args.args }),
     ...(cwd === undefined ? {} : { cwd }),
-    ...(host === undefined ? { env: shellEnv.collect(exec) } : {}),
+    ...(host === undefined && shellEnv !== undefined ? { env: shellEnv.collect(exec) } : {}),
     timeoutMs,
     ...(tmux ? { tmux: true } : {}),
   };
@@ -670,8 +574,8 @@ export async function executeViaShellout(
               for (const [streamName, part] of entries) {
                 if (part === undefined) continue;
                 streams[streamName].append(decodeChunk(streamName, part));
-                offsets[streamName] = part.nextOffset;
-                if (part.settled) {
+                offsets[streamName] = part.nextOffset ?? offsets[streamName];
+                if (part.settled === true) {
                   settled.add(streamName);
                   finalFacts ??= part;
                 }

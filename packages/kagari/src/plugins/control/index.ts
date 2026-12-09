@@ -12,13 +12,11 @@
 
 import type {
   ContentBlockLike,
-  Disposer,
   KagariContext,
   SessionEventLike,
   SubagentEntry,
   ToolExecLike,
   ToolResultLike,
-  ToolsServiceLike,
 } from "../../types/dsh.ts";
 import { foldActivity, rowActivity, usageBrief } from "../lib/activity.ts";
 import { briefAudit, getBrief, type BriefAudit } from "../lib/brief.ts";
@@ -31,6 +29,7 @@ import {
 import { scopeKeyOf } from "../lib/cordis-identity.ts";
 import { formatDuration } from "../lib/duration.ts";
 import { errorMessage } from "../lib/errors.ts";
+import { type ExtendedToolsService, requireService } from "../lib/host-services.ts";
 import { isMnemonAgentId } from "../lib/mnemon.ts";
 import { extractChildName } from "../lib/name.ts";
 import { readSessionLog } from "../lib/session-read.ts";
@@ -96,10 +95,6 @@ type ListAgentsOutput = readonly RosterEntry[] | InspectionResult;
 interface SendMessageOutput {
   readonly messageId: string;
 }
-
-type ExtendedToolsService = ToolsServiceLike & {
-  register(definition: Record<string, unknown>): Disposer;
-};
 
 function isExternal(entry: SubagentEntry): boolean {
   return entry.mode === "external" || entry.source === "external";
@@ -426,8 +421,7 @@ export function apply(ctx: KagariContext): void {
   attachChildProgress(ctx);
   const briefScope = scopeKeyOf(ctx);
 
-  const tools = ctx.tools as ExtendedToolsService | undefined;
-  if (tools === undefined) throw new Error("kagari-control: tools service is unavailable");
+  const tools: ExtendedToolsService = requireService(ctx.tools, name, "tools");
 
   tools.register(
     withAdjacentMarker({

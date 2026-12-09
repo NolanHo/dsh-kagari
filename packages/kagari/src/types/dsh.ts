@@ -198,36 +198,201 @@ export interface SessionTitleServiceLike {
 export interface JobRecordLike {
   readonly id: string;
   readonly kind?: string;
+  readonly label?: string;
   readonly status?: string;
   readonly owner?: string;
   readonly detail?: string;
   readonly held?: boolean;
   readonly exitCode?: number | null;
   readonly startedAt?: number;
+  readonly finishedAt?: number;
   readonly settledAt?: number;
+  readonly outputLimitBytes?: number;
+  readonly output?: {
+    readonly total?: number;
+    readonly spillPaths?: readonly string[];
+  };
   readonly [key: string]: unknown;
 }
 
 export interface JobEventLike {
   readonly type: string;
   readonly id?: string;
+  readonly cause?: string;
+  readonly awaited?: boolean;
   readonly job?: JobRecordLike;
   readonly chunk?: string;
   readonly [key: string]: unknown;
 }
 
-export interface JobsServiceLike {
-  start?(spec: Record<string, unknown>): Promise<string> | string;
-  get?(id: string, owner?: string): JobRecordLike | undefined;
-  list?(owner?: string): readonly JobRecordLike[];
-  kill?(id: string, owner?: string): Promise<unknown> | unknown;
-  read?(id: string, options?: Record<string, unknown>): Promise<unknown> | unknown;
-  wait?(id: string, options?: Record<string, unknown>): Promise<unknown> | unknown;
-  attachController?(id: string, controller: Record<string, unknown>): Disposer;
+export interface JobStreamChunk {
+  readonly text?: string;
+  readonly channel?: string;
+}
+
+export interface JobStreamRead {
+  readonly text: string;
+  readonly nextOffset: number;
+  readonly lossy: boolean;
+}
+
+export interface JobRunOutcome {
+  readonly status: "completed" | "killed" | "failed";
+  readonly detail: string;
+}
+
+export interface JobHandleLike {
+  readonly id: string;
+  updateProgress(line: string): void;
+}
+
+export interface JobViewLike {
+  readonly status: string;
+  readonly detail?: string;
+}
+
+export interface JobReadResultLike {
+  readonly chunks?: readonly (string | JobStreamChunk)[];
+  readonly lossy?: boolean;
+  readonly result?: string;
+  readonly job?: JobRecordLike;
+}
+
+export interface JobRingChunk {
+  readonly at?: number;
+  readonly text?: string;
+  readonly channel?: string;
+}
+
+export interface JobRingReadResult {
+  readonly chunks?: readonly JobRingChunk[];
+  readonly next: number;
+  readonly lossy?: boolean;
+}
+
+export interface JobStartSpec {
+  readonly kind: string;
+  readonly label: string;
+  readonly owner?: string;
+  readonly held?: boolean;
+  readonly toolCall?: { readonly callId?: string; readonly rootCallId?: unknown };
+  readonly output: readonly {
+    readonly channel: string;
+    readonly read: (from: number) => JobStreamRead;
+  }[];
+  readonly run: (job: JobHandleLike) => {
+    readonly start?: () => Promise<JobRunOutcome>;
+    readonly cancel: (reason?: string) => void;
+    readonly done: Promise<JobRunOutcome>;
+  };
+}
+
+export interface HostJobsServiceLike {
+  readonly supportsHeldJobs?: boolean;
+  start(spec: JobStartSpec): string;
+  get(id: string, owner?: string): JobRecordLike | undefined;
+  list(owner?: string): readonly JobRecordLike[];
+  kill(id: string, owner?: string, reason?: unknown): unknown;
+  read(id: string, owner?: string): JobReadResultLike;
+  readAt?(id: string, from: number, owner?: string): JobRingReadResult;
+  wait(id: string, timeoutMs: number, owner?: string, signal?: AbortSignal): Promise<JobViewLike>;
+  remove(id: string, owner?: string): void;
+  release?(id: string, owner?: string): void;
+  attachController?(id: string, controller?: Record<string, unknown>): Disposer | undefined;
   events?: {
-    subscribe(options: Record<string, unknown>, listener: (event: JobEventLike) => void): Disposer;
+    subscribe(
+      options: { readonly owners: string } & Record<string, unknown>,
+      listener: (event: JobEventLike) => void,
+    ): Disposer;
   };
   [key: string]: unknown;
+}
+
+export type JobsServiceLike = HostJobsServiceLike;
+
+export interface ObservedStreamLike {
+  readFrom(from: number): JobStreamRead;
+}
+
+export interface RawCollectedStreamLike {
+  readonly text?: string;
+  readonly truncated?: boolean;
+  readonly spillPath?: string;
+}
+
+export interface ShellProcessResultLike {
+  readonly exitCode: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+  readonly aborted: boolean;
+  readonly timeoutMs: number;
+  readonly stdout?: RawCollectedStreamLike;
+  readonly stderr?: RawCollectedStreamLike;
+}
+
+export interface ShellProcessLike {
+  readonly pid?: number;
+  readonly status?: string;
+  readonly exitCode: number | null;
+  readonly signal?: string | null;
+  readonly done: Promise<unknown>;
+  readonly observed: {
+    readonly stdout: ObservedStreamLike;
+    readonly stderr: ObservedStreamLike;
+  };
+  kill(): void;
+  result(): Promise<ShellProcessResultLike>;
+}
+
+export interface ShellSpecLike {
+  readonly workdir: string;
+  readonly [key: string]: unknown;
+}
+
+export interface HostShellServiceLike {
+  resolve(request: Record<string, unknown>): ShellSpecLike;
+  execute(spec: ShellSpecLike | Record<string, unknown>): Promise<ShellProcessLike>;
+}
+
+export interface HostShellEnvServiceLike {
+  collect(exec: ToolExecLike): Record<string, string | undefined>;
+  resolve?(...args: unknown[]): Record<string, string | undefined>;
+}
+
+export interface SubprocessStreamReader {
+  readFrom(from: number): JobStreamRead;
+}
+
+export interface SubprocessHandleLike {
+  readonly stdin?: {
+    write(data: string): unknown;
+    end(): unknown;
+  };
+  readonly collected: {
+    readonly stdout: SubprocessStreamReader;
+    readonly stderr: SubprocessStreamReader;
+  };
+  readonly done?: Promise<{ readonly exitCode: number | null }>;
+  terminate(): void;
+}
+
+export interface HostSubprocessServiceLike {
+  spawn(options: Record<string, unknown>): SubprocessHandleLike;
+}
+
+export interface AdmissionVerdictLike {
+  readonly policy?: string;
+  readonly id?: string;
+  readonly reason?: string;
+}
+
+export interface AdmissionServiceLike {
+  judge?(
+    command: string,
+    options?: { readonly remoteHost?: boolean },
+  ): AdmissionVerdictLike | undefined;
+  readonly rules?: readonly unknown[];
+  readonly [key: string]: unknown;
 }
 
 export interface ToolExecLike {
@@ -235,6 +400,7 @@ export interface ToolExecLike {
   readonly session?: SessionLike;
   readonly name?: string;
   readonly callId?: string;
+  readonly rootCallId?: unknown;
   readonly arguments?: Record<string, unknown>;
   readonly signal?: AbortSignal;
   readonly reportProgress?: (progress: unknown) => void;
@@ -244,21 +410,50 @@ export interface ToolExecLike {
 export interface ToolResultLike {
   readonly content?: readonly ContentBlockLike[];
   readonly value?: unknown;
+  readonly meta?: Record<string, unknown>;
   readonly isError?: boolean;
   readonly [key: string]: unknown;
 }
 
-export interface ToolDefinitionLike {
+export type ToolWhenContextLike = {
+  readonly agent?: AgentLike;
+  readonly [key: string]: unknown;
+};
+
+export interface ToolRegisterOptionsLike {
+  readonly when?: (context: ToolWhenContextLike) => boolean | Promise<boolean>;
+  readonly [key: string]: unknown;
+}
+
+export interface ToolDefinitionLike<TArgs = Record<string, unknown>, TValue = unknown> {
   readonly name: string;
   readonly description?: string;
   readonly parameters?: Record<string, unknown>;
-  readonly output?: { readonly schema?: Record<string, unknown> };
-  readonly when?: (context: unknown) => boolean;
-  execute(args: Record<string, unknown>, exec: ToolExecLike): Promise<unknown> | unknown;
+  readonly output?: {
+    readonly schema?: Record<string, unknown>;
+    readonly render?: (
+      args: TArgs,
+      value: TValue,
+    ) => readonly { readonly type: string; readonly text?: string }[];
+    readonly presentationMeta?: (args: TArgs, value: TValue) => Record<string, unknown>;
+  };
+  readonly finalizeContent?: (
+    exec: ToolExecLike,
+    result: ToolResultLike,
+  ) => readonly { readonly type: string; readonly text?: string }[] | undefined;
+  readonly presentCall?: (args: TArgs) => object | undefined;
+  readonly presentResult?: (args: TArgs, result: ToolResultLike) => object | undefined;
+  readonly isConcurrencySafe?: () => boolean;
+  readonly when?: (context: ToolWhenContextLike) => boolean | Promise<boolean>;
+  execute(args: TArgs, exec: ToolExecLike): Promise<TValue> | TValue;
 }
 
 export interface ToolsServiceLike {
-  register(definition: ToolDefinitionLike, options?: Record<string, unknown>): Disposer;
+  readonly supportsHeldDecision?: boolean;
+  register<TArgs = Record<string, unknown>, TValue = unknown>(
+    definition: ToolDefinitionLike<TArgs, TValue>,
+    options?: ToolRegisterOptionsLike,
+  ): Disposer;
   getAll?(): readonly ToolDefinitionLike[];
   definitions?(): readonly ToolDefinitionLike[];
   restrict?(...args: unknown[]): Disposer | undefined;
@@ -299,17 +494,14 @@ export interface KagariContext {
     [key: string]: unknown;
   };
   readonly fs?: Record<string, unknown>;
-  readonly shell?: Record<string, unknown>;
-  readonly shellEnv?: { resolve?(...args: unknown[]): Record<string, string | undefined> };
+  readonly shell?: HostShellServiceLike;
+  readonly shellEnv?: HostShellEnvServiceLike;
+  readonly subprocess?: HostSubprocessServiceLike;
   readonly web?: Record<string, unknown>;
   readonly agentPresets?: {
-    register(definition: Record<string, unknown>): Promise<Disposer> | Disposer;
+    register(definition: object): Promise<Disposer> | Disposer;
   };
-  readonly kagariAdmission?: {
-    judge(input: Record<string, unknown>): unknown;
-    readonly rules?: readonly unknown[];
-    [key: string]: unknown;
-  };
+  readonly kagariAdmission?: AdmissionServiceLike;
   readonly logger?: KagariLoggerLike;
   get?(name: string): unknown;
   set?(name: string, value: unknown): void;

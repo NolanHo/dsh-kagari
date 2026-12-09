@@ -22,15 +22,19 @@
  * @module plugins/interactive
  */
 
-import type {
-  AgentLike,
-  Disposer,
-  KagariContext,
-  ToolExecLike,
-  ToolResultLike,
-} from "../../types/dsh.ts";
+import type { AgentLike, KagariContext, ToolExecLike } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
+import {
+  type JobRunOutcome,
+  requireService,
+  type ShelloutHostsServiceLike,
+  type ShelloutStreamPart,
+  type ShelloutWatchEvent,
+  type StreamName,
+  type SubprocessHandleLike,
+} from "../lib/host-services.ts";
 import { forgetRun, hasRunForOwner, rememberRun, runOf } from "../lib/pty-runs.ts";
+import { abortableSleep } from "../lib/runtime-utils.ts";
 import { resolvePromptTier } from "../lib/tier.ts";
 import { isToolActivated } from "../lib/tool-gate-state.ts";
 
@@ -47,131 +51,11 @@ const DEFAULT_SUP_TIMEOUT_MS = 600_000;
 /** `bash -lc` is the same shell a `bash` call gets, so quoting behaves alike. */
 const SHELL = "/bin/bash";
 
-type StreamName = "stdout" | "stderr";
-
 interface RunStreamCacheEntry {
   readonly text: string;
   readonly byteOffset: number;
   readonly baseCharOffset: number;
   readonly decoder: TextDecoder;
-}
-
-interface ShelloutStreamPart {
-  readonly dataBase64?: string;
-  readonly nextOffset?: number;
-  readonly settled?: boolean;
-  readonly signal?: string | null;
-  readonly exitCode?: number | null;
-}
-
-interface ShelloutWatchEvent extends ShelloutStreamPart {
-  readonly stream: StreamName;
-  readonly nextOffset: number;
-}
-
-interface ShelloutRunSummary {
-  readonly id: string;
-  readonly state: string;
-  readonly exitCode?: number | null;
-}
-
-interface ShelloutHostsServiceLike {
-  readonly maxTimeoutMs?: number;
-  isConnected?(): boolean;
-  startLocal(
-    request: Record<string, unknown>,
-    options: { readonly owner: string },
-  ): Promise<{ readonly runId: string }>;
-  startOn(
-    host: string,
-    request: Record<string, unknown>,
-    options: { readonly owner: string },
-  ): Promise<{ readonly runId: string }>;
-  resizeRun?(options: {
-    readonly runId: string;
-    readonly cols: number;
-    readonly rows: number;
-  }): Promise<unknown>;
-  readRun(options: {
-    readonly runId: string;
-    readonly stream: StreamName;
-    readonly offset: number;
-    readonly maxMs: number;
-  }): Promise<ShelloutStreamPart>;
-  watchRun?(options: {
-    readonly runId: string;
-    readonly streams: readonly StreamName[];
-    readonly offsets: Record<StreamName, number>;
-    readonly maxWaitMs: number;
-    readonly signal?: AbortSignal;
-  }): AsyncIterable<ShelloutWatchEvent>;
-  listRuns(options: { readonly state: string }): Promise<readonly ShelloutRunSummary[]>;
-  writeRun(options: { readonly runId: string; readonly dataBase64: string }): Promise<number>;
-  killRun(runId: string): Promise<unknown> | unknown;
-}
-
-interface SubprocessStreamReader {
-  readFrom(from: number): {
-    readonly text: string;
-    readonly nextOffset: number;
-    readonly lossy: boolean;
-  };
-}
-
-interface SubprocessHandleLike {
-  readonly stdin?: {
-    write(data: string): unknown;
-    end(): unknown;
-  };
-  readonly collected: {
-    readonly stdout: SubprocessStreamReader;
-    readonly stderr: SubprocessStreamReader;
-  };
-  readonly done?: Promise<{ readonly exitCode: number | null }>;
-  terminate(): void;
-}
-
-interface HostSubprocessServiceLike {
-  spawn(options: Record<string, unknown>): SubprocessHandleLike;
-}
-
-interface JobRunOutcome {
-  readonly status: "completed" | "killed" | "failed";
-  readonly detail: string;
-}
-
-interface HostJobsServiceLike {
-  start(spec: {
-    readonly kind: string;
-    readonly label: string;
-    readonly owner: string;
-    readonly toolCall: { readonly callId?: string; readonly rootCallId?: unknown };
-    readonly output: readonly {
-      readonly channel: string;
-      readonly read: (from: number) => {
-        readonly text: string;
-        readonly nextOffset: number;
-        readonly lossy: boolean;
-      };
-    }[];
-    readonly run: (job: { readonly id: string }) => {
-      readonly cancel: () => void;
-      readonly done: Promise<JobRunOutcome>;
-    };
-  }): string;
-  events?: {
-    subscribe(
-      options: { readonly owners: string },
-      listener: (event: { readonly type: string; readonly job?: { readonly id?: string } }) => void,
-    ): Disposer;
-  };
-}
-
-interface AdmissionServiceLike {
-  judge?(
-    command: string,
-    options?: { readonly remoteHost?: boolean },
-  ): { readonly policy?: string; readonly reason?: string } | undefined;
 }
 
 interface JobSpawnValue {
@@ -186,45 +70,6 @@ interface JobInputValue {
   readonly jobId: string;
   readonly written: number;
   readonly closed: boolean;
-}
-
-interface InteractiveToolRegistrarLike {
-  register<TArgs extends Record<string, unknown>, TValue>(
-    definition: {
-      readonly name: string;
-      readonly description: string;
-      readonly parameters: Record<string, unknown>;
-      readonly output: {
-        readonly schema: Record<string, unknown>;
-        readonly render: (
-          args: TArgs,
-          value: TValue,
-        ) => readonly { readonly type: "text"; readonly text: string }[];
-        readonly presentationMeta: (args: TArgs, value: TValue) => Record<string, unknown>;
-      };
-      presentCall(args: TArgs): Record<string, unknown>;
-      presentResult(args: TArgs, result: ToolResultLike): Record<string, unknown>;
-      execute(args: TArgs, exec: ToolExecLike): Promise<TValue>;
-    },
-    options?: { readonly when?: (context: { readonly agent?: AgentLike }) => boolean },
-  ): unknown;
-}
-
-/** Abort-aware `.unref()`'d sleep that always cleans up both timer and abort listener. */
-function abortableSleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  if (signal?.aborted) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const onAbort = (): void => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 /** Control-only input (e.g. Ctrl-C `\u0003`, Ctrl-D `\u0004`) should not get `\n` appended. */
@@ -251,7 +96,7 @@ function assertAdmissible(
   command: string,
   options?: { readonly remoteHost?: boolean },
 ): void {
-  const admission = ctx.kagariAdmission as unknown as AdmissionServiceLike | undefined;
+  const admission = ctx.kagariAdmission;
   if (admission === undefined || typeof admission.judge !== "function") return;
   const verdict = admission.judge(command, options);
   if (verdict === undefined || verdict.policy !== "forbidden") return;
@@ -336,10 +181,14 @@ async function spawnOnRun(
     timeoutMs,
     pty: true,
   };
-  const started =
+  const started = (
     host === undefined
-      ? await hosts.startLocal(startRequest, { owner: exec.agent.id })
-      : await hosts.startOn(host, startRequest, { owner: exec.agent.id });
+      ? await hosts.startLocal?.(startRequest, { owner: exec.agent.id })
+      : await hosts.startOn(host, startRequest, { owner: exec.agent.id })
+  ) as { readonly runId: string } | undefined;
+  if (started === undefined || typeof started.runId !== "string") {
+    throw new Error("job_spawn: shellout host service failed to return a run id");
+  }
   const runId = started.runId;
 
   if (
@@ -354,7 +203,7 @@ async function spawnOnRun(
       .catch(() => undefined);
   }
 
-  const jobs = ctx.jobs as unknown as HostJobsServiceLike;
+  const jobs = requireService(ctx.jobs, name, "jobs");
   let registeredJobId: string | undefined;
   const watchAbort = new AbortController();
   const jobId = jobs.start({
@@ -381,7 +230,7 @@ async function spawnOnRun(
           runCache.delete(`${runId}:stdout`);
           runCache.delete(`${runId}:stderr`);
           try {
-            void Promise.resolve(hosts.killRun(runId)).catch(() => undefined);
+            void Promise.resolve(hosts.killRun?.(runId)).catch(() => undefined);
           } catch {
             // Best-effort kill during cancellation.
           }
@@ -512,7 +361,7 @@ async function waitForRun(
       refreshRun(runCache, hosts, runId, "stdout"),
       refreshRun(runCache, hosts, runId, "stderr"),
     ]);
-    const rows = await hosts.listRuns({ state: "all" });
+    const rows = (await hosts.listRuns?.({ state: "all" })) ?? [];
     const row = rows.find((candidate) => candidate.id === runId);
     if (row === undefined || (row.state !== "running" && row.state !== "starting")) {
       return {
@@ -537,9 +386,8 @@ export function apply(ctx: KagariContext): void {
   /** Agents that have spawned or seen an interactive PTY job (monotonic for KV-Cache stability). */
   const interactiveAgents = new Set<string>();
 
-  const jobs = ctx.jobs as unknown as HostJobsServiceLike;
-  const subprocess = ctx.subprocess as unknown as HostSubprocessServiceLike;
-  const tools = ctx.tools as unknown as InteractiveToolRegistrarLike;
+  const jobs = requireService(ctx.jobs, name, "jobs");
+  const tools = requireService(ctx.tools, name, "tools");
 
   if (typeof ctx.on === "function") {
     ctx.effect?.(() => {
@@ -768,7 +616,7 @@ export function apply(ctx: KagariContext): void {
             },
           ],
           run: (job) => {
-            const handle = subprocess.spawn({
+            const handle = requireService(ctx.subprocess, name, "subprocess").spawn({
               argv: [SHELL, "-lc", command],
               cwd,
               env: process.env,
@@ -884,6 +732,11 @@ export function apply(ctx: KagariContext): void {
             const close = args.close === true || String(args.close) === "true";
             const payload = close ? `${withEnter}\u0004` : withEnter;
             const dataBase64 = Buffer.from(payload, "utf8").toString("base64");
+            if (typeof hosts.writeRun !== "function") {
+              throw new Error(
+                `job_input: shellout host service does not support writing to ${jobId}`,
+              );
+            }
             const written = await hosts.writeRun({ runId: runRecord.runId, dataBase64 });
             return { jobId, written, closed: close };
           }
