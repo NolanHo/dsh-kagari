@@ -269,9 +269,10 @@ export function createSettlementCoordinator(
       );
     }
 
-    if (typeof jobs.events?.subscribe === "function") {
+    const jobEvents = jobs.events;
+    if (typeof jobEvents?.subscribe === "function") {
       const subscribe = (): Disposer =>
-        jobs.events!.subscribe({ owners: "scope" }, (event) => {
+        jobEvents.subscribe({ owners: "scope" }, (event) => {
           const jobId = event.job?.id;
           if (event.type === "removed") {
             if (jobId !== undefined) {

@@ -355,7 +355,8 @@ function buildBaseProjection(
   };
 
   for (let index = 0; index < endIndex; index += 1) {
-    const entry = entries[index]!;
+    const entry = entries[index];
+    if (entry === undefined) continue;
     const { event } = entry;
     if (entry.type === "transient") {
       applyLiveEntry(live, event, currentTurn);
@@ -547,7 +548,7 @@ export function createIncrementalRecallProjector(
     project(entries: readonly RecallEntryLike[]): readonly RecallTurn[] {
       // Find the contiguous tail of transient streaming entries in O(tail).
       let prefixLen = entries.length;
-      while (prefixLen > 0 && entries[prefixLen - 1]!.type === "transient") {
+      while (prefixLen > 0 && entries[prefixLen - 1]?.type === "transient") {
         prefixLen -= 1;
       }
 
@@ -564,7 +565,7 @@ export function createIncrementalRecallProjector(
         firstSeq === cachedFirstSeq &&
         lastPrefixSeq === cachedLastPrefixSeq;
 
-      if (!prefixUnchanged) {
+      if (!prefixUnchanged || cachedBase === undefined) {
         cachedBase = buildBaseProjection(entries, prefixLen, options);
         cachedPrefixLen = prefixLen;
         cachedFirstEntry = firstEntry;
@@ -577,7 +578,7 @@ export function createIncrementalRecallProjector(
         recomputes += 1;
       }
 
-      const base = cachedBase!;
+      const base = cachedBase;
       if (entries.length === prefixLen) {
         cachedTotalLen = prefixLen;
         cachedLastEntry = lastPrefixEntry;
@@ -594,12 +595,14 @@ export function createIncrementalRecallProjector(
       if (monotonicAppend) {
         if (entries.length === cachedTotalLen) return cachedResult;
         for (let index = cachedTotalLen; index < entries.length; index += 1) {
-          applyLiveEntry(cachedLive, entries[index]!.event, base.currentTurn);
+          const entry = entries[index];
+          if (entry !== undefined) applyLiveEntry(cachedLive, entry.event, base.currentTurn);
         }
       } else {
         cachedLive = cloneLiveAttempts(base.liveAttempts);
         for (let index = prefixLen; index < entries.length; index += 1) {
-          applyLiveEntry(cachedLive, entries[index]!.event, base.currentTurn);
+          const entry = entries[index];
+          if (entry !== undefined) applyLiveEntry(cachedLive, entry.event, base.currentTurn);
         }
       }
 

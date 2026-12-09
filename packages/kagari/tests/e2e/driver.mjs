@@ -350,7 +350,7 @@ export function childrenOf(homeDir, parentSession) {
  */
 export async function createSession(page, { workspaceId, preset = "kagari" }) {
   return page.evaluate(
-    async ({ workspaceId, preset }) => {
+    async ({ workspaceId: targetWorkspaceId, preset: agentPreset }) => {
       const response = await fetch("/api/session/create", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -358,7 +358,7 @@ export async function createSession(page, { workspaceId, preset = "kagari" }) {
           type: "client-request",
           rpcId: crypto.randomUUID(),
           method: "session/create",
-          payload: { args: { request: { workspaceId, agentPreset: preset } } },
+          payload: { args: { request: { workspaceId: targetWorkspaceId, agentPreset } } },
         }),
       });
       const body = await response.json().catch(() => null);
@@ -371,7 +371,7 @@ export async function createSession(page, { workspaceId, preset = "kagari" }) {
 /** Enter one user message into a session and report the receipt. */
 export async function promptRpc(page, { sessionId, text }) {
   return page.evaluate(
-    async ({ sessionId, text }) => {
+    async ({ sessionId: targetSessionId, text: promptText }) => {
       const response = await fetch("/api/session/prompt", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -383,9 +383,9 @@ export async function promptRpc(page, { sessionId, text }) {
             args: {
               request: {
                 requestId: crypto.randomUUID(),
-                sessionId,
+                sessionId: targetSessionId,
                 mode: "queue",
-                content: [{ type: "text", text }],
+                content: [{ type: "text", text: promptText }],
               },
             },
           },

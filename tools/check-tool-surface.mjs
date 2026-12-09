@@ -129,10 +129,10 @@ function diff(captured, expected) {
   const names = (list) => list.map((entry) => entry.name);
   const capturedNames = names(captured);
   const expectedNames = names(expected);
-  for (const name of expectedNames.filter((name) => !capturedNames.includes(name))) {
+  for (const name of expectedNames.filter((candidate) => !capturedNames.includes(candidate))) {
     problems.push(`removed tool: ${name}`);
   }
-  for (const name of capturedNames.filter((name) => !expectedNames.includes(name))) {
+  for (const name of capturedNames.filter((candidate) => !expectedNames.includes(candidate))) {
     problems.push(`added tool: ${name}`);
   }
   for (const name of capturedNames.filter((candidate) => expectedNames.includes(candidate))) {

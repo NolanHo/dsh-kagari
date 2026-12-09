@@ -148,7 +148,7 @@ export function mapArxivEntry(entry: ArxivEntry): WebSearchSource | undefined {
     url: `https://arxiv.org/abs/${arxivId}`,
     title,
     snippet: normalizeText(entry.summary).slice(0, ACADEMIC_SUMMARY_LENGTH),
-    ...(entry.published != null && entry.published.length > 0
+    ...(entry.published !== null && entry.published !== undefined && entry.published.length > 0
       ? { publishedAt: entry.published }
       : {}),
   };
@@ -169,7 +169,9 @@ export function mapS2Paper(paper: S2Paper): WebSearchSource | undefined {
     url,
     title,
     snippet: (paper.abstract ?? "").slice(0, ACADEMIC_SUMMARY_LENGTH),
-    ...(paper.publicationDate != null && paper.publicationDate.length > 0
+    ...(paper.publicationDate !== null &&
+    paper.publicationDate !== undefined &&
+    paper.publicationDate.length > 0
       ? { publishedAt: paper.publicationDate }
       : {}),
   };

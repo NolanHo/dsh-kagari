@@ -1,13 +1,14 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts, stagedAttachmentPath } from "../attachments.ts";
 import { AgentPortError } from "../error.ts";
 import { EventQueue } from "../event-queue.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
+import { executableExists, isObject, readPermission, readString, readTimeout } from "./shared.ts";
 import type {
   ExternalAdapter,
   ResolvedPromptPart,
@@ -205,7 +206,7 @@ export class OmpAdapter implements ExternalAdapter {
       lines,
       sessionFile: "",
       cwd,
-      permission: readPermission(options.permissionMode),
+      permission: readPermission(options.permissionMode, { acceptApproveForMe: true }),
       pending: new Map(),
       listeners: new Set(),
     };
@@ -529,42 +530,6 @@ export function ompErrorMessage(frame: Frame): string | undefined {
     return readString(frame, "message") ?? `OMP turn ${status}`;
   }
   return undefined;
-}
-
-function readString(value: Frame, key: string): string | undefined {
-  const field = value[key];
-  return typeof field === "string" ? field : undefined;
-}
-
-function isObject(value: unknown): value is Frame {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readPermission(value: string | undefined): "allow" | "reject" {
-  return value === "allow" || value === "approve-for-me" ? "allow" : "reject";
-}
-
-function readTimeout(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-async function executableExists(command: string): Promise<boolean> {
-  if (command.includes("/") || command.includes("\\")) return await canExecute(command);
-  const path = process.env.PATH ?? "";
-  for (const entry of path.split(delimiter)) {
-    if (entry === "") continue;
-    if (await canExecute(join(entry, command))) return true;
-  }
-  return false;
-}
-
-async function canExecute(path: string): Promise<boolean> {
-  try {
-    await access(isAbsolute(path) ? path : join(process.cwd(), path), constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function ompHarnessArgs(options: ProviderRuntimeOptions): string[] {

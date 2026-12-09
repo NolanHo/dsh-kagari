@@ -1,14 +1,15 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { SubprocessOutcome } from "@deepseek-ai/dsh-subprocess";
-import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts, stagedAttachmentPath } from "../attachments.ts";
 import { AgentPortError, isAgentPortError } from "../error.ts";
 import { EventQueue } from "../event-queue.ts";
 import { JsonRpcPeer, type JsonRpcRequestOptions } from "../json-rpc.ts";
 import { disposeManaged, spawnManaged, type ManagedProcess } from "../process.ts";
+import { executableExists, isObject, readPermission, readString, readTimeout } from "./shared.ts";
 import type {
   AgentPortTurnError,
   ExternalAdapter,
@@ -876,10 +877,6 @@ function readHttpStatusCode(value: unknown, depth = 0): number | undefined {
   return undefined;
 }
 
-function readTimeout(value: number | undefined, fallback: number): number {
-  return value !== undefined && value > 0 ? value : fallback;
-}
-
 function readIdleTimeout(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   return value < 0 ? fallback : value;
@@ -1103,15 +1100,6 @@ function turnIdOfNotification(params: JsonObject): string | undefined {
   return turn === undefined ? undefined : readString(turn, "id");
 }
 
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(value: JsonObject, key: string): string | undefined {
-  const field = value[key];
-  return typeof field === "string" ? field : undefined;
-}
-
 function readNumber(value: JsonObject, key: string): number | undefined {
   const field = value[key];
   return typeof field === "number" && Number.isFinite(field) ? field : undefined;
@@ -1157,27 +1145,4 @@ function readUsage(
     ...(cacheRead === 0 ? {} : { cacheReadTokens: cacheRead }),
     ...(cacheWrite === 0 ? {} : { cacheWriteTokens: cacheWrite }),
   };
-}
-
-function readPermission(value: string | undefined): "allow" | "reject" {
-  return value === "allow" ? "allow" : "reject";
-}
-
-async function executableExists(command: string): Promise<boolean> {
-  if (command.includes("/") || command.includes("\\")) return await canExecute(command);
-  const path = process.env.PATH ?? "";
-  for (const entry of path.split(delimiter)) {
-    if (entry === "") continue;
-    if (await canExecute(join(entry, command))) return true;
-  }
-  return false;
-}
-
-async function canExecute(path: string): Promise<boolean> {
-  try {
-    await access(isAbsolute(path) ? path : join(process.cwd(), path), constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
 }

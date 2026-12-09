@@ -64,7 +64,7 @@ async function startSvc(root: string): Promise<ChildProcess> {
   const deadline = Date.now() + 20_000;
   while (!existsSync(socket)) {
     if (Date.now() > deadline) throw new Error("the service did not start");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((done) => setTimeout(done, 50));
   }
   return child;
 }

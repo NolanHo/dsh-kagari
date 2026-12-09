@@ -160,11 +160,15 @@ export function apply(ctx: Context, config: Config = {}): void {
           const toClose = openedStore;
           openedStore = undefined;
           openedDomain = undefined;
-          void toClose.close();
+          void toClose.close().catch(() => {
+            // Expected during plugin teardown if the store is already closing.
+          });
         } else if (openedDomain !== undefined) {
           const toClose = openedDomain;
           openedDomain = undefined;
-          void toClose.close();
+          void toClose.close().catch(() => {
+            // Expected during plugin teardown if the domain is already closing.
+          });
         }
       },
       "dsh-hub.domain",

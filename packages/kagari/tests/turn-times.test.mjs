@@ -405,7 +405,7 @@ test("client bundle injects final-assistant timestamp CSS and decorates TurnNavi
 test("turn-timestamps filters style/non-nav mutations without subtree querySelector and refreshes remoteCache when repliedAt is missing or session grows", async () => {
   const sentAt = new Date().setHours(10, 0, 0, 0);
   const repliedAt = new Date().setHours(10, 2, 0, 0);
-  let entries = [];
+  const entries = [];
   let outline = [{ turn: 1 }];
   let serverTurns = { 1: { sentAt } }; // Initially lacks repliedAt!
 

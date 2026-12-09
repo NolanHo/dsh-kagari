@@ -40,7 +40,6 @@ describe("ClaudeAdapter staging and lifecycle hardening", () => {
   });
 
   it("cleans up staged tempDir and removes abort listener when query() throws synchronously", async () => {
-    let stagedDirsBefore: Set<string>;
     const ctx = new Context();
     ctx.provide("attachments", {
       async *readFileStream() {
@@ -53,7 +52,7 @@ describe("ClaudeAdapter staging and lifecycle hardening", () => {
     const controller = new AbortController();
     const removeSpy = vi.spyOn(controller.signal, "removeEventListener");
 
-    stagedDirsBefore = new Set(
+    const stagedDirsBefore = new Set(
       (await readdir(tmpdir())).filter((name) => name.startsWith("agentport-claude-")),
     );
 

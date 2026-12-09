@@ -249,7 +249,7 @@ function mountScopeListeners(
   binding.owner = ownerCtx;
   if (typeof ownerCtx.on !== "function") return;
   const disposers: Disposer[] = [];
-  const register = (eventName: string, handler: (...args: any[]) => unknown): void => {
+  const register = (eventName: string, handler: (...args: never[]) => unknown): void => {
     const off = ownerCtx.on?.(eventName, handler);
     if (typeof off === "function") disposers.push(off);
   };

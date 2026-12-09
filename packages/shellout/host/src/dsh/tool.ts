@@ -251,8 +251,8 @@ async function startBackground(
           stream: "stdout" | "stderr",
           part: { readonly dataBase64: string; readonly settled: boolean },
         ): string => {
-          const bytes = Buffer.from(part.dataBase64, "base64");
-          let text = decoders[stream].decode(bytes, { stream: !part.settled });
+          const chunk = Buffer.from(part.dataBase64, "base64");
+          let text = decoders[stream].decode(chunk, { stream: !part.settled });
           if (part.settled) text += decoders[stream].decode();
           return text;
         };
@@ -314,7 +314,9 @@ async function startBackground(
         cancel: () => {
           cancelled = true;
           watchAbort.abort();
-          void options.hosts.killRun(runId);
+          void options.hosts.killRun(runId).catch(() => {
+            // Best-effort cancellation; the run may have already exited or disconnected.
+          });
         },
         done,
       };
@@ -431,7 +433,9 @@ export async function registerShellTool(ctx: Context, options: ShellToolOptions)
             );
           }
           const onAbort = (): void => {
-            void options.hosts.killRun(runId);
+            void options.hosts.killRun(runId).catch(() => {
+              // Best-effort abort kill; the run may have already exited or disconnected.
+            });
           };
           exec.signal.addEventListener("abort", onAbort, { once: true });
           try {

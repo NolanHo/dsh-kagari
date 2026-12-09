@@ -69,7 +69,7 @@ interface PostExecuteDecisionLike {
 }
 
 export interface ThrashGuardContext extends KagariContext {
-  on(event: string, listener: (...args: any[]) => unknown): Disposer;
+  on(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect(run: () => Disposer | void, label?: string): Disposer;
 }
 

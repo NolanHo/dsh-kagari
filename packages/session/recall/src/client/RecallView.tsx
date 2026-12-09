@@ -524,6 +524,7 @@ function TurnRail({
       scrollport = scrollport.parentElement;
     }
     if (scrollport === null) return;
+    const activeScrollport = scrollport;
     const sections = () =>
       Array.from(host.querySelectorAll<HTMLElement>(".dsh-session-recall-turn"));
     let frame: number | null = null;
@@ -531,10 +532,10 @@ function TurnRail({
       frame = null;
       const nodes = sections();
       if (nodes.length === 0) return;
-      const top = scrollport!.getBoundingClientRect().top + 96;
+      const top = activeScrollport.getBoundingClientRect().top + 96;
       let next = 0;
-      for (let index = 0; index < nodes.length; index += 1) {
-        const box = nodes[index]!.getBoundingClientRect();
+      for (const [index, node] of nodes.entries()) {
+        const box = node.getBoundingClientRect();
         if (box.top <= top) next = index;
       }
       setActive(next);
@@ -543,9 +544,9 @@ function TurnRail({
       frame ??= requestAnimationFrame(measure);
     };
     measure();
-    scrollport.addEventListener("scroll", onScroll, { passive: true });
+    activeScrollport.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      scrollport?.removeEventListener("scroll", onScroll);
+      activeScrollport.removeEventListener("scroll", onScroll);
       if (frame !== null) cancelAnimationFrame(frame);
     };
   }, [turns.length]);
@@ -639,8 +640,9 @@ function RecallSurface({
   // re-running O(N) `projectRecall(window.entries)` across the full history.
   const projectorRef = useRef<IncrementalRecallProjector | null>(null);
   projectorRef.current ??= createIncrementalRecallProjector();
+  const projector = projectorRef.current;
   const revision = window.revision;
-  const turns = useMemo(() => projectorRef.current!.project(window.entries), [window, revision]);
+  const turns = useMemo(() => projector.project(window.entries), [projector, window, revision]);
   const labels = useMemo(() => markdownLabels(t), [t]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");

@@ -131,11 +131,10 @@ function appendTail(buf: TailBuffer, delta: string): void {
   buf.chunks.push(delta);
   buf.chars += delta.length;
   if (buf.chars > TAIL_COMPACT_CHARS) {
-    while (
-      buf.head < buf.chunks.length - 1 &&
-      buf.chars - buf.chunks[buf.head]!.length >= LIVE_TAIL_CHARS
-    ) {
-      buf.chars -= buf.chunks[buf.head]!.length;
+    while (buf.head < buf.chunks.length - 1) {
+      const headChunk = buf.chunks[buf.head];
+      if (headChunk === undefined || buf.chars - headChunk.length < LIVE_TAIL_CHARS) break;
+      buf.chars -= headChunk.length;
       buf.chunks[buf.head] = "";
       buf.head += 1;
     }
@@ -647,8 +646,8 @@ export class BridgeAgent implements Agent {
             progress.activeTools.delete(event.id);
             if (event.isError) progress.toolErrorCount += 1;
             const idx = progress.recentTools.findIndex((item) => item.id === event.id);
-            if (idx >= 0) {
-              const prev = progress.recentTools[idx]!;
+            const prev = idx >= 0 ? progress.recentTools[idx] : undefined;
+            if (prev !== undefined) {
               progress.recentTools[idx] = {
                 ...prev,
                 status: event.isError ? "error" : "ok",

@@ -30,7 +30,7 @@ interface PreExecuteDecision {
 
 export interface WorklogGuardContext extends KagariContext {
   get(name: string): unknown;
-  on(event: string, listener: (...args: any[]) => unknown): Disposer;
+  on(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect(run: () => Disposer | void, label?: string): Disposer;
 }
 

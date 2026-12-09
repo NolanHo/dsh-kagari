@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "unicorn", "oxc", "node"],
+  "plugins": ["typescript", "unicorn", "oxc", "node", "import"],
   "ignorePatterns": [
     "**/node_modules/**",
     "**/lib/**",
@@ -9,6 +9,23 @@
     "**/vendor/**"
   ],
   "rules": {
-    "no-console": "off"
-  }
+    "no-console": "off",
+    "import/no-cycle": "error",
+    "no-empty": "error",
+    "no-var": "error",
+    "default-case-last": "error",
+    "prefer-const": "error",
+    "eqeqeq": ["error", "always"],
+    "no-shadow": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/no-explicit-any": "error"
+  },
+  "overrides": [
+    {
+      "files": ["packages/**/src/**/*.ts", "packages/**/src/**/*.tsx"],
+      "rules": {
+        "typescript/no-non-null-assertion": "error"
+      }
+    }
+  ]
 }

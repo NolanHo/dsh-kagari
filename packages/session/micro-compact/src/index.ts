@@ -103,7 +103,7 @@ export interface PruneSessionResult {
 export interface MicroCompactContext {
   readonly tokenMeter: TokenMeterLike;
   provide(name: string, value: unknown): Disposer | void;
-  on?(event: string, listener: (...args: any[]) => unknown): Disposer;
+  on?(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect?(run: () => Disposer | void, label?: string): Disposer;
   readonly [key: string]: unknown;
 }

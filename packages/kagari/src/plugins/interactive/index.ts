@@ -408,7 +408,9 @@ function readRunChunk(
 ): { readonly text: string; readonly nextOffset: number; readonly lossy: boolean } {
   const cached = runCache.get(`${runId}:${stream}`);
   if (cached === undefined) {
-    void refreshRun(runCache, hosts, runId, stream);
+    void refreshRun(runCache, hosts, runId, stream).catch(() => {
+      // Transient stream refresh failure is retried on the next read poll.
+    });
     return { text: "", nextOffset: from, lossy: false };
   }
   const endOffset = cached.baseCharOffset + cached.text.length;
@@ -561,10 +563,11 @@ export function apply(ctx: KagariContext): void {
     }, "kagari-interactive.agent-disposed");
   }
 
-  if (typeof jobs?.events?.subscribe === "function") {
+  const jobEvents = jobs?.events;
+  if (typeof jobEvents?.subscribe === "function") {
     ctx.effect?.(
       () =>
-        jobs.events!.subscribe({ owners: "scope" }, (event) => {
+        jobEvents.subscribe({ owners: "scope" }, (event) => {
           if (event.type !== "removed") return;
           const jobId = event.job?.id;
           if (typeof jobId !== "string") return;
@@ -689,7 +692,11 @@ export function apply(ctx: KagariContext): void {
         const hostAlias = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
         assertAdmissible(ctx, command, { remoteHost: hostAlias !== undefined });
         interactiveAgents.add(exec.agent.id);
-        const sessionCwd = await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
+        const workingDirectory = ctx.workingDirectory;
+        if (workingDirectory === undefined) {
+          throw new Error("job_spawn requires the workingDirectory service");
+        }
+        const sessionCwd = await workingDirectory.ensure(exec.agent, exec.signal);
         const cwd =
           typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : sessionCwd;
         const firstLine = command.split("\n")[0] ?? command;
@@ -776,9 +783,13 @@ export function apply(ctx: KagariContext): void {
             if (handle.stdin !== undefined) {
               handles.set(job.id, { handle, owner: execWithAgent.agent.id });
             }
+            const donePromise = handle.done;
+            if (donePromise === undefined) {
+              throw new Error("job_spawn: subprocess handle missing done promise");
+            }
             return {
               cancel: () => handle.terminate(),
-              done: handle.done!.then((outcome) => ({
+              done: donePromise.then((outcome) => ({
                 status: outcome.exitCode === 0 ? "completed" : "failed",
                 detail:
                   outcome.exitCode === null

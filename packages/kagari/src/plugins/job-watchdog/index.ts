@@ -269,7 +269,7 @@ function buildNotice(policy: JobPolicy, job: JobRecordLike, trigger: string): Pl
   );
 }
 
-export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWatchdogHandle {
+export function apply(rootCtx: KagariContext, config: JobWatchdogConfig = {}): JobWatchdogHandle {
   // The deployment can still violate the pair; keep the invariant.
   const durationMs = settingMs(
     config.deadlineMs ?? config.durationMs,
@@ -291,7 +291,7 @@ export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWa
     watchInteractiveSilent: config.watchInteractiveSilent ?? DEFAULTS.watchInteractiveSilent,
   };
 
-  const hostState = hostStateFor(ctx);
+  const hostState = hostStateFor(rootCtx);
   const policies = hostState.policies;
 
   const activeSettings = (): ResolvedJobWatchdogSettings => hostState.leader?.settings ?? settings;
@@ -767,18 +767,18 @@ export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWa
     binding.owner = undefined;
   };
 
-  const scopeKey = scopeKeyOf(ctx);
+  const scopeKey = scopeKeyOf(rootCtx);
   let binding = hostState.scopeBindings.get(scopeKey);
   if (binding === undefined) {
     binding = { callers: new Set(), owner: undefined, disposers: [] };
     hostState.scopeBindings.set(scopeKey, binding);
   }
-  binding.callers.add(ctx);
+  binding.callers.add(rootCtx);
   if (binding.owner === undefined) {
-    mountScopeListeners(binding, ctx);
+    mountScopeListeners(binding, rootCtx);
   }
 
-  const member: WatchdogMember = { ctx, settings };
+  const member: WatchdogMember = { ctx: rootCtx, settings };
   hostState.members.add(member);
   if (hostState.leader === undefined) {
     hostState.leader = member;
@@ -786,7 +786,7 @@ export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWa
 
   const check = (): void => {
     if (hostState.leader !== member) return;
-    const jobsService = ctx.jobs as JobWatchdogJobsService | undefined;
+    const jobsService = rootCtx.jobs as JobWatchdogJobsService | undefined;
     const now = Date.now();
     for (const policy of policies.values()) {
       let job: JobRecordLike | undefined;
@@ -823,7 +823,7 @@ export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWa
       // unannounced state and surface on a later tick, not as a burst.
       // No cooldown: each type fires once, then waits for a state change.
       if (now - policy.startedAt >= policy.durationMs && !policy.announced.deadline) {
-        if (deliver(ctx, policy, job, "deadline")) policy.announced.deadline = true;
+        if (deliver(rootCtx, policy, job, "deadline")) policy.announced.deadline = true;
         continue;
       }
       const suppressInteractiveSilent =
@@ -835,7 +835,7 @@ export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWa
         now - policy.lastActivityAt >= policy.quietMs &&
         !policy.announced.silent
       ) {
-        if (deliver(ctx, policy, job, "silent")) policy.announced.silent = true;
+        if (deliver(rootCtx, policy, job, "silent")) policy.announced.silent = true;
       }
     }
   };
@@ -843,13 +843,13 @@ export function apply(ctx: KagariContext, config: JobWatchdogConfig = {}): JobWa
   if (config.managedTimer !== false) {
     const timer = setInterval(check, TICK_MS);
     timer.unref?.();
-    ctx.effect?.(() => () => clearInterval(timer), "kagari-watchdog:job.timer");
+    rootCtx.effect?.(() => () => clearInterval(timer), "kagari-watchdog:job.timer");
   }
   const activeBinding = binding;
-  ctx.effect?.(
+  rootCtx.effect?.(
     () => () => {
-      activeBinding.callers.delete(ctx);
-      if (activeBinding.owner === ctx) {
+      activeBinding.callers.delete(rootCtx);
+      if (activeBinding.owner === rootCtx) {
         unmountScopeListeners(activeBinding);
         const nextOwner = activeBinding.callers.values().next().value;
         if (nextOwner !== undefined) {
