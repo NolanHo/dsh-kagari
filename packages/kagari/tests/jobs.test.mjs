@@ -7,6 +7,7 @@ import {
   name,
   resolveTimeout,
 } from "../lib/plugins/jobs/index.js";
+import { assertToolOutputContract } from "./tool-output-contract.mjs";
 
 function createHarness(config = {}) {
   const tools = new Map();
@@ -368,12 +369,19 @@ test("jobTimingNote annotates long-running jobs after wait", async () => {
 test("job_list and job_kill suppress duplicate notices on model-requested kills", async () => {
   const h = createHarness();
   h.addJob("bash-1", { label: "build" });
-  const list = await h.tools.get("job_list").execute({}, h.exec());
-  assert.equal(list.length, 1);
-  assert.equal(list[0].id, "bash-1");
+  const jobList = h.tools.get("job_list");
+  const list = await jobList.execute({}, h.exec());
+  assert.equal(list.jobs.length, 1);
+  assert.equal(list.jobs[0].id, "bash-1");
+  assert.equal(list.total, 1);
+  assert.equal(list.omittedFinished, 0);
+  assert.equal(list.status, "all");
+  assertToolOutputContract(jobList, {}, list);
 
-  const killed = await h.tools.get("job_kill").execute({ job_id: "bash-1" }, h.exec());
+  const jobKill = h.tools.get("job_kill");
+  const killed = await jobKill.execute({ job_id: "bash-1" }, h.exec());
   assert.equal(killed.outcome, "cancellation-requested");
+  assertToolOutputContract(jobKill, { job_id: "bash-1" }, killed);
   h.settleJob("bash-1", "killed", "signal SIGTERM");
   assert.equal(h.followups.length, 0);
 });
@@ -405,36 +413,63 @@ test("job_output({ tail }) keeps only the last N unread lines and advances curso
 
 test("job_list caps finished jobs by default while keeping all active jobs and supports status/limit filters", async () => {
   const h = createHarness();
+  const jobList = h.tools.get("job_list");
+
+  // Empty states survive DSH snapshotJsonValue() cloning and render filter-specific labels.
+  for (const [args, expectedText] of [
+    [{}, "(no background jobs)"],
+    [{ status: "active" }, "(no active background jobs)"],
+    [{ status: "finished" }, "(no finished background jobs)"],
+  ]) {
+    const emptyValue = await jobList.execute(args, h.exec());
+    const { content } = assertToolOutputContract(jobList, args, emptyValue);
+    assert.equal(content[0].text, expectedText);
+  }
+
   for (let i = 1; i <= 30; i += 1) {
     h.addJob(`done-${i}`, { label: `task-${i}`, status: "completed" });
   }
   h.addJob("live-1", { label: "long-train", status: "running" });
   h.addJob("live-2", { label: "watcher", status: "stopping" });
 
-  const jobList = h.tools.get("job_list");
   // Default returns all active (2) + 25 most recent finished (27 total), omitting 5 oldest finished.
   const def = await jobList.execute({}, h.exec());
-  assert.equal(def.length, 27);
-  assert.equal(def[0].id, "live-1");
-  assert.equal(def[1].id, "live-2");
-  assert.equal(def[2].id, "done-6");
-  assert.equal(def[26].id, "done-30");
-  const rendered = jobList.output.render({}, def)[0].text;
-  assert.match(rendered, /5 earlier finished job\(s\) omitted; total 32/);
+  assert.equal(def.jobs.length, 27);
+  assert.equal(def.total, 32);
+  assert.equal(def.omittedFinished, 5);
+  assert.equal(def.status, "all");
+  assert.equal(def.jobs[0].id, "live-1");
+  assert.equal(def.jobs[1].id, "live-2");
+  assert.equal(def.jobs[2].id, "done-6");
+  assert.equal(def.jobs[26].id, "done-30");
+  // assertToolOutputContract clones & freezes `def` before calling output.render (mirroring DSH snapshotJsonValue).
+  const { content: defContent } = assertToolOutputContract(jobList, {}, def);
+  assert.match(defContent[0].text, /5 earlier finished job\(s\) omitted; total 32/);
 
   // status: "active" returns only running/stopping jobs.
   const activeOnly = await jobList.execute({ status: "active" }, h.exec());
   assert.deepEqual(
-    activeOnly.map((j) => j.id),
+    activeOnly.jobs.map((j) => j.id),
     ["live-1", "live-2"],
   );
+  assert.equal(activeOnly.omittedFinished, 0);
+  assert.equal(activeOnly.status, "active");
+  assertToolOutputContract(jobList, { status: "active" }, activeOnly);
 
-  // status: "finished" with explicit limit=3 returns last 3 finished jobs.
+  // status: "finished" with explicit limit=3 returns last 3 finished jobs and prints omission banner after cloning.
   const recentFinished = await jobList.execute({ status: "finished", limit: 3 }, h.exec());
   assert.deepEqual(
-    recentFinished.map((j) => j.id),
+    recentFinished.jobs.map((j) => j.id),
     ["done-28", "done-29", "done-30"],
   );
+  assert.equal(recentFinished.omittedFinished, 27);
+  assert.equal(recentFinished.status, "finished");
+  const { content: finContent } = assertToolOutputContract(
+    jobList,
+    { status: "finished", limit: 3 },
+    recentFinished,
+  );
+  assert.match(finContent[0].text, /27 earlier finished job\(s\) omitted; total 32/);
 });
 
 test("job_output wait aborts cleanly via try/finally without leaking inbox or job-event listeners", async () => {

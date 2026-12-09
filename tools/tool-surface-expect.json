@@ -328,6 +328,9 @@
         },
         "reason": {
           "type": "string"
+        },
+        "justification": {
+          "type": "string"
         }
       }
     }
@@ -451,34 +454,51 @@
       "required": []
     },
     "outputSchema": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "kind", "label", "status", "startedAt"],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": ["running", "stopping", "completed", "killed", "failed"]
-          },
-          "detail": {
-            "type": "string"
-          },
-          "startedAt": {
-            "type": "integer"
-          },
-          "finishedAt": {
-            "type": "integer"
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jobs", "total", "omittedFinished", "status"],
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "kind", "label", "status", "startedAt"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": ["running", "stopping", "completed", "killed", "failed"]
+              },
+              "detail": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "integer"
+              },
+              "finishedAt": {
+                "type": "integer"
+              }
+            }
           }
+        },
+        "total": {
+          "type": "integer"
+        },
+        "omittedFinished": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["all", "active", "finished"]
         }
       }
     }

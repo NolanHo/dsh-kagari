@@ -147,7 +147,8 @@ async function project(
       kind: "diagnostic",
       id: entry.id,
       ...(typeof entry.reason === "string" ? { reason: entry.reason } : {}),
-      ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
+      ...(position?.parentId === undefined ? {} : { parent: position.parentId }),
+      ...(position?.depth === undefined ? {} : { depth: position.depth }),
     };
   }
   const external = isExternal(entry);
@@ -178,7 +179,7 @@ async function project(
   return {
     kind: "child",
     id: entry.id,
-    label: entry.label,
+    ...(entry.label === undefined ? {} : { label: entry.label }),
     ...(childName === undefined ? {} : { name: childName }),
     status,
     settled: status !== "running",
@@ -188,7 +189,8 @@ async function project(
     ...(lastActivityKind === undefined ? {} : { lastActivityKind }),
     ...(adapter === undefined ? {} : { adapter }),
     ...(briefText === undefined ? {} : { usageBrief: briefText }),
-    ...(position === undefined ? {} : { parent: position.parentId, depth: position.depth }),
+    ...(position?.parentId === undefined ? {} : { parent: position.parentId }),
+    ...(position?.depth === undefined ? {} : { depth: position.depth }),
   };
 }
 
@@ -196,7 +198,7 @@ function renderRoster(entries: readonly RosterEntry[]): string {
   if (entries.length === 0) return "(no sessions)";
   return entries
     .map((entry) => {
-      const at = entry.parent === undefined ? "" : ` parent=${entry.parent} depth=${entry.depth}`;
+      const at = `${entry.parent === undefined ? "" : ` parent=${entry.parent}`}${entry.depth === undefined ? "" : ` depth=${entry.depth}`}`;
       if (entry.kind !== "child") return `${entry.id} [diagnostic: ${entry.reason}]${at}`;
       const adapter = entry.adapter === undefined ? "" : ` adapter=${entry.adapter}`;
       const brief = entry.usageBrief === undefined ? "" : ` · ${entry.usageBrief}`;
@@ -207,7 +209,13 @@ function renderRoster(entries: readonly RosterEntry[]): string {
         entry.lastActivityAt === undefined
           ? ""
           : ` · active ${Math.round((Date.now() - entry.lastActivityAt) / 1000)}s ago${kind}`;
-      return `${entry.id} [${entry.status}${phaseTag}]${adapter}${at} — ${entry.name === undefined || entry.name === entry.label ? entry.label : `${entry.name} (${entry.label})`}${brief}${active}`;
+      const display =
+        entry.name === undefined
+          ? (entry.label ?? "(unlabelled)")
+          : entry.label === undefined || entry.name === entry.label
+            ? entry.name
+            : `${entry.name} (${entry.label})`;
+      return `${entry.id} [${entry.status}${phaseTag}]${adapter}${at} — ${display}${brief}${active}`;
     })
     .join("\n");
 }
@@ -216,7 +224,9 @@ function renderInspection(info: InspectionResult): string {
   const title =
     info.name === undefined || info.name === info.label
       ? `${info.id} (${info.label ?? "child"})`
-      : `${info.name} (${info.id}, ${info.label})`;
+      : info.label === undefined
+        ? `${info.name} (${info.id})`
+        : `${info.name} (${info.id}, ${info.label})`;
   if (info.status !== "running") {
     const lines = [
       `${title} [${info.status}${info.adapter ? ` · ${info.adapter}` : ""}]`,

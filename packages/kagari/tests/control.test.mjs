@@ -3,6 +3,7 @@ import test from "node:test";
 import { apply } from "../lib/plugins/control/index.js";
 import { childStatus } from "../lib/plugins/lib/subagents.js";
 import { isRunning } from "../lib/plugins/turn-guard/index.js";
+import { assertToolOutputContract } from "./tool-output-contract.mjs";
 
 const parent = { id: "parent-1" };
 const exec = () => ({ agent: parent, signal: new AbortController().signal });
@@ -1053,4 +1054,73 @@ test("resolveChildRef matches durable session/title non-slug names and rejects a
     () => dup.tools.get("send_message").execute({ agent: "Same Title", message: "hi" }, exec()),
     /ambiguous child title/,
   );
+});
+
+test("list_agents omits undefined label/position fields for lossless JSON and renders unlabelled external rows cleanly", async () => {
+  const h = harness({
+    children: [
+      { id: "ext-unlabelled", mode: "external", status: "running", activity: "running" },
+      {
+        id: "ext-named-only",
+        mode: "external",
+        name: "codex-worker",
+        status: "running",
+        activity: "running",
+      },
+    ],
+    agents: {
+      get: (id) =>
+        id === "ext-unlabelled" || id === "ext-named-only" ? { status: "running" } : undefined,
+    },
+  });
+  const listTool = h.tools.get("list_agents");
+
+  const roster = await listTool.execute({}, exec());
+  assert.equal(roster.length, 2);
+  assert.equal(Object.hasOwn(roster[0], "label"), false);
+  assert.equal(Object.hasOwn(roster[1], "label"), false);
+  const { content: rosterContent } = assertToolOutputContract(listTool, {}, roster);
+  assert.match(rosterContent[0].text, /ext-unlabelled \[running\] — \(unlabelled\)/);
+  assert.match(rosterContent[0].text, /ext-named-only \[running\] — codex-worker/);
+  assert.doesNotMatch(rosterContent[0].text, /\bundefined\b/);
+
+  // Named-only unlabelled inspection also satisfies closed schema and avoids `undefined` in title.
+  const inspection = await listTool.execute({ agent: "codex-worker" }, exec());
+  const { content: inspContent } = assertToolOutputContract(
+    listTool,
+    { agent: "codex-worker" },
+    inspection,
+  );
+  assert.doesNotMatch(inspContent[0].text, /\bundefined\b/);
+  assert.match(inspContent[0].text, /^codex-worker \(ext-named-only\)/);
+
+  // Descendants with missing parentId/depth must not emit own `parent: undefined` or `depth: undefined`.
+  const hDesc = harness({
+    descendants: [
+      { id: "ext-unlabelled", mode: "external", status: "running", activity: "running" },
+      { id: "diag-no-pos", kind: "diagnostic", reason: "corrupt" },
+    ],
+    agents: {
+      get: (id) => (id === "ext-unlabelled" ? { status: "running" } : undefined),
+    },
+  });
+  const descTool = hDesc.tools.get("list_agents");
+  const desc = await descTool.execute({ scope: "descendants" }, exec());
+  assert.equal(desc.length, 2);
+  for (const row of desc) {
+    assert.equal(Object.hasOwn(row, "parent"), false);
+    assert.equal(Object.hasOwn(row, "depth"), false);
+    assert.equal(Object.hasOwn(row, "label"), false);
+  }
+  const { content: descContent } = assertToolOutputContract(
+    descTool,
+    { scope: "descendants" },
+    desc,
+  );
+  assert.doesNotMatch(descContent[0].text, /\bundefined\b/);
+
+  // send_message output also satisfies its closed output contract.
+  const sendTool = h.tools.get("send_message");
+  const sent = await sendTool.execute({ agent: "ext-unlabelled", message: "hello" }, exec());
+  assertToolOutputContract(sendTool, { agent: "ext-unlabelled", message: "hello" }, sent);
 });

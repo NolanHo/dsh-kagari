@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../lib/plugins/admission/index.js";
 import { clearReviewChild, markReviewChild } from "../lib/plugins/lib/review-children.js";
+import { assertToolOutputContract } from "./tool-output-contract.mjs";
 
 const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
 const execution = (command) => ({
@@ -815,5 +816,102 @@ test("job_bypass rejects when ctx.jobs.get denies access even if heldByJobs is f
   });
   assert.deepEqual(getCalls, [{ id: "bash-fenced", caller: "agent-1" }]);
   hooks.cancel("cleanup");
+  await hooks.done;
+});
+
+test("job_bypass output validates against its closed schema and rejects duplicate release while running", async () => {
+  const handlers = new Map();
+  const tools = new Map();
+  const releaseCalls = [];
+  let finishExec;
+  let hooks;
+  const jobs = {
+    supportsHeldJobs: true,
+    get(id) {
+      return { id, owner: agent.id };
+    },
+    wait: () => new Promise(() => {}),
+    start(spec) {
+      hooks = spec.run({ id: "bash-held" });
+      return "bash-held";
+    },
+    release(id, caller) {
+      releaseCalls.push({ id, caller });
+      hooks.start?.();
+      return "released";
+    },
+  };
+  apply({
+    tools: {
+      supportsHeldDecision: true,
+      register(def) {
+        tools.set(def.name, def);
+      },
+    },
+    provide() {},
+    on(name, fn) {
+      handlers.set(name, fn);
+      return () => handlers.delete(name);
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    jobs,
+    get(name) {
+      return name === "jobs" ? jobs : undefined;
+    },
+    workingDirectory: { ensure: async () => "/work" },
+    shellEnv: { collect: () => ({}) },
+    shell: {
+      resolve: (req) => ({ ...req }),
+      execute: async () => ({
+        done: new Promise((resolve) => {
+          finishExec = resolve;
+        }),
+        status: "completed",
+        exitCode: 0,
+        signal: null,
+        observed: {
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        },
+        kill: () => true,
+      }),
+    },
+  });
+
+  await handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
+    kind: "allow",
+  }));
+  const bypassTool = tools.get("job_bypass");
+  const args = {
+    job_id: "bash-held",
+    reason: "the release pipeline needs this exact scan before archiving",
+  };
+
+  // First release succeeds, satisfies closed output.schema (including `justification`), and renders cleanly after cloning.
+  const first = await bypassTool.execute(args, { agent });
+  assert.deepEqual(first, {
+    accepted: true,
+    jobId: "bash-held",
+    justification: args.reason,
+  });
+  const firstContract = assertToolOutputContract(bypassTool, args, first);
+  assert.match(firstContract.content[0].text, /job bash-held released: the release pipeline/);
+  assert.deepEqual(releaseCalls, [{ id: "bash-held", caller: agent.id }]);
+
+  // Second release while the command is still running must reject cleanly and never call jobs.release again.
+  const second = await bypassTool.execute(args, { agent });
+  assert.deepEqual(second, {
+    accepted: false,
+    jobId: "bash-held",
+    reason: "no held job bash-held",
+  });
+  const secondContract = assertToolOutputContract(bypassTool, args, second);
+  assert.equal(secondContract.content[0].text, "no held job bash-held");
+  assert.equal(releaseCalls.length, 1);
+
+  finishExec();
   await hooks.done;
 });

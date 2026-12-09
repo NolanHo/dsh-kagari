@@ -797,6 +797,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
             accepted: { type: "boolean" },
             jobId: { type: "string" },
             reason: { type: "string" },
+            justification: { type: "string" },
           },
         },
         render: (_args, value) => [
@@ -871,6 +872,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
             };
           }
         }
+        held.delete(jobId);
         clearHeldJob(ctx.jobs, jobId);
         const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
         recordJobStarted(agents, exec.agent.id, Date.now());
