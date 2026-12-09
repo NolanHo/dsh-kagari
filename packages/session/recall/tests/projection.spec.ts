@@ -695,4 +695,34 @@ describe("createIncrementalRecallProjector", () => {
       { kind: "assistant", seq: 100, text: "final settled answer" },
     ]);
   });
+
+  it("does not resurrect discarded live-stream chunks after transient tail clears", () => {
+    const projector = createIncrementalRecallProjector();
+    const d0 = turnStart(0, 1);
+    const d1 = user(1, "retry prompt");
+    const live1 = liveChunk(2, "attempt-1", 1, { type: "text-delta", text: "aborted prose" }, 1);
+    const live2 = liveChunk(3, "attempt-2", 1, { type: "text-delta", text: "fresh prose" }, 1);
+
+    // 1. Live attempt streams transient chunk.
+    const withLive1 = projector.project([d0, d1, live1]);
+    expect(withLive1).toEqual(projectRecall([d0, d1, live1]));
+    expect(withLive1[0]?.records).toEqual([
+      { kind: "user", seq: 1, text: "retry prompt" },
+      { kind: "assistant-live", seq: 2, attemptId: "attempt-1", text: "aborted prose" },
+    ]);
+
+    // 2. Attempt aborts and its transient tail clears without adding a durable entry.
+    const cleared = projector.project([d0, d1]);
+    expect(cleared).toEqual(projectRecall([d0, d1]));
+    expect(cleared[0]?.records).toEqual([{ kind: "user", seq: 1, text: "retry prompt" }]);
+
+    // 3. Next attempt streams; aborted prose from live1 must NOT be resurrected.
+    const withLive2 = projector.project([d0, d1, live2]);
+    expect(withLive2).toEqual(projectRecall([d0, d1, live2]));
+    expect(withLive2[0]?.records).toEqual([
+      { kind: "user", seq: 1, text: "retry prompt" },
+      { kind: "assistant-live", seq: 3, attemptId: "attempt-2", text: "fresh prose" },
+    ]);
+    expect(JSON.stringify(withLive2)).not.toContain("aborted prose");
+  });
 });

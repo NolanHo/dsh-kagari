@@ -7,6 +7,7 @@ import { unwrapService } from "./cordis-identity.ts";
 export interface PtyRunBinding {
   readonly runId: string;
   readonly host?: string;
+  readonly owner?: string;
 }
 
 const scopedRuns = new WeakMap<object, Map<string, PtyRunBinding>>();
@@ -28,8 +29,13 @@ export function rememberRun(
   runId: string,
   host?: string,
   scope?: unknown,
+  owner?: string,
 ): void {
-  tableFor(scope).set(jobId, { runId, ...(host === undefined ? {} : { host }) });
+  tableFor(scope).set(jobId, {
+    runId,
+    ...(host === undefined ? {} : { host }),
+    ...(owner === undefined ? {} : { owner }),
+  });
 }
 
 export function runOf(jobId: string, scope?: unknown): PtyRunBinding | undefined {
@@ -42,6 +48,13 @@ export function forgetRun(jobId: string, scope?: unknown): void {
 
 export function hasAnyRun(scope?: unknown): boolean {
   return tableFor(scope).size > 0;
+}
+
+export function hasRunForOwner(owner: string, scope?: unknown): boolean {
+  for (const binding of tableFor(scope).values()) {
+    if (binding.owner === owner) return true;
+  }
+  return false;
 }
 
 export function resetRuns(scope?: unknown): void {

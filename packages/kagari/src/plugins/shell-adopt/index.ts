@@ -29,7 +29,7 @@ import type { AgentLike, KagariContext } from "../../types/dsh.ts";
 import { formatShortDuration } from "../lib/duration.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { isMnemonManagedAgent } from "../lib/mnemon.ts";
-import { rememberRun } from "../lib/pty-runs.ts";
+import { forgetRun, rememberRun } from "../lib/pty-runs.ts";
 import { isReviewChild } from "../lib/review-children.ts";
 import { BoundedStreamBuffer } from "../lib/stream-buffer.ts";
 
@@ -86,6 +86,8 @@ interface ShelloutRunRow {
   readonly host: string;
   readonly command: unknown;
   readonly state: string;
+  readonly carrier?: string;
+  readonly pty?: boolean;
   readonly owner?: string;
 }
 
@@ -126,7 +128,7 @@ interface HostJobsServiceLike {
         readonly lossy: boolean;
       };
     }[];
-    readonly run: (job: { updateProgress(line: string): void }) => {
+    readonly run: (job: { readonly id?: string; updateProgress(line: string): void }) => {
       readonly cancel: () => void;
       readonly done: Promise<JobRunOutcome>;
     };
@@ -138,6 +140,11 @@ interface AdoptionState {
   failedAt: number;
   inFlight: Promise<void> | undefined;
   deadlineExpired?: boolean;
+}
+
+/** Whether a supervisor run row represents a writable PTY run. */
+function isPtyRunRow(row: ShelloutRunRow): boolean {
+  return row.pty === true || row.carrier === "pty";
 }
 
 /** Resolve after `ms`; used only to bound the first-step wait. */
@@ -259,6 +266,13 @@ function adopt(
   }
 
   // Still running: keep polling from the first byte this session never saw.
+  const isPty = isPtyRunRow(row);
+  let registeredJobId: string | undefined;
+  let settledOrCancelled = false;
+  const forgetIfPty = (): void => {
+    settledOrCancelled = true;
+    if (isPty && registeredJobId !== undefined) forgetRun(registeredJobId, ctx.jobs);
+  };
   const liveJobId = jobs.start({
     kind: "shell",
     label: `adopted ${row.host}: ${String(row.command).slice(0, 60)}`,
@@ -268,6 +282,7 @@ function adopt(
       { channel: "stderr", read: (from) => readStream(from, "stderr") },
     ],
     run: (job) => {
+      registeredJobId = job.id;
       let cancelled = false;
       const cancelWait = new AbortController();
       const startedAt = Date.now();
@@ -335,18 +350,26 @@ function adopt(
             return outcome(out.settled ? out : err);
           }
         }
-      })();
+      })().finally(forgetIfPty);
       return {
         cancel: () => {
           cancelled = true;
           cancelWait.abort();
-          void hosts.killRun(row.id);
+          forgetIfPty();
+          try {
+            void Promise.resolve(hosts.killRun(row.id)).catch(() => undefined);
+          } catch {
+            // Best-effort kill during cancellation.
+          }
         },
         done,
       };
     },
   });
-  rememberRun(liveJobId, row.id, row.host === "local" ? undefined : row.host, ctx.jobs);
+  registeredJobId ??= liveJobId;
+  if (isPty && !settledOrCancelled) {
+    rememberRun(liveJobId, row.id, row.host === "local" ? undefined : row.host, ctx.jobs, owner);
+  }
   return liveJobId;
 }
 

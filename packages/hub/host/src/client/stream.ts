@@ -16,6 +16,7 @@
 export interface HubItem {
   id: string;
   seq: number;
+  updatedSeq?: number;
   kind: string;
   source: string;
   externalId?: string;

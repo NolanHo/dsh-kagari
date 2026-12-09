@@ -113,7 +113,7 @@ describe("HubStore.mark", () => {
     );
   });
 
-  it("advances entry seq and newestSeq on mark and markBySession for since replay", async () => {
+  it("preserves creation seq and list order while advancing updatedSeq and newestSeq for since replay", async () => {
     const store = await openStore();
     const a = await store.ingest({
       kind: "session.completed",
@@ -122,19 +122,46 @@ describe("HubStore.mark", () => {
       link: { sessionId: "s-replay" },
     });
     const b = await store.ingest({ kind: "note", source: "probe", title: "b" });
+    const c = await store.ingest({ kind: "note", source: "probe", title: "c" });
     const afterIngestSeq = store.newestSeq;
-    expect(afterIngestSeq).toBe(b.item.seq);
+    expect(afterIngestSeq).toBe(c.item.seq);
 
+    // Marking an older entry `read` advances updatedSeq/newestSeq for `?since=` catch-up
+    // without mutating its creation `seq` or jumping it above newer unread items.
     await store.mark([b.item.id], "read");
     expect(store.newestSeq).toBe(afterIngestSeq + 1);
-    expect(store.list({ since: afterIngestSeq }).map((item) => item.id)).toEqual([b.item.id]);
+    expect(store.list({ since: afterIngestSeq })).toMatchObject([
+      { id: b.item.id, status: "read", seq: b.item.seq, updatedSeq: afterIngestSeq + 1 },
+    ]);
+    expect(store.list().map((item) => item.id)).toEqual([c.item.id, b.item.id, a.item.id]);
 
     const afterMarkSeq = store.newestSeq;
     await store.markBySession("s-replay");
     expect(store.newestSeq).toBe(afterMarkSeq + 1);
     expect(store.list({ since: afterMarkSeq })).toMatchObject([
-      { id: a.item.id, status: "read", seq: afterMarkSeq + 1 },
+      { id: a.item.id, status: "read", seq: a.item.seq, updatedSeq: afterMarkSeq + 1 },
     ]);
+    expect(store.list().map((item) => item.id)).toEqual([c.item.id, b.item.id, a.item.id]);
+  });
+
+  it("falls back to seq for since filtering on legacy stored rows without updatedSeq", async () => {
+    const domain = memoryDomain();
+    await domain.table("entries").put("legacy-1", {
+      id: "legacy-1",
+      seq: 5,
+      kind: "note",
+      source: "probe",
+      title: "legacy",
+      severity: "info",
+      notify: "badge",
+      status: "unread",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await domain.table("meta").put("state", { newestSeq: 5 });
+    const store = await HubStore.open(domain);
+    expect(store.list({ since: 4 }).map((item) => item.id)).toEqual(["legacy-1"]);
+    expect(store.list({ since: 5 })).toEqual([]);
   });
 
   it("rejects mutations after close()", async () => {

@@ -381,3 +381,274 @@ test("local pipe fallback explicitly reports pty: false and sends control chars 
   await h.tools.get("job_input").execute({ job_id: "job-1", text: "\u0003" }, exec());
   assert.deepEqual(h.written, ["\u0003"]);
 });
+
+test("job_input rejects missing exec.agent and cross-session writes/EOF on both pipe and PTY branches", async () => {
+  // 1. Local pipe branch with owner-enforcing jobs.get
+  const pipeTools = new Map();
+  const pipeWritten = [];
+  const pipeOwners = new Map();
+  const pipeCtx = {
+    effect: () => {},
+    get(key) {
+      return this[key];
+    },
+    tools: { register: (def, opts) => pipeTools.set(def.name, { def, opts }) },
+    workingDirectory: { ensure: async () => "/work" },
+    subprocess: {
+      spawn: () => ({
+        stdin: {
+          write: (text) => pipeWritten.push(text),
+          end: () => pipeWritten.push("<eof>"),
+        },
+        collected: {
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        },
+        done: Promise.resolve({ exitCode: 0, signal: null }),
+        terminate() {},
+      }),
+    },
+    jobs: {
+      start(spec) {
+        pipeOwners.set("job-pipe-1", spec.owner);
+        spec.run({ id: "job-pipe-1" });
+        return "job-pipe-1";
+      },
+      get(id, caller) {
+        if (pipeOwners.get(id) !== caller) throw new Error(`unknown job ${id}`);
+        return { id, owner: pipeOwners.get(id) };
+      },
+    },
+  };
+  apply(pipeCtx);
+  await pipeTools.get("job_spawn").def.execute({ command: "cat" }, exec());
+
+  await assert.rejects(
+    pipeTools.get("job_input").def.execute({ job_id: "job-pipe-1", text: "hi" }, {}),
+    /requires a calling agent/,
+  );
+  await assert.rejects(
+    pipeTools
+      .get("job_input")
+      .def.execute(
+        { job_id: "job-pipe-1", text: "pwned", close: true },
+        { agent: { id: "other" } },
+      ),
+    /unknown job job-pipe-1/,
+  );
+  assert.deepEqual(pipeWritten, [], "cross-session caller must not write or close pipe stdin");
+
+  // 2. Shellout PTY branch with owner-enforcing jobs.get
+  const ptyTools = new Map();
+  const ptyWrites = [];
+  const ptyOwners = new Map();
+  const ptyCtx = {
+    effect: () => {},
+    get(key) {
+      return this[key];
+    },
+    shelloutHosts: {
+      isConnected: () => true,
+      async startLocal() {
+        return {
+          runId: "run-pty-sec",
+          state: "running",
+          carrier: "sup",
+          tmux: false,
+          timeoutMs: 0,
+        };
+      },
+      async readRun() {
+        return { nextOffset: 0, dataBase64: "", settled: false };
+      },
+      async listRuns() {
+        return [{ id: "run-pty-sec", state: "running", exitCode: null }];
+      },
+      async writeRun(req) {
+        ptyWrites.push(req);
+        return 1;
+      },
+      async killRun() {
+        return true;
+      },
+    },
+    tools: { register: (def, opts) => ptyTools.set(def.name, { def, opts }) },
+    workingDirectory: { ensure: async () => "/work" },
+    subprocess: { spawn: () => assert.fail("expected PTY carrier") },
+    jobs: {
+      start(spec) {
+        ptyOwners.set("job-pty-1", spec.owner);
+        spec.run({ id: "job-pty-1" });
+        return "job-pty-1";
+      },
+      get(id, caller) {
+        if (ptyOwners.get(id) !== caller) throw new Error(`unknown job ${id}`);
+        return { id, owner: ptyOwners.get(id) };
+      },
+    },
+  };
+  apply(ptyCtx);
+  await ptyTools.get("job_spawn").def.execute({ command: "bash -i" }, exec());
+
+  await assert.rejects(
+    ptyTools.get("job_input").def.execute({ job_id: "job-pty-1", text: "hi" }, {}),
+    /requires a calling agent/,
+  );
+  await assert.rejects(
+    ptyTools
+      .get("job_input")
+      .def.execute({ job_id: "job-pty-1", text: "pwned", close: true }, { agent: { id: "other" } }),
+    /unknown job job-pty-1/,
+  );
+  assert.deepEqual(ptyWrites, [], "cross-session caller must not write or send Ctrl-D to PTY");
+});
+
+test("job_input activation is scoped per agent and mirrors parent onto sidecar:inspector", async () => {
+  const { markReviewChild, clearReviewChild } =
+    await import("../lib/plugins/lib/review-children.js");
+  const { rememberRun, forgetRun } = await import("../lib/plugins/lib/pty-runs.js");
+  const registered = new Map();
+  const jobsService = {
+    start(spec) {
+      spec.run({ id: "job-scoped-1" });
+      return "job-scoped-1";
+    },
+  };
+  const ctx = {
+    effect: () => {},
+    get(key) {
+      return this[key];
+    },
+    tools: {
+      register(def, opts) {
+        registered.set(def.name, { def, opts });
+      },
+    },
+    workingDirectory: { ensure: async () => "/work" },
+    subprocess: {
+      spawn: () => ({
+        stdin: { write() {}, end() {} },
+        collected: {
+          stdout: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+          stderr: { readFrom: (from) => ({ text: "", nextOffset: from, lossy: false }) },
+        },
+        done: Promise.resolve({ exitCode: 0, signal: null }),
+        terminate() {},
+      }),
+    },
+    jobs: jobsService,
+  };
+  apply(ctx);
+  const when = registered.get("job_input").opts.when;
+
+  const agentA = { id: "agent-a" };
+  const agentB = { id: "agent-b" };
+  const inspectorOfA = {
+    id: "inspector-a",
+    session: { header: { id: "inspector-a", origin: "subagent", parentSession: "agent-a" } },
+  };
+  const inspectorOfB = {
+    id: "inspector-b",
+    session: { header: { id: "inspector-b", origin: "subagent", parentSession: "agent-b" } },
+  };
+
+  markReviewChild("inspector-a", "complete");
+  markReviewChild("inspector-b", "complete");
+  try {
+    assert.equal(when({ agent: undefined }), false);
+    assert.equal(when({ agent: agentA }), false);
+    assert.equal(when({ agent: agentB }), false);
+
+    // Spawning a local pipe job for agentA activates job_input only for agentA and its inspector.
+    await registered.get("job_spawn").def.execute({ command: "cat" }, { agent: agentA });
+    assert.equal(when({ agent: agentA }), true);
+    assert.equal(when({ agent: inspectorOfA }), true);
+    assert.equal(when({ agent: agentB }), false);
+    assert.equal(when({ agent: inspectorOfB }), false);
+
+    // An adopted PTY run owned by agentB activates job_input for agentB and its inspector.
+    rememberRun("job-adopted-b", "run-adopted-b", "mint", jobsService, "agent-b");
+    assert.equal(when({ agent: agentB }), true);
+    assert.equal(when({ agent: inspectorOfB }), true);
+    forgetRun("job-adopted-b", jobsService);
+    assert.equal(when({ agent: agentB }), false);
+    assert.equal(when({ agent: inspectorOfB }), false);
+  } finally {
+    clearReviewChild("inspector-a");
+    clearReviewChild("inspector-b");
+  }
+});
+
+test("cancelling a PTY job aborts backoff sleep promptly and swallows rejected killRun", async () => {
+  const registered = new Map();
+  let jobHooks;
+  let watchAttempt = 0;
+  let killCalled = 0;
+  const ctx = {
+    effect: () => {},
+    get(key) {
+      return this[key];
+    },
+    shelloutHosts: {
+      isConnected: () => true,
+      async startLocal() {
+        return {
+          runId: "run-cancel-sleep",
+          state: "running",
+          carrier: "sup",
+          tmux: false,
+          timeoutMs: 0,
+        };
+      },
+      watchRun() {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                watchAttempt += 1;
+                throw new Error("transient disconnect");
+              },
+            };
+          },
+        };
+      },
+      async readRun() {
+        return { nextOffset: 0, dataBase64: "", settled: false };
+      },
+      async listRuns() {
+        return [];
+      },
+      async writeRun() {
+        return 0;
+      },
+      async killRun() {
+        killCalled += 1;
+        throw new Error("runner offline");
+      },
+    },
+    tools: {
+      register(def) {
+        registered.set(def.name, def);
+      },
+    },
+    workingDirectory: { ensure: async () => "/work" },
+    subprocess: { spawn: () => assert.fail("expected PTY carrier") },
+    jobs: {
+      start(spec) {
+        jobHooks = spec.run({ id: "job-cancel-sleep" });
+        return "job-cancel-sleep";
+      },
+    },
+  };
+  apply(ctx);
+  await registered.get("job_spawn").execute({ command: "bash -i" }, exec());
+  // Give watchRun a tick to fail and enter the 1000ms backoff sleep.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(watchAttempt >= 1);
+  const startedAt = Date.now();
+  jobHooks.cancel();
+  const outcome = await jobHooks.done;
+  assert.equal(outcome.status, "killed");
+  assert.ok(Date.now() - startedAt < 500, "cancel should wake abortable sleep immediately");
+  assert.equal(killCalled, 1);
+});

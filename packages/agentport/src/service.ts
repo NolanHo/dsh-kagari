@@ -682,6 +682,13 @@ export class AgentPortService {
       clearTimeout(child.publishTimer);
       child.publishTimer = undefined;
     }
+    if (!child.published && child.cancelPrePublish !== undefined) {
+      child.disposedBeforePublish = true;
+      await child.cancelPrePublish(
+        new Error(`agentport: child "${childId}" was disposed before publication`),
+      );
+      return;
+    }
     this.#clearIdleTimer(child);
     this.#children.delete(childId);
     const disposing = (async () => {

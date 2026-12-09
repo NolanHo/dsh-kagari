@@ -59,6 +59,18 @@ export const HUB_DEFAULT_RETENTION: HubRetention = {
 const META_KEY = "state";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Eviction order for retention caps: drop non-unread (`read`/`done`/`archived`)
+ * entries before `unread` entries, and oldest creation/upsert `seq` first within
+ * each bucket so marking an old item read never evicts a newer unread item.
+ */
+function compareEvictionOrder(left: HubEntryRecord, right: HubEntryRecord): number {
+  const leftUnread = left.status === "unread" ? 1 : 0;
+  const rightUnread = right.status === "unread" ? 1 : 0;
+  if (leftUnread !== rightUnread) return leftUnread - rightUnread;
+  return left.seq - right.seq;
+}
+
 /** Thrown when an ingest request fails validation; carries the field reason. */
 export class HubValidationError extends Error {
   /**
@@ -168,6 +180,7 @@ export class HubStore {
             const refreshed: HubEntryRecord = {
               ...existing,
               seq: refreshedSeq,
+              updatedSeq: refreshedSeq,
               kind: request.kind,
               title: request.title.slice(0, HUB_TITLE_MAX),
               body: request.body?.slice(0, HUB_BODY_MAX),
@@ -195,6 +208,7 @@ export class HubStore {
       const item: HubEntryRecord = {
         id: randomUUID(),
         seq,
+        updatedSeq: seq,
         kind: request.kind,
         source: request.source,
         ...(request.externalId === undefined ? {} : { externalId: request.externalId }),
@@ -238,7 +252,7 @@ export class HubStore {
       } else if (entry.status !== status) continue;
       if (kind !== undefined && entry.kind !== kind) continue;
       if (source !== undefined && entry.source !== source) continue;
-      if (since !== undefined && entry.seq <= since) continue;
+      if (since !== undefined && (entry.updatedSeq ?? entry.seq) <= since) continue;
       rows.push(entry);
     }
     rows.sort((left, right) => right.seq - left.seq);
@@ -259,7 +273,7 @@ export class HubStore {
         const current = this.#entries.get(id);
         if (current === undefined || current.status === status) continue;
         const nextSeq = this.#newestSeq + 1;
-        const next: HubEntryRecord = { ...current, seq: nextSeq, status, updatedAt: now };
+        const next: HubEntryRecord = { ...current, updatedSeq: nextSeq, status, updatedAt: now };
         await this.#entries.put(id, next);
         await this.#meta.put(META_KEY, { newestSeq: nextSeq });
         this.#newestSeq = nextSeq;
@@ -298,7 +312,12 @@ export class HubStore {
       for (const [id, entry] of this.#entries.entries()) {
         if (entry.status !== "unread" || entry.link?.sessionId !== sessionId) continue;
         const nextSeq = this.#newestSeq + 1;
-        const next: HubEntryRecord = { ...entry, seq: nextSeq, status: "read", updatedAt: now };
+        const next: HubEntryRecord = {
+          ...entry,
+          updatedSeq: nextSeq,
+          status: "read",
+          updatedAt: now,
+        };
         await this.#entries.put(id, next);
         await this.#meta.put(META_KEY, { newestSeq: nextSeq });
         this.#newestSeq = nextSeq;
@@ -386,7 +405,7 @@ export class HubStore {
       if (entry.kind === kind) rows.push(entry);
     }
     if (rows.length <= max) return;
-    rows.sort((left, right) => left.seq - right.seq);
+    rows.sort(compareEvictionOrder);
     for (const entry of rows.slice(0, rows.length - max)) {
       await this.#entries.delete(entry.id);
       this.#emit({ type: "removed", id: entry.id });
@@ -400,7 +419,7 @@ export class HubStore {
     const rows: HubEntryRecord[] = [];
     for (const [, entry] of this.#entries.entries()) rows.push(entry);
     if (rows.length <= max) return 0;
-    rows.sort((left, right) => left.seq - right.seq);
+    rows.sort(compareEvictionOrder);
     const doomed = rows.slice(0, rows.length - max);
     for (const entry of doomed) {
       await this.#entries.delete(entry.id);

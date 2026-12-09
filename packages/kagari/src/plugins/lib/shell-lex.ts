@@ -191,6 +191,19 @@ function consumeEnvWrapper(list: string[], startIdx: number, env: string[]): num
       list.splice(idx, 1, ...expanded);
       continue;
     }
+    const shortSplitMatch = /^-[A-BD-OQ-RT-Za-tv-z0]*S([\s\S]*)$/u.exec(token);
+    if (shortSplitMatch !== null) {
+      const inlineArg = shortSplitMatch[1] ?? "";
+      if (inlineArg !== "") {
+        const expanded = splitEnvStringTokens(inlineArg);
+        list.splice(idx, 1, ...expanded);
+      } else {
+        const splitArg = list[idx + 1] ?? "";
+        const expanded = splitEnvStringTokens(splitArg);
+        list.splice(idx, Math.min(2, list.length - idx), ...expanded);
+      }
+      continue;
+    }
     if (ENV_ARG_FLAGS.has(token)) {
       idx += 2;
       continue;

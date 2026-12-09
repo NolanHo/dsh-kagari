@@ -1521,4 +1521,57 @@ describe("AgentPortService activity and turn causes", () => {
     expect(h.service.record(run.childId)).toBeUndefined();
     await expect(run.result).rejects.toThrow(/disposed before publication/);
   });
+
+  it("unblocks concurrent send() and wait() ready waiters when dispose() runs before deferred publication", async () => {
+    let promptCalls = 0;
+    let adapterDisposed = false;
+    const adapter: ExternalAdapter = {
+      id: "pre-publish-service-dispose",
+      label: "Pre-publish service dispose",
+      async available() {
+        return true;
+      },
+      async start() {
+        return { remoteId: "remote-pre-publish-dispose", cwd: "/tmp" };
+      },
+      async *prompt() {
+        promptCalls += 1;
+        yield { kind: "turn_end", stopReason: "completed" };
+      },
+      async cancel() {},
+      async dispose() {
+        adapterDisposed = true;
+      },
+    };
+
+    const h = await isolatedService(adapter);
+    const run = await h.service.startManaged({
+      adapter,
+      runtime: { command: "pre-publish-service-dispose", args: [], env: {} },
+      parent: h.parent,
+      task: "never publish",
+      label: "pre-publish-service-dispose",
+    });
+
+    // Attach concurrent waiters on child.ready before the deferred publication timer fires.
+    const sendPromise = h.service.send(h.parent, run.childId, [
+      { type: "text", text: "queued before publish" },
+    ]);
+    const waitPromise = h.service.wait(h.parent, run.childId, 5_000);
+
+    const [sendAssertion, waitAssertion, resultAssertion] = [
+      expect(sendPromise).rejects.toThrow(/disposed before publication/),
+      expect(waitPromise).rejects.toThrow(/disposed before publication/),
+      expect(run.result).rejects.toThrow(/disposed before publication/),
+    ];
+
+    await h.service.dispose(h.parent, run.childId);
+
+    await Promise.all([sendAssertion, waitAssertion, resultAssertion]);
+    expect(adapterDisposed).toBe(true);
+    expect(promptCalls).toBe(0);
+    expect(h.service.get(run.childId)).toBeUndefined();
+    expect(h.service.record(run.childId)).toBeUndefined();
+    await h.service.disposeAll();
+  });
 });
