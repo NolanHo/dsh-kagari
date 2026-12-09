@@ -163,11 +163,26 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
   const jobs = ctx.jobs as unknown as HostJobsServiceLike;
   const tools = ctx.tools as unknown as JobsToolRegistrarLike;
 
+  /** Last consumed ring offset per jobId so `match` scans only unread output. */
+  const consumedCursors = new Map<string, number>();
+
   const settlement = createSettlementCoordinator(ctx, jobs, {
     delivery,
     wakeBudget,
     inlineBytes,
+    onRemoved: (removedId) => {
+      consumedCursors.delete(removedId);
+    },
   });
+
+  if (typeof ctx.effect === "function") {
+    ctx.effect(
+      () => () => {
+        consumedCursors.clear();
+      },
+      "kagari-jobs.consumed-cursors",
+    );
+  }
 
   const attach = (): Disposer | undefined => jobs.attachController?.("kagari-jobs");
   if (typeof ctx.effect === "function") {
@@ -317,7 +332,7 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
             const stopWait = new AbortController();
             const inputAbort = new AbortController();
             let matched = false;
-            let scanCursor = 0;
+            let scanCursor = consumedCursors.get(id) ?? 0;
             let seen = "";
 
             const scanRing = (): boolean => {
@@ -353,73 +368,76 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
               stopWait.abort();
             };
 
-            const unsubInbox: Disposer =
-              agent === undefined || typeof ctx.on !== "function"
-                ? () => {}
-                : ctx.on("agent/inbox/inserted", (payload: { readonly agent?: unknown }) => {
-                    if (payload?.agent === agent) checkInput();
-                  });
-
-            // Check existing ring + pending user steer before blocking.
-            if (scanRing()) {
-              matched = true;
-            } else {
-              checkInput();
-            }
-
+            let unsubInbox: Disposer = () => {};
             let unsubJobs: Disposer = () => {};
             let fallbackTimer: ReturnType<typeof setInterval> | undefined;
-            if (!matched && !inputAbort.signal.aborted) {
-              if (matcher !== undefined) {
-                if (typeof jobs.events?.subscribe === "function") {
-                  unsubJobs = jobs.events.subscribe({ owners: "scope" }, (event) => {
-                    if (matched || stopWait.signal.aborted) return;
-                    const eventId = event.type === "output" ? event.id : event.job?.id;
-                    if (eventId !== id) return;
-                    if (event.type === "output" || event.type === "settled") {
+            try {
+              unsubInbox =
+                agent === undefined || typeof ctx.on !== "function"
+                  ? () => {}
+                  : ctx.on("agent/inbox/inserted", (payload: { readonly agent?: unknown }) => {
+                      if (payload?.agent === agent) checkInput();
+                    });
+
+              // Check existing ring + pending user steer before blocking.
+              if (scanRing()) {
+                matched = true;
+              } else {
+                checkInput();
+              }
+
+              if (!matched && !inputAbort.signal.aborted) {
+                if (matcher !== undefined) {
+                  if (typeof jobs.events?.subscribe === "function") {
+                    unsubJobs = jobs.events.subscribe({ owners: "scope" }, (event) => {
+                      if (matched || stopWait.signal.aborted) return;
+                      const eventId = event.type === "output" ? event.id : event.job?.id;
+                      if (eventId !== id) return;
+                      if (event.type === "output" || event.type === "settled") {
+                        if (scanRing()) {
+                          matched = true;
+                          stopWait.abort();
+                        }
+                      }
+                    });
+                  } else {
+                    fallbackTimer = setInterval(() => {
                       if (scanRing()) {
                         matched = true;
                         stopWait.abort();
                       }
-                    }
-                  });
-                } else {
-                  fallbackTimer = setInterval(() => {
-                    if (scanRing()) {
-                      matched = true;
-                      stopWait.abort();
-                    }
-                  }, FALLBACK_TICK_MS);
-                  fallbackTimer.unref?.();
+                    }, FALLBACK_TICK_MS);
+                    fallbackTimer.unref?.();
+                  }
                 }
-              }
 
-              // Re-scan once after subscribing so output emitted during setup is never missed.
-              if (!matched && scanRing()) {
-                matched = true;
-              }
+                // Re-scan once after subscribing so output emitted during setup is never missed.
+                if (!matched && scanRing()) {
+                  matched = true;
+                }
 
-              if (!matched && !inputAbort.signal.aborted) {
-                const combined =
-                  exec.signal === undefined
-                    ? stopWait.signal
-                    : AbortSignal.any([stopWait.signal, exec.signal]);
-                try {
-                  await jobs.wait(id, timeoutMs, owner, combined);
-                } catch (error) {
-                  if (!stopWait.signal.aborted) throw error;
-                  if (exec.signal?.aborted) {
-                    const aborted = new Error("wait aborted");
-                    aborted.name = "AbortError";
-                    throw aborted;
+                if (!matched && !inputAbort.signal.aborted) {
+                  const combined =
+                    exec.signal === undefined
+                      ? stopWait.signal
+                      : AbortSignal.any([stopWait.signal, exec.signal]);
+                  try {
+                    await jobs.wait(id, timeoutMs, owner, combined);
+                  } catch (error) {
+                    if (!stopWait.signal.aborted) throw error;
+                    if (exec.signal?.aborted) {
+                      const aborted = new Error("wait aborted");
+                      aborted.name = "AbortError";
+                      throw aborted;
+                    }
                   }
                 }
               }
+            } finally {
+              unsubJobs();
+              unsubInbox();
+              if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
             }
-
-            unsubJobs();
-            unsubInbox();
-            if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
 
             // Final scan catches output emitted right as the job settled.
             if (!matched && scanRing()) matched = true;
@@ -445,7 +463,40 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
             }
           }
 
-          const body = readBody(jobs.read(id, owner));
+          const rawRead = jobs.read(id, owner);
+          const rawTotal = rawRead?.job?.output?.total;
+          if (typeof rawTotal === "number" && Number.isSafeInteger(rawTotal) && rawTotal >= 0) {
+            let nextCursor = rawTotal;
+            if (typeof jobs.readAt === "function") {
+              try {
+                const probe = jobs.readAt(id, rawTotal, owner);
+                if (
+                  typeof probe?.next === "number" &&
+                  Number.isSafeInteger(probe.next) &&
+                  probe.next >= 0
+                ) {
+                  nextCursor = probe.next;
+                }
+              } catch {
+                // Keep rawTotal if readAt cannot be probed for this job.
+              }
+            }
+            consumedCursors.set(id, nextCursor);
+          } else if (typeof jobs.readAt === "function") {
+            try {
+              const probe = jobs.readAt(id, consumedCursors.get(id) ?? 0, owner);
+              if (
+                typeof probe?.next === "number" &&
+                Number.isSafeInteger(probe.next) &&
+                probe.next >= 0
+              ) {
+                consumedCursors.set(id, probe.next);
+              }
+            } catch {
+              // Ignore when readAt is unavailable for this job.
+            }
+          }
+          const body = readBody(rawRead);
           if (tailLines !== undefined) {
             body.text = applyTailLines(body.text, tailLines);
           }

@@ -89,13 +89,19 @@ export const skillsDir = fileURLToPath(PRESET_SKILLS);
 export function splitFrontmatter(text: string): FrontmatterSplit {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u.exec(text);
   if (match === null) return { data: {}, body: text };
-  const parsed: unknown = parseYaml(match[1] ?? "");
+  const body = text.slice(match[0].length);
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(match[1] ?? "");
+  } catch {
+    return { data: {}, body };
+  }
   return {
     data:
       parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>)
         : {},
-    body: text.slice(match[0].length),
+    body,
   };
 }
 

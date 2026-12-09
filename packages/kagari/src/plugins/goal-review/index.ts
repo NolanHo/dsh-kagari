@@ -220,25 +220,10 @@ function reviewPrompt(
   ].join("\n");
 }
 
-/** Parse the inspector's final line as the only accepted verdict. */
-function parseReview(
-  result: { readonly output?: readonly ContentBlockLike[] } | undefined,
-): ReviewVerdict | undefined {
-  const text = (result?.output ?? [])
-    .filter((block) => block?.type === "text" && typeof block.text === "string")
-    .map((block) => block.text ?? "")
-    .join("\n")
-    .trim();
-  const line = text
-    .split("\n")
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .at(-1);
-  if (line === undefined) return undefined;
-  const candidate = line.startsWith("```") ? line.replaceAll("`", "").trim() : line;
+function parseVerdictJson(raw: string): ReviewVerdict | undefined {
   try {
-    const value: unknown = JSON.parse(candidate);
-    if (value === null || typeof value !== "object") return undefined;
+    const value: unknown = JSON.parse(raw);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
     const record = value as { readonly allow?: unknown; readonly reason?: unknown };
     return typeof record.allow === "boolean" && typeof record.reason === "string"
       ? { allow: record.allow, reason: record.reason }
@@ -246,6 +231,41 @@ function parseReview(
   } catch {
     return undefined;
   }
+}
+
+/** Strip a surrounding or trailing markdown code fence (e.g. ```json ... ```). */
+function stripCodeFences(text: string): string {
+  const trimmed = text.trim();
+  const wholeFence = /^```[a-zA-Z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```\s*$/u.exec(trimmed);
+  if (wholeFence !== null) return (wholeFence[1] ?? "").trim();
+  const trailingFence = /```[a-zA-Z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```\s*$/u.exec(trimmed);
+  if (trailingFence !== null) return (trailingFence[1] ?? "").trim();
+  const inlineFence = /^`+([^`]+)`+$/u.exec(trimmed);
+  if (inlineFence !== null) return (inlineFence[1] ?? "").trim();
+  return trimmed;
+}
+
+/** Parse the inspector's verdict JSON, tolerating markdown code fences around the payload. */
+export function parseReview(
+  result: { readonly output?: readonly ContentBlockLike[] } | undefined,
+): ReviewVerdict | undefined {
+  const text = (result?.output ?? [])
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text ?? "")
+    .join("\n")
+    .trim();
+  if (text === "") return undefined;
+  const unwrapped = stripCodeFences(text);
+  const direct = parseVerdictJson(unwrapped);
+  if (direct !== undefined) return direct;
+  const line = unwrapped
+    .split("\n")
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .at(-1);
+  if (line === undefined) return undefined;
+  const candidate = line.startsWith("`") ? line.replaceAll("`", "").trim() : line;
+  return parseVerdictJson(candidate);
 }
 
 /** Register the Inspector Sidecar pause/complete gate. */

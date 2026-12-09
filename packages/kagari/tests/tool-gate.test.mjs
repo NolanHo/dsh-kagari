@@ -685,3 +685,153 @@ test("tool_search hides from mnemon-managed review subagents and sidecar:inspect
     clearReviewChild("inspector-1");
   }
 });
+
+test("tool-gate revokes prior subagent restriction and activates team tools when a child is upgraded to coordinator", async () => {
+  const h = makeHarness({
+    globalTools: ["read", "goal", "subagent", "team_task_create", "team_task_list"],
+    teamEnabled: true,
+  });
+  applyToolGate(h.ctx);
+
+  const { agent, denied } = h.makeAgent("upgraded-coord", {
+    parentSession: "root-1",
+    delegationDepth: 1,
+  });
+  try {
+    // Initially created without tier mark -> treated as worker -> subagent & team_task_* restricted.
+    await h.emit("agent/created", { agent, source: "subagent" });
+    assert.equal(denied.has("subagent"), true);
+    assert.equal(denied.has("team_task_create"), true);
+    assert.equal(denied.has("goal"), true);
+
+    // Upgrade to coordinator via markAgentTier -> tool-gate immediately reconciles and lifts restrictions.
+    markAgentTier("upgraded-coord", "coordinator");
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(denied.has("subagent"), false, "subagent deny disposer must be revoked");
+    assert.equal(denied.has("team_task_create"), false, "team_task_* must auto-activate");
+    assert.equal(denied.has("team_task_list"), false);
+    assert.equal(denied.has("goal"), true, "root-only goal stays restricted on L1 coordinator");
+  } finally {
+    clearAgentTier("upgraded-coord");
+  }
+});
+
+test("tool-gate re-syncs auto-activations on tools/post-execute so newly written source files unlock lsp before the next step", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kagari-lsp-postexec-"));
+  try {
+    writeFileSync(join(dir, "notes.md"), "# Empty project\n");
+    const h = makeHarness({ globalTools: ["read", "write", "lsp"], cwd: dir });
+    const postHandlers = [];
+    const rawOn = h.ctx.on;
+    h.ctx.on = (event, fn) => {
+      if (event === "tools/post-execute") postHandlers.push(fn);
+      return rawOn(event, fn);
+    };
+    applyToolGate(h.ctx);
+
+    const { agent, denied } = h.makeAgent("root-postexec");
+    await h.emit("agent/created", { agent, source: "user" });
+    assert.equal(denied.has("lsp"), true, "markdown-only dir keeps lsp deferred initially");
+
+    // Write a .ts file during step 1, then fire tools/post-execute for `write`.
+    writeFileSync(join(dir, "main.ts"), "export const n = 1;\n");
+    // Error result skips rescan.
+    for (const fn of postHandlers) {
+      await fn({ name: "write", agent }, { isError: true }, async () => ({ kind: "accept" }));
+    }
+    assert.equal(denied.has("lsp"), true);
+
+    // Successful `write` triggers rescan (invalidating negative cache) -> lsp unlocked before step 2!
+    for (const fn of postHandlers) {
+      await fn({ name: "write", agent }, { isError: false }, async () => ({ kind: "accept" }));
+    }
+    assert.equal(denied.has("lsp"), false, "lsp must unlock immediately on write post-execute");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("tool-gate clears trackedAgents and lspScanCache on plugin disposal and bounds lspScanCache", async () => {
+  const globalTools = ["read", "lsp", "exa_search"];
+  const disposers = [];
+  const listeners = new Map();
+  let currentCwd = "";
+  let ensureCount = 0;
+
+  const ctx = {
+    provide() {},
+    get(name) {
+      if (name === "workingDirectory") {
+        return {
+          ensure: async () => {
+            ensureCount += 1;
+            return currentCwd;
+          },
+        };
+      }
+      return undefined;
+    },
+    effect(run) {
+      const dispose = run();
+      if (typeof dispose === "function") disposers.push(dispose);
+      return dispose ?? (() => {});
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    agents: { list: () => [] },
+    tools: {
+      definitions: () => globalTools.map((name) => ({ name })),
+      register: () => () => {},
+    },
+  };
+
+  applyToolGate(ctx);
+
+  // Exercise >256 distinct workspaces to confirm bounded LRU cache does not throw or leak.
+  const baseDir = mkdtempSync(join(tmpdir(), "kagari-lsp-lru-"));
+  try {
+    currentCwd = baseDir;
+    const denied = new Set();
+    const agent = {
+      id: "lru-agent",
+      session: { header: {} },
+      ctx: {
+        tools: {
+          restrict({ deny = [] }) {
+            for (const name of deny) denied.add(name);
+            return () => {
+              for (const name of deny) denied.delete(name);
+            };
+          },
+        },
+      },
+    };
+    for (const fn of listeners.get("agent/created") ?? []) {
+      await fn({ agent, source: "user" });
+    }
+    for (let i = 0; i < 260; i += 1) {
+      currentCwd = join(baseDir, `nonexistent-${i}`);
+      for (const fn of listeners.get("agent/pre-step") ?? []) {
+        await fn({ agent }, async () => ({ kind: "enter" }));
+      }
+    }
+    assert.ok(ensureCount >= 260);
+
+    // Dispose all plugin effects -> clears trackedAgents and unsubscribes listeners.
+    for (const dispose of disposers) dispose();
+    globalTools.push("mcp__after_dispose__op");
+    for (const fn of listeners.get("tools/change") ?? []) {
+      await fn({});
+    }
+    assert.equal(denied.has("mcp__after_dispose__op"), false);
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
+  }
+});

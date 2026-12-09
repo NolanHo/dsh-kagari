@@ -62,6 +62,7 @@ export interface SettlementOptions {
   readonly delivery: CompletionDeliveryMode;
   readonly wakeBudget: number | undefined;
   readonly inlineBytes: number;
+  readonly onRemoved?: (jobId: string) => void;
 }
 
 interface PendingNotice {
@@ -276,6 +277,7 @@ export function createSettlementCoordinator(
             if (jobId !== undefined) {
               killedByModel.delete(jobId);
               pending.delete(jobId);
+              options.onRemoved?.(jobId);
             }
             return;
           }

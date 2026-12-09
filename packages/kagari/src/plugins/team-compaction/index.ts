@@ -11,6 +11,7 @@
  */
 
 import type { Disposer, KagariContext } from "../../types/dsh.ts";
+import { unwrapService } from "../lib/cordis-identity.ts";
 
 export interface TeamTaskLike {
   readonly id?: unknown;
@@ -149,14 +150,18 @@ export function withTeamContext<T extends SummarizeInput>(
  * Wrap the engine's summarize hook for this isolation group.
  */
 export function apply(ctx: TeamCompactionContext): void {
-  const engine = ctx.compaction;
-  if (engine === undefined || typeof engine.summarize !== "function") {
+  const rawEngine = unwrapService(ctx.compaction) as CompactionEngineLike | undefined;
+  if (rawEngine === undefined || typeof rawEngine.summarize !== "function") {
     throw new Error(
       "kagari-team-compaction: the compaction engine does not expose summarize(); " +
         "mount it after the KAGARI compaction engine",
     );
   }
-  const original = engine.summarize;
+  const hadOwnSummarize = Object.prototype.hasOwnProperty.call(rawEngine, "summarize");
+  const originalDescriptor = hadOwnSummarize
+    ? Object.getOwnPropertyDescriptor(rawEngine, "summarize")
+    : undefined;
+  const original = rawEngine.summarize;
   const wrapped = async function summarizeWithTeamState(
     this: unknown,
     input: SummarizeInput,
@@ -166,9 +171,17 @@ export function apply(ctx: TeamCompactionContext): void {
     return await original.call(this, withTeamContext(ctx, input, agent), agent, signal);
   };
   ctx.effect(() => {
-    engine.summarize = wrapped;
+    rawEngine.summarize = wrapped;
     return () => {
-      if (engine.summarize === wrapped) engine.summarize = original;
+      if (rawEngine.summarize === wrapped) {
+        if (hadOwnSummarize && originalDescriptor !== undefined) {
+          Object.defineProperty(rawEngine, "summarize", originalDescriptor);
+        } else if (hadOwnSummarize) {
+          rawEngine.summarize = original;
+        } else {
+          delete (rawEngine as { summarize?: unknown }).summarize;
+        }
+      }
     };
   }, "kagari-team-compaction.summarize()");
 }

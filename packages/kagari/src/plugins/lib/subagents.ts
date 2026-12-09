@@ -99,7 +99,9 @@ export async function resolveChildRef(
   if (byName.length > 1) {
     throw new Error(`ambiguous child name "${trimmed}" matches multiple direct children`);
   }
-  const byLabel = entries.filter((entry) => entry.label === trimmed);
+  const byLabel = entries.filter(
+    (entry) => entry.label === trimmed || entry.label === `[L1] ${trimmed}`,
+  );
   if (byLabel.length === 1) return byLabel[0]?.id;
   if (byLabel.length > 1) {
     throw new Error(`ambiguous child label "${trimmed}" matches multiple direct children`);

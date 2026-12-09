@@ -124,3 +124,75 @@ test("restores the engine hook when disposed", () => {
   h.cleanup();
   assert.equal(h.engine.summarize, h.original);
 });
+
+test("unwraps Cordis shadow-function Proxy so disposal cleanly restores summarize without wrapper stacking on reload", async () => {
+  const CORDIS_ORIGINAL = Symbol.for("cordis.original");
+  let callCount = 0;
+  class BaseCompactionEngine {
+    async summarize(value) {
+      callCount += 1;
+      return { summary: [], seenMessages: value.messages.length };
+    }
+  }
+  const rawEngine = new BaseCompactionEngine();
+  const protoSummarize = BaseCompactionEngine.prototype.summarize;
+
+  // Simulate Cordis createTraceable Proxy: exposes Symbol.for("cordis.original")
+  // and returns a fresh shadow wrapper function on every method property access.
+  const makeCordisProxy = (target) =>
+    new Proxy(target, {
+      get(obj, prop, receiver) {
+        if (prop === CORDIS_ORIGINAL) return obj;
+        const value = Reflect.get(obj, prop, receiver);
+        if (typeof value === "function") {
+          return function shadow(...args) {
+            return value.apply(obj, args);
+          };
+        }
+        return value;
+      },
+    });
+
+  const proxy = makeCordisProxy(rawEngine);
+  assert.notEqual(proxy.summarize, proxy.summarize, "Cordis proxy returns fresh shadow functions");
+
+  const makeCtx = () => {
+    let cleanup;
+    const ctx = {
+      compaction: proxy,
+      effect(run) {
+        cleanup = run();
+        return cleanup;
+      },
+      get(service) {
+        if (service !== "agentTeams") return undefined;
+        return {
+          isEnabled: () => true,
+          listTasks: () => [
+            { id: "t1", status: "in_progress", revision: 1, ready: true, subject: "work" },
+          ],
+        };
+      },
+    };
+    return { ctx, dispose: () => cleanup?.() };
+  };
+
+  // Mount #1 -> wraps rawEngine.summarize; dispose -> restores cleanly back to prototype method.
+  const mount1 = makeCtx();
+  apply(mount1.ctx);
+  assert.equal(Object.prototype.hasOwnProperty.call(rawEngine, "summarize"), true);
+  const res1 = await proxy.summarize(input, agent);
+  assert.equal(res1.seenMessages, 2);
+  mount1.dispose();
+  assert.equal(Object.prototype.hasOwnProperty.call(rawEngine, "summarize"), false);
+  assert.equal(rawEngine.summarize, protoSummarize);
+
+  // Mount #2 (reload) -> must NOT stack wrappers (still appends exactly 1 team message, not 2!).
+  const mount2 = makeCtx();
+  apply(mount2.ctx);
+  const res2 = await proxy.summarize(input, agent);
+  assert.equal(res2.seenMessages, 2);
+  assert.equal(callCount, 2);
+  mount2.dispose();
+  assert.equal(rawEngine.summarize, protoSummarize);
+});

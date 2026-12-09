@@ -8,7 +8,14 @@ import { describeRoles, loadRoles } from "../lib/plugins/spawn/roles.js";
 import { loadPreset } from "../lib/preset.js";
 import { resetWaitByDefault } from "../lib/plugins/lib/delegation.js";
 import { appendChildName } from "../lib/plugins/lib/name.js";
-import { clearAgentTier, getMarkedAgentTier, markAgentTier } from "../lib/plugins/lib/tier.js";
+import {
+  clearAgentTier,
+  getMarkedAgentTier,
+  markAgentTier,
+  resolvePromptTier,
+} from "../lib/plugins/lib/tier.js";
+import { clearReviewChild, markReviewChild } from "../lib/plugins/lib/review-children.js";
+import { apply as applyToolGate } from "../lib/plugins/tool-gate/index.js";
 
 /**
  * Assert a tool result survives a strict JSON round trip with no holes.
@@ -1391,4 +1398,236 @@ test("shipped skills and roles stay aligned with tool schemas and review verdict
     assert.match(qualityReviewer, new RegExp(`\\b${verdict}\\b`));
   }
   assert.match(qualityReviewer, /`APPROVED` \+ `No findings`/);
+});
+
+test("L1 coordinator (roundtable and custom-named coordinator) keeps subagent and team tools when agent/created fires inside startActivation and after cold resume", async () => {
+  const registered = new Map();
+  const listeners = new Map();
+  const liveAgents = new Map();
+  const globalTools = ["read", "goal", "subagent", "team_task_create", "team_task_list"];
+
+  async function emit(event, payload) {
+    for (const fn of listeners.get(event) ?? []) {
+      await fn(payload, async () => ({ kind: "enter", messages: [] }));
+    }
+  }
+
+  let nextChildSeq = 0;
+  const childRecords = new Map();
+
+  const ctx = {
+    provide() {},
+    get(service) {
+      if (service === "agentTeams") return { isEnabled: () => true };
+      return undefined;
+    },
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(fn);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    tools: {
+      definitions: () => globalTools.map((name) => ({ name })),
+      register(definition, options = {}) {
+        registered.set(definition.name, { def: definition, options });
+        return () => registered.delete(definition.name);
+      },
+    },
+    agents: {
+      get: (id) => liveAgents.get(id),
+      list: () => liveAgents.values(),
+    },
+    subagents: {
+      list: () => ["spawn"],
+      getProvider: (name) =>
+        name === "spawn" ? { capabilities: { depthLimit: true } } : undefined,
+      async startActivation(spec) {
+        nextChildSeq += 1;
+        const childId = `l1-child-${nextChildSeq}`;
+        const denied = new Set();
+        const childEvents = [
+          { type: "subagent/descriptor", data: { mode: "continuable", label: spec.label } },
+        ];
+        const childAgent = {
+          id: childId,
+          session: {
+            header: {
+              id: childId,
+              parentSession: spec.parent.id,
+              origin: "subagent",
+              delegationDepth: 1,
+            },
+            snapshotEvents: () => childEvents,
+            append(type, data) {
+              childEvents.push({ type, data });
+            },
+          },
+          ctx: {
+            tools: {
+              restrict({ deny = [] }) {
+                for (const name of deny) denied.add(name);
+                return () => {
+                  for (const name of deny) denied.delete(name);
+                };
+              },
+            },
+          },
+        };
+        liveAgents.set(childId, childAgent);
+        childRecords.set(childId, { agent: childAgent, denied, events: childEvents });
+        // Simulate real DSH manager.ts:857 firing `agent/created` BEFORE startActivation resolves.
+        await emit("agent/created", { agent: childAgent, source: "subagent" });
+        return {
+          childId,
+          messageId: `msg-${nextChildSeq}`,
+          result: Promise.resolve({ stopReason: "completed", output: [] }),
+        };
+      },
+    },
+  };
+
+  applyToolGate(ctx);
+  apply(ctx, {
+    maxDepth: 3,
+    defaultProvider: "provider-a",
+    defaultModel: "model-a",
+    roles: {
+      roundtable: {
+        prompt: "Roundtable chair",
+        channel: "user",
+        tier: "coordinator",
+        description: "圆桌多视角审议——去相关判断",
+      },
+      coordinator: {
+        prompt: "Track coordinator",
+        channel: "user",
+        tier: "coordinator",
+        description: "Custom track lead",
+      },
+    },
+  });
+
+  const subagentEntry = registered.get("subagent");
+  const rootCaller = {
+    id: "root-race",
+    session: { header: { id: "root-race", delegationDepth: 0 } },
+  };
+  try {
+    // 1. role: "roundtable" (non-coordinator label) must keep subagent and team_task_* even during agent/created.
+    const rtOut = await subagentEntry.def.execute(
+      { role: "roundtable", prompt: "Deliberate on architecture" },
+      { agent: rootCaller, signal: new AbortController().signal },
+    );
+    const rtRec = childRecords.get(rtOut.childId);
+    assert.equal(rtRec.denied.has("subagent"), false, "roundtable must keep subagent");
+    assert.equal(rtRec.denied.has("team_task_create"), false, "roundtable must get team_task_*");
+    assert.equal(rtRec.denied.has("goal"), true, "L1 coordinator still restricts root-only goal");
+    assert.equal(subagentEntry.options.when({ agent: rtRec.agent }), true);
+
+    // 2. custom-named role: "coordinator" with custom description & name.
+    const coordOut = await subagentEntry.def.execute(
+      {
+        role: "coordinator",
+        name: "track-alpha",
+        description: "Track Alpha refactor",
+        prompt: "Coordinate track alpha",
+      },
+      { agent: rootCaller, signal: new AbortController().signal },
+    );
+    const coordRec = childRecords.get(coordOut.childId);
+    assert.equal(coordRec.denied.has("subagent"), false, "custom-named coordinator keeps subagent");
+    assert.equal(coordRec.denied.has("team_task_list"), false);
+    assert.equal(subagentEntry.options.when({ agent: coordRec.agent }), true);
+
+    // 3. Cold resume after host restart: clear in-memory markedTiers and verify durable session detection.
+    clearAgentTier(rtOut.childId);
+    clearAgentTier(coordOut.childId);
+    assert.equal(getMarkedAgentTier(rtOut.childId), undefined);
+    assert.equal(resolvePromptTier({ agent: rtRec.agent }), "coordinator");
+    assert.equal(resolvePromptTier({ agent: coordRec.agent }), "coordinator");
+
+    // 4. Cold resume via persisted own `request/header` tools (even if descriptor had no [L1] marker).
+    const legacyResumed = {
+      id: "legacy-coord-1",
+      session: {
+        header: { id: "legacy-coord-1", parentSession: "root-race", delegationDepth: 1 },
+        inheritedEventCount: 0,
+        snapshotEvents: () => [
+          { type: "subagent/descriptor", data: { mode: "continuable", label: "Legacy Lead" } },
+          { type: "request/header", data: { header: { tools: [{ name: "subagent" }] } } },
+        ],
+      },
+    };
+    assert.equal(resolvePromptTier({ agent: legacyResumed }), "coordinator");
+
+    // 5. Forked L2 worker whose inherited parent prefix had `request/header` with `subagent` stays worker!
+    const forkedWorker = {
+      id: "forked-worker-1",
+      session: {
+        header: { id: "forked-worker-1", parentSession: "root-race", delegationDepth: 1 },
+        inheritedEventCount: 1,
+        snapshotEvents: () => [
+          { type: "request/header", data: { header: { tools: [{ name: "subagent" }] } } },
+          { type: "subagent/descriptor", data: { mode: "continuable", label: "Worker" } },
+        ],
+      },
+    };
+    assert.equal(resolvePromptTier({ agent: forkedWorker }), "worker");
+  } finally {
+    for (const id of childRecords.keys()) clearAgentTier(id);
+  }
+});
+
+test("subagent keeps tool schema visible on sidecar:inspector for KV-Cache parity while execute still denies it", async () => {
+  const registered = new Map();
+  const ctx = {
+    get: () => undefined,
+    tools: {
+      register(definition, options = {}) {
+        registered.set(definition.name, { def: definition, options });
+        return () => {};
+      },
+    },
+    subagents: {
+      list: () => ["spawn"],
+      getProvider: () => ({ capabilities: { depthLimit: true } }),
+      async startActivation() {
+        throw new Error("must not spawn for inspector");
+      },
+    },
+    agents: { get: () => undefined },
+  };
+  apply(ctx, { defaultProvider: "provider-a", defaultModel: "model-a" });
+  const subagentEntry = registered.get("subagent");
+  const inspector = {
+    id: "inspector-kv-1",
+    session: { header: { id: "inspector-kv-1", parentSession: "root-1", delegationDepth: 1 } },
+  };
+  const worker = {
+    id: "worker-kv-1",
+    session: { header: { id: "worker-kv-1", parentSession: "root-1", delegationDepth: 1 } },
+  };
+
+  markReviewChild("inspector-kv-1", "pause");
+  try {
+    assert.equal(subagentEntry.options.when({ agent: inspector }), true);
+    assert.equal(subagentEntry.options.when({ agent: worker }), false);
+    await assert.rejects(
+      subagentEntry.def.execute(
+        { prompt: "try to spawn" },
+        { agent: inspector, signal: new AbortController().signal },
+      ),
+      /Inspector Sidecar is read-only and cannot spawn children/,
+    );
+  } finally {
+    clearReviewChild("inspector-kv-1");
+  }
 });

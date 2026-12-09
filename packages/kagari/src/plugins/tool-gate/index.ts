@@ -22,7 +22,7 @@ import type {
   ToolsServiceLike,
 } from "../../types/dsh.ts";
 import { isMnemonManagedAgent } from "../lib/mnemon.ts";
-import { isLeadTier, isWorkerTier, resolvePromptTier } from "../lib/tier.ts";
+import { isLeadTier, isWorkerTier, onAgentTierMarked, resolvePromptTier } from "../lib/tier.ts";
 import {
   DEFAULT_DEFERRED_GROUPS,
   DEFAULT_LSP_EXTENSIONS,
@@ -125,6 +125,17 @@ const SKIP_SCAN_DIRS = new Set([
 
 const MAX_SCAN_ENTRIES = 200;
 const WORKSPACE_CACHE_TTL_MS = 60_000;
+const MAX_LSP_SCAN_CACHE = 256;
+/** Tools whose completion may create source files, switch workdir, or enable Team state for the next step. */
+const AUTO_SYNC_TRIGGER_TOOLS = new Set([
+  "write",
+  "edit",
+  "apply_patch",
+  "working_directory",
+  "enter_worktree",
+  "bash",
+  "team_task_create",
+]);
 /** Root-only deferred groups hidden from leaf L2 workers. */
 const WORKER_HIDDEN_GROUPS = new Set(["schedule", "workflow", "recall"]);
 /** Root-only core tools restricted on non-root task agents (L1 coordinator & L2 worker). */
@@ -247,8 +258,35 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
   /** Preset-scoped deferred tool names registered through `kagari-tool-defer` or `job_spawn`. */
   const presetDeferredNames = new Set<string>(["job_spawn"]);
 
-  /** Workspace -> { matched: boolean, checkedAt: number }. */
+  /** Workspace -> { matched: boolean, checkedAt: number } (bounded LRU). */
   const lspScanCache = new Map<string, { readonly matched: boolean; readonly checkedAt: number }>();
+
+  function getLspScanCache(
+    dir: string,
+  ): { readonly matched: boolean; readonly checkedAt: number } | undefined {
+    const entry = lspScanCache.get(dir);
+    if (entry === undefined) return undefined;
+    // Refresh LRU recency.
+    lspScanCache.delete(dir);
+    lspScanCache.set(dir, entry);
+    return entry;
+  }
+
+  function setLspScanCache(
+    dir: string,
+    entry: { readonly matched: boolean; readonly checkedAt: number },
+  ): void {
+    if (lspScanCache.has(dir)) {
+      lspScanCache.delete(dir);
+    } else {
+      while (lspScanCache.size >= MAX_LSP_SCAN_CACHE) {
+        const oldest = lspScanCache.keys().next().value;
+        if (oldest === undefined) break;
+        lspScanCache.delete(oldest);
+      }
+    }
+    lspScanCache.set(dir, entry);
+  }
 
   /** Live preset-owned agents tracked for dynamic `tools/change` restriction passes (cleaned up on `agent/disposed`). */
   const trackedAgents = new Set<AgentLike>();
@@ -353,6 +391,15 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
       const agentTools = agent.ctx?.tools;
       if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
 
+      // Reconcile existing restrictions: if a previously restricted global tool
+      // (such as `subagent`) is no longer restricted (e.g. tier upgraded to
+      // `coordinator`), release its deny disposer immediately.
+      for (const restrictedTool of state.disposers.keys()) {
+        if (!shouldRestrictGlobal(restrictedTool, agent)) {
+          activateTool(agent, restrictedTool);
+        }
+      }
+
       const globals = precomputedGlobals ?? globalToolNames();
       for (const toolName of globals) {
         if (!shouldRestrictGlobal(toolName, agent)) continue;
@@ -392,6 +439,7 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
   async function syncAutoActivations(
     agent: AgentLike | undefined,
     signal?: AbortSignal,
+    options?: { readonly forceLspRescan?: boolean },
   ): Promise<void> {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
     if (isMnemonManagedAgent(agent)) return;
@@ -417,12 +465,16 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
         }
         if (typeof dir === "string" && dir !== "") {
           const now = Date.now();
-          let cached = lspScanCache.get(dir);
-          if (cached === undefined || now - cached.checkedAt > WORKSPACE_CACHE_TTL_MS) {
+          let cached = getLspScanCache(dir);
+          const shouldRescan =
+            cached === undefined ||
+            now - cached.checkedAt > WORKSPACE_CACHE_TTL_MS ||
+            (options?.forceLspRescan === true && !cached.matched);
+          if (shouldRescan) {
             cached = { matched: await workspaceHasExtension(dir, lspExtensions), checkedAt: now };
-            lspScanCache.set(dir, cached);
+            setLspScanCache(dir, cached);
           }
-          if (cached.matched) activateTool(agent, "lsp");
+          if (cached?.matched === true) activateTool(agent, "lsp");
         }
       }
     }
@@ -524,6 +576,57 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
       },
     );
   }, "kagari-tool-gate.pre-step");
+
+  // Re-sync auto-activations immediately when workspace/file/team tools finish
+  // (before the next step's `tools.resolve()` runs, which precedes `agent/pre-step`).
+  ctx.effect?.((): Disposer | void => {
+    if (typeof ctx.on !== "function") return undefined;
+    return ctx.on(
+      "tools/post-execute",
+      async (
+        exec: ToolExecLike | undefined,
+        result: { readonly isError?: boolean } | undefined,
+        next: () => Promise<unknown>,
+      ) => {
+        const decision = await next();
+        if (
+          result?.isError !== true &&
+          exec?.agent !== undefined &&
+          typeof exec.name === "string" &&
+          AUTO_SYNC_TRIGGER_TOOLS.has(exec.name)
+        ) {
+          try {
+            await syncAutoActivations(exec.agent, exec.signal, { forceLspRescan: true });
+          } catch {
+            // Non-fatal: never break a completed tool result.
+          }
+        }
+        return decision;
+      },
+    );
+  }, "kagari-tool-gate.post-execute");
+
+  // Reconcile immediately when `kagari-spawn` marks a child's tier after `startActivation`.
+  ctx.effect?.((): Disposer => {
+    const offTier = onAgentTierMarked((sessionId) => {
+      let target: AgentLike | undefined;
+      for (const agent of trackedAgents) {
+        if (agent.id === sessionId) {
+          target = agent;
+          break;
+        }
+      }
+      target ??= ctx.agents?.get?.(sessionId);
+      if (target !== undefined) {
+        void syncAutoActivations(target).catch(() => undefined);
+      }
+    });
+    return () => {
+      offTier();
+      lspScanCache.clear();
+      trackedAgents.clear();
+    };
+  }, "kagari-tool-gate.tier-and-cleanup");
 
   const groupIndexHint = staticGroupSummary(groups);
 
