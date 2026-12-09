@@ -975,7 +975,9 @@ test("send_message trims target and resolves lead, sibling, and grandchild paths
         "coord/worker": "grandchild-session-id",
       };
       if (table[name] !== undefined) return table[name];
-      throw new Error(`unknown agent ${name}`);
+      if (name.includes("/")) throw new Error(`unknown agent ${name}`);
+      // Match real DSH resolveName: echo unmatched single tokens unchanged.
+      return name;
     },
   });
   const send = h.tools.get("send_message");
@@ -1001,26 +1003,41 @@ test("send_message trims target and resolves lead, sibling, and grandchild paths
 test("resolveChildRef matches durable session/title non-slug names and rejects ambiguous titles", async () => {
   const h = harness({
     children: [
-      { id: "child-1", mode: "continuable", label: "worker" },
-      { id: "child-2", mode: "continuable", label: "worker" },
+      { id: "child-1", mode: "continuable", label: "reviewer-label" },
+      { id: "child-2", mode: "continuable", label: "architect-label" },
     ],
     names: {
       "child-1": "代码审查",
       "child-2": "架构设计",
     },
-    resolveName: async () => {
-      throw new Error("not a slug");
+    // Real DSH resolveName echoes unmatched single tokens verbatim as SessionId(name)
+    // rather than throwing; send_message must still fall through to direct-child
+    // title/label resolution instead of short-circuiting on the echoed token.
+    resolveName: async (_sender, name) => {
+      if (name.includes("/")) throw new Error(`unknown agent ${name}`);
+      return name;
     },
   });
 
   await h.tools.get("send_message").execute({ agent: "代码审查", message: "check PR" }, exec());
   assert.equal(h.getSent().id, "child-1");
 
+  await h.tools
+    .get("send_message")
+    .execute({ agent: "architect-label", message: "review design" }, exec());
+  assert.equal(h.getSent().id, "child-2");
+
+  // An unknown raw session id echoed by resolveName passes through to sendMessage unchanged.
+  await h.tools
+    .get("send_message")
+    .execute({ agent: "raw-peer-session-id", message: "hello peer" }, exec());
+  assert.equal(h.getSent().id, "raw-peer-session-id");
+
   const inspected = await h.tools.get("list_agents").execute({ agent: "架构设计" }, exec());
   assert.equal(inspected.kind, "inspection");
   assert.equal(inspected.id, "child-2");
 
-  // Duplicate durable titles must fail loud as ambiguous.
+  // Duplicate durable titles must fail loud as ambiguous even when resolveName echoes.
   const dup = harness({
     children: [
       { id: "child-1", mode: "continuable", label: "worker" },
@@ -1030,6 +1047,7 @@ test("resolveChildRef matches durable session/title non-slug names and rejects a
       "child-1": "Same Title",
       "child-2": "Same Title",
     },
+    resolveName: async (_sender, name) => name,
   });
   await assert.rejects(
     () => dup.tools.get("send_message").execute({ agent: "Same Title", message: "hi" }, exec()),

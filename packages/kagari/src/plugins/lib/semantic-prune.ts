@@ -138,11 +138,26 @@ export function pruneContentByTool(
     summary = `[pruned web_fetch${url} (${totalChars} chars) — re-fetch if needed]`;
   } else if (toolName === "web_search") {
     const lineCount = combined.split(/\r?\n/u).length;
-    const rawQuery = meta.args?.query ?? meta.args?.q;
-    const query =
-      typeof rawQuery === "string" && rawQuery.trim() !== ""
-        ? `: ${JSON.stringify(rawQuery.trim())}`
-        : "";
+    const rawQueries = meta.args?.queries;
+    const queries = Array.isArray(rawQueries)
+      ? rawQueries
+          .filter((item): item is string => typeof item === "string" && item.trim() !== "")
+          .map((item) => item.trim())
+      : [];
+    let rawText = "";
+    if (queries.length > 0) {
+      rawText = queries.join("; ");
+    } else {
+      const rawQuery = meta.args?.query ?? meta.args?.q;
+      if (typeof rawQuery === "string" && rawQuery.trim() !== "") {
+        rawText = rawQuery.trim();
+      }
+    }
+    const bounded =
+      codePointLength(rawText) > 120
+        ? `${Array.from(rawText).slice(0, 119).join("")}…`
+        : rawText;
+    const query = bounded !== "" ? `: ${JSON.stringify(bounded)}` : "";
     summary = `[pruned web_search${query} (${lineCount} lines, ${totalChars} chars) — re-run if needed]`;
   } else if (toolName === "list_agents") {
     const lineCount = combined.split(/\r?\n/u).length;

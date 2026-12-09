@@ -1,6 +1,6 @@
 ---
 name: search-sop
-description: "外网搜索、事实核查、URL 正文抓取与技术/竞品调研入口：路由 web_search backend、一手文档、正文读取分级与多源停/续判据。"
+description: "外网搜索、事实核查、URL 正文抓取与技术/竞品调研入口：路由 web_search channel、一手文档、正文读取分级与多源停/续判据。"
 ---
 
 # Search SOP
@@ -9,14 +9,14 @@ description: "外网搜索、事实核查、URL 正文抓取与技术/竞品调�
 
 ## 1. 检索原语路由（按具体性从高到低，首个命中即用）
 
-- **库 / 框架最新 API 与迁移指南**：环境有 `ctx7` CLI 时优先 `ctx7 library` / `ctx7 docs`；否则 `web_search`（`backend: "brave"`）查官方文档（一手文档优先于二手博客）。
+- **库 / 框架最新 API 与迁移指南**：环境有 `ctx7` CLI 时优先 `ctx7 library` / `ctx7 docs`；否则 `web_search`（`channels: ["brave"]`）查官方文档（一手文档优先于二手博客）。
 - **社交 / 视频 / 播客 / 社区原生源**：运行时装有平台检索技能（如 `agent-reach`）优先走它；否则 `web_search`，抓不到时披露覆盖缺口。
-- **英文 / 技术通用快查**：`web_search`（`backend: "brave"`，默认；多独立查询并行发）。
-- **中文通用网页**：`web_search`（`backend: "bocha"`）。
-- **知乎问答与中文社区观点**：`web_search`（`backend: "zhihu"`；不含赞/评数）。
-- **学术论文（arXiv / Semantic Scholar）**：`web_search`（`backend: "academic"`；引用数/DOI 抓原页补齐）。
+- **英文 / 技术通用快查**：`web_search`（`channels: ["brave"]`，默认；多独立查询并行发）。
+- **中文通用网页**：`web_search`（`channels: ["bocha"]`）。
+- **知乎问答与中文社区观点**：`web_search`（`channels: ["zhihu"]`；不含赞/评数）。
+- **学术论文（arXiv / Semantic Scholar）**：`web_search`（`channels: ["academic"]`；引用数/DOI 抓原页补齐）。
 
-规则：单一 backend 无果或质量差时换另一个重试一次；仍无果则改写查询或披露缺口。**绝不凭 snippet 下定论**，关键来源须抓全文核验。
+规则：单一 channel 无果或质量差时换另一个重试一次；仍无果则改写查询或披露缺口。**绝不凭 snippet 下定论**，关键来源须抓全文核验。
 
 ## 2. URL 读取分级（按成本升档）
 

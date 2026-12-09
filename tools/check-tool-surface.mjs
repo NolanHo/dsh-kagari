@@ -32,10 +32,22 @@ const BASELINE = join(ROOT, "tools", "tool-surface-expect.json");
 const CLIENT = "packages/kagari/src/client/job-timers.ts";
 const PLUGIN_DIR = "packages/kagari/src/plugins";
 
-/** Model-visible text: prompt sections, the package description, and the docs. */
+function walkMarkdown(dir) {
+  const found = [];
+  for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+    const child = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) found.push(...walkMarkdown(child));
+    else if (entry.name.endsWith(".md")) found.push(child);
+  }
+  return found.sort();
+}
+
+/** Model-visible text: prompt sections, roles, skills, the package description, and the docs. */
 const PROMPT_SOURCES = [
   "packages/kagari/presets/kagari/agent.cordis.yml",
   "packages/kagari/presets/kagari/preset.yml",
+  ...walkMarkdown("packages/kagari/presets/kagari/roles"),
+  ...walkMarkdown("packages/kagari/presets/kagari/skills"),
   "packages/kagari/README.md",
   "docs/architecture.md",
 ];

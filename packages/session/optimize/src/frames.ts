@@ -57,6 +57,9 @@ interface InflightExtend {
   readonly size: number;
   readonly mtime: number;
   readonly promise: Promise<readonly FrameRow[] | undefined>;
+  readonly controller: AbortController;
+  waiters: number;
+  settled: boolean;
 }
 
 interface State {
@@ -188,6 +191,9 @@ export class FrameIndex {
     this.disposed = true;
     this.state.refs -= 1;
     if (this.state.refs <= 0) {
+      for (const entry of this.state.inflightExtends.values()) {
+        entry.controller.abort();
+      }
       try {
         this.state.db?.close();
       } catch {
@@ -222,10 +228,12 @@ export class FrameIndex {
     size: number,
     mtime: number,
   ): readonly FrameRow[] | undefined {
+    if (this.disposed || this.state.refs <= 0) return undefined;
     const cacheKey = `${sessionId}\0${generation}`;
     const cached = getCachedSpans(this.state, cacheKey, size, mtime);
     if (cached !== undefined) return cached;
     try {
+      if (this.disposed || this.state.refs <= 0) return undefined;
       const db = openDatabase(this.indexPath, this.state);
       const meta = db
         .prepare(
@@ -274,25 +282,53 @@ export class FrameIndex {
 
     for (;;) {
       signal?.throwIfAborted();
-      if (this.disposed) return undefined;
+      if (this.disposed || this.state.refs <= 0) return undefined;
       const active = this.state.inflightExtends.get(cacheKey);
       if (active !== undefined) {
-        const result = await waitWithSignal(active.promise, signal);
-        if (this.disposed) return undefined;
+        active.waiters += 1;
+        let result: readonly FrameRow[] | undefined;
+        try {
+          result = await waitWithSignal(active.promise, signal);
+        } finally {
+          active.waiters -= 1;
+          if (!active.settled && active.waiters <= 0) {
+            active.controller.abort();
+          }
+        }
+        if (this.disposed || this.state.refs <= 0) return undefined;
         if (active.size === size && active.mtime === mtime) return result;
         const postCache = getCachedSpans(this.state, cacheKey, size, mtime);
         if (postCache !== undefined) return postCache;
         continue;
       }
 
-      const promise = this.extendOnce(cacheKey, sessionId, generation, path, size, mtime, signal);
-      const entry: InflightExtend = { size, mtime, promise };
-      this.state.inflightExtends.set(cacheKey, entry);
-      try {
-        return await promise;
-      } finally {
+      const controller = new AbortController();
+      let entry!: InflightExtend;
+      const promise = this.extendOnce(
+        cacheKey,
+        sessionId,
+        generation,
+        path,
+        size,
+        mtime,
+        controller.signal,
+      ).finally(() => {
+        entry.settled = true;
         if (this.state.inflightExtends.get(cacheKey) === entry) {
           this.state.inflightExtends.delete(cacheKey);
+        }
+      });
+      // Prevent unhandled rejections if every active waiter aborts and leaves the shared promise.
+      void promise.catch(() => undefined);
+      entry = { size, mtime, promise, controller, waiters: 1, settled: false };
+      this.state.inflightExtends.set(cacheKey, entry);
+      try {
+        const result = await waitWithSignal(promise, signal);
+        return this.disposed || this.state.refs <= 0 ? undefined : result;
+      } finally {
+        entry.waiters -= 1;
+        if (!entry.settled && entry.waiters <= 0) {
+          entry.controller.abort();
         }
       }
     }
@@ -307,10 +343,11 @@ export class FrameIndex {
     mtime: number,
     signal?: AbortSignal,
   ): Promise<readonly FrameRow[] | undefined> {
-    if (this.disposed) return undefined;
+    if (this.state.refs <= 0) return undefined;
     let db: DatabaseSync;
     let meta: FrameMetaRow | undefined;
     try {
+      if (this.state.refs <= 0) return undefined;
       db = openDatabase(this.indexPath, this.state);
       meta = db
         .prepare(
@@ -352,7 +389,7 @@ export class FrameIndex {
       await handle.close();
     }
     signal?.throwIfAborted();
-    if (this.disposed) return undefined;
+    if (this.state.refs <= 0) return undefined;
 
     if (appended.length < 4 || appended.readUInt32LE(0) !== ZSTD_MAGIC) return undefined;
     let scan;
@@ -391,7 +428,7 @@ export class FrameIndex {
         if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
           await yieldMacrotask();
           signal?.throwIfAborted();
-          if (this.disposed) return undefined;
+          if (this.state.refs <= 0) return undefined;
           sliceStart = performance.now();
         }
       }
@@ -401,7 +438,7 @@ export class FrameIndex {
       decoder.close();
     }
     const newest = added.at(-1);
-    if (newest === undefined || this.disposed) return undefined;
+    if (newest === undefined || this.state.refs <= 0 || this.state.db !== db) return undefined;
 
     const merged = [...existing, ...added];
     try {
@@ -445,6 +482,7 @@ export class FrameIndex {
     size: number,
     mtime: number,
   ): Promise<void> {
+    if (this.disposed || this.state.refs <= 0) return;
     const key = `${sessionId}\0${generation}`;
     if (this.state.inflight.has(key)) return;
     this.state.inflight.add(key);
@@ -474,6 +512,7 @@ export class FrameIndex {
           });
           if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
             await yieldMacrotask();
+            if (this.disposed || this.state.refs <= 0) return;
             sliceStart = performance.now();
           }
         }
@@ -483,6 +522,7 @@ export class FrameIndex {
       const first = rows[0];
       const last = rows.at(-1);
       if (first === undefined || last === undefined) return;
+      if (this.disposed || this.state.refs <= 0) return;
       const db = openDatabase(this.indexPath, this.state);
       db.exec("BEGIN");
       db.prepare("DELETE FROM frames WHERE session_id = ? AND generation = ?").run(

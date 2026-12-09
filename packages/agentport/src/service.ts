@@ -77,6 +77,10 @@ interface LiveChild {
   /** Admission/LRU clock: wall time of the last start, send, or settled turn. */
   lastActivityAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
+  /** Deferred publication timer when `deferPublication` is enabled. */
+  publishTimer?: ReturnType<typeof setTimeout>;
+  /** Idempotently cancels deferred publication and awaits full resource teardown. */
+  cancelPrePublish?: (error: unknown) => Promise<void>;
   /** A managed run or explicit release asked to stop the process once settled. */
   releaseRequested?: boolean;
   /** A managed run was disposed before its deferred publication landed. */
@@ -281,19 +285,35 @@ export class AgentPortService {
       lastActivityAt: Date.now(),
     };
 
-    const fail = async (error: unknown): Promise<void> => {
-      void ready.promise.catch(() => undefined);
-      ready.reject(error instanceof Error ? error : new Error(String(error)));
-      if (this.#children.get(session.id) === live) {
-        this.#children.delete(session.id);
+    let failPromise: Promise<void> | undefined;
+    const fail = (error: unknown): Promise<void> => {
+      if (failPromise !== undefined) return failPromise;
+      if (live.publishTimer !== undefined) {
+        clearTimeout(live.publishTimer);
+        live.publishTimer = undefined;
       }
-      this.#clearIdleTimer(live);
-      await agent.dispose().catch(() => undefined);
-      live.detachAgent();
-      live.detachSession();
-      await stored.close().catch(() => undefined);
-      await this.#registry.delete(session.id).catch(() => undefined);
+      failPromise = (async () => {
+        void ready.promise.catch(() => undefined);
+        ready.reject(error instanceof Error ? error : new Error(String(error)));
+        if (this.#children.get(session.id) === live) {
+          this.#children.delete(session.id);
+        }
+        this.#clearIdleTimer(live);
+        await agent.dispose().catch(() => undefined);
+        live.detachAgent();
+        live.detachSession();
+        await stored.close().catch(() => undefined);
+        await this.#registry.delete(session.id).catch(() => undefined);
+      })();
+      this.#releasing.set(session.id, failPromise);
+      void failPromise.finally(() => {
+        if (this.#releasing.get(session.id) === failPromise) {
+          this.#releasing.delete(session.id);
+        }
+      });
+      return failPromise;
     };
+    live.cancelPrePublish = fail;
 
     try {
       this.#children.set(session.id, live);
@@ -312,7 +332,8 @@ export class AgentPortService {
     }
 
     const publish = async (): Promise<void> => {
-      if (live.published) return;
+      live.publishTimer = undefined;
+      if (live.published || failPromise !== undefined) return;
       if (this.#disposed) {
         throw new Error(`agentport: service disposed before child "${session.id}" published`);
       }
@@ -339,6 +360,7 @@ export class AgentPortService {
       live.detachAgent = this.#ctx.agents.register(agent);
       this.#watchActivity(live);
       live.published = true;
+      live.cancelPrePublish = undefined;
       ready.resolve();
       agent.followup(
         createUserMessage({
@@ -363,7 +385,8 @@ export class AgentPortService {
     };
 
     if (request.deferPublication === true) {
-      setTimeout(() => {
+      live.publishTimer = setTimeout(() => {
+        live.publishTimer = undefined;
         void publish().catch((error: unknown) => fail(error));
       }, 0);
     } else {
@@ -434,13 +457,21 @@ export class AgentPortService {
         request.signal?.removeEventListener("abort", onAbort);
         this.cancel(request.parent, started.childId, true);
         const child = this.#children.get(started.childId);
-        if (child === undefined) return;
+        if (child === undefined) {
+          await this.#releasing.get(started.childId);
+          return;
+        }
         if (!child.published) {
-          // The deferred publication has not landed yet; abort publication
-          // instead of starting a turn on an already-disposed managed run.
+          // The deferred publication has not landed yet; cancel the timer and
+          // tear down subprocess/handles deterministically before returning.
           child.releaseRequested = true;
           child.disposedBeforePublish = true;
           void result.catch(() => undefined);
+          if (child.cancelPrePublish !== undefined) {
+            await child.cancelPrePublish(
+              new Error(`agentport: child "${started.childId}" was disposed before publication`),
+            );
+          }
           return;
         }
         void this.#releaseWhenSettled(child).catch((error: unknown) => {
@@ -647,6 +678,10 @@ export class AgentPortService {
 
   async dispose(parent: Agent, childId: string): Promise<void> {
     const child = this.#authorize(parent, childId);
+    if (child.publishTimer !== undefined) {
+      clearTimeout(child.publishTimer);
+      child.publishTimer = undefined;
+    }
     this.#clearIdleTimer(child);
     this.#children.delete(childId);
     const disposing = (async () => {
@@ -683,11 +718,24 @@ export class AgentPortService {
     const children = [...this.#children.values()];
     this.#children.clear();
     for (const child of children) {
+      if (child.publishTimer !== undefined) {
+        clearTimeout(child.publishTimer);
+        child.publishTimer = undefined;
+      }
+      if (!child.published && child.cancelPrePublish !== undefined) {
+        await child.cancelPrePublish(
+          new Error(`agentport: service disposed before child "${child.record.childId}" published`),
+        );
+        continue;
+      }
       this.#clearIdleTimer(child);
       await child.agent.dispose().catch(() => undefined);
       child.detachAgent();
       child.detachSession();
       await child.stored?.close().catch(() => undefined);
+    }
+    if (this.#releasing.size > 0) {
+      await Promise.allSettled(this.#releasing.values());
     }
   }
 

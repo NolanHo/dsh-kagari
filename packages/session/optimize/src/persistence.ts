@@ -145,7 +145,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
             return result;
           };
         }
-        if (prop === "close") {
+        if (prop === "close" || prop === Symbol.asyncDispose) {
           return async (...args: unknown[]) => {
             try {
               return await value.apply(target, args);

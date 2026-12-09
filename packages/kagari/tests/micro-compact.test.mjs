@@ -366,6 +366,21 @@ test("semantic locators fold web_fetch, web_search, list_agents, and job_list co
   assert.match(ws[0].text, /\[pruned web_search: "cordis waterfall"/);
   assert.ok(ws[0].text.length < 160);
 
+  const wsMulti = pruneContentByTool([{ type: "text", text: big }], {
+    toolName: "web_search",
+    args: { queries: ["  cordis lifecycle  ", "", 42, "dsh session format"], channels: ["brave"] },
+  });
+  assert.ok(wsMulti);
+  assert.match(wsMulti[0].text, /\[pruned web_search: "cordis lifecycle; dsh session format"/);
+
+  const wsLong = pruneContentByTool([{ type: "text", text: big }], {
+    toolName: "web_search",
+    args: { queries: ["alpha ".repeat(15), "beta ".repeat(15)] },
+  });
+  assert.ok(wsLong);
+  assert.match(wsLong[0].text, /…"/);
+  assert.ok(wsLong[0].text.length < 220);
+
   const la = pruneContentByTool([{ type: "text", text: big }], {
     toolName: "list_agents",
     args: { agent: "worker-1" },

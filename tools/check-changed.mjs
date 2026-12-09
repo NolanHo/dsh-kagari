@@ -52,15 +52,38 @@ const manifests = workspaceManifests(ROOT).map(({ dir, manifest }) => {
     ...Object.keys(manifest.peerDependencies ?? {}),
     ...Object.keys(manifest.optionalDependencies ?? {}),
   ]);
+  const allDeps = new Set([...deps, ...Object.keys(manifest.devDependencies ?? {})]);
   return {
     dir: relative(ROOT, dir),
     name: manifest.name,
     deps,
+    allDeps,
     hasBuild: Boolean(manifest.scripts?.build),
     hasTest: Boolean(manifest.scripts?.test),
     hasTypecheck: Boolean(manifest.scripts?.typecheck),
   };
 });
+const manifestsByName = new Map(manifests.map((pkg) => [pkg.name, pkg]));
+
+function topoSort(names) {
+  const remaining = new Set(names);
+  const visited = new Set();
+  const visiting = new Set();
+  const ordered = [];
+  function visit(name) {
+    if (visited.has(name) || !remaining.has(name) || visiting.has(name)) return;
+    visiting.add(name);
+    const pkg = manifestsByName.get(name);
+    for (const dep of [...(pkg?.allDeps ?? [])].sort()) {
+      if (remaining.has(dep)) visit(dep);
+    }
+    visiting.delete(name);
+    visited.add(name);
+    ordered.push(name);
+  }
+  for (const name of [...remaining].sort()) visit(name);
+  return ordered;
+}
 
 // Build reverse workspace dependency graph so modifying a shared package (e.g.
 // dsh-shellout-protocol) also tests every downstream workspace consumer.
@@ -107,9 +130,15 @@ if (!runAllTests && affected.size > 0) {
   }
 }
 
+const orderedAffected = topoSort(affected);
+
 console.log(
   `check-changed: ${changed.size} file(s) changed → ${
-    runAllTests ? "full suite" : affected.size > 0 ? [...affected].join(", ") : "docs/meta only"
+    runAllTests
+      ? "full suite"
+      : orderedAffected.length > 0
+        ? orderedAffected.join(", ")
+        : "docs/meta only"
   }${runRustTests ? " + rust" : ""}`,
 );
 
@@ -124,6 +153,12 @@ if (runRustTests) {
     "--",
     "--test-threads=1",
   ]);
+  runOrExit("cargo", [
+    "build",
+    "--bins",
+    "--manifest-path",
+    "packages/shellout/runner-rs/Cargo.toml",
+  ]);
 }
 
 if (runAllTests) {
@@ -131,8 +166,8 @@ if (runAllTests) {
   runOrExit("pnpm", ["test"]);
   runOrExit("pnpm", ["typecheck"]);
 } else {
-  for (const name of affected) {
-    const pkg = manifests.find((item) => item.name === name);
+  for (const name of orderedAffected) {
+    const pkg = manifestsByName.get(name);
     if (pkg?.hasBuild) runOrExit("pnpm", ["--filter", name, "build"]);
     if (pkg?.hasTest) runOrExit("pnpm", ["--filter", name, "test"]);
     if (pkg?.hasTypecheck) runOrExit("pnpm", ["--filter", name, "typecheck"]);
