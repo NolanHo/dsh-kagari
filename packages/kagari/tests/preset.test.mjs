@@ -246,7 +246,9 @@ test("resolves the local constitution, discipline, and scheduler plugins to exis
   assert.ok(local.some((url) => url.endsWith("/plugins/team-compaction/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/goal-review/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/jobs/index.js")));
-  assert.ok(local.some((url) => url.endsWith("/plugins/web-search/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/lib/tool.js")));
+  assert.ok(local.some((url) => url.endsWith("/code-structure/lib/index.js")));
+  assert.ok(local.some((url) => url.endsWith("/micro-compact/lib/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/agent-wait/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/admission/index.js")));
   assert.ok(local.some((url) => url.endsWith("/plugins/bash/index.js")));

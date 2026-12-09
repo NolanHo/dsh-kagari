@@ -24,12 +24,12 @@ Agent 的行为从 DSH 的 **agent loop** 开始。kagari 不 fork、也不替�
 | 持久状态    | DSH                | Session log、projection、resume、settlement fact                                                                                                                  |
 | 能力 seam   | DSH                | `ctx.tools`、`ctx.systemPrompt`、`ctx.subagents`、`ctx.jobs`、`ctx.schedule`、`ctx.agentTeams`                                                                    |
 | Preset 组合 | kagari             | host rows、按 `L0/L1/L2` 自动裁剪的宪法与调度纪律、随包 7 技能与角色正文、Team rules                                                                              |
-| 执行策略    | kagari + 可选包    | admission、统一 `bash`（命令 / 预装 Python·Node / 单脚本 / 远端 `host`/`tmux`）、`kagari-jobs`、PTY                                                               |
+| 执行策略    | kagari + 可选包    | admission（基于 `dsh-shell-policy`）、统一 `bash`（命令 / 预装 Python·Node / 单脚本 / 远端 `host`/`tmux`）、`kagari-jobs`、`dsh-code-structure`、PTY              |
 | 委派策略    | kagari + AgentPort | `subagent` / `wait_agent` / `list_agents` / `send_message` / `interrupt_agent`、多层级 `maxDepth`、桥接                                                           |
 | 协作策略    | DSH + kagari       | Agent Teams 任务板；kagari 的单次 `subagent({ prompt, task_id })` 绑定、显式 `complete`                                                                           |
-| 观察策略    | kagari             | `kagari-watchdog`（job 静默/超期 + 子代理三阶段卡死监护）、离线遥测（`pnpm run telemetry`）；终态 completion 仍归宿主                                             |
+| 观察策略    | kagari + 工具包    | `kagari-watchdog`（job 静默/超期 + 子代理三阶段卡死监护）、离线遥测（`dsh-kagari-telemetry` / `pnpm run telemetry`）；终态 completion 仍归宿主                    |
 | 守卫策略    | kagari             | `kagari-admission`、`kagari-thrash-guard`（含持续卡死升级会诊）、`kagari-turn-guard`（在途子任务 + 未验证代码编辑收尾门禁）、`kagari-tool-gate` 与 JIT 情境上下文 |
-| 上下文策略  | kagari + 可选包    | compaction、Team task context、goal、plan、worklog                                                                                                                |
+| 上下文策略  | kagari + 可选包    | compaction、`dsh-session-micro-compact`（语义工具结果裁剪）、Team task context、goal、plan、worklog                                                               |
 
 ## 运行时数据流
 

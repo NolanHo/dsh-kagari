@@ -1,15 +1,13 @@
 # dsh-web-search
 
-Three `WebSearchProvider` implementations for the DeepSeek Harness web
-capability seam (`ctx.web`):
+Three `WebSearchProvider` implementations plus an optional channel-aware `web_search` tool plugin for the DeepSeek Harness web capability seam (`ctx.web`):
 
 - `./academic` — arXiv Atom API + Semantic Scholar Graph API.
 - `./brave` — Brave Search API.
 - `./zhihu` — Zhihu developer API (`zhihu_search` plus a `global_search` top-up).
+- `./tool` — Optional preset plugin (`name: "kagari-web-search"`) exposing a channel-aware `web_search` tool when a preset disables the built-in search tool on `@deepseek-ai/dsh-tool-web`.
 
-Each subpath is a separate cordis plugin that registers one provider into the
-host-owned `ctx.web` registry. The package does not own `ctx.web` and does not
-register a model-facing tool; `@deepseek-ai/dsh-tool-web` remains the consumer.
+Each provider subpath is a separate cordis plugin that registers one provider into the host-owned `ctx.web` registry. The package bundle patch mounts only the three providers; `./tool` is mounted explicitly by presets that want per-call `channels` selection.
 
 ## Install
 

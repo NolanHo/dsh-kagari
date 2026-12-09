@@ -1,6 +1,6 @@
 /**
  * Pure AST outline, Repo Map ranking, and ast-grep rule helpers.
- * @module plugins/lib/ast-outline
+ * @module ast-outline
  */
 
 export interface AstMatchLike {
@@ -353,7 +353,10 @@ export function formatFileOutline(
   return { text: lines.join("\n"), totalSymbols, truncated };
 }
 
-function repoMapScore(entry: { readonly relPath: string; readonly nodes: readonly OutlineNode[] }): number {
+function repoMapScore(entry: {
+  readonly relPath: string;
+  readonly nodes: readonly OutlineNode[];
+}): number {
   let exported = 0;
   for (const n of entry.nodes) {
     if (n.exported) exported += 1;
@@ -371,7 +374,11 @@ function repoMapScore(entry: { readonly relPath: string; readonly nodes: readonl
 }
 
 export function formatRepoMap(
-  entries: readonly { readonly relPath: string; readonly langId: string; readonly nodes: readonly OutlineNode[] }[],
+  entries: readonly {
+    readonly relPath: string;
+    readonly langId: string;
+    readonly nodes: readonly OutlineNode[];
+  }[],
   opts: {
     readonly rootLabel: string;
     readonly maxLines: number;

@@ -63,16 +63,17 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 
 ## 包
 
-| 分类           | 目录                                                   | 包                                                                 |
-| :------------- | :----------------------------------------------------- | :----------------------------------------------------------------- |
-| KAGARI 整合包  | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                       |
-| 分层记忆       | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                |
-| 外部子代理桥接 | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                    |
-| 检索后端       | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                   |
-| 通知收件箱     | [`packages/hub/host`](packages/hub/host/README.md)     | `dsh-hub`                                                          |
-| 会话能力       | `packages/session/*`                                   | `dsh-session-optimize`, `dsh-session-snooze`, `dsh-session-recall` |
-| Web 界面增强   | `packages/web/*`                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`              |
-| 托管执行面     | [`packages/shellout`](packages/shellout/README.md)     | `dsh-shellout`, `dsh-shellout-protocol`                            |
+| 分类           | 目录                                                   | 包                                                                                              |
+| :------------- | :----------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| KAGARI 整合包  | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                                                    |
+| 分层记忆       | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                                             |
+| 外部子代理桥接 | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                                                 |
+| 检索后端       | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                                                |
+| 通知收件箱     | [`packages/hub/host`](packages/hub/host/README.md)     | `dsh-hub`                                                                                       |
+| 会话能力       | `packages/session/*`                                   | `dsh-session-optimize`, `dsh-session-snooze`, `dsh-session-recall`, `dsh-session-micro-compact` |
+| 工具与遥测     | `packages/tools/*`                                     | `dsh-shell-policy`, `dsh-code-structure`, `dsh-kagari-telemetry`                                |
+| Web 界面增强   | `packages/web/*`                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`                                           |
+| 托管执行面     | [`packages/shellout`](packages/shellout/README.md)     | `dsh-shellout`, `dsh-shellout-protocol`                                                         |
 
 每个子包都带有独立的 `README.md`、测试与 `cordis.patch.yml`。其中 `dsh-kagari` 作为整合包默认挂载核心调度与常用 Web 扩展；`dsh-session-optimize`、`dsh-shellout`、`dsh-session-snooze` 等可按需单独启用。
 

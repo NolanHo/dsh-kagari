@@ -72,7 +72,7 @@
     sampleOverCapGlobResults: false
 
 - id: kagari-code-structure
-  name: ./plugins/code-structure/index.js
+  name: dsh-code-structure
 
 # 中文：统一的后台作业面（job_output / job_list / job_kill + 完成通知），取代宿主
 # tool-jobs、kagari-job-wait 与 kagari-job-condition：job_output 同时承担增量读与事件
@@ -389,7 +389,7 @@
 # disabled because the DSH WebSearchRequest has no provider field; this local
 # plugin supplies the channel-aware web_search while keeping DSH source clean.
 - id: kagari-web-search
-  name: ./plugins/web-search/index.js
+  name: dsh-web-search/tool
   config:
     maxResults: 10
     maxQueries: 10
@@ -426,7 +426,7 @@
     # grep/web/bash outputs by tool semantics while preserving spill recovery paths.
     # idleMicroCompactMs defaults to 0 (off) to protect long-lived server KV-Cache.
     - id: tool-result-pruner
-      name: ./plugins/micro-compact/index.js
+      name: dsh-session-micro-compact
       config:
         thresholdChars: 2048
         minSavingsChars: 512

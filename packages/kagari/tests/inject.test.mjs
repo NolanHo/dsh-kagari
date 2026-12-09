@@ -21,6 +21,23 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const PLUGINS = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "plugins");
+const WORKSPACE_PACKAGES = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/** Extracted workspace Cordis plugins mounted by `agent.cordis.yml`. */
+const EXTRACTED_PLUGINS = [
+  {
+    label: "dsh-code-structure/index.ts",
+    path: join(WORKSPACE_PACKAGES, "tools", "code-structure", "src", "index.ts"),
+  },
+  {
+    label: "dsh-web-search/tool/index.ts",
+    path: join(WORKSPACE_PACKAGES, "web", "search", "src", "tool", "index.ts"),
+  },
+  {
+    label: "dsh-session-micro-compact/index.ts",
+    path: join(WORKSPACE_PACKAGES, "session", "micro-compact", "src", "index.ts"),
+  },
+];
 
 /** Context members that are not services and need no declaration. */
 const CONTEXT_MEMBERS = new Set([
@@ -75,6 +92,16 @@ test("every plugin declares each service it reads from ctx", () => {
       const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
       if (missing.length > 0) problems.push(`${entry.name}/${file}: ${missing.join(", ")}`);
     }
+  }
+  for (const { label, path } of EXTRACTED_PLUGINS) {
+    const source = readFileSync(path, "utf8");
+    assert.ok(
+      /export\s+(?:async\s+)?function\s+apply\b/.test(source),
+      `${label} must export apply()`,
+    );
+    const declared = declaredServices(source);
+    const missing = [...usedServices(source)].filter((name) => !declared.has(name)).sort();
+    if (missing.length > 0) problems.push(`${label}: ${missing.join(", ")}`);
   }
   assert.deepEqual(
     problems,

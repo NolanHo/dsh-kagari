@@ -11,13 +11,12 @@
  * 用户新消息（`agent/pre-step`）、一次成功的验证命令或任何实质性推进工具立即清零对应计数。
  */
 
-import { editedPathsOf } from "../lib/code-files.ts";
+import { commandFamilyOf, editedPathsOf, isReadOnlyBashCommand } from "dsh-shell-policy";
 import {
   attachJitContexts,
   type JitNoticeSpec,
   type PostExecuteDecisionWithContexts,
 } from "../lib/jit-context.ts";
-import { commandFamilyOf, isReadOnlyBashCommand } from "../lib/shell-lex.ts";
 import { isWorkerTier, resolvePromptTier } from "../lib/tier.ts";
 import type {
   AgentLike,

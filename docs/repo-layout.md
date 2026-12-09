@@ -18,30 +18,36 @@ packages/
   hub/
     host/                    # dsh-hub
   session/
+    micro-compact/           # dsh-session-micro-compact
     optimize/                # dsh-session-optimize
     snooze/                  # dsh-session-snooze
     recall/                  # dsh-session-recall
   shellout/
     host/ protocol/                   # dsh-shellout* packages
     docs/ examples/ scripts/           # family 自有材料
+  tools/
+    code-structure/          # dsh-code-structure
+    shell-policy/            # dsh-shell-policy
+    telemetry/               # dsh-kagari-telemetry
   web/
     chrome-tidy/ personal/ pwa-push/   # dsh-* web packages
-    search/                            # dsh-web-search
+    search/                            # dsh-web-search（providers + ./tool）
 ```
 
 已移除只剩一个子包的 family：`bundles/`、`subagent/`、`web-search/`。`hub/hub` 改为 `hub/host`，`web-search/search` 改为 `web/search`。
 
 ## 包边界
 
-| 目录                  | 包                  | 角色                                                                 |
-| --------------------- | ------------------- | -------------------------------------------------------------------- |
-| `packages/kagari/`    | `dsh-kagari`        | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC |
-| `packages/agentport/` | `dsh-agentport`     | external provider 实现及其 bundle patch                              |
-| `packages/memory/`    | `dsh-kagari-memory` | 分层记忆 bundle：裁剪 `dsh-mnemon` 并提供只读记忆检索工具            |
-| `packages/hub/host/`  | `dsh-hub`           | 带内置 Session producer 的收件箱宿主                                 |
-| `packages/session/*`  | `dsh-session-*`     | session optimize、snooze 与 recall（会话回看视图 + 只读召回工具）    |
-| `packages/web/*`      | `dsh-*`             | personal web layer、chrome tidy、PWA push、search                    |
-| `packages/shellout/*` | `dsh-shellout*`     | shell 执行宿主、protocol、Rust controller/supervisor                 |
+| 目录                  | 包                                                                 | 角色                                                                             |
+| --------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| `packages/kagari/`    | `dsh-kagari`                                                       | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC             |
+| `packages/agentport/` | `dsh-agentport`                                                    | external provider 实现及其 bundle patch                                          |
+| `packages/memory/`    | `dsh-kagari-memory`                                                | 分层记忆 bundle：裁剪 `dsh-mnemon` 并提供只读记忆检索工具                        |
+| `packages/hub/host/`  | `dsh-hub`                                                          | 带内置 Session producer 的收件箱宿主                                             |
+| `packages/session/*`  | `dsh-session-*`                                                    | session optimize、snooze、recall 与 semantic micro-compact（`toolResultPruner`） |
+| `packages/tools/*`    | `dsh-shell-policy` / `dsh-code-structure` / `dsh-kagari-telemetry` | 零依赖 POSIX shell 词法与准入策略、AST 代码结构工具、离线会话遥测分析            |
+| `packages/web/*`      | `dsh-*`                                                            | personal web layer、chrome tidy、PWA push、search（含 `./tool` 多渠道搜索工具）  |
+| `packages/shellout/*` | `dsh-shellout*`                                                    | shell 执行宿主、protocol、Rust controller/supervisor                             |
 
 `eng` 和 `research` bundle 在 session 迁移到 `standard` 后已移除；生产 profile 不再链接它们。
 

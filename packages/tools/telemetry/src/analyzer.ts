@@ -16,8 +16,13 @@
 
 import { readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import { CODE_FILE_EXTENSIONS, editedPathsOf, hasCodeFilePath } from "../plugins/lib/code-files.ts";
-import { isReadOnlyBashCommand, parseShellStatements } from "../plugins/lib/shell-lex.ts";
+import {
+  CODE_FILE_EXTENSIONS,
+  editedPathsOf,
+  hasCodeFilePath,
+  isReadOnlyBashCommand,
+  parseShellStatements,
+} from "dsh-shell-policy";
 import { readSessionJsonlText } from "./zstd-frames.ts";
 
 export { CODE_FILE_EXTENSIONS, hasCodeFilePath };

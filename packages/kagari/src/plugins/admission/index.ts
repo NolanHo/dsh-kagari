@@ -39,12 +39,12 @@ import { errorMessage } from "../lib/errors.ts";
 import { clearHeldJob, markHeldJob } from "../lib/held-jobs.ts";
 import { isReviewChild } from "../lib/review-children.ts";
 import { resolvePromptTier } from "../lib/tier.ts";
-import { parseShellStatements } from "../lib/shell-lex.ts";
 import {
   type AdmissionVerdict,
   judgeInlineCode,
   judgeShellStatements,
-} from "../lib/shell-policy.ts";
+  parseShellStatements,
+} from "dsh-shell-policy";
 import { recordJobStarted } from "../lib/turn-wait-state.ts";
 import {
   buildInterpreterCommand,

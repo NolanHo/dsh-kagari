@@ -1,7 +1,7 @@
 {
   "name": "dsh-web-search",
   "version": "0.1.0",
-  "description": "DSH web plugins: academic, Brave, and Zhihu search providers for the DeepSeek Harness web capability seam (ctx.web).",
+  "description": "DSH web plugins: academic, Brave, and Zhihu search providers plus the channel-aware web_search tool (./tool) for the DeepSeek Harness web capability seam (ctx.web).",
   "license": "MIT",
   "files": [
     "lib/academic.js",
@@ -10,6 +10,8 @@
     "lib/brave.js.map",
     "lib/zhihu.js",
     "lib/zhihu.js.map",
+    "lib/tool.js",
+    "lib/tool.js.map",
     "lib/types/**/*.d.ts",
     "src",
     "cordis.patch.yml",
@@ -31,6 +33,10 @@
     "./zhihu": {
       "types": "./lib/types/zhihu/index.d.ts",
       "default": "./lib/zhihu.js"
+    },
+    "./tool": {
+      "types": "./lib/types/tool/index.d.ts",
+      "default": "./lib/tool.js"
     },
     "./package.json": "./package.json"
   },

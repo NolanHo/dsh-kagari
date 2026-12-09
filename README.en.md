@@ -55,16 +55,17 @@ Rebuild with `pnpm build` before restarting DSH whenever package sources change.
 
 ## Packages
 
-| Family                   | Directory                                              | Package(s)                                                         |
-| :----------------------- | :----------------------------------------------------- | :----------------------------------------------------------------- |
-| KAGARI bundle            | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                       |
-| Layered memory           | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                |
-| External subagent bridge | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                    |
-| Search backends          | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                   |
-| Inbox                    | [`packages/hub/host`](packages/hub/host/README.md)     | `dsh-hub`                                                          |
-| Session tools            | `packages/session/*`                                   | `dsh-session-optimize`, `dsh-session-snooze`, `dsh-session-recall` |
-| Web UI                   | `packages/web/*`                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`              |
-| Execution plane          | [`packages/shellout`](packages/shellout/README.md)     | `dsh-shellout`, `dsh-shellout-protocol`                            |
+| Family                   | Directory                                              | Package(s)                                                                                      |
+| :----------------------- | :----------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| KAGARI bundle            | [`packages/kagari`](packages/kagari/README.md)         | `dsh-kagari`                                                                                    |
+| Layered memory           | [`packages/memory`](packages/memory/README.md)         | `dsh-kagari-memory`                                                                             |
+| External subagent bridge | [`packages/agentport`](packages/agentport/README.md)   | `dsh-agentport`                                                                                 |
+| Search backends          | [`packages/web/search`](packages/web/search/README.md) | `dsh-web-search`                                                                                |
+| Inbox                    | [`packages/hub/host`](packages/hub/host/README.md)     | `dsh-hub`                                                                                       |
+| Session tools            | `packages/session/*`                                   | `dsh-session-optimize`, `dsh-session-snooze`, `dsh-session-recall`, `dsh-session-micro-compact` |
+| Shared tools & telemetry | `packages/tools/*`                                     | `dsh-shell-policy`, `dsh-code-structure`, `dsh-kagari-telemetry`                                |
+| Web UI                   | `packages/web/*`                                       | `dsh-web-personal`, `dsh-chrome-tidy`, `dsh-pwa-push`                                           |
+| Execution plane          | [`packages/shellout`](packages/shellout/README.md)     | `dsh-shellout`, `dsh-shellout-protocol`                                                         |
 
 ## Development & Verification
 

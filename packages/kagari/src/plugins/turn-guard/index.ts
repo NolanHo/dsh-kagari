@@ -36,13 +36,17 @@ import type {
   ToolExecLike,
   ToolResultLike,
 } from "../../types/dsh.ts";
+import {
+  CODE_FILE_EXTENSIONS,
+  codeFilePathsOf,
+  editedPathsOf,
+  isReadOnlyBashCommand,
+} from "dsh-shell-policy";
 import { attachChildProgress, liveChildProgress } from "../lib/child-progress.ts";
-import { CODE_FILE_EXTENSIONS, codeFilePathsOf, editedPathsOf } from "../lib/code-files.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { isHeldJob } from "../lib/held-jobs.ts";
 import { isMnemonAgentId, isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { createNoticeMessage, deliverNotice } from "../lib/notice.ts";
-import { isReadOnlyBashCommand } from "../lib/shell-lex.ts";
 import { childStatus, directChildren } from "../lib/subagents.ts";
 import { isWorkerTier, resolvePromptTier } from "../lib/tier.ts";
 import {

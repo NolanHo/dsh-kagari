@@ -31,6 +31,14 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASELINE = join(ROOT, "tools", "tool-surface-expect.json");
 const CLIENT = "packages/kagari/src/client/job-timers.ts";
 const PLUGIN_DIR = "packages/kagari/src/plugins";
+const EXTRACTED_TOOL_PLUGINS = [
+  { plugin: "kagari-code-structure", dir: "packages/tools/code-structure/src" },
+  { plugin: "kagari-web-search", dir: "packages/web/search/src/tool" },
+];
+const EXTRACTED_MODEL_TEXT_DIRS = [
+  "packages/tools/shell-policy/src",
+  "packages/session/micro-compact/src",
+];
 
 function walkMarkdown(dir) {
   const found = [];
@@ -173,7 +181,16 @@ function checkRetiredNames(captured) {
   const mechanismDocs = readdirSync(join(ROOT, MECHANISM_DOCS))
     .filter((name) => name.endsWith(".md"))
     .map((name) => `${MECHANISM_DOCS}/${name}`);
-  for (const relative of [...PROMPT_SOURCES, ...mechanismDocs, ...walkScripts(PLUGIN_DIR)]) {
+  const extractedScripts = [
+    ...EXTRACTED_TOOL_PLUGINS.map(({ dir }) => dir),
+    ...EXTRACTED_MODEL_TEXT_DIRS,
+  ].flatMap((dir) => walkScripts(dir));
+  for (const relative of [
+    ...PROMPT_SOURCES,
+    ...mechanismDocs,
+    ...walkScripts(PLUGIN_DIR),
+    ...extractedScripts,
+  ]) {
     const text = stripComments(relative, readFileSync(join(ROOT, relative), "utf8"));
     // In a source file only the string literals are model-visible; a bare
     // `spawn(...)` there is an ordinary JavaScript call. Docs are prose, so the
@@ -249,6 +266,13 @@ function checkPluginCoverage(captured) {
       );
     }
   }
+  for (const { plugin, dir } of EXTRACTED_TOOL_PLUGINS) {
+    const source = join(ROOT, dir, "index.ts");
+    const text = readFileSync(source, "utf8");
+    if (/tools\s*\.\s*register\s*\(/u.test(text) && !mounted.has(plugin)) {
+      problems.push(`${dir}: registers a tool but is not in the surface capture`);
+    }
+  }
   for (const plugin of mounted) {
     if (!captured.some((entry) => entry.plugin === plugin)) {
       problems.push(`${plugin}: mounted but registered no tool`);
@@ -282,6 +306,8 @@ function checkErrorPrefixes() {
     }
   };
   walk(PLUGIN_DIR);
+  for (const { dir } of EXTRACTED_TOOL_PLUGINS) walk(dir);
+  for (const dir of EXTRACTED_MODEL_TEXT_DIRS) walk(dir);
   return problems;
 }
 

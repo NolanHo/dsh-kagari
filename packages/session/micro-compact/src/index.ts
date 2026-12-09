@@ -14,10 +14,21 @@ import {
   DEFAULT_PRUNE_CONFIG,
   measureContent,
   pruneContentByTool,
+  type ContentBlockLike,
   type SemanticPruneConfig,
   type ToolMetaLike,
-} from "../lib/semantic-prune.ts";
-import type { ContentBlockLike, Disposer, KagariContext } from "../../types/dsh.ts";
+} from "./semantic-prune.ts";
+
+export {
+  DEFAULT_PRUNE_CONFIG,
+  measureContent,
+  pruneContentByTool,
+  type ContentBlockLike,
+  type SemanticPruneConfig,
+  type ToolMetaLike,
+};
+
+type Disposer = () => void;
 
 interface ToolMessageSourceLike {
   readonly callId?: string;
@@ -89,9 +100,12 @@ export interface PruneSessionResult {
   readonly charsRemoved: number;
 }
 
-export interface MicroCompactContext extends KagariContext {
+export interface MicroCompactContext {
   readonly tokenMeter: TokenMeterLike;
   provide(name: string, value: unknown): Disposer | void;
+  on?(event: string, listener: (...args: any[]) => unknown): Disposer;
+  effect?(run: () => Disposer | void, label?: string): Disposer;
+  readonly [key: string]: unknown;
 }
 
 interface PreStepEventLike {

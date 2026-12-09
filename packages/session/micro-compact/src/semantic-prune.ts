@@ -1,8 +1,13 @@
 /**
  * Pure semantic tool-result pruning helpers (Unicode code-point safe).
- * @module plugins/lib/semantic-prune
+ * @module semantic-prune
  */
-import type { ContentBlockLike } from "../../types/dsh.ts";
+
+export interface ContentBlockLike {
+  readonly type: string;
+  readonly text?: string;
+  readonly [key: string]: unknown;
+}
 
 export interface ToolMetaLike {
   readonly toolName?: string;
@@ -96,9 +101,7 @@ function pruneMemorySearch(
     const trimmed = rawLine.trim();
     if (trimmed === "" || trimmed.startsWith(">")) continue;
     const clipped =
-      codePointLength(trimmed) > 180
-        ? `${Array.from(trimmed).slice(0, 179).join("")}…`
-        : trimmed;
+      codePointLength(trimmed) > 180 ? `${Array.from(trimmed).slice(0, 179).join("")}…` : trimmed;
     if (kept.length > 0 && chars + clipped.length + 1 > maxChars) break;
     kept.push(clipped);
     chars += clipped.length + 1;
@@ -154,9 +157,7 @@ export function pruneContentByTool(
       }
     }
     const bounded =
-      codePointLength(rawText) > 120
-        ? `${Array.from(rawText).slice(0, 119).join("")}…`
-        : rawText;
+      codePointLength(rawText) > 120 ? `${Array.from(rawText).slice(0, 119).join("")}…` : rawText;
     const query = bounded !== "" ? `: ${JSON.stringify(bounded)}` : "";
     summary = `[pruned web_search${query} (${lineCount} lines, ${totalChars} chars) — re-run if needed]`;
   } else if (toolName === "list_agents") {
@@ -169,9 +170,7 @@ export function pruneContentByTool(
     const lineCount = combined.split(/\r?\n/u).length;
     const rawStatus = meta.args?.status;
     const status =
-      typeof rawStatus === "string" && rawStatus.trim() !== ""
-        ? ` status=${rawStatus.trim()}`
-        : "";
+      typeof rawStatus === "string" && rawStatus.trim() !== "" ? ` status=${rawStatus.trim()}` : "";
     summary = `[pruned job_list${status} (${lineCount} lines, ${totalChars} chars) — call job_list for current jobs]`;
   } else if (toolName === "grep" || toolName === "glob") {
     const lineCount = combined.split(/\r?\n/u).length;

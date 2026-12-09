@@ -121,15 +121,32 @@ function readYaml(fileName: string): unknown {
 }
 
 /**
- * Resolve preset-local plugin file names (`./plugins/...`) to portable `file://`
- * URLs pointing at the compiled `lib/plugins/...` output alongside this module.
+ * Workspace-extracted preset plugins declared as bare specifiers in
+ * `agent.cordis.yml` that must be resolved to absolute `file://` URLs via
+ * `import.meta.resolve` so live DSH profiles (resolving from `<profile>/`)
+ * always load the exact built `lib/` entrypoints.
+ */
+const WORKSPACE_PRESET_PLUGINS: ReadonlySet<string> = new Set([
+  "dsh-code-structure",
+  "dsh-web-search/tool",
+  "dsh-session-micro-compact",
+]);
+
+/**
+ * Resolve preset-local plugin file names (`./plugins/...`) and extracted
+ * workspace preset plugins to portable `file://` URLs pointing at their
+ * compiled `lib/` entrypoints.
  */
 function resolveLocalNames(rows: readonly PresetPluginRow[]): PresetPluginRow[] {
   return rows.map((row) => {
     const next: PresetPluginRow = { ...row };
-    if (typeof row.name === "string" && row.name.startsWith(".")) {
-      const base = row.name.startsWith("./plugins/") ? RUNTIME_BASE : PRESET_ROOT;
-      next.name = new URL(row.name, base).href;
+    if (typeof row.name === "string") {
+      if (row.name.startsWith(".")) {
+        const base = row.name.startsWith("./plugins/") ? RUNTIME_BASE : PRESET_ROOT;
+        next.name = new URL(row.name, base).href;
+      } else if (WORKSPACE_PRESET_PLUGINS.has(row.name)) {
+        next.name = import.meta.resolve(row.name);
+      }
     }
     // Group rows carry their children in `config`; the preset registry mounts
     // the same shape it reads from a declarative `dsh-agent-preset` row.
