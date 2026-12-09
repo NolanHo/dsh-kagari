@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 
-use crate::store::{epoch_millis, with_store, Store, SupRunRow};
+use crate::store::{epoch_millis, with_store, Store, SupFinishUpdate, SupRunRow};
 use crate::supclient::{tmux, Host, ListedJob, SupService};
 
 /// Maximum wall time spent reconciling one target host at startup.
@@ -94,16 +94,16 @@ async fn reconcile_host(
                     "sup_finish",
                     &row.id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &run_id,
-                            "lost",
-                            None,
-                            None,
-                            false,
-                            "",
-                            "the job directory is missing after restart",
+                        s.sup_finish(SupFinishUpdate {
+                            id: &run_id,
+                            state: "lost",
+                            exit_code: None,
+                            signal: None,
+                            timed_out: false,
+                            stdout: "",
+                            stderr: "the job directory is missing after restart",
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -116,16 +116,16 @@ async fn reconcile_host(
                     "sup_finish",
                     &row.id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &run_id,
-                            "lost",
-                            None,
-                            None,
-                            false,
-                            "",
-                            "the supervisor reported a start failure",
+                        s.sup_finish(SupFinishUpdate {
+                            id: &run_id,
+                            state: "lost",
+                            exit_code: None,
+                            signal: None,
+                            timed_out: false,
+                            stdout: "",
+                            stderr: "the supervisor reported a start failure",
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -150,16 +150,16 @@ async fn reconcile_host(
                     "sup_finish",
                     &row.id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &run_id,
+                        s.sup_finish(SupFinishUpdate {
+                            id: &run_id,
                             state,
                             exit_code,
-                            signal.as_deref(),
+                            signal: signal.as_deref(),
                             timed_out,
-                            &stdout,
-                            &stderr,
+                            stdout: &stdout,
+                            stderr: &stderr,
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -179,16 +179,16 @@ async fn reconcile_host(
                     "sup_finish",
                     &row.id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &run_id,
-                            "lost",
-                            None,
-                            None,
-                            false,
-                            "",
-                            "the supervisor and command are no longer alive",
+                        s.sup_finish(SupFinishUpdate {
+                            id: &run_id,
+                            state: "lost",
+                            exit_code: None,
+                            signal: None,
+                            timed_out: false,
+                            stdout: "",
+                            stderr: "the supervisor and command are no longer alive",
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
