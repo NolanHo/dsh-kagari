@@ -199,7 +199,9 @@ function renderRoster(entries: readonly RosterEntry[]): string {
   return entries
     .map((entry) => {
       const at = `${entry.parent === undefined ? "" : ` parent=${entry.parent}`}${entry.depth === undefined ? "" : ` depth=${entry.depth}`}`;
-      if (entry.kind !== "child") return `${entry.id} [diagnostic: ${entry.reason}]${at}`;
+      if (entry.kind !== "child") {
+        return `${entry.id} [diagnostic: ${entry.reason ?? "unknown"}]${at}`;
+      }
       const adapter = entry.adapter === undefined ? "" : ` adapter=${entry.adapter}`;
       const brief = entry.usageBrief === undefined ? "" : ` · ${entry.usageBrief}`;
       const kind = entry.lastActivityKind === undefined ? "" : ` (${entry.lastActivityKind})`;

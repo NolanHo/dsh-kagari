@@ -673,7 +673,7 @@ export function apply(ctx: KagariContext): void {
       type: "object",
       properties: {
         agent: {
-          anyOf: [{ type: "string" }, { type: "array", items: { type: "string" }, minItems: 1 }],
+          oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
           description:
             "A direct child's name from `list_agents`, or its durable session id. A string or an array of them.",
         },

@@ -620,4 +620,29 @@ test("turn-guard verifies inbox.nextStep without target, reads parentSessionId o
   // Second stop in same turn allows turn to close without looping.
   await stop(3);
   assert.equal(steered.length, 2);
+
+  // 5. Real DSH 0.2.2-rc.5 admission-held bash (`isError: true`, no `value`, `KAGARI_HELD`)
+  //    must NOT clear unverified code edits.
+  fire(
+    "tools/result",
+    { name: "edit", arguments: { path: "src/held-check.ts" }, agent },
+    { isError: false },
+  );
+  fire(
+    "tools/result",
+    { name: "bash", arguments: { command: "rm -rf /tmp/build" }, agent },
+    {
+      isError: true,
+      content: [
+        { type: "text", text: "Error: [job j-held is held by kagari admission — not executed]" },
+      ],
+      error: {
+        message: "[job j-held is held by kagari admission — not executed]",
+        info: { name: "KagariAdmissionError", code: "KAGARI_HELD", reason: "recursive-rm" },
+      },
+    },
+  );
+  await stop(4);
+  assert.equal(steered.length, 3, "DSH isError:true KAGARI_HELD bash must not clear verifyEdits");
+  assert.match(steered[2].content[0].text, /src\/held-check\.ts/);
 });

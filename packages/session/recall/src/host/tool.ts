@@ -62,15 +62,12 @@ const PARAMETERS = {
     },
     seq: {
       type: "integer",
-      minimum: 0,
       description:
-        "Anchor seq from a recall fragment. When present, the tool returns the projected turn containing it instead of searching.",
+        "Anchor seq from a recall fragment (non-negative integer). When present, the tool returns the projected turn containing it instead of searching.",
     },
     limit: {
       type: "integer",
-      minimum: 1,
-      maximum: 10,
-      description: "Fragments to return; defaults to 5 and never exceeds 10.",
+      description: "Fragments to return (1–10; defaults to 5 and never exceeds 10).",
     },
   },
   required: [],

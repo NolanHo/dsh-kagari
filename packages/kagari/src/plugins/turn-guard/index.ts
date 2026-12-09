@@ -643,18 +643,9 @@ export function apply(ctx: KagariContext, config: TurnGuardConfig = {}): void {
         }
 
         if (toolName === "bash" || toolName === "pwsh") {
-          // Held or admission-denied commands never executed, so they do not verify edits.
+          // Held, admission-denied, aborted, or unexecuted commands do not verify edits.
           const val = result?.value as { readonly kind?: unknown } | undefined;
-          if (val?.kind === "held") return;
-          if (result?.isError === true) {
-            const firstText = Array.isArray(result.content) ? result.content[0]?.text : undefined;
-            if (
-              typeof firstText === "string" &&
-              (firstText.includes("KAGARI_FORBIDDEN") || firstText.includes("KAGARI_ADMISSION"))
-            ) {
-              return;
-            }
-          }
+          if (val?.kind === "held" || result?.isError === true) return;
           const cmd = typeof exec?.arguments?.command === "string" ? exec.arguments.command : "";
           const readOnly = cmd !== "" && isReadOnlyBashCommand(cmd);
           if (!readOnly) {

@@ -1099,6 +1099,7 @@ test("list_agents omits undefined label/position fields for lossless JSON and re
     descendants: [
       { id: "ext-unlabelled", mode: "external", status: "running", activity: "running" },
       { id: "diag-no-pos", kind: "diagnostic", reason: "corrupt" },
+      { id: "diag-no-reason", kind: "diagnostic" },
     ],
     agents: {
       get: (id) => (id === "ext-unlabelled" ? { status: "running" } : undefined),
@@ -1106,7 +1107,7 @@ test("list_agents omits undefined label/position fields for lossless JSON and re
   });
   const descTool = hDesc.tools.get("list_agents");
   const desc = await descTool.execute({ scope: "descendants" }, exec());
-  assert.equal(desc.length, 2);
+  assert.equal(desc.length, 3);
   for (const row of desc) {
     assert.equal(Object.hasOwn(row, "parent"), false);
     assert.equal(Object.hasOwn(row, "depth"), false);
@@ -1118,6 +1119,7 @@ test("list_agents omits undefined label/position fields for lossless JSON and re
     desc,
   );
   assert.doesNotMatch(descContent[0].text, /\bundefined\b/);
+  assert.match(descContent[0].text, /diag-no-reason \[diagnostic: unknown\]/);
 
   // send_message output also satisfies its closed output contract.
   const sendTool = h.tools.get("send_message");
