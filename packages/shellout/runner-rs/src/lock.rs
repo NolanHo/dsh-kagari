@@ -20,11 +20,12 @@ pub struct StateLock {
 }
 
 impl StateLock {
-    /// Take the claim without waiting.
+    /// Take the exclusive claim on `state` without waiting.
     ///
-    /// @param state - the state directory this executor would own.
-    /// @returns the held claim.
-    /// @throws when another live process holds the claim.
+    /// # Errors
+    ///
+    /// Returns an error if the state directory cannot be created or locked, or
+    /// if another live executor process already holds the claim.
     pub fn acquire(state: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(state)?;
         {
@@ -68,11 +69,12 @@ pub struct SocketLock {
 }
 
 impl SocketLock {
-    /// Take the claim without waiting.
+    /// Take the exclusive claim on `socket` without waiting.
     ///
-    /// @param socket - the controller socket path this executor would own.
-    /// @returns the held claim.
-    /// @throws when another live process holds the path claim.
+    /// # Errors
+    ///
+    /// Returns an error if the lock file cannot be created or locked, or if
+    /// another live executor process already holds the socket claim.
     pub fn acquire(socket: &str) -> io::Result<Self> {
         let path = std::path::PathBuf::from(format!("{socket}.lock"));
         if let Some(parent) = path.parent() {
@@ -101,6 +103,7 @@ impl SocketLock {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

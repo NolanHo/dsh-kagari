@@ -13,20 +13,24 @@ use std::time::Duration;
 
 use tokio::task::JoinSet;
 
-use crate::store::{Store, SupRunRow};
-use crate::supclient::{Host, ListedJob, SupService};
+use crate::store::{epoch_millis, with_store, Store, SupRunRow};
+use crate::supclient::{tmux, Host, ListedJob, SupService};
 
 /// Maximum wall time spent reconciling one target host at startup.
 const RECONCILE_HOST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Reconcile every non-terminal sup row once, concurrently across target hosts.
 ///
-/// @param store - writable supervisor-plane index.
-/// @param sup - service driver that speaks to each target.
-/// @returns an error only when the index itself cannot be read; host failures
-/// and timeouts are reported and leave their rows untouched for the next restart.
+/// Queries the writable supervisor-plane index `store` and reconciles each
+/// target host via `sup`.
+///
+/// # Errors
+///
+/// Returns an error only when the index itself cannot be read; per-host
+/// failures and timeouts are reported to stderr and leave their rows untouched
+/// for the next restart.
 pub async fn reconcile(store: Arc<Store>, sup: Arc<SupService>) -> Result<(), String> {
-    let rows = store.sup_running()?;
+    let rows = with_store(&store, Store::sup_running).await?;
     if rows.is_empty() {
         return Ok(());
     }
@@ -84,28 +88,46 @@ async fn reconcile_host(
             listed.iter().map(|job| (job.name.as_str(), job)).collect();
         for row in rows {
             let Some(job) = by_name.get(row.id.as_str()).copied() else {
-                let _ = store.sup_finish(
+                let run_id = row.id.clone();
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
                     &row.id,
-                    "lost",
-                    None,
-                    None,
-                    false,
-                    "",
-                    "the job directory is missing after restart",
-                    now_millis(),
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &run_id,
+                            "lost",
+                            None,
+                            None,
+                            false,
+                            "",
+                            "the job directory is missing after restart",
+                            finished_at,
+                        )
+                    })
+                    .await,
                 );
                 continue;
             };
             if job.state == "failed" {
-                let _ = store.sup_finish(
+                let run_id = row.id.clone();
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
                     &row.id,
-                    "lost",
-                    None,
-                    None,
-                    false,
-                    "",
-                    "the supervisor reported a start failure",
-                    now_millis(),
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &run_id,
+                            "lost",
+                            None,
+                            None,
+                            false,
+                            "",
+                            "the supervisor reported a start failure",
+                            finished_at,
+                        )
+                    })
+                    .await,
                 );
                 continue;
             }
@@ -121,31 +143,54 @@ async fn reconcile_host(
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
                 let (state, exit_code, signal) = terminal_facts(job);
-                let _ = store.sup_finish(
+                let run_id = row.id.clone();
+                let timed_out = job.timed_out;
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
                     &row.id,
-                    state,
-                    exit_code,
-                    signal.as_deref(),
-                    job.timed_out,
-                    &stdout,
-                    &stderr,
-                    now_millis(),
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &run_id,
+                            state,
+                            exit_code,
+                            signal.as_deref(),
+                            timed_out,
+                            &stdout,
+                            &stderr,
+                            finished_at,
+                        )
+                    })
+                    .await,
                 );
             } else if job.alive {
                 let mut live = row.clone();
                 live.state = "running".to_string();
                 live.pid = job.pid;
-                let _ = store.save_sup_run(live);
-            } else {
-                let _ = store.sup_finish(
+                log_store_err(
+                    "save_sup_run",
                     &row.id,
-                    "lost",
-                    None,
-                    None,
-                    false,
-                    "",
-                    "the supervisor and command are no longer alive",
-                    now_millis(),
+                    with_store(&store, move |s| s.save_sup_run(live)).await,
+                );
+            } else {
+                let run_id = row.id.clone();
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
+                    &row.id,
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &run_id,
+                            "lost",
+                            None,
+                            None,
+                            false,
+                            "",
+                            "the supervisor and command are no longer alive",
+                            finished_at,
+                        )
+                    })
+                    .await,
                 );
             }
         }
@@ -158,21 +203,17 @@ async fn reconcile_host(
     }
 }
 
-fn terminal_facts(job: &ListedJob) -> (&'static str, Option<i64>, Option<String>) {
-    match job.rc.as_deref() {
-        Some(rc) if rc.starts_with("signal:") => (
-            "killed",
-            None,
-            Some(rc.trim_start_matches("signal:").to_string()),
-        ),
-        Some(rc) => ("exited", rc.parse::<i64>().ok(), None),
-        None => ("lost", None, None),
+fn log_store_err(op: &str, run_id: &str, result: Result<(), String>) {
+    if let Err(error) = result {
+        eprintln!("sup reconcile: {op}({run_id}) failed: {error}");
     }
 }
 
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_millis() as i64)
-        .unwrap_or(0)
+fn terminal_facts(job: &ListedJob) -> (&'static str, Option<i64>, Option<String>) {
+    if job.rc.is_none() {
+        return ("lost", None, None);
+    }
+    let (exit_code, signal) = tmux::parse_rc(job.rc.as_deref());
+    let state = if signal.is_some() { "killed" } else { "exited" };
+    (state, exit_code.map(i64::from), signal)
 }

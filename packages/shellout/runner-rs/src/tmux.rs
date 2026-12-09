@@ -84,18 +84,23 @@ pub struct Terminal {
     pub timed_out: bool,
 }
 
-/// Split the wrapper's rc into the result fields the tool surface consumes.
-pub fn terminal_status(terminal: &Terminal) -> (Option<i32>, Option<String>) {
-    match terminal.rc.as_deref() {
-        Some(rc) if rc.starts_with("signal:") => {
-            (None, Some(rc.trim_start_matches("signal:").to_string()))
-        }
-        Some(rc) => (rc.parse::<i32>().ok(), None),
+/// Parse a supervisor or tmux `rc` string (`"signal:<NAME>"` or exit code).
+pub fn parse_rc(rc: Option<&str>) -> (Option<i32>, Option<String>) {
+    match rc {
         None => (None, None),
+        Some(value) => match value.strip_prefix("signal:") {
+            Some(name) => (None, Some(name.to_string())),
+            None => (value.parse::<i32>().ok(), None),
+        },
     }
 }
 
-/// Parse the metadata printed by {@link wait_script}.
+/// Split the wrapper's rc into the result fields the tool surface consumes.
+pub fn terminal_status(terminal: &Terminal) -> (Option<i32>, Option<String>) {
+    parse_rc(terminal.rc.as_deref())
+}
+
+/// Parse the metadata printed by [`wait_script`].
 pub fn parse_state(stdout: &str) -> Option<Terminal> {
     let mut rc = None;
     let mut timed_out = false;
@@ -136,21 +141,20 @@ pub fn prepare_script(
 
     // Assignment and quoting: `root` stays a shell expression so local and
     // ssh targets share one script shape.
-    writeln!(script, "set -eu").unwrap();
-    writeln!(script, "root={root}").unwrap();
-    writeln!(script, "dir=\"$root/tmux/{name}\"").unwrap();
-    writeln!(script, "session={}", quote(&session)).unwrap();
-    writeln!(script, "cd {}", quote(cwd)).unwrap();
-    writeln!(script, "cwd=$(pwd)").unwrap();
+    let _ = writeln!(script, "set -eu");
+    let _ = writeln!(script, "root={root}");
+    let _ = writeln!(script, "dir=\"$root/tmux/{name}\"");
+    let _ = writeln!(script, "session={}", quote(&session));
+    let _ = writeln!(script, "cd {}", quote(cwd));
+    let _ = writeln!(script, "cwd=$(pwd)");
     // A recycled run id must not inherit a previous session's state.
-    writeln!(
+    let _ = writeln!(
         script,
         "tmux kill-session -t \"$session\" >/dev/null 2>&1 || true"
-    )
-    .unwrap();
-    writeln!(script, "rm -rf \"$dir\"").unwrap();
-    writeln!(script, "mkdir -p \"$dir\"").unwrap();
-    writeln!(script, "chmod 700 \"$dir\"").unwrap();
+    );
+    let _ = writeln!(script, "rm -rf \"$dir\"");
+    let _ = writeln!(script, "mkdir -p \"$dir\"");
+    let _ = writeln!(script, "chmod 700 \"$dir\"");
 
     // The pane runs a placeholder that never prompts and keeps the terminal
     // free of echoed input, then reads the numeric deadline from `send-keys`
@@ -161,10 +165,10 @@ pub fn prepare_script(
                 : > \"$dir/ready\"\n\
                 IFS= read -r limit || exit 1\n\
                 exec \"$dir/wrapper\" \"$limit\"\n";
-    writeln!(script, "cat > \"$dir/pane\" <<'DSH_TMUX_PANE'").unwrap();
+    let _ = writeln!(script, "cat > \"$dir/pane\" <<'DSH_TMUX_PANE'");
     script.push_str(pane);
-    writeln!(script, "DSH_TMUX_PANE").unwrap();
-    writeln!(script, "chmod 700 \"$dir/pane\"").unwrap();
+    let _ = writeln!(script, "DSH_TMUX_PANE");
+    let _ = writeln!(script, "chmod 700 \"$dir/pane\"");
 
     // The wrapper owns the exit status and process-group teardown. It never
     // `exec`s the command so it can write `rc` afterwards and clean up the
@@ -227,102 +231,93 @@ pub fn prepare_script(
                    fi\n\
                    write_rc \"$code\"\n\
                    exit \"$code\"\n";
-    writeln!(script, "cat > \"$dir/wrapper\" <<'DSH_TMUX_WRAPPER'").unwrap();
+    let _ = writeln!(script, "cat > \"$dir/wrapper\" <<'DSH_TMUX_WRAPPER'");
     script.push_str(wrapper);
-    writeln!(script, "DSH_TMUX_WRAPPER").unwrap();
-    writeln!(script, "chmod 700 \"$dir/wrapper\"").unwrap();
+    let _ = writeln!(script, "DSH_TMUX_WRAPPER");
+    let _ = writeln!(script, "chmod 700 \"$dir/wrapper\"");
 
     // The launch script resolves `$dir` from its own `$0` at runtime so no
     // metacharacter in `host.root` or `$HOME` is ever re-parsed as shell code.
-    writeln!(script, "printf '%s\\n' '#!/bin/sh' > \"$dir/launch\"").unwrap();
-    writeln!(
+    let _ = writeln!(script, "printf '%s\\n' '#!/bin/sh' > \"$dir/launch\"");
+    let _ = writeln!(
         script,
         "printf '%s\\n' 'case $0 in */*) dir=${{0%/*}} ;; *) dir=. ;; esac' >> \"$dir/launch\""
-    )
-    .unwrap();
+    );
     for (key, value) in caller_environment {
-        writeln!(
+        let _ = writeln!(
             script,
             "printf '%s\\n' {} >> \"$dir/launch\"",
             quote(&format!("export {key}={}", quote(value)))
-        )
-        .unwrap();
+        );
     }
-    writeln!(
+    let _ = writeln!(
         script,
         "printf '%s\\n' {} >> \"$dir/launch\"",
         quote(&format!("exec \"$dir/cmd\"{suffix}"))
-    )
-    .unwrap();
-    writeln!(script, "chmod 700 \"$dir/launch\"").unwrap();
+    );
+    let _ = writeln!(script, "chmod 700 \"$dir/launch\"");
 
     // stdin is the command bytes, exactly like `sup start`.
-    writeln!(script, "cat > \"$dir/cmd\"").unwrap();
-    writeln!(script, "chmod 700 \"$dir/cmd\"").unwrap();
+    let _ = writeln!(script, "cat > \"$dir/cmd\"");
+    let _ = writeln!(script, "chmod 700 \"$dir/cmd\"");
     // Single-quote `$dir` once before handing any shell command string to tmux
     // (`new-session`, `new-window`, and `pipe-pane` execute via `$SHELL -c`).
-    writeln!(
+    let _ = writeln!(
         script,
         "qdir=$(printf '%s' \"$dir\" | sed \"s/'/'\\\\\\\\''/g\")"
-    )
-    .unwrap();
+    );
 
     if supports_env_options(version) {
-        writeln!(
+        let _ = writeln!(
             script,
             "win=$(tmux new-session -d -P -F '#{{window_index}}' -s \"$session\" -c \"$cwd\" \\"
-        )
-        .unwrap();
+        );
         for (key, value) in environment(&session) {
-            writeln!(script, "  -e \"{key}={value}\" \\").unwrap();
+            let _ = writeln!(script, "  -e \"{key}={value}\" \\");
         }
-        writeln!(script, "  \"'$qdir/pane'\")").unwrap();
+        let _ = writeln!(script, "  \"'$qdir/pane'\")");
     } else {
-        writeln!(
+        let _ = writeln!(
             script,
             "base=$(tmux new-session -d -P -F '#{{window_index}}' -s \"$session\" -c \"$cwd\" \"'$qdir/pane'\")"
-        )
-        .unwrap();
+        );
         // Set the session environment before the pane that will run the
         // command exists; new windows inherit the session environment.
         for (key, value) in environment(&session) {
-            writeln!(script, "tmux setenv -t \"$session\" {key} \"{value}\"").unwrap();
+            let _ = writeln!(script, "tmux setenv -t \"$session\" {key} \"{value}\"");
         }
-        writeln!(
+        let _ = writeln!(
             script,
             "win=$(tmux new-window -d -P -F '#{{window_index}}' -t \"$session\" -c \"$cwd\" \"'$qdir/pane'\")"
-        )
-        .unwrap();
-        writeln!(script, "tmux kill-window -t \"$session:$base\"").unwrap();
+        );
+        let _ = writeln!(script, "tmux kill-window -t \"$session:$base\"");
     }
 
     // Capture first: `-O` records only output produced after the pipe opens,
     // and the placeholder has produced nothing yet. `remain-on-exit` keeps
     // the pane (and its pipe) alive until the service has read the log, so
     // the final bytes cannot be lost to pane teardown.
-    writeln!(script, "tmux set-option -t \"$session\" remain-on-exit on").unwrap();
-    writeln!(script, "target=\"$session:$win.0\"").unwrap();
-    writeln!(
+    let _ = writeln!(script, "tmux set-option -t \"$session\" remain-on-exit on");
+    let _ = writeln!(script, "target=\"$session:$win.0\"");
+    let _ = writeln!(
         script,
         "tmux set-option -w -t \"$target\" remain-on-exit on"
-    )
-    .unwrap();
-    writeln!(
+    );
+    let _ = writeln!(
         script,
         "tmux pipe-pane -O -t \"$target\" \"cat >> '$qdir/stdout.log'\""
-    )
-    .unwrap();
+    );
     // Wait for the pane to drain its own start-up and disable echo before the
     // deadline is typed. Without this marker a loaded host can capture the
     // typed line itself in the pipe log.
-    writeln!(script, "i=0").unwrap();
-    writeln!(script, "while [ ! -f \"$dir/ready\" ]; do").unwrap();
-    writeln!(script, "  i=$((i + 1))").unwrap();
-    writeln!(script, "  if [ \"$i\" -gt 200 ]; then exit 3; fi").unwrap();
-    writeln!(script, "  sleep 0.01 2>/dev/null || sleep 1").unwrap();
-    writeln!(script, "done").unwrap();
-    writeln!(script, "tmux send-keys -t \"$target\" -l \"{seconds}\"").unwrap();
-    writeln!(script, "tmux send-keys -t \"$target\" Enter").unwrap();
+    let _ = writeln!(script, "i=0");
+    let _ = writeln!(script, "while [ ! -f \"$dir/ready\" ]; do");
+    let _ = writeln!(script, "  i=$((i + 1))");
+    let _ = writeln!(script, "  if [ \"$i\" -gt 200 ]; then exit 3; fi");
+    let _ = writeln!(script, "  sleep 0.01 2>/dev/null || sleep 1");
+    let _ = writeln!(script, "done");
+    let _ = writeln!(script, "tmux send-keys -t \"$target\" -l \"{seconds}\"");
+    let _ = writeln!(script, "tmux send-keys -t \"$target\" Enter");
     script
 }
 
@@ -353,25 +348,23 @@ fn environment(session: &str) -> [(&'static str, String); 9] {
 pub fn wait_script(root: &str, name: &str, wait_ms: u64) -> String {
     let ticks = wait_ms.saturating_div(50).max(1);
     let mut script = String::new();
-    writeln!(script, "dir={root}/tmux/{name}").unwrap();
-    writeln!(script, "i=0").unwrap();
-    writeln!(script, "while [ ! -f \"$dir/rc\" ]; do").unwrap();
-    writeln!(script, "  i=$((i + 1))").unwrap();
-    writeln!(script, "  if [ \"$i\" -gt {ticks} ]; then exit 3; fi").unwrap();
-    writeln!(script, "  sleep 0.05 2>/dev/null || sleep 1").unwrap();
-    writeln!(script, "done").unwrap();
+    let _ = writeln!(script, "dir={root}/tmux/{name}");
+    let _ = writeln!(script, "i=0");
+    let _ = writeln!(script, "while [ ! -f \"$dir/rc\" ]; do");
+    let _ = writeln!(script, "  i=$((i + 1))");
+    let _ = writeln!(script, "  if [ \"$i\" -gt {ticks} ]; then exit 3; fi");
+    let _ = writeln!(script, "  sleep 0.05 2>/dev/null || sleep 1");
+    let _ = writeln!(script, "done");
     // The pane can still be draining its final bytes through tmux's pipe.
-    writeln!(script, "sleep 0.2 2>/dev/null || true").unwrap();
-    writeln!(
+    let _ = writeln!(script, "sleep 0.2 2>/dev/null || true");
+    let _ = writeln!(
         script,
         "printf 'rc\\t%s\\n' \"$(cat \"$dir/rc\" 2>/dev/null)\""
-    )
-    .unwrap();
-    writeln!(
+    );
+    let _ = writeln!(
         script,
         "if [ -f \"$dir/timed_out\" ]; then printf 'timed_out\\t1\\n'; else printf 'timed_out\\t0\\n'; fi"
-    )
-    .unwrap();
+    );
     script
 }
 
@@ -380,18 +373,17 @@ pub fn wait_script(root: &str, name: &str, wait_ms: u64) -> String {
 pub fn read_log_script(root: &str, name: &str, cap: usize) -> String {
     let limit = cap.saturating_add(1);
     let mut script = String::new();
-    writeln!(script, "dir={root}/tmux/{name}").unwrap();
-    writeln!(script, "log=\"$dir/stdout.log\"").unwrap();
-    writeln!(script, "if [ ! -f \"$log\" ]; then exit 0; fi").unwrap();
-    writeln!(script, "if command -v tail >/dev/null 2>&1; then").unwrap();
-    writeln!(
+    let _ = writeln!(script, "dir={root}/tmux/{name}");
+    let _ = writeln!(script, "log=\"$dir/stdout.log\"");
+    let _ = writeln!(script, "if [ ! -f \"$log\" ]; then exit 0; fi");
+    let _ = writeln!(script, "if command -v tail >/dev/null 2>&1; then");
+    let _ = writeln!(
         script,
         "  tail -c {limit} \"$log\" 2>/dev/null || cat \"$log\""
-    )
-    .unwrap();
-    writeln!(script, "else").unwrap();
-    writeln!(script, "  cat \"$log\"").unwrap();
-    writeln!(script, "fi").unwrap();
+    );
+    let _ = writeln!(script, "else");
+    let _ = writeln!(script, "  cat \"$log\"");
+    let _ = writeln!(script, "fi");
     script
 }
 

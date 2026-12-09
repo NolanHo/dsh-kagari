@@ -3,6 +3,8 @@
 //! Every test gets its own scratch `DSH_SHELLOUT_ROOT`; nothing touches the
 //! production roots and no dependency beyond `std` is used.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -14,6 +16,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_dsh-runner-sup");
 /// Whether the pid still exists, without assuming `/proc` (macOS has none).
 fn process_alive(pid: i32) -> bool {
     // A pid we are allowed to signal is alive; EPERM still proves it exists.
+    // SAFETY: Signal `0` only checks process existence without delivering a signal.
     let ok = unsafe { libc::kill(pid, 0) } == 0;
     ok || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
@@ -927,6 +930,7 @@ fn pty_settles_promptly_when_grandchild_holds_slave_fd() {
     // Clean up the test's stubborn grandchild.
     if let Ok(text) = fs::read_to_string(&pid_file) {
         if let Ok(pid) = text.trim().parse::<i32>() {
+            // SAFETY: `pid` is the test grandchild PID recorded to `pid_file`.
             unsafe {
                 libc::kill(pid, libc::SIGKILL);
             }

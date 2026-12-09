@@ -13,8 +13,8 @@ use tokio::task::JoinSet;
 
 use crate::protocol::{error_reply, reply, write_frame, Envelope, Frames, HelloRequest};
 use crate::render::{render as render_stream, RenderOptions};
-use crate::store::{Store, SupRunRow, DEFAULT_SUP_LIST_LIMIT};
-use crate::supclient::{RunRequest, SupService};
+use crate::store::{epoch_millis, with_store, Store, SupRunRow, DEFAULT_SUP_LIST_LIMIT};
+use crate::supclient::{tmux, RunRequest, SupService};
 
 /// Protocol revision this runner accepts.
 const SUPPORTED_PROTOCOLS: [&str; 1] = ["2.0"];
@@ -135,11 +135,9 @@ where
             continue;
         }
 
-        let permit = permits
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("the request semaphore is never closed");
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            break;
+        };
         let task_writer = Arc::clone(&writer);
         let task_config = config.clone();
         let task_boot = boot_id.clone();
@@ -196,722 +194,15 @@ async fn dispatch(
         return error_reply(id, "protocol", "hello must precede this request");
     }
     match envelope.method.as_str() {
-        "supRun" => {
-            let Some(sup) = config.sup.clone() else {
-                return error_reply(id, "sup", "host execution is not configured");
-            };
-            let request: RunRequest = match serde_json::from_value(envelope.payload) {
-                Ok(request) => request,
-                Err(error) => return error_reply(id, "sup", &format!("bad supRun: {error}")),
-            };
-            let store = config.store.clone();
-            let run_id = request.run_id.clone();
-            let host = request
-                .host
-                .as_ref()
-                .map(|host| host.target.clone())
-                .unwrap_or_else(|| "local".to_string());
-            let carrier = if request.tmux { "tmux" } else { "sup" };
-            let command = request
-                .command
-                .clone()
-                .or_else(|| request.script.clone())
-                .unwrap_or_default();
-            let host_json = request
-                .host
-                .as_ref()
-                .map(host_json_without_env)
-                .unwrap_or_default();
-            let root = request
-                .host
-                .as_ref()
-                .and_then(|host| host.root.clone())
-                .unwrap_or_default();
-            let cwd = request.cwd.clone();
-            let pty = request.pty;
-            let started_at = epoch_millis();
-            if let Some(store) = store.as_ref() {
-                log_store_err(
-                    "save_sup_run",
-                    &run_id,
-                    store.save_sup_run(SupRunRow {
-                        owner: String::new(),
-                        job_ref: String::new(),
-                        pty,
-                        id: run_id.clone(),
-                        host,
-                        host_json,
-                        carrier: carrier.to_string(),
-                        cmd: command,
-                        cwd,
-                        root,
-                        pid: None,
-                        start_ticks: None,
-                        out_offset: 0,
-                        err_offset: 0,
-                        started_at,
-                        finished_at: None,
-                        state: "starting".to_string(),
-                        exit_code: None,
-                        signal: None,
-                        timed_out: false,
-                        keep: false,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                    }),
-                );
-            }
-            match sup.run(request).await {
-                Ok(mut result) => {
-                    let options = RenderOptions::new();
-                    result.stdout = render_stream(result.stdout.as_bytes(), options).text;
-                    result.stderr = render_stream(result.stderr.as_bytes(), options).text;
-                    if let Some(store) = store.as_ref() {
-                        let state = if result.timed_out || result.signal.is_some() {
-                            "killed"
-                        } else {
-                            "exited"
-                        };
-                        log_store_err(
-                            "sup_finish",
-                            &run_id,
-                            store.sup_finish(
-                                &run_id,
-                                state,
-                                result.exit_code.map(i64::from),
-                                result.signal.as_deref(),
-                                result.timed_out,
-                                &result.stdout,
-                                &result.stderr,
-                                epoch_millis(),
-                            ),
-                        );
-                        log_store_err(
-                            "update_sup_offsets",
-                            &run_id,
-                            store.update_sup_offsets(
-                                &run_id,
-                                result.stdout.len() as i64,
-                                result.stderr.len() as i64,
-                            ),
-                        );
-                    }
-                    reply(
-                        id,
-                        "supRun",
-                        serde_json::to_value(result).unwrap_or_default(),
-                    )
-                }
-                Err(failure) => {
-                    if let Some(store) = store.as_ref() {
-                        log_store_err(
-                            "sup_finish",
-                            &run_id,
-                            store.sup_finish(
-                                &run_id,
-                                "lost",
-                                None,
-                                None,
-                                false,
-                                "",
-                                &failure.message,
-                                epoch_millis(),
-                            ),
-                        );
-                    }
-                    sup_error_reply(id, failure)
-                }
-            }
-        }
-        "supStart" => {
-            let Some(sup) = config.sup.clone() else {
-                return error_reply(id, "sup", "host execution is not configured");
-            };
-            let request: RunRequest = match serde_json::from_value(envelope.payload.clone()) {
-                Ok(request) => request,
-                Err(error) => return error_reply(id, "sup", &format!("bad supStart: {error}")),
-            };
-            let owner = envelope
-                .payload
-                .get("owner")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let job_ref = envelope
-                .payload
-                .get("jobRef")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let run_id = request.run_id.clone();
-            let host_label = request
-                .host
-                .as_ref()
-                .map(|host| host.target.clone())
-                .unwrap_or_else(|| "local".to_string());
-            let host_json = request
-                .host
-                .as_ref()
-                .map(host_json_without_env)
-                .unwrap_or_default();
-            let command = request
-                .command
-                .clone()
-                .or_else(|| request.script.clone())
-                .unwrap_or_default();
-            let pty = request.pty;
-            let started = match sup.start(request).await {
-                Ok(started) => started,
-                Err(failure) => return sup_error_reply(id, failure),
-            };
-            if let Some(store) = config.store.clone() {
-                log_store_err(
-                    "save_sup_run",
-                    &run_id,
-                    store.save_sup_run(SupRunRow {
-                        id: run_id.clone(),
-                        host: host_label,
-                        host_json,
-                        carrier: started.carrier.to_string(),
-                        cmd: command,
-                        cwd: None,
-                        root: String::new(),
-                        pid: None,
-                        start_ticks: None,
-                        out_offset: 0,
-                        err_offset: 0,
-                        started_at: epoch_millis(),
-                        finished_at: None,
-                        state: "running".to_string(),
-                        exit_code: None,
-                        signal: None,
-                        timed_out: false,
-                        keep: false,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        owner,
-                        job_ref,
-                        pty,
-                    }),
-                );
-            }
-            reply(
-                id,
-                "supStart",
-                json!({
-                    "runId": run_id,
-                    "state": "running",
-                    "carrier": started.carrier,
-                    "tmux": started.tmux,
-                    "timeoutMs": started.timeout_ms,
-                }),
-            )
-        }
-        "supRead" => {
-            let Some(store) = config.store.clone() else {
-                return error_reply(id, "store", "no history store is configured");
-            };
-            let run_id = envelope
-                .payload
-                .get("runId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if run_id.is_empty() {
-                return error_reply(id, "sup", "bad supRead: runId is required");
-            }
-            let stream = match envelope.payload.get("stream").and_then(Value::as_str) {
-                Some("stdout") => "stdout",
-                Some("stderr") => "stderr",
-                _ => return error_reply(id, "sup", "bad supRead: stream must be stdout or stderr"),
-            };
-            let offset = envelope
-                .payload
-                .get("offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let wait_ms = envelope
-                .payload
-                .get("maxMs")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .min(MAX_READ_WAIT_MS);
-            let row = match store.sup_get(run_id) {
-                Ok(Some(row)) => row,
-                Ok(None) => return error_reply(id, "sup", "unknown runId"),
-                Err(error) => return error_reply(id, "store", &error),
-            };
-            let host = match host_from_row(&row) {
-                Ok(host) => host,
-                Err(error) => return error_reply(id, "sup", &error),
-            };
-            let terminal = matches!(row.state.as_str(), "exited" | "killed" | "lost");
-            let mut exit_code = row.exit_code;
-            let mut signal = row.signal.clone();
-            let mut timed_out = row.timed_out;
-            let (bytes, settled) = if terminal {
-                let fallback = match stream {
-                    "stdout" => row.stdout.as_bytes().to_vec(),
-                    _ => row.stderr.as_bytes().to_vec(),
-                };
-                match config.sup.clone() {
-                    Some(sup) => match sup
-                        .read_final_from(
-                            host.as_ref(),
-                            run_id,
-                            stream,
-                            offset,
-                            DEFAULT_READ_LIMIT as usize,
-                        )
-                        .await
-                    {
-                        Ok(bytes) => {
-                            let settled = bytes.len() < DEFAULT_READ_LIMIT as usize;
-                            (bytes, settled)
-                        }
-                        Err(_) => {
-                            let bytes = slice_bytes(&fallback, offset, DEFAULT_READ_LIMIT as usize);
-                            let end = offset.saturating_add(bytes.len() as u64);
-                            (bytes, end >= fallback.len() as u64)
-                        }
-                    },
-                    None => {
-                        let bytes = slice_bytes(&fallback, offset, DEFAULT_READ_LIMIT as usize);
-                        let end = offset.saturating_add(bytes.len() as u64);
-                        (bytes, end >= fallback.len() as u64)
-                    }
-                }
-            } else {
-                let Some(sup) = config.sup.clone() else {
-                    return error_reply(id, "sup", "host execution is not configured");
-                };
-                let mut bytes = match sup
-                    .read_increment(
-                        host.as_ref(),
-                        run_id,
-                        stream,
-                        offset,
-                        DEFAULT_READ_LIMIT as usize,
-                        wait_ms,
-                    )
-                    .await
-                {
-                    Ok(bytes) => bytes,
-                    Err(failure) => return sup_error_reply(id, failure),
-                };
-                let mut listed = sup.list_one(host.as_ref(), run_id).await;
-                if let Ok(Some(ref job)) = listed {
-                    if !job.alive && !is_settled(&job.state) && job.rc.is_none() {
-                        // Brief grace in case the child just exited and the
-                        // supervisor is mid-rename on `rc`/`state`.
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        listed = sup.list_one(host.as_ref(), run_id).await;
-                    }
-                }
-                let mut settled = false;
-                match listed {
-                    Ok(Some(job)) if is_settled(&job.state) || (!job.alive && job.rc.is_some()) => {
-                        let (code, job_signal) = parse_rc(job.rc.as_deref());
-                        exit_code = code;
-                        signal = job_signal.clone();
-                        timed_out = job.timed_out;
-                        let full_out = sup
-                            .read_final(
-                                host.as_ref(),
-                                run_id,
-                                "stdout",
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await;
-                        let full_err = sup
-                            .read_final(
-                                host.as_ref(),
-                                run_id,
-                                "stderr",
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await;
-                        let full_out_text = full_out
-                            .as_ref()
-                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                            .unwrap_or_default();
-                        let full_err_text = full_err
-                            .as_ref()
-                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                            .unwrap_or_default();
-                        let effective_state = if is_settled(&job.state) {
-                            job.state.as_str()
-                        } else {
-                            "settled"
-                        };
-                        let settled_state = settle_state(effective_state, signal.as_deref());
-                        log_store_err(
-                            "sup_finish",
-                            run_id,
-                            store.sup_finish(
-                                run_id,
-                                settled_state,
-                                exit_code,
-                                signal.as_deref(),
-                                job.timed_out,
-                                &full_out_text,
-                                &full_err_text,
-                                epoch_millis(),
-                            ),
-                        );
-                        sup.forget(run_id);
-                        if let Ok(raw) = sup
-                            .read_final_from(
-                                host.as_ref(),
-                                run_id,
-                                stream,
-                                offset,
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await
-                        {
-                            settled = raw.len() < DEFAULT_READ_LIMIT as usize;
-                            bytes = raw;
-                        }
-                    }
-                    Ok(Some(job)) if !job.alive => {
-                        let full_out = sup
-                            .read_final(
-                                host.as_ref(),
-                                run_id,
-                                "stdout",
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await;
-                        let full_err = sup
-                            .read_final(
-                                host.as_ref(),
-                                run_id,
-                                "stderr",
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await;
-                        let full_out_text = full_out
-                            .as_ref()
-                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                            .unwrap_or_default();
-                        let full_err_text = full_err
-                            .as_ref()
-                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-                            .unwrap_or_default();
-                        log_store_err(
-                            "sup_finish",
-                            run_id,
-                            store.sup_finish(
-                                run_id,
-                                "lost",
-                                None,
-                                None,
-                                job.timed_out,
-                                &full_out_text,
-                                &full_err_text,
-                                epoch_millis(),
-                            ),
-                        );
-                        sup.forget(run_id);
-                        if let Ok(raw) = sup
-                            .read_final_from(
-                                host.as_ref(),
-                                run_id,
-                                stream,
-                                offset,
-                                DEFAULT_READ_LIMIT as usize,
-                            )
-                            .await
-                        {
-                            settled = raw.len() < DEFAULT_READ_LIMIT as usize;
-                            bytes = raw;
-                        } else {
-                            settled = true;
-                        }
-                    }
-                    Ok(None) => {
-                        log_store_err(
-                            "sup_finish",
-                            run_id,
-                            store.sup_finish(
-                                run_id,
-                                "lost",
-                                None,
-                                None,
-                                false,
-                                "",
-                                "the job directory is missing",
-                                epoch_millis(),
-                            ),
-                        );
-                        sup.forget(run_id);
-                        settled = true;
-                    }
-                    Ok(Some(_)) | Err(_) => {}
-                }
-                (bytes, settled)
-            };
-            let next_offset = offset.saturating_add(bytes.len() as u64);
-            let (out, err) = match stream {
-                "stdout" => (next_offset, row.err_offset.max(0) as u64),
-                _ => (row.out_offset.max(0) as u64, next_offset),
-            };
-            log_store_err(
-                "update_sup_offsets",
-                run_id,
-                store.update_sup_offsets(run_id, out as i64, err as i64),
-            );
-            // A complete first page can be rendered with the same pure renderer
-            // `supRun` uses; larger pages stay raw so the reader can page them.
-            let text = if settled {
-                let full = if offset == 0 && bytes.len() < DEFAULT_READ_LIMIT as usize {
-                    Some(bytes.clone())
-                } else {
-                    match config.sup.clone() {
-                        Some(sup) => sup
-                            .read_final(host.as_ref(), run_id, stream, DEFAULT_READ_LIMIT as usize)
-                            .await
-                            .ok()
-                            .filter(|raw| raw.len() < DEFAULT_READ_LIMIT as usize),
-                        None => None,
-                    }
-                };
-                full.map(|raw| render_stream(&raw, RenderOptions::new()).text)
-            } else {
-                None
-            };
-            reply(
-                id,
-                "supRead",
-                json!({
-                    "nextOffset": next_offset,
-                    "dataBase64": BASE64.encode(&bytes),
-                    "text": text,
-                    "settled": settled,
-                    "exitCode": exit_code,
-                    "signal": signal,
-                    "timedOut": timed_out,
-                }),
-            )
-        }
-        "supWrite" => {
-            let Some(store) = config.store.clone() else {
-                return error_reply(id, "store", "no history store is configured");
-            };
-            let Some(sup) = config.sup.clone() else {
-                return error_reply(id, "sup", "host execution is not configured");
-            };
-            let run_id = envelope
-                .payload
-                .get("runId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if run_id.is_empty() {
-                return error_reply(id, "sup", "bad supWrite: runId is required");
-            }
-            let Some(data) = envelope
-                .payload
-                .get("data")
-                .or_else(|| envelope.payload.get("dataBase64"))
-                .and_then(Value::as_str)
-            else {
-                return error_reply(id, "sup", "bad supWrite: data is required");
-            };
-            let bytes = match BASE64.decode(data) {
-                Ok(bytes) => bytes,
-                Err(error) => return error_reply(id, "sup", &format!("bad supWrite: {error}")),
-            };
-            let row = match store.sup_get(run_id) {
-                Ok(Some(row)) => row,
-                Ok(None) => return error_reply(id, "sup", "unknown runId"),
-                Err(error) => return error_reply(id, "store", &error),
-            };
-            let host = match host_from_row(&row) {
-                Ok(host) => host,
-                Err(error) => return error_reply(id, "sup", &error),
-            };
-            match sup.write(host.as_ref(), run_id, &bytes).await {
-                Ok(()) => reply(id, "supWrite", json!({ "written": bytes.len() })),
-                Err(failure) => sup_error_reply(id, failure),
-            }
-        }
-        "supResize" => {
-            let Some(store) = config.store.clone() else {
-                return error_reply(id, "store", "no history store is configured");
-            };
-            let Some(sup) = config.sup.clone() else {
-                return error_reply(id, "sup", "host execution is not configured");
-            };
-            let run_id = envelope
-                .payload
-                .get("runId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if run_id.is_empty() {
-                return error_reply(id, "sup", "bad supResize: runId is required");
-            }
-            let cols = envelope
-                .payload
-                .get("cols")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let rows = envelope
-                .payload
-                .get("rows")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if !(1..=u16::MAX as u64).contains(&cols) || !(1..=u16::MAX as u64).contains(&rows) {
-                return error_reply(id, "sup", "bad supResize: cols and rows are required");
-            }
-            let row = match store.sup_get(run_id) {
-                Ok(Some(row)) => row,
-                Ok(None) => return error_reply(id, "sup", "unknown runId"),
-                Err(error) => return error_reply(id, "store", &error),
-            };
-            let host = match host_from_row(&row) {
-                Ok(host) => host,
-                Err(error) => return error_reply(id, "sup", &error),
-            };
-            match sup
-                .resize(host.as_ref(), run_id, cols as u16, rows as u16)
-                .await
-            {
-                Ok(()) => reply(id, "supResize", json!({ "cols": cols, "rows": rows })),
-                Err(failure) => sup_error_reply(id, failure),
-            }
-        }
-        "supList" => {
-            let Some(store) = config.store.clone() else {
-                return error_reply(id, "store", "no history store is configured");
-            };
-            let owner = envelope.payload.get("owner").and_then(Value::as_str);
-            let live_only = envelope
-                .payload
-                .get("state")
-                .and_then(Value::as_str)
-                .map(|value| value == "running")
-                .unwrap_or(false);
-            let limit = envelope
-                .payload
-                .get("limit")
-                .and_then(Value::as_u64)
-                .map(|value| (value as usize).clamp(1, DEFAULT_SUP_LIST_LIMIT))
-                .unwrap_or(DEFAULT_SUP_LIST_LIMIT);
-            match store.sup_list_limited(owner, live_only, limit) {
-                Ok(rows) => reply(
-                    id,
-                    "supList",
-                    json!({ "runs": rows.iter().map(sup_run_json).collect::<Vec<_>>() }),
-                ),
-                Err(error) => error_reply(id, "store", &error),
-            }
-        }
-        "supClaim" => {
-            let Some(store) = config.store.clone() else {
-                return error_reply(id, "store", "no history store is configured");
-            };
-            let run_id = envelope
-                .payload
-                .get("runId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if run_id.is_empty() {
-                return error_reply(id, "sup", "bad supClaim: runId is required");
-            }
-            let owner = envelope
-                .payload
-                .get("owner")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let job_ref = envelope
-                .payload
-                .get("jobRef")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            match store.sup_claim(run_id, owner, job_ref) {
-                Ok(claimed) => reply(id, "supClaim", json!({ "claimed": claimed })),
-                Err(error) => error_reply(id, "store", &error),
-            }
-        }
-        "supKill" => {
-            let Some(sup) = config.sup.clone() else {
-                return error_reply(id, "sup", "host execution is not configured");
-            };
-            let run_id = envelope
-                .payload
-                .get("runId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if run_id.is_empty() {
-                return error_reply(id, "sup", "bad supKill: runId is required");
-            }
-            match sup.kill(run_id).await {
-                Ok(true) => reply(id, "supKill", json!({ "killed": true })),
-                Ok(false) => {
-                    let row = match config.store.as_ref() {
-                        Some(store) => match store.sup_get(run_id) {
-                            Ok(row) => row,
-                            Err(error) => return error_reply(id, "store", &error),
-                        },
-                        None => None,
-                    };
-                    let Some(row) = row else {
-                        return reply(id, "supKill", json!({ "killed": false }));
-                    };
-                    if matches!(row.state.as_str(), "exited" | "killed" | "lost") {
-                        return reply(id, "supKill", json!({ "killed": false }));
-                    }
-                    let host = match host_from_row(&row) {
-                        Ok(host) => host,
-                        Err(error) => return error_reply(id, "sup", &error),
-                    };
-                    match sup.kill_target(host.as_ref(), run_id, &row.carrier).await {
-                        Ok(()) => reply(id, "supKill", json!({ "killed": true })),
-                        Err(failure) => sup_error_reply(id, failure),
-                    }
-                }
-                Err(failure) => sup_error_reply(id, failure),
-            }
-        }
-        "hello" => {
-            let request: HelloRequest = match serde_json::from_value(envelope.payload) {
-                Ok(request) => request,
-                Err(error) => return error_reply(id, "protocol", &format!("bad hello: {error}")),
-            };
-            if !SUPPORTED_PROTOCOLS.contains(&request.protocol.as_str()) {
-                return error_reply(
-                    id,
-                    "version",
-                    &format!(
-                        "protocol {} is not supported; this runner speaks {}",
-                        request.protocol,
-                        SUPPORTED_PROTOCOLS.join(", ")
-                    ),
-                );
-            }
-            if let Some(host_max) = request.max_frame_bytes {
-                let floor = MIN_MAX_FRAME_BYTES.min(config.max_frame_bytes);
-                *max_frame_bytes = host_max.clamp(floor, config.max_frame_bytes);
-            }
-            *boot_id = Some(request.boot_id.clone());
-            reply(
-                id,
-                "hello",
-                json!({
-                    "protocol": request.protocol,
-                    "runnerBuild": format!("rust-{}", env!("CARGO_PKG_VERSION")),
-                    "runnerBootId": std::process::id().to_string(),
-                    "descriptor": {
-                        "cwd": config.cwd,
-                        "timeoutMs": config.timeout_ms,
-                        "maxTimeoutMs": config.max_timeout_ms,
-                        "maxOutputBytes": config.max_output_bytes,
-                    },
-                    "maxFrameBytes": *max_frame_bytes,
-                    "heartbeatMs": 5000,
-                }),
-            )
-        }
+        "supRun" => handle_sup_run(id, envelope.payload, config).await,
+        "supStart" => handle_sup_start(id, envelope.payload, config).await,
+        "supRead" => handle_sup_read(id, envelope.payload, config).await,
+        "supWrite" => handle_sup_write(id, envelope.payload, config).await,
+        "supResize" => handle_sup_resize(id, envelope.payload, config).await,
+        "supList" => handle_sup_list(id, envelope.payload, config).await,
+        "supClaim" => handle_sup_claim(id, envelope.payload, config).await,
+        "supKill" => handle_sup_kill(id, envelope.payload, config).await,
+        "hello" => handle_hello(id, envelope.payload, config, boot_id, max_frame_bytes),
         "ping" => reply(id, "ping", json!({ "ok": true })),
         "drain" => reply(id, "drain", json!({})),
         "shutdown" => reply(id, "shutdown", json!({})),
@@ -919,12 +210,721 @@ async fn dispatch(
     }
 }
 
-/// Reserve the envelope bytes as well as payload bytes when limiting summaries.
-fn epoch_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_millis() as i64)
+async fn handle_sup_run(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(sup) = config.sup.clone() else {
+        return error_reply(id, "sup", "host execution is not configured");
+    };
+    let request: RunRequest = match serde_json::from_value(payload) {
+        Ok(request) => request,
+        Err(error) => return error_reply(id, "sup", &format!("bad supRun: {error}")),
+    };
+    let store = config.store.clone();
+    let run_id = request.run_id.clone();
+    let host = request
+        .host
+        .as_ref()
+        .map(|host| host.target.clone())
+        .unwrap_or_else(|| "local".to_string());
+    let carrier = if request.tmux { "tmux" } else { "sup" };
+    let command = request
+        .command
+        .clone()
+        .or_else(|| request.script.clone())
+        .unwrap_or_default();
+    let host_json = request
+        .host
+        .as_ref()
+        .map(host_json_without_env)
+        .unwrap_or_default();
+    let root = request
+        .host
+        .as_ref()
+        .and_then(|host| host.root.clone())
+        .unwrap_or_default();
+    let cwd = request.cwd.clone();
+    let pty = request.pty;
+    let started_at = epoch_millis();
+    if let Some(store) = store.as_ref() {
+        let row = SupRunRow {
+            owner: String::new(),
+            job_ref: String::new(),
+            pty,
+            id: run_id.clone(),
+            host,
+            host_json,
+            carrier: carrier.to_string(),
+            cmd: command,
+            cwd,
+            root,
+            pid: None,
+            start_ticks: None,
+            out_offset: 0,
+            err_offset: 0,
+            started_at,
+            finished_at: None,
+            state: "starting".to_string(),
+            exit_code: None,
+            signal: None,
+            timed_out: false,
+            keep: false,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        log_store_err(
+            "save_sup_run",
+            &run_id,
+            with_store(store, move |s| s.save_sup_run(row)).await,
+        );
+    }
+    match sup.run(request).await {
+        Ok(mut result) => {
+            let options = RenderOptions::new();
+            result.stdout = render_stream(result.stdout.as_bytes(), options).text;
+            result.stderr = render_stream(result.stderr.as_bytes(), options).text;
+            if let Some(store) = store.as_ref() {
+                let state = if result.timed_out || result.signal.is_some() {
+                    "killed"
+                } else {
+                    "exited"
+                };
+                let finish_id = run_id.clone();
+                let exit_code = result.exit_code.map(i64::from);
+                let signal = result.signal.clone();
+                let timed_out = result.timed_out;
+                let stdout = result.stdout.clone();
+                let stderr = result.stderr.clone();
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
+                    &run_id,
+                    with_store(store, move |s| {
+                        s.sup_finish(
+                            &finish_id,
+                            state,
+                            exit_code,
+                            signal.as_deref(),
+                            timed_out,
+                            &stdout,
+                            &stderr,
+                            finished_at,
+                        )
+                    })
+                    .await,
+                );
+                let offset_id = run_id.clone();
+                let out_len = i64::try_from(result.stdout.len()).unwrap_or(i64::MAX);
+                let err_len = i64::try_from(result.stderr.len()).unwrap_or(i64::MAX);
+                log_store_err(
+                    "update_sup_offsets",
+                    &run_id,
+                    with_store(store, move |s| {
+                        s.update_sup_offsets(&offset_id, out_len, err_len)
+                    })
+                    .await,
+                );
+            }
+            reply(
+                id,
+                "supRun",
+                serde_json::to_value(result).unwrap_or_default(),
+            )
+        }
+        Err(failure) => {
+            if let Some(store) = store.as_ref() {
+                let finish_id = run_id.clone();
+                let message = failure.message.clone();
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
+                    &run_id,
+                    with_store(store, move |s| {
+                        s.sup_finish(
+                            &finish_id,
+                            "lost",
+                            None,
+                            None,
+                            false,
+                            "",
+                            &message,
+                            finished_at,
+                        )
+                    })
+                    .await,
+                );
+            }
+            sup_error_reply(id, failure)
+        }
+    }
+}
+
+async fn handle_sup_start(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(sup) = config.sup.clone() else {
+        return error_reply(id, "sup", "host execution is not configured");
+    };
+    let request: RunRequest = match serde_json::from_value(payload.clone()) {
+        Ok(request) => request,
+        Err(error) => return error_reply(id, "sup", &format!("bad supStart: {error}")),
+    };
+    let owner = payload
+        .get("owner")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let job_ref = payload
+        .get("jobRef")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let run_id = request.run_id.clone();
+    let host_label = request
+        .host
+        .as_ref()
+        .map(|host| host.target.clone())
+        .unwrap_or_else(|| "local".to_string());
+    let host_json = request
+        .host
+        .as_ref()
+        .map(host_json_without_env)
+        .unwrap_or_default();
+    let command = request
+        .command
+        .clone()
+        .or_else(|| request.script.clone())
+        .unwrap_or_default();
+    let pty = request.pty;
+    let started = match sup.start(request).await {
+        Ok(started) => started,
+        Err(failure) => return sup_error_reply(id, failure),
+    };
+    if let Some(store) = config.store.as_ref() {
+        let row = SupRunRow {
+            id: run_id.clone(),
+            host: host_label,
+            host_json,
+            carrier: started.carrier.to_string(),
+            cmd: command,
+            cwd: None,
+            root: String::new(),
+            pid: None,
+            start_ticks: None,
+            out_offset: 0,
+            err_offset: 0,
+            started_at: epoch_millis(),
+            finished_at: None,
+            state: "running".to_string(),
+            exit_code: None,
+            signal: None,
+            timed_out: false,
+            keep: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            owner,
+            job_ref,
+            pty,
+        };
+        log_store_err(
+            "save_sup_run",
+            &run_id,
+            with_store(store, move |s| s.save_sup_run(row)).await,
+        );
+    }
+    reply(
+        id,
+        "supStart",
+        json!({
+            "runId": run_id,
+            "state": "running",
+            "carrier": started.carrier,
+            "tmux": started.tmux,
+            "timeoutMs": started.timeout_ms,
+        }),
+    )
+}
+
+async fn handle_sup_read(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(store) = config.store.clone() else {
+        return error_reply(id, "store", "no history store is configured");
+    };
+    let run_id = payload
+        .get("runId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if run_id.is_empty() {
+        return error_reply(id, "sup", "bad supRead: runId is required");
+    }
+    let stream = match payload.get("stream").and_then(Value::as_str) {
+        Some("stdout") => "stdout",
+        Some("stderr") => "stderr",
+        _ => return error_reply(id, "sup", "bad supRead: stream must be stdout or stderr"),
+    };
+    let offset = payload.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let wait_ms = payload
+        .get("maxMs")
+        .and_then(Value::as_u64)
         .unwrap_or(0)
+        .min(MAX_READ_WAIT_MS);
+    let lookup_id = run_id.to_string();
+    let row = match with_store(&store, move |s| s.sup_get(&lookup_id)).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_reply(id, "sup", "unknown runId"),
+        Err(error) => return error_reply(id, "store", &error),
+    };
+    let host = match host_from_row(&row) {
+        Ok(host) => host,
+        Err(error) => return error_reply(id, "sup", &error),
+    };
+    let terminal = matches!(row.state.as_str(), "exited" | "killed" | "lost");
+    let mut exit_code = row.exit_code;
+    let mut signal = row.signal.clone();
+    let mut timed_out = row.timed_out;
+    let read_limit = usize::try_from(DEFAULT_READ_LIMIT).unwrap_or(usize::MAX);
+    let (bytes, settled) = if terminal {
+        let fallback = match stream {
+            "stdout" => row.stdout.as_bytes().to_vec(),
+            _ => row.stderr.as_bytes().to_vec(),
+        };
+        match config.sup.clone() {
+            Some(sup) => match sup
+                .read_final_from(host.as_ref(), run_id, stream, offset, read_limit)
+                .await
+            {
+                Ok(bytes) => {
+                    let settled = bytes.len() < read_limit;
+                    (bytes, settled)
+                }
+                Err(_) => {
+                    let bytes = slice_bytes(&fallback, offset, read_limit);
+                    let end = offset.saturating_add(bytes.len() as u64);
+                    (bytes, end >= fallback.len() as u64)
+                }
+            },
+            None => {
+                let bytes = slice_bytes(&fallback, offset, read_limit);
+                let end = offset.saturating_add(bytes.len() as u64);
+                (bytes, end >= fallback.len() as u64)
+            }
+        }
+    } else {
+        let Some(sup) = config.sup.clone() else {
+            return error_reply(id, "sup", "host execution is not configured");
+        };
+        let mut bytes = match sup
+            .read_increment(host.as_ref(), run_id, stream, offset, read_limit, wait_ms)
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(failure) => return sup_error_reply(id, failure),
+        };
+        let mut listed = sup.list_one(host.as_ref(), run_id).await;
+        if let Ok(Some(ref job)) = listed {
+            if !job.alive && !is_settled(&job.state) && job.rc.is_none() {
+                // Brief grace in case the child just exited and the supervisor
+                // is mid-rename on `rc`/`state`.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                listed = sup.list_one(host.as_ref(), run_id).await;
+            }
+        }
+        let mut settled = false;
+        match listed {
+            Ok(Some(job)) if is_settled(&job.state) || (!job.alive && job.rc.is_some()) => {
+                let (code, job_signal) = tmux::parse_rc(job.rc.as_deref());
+                exit_code = code.map(i64::from);
+                signal = job_signal;
+                timed_out = job.timed_out;
+                let full_out_text = sup
+                    .read_final(host.as_ref(), run_id, "stdout", read_limit)
+                    .await
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let full_err_text = sup
+                    .read_final(host.as_ref(), run_id, "stderr", read_limit)
+                    .await
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let effective_state = if is_settled(&job.state) {
+                    job.state.as_str()
+                } else {
+                    "settled"
+                };
+                let settled_state = settle_state(effective_state, signal.as_deref());
+                let finish_id = run_id.to_string();
+                let finish_signal = signal.clone();
+                let finish_timed_out = job.timed_out;
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
+                    run_id,
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &finish_id,
+                            settled_state,
+                            exit_code,
+                            finish_signal.as_deref(),
+                            finish_timed_out,
+                            &full_out_text,
+                            &full_err_text,
+                            finished_at,
+                        )
+                    })
+                    .await,
+                );
+                sup.forget(run_id);
+                if let Ok(raw) = sup
+                    .read_final_from(host.as_ref(), run_id, stream, offset, read_limit)
+                    .await
+                {
+                    settled = raw.len() < read_limit;
+                    bytes = raw;
+                }
+            }
+            Ok(Some(job)) if !job.alive => {
+                let full_out_text = sup
+                    .read_final(host.as_ref(), run_id, "stdout", read_limit)
+                    .await
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let full_err_text = sup
+                    .read_final(host.as_ref(), run_id, "stderr", read_limit)
+                    .await
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let finish_id = run_id.to_string();
+                let finish_timed_out = job.timed_out;
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
+                    run_id,
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &finish_id,
+                            "lost",
+                            None,
+                            None,
+                            finish_timed_out,
+                            &full_out_text,
+                            &full_err_text,
+                            finished_at,
+                        )
+                    })
+                    .await,
+                );
+                sup.forget(run_id);
+                if let Ok(raw) = sup
+                    .read_final_from(host.as_ref(), run_id, stream, offset, read_limit)
+                    .await
+                {
+                    settled = raw.len() < read_limit;
+                    bytes = raw;
+                } else {
+                    settled = true;
+                }
+            }
+            Ok(None) => {
+                let finish_id = run_id.to_string();
+                let finished_at = epoch_millis();
+                log_store_err(
+                    "sup_finish",
+                    run_id,
+                    with_store(&store, move |s| {
+                        s.sup_finish(
+                            &finish_id,
+                            "lost",
+                            None,
+                            None,
+                            false,
+                            "",
+                            "the job directory is missing",
+                            finished_at,
+                        )
+                    })
+                    .await,
+                );
+                sup.forget(run_id);
+                settled = true;
+            }
+            Ok(Some(_)) | Err(_) => {}
+        }
+        (bytes, settled)
+    };
+    let next_offset = offset.saturating_add(bytes.len() as u64);
+    let (out, err) = match stream {
+        "stdout" => (next_offset, row.err_offset.max(0) as u64),
+        _ => (row.out_offset.max(0) as u64, next_offset),
+    };
+    let offset_id = run_id.to_string();
+    let out_i64 = i64::try_from(out).unwrap_or(i64::MAX);
+    let err_i64 = i64::try_from(err).unwrap_or(i64::MAX);
+    log_store_err(
+        "update_sup_offsets",
+        run_id,
+        with_store(&store, move |s| {
+            s.update_sup_offsets(&offset_id, out_i64, err_i64)
+        })
+        .await,
+    );
+    // A complete first page can be rendered with the same pure renderer `supRun`
+    // uses; larger pages stay raw so the reader can page them.
+    let text = if settled {
+        let full = if offset == 0 && bytes.len() < read_limit {
+            Some(bytes.clone())
+        } else {
+            match config.sup.clone() {
+                Some(sup) => sup
+                    .read_final(host.as_ref(), run_id, stream, read_limit)
+                    .await
+                    .ok()
+                    .filter(|raw| raw.len() < read_limit),
+                None => None,
+            }
+        };
+        full.map(|raw| render_stream(&raw, RenderOptions::new()).text)
+    } else {
+        None
+    };
+    reply(
+        id,
+        "supRead",
+        json!({
+            "nextOffset": next_offset,
+            "dataBase64": BASE64.encode(&bytes),
+            "text": text,
+            "settled": settled,
+            "exitCode": exit_code,
+            "signal": signal,
+            "timedOut": timed_out,
+        }),
+    )
+}
+
+async fn handle_sup_write(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(store) = config.store.clone() else {
+        return error_reply(id, "store", "no history store is configured");
+    };
+    let Some(sup) = config.sup.clone() else {
+        return error_reply(id, "sup", "host execution is not configured");
+    };
+    let run_id = payload
+        .get("runId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if run_id.is_empty() {
+        return error_reply(id, "sup", "bad supWrite: runId is required");
+    }
+    let Some(data) = payload
+        .get("data")
+        .or_else(|| payload.get("dataBase64"))
+        .and_then(Value::as_str)
+    else {
+        return error_reply(id, "sup", "bad supWrite: data is required");
+    };
+    let bytes = match BASE64.decode(data) {
+        Ok(bytes) => bytes,
+        Err(error) => return error_reply(id, "sup", &format!("bad supWrite: {error}")),
+    };
+    let lookup_id = run_id.to_string();
+    let row = match with_store(&store, move |s| s.sup_get(&lookup_id)).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_reply(id, "sup", "unknown runId"),
+        Err(error) => return error_reply(id, "store", &error),
+    };
+    let host = match host_from_row(&row) {
+        Ok(host) => host,
+        Err(error) => return error_reply(id, "sup", &error),
+    };
+    match sup.write(host.as_ref(), run_id, &bytes).await {
+        Ok(()) => reply(id, "supWrite", json!({ "written": bytes.len() })),
+        Err(failure) => sup_error_reply(id, failure),
+    }
+}
+
+async fn handle_sup_resize(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(store) = config.store.clone() else {
+        return error_reply(id, "store", "no history store is configured");
+    };
+    let Some(sup) = config.sup.clone() else {
+        return error_reply(id, "sup", "host execution is not configured");
+    };
+    let run_id = payload
+        .get("runId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if run_id.is_empty() {
+        return error_reply(id, "sup", "bad supResize: runId is required");
+    }
+    let cols = payload.get("cols").and_then(Value::as_u64).unwrap_or(0);
+    let rows = payload.get("rows").and_then(Value::as_u64).unwrap_or(0);
+    let (Ok(cols_u16), Ok(rows_u16)) = (u16::try_from(cols), u16::try_from(rows)) else {
+        return error_reply(id, "sup", "bad supResize: cols and rows are required");
+    };
+    if cols_u16 == 0 || rows_u16 == 0 {
+        return error_reply(id, "sup", "bad supResize: cols and rows are required");
+    }
+    let lookup_id = run_id.to_string();
+    let row = match with_store(&store, move |s| s.sup_get(&lookup_id)).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return error_reply(id, "sup", "unknown runId"),
+        Err(error) => return error_reply(id, "store", &error),
+    };
+    let host = match host_from_row(&row) {
+        Ok(host) => host,
+        Err(error) => return error_reply(id, "sup", &error),
+    };
+    match sup.resize(host.as_ref(), run_id, cols_u16, rows_u16).await {
+        Ok(()) => reply(id, "supResize", json!({ "cols": cols, "rows": rows })),
+        Err(failure) => sup_error_reply(id, failure),
+    }
+}
+
+async fn handle_sup_list(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(store) = config.store.clone() else {
+        return error_reply(id, "store", "no history store is configured");
+    };
+    let owner = payload
+        .get("owner")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let live_only = payload
+        .get("state")
+        .and_then(Value::as_str)
+        .map(|value| value == "running")
+        .unwrap_or(false);
+    let limit = payload
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|value| {
+            let clamped = value.clamp(1, DEFAULT_SUP_LIST_LIMIT as u64);
+            usize::try_from(clamped).unwrap_or(DEFAULT_SUP_LIST_LIMIT)
+        })
+        .unwrap_or(DEFAULT_SUP_LIST_LIMIT);
+    match with_store(&store, move |s| {
+        s.sup_list_limited(owner.as_deref(), live_only, limit)
+    })
+    .await
+    {
+        Ok(rows) => reply(
+            id,
+            "supList",
+            json!({ "runs": rows.iter().map(sup_run_json).collect::<Vec<_>>() }),
+        ),
+        Err(error) => error_reply(id, "store", &error),
+    }
+}
+
+async fn handle_sup_claim(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(store) = config.store.clone() else {
+        return error_reply(id, "store", "no history store is configured");
+    };
+    let run_id = payload
+        .get("runId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if run_id.is_empty() {
+        return error_reply(id, "sup", "bad supClaim: runId is required");
+    }
+    let owner = payload
+        .get("owner")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let job_ref = payload
+        .get("jobRef")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    match with_store(&store, move |s| s.sup_claim(&run_id, &owner, &job_ref)).await {
+        Ok(claimed) => reply(id, "supClaim", json!({ "claimed": claimed })),
+        Err(error) => error_reply(id, "store", &error),
+    }
+}
+
+async fn handle_sup_kill(id: u64, payload: Value, config: &Config) -> Value {
+    let Some(sup) = config.sup.clone() else {
+        return error_reply(id, "sup", "host execution is not configured");
+    };
+    let run_id = payload
+        .get("runId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if run_id.is_empty() {
+        return error_reply(id, "sup", "bad supKill: runId is required");
+    }
+    match sup.kill(run_id).await {
+        Ok(true) => reply(id, "supKill", json!({ "killed": true })),
+        Ok(false) => {
+            let row = match config.store.as_ref() {
+                Some(store) => {
+                    let lookup_id = run_id.to_string();
+                    match with_store(store, move |s| s.sup_get(&lookup_id)).await {
+                        Ok(row) => row,
+                        Err(error) => return error_reply(id, "store", &error),
+                    }
+                }
+                None => None,
+            };
+            let Some(row) = row else {
+                return reply(id, "supKill", json!({ "killed": false }));
+            };
+            if matches!(row.state.as_str(), "exited" | "killed" | "lost") {
+                return reply(id, "supKill", json!({ "killed": false }));
+            }
+            let host = match host_from_row(&row) {
+                Ok(host) => host,
+                Err(error) => return error_reply(id, "sup", &error),
+            };
+            match sup.kill_target(host.as_ref(), run_id, &row.carrier).await {
+                Ok(()) => reply(id, "supKill", json!({ "killed": true })),
+                Err(failure) => sup_error_reply(id, failure),
+            }
+        }
+        Err(failure) => sup_error_reply(id, failure),
+    }
+}
+
+fn handle_hello(
+    id: u64,
+    payload: Value,
+    config: &Config,
+    boot_id: &mut Option<String>,
+    max_frame_bytes: &mut usize,
+) -> Value {
+    let request: HelloRequest = match serde_json::from_value(payload) {
+        Ok(request) => request,
+        Err(error) => return error_reply(id, "protocol", &format!("bad hello: {error}")),
+    };
+    if !SUPPORTED_PROTOCOLS.contains(&request.protocol.as_str()) {
+        return error_reply(
+            id,
+            "version",
+            &format!(
+                "protocol {} is not supported; this runner speaks {}",
+                request.protocol,
+                SUPPORTED_PROTOCOLS.join(", ")
+            ),
+        );
+    }
+    if let Some(host_max) = request.max_frame_bytes {
+        let floor = MIN_MAX_FRAME_BYTES.min(config.max_frame_bytes);
+        *max_frame_bytes = host_max.clamp(floor, config.max_frame_bytes);
+    }
+    *boot_id = Some(request.boot_id.clone());
+    reply(
+        id,
+        "hello",
+        json!({
+            "protocol": request.protocol,
+            "runnerBuild": format!("rust-{}", env!("CARGO_PKG_VERSION")),
+            "runnerBootId": std::process::id().to_string(),
+            "descriptor": {
+                "cwd": config.cwd,
+                "timeoutMs": config.timeout_ms,
+                "maxTimeoutMs": config.max_timeout_ms,
+                "maxOutputBytes": config.max_output_bytes,
+            },
+            "maxFrameBytes": *max_frame_bytes,
+            "heartbeatMs": 5000,
+        }),
+    )
 }
 
 /// Model-facing projection of one supervisor-plane row.
@@ -972,20 +972,6 @@ fn settle_state(state: &str, signal: Option<&str>) -> &'static str {
     }
 }
 
-/// Interpret a supervisor `rc` value as an exit code or a signal name.
-///
-/// `sup` records `signal:TERM` for a signalled death and a bare number
-/// otherwise, so one place decides what that means.
-fn parse_rc(rc: Option<&str>) -> (Option<i64>, Option<String>) {
-    match rc {
-        None => (None, None),
-        Some(value) => match value.strip_prefix("signal:") {
-            Some(name) => (None, Some(name.to_string())),
-            None => (value.parse::<i64>().ok(), None),
-        },
-    }
-}
-
 /// Default per-call byte budget for one `supRead` stream.
 const DEFAULT_READ_LIMIT: u64 = 256 * 1024;
 /// Longest a single `supRead` may hold the target connection.
@@ -1010,7 +996,7 @@ fn host_from_row(row: &SupRunRow) -> Result<Option<crate::supclient::Host>, Stri
 
 /// Take raw bytes from an absolute byte offset, bounded by one read budget.
 fn slice_bytes(bytes: &[u8], offset: u64, limit: usize) -> Vec<u8> {
-    let start = (offset as usize).min(bytes.len());
+    let start = usize::try_from(offset.min(bytes.len() as u64)).unwrap_or(bytes.len());
     let end = start.saturating_add(limit).min(bytes.len());
     bytes[start..end].to_vec()
 }
@@ -1034,6 +1020,7 @@ fn sup_error_reply(id: u64, failure: crate::supclient::Failure) -> Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

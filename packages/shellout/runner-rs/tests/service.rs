@@ -1,6 +1,8 @@
 //! Service-side sup driver: a flaky ssh transport must reconnect at the same
 //! offset and preserve terminal facts, without duplicating a command.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 #[allow(dead_code)]
 #[path = "../src/supclient.rs"]
 mod supclient;

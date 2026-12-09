@@ -30,6 +30,8 @@ const manifestDirs = new Set(
   tracked.filter((file) => /^packages\/.*\/package\.json$/.test(file)).map((file) => dirname(file)),
 );
 
+const SOURCE_HTML_TEMPLATES = new Set(["packages/shellout/runner-rs/src/dashboard.html"]);
+
 // 1. Forbidden tracked paths / generated artifacts
 for (const file of tracked) {
   if (file.startsWith(".specs/") || file.startsWith(".archify/")) {
@@ -41,7 +43,7 @@ for (const file of tracked) {
       break;
     }
   }
-  if (file.endsWith(".html")) {
+  if (file.endsWith(".html") && !SOURCE_HTML_TEMPLATES.has(file)) {
     problems.push(`generated HTML artifact tracked: ${file}`);
   }
   if (file !== "pnpm-lock.yaml" && file.endsWith("/pnpm-lock.yaml")) {

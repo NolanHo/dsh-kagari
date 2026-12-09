@@ -48,6 +48,7 @@ pub fn open_pair(cols: u16, rows: u16) -> std::io::Result<(RawFd, RawFd)> {
         ws_ypixel: 0,
     };
     // macOS `libc::openpty` takes `*mut winsize` while Linux takes `*const winsize`.
+    // SAFETY: `master`, `slave`, and `size` are valid stack pointers for `openpty(3)`.
     #[allow(clippy::unnecessary_mut_passed)]
     let rc = unsafe {
         libc::openpty(
@@ -61,7 +62,10 @@ pub fn open_pair(cols: u16, rows: u16) -> std::io::Result<(RawFd, RawFd)> {
     if rc != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // SAFETY: `master` is a valid open PTY master descriptor returned by `openpty`.
     let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
+    // SAFETY: `master` is a valid open PTY master descriptor; setting `O_NONBLOCK`
+    // preserves the existing flags.
     if flags < 0 || unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         let err = std::io::Error::last_os_error();
         close_fd(master);
@@ -76,6 +80,7 @@ pub fn create_control(jobdir: &Path) -> std::io::Result<()> {
     let path = jobdir.join("control");
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: `name` is a valid NUL-terminated `CString` path.
     let rc = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
@@ -121,6 +126,8 @@ fn apply_size(master: RawFd, jobdir: &Path) {
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
+    // SAFETY: `master` is a valid PTY master fd and `&size` points to an
+    // initialized `libc::winsize` matching `TIOCSWINSZ`.
     unsafe {
         libc::ioctl(master, libc::TIOCSWINSZ, &size);
     }
@@ -128,6 +135,11 @@ fn apply_size(master: RawFd, jobdir: &Path) {
 
 /// Drain buffered control bytes into the non-blocking PTY master without
 /// ever blocking the supervisor loop.
+///
+/// # Safety
+///
+/// `master` must be a valid open non-blocking PTY master file descriptor owned
+/// by this supervisor.
 unsafe fn flush_pending_input(
     master: RawFd,
     pending_input: &mut VecDeque<u8>,
@@ -135,7 +147,9 @@ unsafe fn flush_pending_input(
 ) {
     while !pending_input.is_empty() && *master_writable {
         let (front, _) = pending_input.as_slices();
-        let put = libc::write(master, front.as_ptr().cast(), front.len());
+        // SAFETY: `front` is a valid byte slice of length `front.len()`, and
+        // caller guarantees `master` is a valid open PTY master descriptor.
+        let put = unsafe { libc::write(master, front.as_ptr().cast(), front.len()) };
         if put > 0 {
             pending_input.drain(..put as usize);
         } else if put == 0 {
@@ -161,6 +175,12 @@ unsafe fn flush_pending_input(
 ///
 /// Runs in the supervisor, so it must not allocate unboundedly: one read buffer
 /// and one bounded input queue are reused for the whole run.
+///
+/// # Safety
+///
+/// Must be called only in the single-threaded post-fork supervisor process.
+/// `master` must be a valid open non-blocking PTY master descriptor exclusively
+/// owned by this process, and `pid` must be its direct child process.
 pub unsafe fn supervise(
     jobdir: &Path,
     name: &str,
@@ -171,14 +191,18 @@ pub unsafe fn supervise(
     // A write to a master whose slave side closed raises SIGPIPE, whose default
     // action is death: the supervisor would vanish mid-run and leave the job
     // "running" forever with no rc. Ignore it and let the drain loop report EIO.
-    libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    // SAFETY: Ignoring `SIGPIPE` in this single-threaded supervisor is safe.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
     let (control_read, control_keepalive) = match open_control(jobdir) {
         Ok(pair) => pair,
         Err(err) => {
             let _ = fsutil::write_atomic(jobdir, "rc", b"signal:UNKNOWN\n");
             let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
             eprintln!("phase: start, error: cannot open control channel: {err}");
-            libc::_exit(1);
+            // SAFETY: Terminates the forked supervisor without running parent atexit handlers.
+            unsafe { libc::_exit(1) };
         }
     };
     let mut output = match OpenOptions::new()
@@ -190,7 +214,8 @@ pub unsafe fn supervise(
         Ok(file) => file,
         Err(err) => {
             eprintln!("phase: start, error: cannot open stdout: {err}");
-            libc::_exit(1);
+            // SAFETY: Terminates the forked supervisor without running parent atexit handlers.
+            unsafe { libc::_exit(1) };
         }
     };
 
@@ -228,7 +253,8 @@ pub unsafe fn supervise(
                 revents: 0,
             },
         ];
-        let ready = libc::poll(fds.as_mut_ptr(), 2, POLL_MS);
+        // SAFETY: `fds` is a valid 2-element `pollfd` array live for the call.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, POLL_MS) };
         if ready < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::Interrupted {
@@ -240,7 +266,10 @@ pub unsafe fn supervise(
                 && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
             {
                 loop {
-                    let read = libc::read(master, buffer.as_mut_ptr().cast(), buffer.len());
+                    // SAFETY: `buffer` is valid for `buffer.len()` bytes and
+                    // `master` is a valid open descriptor per caller contract.
+                    let read =
+                        unsafe { libc::read(master, buffer.as_mut_ptr().cast(), buffer.len()) };
                     if read > 0 {
                         let _ = output.write_all(&buffer[..read as usize]);
                         let _ = output.flush();
@@ -268,7 +297,10 @@ pub unsafe fn supervise(
                 }
             }
             if fds[0].revents & libc::POLLOUT != 0 {
-                flush_pending_input(master, &mut pending_input, &mut master_writable);
+                // SAFETY: `master` is a valid open non-blocking PTY master fd.
+                unsafe {
+                    flush_pending_input(master, &mut pending_input, &mut master_writable);
+                }
             } else if fds[0].revents & (libc::POLLERR | libc::POLLNVAL) != 0
                 && !pending_input.is_empty()
             {
@@ -280,10 +312,16 @@ pub unsafe fn supervise(
                     .saturating_sub(pending_input.len())
                     .min(buffer.len());
                 if room > 0 {
-                    let read = libc::read(control_read, buffer.as_mut_ptr().cast(), room);
+                    // SAFETY: `room <= buffer.len()` and `control_read` is a
+                    // valid open FIFO descriptor owned by this supervisor.
+                    let read =
+                        unsafe { libc::read(control_read, buffer.as_mut_ptr().cast(), room) };
                     if read > 0 {
                         pending_input.extend(&buffer[..read as usize]);
-                        flush_pending_input(master, &mut pending_input, &mut master_writable);
+                        // SAFETY: `master` is a valid open non-blocking PTY master fd.
+                        unsafe {
+                            flush_pending_input(master, &mut pending_input, &mut master_writable);
+                        }
                     }
                 }
             }
@@ -295,14 +333,16 @@ pub unsafe fn supervise(
             apply_size(master, jobdir);
         }
 
-        let reaped = libc::waitpid(pid, &mut status, libc::WNOHANG);
+        // SAFETY: `pid` is our direct child and `&mut status` is a valid stack pointer.
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if reaped == pid {
             break;
         }
         if reaped < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
             let _ = fsutil::write_atomic(jobdir, "rc", b"signal:UNKNOWN\n");
             let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
-            libc::_exit(0);
+            // SAFETY: Terminates the forked supervisor cleanly after settling state.
+            unsafe { libc::_exit(0) };
         }
         if let Some(at) = deadline {
             if !timed_out && Instant::now() >= at {
@@ -311,13 +351,17 @@ pub unsafe fn supervise(
                 crate::sup::process::signal_job(pid, libc::SIGTERM);
                 let grace = Instant::now();
                 loop {
-                    let reaped = libc::waitpid(pid, &mut status, libc::WNOHANG);
+                    // SAFETY: `pid` is our direct child and `&mut status` is a valid stack pointer.
+                    let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
                     if reaped == pid || reaped < 0 {
                         break 'wait;
                     }
                     if grace.elapsed() >= Duration::from_millis(KILL_GRACE_MS) {
                         crate::sup::process::signal_job(pid, libc::SIGKILL);
-                        libc::waitpid(pid, &mut status, 0);
+                        // SAFETY: Blocking wait on our direct child after SIGKILL.
+                        unsafe {
+                            libc::waitpid(pid, &mut status, 0);
+                        }
                         break 'wait;
                     }
                     std::thread::sleep(Duration::from_millis(POLL_MS as u64));
@@ -330,7 +374,10 @@ pub unsafe fn supervise(
     // escapees) before draining, so a lingering grandchild cannot hold the
     // slave fd open indefinitely. Only signal the process group (`-pid`), never
     // bare `pid`, since the leader has already been reaped.
-    libc::kill(-pid, libc::SIGTERM);
+    // SAFETY: `-pid` targets the job's process group after the leader exited.
+    unsafe {
+        libc::kill(-pid, libc::SIGTERM);
+    }
     crate::sup::process::terminate_survivors(name);
 
     // Bounded post-exit drain of remaining buffered PTY output; always finishes
@@ -349,7 +396,8 @@ pub unsafe fn supervise(
                 revents: 0,
             };
             let wait_ms = remaining.as_millis().min(50) as libc::c_int;
-            let ready = libc::poll(&mut pfd, 1, wait_ms);
+            // SAFETY: `&mut pfd` points to one initialized `pollfd` struct.
+            let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
             if ready < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
@@ -359,7 +407,9 @@ pub unsafe fn supervise(
             if ready == 0 {
                 continue;
             }
-            let read = libc::read(master, buffer.as_mut_ptr().cast(), buffer.len());
+            // SAFETY: `buffer` is valid for `buffer.len()` bytes and `master`
+            // is a valid open PTY master descriptor.
+            let read = unsafe { libc::read(master, buffer.as_mut_ptr().cast(), buffer.len()) };
             if read > 0 {
                 let _ = output.write_all(&buffer[..read as usize]);
             } else if read == 0 {
@@ -392,7 +442,8 @@ pub unsafe fn supervise(
     let _ = fsutil::write_atomic(jobdir, "rc", format!("{rc}\n").as_bytes());
     let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
     crate::sup::process::terminate_survivors(name);
-    libc::_exit(0)
+    // SAFETY: Terminates the forked supervisor cleanly after settling state.
+    unsafe { libc::_exit(0) }
 }
 
 /// Push bytes into a run's control FIFO.
@@ -417,8 +468,11 @@ pub fn write_control(jobdir: &Path, mut input: impl Read) -> std::io::Result<u64
         Err(err) => return Err(err),
     };
     let fd = handle.as_raw_fd();
+    // SAFETY: `fd` is the open FIFO descriptor owned by `handle`.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags >= 0 {
+        // SAFETY: `fd` is the open FIFO descriptor owned by `handle`; clearing
+        // `O_NONBLOCK` switches writes to blocking back-pressure.
         unsafe {
             libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
         }

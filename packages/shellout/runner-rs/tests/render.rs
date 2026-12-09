@@ -5,5 +5,7 @@
 //! and tested without changing `main.rs`. When the service wires the module in,
 //! these become ordinary crate-internal tests.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 #[path = "../src/render.rs"]
 mod render;

@@ -6,8 +6,10 @@
 //! target's job directory.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -179,10 +181,9 @@ pub struct SupService {
 }
 
 impl SupService {
-    /// @param local_root - controller execution root (`$DSH_HOME/shellout`).
-    /// @param artifact - sibling `dsh-runner-sup` binary to copy/push.
-    /// @param max_timeout_ms - upper bound applied to a caller deadline.
-    /// @param max_capture_bytes - per-stream service-side capture budget.
+    /// Create a supervisor service rooted at `local_root` (`$DSH_HOME/shellout`)
+    /// using the sibling `dsh-runner-sup` binary at `artifact`, capping caller
+    /// deadlines to `max_timeout_ms` and per-stream capture to `max_capture_bytes`.
     pub fn new(
         local_root: PathBuf,
         artifact: PathBuf,
@@ -200,17 +201,12 @@ impl SupService {
         }
     }
 
-    /// Execute one command to completion through `sup`.
+    /// Start one run and return as soon as the target accepts it.
     ///
-    /// @param request - validated host, command/script, cwd, deadline.
-    /// @returns captured bytes and terminal facts.
-    /// @throws Failure with a phase when installation, start, or read fails.
-    /// Start one run and return as soon as the target accepted it.
-    ///
-    /// Same validation and install-retry as {@link run}, minus the wait: a host
-    /// that wants to observe the run registers it as a job and polls
-    /// {@link read_increment}, so the RPC must not hold the connection for the
-    /// command's whole lifetime.
+    /// Uses the same validation and install-retry as [`Self::run`], minus the
+    /// wait: a host that wants to observe the run registers it as a job and
+    /// polls [`Self::read_increment`], so the RPC does not hold the connection
+    /// for the command's whole lifetime.
     pub async fn start(&self, request: RunRequest) -> Result<Started, Failure> {
         let begun = self.begin(&request).await?;
         Ok(Started {
@@ -224,20 +220,19 @@ impl SupService {
 
     /// Validate, install the helper, and launch the supervisor.
     ///
-    /// Split out of {@link run} so `supStart` can stop here: everything before
+    /// Split out of [`Self::run`] so `supStart` can stop here: everything before
     /// the first read is the start, and everything after it is waiting.
     async fn begin(&self, request: &RunRequest) -> Result<Begun, Failure> {
         validate_name(&request.run_id).map_err(|error| Failure::new("start", error))?;
-        if request.command.is_some() == request.script.is_some() {
-            return Err(Failure::new(
-                "start",
-                "exactly one of command or script is required",
-            ));
-        }
         let script = match (&request.script, &request.command) {
             (Some(script), None) => script.clone(),
             (None, Some(command)) => format!("#!/bin/bash\n{command}"),
-            _ => unreachable!("validated above"),
+            (Some(_), Some(_)) | (None, None) => {
+                return Err(Failure::new(
+                    "start",
+                    "exactly one of command or script is required",
+                ));
+            }
         };
         let timeout_ms = request
             .timeout_ms
@@ -364,7 +359,9 @@ impl SupService {
     /// Start, then wait for one run to settle: the blocking path.
     ///
     /// This is `supStart` followed by a read loop; the target-visible work is
-    /// shared with {@link start} so the two paths cannot diverge.
+    /// shared with [`Self::start`] so the two paths cannot diverge. Returns
+    /// captured bytes and terminal facts, or a phased [`Failure`] if
+    /// installation, start, or read fails.
     pub async fn run(&self, request: RunRequest) -> Result<RunResult, Failure> {
         let started = self.start(request).await?;
         let Started {
@@ -399,13 +396,7 @@ impl SupService {
                 ))
             }
         };
-        let (exit_code, signal) = match settled.rc.as_deref() {
-            Some(rc) if rc.starts_with("signal:") => {
-                (None, Some(rc.trim_start_matches("signal:").to_string()))
-            }
-            Some(rc) => (rc.parse::<i32>().ok(), None),
-            None => (None, None),
-        };
+        let (exit_code, signal) = tmux::parse_rc(settled.rc.as_deref());
         Ok(RunResult {
             stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
             stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
@@ -416,10 +407,10 @@ impl SupService {
         })
     }
 
-    /// List every job under one target root, in one bounded request.
+    /// List every job under one target root in one bounded request.
     ///
-    /// @param host - remote target; absent means this service's local root.
-    /// @returns parsed nine-column rows.
+    /// Passing `None` for `host` targets this service's local root. Returns
+    /// parsed nine-column supervisor job rows.
     pub async fn list_all(&self, host: Option<&Host>) -> Result<Vec<ListedJob>, Failure> {
         self.ensure(host).await?;
         let output = self.invoke(host, &["list"], None, CONTROL_TIMEOUT).await?;
@@ -477,9 +468,9 @@ impl SupService {
 
     /// Read one stream from an offset, optionally waiting for bytes.
     ///
-    /// Unlike {@link read_final} this keeps the job's own cursor: a caller that
+    /// Unlike [`Self::read_final`] this keeps the job's own cursor: a caller that
     /// polls a running job passes the offset it already consumed and receives
-    /// only the new bytes. A non-zero `waitMs` lets the target block until
+    /// only the new bytes. A non-zero `wait_ms` lets the target block until
     /// something arrives, which is cheaper than polling in a tight loop.
     pub async fn read_increment(
         &self,
@@ -515,12 +506,8 @@ impl SupService {
         }
     }
 
-    /// Read the current bytes of one final stream.
-    ///
-    /// @param host - remote target; absent means the local root.
-    /// @param name - job name.
-    /// @param stream - `stdout` or `stderr`.
-    /// @param cap - maximum bytes returned.
+    /// Read up to `cap` bytes from the start of `stream` (`stdout` or `stderr`)
+    /// for job `name` on `host` (or the local root when `host` is `None`).
     pub async fn read_final(
         &self,
         host: Option<&Host>,
@@ -531,13 +518,9 @@ impl SupService {
         self.read_final_from(host, name, stream, 0, cap).await
     }
 
-    /// Read one final stream from an absolute byte offset.
-    ///
-    /// @param host - remote target; absent means the local root.
-    /// @param name - job name.
-    /// @param stream - `stdout` or `stderr`.
-    /// @param offset - absolute byte offset.
-    /// @param cap - maximum bytes returned.
+    /// Read up to `cap` bytes from absolute byte `offset` of `stream` (`stdout`
+    /// or `stderr`) for job `name` on `host` (or the local root when `host` is
+    /// `None`).
     pub async fn read_final_from(
         &self,
         host: Option<&Host>,
@@ -566,10 +549,8 @@ impl SupService {
         }
     }
 
-    /// Terminate a live run by its host-side id.
-    ///
-    /// @param id - the `runId` the host sent to {@link run}.
-    /// @returns whether a kill request was issued.
+    /// Terminate a live run by its host-side `runId` (sent to [`Self::run`] or
+    /// [`Self::start`]). Returns `true` when a kill request was issued.
     pub async fn kill(&self, id: &str) -> Result<bool, Failure> {
         let target = {
             let mut runs = self
@@ -606,14 +587,11 @@ impl SupService {
         Ok(())
     }
 
-    /// Push bytes into a pty run's control channel.
+    /// Push `data` bytes into the control channel of PTY run `name` on `host`
+    /// (or the local root when `host` is `None`).
     ///
     /// The run itself holds the channel open, so a caller that disconnects does
     /// not end the program's input: every write is just a burst of bytes.
-    ///
-    /// @param host - remote target; absent means the local root.
-    /// @param name - run name (`runId`).
-    /// @param data - bytes to deliver.
     pub async fn write(&self, host: Option<&Host>, name: &str, data: &[u8]) -> Result<(), Failure> {
         let output = self
             .invoke(host, &["write", name], Some(data), CONTROL_TIMEOUT)
@@ -627,12 +605,8 @@ impl SupService {
         ))
     }
 
-    /// Record a terminal size the run's supervisor applies.
-    ///
-    /// @param host - remote target; absent means the local root.
-    /// @param name - run name (`runId`).
-    /// @param cols - terminal columns.
-    /// @param rows - terminal rows.
+    /// Record a terminal size (`cols` by `rows`) for run `name` on `host` (or
+    /// the local root when `host` is `None`) that its supervisor applies.
     pub async fn resize(
         &self,
         host: Option<&Host>,
@@ -802,7 +776,7 @@ impl SupService {
     fn target_root(&self, host: Option<&Host>) -> String {
         match host {
             Some(host) => remote_root(host),
-            None => shell_quote(&self.local_root.display().to_string()),
+            None => tmux::quote(&self.local_root.display().to_string()),
         }
     }
 
@@ -845,9 +819,14 @@ impl SupService {
                 Some(host) => format!("{}/bin/sup", remote_root(host)),
                 None => self.local_root.join("bin/sup").display().to_string(),
             };
-            let size = std::fs::metadata(&self.artifact)
-                .map(|meta| meta.len())
-                .unwrap_or(0);
+            let artifact = self.artifact.clone();
+            let size = tokio::task::spawn_blocking(move || {
+                std::fs::metadata(&artifact)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
+            })
+            .await
+            .unwrap_or(0);
             return Err(Failure::new(
                 "install",
                 format!(
@@ -860,28 +839,30 @@ impl SupService {
     }
 
     async fn install_once(&self, host: Option<&Host>) -> Result<(), Failure> {
-        if !self.artifact.is_file() {
-            return Err(Failure::new(
-                "install",
-                format!(
-                    "the service is missing its sup artifact: {}",
-                    self.artifact.display()
-                ),
-            ));
-        }
-        if host.is_none() {
-            let bin = self.local_root.join("bin");
-            std::fs::create_dir_all(&bin)
-                .map_err(|error| Failure::new("install", error.to_string()))?;
-            let destination = bin.join("sup");
-            std::fs::copy(&self.artifact, &destination)
-                .map_err(|error| Failure::new("install", error.to_string()))?;
-            set_executable(&destination)?;
-            return Ok(());
-        }
-        let host = host.expect("checked");
-        let bytes = std::fs::read(&self.artifact)
-            .map_err(|error| Failure::new("install", error.to_string()))?;
+        let Some(host) = host else {
+            let artifact = self.artifact.clone();
+            let local_root = self.local_root.clone();
+            return tokio::task::spawn_blocking(move || {
+                install_local_atomic(&artifact, &local_root)
+            })
+            .await
+            .map_err(|error| Failure::new("install", format!("install task failed: {error}")))?;
+        };
+        let artifact = self.artifact.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            if !artifact.is_file() {
+                return Err(Failure::new(
+                    "install",
+                    format!(
+                        "the service is missing its sup artifact: {}",
+                        artifact.display()
+                    ),
+                ));
+            }
+            std::fs::read(&artifact).map_err(|error| Failure::new("install", error.to_string()))
+        })
+        .await
+        .map_err(|error| Failure::new("install", format!("install task failed: {error}")))??;
         let script = install_script(host);
         // Installation is one remote shell script: mkdir, receive, replace,
         // and prove runnable in the same connection.
@@ -1123,7 +1104,7 @@ impl SupService {
         timeout: Duration,
     ) -> Result<std::process::Output, Failure> {
         let mut command = match host {
-            Some(host) => ssh_command(host, &command_line),
+            Some(host) => ssh_command(host, &command_line)?,
             None => {
                 let mut command = Command::new("/bin/sh");
                 command.arg("-c").arg(command_line);
@@ -1343,7 +1324,7 @@ fn cwd_expression(_host: Option<&Host>, cwd: Option<&str>) -> String {
 
 fn remote_root(host: &Host) -> String {
     match &host.root {
-        Some(root) => shell_quote(root),
+        Some(root) => tmux::quote(root),
         None => "\"${DSH_SHELLOUT_ROOT:-$HOME/.dsh-shellout}\"".into(),
     }
 }
@@ -1358,19 +1339,15 @@ fn install_script(host: &Host) -> String {
 fn command_line(host: Option<&Host>, words: &[&str], local_root: &Path) -> String {
     let root = match host {
         Some(host) => remote_root(host),
-        None => shell_quote(&local_root.display().to_string()),
+        None => tmux::quote(&local_root.display().to_string()),
     };
     let mut line =
         format!("root={root}; export DSH_SHELLOUT_ROOT=\"$root\"; exec \"$root/bin/sup\"");
     for word in words {
         line.push(' ');
-        line.push_str(&shell_quote(word));
+        line.push_str(&tmux::quote(word));
     }
     line
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Upper bound on the SSH `ControlPath` directory length so `<dir>/%C` (40 hex
@@ -1438,15 +1415,22 @@ fn prepare_control_path(
 
 fn default_control_path() -> Option<String> {
     let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+    // SAFETY: `geteuid(2)` is always safe to call and has no preconditions.
     let uid = unsafe { libc::geteuid() };
     prepare_control_path(xdg.as_deref(), Path::new("/tmp"), uid, std::process::id())
 }
 
-fn ssh_command(host: &Host, line: &str) -> Command {
-    let mut words = host
-        .ssh
-        .clone()
-        .unwrap_or_else(|| vec!["ssh".into(), "-o".into(), "BatchMode=yes".into()]);
+fn ssh_command(host: &Host, line: &str) -> Result<Command, Failure> {
+    let mut words = match &host.ssh {
+        Some(words) if words.is_empty() || words[0].trim().is_empty() => {
+            return Err(Failure::new(
+                "transport",
+                "host ssh command must be non-empty",
+            ));
+        }
+        Some(words) => words.clone(),
+        None => vec!["ssh".into(), "-o".into(), "BatchMode=yes".into()],
+    };
     let carries_control = words.iter().any(|word| word.contains("ControlMaster"));
     let carries_path = words.iter().any(|word| word.contains("ControlPath"));
     let carries_connect_timeout = words.iter().any(|word| word.contains("ConnectTimeout"));
@@ -1484,11 +1468,63 @@ fn ssh_command(host: &Host, line: &str) -> Command {
             words.push(format!("ControlPath={control_path}"));
         }
     }
-    let (program, rest) = words.split_first().expect("ssh words are non-empty");
+    let Some((program, rest)) = words.split_first() else {
+        return Err(Failure::new(
+            "transport",
+            "host ssh command must be non-empty",
+        ));
+    };
     let mut command = Command::new(program);
     command.args(rest);
     command.arg("--").arg(&host.target).arg(line);
-    command
+    Ok(command)
+}
+
+static LOCAL_INSTALL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Install `artifact` to `<local_root>/bin/sup` atomically via a unique temp
+/// file in the same directory followed by `rename(2)`, avoiding `ETXTBSY` and
+/// partial-write races on concurrent cold starts.
+fn install_local_atomic(artifact: &Path, local_root: &Path) -> Result<(), Failure> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if !artifact.is_file() {
+        return Err(Failure::new(
+            "install",
+            format!(
+                "the service is missing its sup artifact: {}",
+                artifact.display()
+            ),
+        ));
+    }
+    let bytes =
+        std::fs::read(artifact).map_err(|error| Failure::new("install", error.to_string()))?;
+    let bin = local_root.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|error| Failure::new("install", error.to_string()))?;
+    let seq = LOCAL_INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = bin.join(format!(".sup.tmp.{}.{}", std::process::id(), seq));
+    let destination = bin.join("sup");
+    let result = (|| -> Result<(), Failure> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&tmp)
+            .map_err(|error| Failure::new("install", error.to_string()))?;
+        file.write_all(&bytes)
+            .map_err(|error| Failure::new("install", error.to_string()))?;
+        file.sync_all()
+            .map_err(|error| Failure::new("install", error.to_string()))?;
+        drop(file);
+        set_executable(&tmp)?;
+        std::fs::rename(&tmp, &destination)
+            .map_err(|error| Failure::new("install", error.to_string()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn set_executable(path: &Path) -> Result<(), Failure> {
@@ -1498,6 +1534,7 @@ fn set_executable(path: &Path) -> Result<(), Failure> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -1541,7 +1578,7 @@ mod tests {
             cwd: None,
             env: None,
         };
-        let command = ssh_command(&host, "root=.; sup list");
+        let command = ssh_command(&host, "root=.; sup list").unwrap();
         let args: Vec<_> = command
             .as_std()
             .get_args()
@@ -1569,6 +1606,7 @@ mod tests {
         assert!(dir.len() + 1 + 40 + 18 <= 103);
         let meta = std::fs::symlink_metadata(dir).expect("control dir should exist");
         assert!(meta.file_type().is_dir());
+        // SAFETY: `geteuid(2)` is always safe to call and has no preconditions.
         assert_eq!(meta.uid(), unsafe { libc::geteuid() });
         assert_eq!(meta.permissions().mode() & 0o777, 0o700);
     }
@@ -1577,6 +1615,7 @@ mod tests {
     fn control_path_uses_xdg_or_falls_back_to_private_tmp_dir() {
         use std::os::unix::fs::PermissionsExt;
 
+        // SAFETY: `geteuid(2)` is always safe to call and has no preconditions.
         let uid = unsafe { libc::geteuid() };
         let pid = std::process::id();
         let scratch = PathBuf::from(format!("/tmp/dso-{pid}"));
@@ -1631,7 +1670,7 @@ mod tests {
             cwd: None,
             env: None,
         };
-        let command = ssh_command(&host, "root=.; sup list");
+        let command = ssh_command(&host, "root=.; sup list").unwrap();
         let args: Vec<_> = command
             .as_std()
             .get_args()
@@ -1655,7 +1694,7 @@ mod tests {
             cwd: None,
             env: None,
         };
-        let command = ssh_command(&host, "root=.; sup list");
+        let command = ssh_command(&host, "root=.; sup list").unwrap();
         let args: Vec<_> = command
             .as_std()
             .get_args()
@@ -1687,7 +1726,7 @@ mod tests {
             cwd: None,
             env: None,
         };
-        let command = ssh_command(&host, "root=.; sup list");
+        let command = ssh_command(&host, "root=.; sup list").unwrap();
         let args: Vec<_> = command
             .as_std()
             .get_args()
@@ -1740,5 +1779,72 @@ mod tests {
         assert!(service.runs.lock().unwrap().contains_key("run-1"));
         service.forget("run-1");
         assert!(!service.runs.lock().unwrap().contains_key("run-1"));
+    }
+
+    #[test]
+    fn ssh_command_rejects_empty_ssh_words() {
+        let empty = Host {
+            target: "target".into(),
+            ssh: Some(vec![]),
+            root: None,
+            cwd: None,
+            env: None,
+        };
+        let err = ssh_command(&empty, "root=.; sup list").unwrap_err();
+        assert_eq!(err.phase, "transport");
+        assert!(err.message.contains("non-empty"), "{}", err.message);
+
+        let blank = Host {
+            target: "target".into(),
+            ssh: Some(vec!["   ".into()]),
+            root: None,
+            cwd: None,
+            env: None,
+        };
+        let err = ssh_command(&blank, "root=.; sup list").unwrap_err();
+        assert_eq!(err.phase, "transport");
+    }
+
+    #[tokio::test]
+    async fn local_sup_install_is_atomic_and_concurrent_safe() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = std::env::temp_dir().join(format!(
+            "dsh-sup-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let artifact = scratch.join("dsh-runner-sup");
+        let payload = b"#!/bin/sh\necho '#fmt\t2'\n";
+        std::fs::write(&artifact, payload).unwrap();
+        std::fs::set_permissions(&artifact, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let root = scratch.join("root");
+        let service = std::sync::Arc::new(SupService::new(root.clone(), artifact, 30_000, 64_000));
+
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let service = std::sync::Arc::clone(&service);
+            tasks.spawn(async move { service.install_once(None).await });
+        }
+        while let Some(res) = tasks.join_next().await {
+            res.unwrap().unwrap();
+        }
+
+        let installed = root.join("bin/sup");
+        assert_eq!(std::fs::read(&installed).unwrap(), payload);
+        let mode = std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let leftovers: Vec<_> = std::fs::read_dir(root.join("bin"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".sup.tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }
