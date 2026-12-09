@@ -123,6 +123,7 @@ export interface BashJobsServiceLike {
     signal?: AbortSignal,
   ): Promise<JobViewLike>;
   read(jobId: string, owner: string | undefined): JobReadResultLike;
+  kill?(jobId: string, owner: string | undefined, reason?: string): unknown;
   remove(jobId: string, owner: string | undefined): void;
 }
 
@@ -189,6 +190,23 @@ export interface ShelloutRunController {
   cancel(): void;
   hasStarted(): boolean;
   getFinalFacts(): ShelloutStreamPart | undefined;
+}
+
+/** Abort-aware sleep that cleans up both timer and abort listener immediately on wake/abort. */
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /**
@@ -294,7 +312,7 @@ export async function prepareShelloutRun(
     cancel: () => {
       cancelled = true;
       watchAbort.abort();
-      void hosts.killRun?.(runId);
+      void Promise.resolve(hosts.killRun?.(runId)).catch(() => undefined);
     },
     run: async (job): Promise<JobRunOutcome> => {
       const startedAt = Date.now();
@@ -312,8 +330,15 @@ export async function prepareShelloutRun(
         } else {
           throw new Error("bash: shellout host service does not support local tmux runs");
         }
+        if (cancelled || watchAbort.signal.aborted) {
+          void Promise.resolve(hosts.killRun?.(runId)).catch(() => undefined);
+          return { status: "killed", detail: "cancelled by the caller" };
+        }
         started = true;
       } catch (error) {
+        if (cancelled || watchAbort.signal.aborted) {
+          return { status: "killed", detail: "cancelled by the caller" };
+        }
         return {
           status: "failed",
           detail: errorMessage(error),
@@ -384,7 +409,9 @@ export async function prepareShelloutRun(
           }
           failures = 0;
         } catch (error) {
-          if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+          if (cancelled || watchAbort.signal.aborted) {
+            return { status: "killed", detail: "cancelled by the caller" };
+          }
           failures += 1;
           if (failures > 20) {
             return {
@@ -393,7 +420,7 @@ export async function prepareShelloutRun(
             };
           }
           const waitMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          await abortableSleep(waitMs, watchAbort.signal);
           continue;
         }
         if (settled.size !== 2) continue;
@@ -573,8 +600,15 @@ export async function executeViaShellout(
           } else {
             throw new Error("bash: shellout host service does not support local tmux runs");
           }
+          if (cancelled || watchAbort.signal.aborted) {
+            void Promise.resolve(hosts.killRun?.(runId)).catch(() => undefined);
+            return { status: "killed", detail: "cancelled by the caller" };
+          }
           started = true;
         } catch (error) {
+          if (cancelled || watchAbort.signal.aborted) {
+            return { status: "killed", detail: "cancelled by the caller" };
+          }
           return {
             status: "failed",
             detail: errorMessage(error),
@@ -645,7 +679,9 @@ export async function executeViaShellout(
             }
             failures = 0;
           } catch (error) {
-            if (cancelled) return { status: "killed", detail: "cancelled by the caller" };
+            if (cancelled || watchAbort.signal.aborted) {
+              return { status: "killed", detail: "cancelled by the caller" };
+            }
             failures += 1;
             if (failures > 20) {
               return {
@@ -654,7 +690,7 @@ export async function executeViaShellout(
               };
             }
             const waitMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures, 5));
-            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            await abortableSleep(waitMs, watchAbort.signal);
             continue;
           }
           if (settled.size !== 2) continue;
@@ -675,7 +711,7 @@ export async function executeViaShellout(
         cancel: () => {
           cancelled = true;
           watchAbort.abort();
-          void hosts.killRun?.(runId);
+          void Promise.resolve(hosts.killRun?.(runId)).catch(() => undefined);
         },
         done,
       };
@@ -691,22 +727,36 @@ export async function executeViaShellout(
     return { kind: "background", jobId, cwd: displayCwd, ...extraMeta };
   }
 
+  const stopForegroundJob = async (reason: string): Promise<void> => {
+    try {
+      jobs.kill?.(jobId, owner, reason);
+    } catch {
+      // Already settled or mock without kill support.
+    }
+    cancelled = true;
+    watchAbort.abort();
+    void Promise.resolve(hosts.killRun?.(runId)).catch(() => undefined);
+    const settled = await jobs.wait?.(jobId, 1_000, owner).catch(() => undefined);
+    if (settled !== undefined && settled.status !== "running" && settled.status !== "stopping") {
+      try {
+        jobs.remove?.(jobId, owner);
+      } catch {
+        // Already removed.
+      }
+    }
+  };
+
   let view: JobViewLike;
   try {
     view = await jobs.wait(jobId, FOREGROUND_BUDGET_MS, owner, exec.signal);
   } catch {
-    cancelled = true;
-    watchAbort.abort();
-    void hosts.killRun?.(runId);
+    await stopForegroundJob("tool call aborted");
     throw new Error("bash: the call was aborted; the command was stopped");
   }
 
   if (view.status === "running" || view.status === "stopping") {
     if (!started) {
-      cancelled = true;
-      watchAbort.abort();
-      void hosts.killRun?.(runId);
-      await jobs.wait(jobId, 1_000, owner).catch(() => undefined);
+      await stopForegroundJob("timed out during preparation");
       return {
         kind: "foreground",
         cwd: displayCwd,

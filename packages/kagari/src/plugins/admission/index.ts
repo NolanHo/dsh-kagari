@@ -38,6 +38,7 @@ import type {
 import { errorMessage } from "../lib/errors.ts";
 import { clearHeldJob, markHeldJob } from "../lib/held-jobs.ts";
 import { isReviewChild } from "../lib/review-children.ts";
+import { resolvePromptTier } from "../lib/tier.ts";
 import { parseShellStatements } from "../lib/shell-lex.ts";
 import {
   type AdmissionVerdict,
@@ -856,7 +857,17 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
     },
     {
       // Auto-activate only once this agent has a held job (monotonic to avoid tool-removal cache rebuilds).
-      when: ({ agent }) => agent !== undefined && sawHeldAgent.has(agent.id),
+      // Mirror parent L0's held-job visibility onto `sidecar:inspector` so forked inspector tool
+      // schemas stay identical to L0 (preserving KV-Cache); goal-review still hard-denies execution.
+      when: ({ agent }) => {
+        if (agent === undefined) return false;
+        if (sawHeldAgent.has(agent.id)) return true;
+        if (resolvePromptTier({ agent }) === "sidecar:inspector") {
+          const parentId = agent.session?.header?.parentSession;
+          return typeof parentId === "string" && parentId !== "" && sawHeldAgent.has(parentId);
+        }
+        return false;
+      },
     },
   );
 }

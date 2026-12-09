@@ -243,3 +243,33 @@ test("readSkill returns undefined for a directory without SKILL.md", async () =>
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("malformed YAML frontmatter degrades gracefully without breaking listSkills for valid siblings", async () => {
+  const broken = splitFrontmatter('---\nname: "unclosed\n  bad: [yaml\n---\n# Body\n');
+  assert.deepEqual(broken.data, {});
+  assert.equal(broken.body, "# Body\n");
+
+  const base = await mkdtemp(join(tmpdir(), "kagari-skills-bad-yaml-"));
+  try {
+    await mkdir(join(base, "corrupt"), { recursive: true });
+    await writeFile(
+      join(base, "corrupt", "SKILL.md"),
+      '---\nname: "unclosed\n  bad: [yaml\n---\n# Broken\n',
+      "utf8",
+    );
+    await mkdir(join(base, "healthy"), { recursive: true });
+    await writeFile(
+      join(base, "healthy", "SKILL.md"),
+      '---\nname: healthy\ndescription: "healthy sibling skill"\n---\n# Healthy\n',
+      "utf8",
+    );
+    assert.equal(await readSkill(join(base, "corrupt")), undefined);
+    const skills = await listSkills(base);
+    assert.deepEqual(
+      skills.map((skill) => skill.name),
+      ["healthy"],
+    );
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});

@@ -43,8 +43,8 @@ function harness({ active = true, pending, outcome, config } = {}) {
         assert.equal(caller, agent);
         return pending === undefined ? { active } : { active, pending };
       },
-      set(caller, next, options) {
-        setCalls.push({ agent: caller, active: next, options });
+      set(caller, next, ...rest) {
+        setCalls.push({ agent: caller, active: next, extraArgs: rest });
         return outcome ?? "committed";
       },
     },
@@ -123,9 +123,8 @@ test("/go ends plan mode and hands the goal to the model", async () => {
   assert.equal(h.setCalls.length, 1);
   assert.equal(h.setCalls[0].agent, h.agent);
   assert.equal(h.setCalls[0].active, false);
-  // The goal notice the command steers already accounts for the transition,
-  // so the plan-mode service must not narrate the same switch a second time.
-  assert.deepEqual(h.setCalls[0].options, { narrate: false });
+  // Matches DSH PlanModeController.set(agent, active) 2-argument signature cleanly.
+  assert.deepEqual(h.setCalls[0].extraArgs, []);
   assert.equal(h.steered.length, 1);
   assert.match(h.steered[0].content[0].text, /`goal` with action `set`/);
   assert.match(h.steered[0].content[0].text, /execution is authorized/);
@@ -153,7 +152,7 @@ test("/goplus authorizes execution with portable default guidance and honors con
   assert.equal(result.kind, "success");
   assert.match(result.text, /codex-primary/);
   assert.equal(h.setCalls.length, 1);
-  assert.deepEqual(h.setCalls[0].options, { narrate: false });
+  assert.deepEqual(h.setCalls[0].extraArgs, []);
   const text = h.steered[0].content[0].text;
   assert.match(text, /owner ran \/goplus/);
   assert.doesNotMatch(text, /gpt-6\.1-sol/);
@@ -205,4 +204,33 @@ test("/go and /goplus are registered owner commands", () => {
   const h = harness({ active: true });
   assert.deepEqual([...h.commands.keys()], ["go", "goplus"]);
   assert.match(h.commands.get("go").description, /end plan mode/);
+});
+
+test("inPlanMode respects pending: false when exit is already queued", async () => {
+  const h = harness({ active: true, pending: false });
+  const exitDecision = await h.handlers.get("tools/pre-execute")(h.exitCall(), async () => ({
+    kind: "allow",
+  }));
+  assert.equal(exitDecision.kind, "allow");
+
+  const goResult = await h.go("");
+  assert.equal(goResult.kind, "error");
+  assert.match(goResult.text, /Not in plan mode/);
+  assert.equal(h.setCalls.length, 0);
+  assert.equal(h.steered.length, 0);
+});
+
+test("/go and /goplus guard against outcome === 'noop' without steering or claiming plan mode off", async () => {
+  const hGo = harness({ active: true, outcome: "noop" });
+  const goRes = await hGo.go("");
+  assert.equal(goRes.kind, "error");
+  assert.match(goRes.text, /Not in plan mode/);
+  assert.doesNotMatch(goRes.text, /Plan mode off/);
+  assert.equal(hGo.steered.length, 0);
+
+  const hGoPlus = harness({ active: true, outcome: "noop" });
+  const goPlusRes = await hGoPlus.goplus("");
+  assert.equal(goPlusRes.kind, "error");
+  assert.match(goPlusRes.text, /Not in plan mode/);
+  assert.equal(hGoPlus.steered.length, 0);
 });

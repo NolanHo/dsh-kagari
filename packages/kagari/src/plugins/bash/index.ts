@@ -140,6 +140,10 @@ interface HostShellServiceLike {
   execute(spec: ShellSpecLike): Promise<ShellProcessLike>;
 }
 
+interface SandboxPolicyServiceLike {
+  resolve?(options: { readonly session?: unknown }): unknown;
+}
+
 interface BashToolRegistrarLike {
   register(definition: {
     readonly name: string;
@@ -225,7 +229,20 @@ function renderForeground(value: BashForegroundResult): string {
   if (typeof value.host === "string" && value.host !== "") parts.push(`host: ${value.host}`);
   if (value.stdout.text !== "") parts.push(value.stdout.text.replace(/\n$/, ""));
   if (value.stderr.text !== "") parts.push(`[stderr]\n${value.stderr.text.replace(/\n$/, "")}`);
-  if (value.stdout.truncated) parts.push("[stdout truncated; full stream in the spill file]");
+  if (value.stdout.truncated) {
+    parts.push(
+      typeof value.stdout.spillPath === "string" && value.stdout.spillPath !== ""
+        ? `[stdout truncated; full output: ${value.stdout.spillPath}]`
+        : "[stdout truncated; full stream in the spill file]",
+    );
+  }
+  if (value.stderr.truncated) {
+    parts.push(
+      typeof value.stderr.spillPath === "string" && value.stderr.spillPath !== ""
+        ? `[stderr truncated; full output: ${value.stderr.spillPath}]`
+        : "[stderr truncated; full stream in the spill file]",
+    );
+  }
   if (value.signal !== null) parts.push(`[signal: ${value.signal}]`);
   else if (value.aborted) parts.push("[aborted]");
   else if (value.timedOut) parts.push(`[timed out after ${value.timeoutMs}ms]`);
@@ -435,6 +452,13 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
 
       // Resolve before registering so the spec's absolute workdir is known even
       // when the process never starts (preparation timeout).
+      const sandboxPolicyService =
+        typeof ctx.get === "function"
+          ? (ctx.get("sandboxPolicy") as SandboxPolicyServiceLike | undefined)
+          : undefined;
+      const sandboxPolicy = sandboxPolicyService?.resolve?.(
+        exec.agent === undefined ? {} : { session: exec.agent.session },
+      );
       const spec = shell.resolve({
         command: commandLine,
         ...(workdir === undefined ? {} : { workdir }),
@@ -442,8 +466,10 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
         timeoutMs: FOREGROUND_BUDGET_MS,
         onExpiry: "none",
         signal: controller.signal,
+        ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
       });
 
+      let cancelled = false;
       let proc: ShellProcessLike | undefined;
       let tick: ReturnType<typeof setInterval> | undefined;
       const jobId = jobs.start({
@@ -471,10 +497,15 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
           const done = (async (): Promise<JobRunOutcome> => {
             try {
               proc = await shell.execute(spec);
+              if (cancelled || controller.signal.aborted) {
+                proc.kill();
+                return { status: "killed", detail: "cancelled by the caller" };
+              }
               tick = setInterval(
                 () => job.updateProgress(progressLine(startedAt, proc)),
                 PROGRESS_INTERVAL_MS,
               );
+              tick.unref?.();
               await proc.done;
               return proc.status === "killed"
                 ? { status: "killed", detail: `signal ${proc.signal ?? "unknown"}` }
@@ -495,6 +526,7 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
           })();
           return {
             cancel: () => {
+              cancelled = true;
               controller.abort();
               proc?.kill();
             },
@@ -509,12 +541,34 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
         return { kind: "background", jobId, cwd: spec.workdir, ...extraMeta };
       }
 
+      const stopForegroundJob = async (reason: string): Promise<void> => {
+        try {
+          jobs.kill?.(jobId, owner, reason);
+        } catch {
+          // Already settled or mock without kill support.
+        }
+        cancelled = true;
+        controller.abort();
+        proc?.kill();
+        const settled = await jobs.wait?.(jobId, 1_000, owner).catch(() => undefined);
+        if (
+          settled !== undefined &&
+          settled.status !== "running" &&
+          settled.status !== "stopping"
+        ) {
+          try {
+            jobs.remove?.(jobId, owner);
+          } catch {
+            // Already removed.
+          }
+        }
+      };
+
       let view: JobViewLike;
       try {
         view = await jobs.wait(jobId, FOREGROUND_BUDGET_MS, owner, exec.signal);
       } catch {
-        controller.abort();
-        proc?.kill();
+        await stopForegroundJob("tool call aborted");
         throw new Error("bash: the call was aborted; the command was stopped");
       }
 
@@ -522,9 +576,7 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
         if (proc === undefined) {
           // Preparation never finished: nothing runs, so the budget is a
           // deadline on preparation rather than a promotion.
-          controller.abort();
-          const stopped = await jobs.wait(jobId, 1_000, owner).catch(() => undefined);
-          void stopped;
+          await stopForegroundJob("timed out during preparation");
           return {
             kind: "foreground",
             cwd: spec.workdir,

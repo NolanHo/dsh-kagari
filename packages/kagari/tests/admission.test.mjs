@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { apply } from "../lib/plugins/admission/index.js";
+import { clearReviewChild, markReviewChild } from "../lib/plugins/lib/review-children.js";
 
 const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
 const execution = (command) => ({
@@ -624,4 +625,43 @@ test("recursive-rm exempts safe disposable temp/build dirs while still holding s
   assert.equal(admission.judge("rm -rf ../dist")?.id, "recursive-rm");
   assert.equal(admission.judge("rm -rf $BUILD_DIR")?.id, "recursive-rm");
   assert.equal(admission.judge("rm -rf /")?.policy, "forbidden");
+});
+
+test("job_bypass mirrors parent L0 sawHeldAgent visibility onto sidecar:inspector for KV-Cache parity", async () => {
+  const h = harness();
+  const bypassWhen = h.toolOptions.get("job_bypass").when;
+  const inspector = {
+    id: "inspector-bypass-1",
+    session: {
+      header: { id: "inspector-bypass-1", parentSession: agent.id, origin: "subagent" },
+    },
+  };
+  const normalChild = {
+    id: "worker-bypass-1",
+    session: {
+      header: { id: "worker-bypass-1", parentSession: agent.id, origin: "subagent" },
+    },
+  };
+
+  markReviewChild("inspector-bypass-1", "complete");
+  try {
+    // Before parent L0 has any held job, neither parent nor inspector sees job_bypass.
+    assert.equal(bypassWhen({ agent }), false);
+    assert.equal(bypassWhen({ agent: inspector }), false);
+
+    // Trigger one held command on parent L0.
+    const decision = await h.handlers.get("tools/pre-execute")(
+      execution("rm -rf important-data"),
+      async () => ({ kind: "allow" }),
+    );
+    assert.equal(decision.kind, "held");
+
+    // Now parent L0 AND its forked sidecar:inspector both expose job_bypass (identical tool schema),
+    // while regular L2 children still hide it.
+    assert.equal(bypassWhen({ agent }), true);
+    assert.equal(bypassWhen({ agent: inspector }), true);
+    assert.equal(bypassWhen({ agent: normalChild }), false);
+  } finally {
+    clearReviewChild("inspector-bypass-1");
+  }
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { apply } from "../lib/plugins/goal-review/index.js";
+import { apply, parseReview } from "../lib/plugins/goal-review/index.js";
 import {
   clearReviewChild,
   isReviewChild,
@@ -382,4 +382,36 @@ test("Inspector Sidecar registers with prepend: true, allows read-only tool_sear
   } finally {
     clearReviewChild("rev-tool-search");
   }
+});
+
+test("parseReview accepts fenced JSON verdicts (single-line, pretty-printed, and after brief prose)", async () => {
+  assert.deepEqual(
+    parseReview({
+      output: [{ type: "text", text: '```json\n{"allow":true,"reason":"all checks passed"}\n```' }],
+    }),
+    { allow: true, reason: "all checks passed" },
+  );
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: 'Verified evidence:\n```json\n{\n  "allow": false,\n  "reason": "missing unit test"\n}\n```',
+        },
+      ],
+    }),
+    { allow: false, reason: "missing unit test" },
+  );
+  assert.equal(
+    parseReview({ output: [{ type: "text", text: "```json\nnot valid json\n```" }] }),
+    undefined,
+  );
+
+  const fencedAllow = harness({
+    action: "complete",
+    result: {
+      output: [{ type: "text", text: '```json\n{"allow":true,"reason":"verified"}\n```' }],
+    },
+  });
+  assert.equal((await fencedAllow.handler(fencedAllow.exec, fencedAllow.next)).kind, "accept");
 });

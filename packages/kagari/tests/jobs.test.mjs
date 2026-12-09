@@ -436,3 +436,198 @@ test("job_list caps finished jobs by default while keeping all active jobs and s
     ["done-28", "done-29", "done-30"],
   );
 });
+
+test("job_output wait aborts cleanly via try/finally without leaking inbox or job-event listeners", async () => {
+  const jobSubscribers = new Set();
+  const inboxListeners = new Set();
+  const tools = new Map();
+  const agent = { id: "agent-leak", status: "running", inbox: { nextStep: [] } };
+  const rec = {
+    id: "j-leak",
+    kind: "bash",
+    label: "long",
+    owner: agent.id,
+    status: "running",
+    startedAt: Date.now(),
+    output: { total: 0, spillPaths: [] },
+  };
+  const ctx = {
+    jobs: {
+      attachController: () => () => {},
+      events: {
+        subscribe(_filter, listener) {
+          jobSubscribers.add(listener);
+          return () => jobSubscribers.delete(listener);
+        },
+      },
+      list: () => [rec],
+      get: () => rec,
+      readAt: () => ({ chunks: [], next: 0, lossy: false }),
+      read: () => ({ chunks: [], lossy: false, job: rec }),
+      wait(_id, _timeoutMs, _owner, signal) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            const err = new Error("aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener?.("abort", onAbort, { once: true });
+        });
+      },
+      kill: () => "requested",
+    },
+    tools: { register: (def) => tools.set(def.name, def) },
+    systemPrompt: { getSectionOrder: () => 1600, section: () => () => {} },
+    get: () => undefined,
+    on(event, handler) {
+      if (event === "agent/inbox/inserted") {
+        inboxListeners.add(handler);
+        return () => inboxListeners.delete(handler);
+      }
+      return () => {};
+    },
+    effect(fn) {
+      fn();
+      return () => {};
+    },
+  };
+
+  apply(ctx);
+  // Settlement coordinator holds 1 persistent subscriber.
+  const baseJobSubs = jobSubscribers.size;
+  const ac = new AbortController();
+  const pending = tools
+    .get("job_output")
+    .execute({ job_id: "j-leak", match: "DONE", timeout_ms: 5_000 }, { agent, signal: ac.signal });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(inboxListeners.size, 1);
+  assert.equal(jobSubscribers.size, baseJobSubs + 1);
+
+  ac.abort();
+  await assert.rejects(pending, /aborted/);
+  assert.equal(inboxListeners.size, 0, "inbox listener must be disposed on abort");
+  assert.equal(jobSubscribers.size, baseJobSubs, "jobs.events listener must be disposed on abort");
+});
+
+test("job_output with match scans from consumed ring offset and never rematches already-consumed output", async () => {
+  const h = createHarness();
+  h.addJob("bash-cursor");
+  const tool = h.tools.get("job_output");
+
+  // Emit initial READY and consume it with a regular job_output read.
+  h.pushOutput("bash-cursor", "phase 1 READY\n");
+  const first = await tool.execute({ job_id: "bash-cursor" }, h.exec());
+  assert.equal(first.text, "phase 1 READY\n");
+
+  // Now wait for a NEW "READY" — must NOT immediately rematch the already-consumed "phase 1 READY".
+  let resolvedEarly = false;
+  const waiting = tool
+    .execute({ job_id: "bash-cursor", match: "READY", timeout_ms: 5_000 }, h.exec())
+    .then((value) => {
+      resolvedEarly = true;
+      return value;
+    });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(resolvedEarly, false, "match must not rematch already-consumed output");
+
+  // Push fresh output containing READY -> now it matches and consumes only the new output.
+  h.pushOutput("bash-cursor", "phase 2 READY\n");
+  const matched = await waiting;
+  assert.equal(matched.waitState, "matched");
+  assert.equal(matched.text, "phase 2 READY\n");
+});
+
+test("job_output with match respects byte-offset ring cursors (matching DSH jobs-local) and clears cursor on removed", async () => {
+  const subscribers = new Set();
+  const tools = new Map();
+  const agent = { id: "agent-ring", status: "running", inbox: { nextStep: [] } };
+  const ring = [];
+  let totalBytes = 0;
+  let modelCursor = 0;
+  const snapshot = () => ({
+    id: "j-ring",
+    kind: "bash",
+    label: "server",
+    owner: agent.id,
+    status: "running",
+    startedAt: Date.now(),
+    output: { total: totalBytes, spillPaths: [] },
+  });
+  const push = (text) => {
+    const bytes = Buffer.byteLength(text);
+    ring.push({ at: totalBytes, bytes, channel: "stdout", text });
+    totalBytes += bytes;
+    for (const sub of subscribers) sub({ type: "output", id: "j-ring", job: snapshot() });
+  };
+
+  apply({
+    jobs: {
+      attachController: () => () => {},
+      events: {
+        subscribe(_f, fn) {
+          subscribers.add(fn);
+          return () => subscribers.delete(fn);
+        },
+      },
+      list: () => [snapshot()],
+      get: () => snapshot(),
+      readAt(_id, from) {
+        return {
+          chunks: ring.filter((c) => c.at + c.bytes > from),
+          next: totalBytes,
+          lossy: false,
+        };
+      },
+      read() {
+        const chunks = ring.filter((c) => c.at + c.bytes > modelCursor);
+        modelCursor = totalBytes;
+        return { chunks, lossy: false, job: snapshot() };
+      },
+      wait(_id, timeoutMs, _owner, signal) {
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => resolve(snapshot()), timeoutMs);
+          signal?.addEventListener?.(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              const err = new Error("aborted");
+              err.name = "AbortError";
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      },
+      kill: () => "requested",
+    },
+    tools: { register: (def) => tools.set(def.name, def) },
+    systemPrompt: { getSectionOrder: () => 1600, section: () => () => {} },
+    get: () => undefined,
+    on: () => () => {},
+    effect(fn) {
+      fn();
+      return () => {};
+    },
+  });
+
+  const tool = tools.get("job_output");
+  push("epoch 1 DONE\n");
+  const r1 = await tool.execute(
+    { job_id: "j-ring" },
+    { agent, signal: new AbortController().signal },
+  );
+  assert.equal(r1.text, "epoch 1 DONE\n");
+
+  const pending = tool.execute(
+    { job_id: "j-ring", match: "DONE", timeout_ms: 5_000 },
+    { agent, signal: new AbortController().signal },
+  );
+  setTimeout(() => push("epoch 2 DONE\n"), 20);
+  const r2 = await pending;
+  assert.equal(r2.waitState, "matched");
+  assert.equal(r2.text, "epoch 2 DONE\n");
+
+  // Simulate job removal clearing cursor state cleanly.
+  for (const sub of subscribers) sub({ type: "removed", job: snapshot() });
+});

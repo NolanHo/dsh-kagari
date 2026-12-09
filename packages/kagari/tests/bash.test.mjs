@@ -570,3 +570,257 @@ test("remote shellout execution bounds stdout/stderr buffers and preserves the t
   assert.equal(streamRead.text.length, MAX_STREAM_BUFFER_CHARS);
   assert.equal(streamRead.nextOffset, chunkSize * 4 + tailMarker.length);
 });
+
+test("forwards sandboxPolicy from ctx.get('sandboxPolicy').resolve() into shell.resolve()", async () => {
+  const policyObj = { mode: "workspace-write", writableRoots: ["/work"] };
+  const resolveCalls = [];
+  const job = jobs({ wait: async () => ({ status: "completed" }) });
+  const { tool, specs } = harness({
+    job,
+    services: {
+      sandboxPolicy: {
+        resolve(options) {
+          resolveCalls.push(options);
+          return policyObj;
+        },
+      },
+    },
+  });
+  await tool.execute({ command: "echo safe", description: "sandboxed" }, exec());
+  assert.equal(resolveCalls.length, 1);
+  assert.equal(resolveCalls[0].session, agent.session);
+  assert.equal(specs[0].sandboxPolicy, policyObj);
+});
+
+test("local startup cancel race immediately kills proc once shell.execute resolves", async () => {
+  let resolveExec;
+  let killed = false;
+  const delayedProc = {
+    ...proc({ settle: false, status: "running" }),
+    kill() {
+      killed = true;
+      return true;
+    },
+  };
+  const job = jobs();
+  const tools = new Map();
+  apply({
+    get: () => undefined,
+    tools: { register: (def) => tools.set(def.name, def) },
+    workingDirectory: { ensure: async () => "/work" },
+    shellEnv: { collect: () => ({}) },
+    jobs: job,
+    shell: {
+      resolve: (request) => ({ ...request, workdir: "/work", timeoutMs: 60_000 }),
+      execute: () =>
+        new Promise((resolve) => {
+          resolveExec = resolve;
+        }),
+    },
+  });
+  await tools
+    .get("bash")
+    .execute({ command: "slow-start", run_in_background: true, description: "race" }, exec());
+  // Cancel BEFORE shell.execute resolves.
+  job.seen.hooks.cancel();
+  assert.equal(killed, false);
+  // Now shell.execute resolves — bash must immediately kill the newly arrived proc.
+  resolveExec(delayedProc);
+  const outcome = await job.seen.hooks.done;
+  assert.equal(killed, true);
+  assert.equal(outcome.status, "killed");
+});
+
+test("shellout startup cancel race kills runId after startOn resolves and retry backoff aborts immediately", async () => {
+  let resolveStart;
+  const killedRuns = [];
+  const hostsRace = {
+    maxTimeoutMs: 600_000,
+    entryFor: () => ({ cwd: "/srv/app" }),
+    startOn: (_host, req) =>
+      new Promise((resolve) => {
+        resolveStart = () => resolve({ runId: req.runId });
+      }),
+    async *watchRun() {},
+    async killRun(runId) {
+      killedRuns.push(runId);
+    },
+  };
+  const job1 = jobs();
+  const { tool: tool1 } = harness({ job: job1, services: { shelloutHosts: hostsRace } });
+  await tool1.execute(
+    { host: "gpu-1", command: "sleep 10", run_in_background: true, description: "start race" },
+    exec(),
+  );
+  job1.seen.hooks.cancel();
+  const killsBefore = killedRuns.length;
+  resolveStart();
+  const outcome1 = await job1.seen.hooks.done;
+  assert.equal(outcome1.status, "killed");
+  assert.ok(killedRuns.length > killsBefore, "must call killRun again once startOn resolves");
+
+  // Abortable retry backoff: watchRun fails -> enters backoff sleep -> cancel() wakes immediately (<200ms).
+  let watchAttempts = 0;
+  const hostsRetry = {
+    maxTimeoutMs: 600_000,
+    entryFor: () => ({ cwd: "/srv/app" }),
+    async startOn(_host, req) {
+      return { runId: req.runId };
+    },
+    watchRun() {
+      return {
+        async next() {
+          watchAttempts += 1;
+          throw new Error("transient disconnect");
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+    },
+    async killRun() {},
+  };
+  const job2 = jobs();
+  const { tool: tool2 } = harness({ job: job2, services: { shelloutHosts: hostsRetry } });
+  await tool2.execute(
+    { host: "gpu-1", command: "train", run_in_background: true, description: "retry abort" },
+    exec(),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(watchAttempts >= 1);
+  const t0 = Date.now();
+  job2.seen.hooks.cancel();
+  const outcome2 = await job2.seen.hooks.done;
+  assert.equal(outcome2.status, "killed");
+  assert.ok(Date.now() - t0 < 500, "backoff sleep must abort immediately without waiting 2000ms");
+});
+
+test("foreground abort and prep-timeout clean up via jobs.kill + wait + remove in both local and shellout paths", async () => {
+  function trackingJobs({ mode }) {
+    const calls = { kills: [], removes: [], waits: 0 };
+    let status = "running";
+    let hooks;
+    return {
+      calls,
+      start(spec) {
+        hooks = spec.run({ id: "job-fg", updateProgress() {} });
+        return "job-fg";
+      },
+      kill(id, owner, reason) {
+        calls.kills.push({ id, owner, reason });
+        status = "killed";
+        hooks?.cancel();
+        return "requested";
+      },
+      async wait(_id, _timeoutMs, _owner, signal) {
+        calls.waits += 1;
+        await new Promise((resolve) => setImmediate(resolve));
+        if (mode === "abort" && calls.waits === 1) {
+          throw new Error("aborted");
+        }
+        if (signal !== undefined && mode === "prep-timeout" && calls.waits === 1) {
+          return { status: "running" };
+        }
+        return { status };
+      },
+      read() {
+        return { chunks: [] };
+      },
+      remove(id, owner) {
+        calls.removes.push({ id, owner });
+      },
+    };
+  }
+
+  // 1. Local foreground abort.
+  const localAbortJobs = trackingJobs({ mode: "abort" });
+  const running = proc({ settle: false, status: "running" });
+  const { tool: localAbortTool } = harness({ job: localAbortJobs, process: running });
+  await assert.rejects(
+    localAbortTool.execute({ command: "sleep 10", description: "abort fg" }, exec()),
+    /aborted/,
+  );
+  assert.equal(localAbortJobs.calls.kills.length, 1);
+  assert.deepEqual(localAbortJobs.calls.removes, [{ id: "job-fg", owner: "agent-1" }]);
+  running.finish();
+
+  // 2. Local prep-timeout.
+  const localPrepJobs = trackingJobs({ mode: "prep-timeout" });
+  const prepTools = new Map();
+  apply({
+    get: () => undefined,
+    tools: { register: (def) => prepTools.set(def.name, def) },
+    workingDirectory: { ensure: async () => "/work" },
+    shellEnv: { collect: () => ({}) },
+    jobs: localPrepJobs,
+    shell: {
+      resolve: (req) => ({ ...req, workdir: "/work", timeoutMs: 60_000 }),
+      execute: () => new Promise(() => {}),
+    },
+  });
+  const prepOut = await prepTools
+    .get("bash")
+    .execute({ command: "echo hi", description: "prep" }, exec());
+  assert.equal(prepOut.kind, "foreground");
+  assert.equal(prepOut.timedOut, true);
+  assert.equal(localPrepJobs.calls.kills.length, 1);
+  assert.deepEqual(localPrepJobs.calls.removes, [{ id: "job-fg", owner: "agent-1" }]);
+
+  // 3. Shellout foreground abort.
+  const remoteAbortJobs = trackingJobs({ mode: "abort" });
+  const remoteHosts = {
+    maxTimeoutMs: 600_000,
+    entryFor: () => ({ cwd: "/srv/app" }),
+    startOn: () => new Promise(() => {}),
+    async killRun() {},
+  };
+  const { tool: remoteAbortTool } = harness({
+    job: remoteAbortJobs,
+    services: { shelloutHosts: remoteHosts },
+  });
+  await assert.rejects(
+    remoteAbortTool.execute(
+      { host: "gpu-1", command: "sleep 10", description: "remote abort" },
+      exec(),
+    ),
+    /aborted/,
+  );
+  assert.equal(remoteAbortJobs.calls.kills.length, 1);
+  assert.deepEqual(remoteAbortJobs.calls.removes, [{ id: "job-fg", owner: "agent-1" }]);
+
+  // 4. Shellout prep-timeout.
+  const remotePrepJobs = trackingJobs({ mode: "prep-timeout" });
+  const { tool: remotePrepTool } = harness({
+    job: remotePrepJobs,
+    services: { shelloutHosts: remoteHosts },
+  });
+  const remotePrepOut = await remotePrepTool.execute(
+    { host: "gpu-1", command: "sleep 10", description: "remote prep" },
+    exec(),
+  );
+  assert.equal(remotePrepOut.kind, "foreground");
+  assert.equal(remotePrepOut.timedOut, true);
+  assert.equal(remotePrepJobs.calls.kills.length, 1);
+  assert.deepEqual(remotePrepJobs.calls.removes, [{ id: "job-fg", owner: "agent-1" }]);
+});
+
+test("renderForeground surfaces spillPath for both truncated stdout and truncated stderr", () => {
+  const { tool } = harness();
+  const rendered = tool.output.render(
+    {},
+    {
+      kind: "foreground",
+      cwd: "/work",
+      exitCode: 1,
+      signal: null,
+      timedOut: false,
+      aborted: false,
+      timeoutMs: 60_000,
+      stdout: { text: "out-head", truncated: true, spillPath: "/tmp/spill/stdout.log" },
+      stderr: { text: "err-head", truncated: true, spillPath: "/tmp/spill/stderr.log" },
+    },
+  )[0].text;
+  assert.match(rendered, /\[stdout truncated; full output: \/tmp\/spill\/stdout\.log\]/);
+  assert.match(rendered, /\[stderr truncated; full output: \/tmp\/spill\/stderr\.log\]/);
+  assert.match(rendered, /\[exit code: 1\]/);
+});

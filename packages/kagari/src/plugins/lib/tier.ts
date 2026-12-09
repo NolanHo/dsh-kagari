@@ -21,7 +21,72 @@ export const PROMPT_TIERS = Object.freeze([
 ] as const);
 
 const MAX_MARKED_TIERS = 2_000;
+const MAX_PENDING_TIERS = 256;
+const PENDING_TIER_TTL_MS = 60_000;
 const markedTiers = new Map<string, "coordinator" | "worker">();
+const tierListeners = new Set<(sessionId: string, tier: "coordinator" | "worker") => void>();
+
+interface PendingSpawnTier {
+  readonly parentId: string;
+  readonly label?: string;
+  readonly tier: "coordinator" | "worker";
+  readonly createdAt: number;
+}
+
+const pendingSpawnTiers: PendingSpawnTier[] = [];
+
+function prunePendingSpawnTiers(now = Date.now()): void {
+  for (let index = pendingSpawnTiers.length - 1; index >= 0; index -= 1) {
+    const entry = pendingSpawnTiers[index];
+    if (entry === undefined || now - entry.createdAt > PENDING_TIER_TTL_MS) {
+      pendingSpawnTiers.splice(index, 1);
+    }
+  }
+  while (pendingSpawnTiers.length > MAX_PENDING_TIERS) {
+    pendingSpawnTiers.shift();
+  }
+}
+
+/**
+ * Subscribe to explicit `markAgentTier()` updates so plugins in isolated realms
+ * (such as `kagari-tool-gate`) can immediately reconcile tool visibility.
+ */
+export function onAgentTierMarked(
+  listener: (sessionId: string, tier: "coordinator" | "worker") => void,
+): () => void {
+  tierListeners.add(listener);
+  return () => {
+    tierListeners.delete(listener);
+  };
+}
+
+/**
+ * Register a pending spawned child tier BEFORE `startActivation` runs, so
+ * synchronous `agent/created` listeners fired inside `startActivation` classify
+ * the child with its declared tier instead of racing ahead of `markAgentTier`.
+ * Returns an idempotent disposer that releases the pending entry in `finally`.
+ */
+export function registerPendingAgentTier(
+  parentId: unknown,
+  label: unknown,
+  tier: "coordinator" | "worker",
+): () => void {
+  if (typeof parentId !== "string" || parentId === "") return () => {};
+  prunePendingSpawnTiers();
+  const normalizedLabel =
+    typeof label === "string" && label.trim() !== "" ? label.trim() : undefined;
+  const entry: PendingSpawnTier = {
+    parentId,
+    ...(normalizedLabel === undefined ? {} : { label: normalizedLabel }),
+    tier,
+    createdAt: Date.now(),
+  };
+  pendingSpawnTiers.push(entry);
+  return () => {
+    const idx = pendingSpawnTiers.indexOf(entry);
+    if (idx !== -1) pendingSpawnTiers.splice(idx, 1);
+  };
+}
 
 export function markAgentTier(sessionId: unknown, tier: "coordinator" | "worker"): void {
   if (typeof sessionId !== "string" || sessionId === "") return;
@@ -33,6 +98,13 @@ export function markAgentTier(sessionId: unknown, tier: "coordinator" | "worker"
       if (oldest !== undefined) markedTiers.delete(oldest);
     }
     markedTiers.set(sessionId, tier);
+    for (const listener of [...tierListeners]) {
+      try {
+        listener(sessionId, tier);
+      } catch {
+        // Observer failure must not disrupt tier bookkeeping.
+      }
+    }
   }
 }
 
@@ -93,16 +165,125 @@ function extractAgent(context: unknown): Partial<AgentLike> | undefined {
   return undefined;
 }
 
+const COORDINATOR_LABEL_RE = /^(?:coordinator|roundtable)(?:\b|[-_:]|$)|\[L1\]/i;
+
+function isCoordinatorLabel(label: unknown): boolean {
+  return typeof label === "string" && COORDINATOR_LABEL_RE.test(label.trim());
+}
+
 function durableHeaderTier(header: SessionHeaderLike | undefined): "coordinator" | "worker" | undefined {
   if (header === undefined || header === null || typeof header !== "object") return undefined;
   if (header.tier === "coordinator" || header.tier === "L1") return "coordinator";
   if (header.tier === "worker" || header.tier === "L2") return "worker";
   if (header.role === "coordinator") return "coordinator";
   const label = typeof header.title === "string" ? header.title : header.label;
-  if (typeof label === "string" && /^coordinator(?:\b|[-_:]|$)/i.test(label.trim())) {
+  if (isCoordinatorLabel(label)) {
     return "coordinator";
   }
   return undefined;
+}
+
+function ownSessionEvents(agent: Partial<AgentLike>) {
+  const session = agent.session;
+  if (session === undefined || typeof session.snapshotEvents !== "function") return undefined;
+  const inherited =
+    typeof session.inheritedEventCount === "number" && session.inheritedEventCount > 0
+      ? Math.floor(session.inheritedEventCount)
+      : 0;
+  try {
+    const events = session.snapshotEvents();
+    if (!Array.isArray(events)) return undefined;
+    return inherited > 0 ? events.slice(inherited) : events;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractChildLabel(agent: Partial<AgentLike>): string | undefined {
+  const header = agent.session?.header;
+  if (typeof header?.label === "string" && header.label.trim() !== "") return header.label.trim();
+  const events = ownSessionEvents(agent);
+  if (events !== undefined) {
+    for (const event of events) {
+      if (
+        event?.type === "subagent/descriptor" &&
+        typeof event.data?.label === "string" &&
+        event.data.label.trim() !== ""
+      ) {
+        return event.data.label.trim();
+      }
+    }
+  }
+  if (typeof header?.title === "string" && header.title.trim() !== "") return header.title.trim();
+  return undefined;
+}
+
+function consumePendingAgentTier(
+  agentId: unknown,
+  parentId: unknown,
+  childLabel: string | undefined,
+): "coordinator" | "worker" | undefined {
+  if (typeof parentId !== "string" || parentId === "" || pendingSpawnTiers.length === 0) {
+    return undefined;
+  }
+  prunePendingSpawnTiers();
+  let matchIndex = -1;
+  if (childLabel !== undefined) {
+    matchIndex = pendingSpawnTiers.findIndex(
+      (entry) => entry.parentId === parentId && entry.label === childLabel,
+    );
+  }
+  if (matchIndex === -1 && childLabel === undefined) {
+    matchIndex = pendingSpawnTiers.findIndex((entry) => entry.parentId === parentId);
+  }
+  if (matchIndex === -1) return undefined;
+  const matched = pendingSpawnTiers[matchIndex];
+  if (matched === undefined) return undefined;
+  if (typeof agentId === "string" && agentId !== "") {
+    pendingSpawnTiers.splice(matchIndex, 1);
+    markAgentTier(agentId, matched.tier);
+  }
+  return matched.tier;
+}
+
+function durableSessionTier(agent: Partial<AgentLike>): "coordinator" | "worker" | undefined {
+  const events = ownSessionEvents(agent);
+  if (events === undefined || events.length === 0) return undefined;
+  let explicitTier: "coordinator" | "worker" | undefined;
+  let inferredCoordinator = false;
+  for (const event of events) {
+    if (event === undefined || event === null || typeof event !== "object") continue;
+    if (event.type === "plugin:kagari/tier" || event.type === "kagari/tier") {
+      const tier = event.data?.tier;
+      if (tier === "coordinator" || tier === "L1") explicitTier = "coordinator";
+      else if (tier === "worker" || tier === "L2") explicitTier = "worker";
+      continue;
+    }
+    if (event.type === "subagent/descriptor" && isCoordinatorLabel(event.data?.label)) {
+      inferredCoordinator = true;
+      continue;
+    }
+    if (event.type === "session/title" && isCoordinatorLabel(event.data?.title)) {
+      inferredCoordinator = true;
+      continue;
+    }
+    if (event.type === "request/header") {
+      const header = event.data?.header as { readonly tools?: unknown } | undefined;
+      if (
+        Array.isArray(header?.tools) &&
+        header.tools.some(
+          (tool: unknown) =>
+            tool !== null &&
+            typeof tool === "object" &&
+            (tool as { readonly name?: unknown }).name === "subagent",
+        )
+      ) {
+        inferredCoordinator = true;
+      }
+    }
+  }
+  if (explicitTier !== undefined) return explicitTier;
+  return inferredCoordinator ? "coordinator" : undefined;
 }
 
 export function resolvePromptTier(context?: unknown): PromptTier {
@@ -122,7 +303,10 @@ export function resolvePromptTier(context?: unknown): PromptTier {
   const depth = typeof header?.delegationDepth === "number" ? header.delegationDepth : 0;
   if (!hasParent && depth <= 0) return "root";
 
-  const durable = durableHeaderTier(header);
+  const pending = consumePendingAgentTier(agentId, header?.parentSession, extractChildLabel(agent));
+  if (pending !== undefined) return pending;
+
+  const durable = durableHeaderTier(header) ?? durableSessionTier(agent);
   if (durable !== undefined) return durable;
 
   const record = context as Record<string, unknown>;

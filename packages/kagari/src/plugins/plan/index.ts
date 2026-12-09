@@ -31,7 +31,7 @@ export interface PlanModeState {
 
 export interface PlanModeServiceLike {
   get(agent: AgentLike): PlanModeState;
-  set(agent: AgentLike, active: boolean, options?: { readonly narrate?: boolean }): string;
+  set(agent: AgentLike, active: boolean): string;
 }
 
 export interface SteerableAgentLike extends AgentLike {
@@ -133,10 +133,10 @@ function goalNotice(codexPrimary = false, codexPrimaryModel?: string): PlanGoalN
   };
 }
 
-/** Whether the session is in plan mode now, or has a selection awaiting the next accepted pre-step. */
+/** Whether the session's effective selected plan mode is active (pending selection overrides logged state). */
 function inPlanMode(ctx: PlanContext, agent: AgentLike): boolean {
   const state = ctx.planMode.get(agent);
-  return state.active || state.pending === true;
+  return state.pending !== undefined ? state.pending : state.active;
 }
 
 export function apply(ctx: PlanContext, config: PlanPluginConfig = {}): void {
@@ -173,8 +173,13 @@ export function apply(ctx: PlanContext, config: PlanPluginConfig = {}): void {
           text: `Not in plan mode: /${commandName} ends a plan-mode session and authorizes execution. Nothing changed.`,
         };
       }
-      // The notice below is the only account of this transition the model needs.
-      const outcome = ctx.planMode.set(agent, false, { narrate: false });
+      const outcome = ctx.planMode.set(agent, false);
+      if (outcome === "noop") {
+        return {
+          kind: "error",
+          text: `Not in plan mode: /${commandName} ends a plan-mode session and authorizes execution. Nothing changed.`,
+        };
+      }
       agent.steer(goalNotice(codexPrimary, config.codexPrimaryModel));
       const suffix = codexPrimary
         ? " Execution authorized; this session runs codex-primary — codex implements, the model briefs and verifies."

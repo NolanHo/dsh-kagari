@@ -47,6 +47,7 @@ import {
   isLeadTier,
   isWorkerTier,
   markAgentTier,
+  registerPendingAgentTier,
   resolvePromptTier,
 } from "../lib/tier.ts";
 import { clearAgentWaitState, recordChildStarted } from "../lib/turn-wait-state.ts";
@@ -541,12 +542,21 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
           role?.name ??
           childName ??
           role?.id;
-        const label =
+        const baseLabel =
           external && childName !== undefined
             ? childName
             : typeof requestedLabel === "string" && requestedLabel.trim() !== ""
               ? requestedLabel.trim()
               : "kagari child";
+        // Tag native L1 coordinator descriptors with a durable `[L1]` marker when
+        // the label does not already identify a coordinator/roundtable, so cold
+        // resumes after host restart still classify the child as L1 coordinator.
+        const label =
+          !external &&
+          childTier === "coordinator" &&
+          !/^(?:coordinator|roundtable)(?:\b|[-_:]|$)|\[L1\]/i.test(baseLabel)
+            ? `[L1] ${baseLabel}`
+            : baseLabel;
         const selectedPreset = external
           ? undefined
           : ((typeof args.preset === "string" ? args.preset : undefined) ?? role?.preset);
@@ -634,6 +644,9 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
         });
 
         let started: ActivationStartResult;
+        const releasePendingTier = !external
+          ? registerPendingAgentTier(parent.id, label, childTier)
+          : undefined;
         try {
           started = extractActivationStart(
             await startActivation(ctx, {
@@ -676,6 +689,8 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
           } else {
             throw error;
           }
+        } finally {
+          releasePendingTier?.();
         }
         if (!external) {
           markAgentTier(started.childId, childTier);
@@ -746,10 +761,14 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
     },
     {
       // Hide `subagent` from L2 Leaf Workers so delegation strictly follows L0/L1 -> L2.
+      // Keep the schema visible on `sidecar:inspector` so forked inspector prompts
+      // preserve L0's KV-Cache prefix; runtime execution stays hard-denied in execute()
+      // and kagari-goal-review.
       when: (actCtx) => {
         const agent = actCtx?.agent;
         if (agent === undefined) return true;
-        return isLeadTier(resolvePromptTier({ agent }));
+        const tier = resolvePromptTier({ agent });
+        return isLeadTier(tier) || tier === "sidecar:inspector";
       },
     },
   );
