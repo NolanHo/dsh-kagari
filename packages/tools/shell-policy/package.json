@@ -1,8 +1,14 @@
 {
   "name": "dsh-shell-policy",
   "version": "0.1.0",
-  "private": true,
   "description": "Zero-dependency POSIX shell lexer, structural admission policy evaluator, and code-file path classifiers.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "policy",
+    "shell"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,7 +18,8 @@
   "files": [
     "lib",
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -23,6 +30,10 @@
       "default": "./lib/index.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",

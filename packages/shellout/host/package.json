@@ -2,6 +2,13 @@
   "name": "dsh-shellout",
   "version": "0.1.0",
   "description": "Host plugin for DSH-shellout: the named-host `shell` tool over a supervised controller connection",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "remote-shell",
+    "shellout"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -11,7 +18,8 @@
   "files": [
     "lib",
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -26,6 +34,10 @@
       "default": "./lib/core/index.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",

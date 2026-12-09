@@ -229,7 +229,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.5 <0.2.3`（测试基线 `0.2.2-rc.5`）。包本身 `private: true`，尚未发布 npm。
+需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.5 <0.2.3`（测试基线 `0.2.2-rc.5`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
 
 ```sh
 # 构建 workspace（dsh-kagari 与 dsh-agentport 等 TypeScript 包均编译到 lib/，lib/ 不入库）

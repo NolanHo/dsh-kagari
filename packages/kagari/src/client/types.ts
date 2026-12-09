@@ -107,11 +107,65 @@ export interface ClientUiWorkspaceService {
   openSession?(sessionId: string): void;
 }
 
+export type ConfigFormPathOp =
+  | { readonly op: "set"; readonly path: readonly string[]; readonly value: unknown }
+  | { readonly op: "unset"; readonly path: readonly string[] };
+
+export interface ConfigFormSnapshot<T> {
+  readonly status: "loading" | "ready" | "unavailable";
+  readonly value: T | undefined;
+  readonly base: unknown;
+  readonly user: unknown;
+  readonly revision: number | undefined;
+  readonly writable: boolean;
+}
+
+export interface ConfigFormLike<T> {
+  getSnapshot(): ConfigFormSnapshot<T>;
+  subscribe(listener: () => void): ClientDisposer;
+  mutate(ops: readonly ConfigFormPathOp[], expectedRevision?: number): Promise<boolean>;
+  set?(field: string, value: unknown): Promise<boolean>;
+  unset?(field: string): Promise<boolean>;
+}
+
+export interface ClientConfigFormsService {
+  get<T>(entryId: string): ConfigFormLike<T>;
+  whileServed(
+    namespaces: readonly string[],
+    register: (served: ReadonlySet<string>) => ClientDisposer,
+  ): ClientDisposer;
+}
+
+export interface SlotRegistrationOptions {
+  readonly name: string;
+  readonly id: string;
+  readonly order?: number;
+  readonly label?: () => string;
+  readonly locale?: string;
+  readonly inject?: () => object;
+}
+
+export interface ClientSlotsService {
+  inject(slotName: string, register: () => ClientDisposer): ClientDisposer;
+  register(options: SlotRegistrationOptions, component: unknown): ClientDisposer;
+}
+
+export interface SnapshotStoreLike<T> {
+  getSnapshot(): T;
+  subscribe(listener: () => void): ClientDisposer;
+}
+
 export interface ClientContext {
   readonly locale: ClientLocaleService;
   readonly sessions: ClientSessionsService;
   readonly uiWorkspace?: ClientUiWorkspaceService;
   readonly uiSession?: ClientUiSessionService;
+  readonly slots?: ClientSlotsService;
+  readonly configForms?: ClientConfigFormsService;
   get?(service: string): unknown;
   effect(run: () => ClientDisposer | void, label?: string): ClientDisposer;
+  inject?(
+    deps: readonly string[],
+    callback: (ctx: ClientContext) => ClientDisposer | void,
+  ): ClientDisposer | void;
 }

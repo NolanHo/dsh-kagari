@@ -2,11 +2,24 @@
   "name": "dsh-hub",
   "version": "0.1.0",
   "description": "DSH plugin: a human inbox — session attention, own data panels and external IM entries in one durable, host-authoritative list.",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "hub",
+    "inbox"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
+    "directory": "packages/hub/host"
+  },
   "files": [
     "lib",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -28,6 +41,10 @@
       "types": "./lib/types/client/index.d.ts",
       "default": "./lib/client.js"
     }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json && tsdown",

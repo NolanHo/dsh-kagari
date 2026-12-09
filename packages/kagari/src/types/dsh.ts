@@ -12,6 +12,7 @@
  */
 
 export type Disposer = () => void;
+export type MaybeAsyncDisposer = () => Promise<void> | void;
 
 export interface CancellationSignal {
   readonly aborted: boolean;
@@ -502,8 +503,12 @@ export interface KagariContext {
   readonly shellEnv?: HostShellEnvServiceLike;
   readonly subprocess?: HostSubprocessServiceLike;
   readonly web?: Record<string, unknown>;
+  readonly fiber?: unknown;
+  readonly settings?: {
+    configure(presentation: { readonly auto?: boolean }, owner?: unknown): Disposer;
+  };
   readonly agentPresets?: {
-    register(definition: object): Promise<Disposer> | Disposer;
+    register(definition: object): Promise<MaybeAsyncDisposer> | MaybeAsyncDisposer;
   };
   readonly kagariAdmission?: AdmissionServiceLike;
   readonly betterPtc?: BetterPtcServiceLike;
@@ -518,7 +523,7 @@ export interface KagariContext {
   ): Disposer;
   once?(event: string, listener: (...args: never[]) => unknown): Disposer;
   waterfall?(event: string, listener: (...args: never[]) => unknown): Disposer;
-  effect?(run: () => Disposer | void, label?: string): Disposer;
+  effect?(run: () => MaybeAsyncDisposer | void, label?: string): Disposer;
   inject?(deps: readonly string[], callback: (ctx: KagariContext) => unknown): Disposer | void;
   plugin?(plugin: unknown, config?: unknown): unknown;
   [key: string]: unknown;

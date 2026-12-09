@@ -2,6 +2,13 @@
   "name": "dsh-shellout-protocol",
   "version": "0.1.0",
   "description": "Wire protocol shared by the DSH-shellout host plugin and runner service",
+  "keywords": [
+    "cordis",
+    "deepseek-harness",
+    "dsh",
+    "protocol",
+    "shellout"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -11,7 +18,8 @@
   "files": [
     "lib",
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -22,6 +30,10 @@
       "default": "./lib/index.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",

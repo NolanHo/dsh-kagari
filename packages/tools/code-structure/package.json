@@ -1,8 +1,14 @@
 {
   "name": "dsh-code-structure",
   "version": "0.1.0",
-  "private": true,
   "description": "DSH Cordis plugin registering the read-only AST outline, Repo Map, and syntax search tool (`code_structure`) backed by ast-grep.",
+  "keywords": [
+    "ast-grep",
+    "code-structure",
+    "cordis",
+    "deepseek-harness",
+    "dsh"
+  ],
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -12,7 +18,8 @@
   "files": [
     "lib",
     "src",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "type": "module",
   "main": "lib/index.js",
@@ -23,6 +30,10 @@
       "default": "./lib/index.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",

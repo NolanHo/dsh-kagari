@@ -1,7 +1,6 @@
 {
   "name": "dsh-agentport",
   "version": "0.1.0",
-  "private": true,
   "description": "External-provider implementation for DeepSeek Harness subagents: Codex, Claude Code, and OMP children with live progress, follow-ups, interrupt, and resume. Registers ctx.subagents providers only; the scheduler owns the model-facing tools.",
   "keywords": [
     "agentport",
@@ -17,7 +16,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/NolanHo/dsh-kagari",
+    "url": "https://github.com/NolanHo/dsh-kagari.git",
     "directory": "packages/agentport"
   },
   "files": [
@@ -35,6 +34,10 @@
       "default": "./lib/index.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",

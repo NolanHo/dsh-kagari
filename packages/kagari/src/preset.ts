@@ -110,6 +110,14 @@ const jsTag = {
   },
 };
 
+function definedEntries(record: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -219,7 +227,7 @@ export function applyDeploymentConfig(
       if (isRecord(spawnCfg.delegation)) {
         next.delegation = {
           ...(isRecord(base.delegation) ? base.delegation : {}),
-          ...spawnCfg.delegation,
+          ...definedEntries(spawnCfg.delegation),
         };
       }
       if (isRecord(spawnCfg.modelRoutes)) {
@@ -298,7 +306,7 @@ export function applyDeploymentConfig(
       const overrideVal = overrideKey === undefined ? undefined : config[overrideKey];
       if (isRecord(overrideVal)) {
         const rowCfg = isRecord(nextRow.config) ? nextRow.config : {};
-        nextRow = { ...nextRow, config: { ...rowCfg, ...overrideVal } };
+        nextRow = { ...nextRow, config: { ...rowCfg, ...definedEntries(overrideVal) } };
       }
     }
 
