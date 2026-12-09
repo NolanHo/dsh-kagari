@@ -277,4 +277,110 @@ describe("installCatalogBridge", () => {
     expect(row.lastActivityAt).toBe(1_234);
     expect(row.lastActivityKind).toBe("text");
   });
+
+  it("unwraps Cordis shadow proxies and restores prototype listDescendants cleanly on disposal", async () => {
+    const CORDIS_ORIGINAL = Symbol.for("cordis.original");
+    const calls: string[] = [];
+    const nativeRow: SubagentDescendantListEntry = {
+      kind: "child",
+      id: nativeId,
+      parentId,
+      depth: 1,
+      activity: "inactive",
+      mode: "continuable",
+      label: "native task",
+      hasChildren: false,
+    };
+
+    class FakeSubagentRuntime {
+      async listDescendants(
+        rootSessionId: typeof parentId,
+        _signal?: AbortSignal,
+      ): Promise<readonly SubagentDescendantListEntry[]> {
+        calls.push(`proto:listDescendants:${rootSessionId}`);
+        return [nativeRow];
+      }
+    }
+
+    const underlying = new FakeSubagentRuntime();
+    let shadowAlive = true;
+    const shadowProxy = new Proxy(underlying, {
+      get(targetObj, prop, receiver) {
+        if (prop === CORDIS_ORIGINAL) return targetObj;
+        const value = Reflect.get(targetObj, prop, receiver);
+        if (typeof value === "function") {
+          return function (this: unknown, ...args: unknown[]) {
+            if (!shadowAlive) throw new Error("called dead Cordis shadow proxy");
+            return value.apply(targetObj, args);
+          };
+        }
+        return value;
+      },
+    });
+
+    const root = new Context();
+    root.provide("subagents", shadowProxy as never);
+    root.provide("agents", { get: vi.fn(() => undefined) } as never);
+    const service = serviceStub();
+    const scope = root.plugin((pluginCtx) => {
+      installCatalogBridge(pluginCtx, service);
+    });
+    await scope;
+
+    // While active, underlying receives a writable own override that merges external rows.
+    const activeDescriptor = Object.getOwnPropertyDescriptor(underlying, "listDescendants");
+    expect(activeDescriptor?.configurable).toBe(true);
+    expect(activeDescriptor?.writable).toBe(true);
+    const bridged = await underlying.listDescendants(parentId);
+    expect(bridged).toHaveLength(2);
+    expect(bridged.map((row) => row.id)).toEqual([nativeId, externalId]);
+
+    // Dispose plugin scope and mark the old Cordis shadow proxy dead.
+    await scope.dispose();
+    shadowAlive = false;
+
+    // Own property must be deleted (prototype restored), never replaced with a dead shadow proxy.
+    expect(Object.prototype.hasOwnProperty.call(underlying, "listDescendants")).toBe(false);
+    expect(underlying.listDescendants).toBe(FakeSubagentRuntime.prototype.listDescendants);
+    await expect(underlying.listDescendants(parentId)).resolves.toEqual([nativeRow]);
+    expect(calls).toEqual([
+      `proto:listDescendants:${parentId}`,
+      `proto:listDescendants:${parentId}`,
+    ]);
+  });
+
+  it("restores an original own listDescendants descriptor cleanly on disposal", async () => {
+    const CORDIS_ORIGINAL = Symbol.for("cordis.original");
+    const originalFn = vi.fn(async () => [] as readonly SubagentDescendantListEntry[]);
+    const underlying: Record<string, unknown> = {};
+    Object.defineProperty(underlying, "listDescendants", {
+      value: originalFn,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const proxy = new Proxy(underlying, {
+      get(targetObj, prop, receiver) {
+        if (prop === CORDIS_ORIGINAL) return targetObj;
+        return Reflect.get(targetObj, prop, receiver);
+      },
+    });
+
+    const root = new Context();
+    root.provide("subagents", proxy as never);
+    root.provide("agents", { get: vi.fn(() => undefined) } as never);
+    const scope = root.plugin((pluginCtx) => {
+      installCatalogBridge(pluginCtx, serviceStub());
+    });
+    await scope;
+
+    expect(underlying.listDescendants).not.toBe(originalFn);
+    await scope.dispose();
+    expect(Object.getOwnPropertyDescriptor(underlying, "listDescendants")).toEqual({
+      value: originalFn,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  });
 });

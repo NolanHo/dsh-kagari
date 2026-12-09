@@ -233,8 +233,8 @@ test("only live PTY adopted runs are addressable from job_input and are forgotte
     async listRuns() {
       return [
         row({ id: "run-done-1", state: "exited", exitCode: 0, pty: true }),
-        row({ id: "run-non-pty-live", state: "running", carrier: "sup" }),
-        row({ id: "run-pty-live", state: "running", pty: true }),
+        row({ id: "run-non-pty-live", state: "running", carrier: "sup", pty: false }),
+        row({ id: "run-pty-live", state: "running", carrier: "sup", pty: true }),
         row({ id: "run-pty-cancel", state: "running", carrier: "pty" }),
       ];
     },

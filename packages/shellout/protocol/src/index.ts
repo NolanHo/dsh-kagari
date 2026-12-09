@@ -252,6 +252,8 @@ export interface SupRunRow {
   readonly errOffset: number;
   readonly owner: string;
   readonly jobRef: string;
+  /** Whether the run was started on a PTY rather than pipes. */
+  readonly pty?: boolean;
 }
 
 /** `supList` reply payload. */

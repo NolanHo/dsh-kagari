@@ -76,9 +76,14 @@ const SUDO_SHORT_BOOL_CHARS = new Set([
   "v",
 ]);
 const SUDO_SHORT_ARG_CHARS = new Set(["u", "g", "C", "h", "p", "r", "t", "T", "U", "D", "R"]);
-const ENV_ARG_FLAGS = new Set(["-u", "-C", "--unset", "--chdir"]);
+const ENV_ARG_FLAGS = new Set(["-u", "-C", "-a", "-P", "--unset", "--chdir", "--argv0"]);
 const ENV_SPLIT_FLAGS = new Set(["-S", "--split-string"]);
 const TIMEOUT_ARG_FLAGS = new Set(["-s", "-k", "--signal", "--kill-after"]);
+
+function timeoutFlagTakesArg(flag: string): boolean {
+  if (TIMEOUT_ARG_FLAGS.has(flag)) return true;
+  return /^-[A-Za-jl-rt-z]+[sk]$/u.test(flag);
+}
 
 function sudoFlagTakesArg(flag: string): boolean {
   if (SUDO_ARG_FLAGS.has(flag)) return true;
@@ -191,7 +196,11 @@ function consumeEnvWrapper(list: string[], startIdx: number, env: string[]): num
       list.splice(idx, 1, ...expanded);
       continue;
     }
-    const shortSplitMatch = /^-[A-BD-OQ-RT-Za-tv-z0]*S([\s\S]*)$/u.exec(token);
+    if (token === "-") {
+      idx += 1;
+      continue;
+    }
+    const shortSplitMatch = /^-[A-BD-OQ-RT-Zb-tv-z0]*S([\s\S]*)$/u.exec(token);
     if (shortSplitMatch !== null) {
       const inlineArg = shortSplitMatch[1] ?? "";
       if (inlineArg !== "") {
@@ -204,11 +213,15 @@ function consumeEnvWrapper(list: string[], startIdx: number, env: string[]): num
       }
       continue;
     }
-    if (ENV_ARG_FLAGS.has(token)) {
+    if (ENV_ARG_FLAGS.has(token) || /^-[A-BD-OQ-RT-Zb-tv-z0]*[uCaP]$/u.test(token)) {
       idx += 2;
       continue;
     }
-    if (token.startsWith("-") && token !== "-") {
+    if (/^-[A-BD-OQ-RT-Zb-tv-z0]*[uCaP].+$/u.test(token)) {
+      idx += 1;
+      continue;
+    }
+    if (token.startsWith("-")) {
       idx += 1;
       continue;
     }
@@ -247,11 +260,11 @@ function consumeExecWrapper(list: readonly string[], startIdx: number): number {
       idx += 1;
       break;
     }
-    if (flag === "-a") {
+    if (/^-[cl]*a$/u.test(flag)) {
       idx += 2;
       continue;
     }
-    if (/^-[cl]+$/u.test(flag)) {
+    if (/^-[cl]*a.+$/u.test(flag) || /^-[cl]+$/u.test(flag)) {
       idx += 1;
       continue;
     }
@@ -292,7 +305,7 @@ function consumeTimeoutWrapper(list: readonly string[], startIdx: number): numbe
       break;
     }
     if (!flag.startsWith("-") || flag === "-") break;
-    idx += TIMEOUT_ARG_FLAGS.has(flag) ? 2 : 1;
+    idx += timeoutFlagTakesArg(flag) ? 2 : 1;
   }
   // Consume the positional <duration> operand.
   if (idx < list.length) idx += 1;

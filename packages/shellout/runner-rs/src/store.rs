@@ -47,6 +47,8 @@ pub struct SupRunRow {
     pub owner: String,
     /// The job that already claims this run, written by the caller.
     pub job_ref: String,
+    /// Whether the run was started on a PTY rather than pipes.
+    pub pty: bool,
 }
 
 pub struct Store {
@@ -112,16 +114,22 @@ impl Store {
                 timed_out INTEGER NOT NULL DEFAULT 0,
                 keep INTEGER NOT NULL DEFAULT 0,
                 stdout TEXT NOT NULL DEFAULT '',
-                stderr TEXT NOT NULL DEFAULT ''
+                stderr TEXT NOT NULL DEFAULT '',
+                pty INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS sup_runs_started ON sup_runs(started_at DESC);",
         )?;
+        let columns = sup_columns(&transaction)?;
         for column in ["owner", "job_ref"] {
-            if !sup_columns(&transaction)?.iter().any(|name| name == column) {
+            if !columns.iter().any(|name| name == column) {
                 transaction.execute_batch(&format!(
                     "ALTER TABLE sup_runs ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
                 ))?;
             }
+        }
+        if !columns.iter().any(|name| name == "pty") {
+            transaction
+                .execute_batch("ALTER TABLE sup_runs ADD COLUMN pty INTEGER NOT NULL DEFAULT 0")?;
         }
         transaction.execute_batch(
             "CREATE INDEX IF NOT EXISTS sup_runs_owner_state
@@ -150,9 +158,9 @@ impl Store {
                 "INSERT INTO sup_runs
                  (id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                   out_offset, err_offset, started_at, finished_at, state, exit_code,
-                  signal, timed_out, keep, stdout, stderr, owner, job_ref)
+                  signal, timed_out, keep, stdout, stderr, owner, job_ref, pty)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
                  ON CONFLICT(id) DO UPDATE SET
                    host=excluded.host, host_json=excluded.host_json,
                    carrier=excluded.carrier, cmd=excluded.cmd, cwd=excluded.cwd,
@@ -164,7 +172,8 @@ impl Store {
                    signal=excluded.signal, timed_out=excluded.timed_out,
                    keep=excluded.keep, stdout=excluded.stdout, stderr=excluded.stderr,
                    owner=CASE WHEN excluded.owner <> '' THEN excluded.owner ELSE sup_runs.owner END,
-                   job_ref=CASE WHEN excluded.job_ref <> '' THEN excluded.job_ref ELSE sup_runs.job_ref END
+                   job_ref=CASE WHEN excluded.job_ref <> '' THEN excluded.job_ref ELSE sup_runs.job_ref END,
+                   pty=excluded.pty
                  WHERE sup_runs.state IN ('starting', 'running')",
                 params![
                     row.id,
@@ -189,6 +198,7 @@ impl Store {
                     row.stderr,
                     row.owner,
                     row.job_ref,
+                    row.pty,
                 ],
             )
             .map(|_| ())
@@ -205,7 +215,7 @@ impl Store {
             .query_row(
                 "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                         out_offset, err_offset, started_at, finished_at, state,
-                        exit_code, signal, timed_out, keep, stdout, stderr, owner, job_ref
+                        exit_code, signal, timed_out, keep, stdout, stderr, owner, job_ref, pty
                  FROM sup_runs WHERE id = ?1",
                 params![id],
                 sup_run_row,
@@ -241,7 +251,7 @@ impl Store {
             "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                     out_offset, err_offset, started_at, finished_at, state,
                     exit_code, signal, timed_out, keep, '' AS stdout, '' AS stderr,
-                    owner, job_ref
+                    owner, job_ref, pty
              FROM sup_runs",
         );
         let mut filters = Vec::new();
@@ -310,7 +320,7 @@ impl Store {
                 "SELECT id, host, host_json, carrier, cmd, cwd, root, pid, start_ticks,
                         out_offset, err_offset, started_at, finished_at, state,
                         exit_code, signal, timed_out, keep, stdout, stderr,
-                        owner, job_ref
+                        owner, job_ref, pty
                  FROM sup_runs WHERE state IN ('starting', 'running')
                  ORDER BY started_at ASC, id ASC",
             )
@@ -556,6 +566,7 @@ fn sup_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SupRunRow> {
         stderr: row.get(19)?,
         owner: row.get(20)?,
         job_ref: row.get(21)?,
+        pty: row.get(22)?,
     })
 }
 
@@ -649,6 +660,7 @@ mod tests {
             stderr: String::new(),
             owner: String::new(),
             job_ref: String::new(),
+            pty: false,
         }
     }
 
@@ -656,7 +668,7 @@ mod tests {
     fn sup_columns_are_added_to_an_index_written_before_they_existed() {
         let path = DatabasePath::new();
         // A history from before the adoption work: the table exists without
-        // the two caller-written columns.
+        // the caller-written and pty columns.
         {
             let connection = Connection::open(&path.0).unwrap();
             connection
@@ -694,9 +706,50 @@ mod tests {
         assert_eq!(rows[0].id, "old-1");
         assert_eq!(rows[0].owner, "", "an unclaimed old row has no owner");
         assert_eq!(rows[0].job_ref, "");
-        // Reopening applies nothing twice.
+        assert!(!rows[0].pty, "an old row migrates with pty = false");
+
+        let mut pty_row = sup_row("migrated-pty");
+        pty_row.pty = true;
+        pty_row.state = "running".to_string();
+        store.save_sup_run(pty_row).unwrap();
+        assert!(store.sup_get("migrated-pty").unwrap().unwrap().pty);
+
+        // Reopening applies nothing twice and preserves pty.
         let reopened = Store::open(&path.0).unwrap();
-        assert_eq!(reopened.sup_list(None, false).unwrap().len(), 1);
+        let all = reopened.sup_list(None, false).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|row| row.id == "migrated-pty" && row.pty));
+        assert!(all.iter().any(|row| row.id == "old-1" && !row.pty));
+    }
+
+    #[test]
+    fn sup_pty_flag_round_trips_through_get_list_and_running() {
+        let path = DatabasePath::new();
+        let store = Store::open(&path.0).unwrap();
+
+        let mut pty_run = sup_row("pty-1");
+        pty_run.state = "running".to_string();
+        pty_run.pty = true;
+        pty_run.owner = "session-pty".to_string();
+        store.save_sup_run(pty_run).unwrap();
+
+        let mut pipe_run = sup_row("pipe-1");
+        pipe_run.state = "running".to_string();
+        pipe_run.pty = false;
+        pipe_run.owner = "session-pty".to_string();
+        store.save_sup_run(pipe_run).unwrap();
+
+        assert!(store.sup_get("pty-1").unwrap().unwrap().pty);
+        assert!(!store.sup_get("pipe-1").unwrap().unwrap().pty);
+
+        let listed = store.sup_list(Some("session-pty"), true).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|row| row.id == "pty-1" && row.pty));
+        assert!(listed.iter().any(|row| row.id == "pipe-1" && !row.pty));
+
+        let running = store.sup_running().unwrap();
+        assert!(running.iter().any(|row| row.id == "pty-1" && row.pty));
+        assert!(running.iter().any(|row| row.id == "pipe-1" && !row.pty));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { SessionId, type SessionId as SessionIdType } from "@deepseek-ai/dsh-session";
 import type { SubagentDescendantListEntry } from "@deepseek-ai/dsh-subagent";
+import { unwrapService } from "./composer.ts";
 import type { AgentPortService } from "./service.ts";
 
 /** One catalog row with the additive AgentPort fields readers may look for. */
@@ -28,12 +29,14 @@ type BridgedRow = SubagentDescendantListEntry & {
  * facts are added to it in place instead of appending a second one.
  */
 export function installCatalogBridge(ctx: Context, service: AgentPortService): void {
-  const runtime = ctx.subagents;
+  const runtime = unwrapService(ctx.subagents);
+  const originalDescriptor = Object.getOwnPropertyDescriptor(runtime, "listDescendants");
   const original = runtime.listDescendants;
   if (typeof original !== "function") return;
 
   Object.defineProperty(runtime, "listDescendants", {
     configurable: true,
+    writable: true,
     value: async function (
       this: typeof runtime,
       rootSessionId: SessionIdType,
@@ -106,10 +109,11 @@ export function installCatalogBridge(ctx: Context, service: AgentPortService): v
 
   ctx.effect(
     () => () => {
-      Object.defineProperty(runtime, "listDescendants", {
-        configurable: true,
-        value: original,
-      });
+      if (originalDescriptor !== undefined) {
+        Object.defineProperty(runtime, "listDescendants", originalDescriptor);
+      } else {
+        Reflect.deleteProperty(runtime, "listDescendants");
+      }
     },
     "agentport: catalog bridge",
   );
