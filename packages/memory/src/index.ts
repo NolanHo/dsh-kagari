@@ -41,10 +41,10 @@ export { registerKanonSearchTool } from "./kanon-tool.ts";
 
 export const name = "dsh-kagari-memory";
 
-export const inject = {
-  tools: { required: true },
-  mnemonMemory: { required: false },
-} as const;
+// Declare only `tools` as a hard Cordis 4 injection; `mnemonMemory` is attached
+// reactively in `apply()` via `ctx.inject(["mnemonMemory"], ...)` so `kanon_search`
+// stays mounted even when `dsh-mnemon` is absent.
+export const inject = ["tools"] as const;
 
 export interface KagariMemoryConfig {
   /** Base URL of `kanon-server` (default `http://127.0.0.1:39090`). */
