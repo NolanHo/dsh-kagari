@@ -21,11 +21,11 @@ mod tests {
     #[test]
     fn page_escapes_quotes_and_all_interpolated_fields() {
         let html = page();
-        assert!(html.contains(r#"replace(/[&<>"']/g"#));
-        assert!(html.contains("'\"': '&quot;'"));
-        assert!(html.contains("\"'\": '&#39;'"));
+        assert!(html.contains("/[&<>\"']/g"));
+        assert!(html.contains(r#"'"': "&quot;""#));
+        assert!(html.contains(r#""'": "&#39;""#));
 
-        assert!(html.contains("${esc(k)}<b>${esc(v == null ? 'unavailable' : v)}</b>"));
+        assert!(html.contains(r#"${esc(k)}<b>${esc(v == null ? "unavailable" : v)}</b>"#));
         assert!(html.contains(r#"<span class="badge ${esc(d.state)}">${esc(d.state)}</span>"#));
         assert!(html.contains("<span>signal <b>${esc(d.signal)}</b></span>"));
         assert!(html.contains(r#"<span class="badge ${esc(e.state)}">${esc(e.state)}</span>"#));
