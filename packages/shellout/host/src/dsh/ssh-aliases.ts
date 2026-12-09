@@ -47,8 +47,9 @@ function readConfig(path: string, depth = 0): string[] {
   const parts = [text];
   for (const line of text.split("\n")) {
     const match = /^\s*Include\s+(.+)$/i.exec(line);
-    if (match === null) continue;
-    for (const word of match[1]!.trim().split(/\s+/)) {
+    const included = match?.[1];
+    if (included === undefined) continue;
+    for (const word of included.trim().split(/\s+/)) {
       const resolved = resolvePath(word, dirname(path));
       if (!resolved.includes("*")) {
         parts.push(...readConfig(resolved, depth + 1));
@@ -97,8 +98,9 @@ export function aliasesFromSshConfig(configPath = join(homedir(), ".ssh", "confi
       if (line === "" || line.startsWith("#")) continue;
       // `HostName` also begins with `Host`; the whitespace keeps them apart.
       const match = /^Host\s+(.+)$/i.exec(line);
-      if (match === null) continue;
-      for (const word of match[1]!.trim().split(/\s+/)) {
+      const hostList = match?.[1];
+      if (hostList === undefined) continue;
+      for (const word of hostList.trim().split(/\s+/)) {
         if (word.startsWith("!")) continue;
         if (word.includes("*") || word.includes("?")) continue;
         names.add(word);

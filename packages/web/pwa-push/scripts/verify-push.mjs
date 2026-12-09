@@ -114,7 +114,7 @@ cdp.on("ServiceWorker.workerRegistrationUpdated", ({ registrations: rows }) =>
 await cdp.send("ServiceWorker.enable");
 await page.waitForTimeout(1500);
 const live = registrations
-  .filter((row) => !row.isDeleted && row.scopeURL.startsWith(origin))
+  .filter((registration) => !registration.isDeleted && registration.scopeURL.startsWith(origin))
   .at(-1);
 if (live !== undefined) {
   await cdp.send("ServiceWorker.deliverPushMessage", {

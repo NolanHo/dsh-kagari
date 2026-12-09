@@ -700,7 +700,14 @@ export class HistoryWindow {
                   generation !== undefined &&
                   this.buildFramesOnOpen
                 ) {
-                  void this.frames.build(sessionId, generation, buf, fileSize, fileMtimeMs);
+                  void this.frames
+                    .build(sessionId, generation, buf, fileSize, fileMtimeMs)
+                    .catch((error: unknown) => {
+                      console.error(
+                        "[session-optimize] background frame build failed:",
+                        error instanceof Error ? error.message : String(error),
+                      );
+                    });
                 }
                 return read;
               }

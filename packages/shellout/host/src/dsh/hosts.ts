@@ -57,15 +57,18 @@ function distance(left: string, right: string): number {
   for (let row = 1; row < rows; row += 1) {
     const current = [row];
     for (let column = 1; column < columns; column += 1) {
+      const above = previous[column] ?? row + column;
+      const beside = current[column - 1] ?? row + column;
+      const diag = previous[column - 1] ?? row + column;
       current[column] = Math.min(
-        previous[column]! + 1,
-        current[column - 1]! + 1,
-        previous[column - 1]! + (a[row - 1] === b[column - 1] ? 0 : 1),
+        above + 1,
+        beside + 1,
+        diag + (a[row - 1] === b[column - 1] ? 0 : 1),
       );
     }
     previous = current;
   }
-  return previous[columns - 1]!;
+  return previous[columns - 1] ?? Math.max(a.length, b.length);
 }
 
 /**

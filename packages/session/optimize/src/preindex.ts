@@ -40,6 +40,8 @@ interface Candidate {
   readonly origin: string | undefined;
 }
 
+function option(name: string, fallback: string): string;
+function option(name: string, fallback: undefined): string | undefined;
 function option(name: string, fallback: string | undefined): string | undefined {
   const prefix = `--${name}=`;
   const inline = process.argv.find((value) => value.startsWith(prefix));
@@ -63,9 +65,9 @@ function numberOption(name: string, fallback: number): number {
 export function options(): Options {
   const home = process.env.DSH_HOME ?? join(homedir(), ".dsh");
   return {
-    root: resolve(option("root", join(home, "sessions-jsonl"))!),
-    indexPath: resolve(option("index-path", join(home, "session-index.sqlite"))!),
-    archivedPath: resolve(option("archived", join(home, "storages", "workspace.json"))!),
+    root: resolve(option("root", join(home, "sessions-jsonl"))),
+    indexPath: resolve(option("index-path", join(home, "session-index.sqlite"))),
+    archivedPath: resolve(option("archived", join(home, "storages", "workspace.json"))),
     budgetMs: numberOption("budget-ms", 120_000),
     maxSessions: numberOption("max-sessions", Number.POSITIVE_INFINITY),
     intervalMs: numberOption("interval-ms", 0),
@@ -121,12 +123,12 @@ export async function headerOf(path: string): Promise<Record<string, unknown> | 
   }
 }
 
-async function candidates(options: Options, archived: Set<string>): Promise<Candidate[]> {
+async function candidates(opts: Options, archived: Set<string>): Promise<Candidate[]> {
   const out: Candidate[] = [];
   const now = Date.now();
-  for (const project of await readdir(options.root, { withFileTypes: true })) {
+  for (const project of await readdir(opts.root, { withFileTypes: true })) {
     if (!project.isDirectory()) continue;
-    const projectDir = join(options.root, project.name);
+    const projectDir = join(opts.root, project.name);
     let sessions;
     try {
       sessions = await readdir(projectDir, { withFileTypes: true });
@@ -159,13 +161,13 @@ async function candidates(options: Options, archived: Set<string>): Promise<Cand
       } catch {
         continue;
       }
-      if (now - info.mtimeMs < options.minIdleMs) continue;
+      if (now - info.mtimeMs < opts.minIdleMs) continue;
       const header = await headerOf(path);
       if (header === undefined) continue;
       if (typeof header.id !== "string") continue;
       const origin = typeof header.origin === "string" ? header.origin : undefined;
-      if (!options.includeArchived && archived.has(header.id)) continue;
-      if (!options.includeSubagents && origin === "subagent") continue;
+      if (!opts.includeArchived && archived.has(header.id)) continue;
+      if (!opts.includeSubagents && origin === "subagent") continue;
       out.push({
         path,
         generation: selected.generation,
@@ -181,19 +183,19 @@ async function candidates(options: Options, archived: Set<string>): Promise<Cand
 }
 
 async function pass(
-  options: Options,
+  opts: Options,
   index: FrameIndex,
 ): Promise<{ built: number; skipped: number; failed: number }> {
-  const archived = await archivedIds(options.archivedPath);
-  const list = await candidates(options, archived);
+  const archived = await archivedIds(opts.archivedPath);
+  const list = await candidates(opts, archived);
   let built = 0;
   let skipped = 0;
   let failed = 0;
   const started = performance.now();
   for (const candidate of list) {
-    if (performance.now() - started >= options.budgetMs) break;
-    if (built + failed >= options.maxSessions) break;
-    if (!options.dryRun) {
+    if (performance.now() - started >= opts.budgetMs) break;
+    if (built + failed >= opts.maxSessions) break;
+    if (!opts.dryRun) {
       const known = index.lookup(
         SessionId(candidate.id),
         candidate.generation,
@@ -224,16 +226,16 @@ async function pass(
       );
       if (verified === undefined) {
         failed += 1;
-        if (options.verbose) {
+        if (opts.verbose) {
           console.error(`[preindex] failed ${candidate.id} (${candidate.size} bytes)`);
         }
         continue;
       }
     }
     built += 1;
-    if (options.verbose) {
+    if (opts.verbose) {
       console.log(
-        `[preindex] ${options.dryRun ? "candidate" : "indexed"} ${candidate.id} ${(candidate.size / 1048576).toFixed(1)} MiB${candidate.origin === undefined ? "" : ` origin=${candidate.origin}`}`,
+        `[preindex] ${opts.dryRun ? "candidate" : "indexed"} ${candidate.id} ${(candidate.size / 1048576).toFixed(1)} MiB${candidate.origin === undefined ? "" : ` origin=${candidate.origin}`}`,
       );
     }
   }

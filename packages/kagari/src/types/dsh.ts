@@ -316,11 +316,11 @@ export interface KagariContext {
   provide?(name: string, value: unknown): Disposer | void;
   on?(
     event: string,
-    listener: (...args: any[]) => unknown,
+    listener: (...args: never[]) => unknown,
     options?: { readonly prepend?: boolean },
   ): Disposer;
-  once?(event: string, listener: (...args: any[]) => unknown): Disposer;
-  waterfall?(event: string, listener: (...args: any[]) => unknown): Disposer;
+  once?(event: string, listener: (...args: never[]) => unknown): Disposer;
+  waterfall?(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect?(run: () => Disposer | void, label?: string): Disposer;
   inject?(deps: readonly string[], callback: (ctx: KagariContext) => unknown): Disposer | void;
   plugin?(plugin: unknown, config?: unknown): Promise<unknown> | unknown;

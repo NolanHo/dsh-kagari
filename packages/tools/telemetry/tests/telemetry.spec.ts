@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   analyzeSessionList,
   analyzeSessionsDir,
@@ -10,6 +10,7 @@ import {
   diffTelemetryReports,
   formatTelemetryReport,
   hasCodeFilePath,
+  runTelemetryCli,
   scanZstdFrames,
 } from "../src/index.ts";
 
@@ -382,5 +383,18 @@ describe("dsh-kagari-telemetry", () => {
     expect(hasCodeFilePath(["packages/kagari/src/index.ts"])).toBe(true);
     expect(hasCodeFilePath(["scripts/deploy.py"])).toBe(true);
     expect(hasCodeFilePath(["README.md", "docs/notes.txt"])).toBe(false);
+  });
+
+  it("runTelemetryCli returns exit code 1 when a flag value is missing", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      for (const flag of ["--dir", "--days", "--limit", "--save", "--compare"]) {
+        errorSpy.mockClear();
+        expect(runTelemetryCli([flag])).toBe(1);
+        expect(errorSpy).toHaveBeenCalledWith(`Missing required value for ${flag}`);
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

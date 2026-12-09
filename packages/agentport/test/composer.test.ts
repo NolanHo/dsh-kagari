@@ -109,7 +109,7 @@ describe("installComposerBridge", () => {
   it("treats user interrupt on an offline-parent or cold/idle child as an accepted no-op", () => {
     const interrupted: string[] = [];
     let liveChild: { agent?: { status?: string; inbox?: { hasPending?: boolean } } } | undefined;
-    let liveParent: Agent | undefined;
+    let liveParent: Agent | undefined = undefined;
 
     const runtime = {
       async prompt(): Promise<SubagentPromptReceipt> {

@@ -367,7 +367,9 @@ export async function searchRecall(
       scannedSessions === 0 ? Math.min(CANDIDATE_SESSIONS, scanCap) : scannedSessions + 1;
     const batchHits: RecallHit[] = [];
     for (; scannedSessions < batchEnd; scannedSessions += 1) {
-      const sessionHits = await collectSessionHits(page.items[scannedSessions]!);
+      const candidate = page.items[scannedSessions];
+      if (candidate === undefined) continue;
+      const sessionHits = await collectSessionHits(candidate);
       batchHits.push(...sessionHits);
     }
     if (batchHits.length === 0) continue;
@@ -442,8 +444,7 @@ function findMatchAnchor(
 ): { at: number; length: number } | undefined {
   if (tokens.length === 0) return { at: -1, length: 0 };
   const occurrences: { pos: number; end: number; tokenIndex: number }[] = [];
-  for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
-    const token = tokens[tokenIndex]!;
+  for (const [tokenIndex, token] of tokens.entries()) {
     let from = 0;
     let count = 0;
     while (count < MAX_OCCURRENCES_PER_TOKEN) {
@@ -455,22 +456,27 @@ function findMatchAnchor(
     }
     if (count === 0) return undefined;
   }
+  const first = occurrences[0];
+  if (first === undefined) return undefined;
   if (tokens.length === 1) {
-    const first = occurrences[0]!;
     return { at: first.pos, length: first.end - first.pos };
   }
   occurrences.sort((a, b) => a.pos - b.pos || a.end - b.end);
   const maxSpan = RECALL_TEXT_MAX - 2;
-  let bestStart = occurrences[0]!.pos;
-  let bestEnd = occurrences[0]!.end;
+  const initial = occurrences[0] ?? first;
+  let bestStart = initial.pos;
+  let bestEnd = initial.end;
   let bestDistinct = 1;
   for (let left = 0; left < occurrences.length; left += 1) {
-    const start = occurrences[left]!.pos;
+    const leftOcc = occurrences[left];
+    if (leftOcc === undefined) continue;
+    const start = leftOcc.pos;
     const seen = new Set<number>();
-    let bestRightEnd = occurrences[left]!.end;
+    let bestRightEnd = leftOcc.end;
     let maxHere = 0;
     for (let right = left; right < occurrences.length; right += 1) {
-      const occ = occurrences[right]!;
+      const occ = occurrences[right];
+      if (occ === undefined) continue;
       if (occ.end - start > maxSpan) break;
       if (!seen.has(occ.tokenIndex)) {
         seen.add(occ.tokenIndex);

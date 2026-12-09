@@ -303,7 +303,7 @@ export class FrameIndex {
       }
 
       const controller = new AbortController();
-      let entry!: InflightExtend;
+      const entryRef: { current?: InflightExtend } = {};
       const promise = this.extendOnce(
         cacheKey,
         sessionId,
@@ -313,14 +313,25 @@ export class FrameIndex {
         mtime,
         controller.signal,
       ).finally(() => {
-        entry.settled = true;
-        if (this.state.inflightExtends.get(cacheKey) === entry) {
-          this.state.inflightExtends.delete(cacheKey);
+        const current = entryRef.current;
+        if (current !== undefined) {
+          current.settled = true;
+          if (this.state.inflightExtends.get(cacheKey) === current) {
+            this.state.inflightExtends.delete(cacheKey);
+          }
         }
       });
       // Prevent unhandled rejections if every active waiter aborts and leaves the shared promise.
       void promise.catch(() => undefined);
-      entry = { size, mtime, promise, controller, waiters: 1, settled: false };
+      const entry: InflightExtend = {
+        size,
+        mtime,
+        promise,
+        controller,
+        waiters: 1,
+        settled: false,
+      };
+      entryRef.current = entry;
       this.state.inflightExtends.set(cacheKey, entry);
       try {
         const result = await waitWithSignal(promise, signal);

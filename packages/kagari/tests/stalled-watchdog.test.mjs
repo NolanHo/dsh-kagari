@@ -149,7 +149,7 @@ test("registers with expected name and agents injection", () => {
 
 test("llm-wait never time-kills Native or AgentPort children and sends a 10m parent check-in", async (t) => {
   enableClock(t);
-  let liveSnap = {
+  const liveSnap = {
     turn: 1,
     turnStartedAt: NOW,
     phase: "llm-wait",

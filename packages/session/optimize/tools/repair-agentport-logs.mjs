@@ -67,8 +67,11 @@ for (const path of files) {
     // The backend writes one independently decodable Zstandard frame per record and
     // requires the first frame to hold exactly the header line; a single-frame stream
     // fails as "first frame is not exactly one header line".
-    const lines = [JSON.stringify(header), ...candidate.map((event) => JSON.stringify(event))];
-    const frames = lines.map((line) =>
+    const serializedLines = [
+      JSON.stringify(header),
+      ...candidate.map((event) => JSON.stringify(event)),
+    ];
+    const frames = serializedLines.map((line) =>
       zstdCompressSync(Buffer.from(line + "\n"), {
         params: { [zlibConstants.ZSTD_c_checksumFlag]: 1 },
       }),

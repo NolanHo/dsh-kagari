@@ -8,7 +8,7 @@
  * @module dsh-shellout/core/client
  */
 
-import { Duplex } from "node:stream";
+import type { Duplex } from "node:stream";
 
 import { openTransport, type TransportOptions } from "./transport.js";
 import {

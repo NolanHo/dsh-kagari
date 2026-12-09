@@ -67,7 +67,7 @@ export interface PlanPluginConfig {
 
 export interface PlanContext extends KagariContext {
   readonly planMode: PlanModeServiceLike;
-  on(event: string, listener: (...args: any[]) => unknown): Disposer;
+  on(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect(run: () => Disposer | void, label?: string): Disposer;
   inject(deps: readonly string[], callback: (ctx: PlanCommandContext) => unknown): Disposer | void;
 }

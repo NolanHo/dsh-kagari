@@ -196,17 +196,20 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     attach();
   }
 
-  const registerPrompt = (): Disposer =>
-    ctx.systemPrompt!.section({
-      name: "tool:jobs",
-      order:
-        typeof ctx.systemPrompt!.getSectionOrder === "function"
-          ? ctx.systemPrompt!.getSectionOrder("TOOL_JOBS")
-          : 1600,
-      text: "Track every background job id you start. You are notified in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-relevant job with `job_output` (pass `wait: true` or `match` only when you are genuinely blocked on it), and `job_kill` jobs that stopped mattering.",
-    });
-  if (typeof ctx.effect === "function") ctx.effect(registerPrompt, "kagari-jobs.section");
-  else registerPrompt();
+  const systemPrompt = ctx.systemPrompt;
+  if (systemPrompt !== undefined) {
+    const registerPrompt = (): Disposer =>
+      systemPrompt.section({
+        name: "tool:jobs",
+        order:
+          typeof systemPrompt.getSectionOrder === "function"
+            ? systemPrompt.getSectionOrder("TOOL_JOBS")
+            : 1600,
+        text: "Track every background job id you start. You are notified in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-relevant job with `job_output` (pass `wait: true` or `match` only when you are genuinely blocked on it), and `job_kill` jobs that stopped mattering.",
+      });
+    if (typeof ctx.effect === "function") ctx.effect(registerPrompt, "kagari-jobs.section");
+    else registerPrompt();
+  }
 
   settlement.attachListeners();
 

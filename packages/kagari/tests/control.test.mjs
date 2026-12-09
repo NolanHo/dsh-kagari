@@ -31,8 +31,8 @@ function harness(options = {}) {
       return () => handlers.delete(name);
     },
     subagents: {
-      async sendMessage(sender, id, content, options) {
-        sent = { sender, id, content, options };
+      async sendMessage(sender, id, content, sendOptions) {
+        sent = { sender, id, content, options: sendOptions };
         return "message-1";
       },
       ...(options.resolveName === undefined ? {} : { resolveName: options.resolveName }),

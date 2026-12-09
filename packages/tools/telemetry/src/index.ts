@@ -58,6 +58,14 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     help: false,
   };
 
+  const nextValue = (flag: string, index: number): string => {
+    const value = argv[index];
+    if (value === undefined) {
+      throw new Error(`Missing required value for ${flag}`);
+    }
+    return value;
+  };
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") {
@@ -66,16 +74,16 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       opts.json = true;
     } else if (arg === "--kagari-only") {
       opts.kagariOnly = true;
-    } else if (arg === "--dir" && argv[i + 1] !== undefined) {
-      opts.dir = resolve(argv[++i]!);
-    } else if (arg === "--days" && argv[i + 1] !== undefined) {
-      opts.days = Math.max(0, Number(argv[++i]!));
-    } else if (arg === "--limit" && argv[i + 1] !== undefined) {
-      opts.limit = Math.max(0, Math.floor(Number(argv[++i]!)));
-    } else if (arg === "--save" && argv[i + 1] !== undefined) {
-      opts.savePath = resolve(argv[++i]!);
-    } else if (arg === "--compare" && argv[i + 1] !== undefined) {
-      opts.comparePath = resolve(argv[++i]!);
+    } else if (arg === "--dir") {
+      opts.dir = resolve(nextValue(arg, ++i));
+    } else if (arg === "--days") {
+      opts.days = Math.max(0, Number(nextValue(arg, ++i)));
+    } else if (arg === "--limit") {
+      opts.limit = Math.max(0, Math.floor(Number(nextValue(arg, ++i))));
+    } else if (arg === "--save") {
+      opts.savePath = resolve(nextValue(arg, ++i));
+    } else if (arg === "--compare") {
+      opts.comparePath = resolve(nextValue(arg, ++i));
     }
   }
   return opts;
@@ -103,7 +111,13 @@ const HELP_TEXT = [
  * @returns exit code (0 on success).
  */
 export function runTelemetryCli(argv: readonly string[]): number {
-  const opts = parseCliArgs(argv);
+  let opts: CliOptions;
+  try {
+    opts = parseCliArgs(argv);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
   if (opts.help) {
     console.log(HELP_TEXT);
     return 0;

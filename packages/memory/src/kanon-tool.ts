@@ -6,7 +6,7 @@
  * - `kanon_search` searches L3 curated `knowledge/` docs + `memory/` synthesized docs + `worklog/` logs (Path-First)
  */
 
-import { KanonClient, type KanonSearchMode, type KanonSearchResponse } from "./kanon-client.ts";
+import type { KanonClient, KanonSearchMode, KanonSearchResponse } from "./kanon-client.ts";
 import { resolveKanonDocsRoot } from "./kanon-source.ts";
 
 export interface ToolRegistryLike {

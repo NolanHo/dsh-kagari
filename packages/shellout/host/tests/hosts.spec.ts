@@ -98,18 +98,18 @@ describe("ShelloutHosts local execution & registerTool option", () => {
 
   it("tracks connection liveness and omits host on wire for startLocal/runLocal", async () => {
     const calls: { method: string; payload: unknown }[] = [];
-    const hosts = new ShelloutHosts({
+    const service = new ShelloutHosts({
       hosts: {},
       autoAliases: false,
       config: resolveConfig({}),
     });
-    expect(hosts.isConnected()).toBe(false);
+    expect(service.isConnected()).toBe(false);
 
     let supConnected = true;
     let supClosed = 0;
     let killClosed = 0;
     let watchClosed = 0;
-    hosts.setServiceClient(
+    service.setServiceClient(
       {
         get connected() {
           return supConnected;
@@ -140,16 +140,16 @@ describe("ShelloutHosts local execution & registerTool option", () => {
         },
       } as never,
     );
-    expect(hosts.isConnected()).toBe(true);
+    expect(service.isConnected()).toBe(true);
 
     // Dropping the underlying runner socket must flip isConnected() to false
     // so callers fall back instead of routing through a dead control plane.
     supConnected = false;
-    expect(hosts.isConnected()).toBe(false);
+    expect(service.isConnected()).toBe(false);
     supConnected = true;
-    expect(hosts.isConnected()).toBe(true);
+    expect(service.isConnected()).toBe(true);
 
-    await hosts.startLocal(
+    await service.startLocal(
       { runId: "local-1", command: "bash -i", cwd: "/work", timeoutMs: 600_000, pty: true },
       { owner: "session-1", jobRef: "job-1" },
     );
@@ -158,7 +158,7 @@ describe("ShelloutHosts local execution & registerTool option", () => {
     expect((calls[0]!.payload as Record<string, unknown>).pty).toBe(true);
     expect((calls[0]!.payload as Record<string, unknown>).owner).toBe("session-1");
 
-    const written = await hosts.writeRun({
+    const written = await service.writeRun({
       runId: "local-1",
       dataBase64: Buffer.from("hi\n").toString("base64"),
     });
@@ -169,12 +169,12 @@ describe("ShelloutHosts local execution & registerTool option", () => {
     });
     expect(written).toBeUndefined();
 
-    hosts.close();
-    expect(hosts.isConnected()).toBe(false);
+    service.close();
+    expect(service.isConnected()).toBe(false);
     expect(supClosed).toBe(1);
     expect(killClosed).toBe(1);
     expect(watchClosed).toBe(1);
-    await expect(hosts.listRuns()).resolves.toEqual([]);
+    await expect(service.listRuns()).resolves.toEqual([]);
   });
 
   it("forwards request.env in runOn and startOn", async () => {

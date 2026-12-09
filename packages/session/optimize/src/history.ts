@@ -39,6 +39,7 @@ import {
 } from "./window.ts";
 
 const CORDIS_ORIGINAL = Symbol.for("cordis.original");
+const MAX_UNWRAP_DEPTH = 8;
 
 /** When a fast opening attaches the Agent behind the Session. */
 export type Activation = "eager" | "on-prompt";
@@ -1041,10 +1042,17 @@ function ordinarySessionId(
 
 function unwrapTarget<T extends object>(value: T): T {
   let current: unknown = value;
-  for (let depth = 0; depth < 8; depth += 1) {
+  for (let depth = 0; depth < MAX_UNWRAP_DEPTH; depth += 1) {
     if (typeof current !== "object" || current === null) break;
     const inner = (current as Record<symbol, unknown>)[CORDIS_ORIGINAL];
-    if (inner === undefined || inner === current) break;
+    if (
+      inner === undefined ||
+      inner === null ||
+      inner === current ||
+      (typeof inner !== "object" && typeof inner !== "function")
+    ) {
+      break;
+    }
     current = inner;
   }
   return current as T;

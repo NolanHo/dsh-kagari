@@ -88,7 +88,7 @@ export interface CodeStructureContext {
   readonly workingDirectory?: {
     ensure(agent: AgentLike, signal?: AbortSignal): Promise<string>;
   };
-  on?(event: string, listener: (...args: any[]) => unknown): Disposer;
+  on?(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect?(run: () => Disposer | void, label?: string): Disposer;
   readonly [key: string]: unknown;
 }

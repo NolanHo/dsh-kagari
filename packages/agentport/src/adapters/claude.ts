@@ -2,9 +2,9 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { SubprocessHandle } from "@deepseek-ai/dsh-subprocess";
 import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
 import { randomUUID } from "node:crypto";
-import { access, constants, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import {
   query,
   type Options,
@@ -15,6 +15,7 @@ import {
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { resolvePromptParts, stagedAttachmentPath } from "../attachments.ts";
 import { claudeSpawnSpec, ManagedClaudeCodeProcess } from "../claude-process.ts";
+import { executableExists, isObject, readString } from "./shared.ts";
 import type {
   ExternalAdapter,
   ResolvedPromptPart,
@@ -397,33 +398,4 @@ function toolResultText(value: unknown): string {
 function numberField(value: JsonObject, key: string): number {
   const field = value[key];
   return typeof field === "number" && Number.isFinite(field) ? field : 0;
-}
-
-function readString(value: unknown, key: string): string | undefined {
-  if (!isObject(value)) return undefined;
-  const field = value[key];
-  return typeof field === "string" ? field : undefined;
-}
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-async function executableExists(command: string): Promise<boolean> {
-  if (command.includes("/") || command.includes("\\")) return await canExecute(command);
-  const path = process.env.PATH ?? "";
-  for (const entry of path.split(delimiter)) {
-    if (entry === "") continue;
-    if (await canExecute(join(entry, command))) return true;
-  }
-  return false;
-}
-
-async function canExecute(path: string): Promise<boolean> {
-  try {
-    await access(isAbsolute(path) ? path : join(process.cwd(), path), constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
 }

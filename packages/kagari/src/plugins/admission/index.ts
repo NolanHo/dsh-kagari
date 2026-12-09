@@ -366,7 +366,11 @@ async function hold(
   const tmux = args.tmux === true;
   const requestedWorkdir =
     typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : undefined;
-  const sessionCwd = await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
+  const workingDirectory = ctx.workingDirectory;
+  if (workingDirectory === undefined) {
+    throw new Error("kagari-admission: workingDirectory service is unavailable");
+  }
+  const sessionCwd = await workingDirectory.ensure(exec.agent, exec.signal);
   const useShellout = host !== undefined || tmux;
 
   const shelloutRun = useShellout
@@ -576,8 +580,10 @@ function promotedText(value: { readonly jobId: string; readonly output?: string 
 }
 
 export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): void {
-  const customRules = Array.isArray(config.rules) && config.rules.length > 0;
-  const rules = customRules ? config.rules! : DEFAULT_RULES;
+  const configuredRules =
+    Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : undefined;
+  const customRules = configuredRules !== undefined;
+  const rules = configuredRules ?? DEFAULT_RULES;
   const ttlMs =
     typeof config.heldTtlMs === "number" && config.heldTtlMs > 0
       ? config.heldTtlMs

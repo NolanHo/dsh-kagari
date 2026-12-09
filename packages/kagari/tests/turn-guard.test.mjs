@@ -370,13 +370,13 @@ test("turn-guard ignores unexecuted held admission jobs (native held flag and fa
   const listeners = new Map();
   const steered = [];
   const now = Date.now();
-  const parent = {
+  const heldParent = {
     id: "parent-held",
     steer(message) {
       steered.push(message);
     },
   };
-  let jobs = [
+  const jobs = [
     {
       id: "job-native-held",
       kind: "bash",
@@ -390,7 +390,7 @@ test("turn-guard ignores unexecuted held admission jobs (native held flag and fa
   const jobsService = { list: () => jobs };
   markHeldJob(jobsService, "job-fallback-held");
   const ctx = {
-    agents: { get: (id) => (id === parent.id ? parent : undefined) },
+    agents: { get: (id) => (id === heldParent.id ? heldParent : undefined) },
     subagents: { listChildren: async () => [] },
     get: (service) => (service === "jobs" ? jobsService : undefined),
     on(event, fn) {
@@ -403,12 +403,12 @@ test("turn-guard ignores unexecuted held admission jobs (native held flag and fa
     },
   };
   apply(ctx, { graceMs: 0 });
-  await listeners.get("agent/turn-stopping")({ agent: parent, turn: 1 });
+  await listeners.get("agent/turn-stopping")({ agent: heldParent, turn: 1 });
   assert.equal(steered.length, 0, "unexecuted held jobs must not hold the turn open");
 
   // Once released (clearHeldJob), turn-guard guards it like any other live job.
   clearHeldJob(jobsService, "job-fallback-held");
-  await listeners.get("agent/turn-stopping")({ agent: parent, turn: 2 });
+  await listeners.get("agent/turn-stopping")({ agent: heldParent, turn: 2 });
   assert.equal(steered.length, 1, "a released job is guarded normally");
   assert.match(steered[0].content[0].text, /job-fallback-held/);
 });

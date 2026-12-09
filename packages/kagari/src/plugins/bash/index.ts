@@ -394,10 +394,11 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
     },
     async execute(args, exec) {
       validateSource(args);
+      const workingDirectory = ctx.workingDirectory;
       const sessionCwd =
-        exec.agent === undefined
+        exec.agent === undefined || workingDirectory === undefined
           ? undefined
-          : await ctx.workingDirectory!.ensure(exec.agent, exec.signal);
+          : await workingDirectory.ensure(exec.agent, exec.signal);
 
       const hasHost = typeof args.host === "string" && args.host !== "";
       if (hasHost || args.tmux === true) {

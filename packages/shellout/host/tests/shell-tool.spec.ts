@@ -55,16 +55,21 @@ async function startRunner(root: string): Promise<ChildProcess> {
   const deadline = Date.now() + 20_000;
   while (!existsSync(socket)) {
     if (Date.now() > deadline) throw new Error("the runner did not start");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await new Promise((done) => setTimeout(done, 100));
   }
   return child;
 }
+
+type TestCordisContext = Parameters<typeof mountPlugin>[0] & {
+  provide(name: string, value: unknown): void;
+  dispose?(): void;
+};
 
 async function harness() {
   const cordis = await import(
     pathToFileURL(join(repo, "node_modules/@deepseek-ai/cordis/index.js")).href
   ).catch(async () => await import("@deepseek-ai/cordis"));
-  const { Context } = cordis as { Context: new () => any };
+  const { Context } = cordis as { Context: new () => TestCordisContext };
   const ctx = new Context();
   const captured: CapturedTool[] = [];
   ctx.provide("tools", toolsStub(captured));

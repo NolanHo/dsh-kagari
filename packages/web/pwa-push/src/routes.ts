@@ -61,7 +61,16 @@ function isBlockedIpv4Octets(a: number, b: number, _c: number, _d: number): bool
   return false;
 }
 
-function parseIpv6Groups(address: string): number[] | undefined {
+function parseIpv4Octets(address: string): [number, number, number, number] | undefined {
+  if (!isIPv4(address)) return undefined;
+  const [a, b, c, d] = address.split(".").map((n) => Number.parseInt(n, 10));
+  if (a === undefined || b === undefined || c === undefined || d === undefined) return undefined;
+  return [a, b, c, d];
+}
+
+function parseIpv6Groups(
+  address: string,
+): [number, number, number, number, number, number, number, number] | undefined {
   if (address.includes("%")) return undefined;
   const lower = address.toLowerCase();
   const doubleColonParts = lower.split("::");
@@ -71,12 +80,13 @@ function parseIpv6Groups(address: string): number[] | undefined {
     if (side === "") return [];
     const tokens = side.split(":");
     const groups: number[] = [];
-    for (let i = 0; i < tokens.length; i += 1) {
-      const token = tokens[i]!;
+    for (const [i, token] of tokens.entries()) {
       if (token.includes(".")) {
-        if (i !== tokens.length - 1 || !isIPv4(token)) return undefined;
-        const octets = token.split(".").map((n) => Number.parseInt(n, 10));
-        groups.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+        if (i !== tokens.length - 1) return undefined;
+        const octets = parseIpv4Octets(token);
+        if (octets === undefined) return undefined;
+        const [o0, o1, o2, o3] = octets;
+        groups.push((o0 << 8) | o1, (o2 << 8) | o3);
       } else {
         if (!/^[0-9a-f]{1,4}$/.test(token)) return undefined;
         groups.push(Number.parseInt(token, 16));
@@ -85,53 +95,54 @@ function parseIpv6Groups(address: string): number[] | undefined {
     return groups;
   };
 
-  if (doubleColonParts.length === 1) {
-    const groups = parseSide(doubleColonParts[0]!);
-    return groups !== undefined && groups.length === 8 ? groups : undefined;
+  let raw: number[] | undefined;
+  const [leftRaw = "", rightRaw] = doubleColonParts;
+  if (rightRaw === undefined) {
+    raw = parseSide(leftRaw);
+  } else {
+    const left = parseSide(leftRaw);
+    const right = parseSide(rightRaw);
+    if (left === undefined || right === undefined) return undefined;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return undefined;
+    raw = [...left, ...Array.from({ length: missing }, () => 0), ...right];
   }
-  const left = parseSide(doubleColonParts[0]!);
-  const right = parseSide(doubleColonParts[1]!);
-  if (left === undefined || right === undefined) return undefined;
-  const missing = 8 - (left.length + right.length);
-  if (missing < 1) return undefined;
-  return [...left, ...Array.from({ length: missing }, () => 0), ...right];
+  if (raw === undefined || raw.length !== 8) return undefined;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = raw;
+  if (
+    g0 === undefined ||
+    g1 === undefined ||
+    g2 === undefined ||
+    g3 === undefined ||
+    g4 === undefined ||
+    g5 === undefined ||
+    g6 === undefined ||
+    g7 === undefined
+  ) {
+    return undefined;
+  }
+  return [g0, g1, g2, g3, g4, g5, g6, g7];
 }
 
 function isBlockedIpv6(address: string): boolean {
   const groups = parseIpv6Groups(address);
   if (groups === undefined) return true;
-  const g0 = groups[0]!;
-  const g1 = groups[1]!;
-  const allZeroPrefix6 = groups.slice(0, 6).every((g) => g === 0);
-  const allZeroPrefix5 = groups.slice(0, 5).every((g) => g === 0);
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+  const allZeroPrefix6 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
+  const allZeroPrefix5 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
   // :: (unspecified) and ::1 (loopback)
-  if (allZeroPrefix6 && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true;
+  if (allZeroPrefix6 && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
   // ::ffff:0:0/96 IPv4-mapped
-  if (allZeroPrefix5 && groups[5] === 0xffff) {
-    return isBlockedIpv4Octets(
-      groups[6]! >> 8,
-      groups[6]! & 0xff,
-      groups[7]! >> 8,
-      groups[7]! & 0xff,
-    );
+  if (allZeroPrefix5 && g5 === 0xffff) {
+    return isBlockedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
   }
   // ::/96 deprecated IPv4-compatible
   if (allZeroPrefix6) {
-    return isBlockedIpv4Octets(
-      groups[6]! >> 8,
-      groups[6]! & 0xff,
-      groups[7]! >> 8,
-      groups[7]! & 0xff,
-    );
+    return isBlockedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
   }
   // 64:ff9b::/96 NAT64 well-known prefix
-  if (g0 === 0x0064 && g1 === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
-    return isBlockedIpv4Octets(
-      groups[6]! >> 8,
-      groups[6]! & 0xff,
-      groups[7]! >> 8,
-      groups[7]! & 0xff,
-    );
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isBlockedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
   }
   if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
   if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
@@ -156,9 +167,10 @@ function isDisallowedEndpointHost(rawHostname: string): boolean {
   ) {
     return true;
   }
-  if (isIPv4(host)) {
-    const [a, b, c, d] = host.split(".").map((n) => Number.parseInt(n, 10));
-    return isBlockedIpv4Octets(a!, b!, c!, d!);
+  const ipv4Octets = parseIpv4Octets(host);
+  if (ipv4Octets !== undefined) {
+    const [a, b, c, d] = ipv4Octets;
+    return isBlockedIpv4Octets(a, b, c, d);
   }
   if (isIPv6(host)) {
     return isBlockedIpv6(host);

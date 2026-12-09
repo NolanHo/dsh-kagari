@@ -697,9 +697,9 @@ async function within<T>(promise: Promise<T>, what: string, budgetMs = 2_000): P
 async function waitFor(condition: () => boolean, description: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     if (condition()) return;
-    const delay = Promise.withResolvers<void>();
-    setTimeout(delay.resolve, 5);
-    await delay.promise;
+    const tick = Promise.withResolvers<void>();
+    setTimeout(tick.resolve, 5);
+    await tick.promise;
   }
   throw new Error(`timed out waiting for ${description}`);
 }

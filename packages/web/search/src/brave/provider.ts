@@ -72,18 +72,22 @@ export interface BraveSearchProviderOptions {
  */
 export function mapBraveResult(result: BraveSearchResult): WebSearchSource | undefined {
   const title = result.title;
-  if (title == null || title.length === 0) return undefined;
+  if (title === null || title === undefined || title.length === 0) return undefined;
   const url = result.url;
-  if (url == null || url.length === 0) return undefined;
+  if (url === null || url === undefined || url.length === 0) return undefined;
   return {
     url,
     title,
-    ...(result.description != null && result.description.length > 0
+    ...(result.description !== null &&
+    result.description !== undefined &&
+    result.description.length > 0
       ? { snippet: result.description }
       : {}),
     // `age` is a relative label ("2 days ago"), not a portable timestamp; only
     // `published_time` (an ISO-8601 timestamp when present) maps to `publishedAt`.
-    ...(result.published_time != null && result.published_time.length > 0
+    ...(result.published_time !== null &&
+    result.published_time !== undefined &&
+    result.published_time.length > 0
       ? { publishedAt: result.published_time }
       : {}),
   };

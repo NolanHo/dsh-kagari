@@ -81,7 +81,7 @@ interface RowFilter {
 
 /** Keeps the SQLite search backend and narrows the public listing surface. */
 export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
-  static Config = Config;
+  static override Config = Config;
 
   private readonly rowFilter: RowFilter;
   /** Single-flight gates for concurrent cold `observeSession` decodes. */

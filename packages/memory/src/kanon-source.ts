@@ -213,7 +213,7 @@ function sanitizeDocType(value: string): string {
   let out = "";
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
-    out += code <= 0x1f || code === 0x7f ? " " : value[index]!;
+    out += code <= 0x1f || code === 0x7f ? " " : value.charAt(index);
   }
   return out.replace(/\s+/g, " ").trim();
 }

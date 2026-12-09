@@ -15,6 +15,8 @@
  * message while the no-channel path keeps working.
  */
 
+import { errorMessage } from "../shared.ts";
+
 type Disposer = () => void;
 
 export interface ToolExecLike {
@@ -255,17 +257,13 @@ function mergeResults(
   };
 }
 
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) return error.message;
-  return String(error);
-}
-
 function abortErrorFrom(
   signal: AbortSignal,
   failures: readonly { readonly error: unknown }[],
 ): unknown {
   if (signal.reason !== undefined) return signal.reason;
-  if (failures.length > 0) return failures[0]!.error;
+  const firstFailure = failures[0];
+  if (firstFailure !== undefined) return firstFailure.error;
   return new DOMException("The operation was aborted.", "AbortError");
 }
 
@@ -291,7 +289,10 @@ async function runSearches(
   }
 
   if (requests.length === 1) {
-    return performSearch(ctx, requests[0]!, maxResults, llmProvider, signal);
+    const singleRequest = requests[0];
+    if (singleRequest !== undefined) {
+      return performSearch(ctx, singleRequest, maxResults, llmProvider, signal);
+    }
   }
 
   // Forward only the caller's signal so one failing channel/query never cancels
@@ -304,8 +305,7 @@ async function runSearches(
   const succeededResults: WebSearchResult[] = [];
   const failures: { readonly label: string; readonly error: unknown }[] = [];
 
-  for (let index = 0; index < settled.length; index += 1) {
-    const outcome = settled[index]!;
+  for (const [index, outcome] of settled.entries()) {
     const label = labels[index] ?? "";
     if (outcome.status === "fulfilled") {
       succeededLabels.push(label);

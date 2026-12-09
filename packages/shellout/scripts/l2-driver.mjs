@@ -545,7 +545,10 @@ async function streamScenario({ socket, hostRoot, stubSsh, log }) {
       30_000,
     );
     expect(read.text.trimEnd() === blocking.stdout, "supRun and supRead disagree on stdout");
-    expect(read.last.text != null, "supRead did not return rendered text");
+    expect(
+      read.last.text !== null && read.last.text !== undefined,
+      "supRead did not return rendered text",
+    );
     expect(read.last.text === blocking.stdout, "rendered supRead text disagrees with supRun");
     expect(blocking.stderr === "err", `supRun stderr was ${JSON.stringify(blocking.stderr)}`);
     console.log(
