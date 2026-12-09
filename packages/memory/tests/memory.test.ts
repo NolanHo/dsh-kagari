@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   apply,
   createKanonMemorySource,
+  inject,
   KanonClient,
   registerKanonSearchTool,
   validateKanonWritePath,
@@ -526,6 +527,7 @@ describe("createKanonMemorySource & kanon_search tool", () => {
   });
 
   it("mounts into Cordis ctx reactively via ctx.inject for optional mnemonMemory", () => {
+    expect(inject).toEqual(["tools"]);
     const installed: unknown[] = [];
     const registered: string[] = [];
     let deferredCallback: ((scope: unknown) => void) | undefined;

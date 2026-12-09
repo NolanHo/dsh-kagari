@@ -59,7 +59,7 @@ packages/
   - `test` 运行每个包的 test；
   - `build` 运行每个包的 build；
   - `typecheck` 运行每个包的 typecheck。
-- `tools/` 拥有仓库 gate：`check-surface.mjs` 对比 host surface 与 `tools/dsh-surface.json`；`check-versions.mjs` 检查 DSH 版本与范围；`check-docs.mjs` 检查链接和包索引；`check-deps.mjs` 检查 runtime import；`check-locale.mjs` 检查双语字典；`check-assembly.mjs` 检查 bundle/preset row 不变量。`pnpm run check:repo` 运行全部六个。
+- `tools/` 拥有仓库 gate 与离线验证脚本：`check-surface.mjs` 对比 host surface 与 `tools/dsh-surface.json`；`check-tool-surface.mjs` 对比模型可见工具面快照；`check-versions.mjs` 检查 DSH 版本与范围；`check-docs.mjs` 检查链接和包索引；`check-deps.mjs` 检查 runtime import；`check-locale.mjs` 检查双语字典；`check-assembly.mjs` 检查 bundle/preset row 不变量；`check-hygiene.mjs` 检查仓库卫生。`pnpm run check:repo` 并发运行全部八个 gate。此外，`tools/runtime-smoke.mjs` 在隔离临时目录中启动无密钥真实 DSH 运行时做端到端冒烟（缺少 sibling `deepseek-harness` 时自动跳过并返回 0），`tools/render-prompts.mjs` 组装 `kagari` 与 `kagari-ptc` 全五层（`L0`/`L1`/`L2`/`sidecar:inspector`/`sidecar:infra`）系统提示词并校验 KV-Cache 与隔离不变量（支持 `--check` 与 `--out <dir>`）。
 - 根 `README.md` 是仓库索引；kagari bundle README 在 `packages/kagari/README.md`。
 - 所有 TypeScript 包构建到被忽略的 `lib/`；不提交生成物。profile link 只有在 `pnpm build` 后才可用。
 - `docs/repo-layout.md` 是这份布局规范。
