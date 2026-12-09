@@ -236,10 +236,16 @@ function parseVerdictJson(raw: string): ReviewVerdict | undefined {
 /** Strip a surrounding or trailing markdown code fence (e.g. ```json ... ```). */
 function stripCodeFences(text: string): string {
   const trimmed = text.trim();
-  const wholeFence = /^```[a-zA-Z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```\s*$/u.exec(trimmed);
-  if (wholeFence !== null) return (wholeFence[1] ?? "").trim();
-  const trailingFence = /```[a-zA-Z0-9_-]*\s*\r?\n([\s\S]*?)\r?\n```\s*$/u.exec(trimmed);
-  if (trailingFence !== null) return (trailingFence[1] ?? "").trim();
+  let lastTrailingFence: string | undefined;
+  for (const match of trimmed.matchAll(
+    /```[a-zA-Z0-9_-]*[ \t]*\r?\n((?:(?!```)[\s\S])*?)\r?\n```(?=[ \t]*(?:\r?\n|$))/gu,
+  )) {
+    const endIdx = (match.index ?? 0) + match[0].length;
+    if (endIdx === trimmed.length) {
+      lastTrailingFence = (match[1] ?? "").trim();
+    }
+  }
+  if (lastTrailingFence !== undefined) return lastTrailingFence;
   const inlineFence = /^`+([^`]+)`+$/u.exec(trimmed);
   if (inlineFence !== null) return (inlineFence[1] ?? "").trim();
   return trimmed;

@@ -30,7 +30,8 @@ import type {
   ToolResultLike,
 } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
-import { forgetRun, hasAnyRun, rememberRun, runOf } from "../lib/pty-runs.ts";
+import { forgetRun, hasRunForOwner, rememberRun, runOf } from "../lib/pty-runs.ts";
+import { resolvePromptTier } from "../lib/tier.ts";
 import { isToolActivated } from "../lib/tool-gate-state.ts";
 
 export const name = "kagari-interactive";
@@ -209,6 +210,23 @@ interface InteractiveToolRegistrarLike {
   ): unknown;
 }
 
+/** Abort-aware `.unref()`'d sleep that always cleans up both timer and abort listener. */
+function abortableSleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Control-only input (e.g. Ctrl-C `\u0003`, Ctrl-D `\u0004`) should not get `\n` appended. */
 function isControlOnly(text: string): boolean {
   if (text.length === 0) return false;
@@ -362,7 +380,11 @@ async function spawnOnRun(
           if (registeredJobId !== undefined) forgetRun(registeredJobId, ctx.jobs);
           runCache.delete(`${runId}:stdout`);
           runCache.delete(`${runId}:stderr`);
-          void hosts.killRun(runId);
+          try {
+            void Promise.resolve(hosts.killRun(runId)).catch(() => undefined);
+          } catch {
+            // Best-effort kill during cancellation.
+          }
         },
         done: waitForRun(runCache, hosts, runId, watchAbort.signal).finally(() => {
           if (registeredJobId !== undefined) forgetRun(registeredJobId, ctx.jobs);
@@ -371,7 +393,7 @@ async function spawnOnRun(
     },
   });
   registeredJobId ??= jobId;
-  rememberRun(jobId, runId, host, ctx.jobs);
+  rememberRun(jobId, runId, host, ctx.jobs, exec.agent.id);
   ownedJobIds.set(jobId, runId);
   return { jobId, cwd, label, pty: true, ...(host === undefined ? {} : { host }) };
 }
@@ -465,7 +487,7 @@ async function waitForRun(
             detail: errorMessage(error),
           };
         }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(30_000, 1_000 * failures)));
+        await abortableSleep(Math.min(30_000, 1_000 * failures), signal);
         continue;
       }
       if (settled.size !== 2) continue;
@@ -496,13 +518,16 @@ async function waitForRun(
         detail: row === undefined ? "run is gone" : `exit code: ${String(row.exitCode)}`,
       };
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    await abortableSleep(250, signal);
   }
 }
 
 export function apply(ctx: KagariContext): void {
-  /** jobId -> live handle for local pipe-fallback interactive jobs in this plugin instance. */
-  const handles = new Map<string, SubprocessHandleLike>();
+  /** jobId -> live handle + owner for local pipe-fallback interactive jobs in this plugin instance. */
+  const handles = new Map<
+    string,
+    { readonly handle: SubprocessHandleLike; readonly owner: string }
+  >();
   /** runId:stream -> bounded decoded text + byte offset for this plugin instance. */
   const runCache = new Map<string, RunStreamCacheEntry>();
   /** jobId -> runId owned by this plugin instance, for teardown cleanup. */
@@ -558,7 +583,7 @@ export function apply(ctx: KagariContext): void {
 
   ctx.effect?.(
     () => () => {
-      for (const handle of handles.values()) {
+      for (const { handle } of handles.values()) {
         try {
           handle.terminate();
         } catch {
@@ -748,7 +773,9 @@ export function apply(ctx: KagariContext): void {
               },
             });
             started = { handle };
-            if (handle.stdin !== undefined) handles.set(job.id, handle);
+            if (handle.stdin !== undefined) {
+              handles.set(job.id, { handle, owner: execWithAgent.agent.id });
+            }
             return {
               cancel: () => handle.terminate(),
               done: handle.done!.then((outcome) => ({
@@ -826,15 +853,17 @@ export function apply(ctx: KagariContext): void {
       async execute(args, exec) {
         const jobId = typeof args.job_id === "string" ? args.job_id : "";
         if (jobId === "") throw new Error('job_input: "job_id" must be a non-empty string');
-        const handle = handles.get(jobId);
+        if (exec.agent === undefined) throw new Error("job_input requires a calling agent");
+        if (typeof ctx.jobs?.get === "function") {
+          // Enforce owner fence unconditionally before branching to local pipe or PTY runs.
+          ctx.jobs.get(jobId, exec.agent.id);
+        }
+        const entry = handles.get(jobId);
+        const handle = entry?.handle;
         if (handle === undefined || handle.stdin === undefined) {
           const hosts = ctx.get?.("shelloutHosts") as ShelloutHostsServiceLike | undefined;
           const runRecord = runOf(jobId, ctx.jobs);
           if (hosts !== undefined && runRecord !== undefined) {
-            if (typeof ctx.jobs?.get === "function" && exec.agent?.id !== undefined) {
-              // Enforce owner fence before writing into a shellout PTY run.
-              ctx.jobs.get(jobId, exec.agent.id);
-            }
             const text = typeof args.text === "string" ? args.text : "";
             const suppressNewline = args.raw === true || isControlOnly(text);
             const withEnter =
@@ -863,11 +892,24 @@ export function apply(ctx: KagariContext): void {
       },
     },
     {
-      // Auto-activate once this agent spawns an interactive job or a surviving PTY run exists.
-      when: ({ agent }) =>
-        (agent !== undefined && interactiveAgents.has(agent.id)) ||
-        handles.size > 0 ||
-        hasAnyRun(ctx.jobs),
+      // Auto-activate per agent once this agent owns an interactive handle or live PTY run,
+      // mirroring parent L0 onto `sidecar:inspector` to preserve forked KV-Cache prefixes.
+      when: ({ agent }) => {
+        if (agent === undefined) return false;
+        const ownsInteractive = (agentId: string): boolean => {
+          if (interactiveAgents.has(agentId)) return true;
+          for (const entry of handles.values()) {
+            if (entry.owner === agentId) return true;
+          }
+          return hasRunForOwner(agentId, ctx.jobs);
+        };
+        if (ownsInteractive(agent.id)) return true;
+        if (resolvePromptTier({ agent }) === "sidecar:inspector") {
+          const parentId = agent.session?.header?.parentSession;
+          return typeof parentId === "string" && parentId !== "" && ownsInteractive(parentId);
+        }
+        return false;
+      },
     },
   );
 }

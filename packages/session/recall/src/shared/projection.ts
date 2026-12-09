@@ -581,6 +581,7 @@ export function createIncrementalRecallProjector(
       if (entries.length === prefixLen) {
         cachedTotalLen = prefixLen;
         cachedLastEntry = lastPrefixEntry;
+        cachedLive = cloneLiveAttempts(base.liveAttempts);
         cachedResult = materializeTurns(base, base.liveAttempts, options);
         return cachedResult;
       }

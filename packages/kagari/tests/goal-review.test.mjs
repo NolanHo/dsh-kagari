@@ -414,4 +414,50 @@ test("parseReview accepts fenced JSON verdicts (single-line, pretty-printed, and
     },
   });
   assert.equal((await fencedAllow.handler(fencedAllow.exec, fencedAllow.next)).kind, "accept");
+
+  // Earlier quoted fenced snippet must not swallow a trailing multi-line ```json verdict.
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: [
+            "Checked test output:",
+            "```bash",
+            "pnpm test",
+            "```",
+            "Final verdict:",
+            "```json",
+            "{",
+            '  "allow": true,',
+            '  "reason": "earlier snippet ignored"',
+            "}",
+            "```",
+          ].join("\n"),
+        },
+      ],
+    }),
+    { allow: true, reason: "earlier snippet ignored" },
+  );
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: [
+            "```diff",
+            "+const ok = true;",
+            "```",
+            "```json",
+            "{",
+            '  "allow": false,',
+            '  "reason": "starts with another fence"',
+            "}",
+            "```",
+          ].join("\n"),
+        },
+      ],
+    }),
+    { allow: false, reason: "starts with another fence" },
+  );
 });

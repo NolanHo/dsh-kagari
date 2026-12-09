@@ -371,7 +371,11 @@ export function judgeShellStatements(
     }
 
     if (stmt.pipedFromPrev && (cmd === "sh" || cmd === "bash" || cmd === "zsh")) {
-      const prev = statements[i - 1];
+      let prevIdx = i - 1;
+      while (prevIdx >= 0 && statements[prevIdx]?.raw === stmt.raw) {
+        prevIdx -= 1;
+      }
+      const prev = prevIdx >= 0 ? statements[prevIdx] : undefined;
       const prevCmd = prev?.command.split("/").pop() ?? "";
       if (prevCmd === "curl" || prevCmd === "wget") {
         return {

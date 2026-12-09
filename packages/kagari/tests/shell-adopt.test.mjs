@@ -224,29 +224,76 @@ test("a controller that cannot list runs does not break the step", async () => {
   assert.equal(registry.started.length, 0);
 });
 
-test("only live adopted runs are addressable from job_input; already-finished runs do not stay registered", async () => {
+test("only live PTY adopted runs are addressable from job_input and are forgotten on settle or cancel", async () => {
+  const { runOf } = await import("../lib/plugins/lib/pty-runs.js");
   const registry = jobs();
-  const service = hosts({
-    rows: [
-      row({ id: "run-done-1", state: "exited", exitCode: 0 }),
-      row({ id: "run-pty-live", state: "running" }),
-    ],
-    reads: {
-      "run-done-1": {
-        stdout: [{ settled: true, exitCode: 0 }],
-        stderr: [{ settled: true, exitCode: 0 }],
-      },
-      "run-pty-live": {
-        stdout: [{ settled: true, exitCode: 0 }],
-        stderr: [{ settled: true, exitCode: 0 }],
-      },
+  let releasePtyRead;
+  let killRejectedCalls = 0;
+  const service = {
+    async listRuns() {
+      return [
+        row({ id: "run-done-1", state: "exited", exitCode: 0, pty: true }),
+        row({ id: "run-non-pty-live", state: "running", carrier: "sup" }),
+        row({ id: "run-pty-live", state: "running", pty: true }),
+        row({ id: "run-pty-cancel", state: "running", carrier: "pty" }),
+      ];
     },
-  });
+    async readRun(req) {
+      if (req.runId === "run-done-1") {
+        return { nextOffset: 0, dataBase64: "", settled: true, exitCode: 0 };
+      }
+      if (req.runId === "run-pty-live" || req.runId === "run-pty-cancel") {
+        await new Promise((resolve) => {
+          if (req.runId === "run-pty-live" && releasePtyRead === undefined) {
+            releasePtyRead = resolve;
+          } else if (req.runId === "run-pty-live") {
+            const prev = releasePtyRead;
+            releasePtyRead = () => {
+              prev();
+              resolve();
+            };
+          }
+        });
+      }
+      return { nextOffset: 0, dataBase64: "", settled: true, exitCode: 0 };
+    },
+    async claimRun() {
+      return true;
+    },
+    async killRun() {
+      killRejectedCalls += 1;
+      throw new Error("runner unreachable");
+    },
+  };
   const h = harness({ service, registry });
   await h.step({ id: "agent-1" });
-  const { runOf } = await import("../lib/plugins/lib/pty-runs.js");
+
+  // job-1: finished PTY run -> not registered
   assert.equal(runOf("job-1", registry), undefined);
-  assert.deepEqual(runOf("job-2", registry), { runId: "run-pty-live", host: "mint" });
+  // job-2: live non-PTY run -> not registered
+  assert.equal(runOf("job-2", registry), undefined);
+  // job-3: live PTY run (pty: true) -> registered with owner while running
+  assert.deepEqual(runOf("job-3", registry), {
+    runId: "run-pty-live",
+    host: "mint",
+    owner: "agent-1",
+  });
+  // job-4: live PTY run (carrier: "pty") -> registered with owner while running
+  assert.deepEqual(runOf("job-4", registry), {
+    runId: "run-pty-cancel",
+    host: "mint",
+    owner: "agent-1",
+  });
+
+  // Settling forgets the PTY run binding.
+  releasePtyRead();
+  await registry.started[2].hooks.done;
+  assert.equal(runOf("job-3", registry), undefined);
+
+  // Cancelling forgets the PTY run binding and swallows rejected killRun.
+  registry.started[3].hooks.cancel();
+  assert.equal(runOf("job-4", registry), undefined);
+  assert.equal(killRejectedCalls, 1);
 });
 
 test("adopted live run polls stdout and stderr concurrently", async () => {

@@ -184,4 +184,32 @@ describe("age sweep", () => {
     expect(store.size()).toBe(0);
     expect(receipts(domain)).toHaveLength(0);
   });
+
+  it("evicts old read items before newer unread items under maxPerKind and maxTotal", async () => {
+    // 1. maxPerKind: marking an old item read must not shield it over a newer unread item.
+    const perKind = await open({ maxPerKind: 2, maxAgeDays: 0 });
+    const k1 = await perKind.store.ingest({ kind: "note", source: "s", title: "old-read" });
+    await perKind.store.ingest({ kind: "note", source: "s", title: "mid-unread" });
+    await perKind.store.mark([k1.item.id], "read");
+    await perKind.store.ingest({ kind: "note", source: "s", title: "new-unread" });
+    expect(perKind.store.list().map((item) => item.title)).toEqual(["new-unread", "mid-unread"]);
+
+    // Even a newer read item is evicted before an older unread item.
+    const k4 = await perKind.store.ingest({ kind: "note", source: "s", title: "newest-read" });
+    // Now mid-unread was evicted because all 3 were unread when k4 landed; mark k4 read then ingest k5.
+    await perKind.store.mark([k4.item.id], "read");
+    await perKind.store.ingest({ kind: "note", source: "s", title: "after-read" });
+    expect(perKind.store.list().map((item) => item.title)).toEqual(["after-read", "new-unread"]);
+
+    // 2. maxTotal across kinds: marking an old item read evicts that old read item, not newer unread items.
+    const total = await open({ maxPerKind: 0, maxAgeDays: 0, maxTotal: 2 });
+    const t1 = await total.store.ingest({ kind: "k1", source: "s", title: "old-read-total" });
+    await total.store.ingest({ kind: "k2", source: "s", title: "mid-unread-total" });
+    await total.store.mark([t1.item.id], "read");
+    await total.store.ingest({ kind: "k3", source: "s", title: "new-unread-total" });
+    expect(total.store.list().map((item) => item.title)).toEqual([
+      "new-unread-total",
+      "mid-unread-total",
+    ]);
+  });
 });

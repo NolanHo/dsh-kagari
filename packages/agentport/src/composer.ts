@@ -11,10 +11,38 @@ import type {
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import type { AgentPortChildRecord } from "./types.ts";
 
+const CORDIS_ORIGINAL = Symbol.for("cordis.original");
+const MAX_UNWRAP_DEPTH = 8;
+
+function unwrapService<T extends object>(value: T): T {
+  let current: unknown = value;
+  for (let depth = 0; depth < MAX_UNWRAP_DEPTH; depth += 1) {
+    const inner = (current as Record<symbol, unknown>)[CORDIS_ORIGINAL];
+    if (
+      inner === undefined ||
+      inner === null ||
+      inner === current ||
+      (typeof inner !== "object" && typeof inner !== "function")
+    ) {
+      break;
+    }
+    current = inner;
+  }
+  return current as T;
+}
+
 /** The subset of AgentPortService the native composer bridge needs. */
 export interface ComposerTarget {
   owns(childId: string): boolean;
   record(childId: string): AgentPortChildRecord | undefined;
+  get?(childId: string):
+    | {
+        readonly agent?: {
+          readonly status?: string;
+          readonly inbox?: { readonly hasPending?: boolean };
+        };
+      }
+    | undefined;
   send(
     parent: Agent,
     childId: string,
@@ -34,13 +62,17 @@ export interface ComposerTarget {
  * delivery and interruption both authorize through it.
  */
 export function installComposerBridge(ctx: Context, target: ComposerTarget): void {
-  const runtime = ctx.subagents;
+  const runtime = unwrapService(ctx.subagents);
+  const originalPromptDescriptor = Object.getOwnPropertyDescriptor(runtime, "prompt");
+  const originalSendMessageDescriptor = Object.getOwnPropertyDescriptor(runtime, "sendMessage");
+  const originalInterruptDescriptor = Object.getOwnPropertyDescriptor(runtime, "interrupt");
   const originalPrompt = runtime.prompt;
   const originalSendMessage = runtime.sendMessage;
   const originalInterrupt = runtime.interrupt;
 
   Object.defineProperty(runtime, "prompt", {
     configurable: true,
+    writable: true,
     value: async function (
       this: typeof runtime,
       request: SubagentPromptRequest,
@@ -77,6 +109,7 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 
   Object.defineProperty(runtime, "sendMessage", {
     configurable: true,
+    writable: true,
     value: async function (
       this: typeof runtime,
       sender: Agent,
@@ -99,6 +132,7 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
 
   Object.defineProperty(runtime, "interrupt", {
     configurable: true,
+    writable: true,
     value: function (
       this: typeof runtime,
       targetSessionId: SessionIdType,
@@ -109,14 +143,28 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
         return;
       }
       const record = target.record(targetSessionId);
-      let parent: Agent | undefined;
-      if (authority.kind === "ancestor") {
-        parent =
-          ctx.agents.get(authority.agent.id) === authority.agent ? authority.agent : undefined;
-      } else if (record !== undefined) {
-        // A user interrupt carries no Agent; the record names the parent.
-        parent = ctx.agents.get(SessionId(record.parentId));
+      if (authority.kind === "user") {
+        // DSH's `interruptByUser` contract treats absent, cold, idle, or
+        // offline-parent targets as accepted no-ops rather than errors.
+        if (record === undefined) return;
+        const parent = ctx.agents.get(SessionId(record.parentId));
+        if (parent === undefined) return;
+        if (typeof target.get === "function") {
+          const live = target.get(targetSessionId);
+          if (live === undefined) return;
+          if (
+            live.agent?.status !== undefined &&
+            live.agent.status !== "running" &&
+            live.agent.inbox?.hasPending !== true
+          ) {
+            return;
+          }
+        }
+        target.interrupt(parent, targetSessionId);
+        return;
       }
+      const parent =
+        ctx.agents.get(authority.agent.id) === authority.agent ? authority.agent : undefined;
       if (parent === undefined) {
         throw new RemoteError("subagent/unauthorized", "interrupt authority is not live", {
           childSessionId: targetSessionId,
@@ -131,20 +179,22 @@ export function installComposerBridge(ctx: Context, target: ComposerTarget): voi
     },
   });
 
+  const restoreProperty = (
+    prop: "prompt" | "sendMessage" | "interrupt",
+    descriptor: PropertyDescriptor | undefined,
+  ): void => {
+    if (descriptor !== undefined) {
+      Object.defineProperty(runtime, prop, descriptor);
+    } else {
+      Reflect.deleteProperty(runtime, prop);
+    }
+  };
+
   ctx.effect(
     () => () => {
-      Object.defineProperty(runtime, "prompt", {
-        configurable: true,
-        value: originalPrompt,
-      });
-      Object.defineProperty(runtime, "sendMessage", {
-        configurable: true,
-        value: originalSendMessage,
-      });
-      Object.defineProperty(runtime, "interrupt", {
-        configurable: true,
-        value: originalInterrupt,
-      });
+      restoreProperty("prompt", originalPromptDescriptor);
+      restoreProperty("sendMessage", originalSendMessageDescriptor);
+      restoreProperty("interrupt", originalInterruptDescriptor);
     },
     "agentport: native composer bridge",
   );

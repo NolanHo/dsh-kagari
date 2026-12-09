@@ -14,6 +14,7 @@
 packages/
   kagari/                    # dsh-kagari bundle；src/、presets/kagari/、tests/
   agentport/                 # dsh-agentport external provider
+  memory/                    # dsh-kagari-memory 分层记忆 bundle
   hub/
     host/                    # dsh-hub
   session/
@@ -32,14 +33,15 @@ packages/
 
 ## 包边界
 
-| 目录                  | 包              | 角色                                                                 |
-| --------------------- | --------------- | -------------------------------------------------------------------- |
-| `packages/kagari/`    | `dsh-kagari`    | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC |
-| `packages/agentport/` | `dsh-agentport` | external provider 实现及其 bundle patch                              |
-| `packages/hub/host/`  | `dsh-hub`       | 带内置 Session producer 的收件箱宿主                                 |
-| `packages/session/*`  | `dsh-session-*` | session optimize、snooze 与 recall（会话回看视图 + 只读召回工具）    |
-| `packages/web/*`      | `dsh-*`         | personal web layer、chrome tidy、PWA push、search                    |
-| `packages/shellout/*` | `dsh-shellout*` | shell 执行宿主、protocol、Rust controller/supervisor                 |
+| 目录                  | 包                  | 角色                                                                 |
+| --------------------- | ------------------- | -------------------------------------------------------------------- |
+| `packages/kagari/`    | `dsh-kagari`        | preset bundle：`src/`、`presets/kagari/`、tests、patch、README、SPEC |
+| `packages/agentport/` | `dsh-agentport`     | external provider 实现及其 bundle patch                              |
+| `packages/memory/`    | `dsh-kagari-memory` | 分层记忆 bundle：裁剪 `dsh-mnemon` 并提供只读记忆检索工具            |
+| `packages/hub/host/`  | `dsh-hub`           | 带内置 Session producer 的收件箱宿主                                 |
+| `packages/session/*`  | `dsh-session-*`     | session optimize、snooze 与 recall（会话回看视图 + 只读召回工具）    |
+| `packages/web/*`      | `dsh-*`             | personal web layer、chrome tidy、PWA push、search                    |
+| `packages/shellout/*` | `dsh-shellout*`     | shell 执行宿主、protocol、Rust controller/supervisor                 |
 
 `eng` 和 `research` bundle 在 session 迁移到 `standard` 后已移除；生产 profile 不再链接它们。
 
@@ -76,6 +78,6 @@ packages/
 - `pnpm test` 通过 kagari 的 `node:test` 和 AgentPort 的 Vitest。
 - `pnpm build` 构建 AgentPort 和所有 TypeScript capability package；`pnpm typecheck` 对声明它的包通过。
 - 每个 profile link 都指向已构建的 `lib/`；`dsh-session-optimize` 继续通过 tsx 从源码启动，是记录在案的例外。
-- kagari 包仍暴露 `./wake-supervisor`、能解析 preset 资产，并从 sibling harness checkout 加载角色。
+- kagari 包能解析 preset 资产，并从 sibling harness checkout 加载角色。
 - 生产 profile 从 `packages/kagari` 和 `packages/agentport` 导入，两个 bundle 名仍在 `dsh.profile.bundles`，服务启动无 plugin load error。
 - 根目录不再有 `src/`、`presets/`、`tests/`、`cordis.patch.yml` 或 `SPEC.md`。

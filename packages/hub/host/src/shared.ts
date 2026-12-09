@@ -58,6 +58,8 @@ export type HubLink = z.infer<typeof hubLinkSchema>;
 export const hubItemSchema = z.object({
   id: z.string().min(1).max(64),
   seq: z.number().int().nonnegative(),
+  // Optional on legacy persisted rows; absent falls back to `seq` for `?since=` catch-up.
+  updatedSeq: z.number().int().nonnegative().optional(),
   kind: z.string().min(1).max(64),
   source: z.string().min(1).max(64),
   externalId: z.string().min(1).max(200).optional(),
