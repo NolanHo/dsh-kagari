@@ -4,10 +4,11 @@
  * @module plugins/jobs/format
  */
 
-import type { ContentBlockLike } from "../../types/dsh.ts";
+import type { ContentBlockLike, JobReadResultLike, JobRecordLike } from "../../types/dsh.ts";
 import { resolveTimeoutMs } from "../lib/config.ts";
 import { formatDuration } from "../lib/duration.ts";
 import { errorMessage } from "../lib/errors.ts";
+import { utf8Bytes } from "../lib/runtime-utils.ts";
 
 /** Default wait duration when `wait: true` or `match` omits `timeout_ms`. */
 export const DEFAULT_WAIT_MS = 120_000;
@@ -160,14 +161,15 @@ export function applyTailLines(text: string, tailLines: number): string {
   return `[... omitted ${omitted} earlier ${omitted === 1 ? "line" : "lines"} ...]\n${kept}`;
 }
 
-export function publicJob(job: RawJobRecord): PublicJob {
+export function publicJob(job: JobRecordLike | RawJobRecord): PublicJob {
+  const status = (job.status ?? "running") as JobStatus;
   return {
     id: job.id,
-    kind: job.kind,
-    label: job.label,
-    status: job.status,
+    kind: job.kind ?? "job",
+    label: job.label ?? "",
+    status,
     ...(job.detail === undefined ? {} : { detail: job.detail }),
-    startedAt: job.startedAt,
+    startedAt: job.startedAt ?? 0,
     ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
   };
 }
@@ -207,9 +209,9 @@ export function fitWithSuffix(
   omitted: string,
 ): string {
   const complete = `${content}${suffix}`;
-  if (maxBytes === undefined || encoder.encode(complete).byteLength <= maxBytes) return complete;
+  if (maxBytes === undefined || utf8Bytes(complete) <= maxBytes) return complete;
   const fixed = `${content.endsWith(omitted.trimStart()) ? "" : omitted}${suffix}`;
-  const fixedBytes = encoder.encode(fixed).byteLength;
+  const fixedBytes = utf8Bytes(fixed);
   if (fixedBytes >= maxBytes) return retainTailBytes(fixed, maxBytes);
   return `${retainTailBytes(content, maxBytes - fixedBytes)}${fixed}`;
 }
@@ -256,28 +258,32 @@ export function renderModelDelta(
   return out;
 }
 
-export function readBody(read: JobReadSnapshot): JobReadBody {
+export function readBody(read: JobReadResultLike | JobReadSnapshot): JobReadBody {
   const delta = renderModelDelta(read?.chunks, read?.lossy === true, read?.job?.output?.spillPaths);
   const text =
     read?.result === undefined
       ? delta
       : `${delta}${delta.length > 0 && !delta.endsWith("\n") ? "\n" : ""}${read.result}`;
-  return { text, job: publicJob(read.job) };
+  const jobRecord = read.job;
+  if (jobRecord === undefined) {
+    throw new Error("kagari-jobs: job read snapshot missing job metadata");
+  }
+  return { text, job: publicJob(jobRecord) };
 }
 
-export function noticeDetail(job: RawJobRecord): string {
+export function noticeDetail(job: JobRecordLike): string {
   const text = String(job.label ?? "").trimStart();
   const newline = text.indexOf("\n");
   const label = boundSummary(newline === -1 ? text : `${text.slice(0, newline)}…`, 100);
-  return ` (${job.kind}: ${label}) finished ${statusLine(publicJob(job))}`;
+  return ` (${job.kind ?? "job"}: ${label}) finished ${statusLine(publicJob(job))}`;
 }
 
-export function completionSummary(job: RawJobRecord): string {
-  return boundSummary(`${job.kind} ${job.label} ${statusLine(publicJob(job))}`);
+export function completionSummary(job: JobRecordLike): string {
+  return boundSummary(`${job.kind ?? "job"} ${job.label ?? ""} ${statusLine(publicJob(job))}`);
 }
 
 export function inlineCompletionNotice(
-  job: RawJobRecord,
+  job: JobRecordLike,
   output: string,
   maxBytes: number,
 ): string | undefined {
@@ -286,29 +292,29 @@ export function inlineCompletionNotice(
     output.length === 0
       ? `${head}. No new output.`
       : `${head}. Output:\n${output.replace(/\n$/, "")}`;
-  const size = encoder.encode(text).byteLength;
+  const size = utf8Bytes(text);
   return size <= maxBytes && size <= (job.outputLimitBytes ?? Infinity) ? text : undefined;
 }
 
-export function fitCompletionNotice(job: RawJobRecord): string {
+export function fitCompletionNotice(job: JobRecordLike): string {
   const prefix = `background job ${job.id}`;
   const detail = noticeDetail(job);
   const action = "\nDone; job_output.";
   const complete = `${prefix}${detail}. Read its output with job_output.`;
   const maxBytes = job.outputLimitBytes;
-  if (maxBytes === undefined || encoder.encode(complete).byteLength <= maxBytes) return complete;
+  if (maxBytes === undefined || utf8Bytes(complete) <= maxBytes) return complete;
   const omitted = "\n[notice truncated]";
   const fixed = `${prefix}${omitted}${action}`;
-  const fixedBytes = encoder.encode(fixed).byteLength;
+  const fixedBytes = utf8Bytes(fixed);
   if (fixedBytes <= maxBytes) {
     return fixedBytes === maxBytes
       ? fixed
       : `${prefix}${retainHeadBytes(detail, maxBytes - fixedBytes)}${omitted}${action}`;
   }
   const compact = `${prefix}${action}`;
-  if (encoder.encode(compact).byteLength <= maxBytes) return compact;
+  if (utf8Bytes(compact) <= maxBytes) return compact;
   const recovery = "background job ended; use job_list for id.";
-  if (encoder.encode(recovery).byteLength <= maxBytes) return recovery;
+  if (utf8Bytes(recovery) <= maxBytes) return recovery;
   return retainHeadBytes("job_list", maxBytes);
 }
 

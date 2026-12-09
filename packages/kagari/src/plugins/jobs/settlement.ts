@@ -7,6 +7,9 @@
 import type {
   AgentLike,
   Disposer,
+  JobEventLike,
+  JobReadResultLike,
+  JobRecordLike,
   KagariContext,
   ToolExecLike,
   ToolResultLike,
@@ -19,9 +22,7 @@ import {
   fitWithSuffix,
   inlineCompletionNotice,
   type JobReadBody,
-  type JobReadSnapshot,
   type PublicJob,
-  type RawJobRecord,
   rawSingleText,
   readBody,
   statusLine,
@@ -30,13 +31,7 @@ import {
 
 export type CompletionDeliveryMode = "wakeup" | "quiet";
 
-export interface JobSettlementEventLike {
-  readonly type: string;
-  readonly id?: string;
-  readonly cause?: string;
-  readonly awaited?: boolean;
-  readonly job?: RawJobRecord;
-}
+export type JobSettlementEventLike = JobEventLike;
 
 export interface AgentInboxLike {
   readonly nextStep?: readonly { readonly source?: { readonly kind?: string } }[];
@@ -48,12 +43,12 @@ export interface JobOwnerAgentLike extends AgentLike {
 }
 
 export interface JobRegistryForSettlement {
-  list(owner: string | undefined): readonly RawJobRecord[];
-  read(id: string, owner: string | undefined): JobReadSnapshot;
+  list(owner: string | undefined): readonly JobRecordLike[];
+  read(id: string, owner: string | undefined): JobReadResultLike;
   events?: {
     subscribe(
       options: { readonly owners: string },
-      listener: (event: JobSettlementEventLike) => void,
+      listener: (event: JobEventLike) => void,
     ): Disposer;
   };
 }
@@ -70,18 +65,6 @@ interface PendingNotice {
   readonly messageId: string;
   readonly inline: boolean;
   readonly held?: string;
-}
-
-interface EventListenerOptions {
-  readonly prepend?: boolean;
-}
-
-interface ExtendedEventContext {
-  on(
-    event: string,
-    listener: (...args: unknown[]) => unknown,
-    options?: EventListenerOptions,
-  ): Disposer;
 }
 
 export interface SettlementCoordinator {
@@ -215,11 +198,11 @@ export function createSettlementCoordinator(
 
   const attachListeners = (): void => {
     if (typeof ctx.on === "function") {
-      const eventsCtx = ctx as unknown as ExtendedEventContext;
+      const onEvent = ctx.on.bind(ctx);
       if (delivery === "wakeup" && wakeBudget !== undefined) {
         ctx.effect?.(
           () =>
-            eventsCtx.on("agent/inbox/claimed", (rawPayload) => {
+            onEvent("agent/inbox/claimed", (rawPayload: unknown) => {
               const payload = rawPayload as {
                 readonly agent?: object;
                 readonly message?: { readonly source?: { readonly kind?: string } };
@@ -233,7 +216,7 @@ export function createSettlementCoordinator(
       }
       ctx.effect?.(
         () =>
-          eventsCtx.on("session/event", (rawSession, rawEvent) => {
+          onEvent("session/event", (rawSession: unknown, rawEvent: unknown) => {
             const session = rawSession as { readonly id?: string } | undefined;
             const event = rawEvent as
               | {
@@ -254,9 +237,9 @@ export function createSettlementCoordinator(
       );
       ctx.effect?.(
         () =>
-          eventsCtx.on(
+          onEvent(
             "tools/pre-execute",
-            (rawExec, rawNext) => {
+            (rawExec: unknown, rawNext: unknown) => {
               const exec = rawExec as ToolExecLike;
               const next = rawNext as () => unknown;
               const maxBytes = visibleOutputLimit(jobs, exec);

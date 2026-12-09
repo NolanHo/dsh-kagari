@@ -26,7 +26,7 @@ export async function* apply(
   const registry = ctx.agentPresets;
   if (registry === undefined) throw new Error("kagari: agentPresets service is unavailable");
   for (const definition of loadPresets(config)) {
-    yield await registry.register(definition as unknown as Record<string, unknown>);
+    yield await registry.register(definition);
   }
   installTurnTimesRoute(ctx);
 }

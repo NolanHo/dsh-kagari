@@ -28,15 +28,15 @@
  * @module plugins/admission
  */
 
-import type {
-  AgentLike,
-  Disposer,
-  KagariContext,
-  ToolExecLike,
-  ToolResultLike,
-} from "../../types/dsh.ts";
+import type { AgentLike, KagariContext, ToolExecLike, ToolResultLike } from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { clearHeldJob, markHeldJob } from "../lib/held-jobs.ts";
+import {
+  type JobRunOutcome,
+  requireService,
+  type SandboxPolicyServiceLike,
+  type ShellProcessLike,
+} from "../lib/host-services.ts";
 import { isReviewChild } from "../lib/review-children.ts";
 import { resolvePromptTier } from "../lib/tier.ts";
 import {
@@ -102,110 +102,11 @@ interface HeldRecord {
   readonly heldByJobs: boolean;
 }
 
-interface ObservedStreamLike {
-  readFrom(from: number): {
-    readonly text: string;
-    readonly nextOffset: number;
-    readonly lossy: boolean;
-  };
-}
-
-interface ShellProcessLike {
-  readonly status?: string;
-  readonly exitCode: number | null;
-  readonly signal?: string | null;
-  readonly done: Promise<unknown>;
-  readonly observed: {
-    readonly stdout: ObservedStreamLike;
-    readonly stderr: ObservedStreamLike;
-  };
-  kill(): void;
-}
-
-interface HostShellServiceLike {
-  resolve(request: Record<string, unknown>): Record<string, unknown>;
-  execute(spec: Record<string, unknown>): Promise<ShellProcessLike>;
-}
-
-interface HostShellEnvServiceLike {
-  collect(exec: ToolExecLike): Record<string, string | undefined>;
-}
-
-interface SandboxPolicyServiceLike {
-  resolve(options: { readonly session?: unknown }): unknown;
-}
-
-interface JobRunOutcome {
-  readonly status: "completed" | "killed" | "failed";
-  readonly detail: string;
-}
-
-interface HostJobsServiceLike {
-  readonly supportsHeldJobs?: boolean;
-  start(spec: {
-    readonly kind: string;
-    readonly label: string;
-    readonly owner: string;
-    readonly held?: boolean;
-    readonly toolCall: { readonly callId?: string; readonly rootCallId?: unknown };
-    readonly output: readonly {
-      readonly channel: string;
-      readonly read: (from: number) => {
-        readonly text: string;
-        readonly nextOffset: number;
-        readonly lossy: boolean;
-      };
-    }[];
-    readonly run: (job: { readonly id: string }) => {
-      readonly start: () => Promise<JobRunOutcome>;
-      readonly cancel: (reason?: string) => void;
-      readonly done: Promise<JobRunOutcome>;
-    };
-  }): string;
-  wait(jobId: string, timeoutMs: number, owner: string, signal?: AbortSignal): Promise<unknown>;
-  release?(jobId: string, owner: string | undefined): void;
-}
-
-interface ExtendedEventContext {
-  on(
-    event: string,
-    listener: (...args: unknown[]) => unknown,
-    options?: { readonly prepend?: boolean },
-  ): Disposer;
-}
-
 interface JobBypassValue {
   readonly accepted: boolean;
   readonly jobId: string;
   readonly reason?: string;
   readonly justification?: string;
-}
-
-interface AdmissionToolRegistrarLike {
-  readonly supportsHeldDecision?: boolean;
-  register<TArgs extends Record<string, unknown>, TValue>(
-    definition: {
-      readonly name: string;
-      readonly description: string;
-      readonly parameters: Record<string, unknown>;
-      readonly output: {
-        readonly schema: Record<string, unknown>;
-        readonly render: (
-          args: TArgs,
-          value: TValue,
-        ) => readonly { readonly type: "text"; readonly text: string }[];
-        readonly presentationMeta: (args: TArgs, value: TValue) => Record<string, unknown>;
-      };
-      presentCall(args: TArgs): Record<string, unknown>;
-      presentResult(
-        args: TArgs,
-        result: ToolResultLike & { readonly meta?: Record<string, unknown> },
-      ): Record<string, unknown> | undefined;
-      isConcurrencySafe(): boolean;
-      execute(args: TArgs, exec: ToolExecLike): Promise<TValue>;
-    },
-    options?: { readonly when?: (context: { readonly agent?: AgentLike }) => boolean },
-  ): unknown;
 }
 
 const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
@@ -357,9 +258,7 @@ async function hold(
   held: Map<string, HeldRecord>,
   ttlMs: number,
 ): Promise<HeldRecord> {
-  const shell = ctx.shell as unknown as HostShellServiceLike;
-  const shellEnv = ctx.shellEnv as unknown as HostShellEnvServiceLike;
-  const jobs = ctx.jobs as unknown as HostJobsServiceLike;
+  const jobs = requireService(ctx.jobs, name, "jobs");
 
   const args = (exec.arguments ?? {}) as BashArgs;
   const host = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
@@ -384,7 +283,7 @@ async function hold(
   const policy =
     sandboxPolicy === undefined
       ? undefined
-      : sandboxPolicy.resolve({ session: exec.agent.session });
+      : sandboxPolicy.resolve?.({ session: exec.agent.session });
   const inlineCode =
     !useShellout &&
     typeof args.code === "string" &&
@@ -395,10 +294,10 @@ async function hold(
   const spec =
     useShellout || inlineCode !== undefined
       ? undefined
-      : shell.resolve({
+      : requireService(ctx.shell, name, "shell").resolve({
           command,
           workdir: localWorkdir,
-          dshEnv: shellEnv.collect(exec),
+          dshEnv: requireService(ctx.shellEnv, name, "shellEnv").collect(exec),
           onExpiry: "kill",
           ...(policy === undefined ? {} : { sandboxPolicy: policy }),
         });
@@ -475,6 +374,7 @@ async function hold(
               clearHeldJob(ctx.jobs, job.id);
               return outcome;
             }
+            const localShell = requireService(ctx.shell, name, "shell");
             let effectiveSpec = spec;
             if (inlineCode !== undefined) {
               const scratch = await materializeScratch(ctx, inlineCode, localWorkdir, exec);
@@ -487,15 +387,15 @@ async function hold(
                 scratch.path,
                 scriptArgs,
               );
-              effectiveSpec = shell.resolve({
+              effectiveSpec = localShell.resolve({
                 command: runCmd,
                 workdir: localWorkdir,
-                dshEnv: shellEnv.collect(exec),
+                dshEnv: requireService(ctx.shellEnv, name, "shellEnv").collect(exec),
                 onExpiry: "kill",
                 ...(policy === undefined ? {} : { sandboxPolicy: policy }),
               });
             }
-            proc = await shell.execute({ ...effectiveSpec, signal: controller.signal });
+            proc = await localShell.execute({ ...effectiveSpec, signal: controller.signal });
             await proc.done;
             held.delete(job.id);
             clearHeldJob(ctx.jobs, job.id);
@@ -600,9 +500,8 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
   /** Agents that have seen at least one held job in this session (monotonic for KV-Cache stability). */
   const sawHeldAgent = new Set<string>();
 
-  const tools = ctx.tools as unknown as AdmissionToolRegistrarLike;
-  const jobs = ctx.jobs as unknown as HostJobsServiceLike;
-  const eventsCtx = ctx as unknown as ExtendedEventContext;
+  const tools = requireService(ctx.tools, name, "tools");
+  const jobs = ctx.jobs;
 
   /**
    * Evaluate one shell command: uses POSIX command-position lexing for built-in rules,
@@ -647,7 +546,8 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
   );
 
   ctx.effect?.(() => {
-    const offDisposed = eventsCtx.on("agent/disposed", (rawPayload) => {
+    if (typeof ctx.on !== "function") return undefined;
+    const offDisposed = ctx.on("agent/disposed", (rawPayload: unknown) => {
       const record =
         rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
           ? (rawPayload as { readonly agent?: AgentLike; readonly id?: unknown })
@@ -668,111 +568,122 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
 
   ctx.effect?.(
     () =>
-      eventsCtx.on(
-        "tools/pre-execute",
-        async (rawExec, rawNext) => {
-          const exec = rawExec as ToolExecLike;
-          const next = rawNext as () => unknown;
-          // Inspector Sidecars (`kagari-goal-review`) enforce strict read-only denial
-          // themselves; never register held jobs for them ahead of goal-review.
-          if (exec.agent !== undefined && isReviewChild(exec.agent.id)) return next();
-          if (exec.name !== "bash" && exec.name !== "pwsh") return next();
-          const command = exec.arguments?.command;
-          const code = exec.arguments?.code;
-          const language =
-            typeof exec.arguments?.language === "string" ? exec.arguments.language : undefined;
-          const remoteHost = typeof exec.arguments?.host === "string" && exec.arguments.host !== "";
-          const rule =
-            typeof command === "string" && command !== ""
-              ? evaluateCommand(command, { remoteHost })
-              : typeof code === "string" && code !== ""
-                ? judgeInlineCode(code, language)
-                : undefined;
-          if (rule === undefined) return next();
+      typeof ctx.on === "function"
+        ? ctx.on(
+            "tools/pre-execute",
+            async (rawExec: unknown, rawNext: unknown) => {
+              const exec = rawExec as ToolExecLike;
+              const next = rawNext as () => unknown;
+              // Inspector Sidecars (`kagari-goal-review`) enforce strict read-only denial
+              // themselves; never register held jobs for them ahead of goal-review.
+              if (exec.agent !== undefined && isReviewChild(exec.agent.id)) return next();
+              if (exec.name !== "bash" && exec.name !== "pwsh") return next();
+              const command = exec.arguments?.command;
+              const code = exec.arguments?.code;
+              const language =
+                typeof exec.arguments?.language === "string" ? exec.arguments.language : undefined;
+              const remoteHost =
+                typeof exec.arguments?.host === "string" && exec.arguments.host !== "";
+              const rule =
+                typeof command === "string" && command !== ""
+                  ? evaluateCommand(command, { remoteHost })
+                  : typeof code === "string" && code !== ""
+                    ? judgeInlineCode(code, language)
+                    : undefined;
+              if (rule === undefined) return next();
 
-          if (rule.policy === "forbidden") {
-            const reason = `KAGARI_FORBIDDEN: matched rule "${rule.id}": ${rule.reason}`;
-            return {
-              kind: "deny",
-              reason,
-              info: { name: "KagariAdmissionError", code: "KAGARI_FORBIDDEN" },
-            };
-          }
+              if (rule.policy === "forbidden") {
+                const reason = `KAGARI_FORBIDDEN: matched rule "${rule.id}": ${rule.reason}`;
+                return {
+                  kind: "deny",
+                  reason,
+                  info: { name: "KagariAdmissionError", code: "KAGARI_FORBIDDEN" },
+                };
+              }
 
-          if (exec.agent === undefined) {
-            return {
-              kind: "deny",
-              reason: "KAGARI_ADMISSION: a held command requires a calling agent",
-              info: { name: "KagariAdmissionError", code: "KAGARI_HELD" },
-            };
-          }
-          const heldCommand = typeof command === "string" ? command : "";
-          try {
-            const record = await hold(
-              ctx,
-              exec as ToolExecLike & { readonly agent: AgentLike },
-              heldCommand,
-              rule,
-              held,
-              ttlMs,
-            );
-            sawHeldAgent.add(exec.agent.id);
-            const reason = heldText(record);
-            if (tools.supportsHeldDecision === true) {
-              return {
-                kind: "held",
-                content: [{ type: "text", text: reason }],
-                value: {
-                  kind: "held",
-                  jobId: record.jobId,
-                  rule: record.rule.id,
-                  reason: record.rule.reason,
-                  ttlMs: record.ttlMs,
-                  command: heldCommand,
-                },
-                meta: { kind: "held", jobId: record.jobId, rule: record.rule.id },
-              };
-            }
-            return {
-              kind: "deny",
-              reason,
-              info: { name: "KagariAdmissionError", code: "KAGARI_HELD", reason },
-            };
-          } catch (error) {
-            const reason = `KAGARI_ADMISSION: could not register a held job: ${errorMessage(error)}`;
-            return {
-              kind: "deny",
-              reason,
-              info: { name: "KagariAdmissionError", code: "KAGARI_HELD" },
-            };
-          }
-        },
-        { prepend: true },
-      ),
+              if (exec.agent === undefined) {
+                return {
+                  kind: "deny",
+                  reason: "KAGARI_ADMISSION: a held command requires a calling agent",
+                  info: { name: "KagariAdmissionError", code: "KAGARI_HELD" },
+                };
+              }
+              const heldCommand = typeof command === "string" ? command : "";
+              try {
+                const record = await hold(
+                  ctx,
+                  exec as ToolExecLike & { readonly agent: AgentLike },
+                  heldCommand,
+                  rule,
+                  held,
+                  ttlMs,
+                );
+                sawHeldAgent.add(exec.agent.id);
+                const reason = heldText(record);
+                if (tools.supportsHeldDecision === true) {
+                  return {
+                    kind: "held",
+                    content: [{ type: "text", text: reason }],
+                    value: {
+                      kind: "held",
+                      jobId: record.jobId,
+                      rule: record.rule.id,
+                      reason: record.rule.reason,
+                      ttlMs: record.ttlMs,
+                      command: heldCommand,
+                    },
+                    meta: { kind: "held", jobId: record.jobId, rule: record.rule.id },
+                  };
+                }
+                return {
+                  kind: "deny",
+                  reason,
+                  info: { name: "KagariAdmissionError", code: "KAGARI_HELD", reason },
+                };
+              } catch (error) {
+                const reason = `KAGARI_ADMISSION: could not register a held job: ${errorMessage(error)}`;
+                return {
+                  kind: "deny",
+                  reason,
+                  info: { name: "KagariAdmissionError", code: "KAGARI_HELD" },
+                };
+              }
+            },
+            { prepend: true },
+          )
+        : undefined,
     "kagari-admission.pre-execute",
   );
 
   ctx.effect?.(
     () =>
-      eventsCtx.on("tools/post-execute", async (rawExec, rawResult, rawNext) => {
-        const exec = rawExec as ToolExecLike;
-        const result = rawResult as ToolResultLike;
-        const next = rawNext as () => Promise<{ readonly kind: string }>;
-        const decision = await next();
-        if (decision.kind !== "accept") return decision;
-        if (exec.name !== "bash" && exec.name !== "pwsh") return decision;
-        if (result.isError === true) return decision;
-        const value = result.value as
-          | { readonly kind?: string; readonly jobId?: string; readonly output?: string }
-          | undefined;
-        if (value?.kind !== "promoted" || typeof value.jobId !== "string") return decision;
-        return {
-          kind: "accept",
-          content: [
-            { type: "text", text: promotedText({ jobId: value.jobId, output: value.output }) },
-          ],
-        };
-      }),
+      typeof ctx.on === "function"
+        ? ctx.on(
+            "tools/post-execute",
+            async (rawExec: unknown, rawResult: unknown, rawNext: unknown) => {
+              const exec = rawExec as ToolExecLike;
+              const result = rawResult as ToolResultLike;
+              const next = rawNext as () => Promise<{ readonly kind: string }>;
+              const decision = await next();
+              if (decision.kind !== "accept") return decision;
+              if (exec.name !== "bash" && exec.name !== "pwsh") return decision;
+              if (result.isError === true) return decision;
+              const value = result.value as
+                | { readonly kind?: string; readonly jobId?: string; readonly output?: string }
+                | undefined;
+              if (value?.kind !== "promoted" || typeof value.jobId !== "string") return decision;
+              return {
+                kind: "accept",
+                content: [
+                  {
+                    type: "text",
+                    text: promotedText({ jobId: value.jobId, output: value.output }),
+                  },
+                ],
+              };
+            },
+          )
+        : undefined,
     "kagari-admission.post-execute",
   );
 
@@ -869,7 +780,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
           try {
             // `release` is owner-fenced: an owned held job rejects a caller-less
             // release with "belongs to another session".
-            jobs.release?.(jobId, exec.agent.id);
+            jobs?.release?.(jobId, exec.agent.id);
           } catch (error) {
             return {
               accepted: false,

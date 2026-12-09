@@ -27,7 +27,6 @@ interface RegisterOptionsLike {
 }
 
 interface OuterToolsLike extends ToolsServiceLike {
-  register(definition: ToolDefinitionLike, options?: RegisterOptionsLike): Disposer;
   restrict?(...args: unknown[]): Disposer | undefined;
   guard?(...args: unknown[]): unknown;
   get?(...args: unknown[]): unknown;
@@ -39,7 +38,6 @@ interface OuterToolsLike extends ToolsServiceLike {
   execute?(...args: unknown[]): unknown;
   setExecutor?(...args: unknown[]): unknown;
   setRoot?(...args: unknown[]): unknown;
-  readonly supportsHeldDecision?: unknown;
 }
 
 interface DeferredToolsContext extends KagariContext {
