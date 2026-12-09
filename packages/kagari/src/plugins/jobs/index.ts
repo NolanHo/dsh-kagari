@@ -23,6 +23,8 @@ import {
   type JobCallPresentation,
   type JobChunkLike,
   type JobKillValue,
+  type JobListFilter,
+  type JobListValue,
   type JobOutputValue,
   type JobReadSnapshot,
   jobTimingNote,
@@ -527,14 +529,10 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     },
   });
 
-  const jobListMeta = new WeakMap<
-    PublicJob[],
-    { readonly total: number; readonly omittedFinished: number; readonly status: string }
-  >();
   const DEFAULT_JOB_LIST_LIMIT = 25;
   const MAX_JOB_LIST_LIMIT = 200;
 
-  tools.register<Record<string, unknown>, PublicJob[]>({
+  tools.register<Record<string, unknown>, JobListValue>({
     name: "job_list",
     description:
       "List your background jobs with their ids, kinds, and statuses. Defaults to all active (running/stopping) jobs plus up to 25 most-recent finished jobs to prevent oversized responses; pass `status` or `limit` to filter or expand.",
@@ -556,22 +554,31 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     },
     isConcurrencySafe: () => true,
     output: {
-      schema: { type: "array", items: PUBLIC_JOB_SCHEMA },
-      render: (_args, jobsList) => {
-        const meta = jobListMeta.get(jobsList);
-        if (jobsList.length === 0) {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["jobs", "total", "omittedFinished", "status"],
+        properties: {
+          jobs: { type: "array", items: PUBLIC_JOB_SCHEMA },
+          total: { type: "integer" },
+          omittedFinished: { type: "integer" },
+          status: { type: "string", enum: ["all", "active", "finished"] },
+        },
+      },
+      render: (_args, value) => {
+        if (value.jobs.length === 0) {
           const emptyText =
-            meta?.status === "active"
+            value.status === "active"
               ? "(no active background jobs)"
-              : meta?.status === "finished"
+              : value.status === "finished"
                 ? "(no finished background jobs)"
                 : "(no background jobs)";
           return [{ type: "text", text: emptyText }];
         }
-        const lines = jobsList.map((t) => `${t.id} [${t.kind}] ${t.status} — ${t.label}`);
-        if (meta !== undefined && meta.omittedFinished > 0) {
+        const lines = value.jobs.map((t) => `${t.id} [${t.kind}] ${t.status} — ${t.label}`);
+        if (value.omittedFinished > 0) {
           lines.push(
-            `(... ${meta.omittedFinished} earlier finished job(s) omitted; total ${meta.total}. Pass status: "finished" and a larger limit to inspect more.)`,
+            `(... ${value.omittedFinished} earlier finished job(s) omitted; total ${value.total}. Pass status: "finished" and a larger limit to inspect more.)`,
           );
         }
         return [{ type: "text", text: lines.join("\n") }];
@@ -579,7 +586,7 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     },
     async execute(args, exec) {
       const rawStatus = args?.status;
-      const status =
+      const status: JobListFilter =
         rawStatus === undefined
           ? "all"
           : rawStatus === "all" || rawStatus === "active" || rawStatus === "finished"
@@ -621,8 +628,7 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
         omittedFinished = Math.max(0, finished.length - keptFinished.length);
         selected = [...active, ...keptFinished];
       }
-      jobListMeta.set(selected, { total: all.length, omittedFinished, status });
-      return selected;
+      return { jobs: selected, total: all.length, omittedFinished, status };
     },
     presentCall: () => presentJobCall("List background jobs", "read"),
   });

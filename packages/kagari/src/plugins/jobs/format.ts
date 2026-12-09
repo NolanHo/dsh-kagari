@@ -22,6 +22,7 @@ export const LONG_JOB_MS = 60_000;
 
 export type JobStatus = "running" | "stopping" | "completed" | "killed" | "failed";
 export type WaitState = "matched" | "settled" | "timeout" | "steered";
+export type JobListFilter = "all" | "active" | "finished";
 
 export interface PublicJob {
   readonly id: string;
@@ -78,6 +79,13 @@ export interface JobOutputValue {
 export interface JobKillValue {
   readonly outcome: "cancellation-requested" | "already-finished";
   readonly job: PublicJob;
+}
+
+export interface JobListValue {
+  readonly jobs: readonly PublicJob[];
+  readonly total: number;
+  readonly omittedFinished: number;
+  readonly status: JobListFilter;
 }
 
 export interface MatchPredicate {

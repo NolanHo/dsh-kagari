@@ -174,7 +174,7 @@ export function registerKanonSearchTool(
           surface: m.surface,
           title: m.title,
           heading: m.heading,
-          score: Math.round(m.score * 10) / 10,
+          score: Math.round(m.score * 10) / 10 || 0,
           snippet: m.snippet,
         })),
         text,
