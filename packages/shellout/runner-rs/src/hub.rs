@@ -396,16 +396,16 @@ mod tests {
         let store = store();
         store.save_sup_run(row("sup-1")).unwrap();
         store
-            .sup_finish(
-                "sup-1",
-                "exited",
-                Some(0),
-                None,
-                false,
-                "hello\n",
-                "",
-                2_000,
-            )
+            .sup_finish(crate::store::SupFinishUpdate {
+                id: "sup-1",
+                state: "exited",
+                exit_code: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout: "hello\n",
+                stderr: "",
+                finished_at: 2_000,
+            })
             .unwrap();
         let hub = Hub::new(Some(Arc::clone(&store)));
 

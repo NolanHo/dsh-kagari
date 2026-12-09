@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[allow(dead_code)]
-#[path = "../src/supclient.rs"]
+#[path = "../src/supclient/mod.rs"]
 mod supclient;
 
 use std::os::unix::fs::PermissionsExt;
