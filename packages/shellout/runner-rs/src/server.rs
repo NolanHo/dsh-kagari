@@ -13,7 +13,9 @@ use tokio::task::JoinSet;
 
 use crate::protocol::{error_reply, reply, write_frame, Envelope, Frames, HelloRequest};
 use crate::render::{render as render_stream, RenderOptions};
-use crate::store::{epoch_millis, with_store, Store, SupRunRow, DEFAULT_SUP_LIST_LIMIT};
+use crate::store::{
+    epoch_millis, with_store, Store, SupFinishUpdate, SupRunRow, DEFAULT_SUP_LIST_LIMIT,
+};
 use crate::supclient::{tmux, RunRequest, SupService};
 
 /// Protocol revision this runner accepts.
@@ -298,16 +300,16 @@ async fn handle_sup_run(id: u64, payload: Value, config: &Config) -> Value {
                     "sup_finish",
                     &run_id,
                     with_store(store, move |s| {
-                        s.sup_finish(
-                            &finish_id,
+                        s.sup_finish(SupFinishUpdate {
+                            id: &finish_id,
                             state,
                             exit_code,
-                            signal.as_deref(),
+                            signal: signal.as_deref(),
                             timed_out,
-                            &stdout,
-                            &stderr,
+                            stdout: &stdout,
+                            stderr: &stderr,
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -338,16 +340,16 @@ async fn handle_sup_run(id: u64, payload: Value, config: &Config) -> Value {
                     "sup_finish",
                     &run_id,
                     with_store(store, move |s| {
-                        s.sup_finish(
-                            &finish_id,
-                            "lost",
-                            None,
-                            None,
-                            false,
-                            "",
-                            &message,
+                        s.sup_finish(SupFinishUpdate {
+                            id: &finish_id,
+                            state: "lost",
+                            exit_code: None,
+                            signal: None,
+                            timed_out: false,
+                            stdout: "",
+                            stderr: &message,
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -555,16 +557,16 @@ async fn handle_sup_read(id: u64, payload: Value, config: &Config) -> Value {
                     "sup_finish",
                     run_id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &finish_id,
-                            settled_state,
+                        s.sup_finish(SupFinishUpdate {
+                            id: &finish_id,
+                            state: settled_state,
                             exit_code,
-                            finish_signal.as_deref(),
-                            finish_timed_out,
-                            &full_out_text,
-                            &full_err_text,
+                            signal: finish_signal.as_deref(),
+                            timed_out: finish_timed_out,
+                            stdout: &full_out_text,
+                            stderr: &full_err_text,
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -595,16 +597,16 @@ async fn handle_sup_read(id: u64, payload: Value, config: &Config) -> Value {
                     "sup_finish",
                     run_id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &finish_id,
-                            "lost",
-                            None,
-                            None,
-                            finish_timed_out,
-                            &full_out_text,
-                            &full_err_text,
+                        s.sup_finish(SupFinishUpdate {
+                            id: &finish_id,
+                            state: "lost",
+                            exit_code: None,
+                            signal: None,
+                            timed_out: finish_timed_out,
+                            stdout: &full_out_text,
+                            stderr: &full_err_text,
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -626,16 +628,16 @@ async fn handle_sup_read(id: u64, payload: Value, config: &Config) -> Value {
                     "sup_finish",
                     run_id,
                     with_store(&store, move |s| {
-                        s.sup_finish(
-                            &finish_id,
-                            "lost",
-                            None,
-                            None,
-                            false,
-                            "",
-                            "the job directory is missing",
+                        s.sup_finish(SupFinishUpdate {
+                            id: &finish_id,
+                            state: "lost",
+                            exit_code: None,
+                            signal: None,
+                            timed_out: false,
+                            stdout: "",
+                            stderr: "the job directory is missing",
                             finished_at,
-                        )
+                        })
                     })
                     .await,
                 );
@@ -1086,16 +1088,16 @@ mod tests {
             })
             .unwrap();
         store
-            .sup_finish(
-                "run-1",
-                "exited",
-                Some(0),
-                None,
-                false,
-                "hello world",
-                "warn",
-                2_000,
-            )
+            .sup_finish(SupFinishUpdate {
+                id: "run-1",
+                state: "exited",
+                exit_code: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout: "hello world",
+                stderr: "warn",
+                finished_at: 2_000,
+            })
             .unwrap();
 
         let mut boot = None;

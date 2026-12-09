@@ -51,6 +51,19 @@ pub struct SupRunRow {
     pub pty: bool,
 }
 
+/// Terminal fields applied to one non-terminal row by [`Store::sup_finish`].
+#[derive(Clone, Copy, Debug)]
+pub struct SupFinishUpdate<'a> {
+    pub id: &'a str,
+    pub state: &'a str,
+    pub exit_code: Option<i64>,
+    pub signal: Option<&'a str>,
+    pub timed_out: bool,
+    pub stdout: &'a str,
+    pub stderr: &'a str,
+    pub finished_at: i64,
+}
+
 pub struct Store {
     connection: Mutex<Connection>,
 }
@@ -338,22 +351,12 @@ impl Store {
     /// Settle one non-terminal supervisor row.
     ///
     /// Only `starting` and `running` rows are updated; a repeated or late
-    /// settlement leaves a terminal row alone. `state` must be terminal.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sup_finish(
-        &self,
-        id: &str,
-        state: &str,
-        exit_code: Option<i64>,
-        signal: Option<&str>,
-        timed_out: bool,
-        stdout: &str,
-        stderr: &str,
-        finished_at: i64,
-    ) -> Result<(), String> {
-        if !matches!(state, "exited" | "killed" | "lost") {
+    /// settlement leaves a terminal row alone. `update.state` must be terminal.
+    pub fn sup_finish(&self, update: SupFinishUpdate<'_>) -> Result<(), String> {
+        if !matches!(update.state, "exited" | "killed" | "lost") {
             return Err(format!(
-                "sup_finish requires a terminal state, not {state:?}"
+                "sup_finish requires a terminal state, not {:?}",
+                update.state
             ));
         }
         let connection = self.connection.lock().map_err(|error| error.to_string())?;
@@ -364,14 +367,14 @@ impl Store {
                      stdout = ?6, stderr = ?7, finished_at = ?8
                  WHERE id = ?1 AND state IN ('starting', 'running')",
                 params![
-                    id,
-                    state,
-                    exit_code,
-                    signal,
-                    timed_out,
-                    stdout,
-                    stderr,
-                    finished_at
+                    update.id,
+                    update.state,
+                    update.exit_code,
+                    update.signal,
+                    update.timed_out,
+                    update.stdout,
+                    update.stderr,
+                    update.finished_at
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -794,16 +797,16 @@ mod tests {
         finished.state = "exited".to_string();
         store.save_sup_run(finished).unwrap();
         store
-            .sup_finish(
-                "run-finished",
-                "exited",
-                Some(0),
-                None,
-                false,
-                "",
-                "",
-                2_000,
-            )
+            .sup_finish(SupFinishUpdate {
+                id: "run-finished",
+                state: "exited",
+                exit_code: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout: "",
+                stderr: "",
+                finished_at: 2_000,
+            })
             .unwrap();
 
         // Live rows for one owner: the settled one is not part of that set.
@@ -851,16 +854,16 @@ mod tests {
         assert_eq!(live[0].pid, Some(5000));
 
         store
-            .sup_finish(
-                "run-1",
-                "exited",
-                Some(0),
-                None,
-                false,
-                "out\n",
-                "err\n",
-                2_000,
-            )
+            .sup_finish(SupFinishUpdate {
+                id: "run-1",
+                state: "exited",
+                exit_code: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout: "out\n",
+                stderr: "err\n",
+                finished_at: 2_000,
+            })
             .unwrap();
         assert!(store.sup_running().unwrap().is_empty());
         let detail = store.sup_detail("run-1").unwrap().unwrap();
@@ -875,16 +878,16 @@ mod tests {
         row.stdout = "late\n".to_string();
         store.save_sup_run(row).unwrap();
         store
-            .sup_finish(
-                "run-1",
-                "killed",
-                Some(9),
-                Some("9"),
-                true,
-                "second",
-                "",
-                3_000,
-            )
+            .sup_finish(SupFinishUpdate {
+                id: "run-1",
+                state: "killed",
+                exit_code: Some(9),
+                signal: Some("9"),
+                timed_out: true,
+                stdout: "second",
+                stderr: "",
+                finished_at: 3_000,
+            })
             .unwrap();
         let detail = store.sup_detail("run-1").unwrap().unwrap();
         assert_eq!(detail["state"], "exited");
@@ -895,7 +898,16 @@ mod tests {
 
         assert!(
             store
-                .sup_finish("run-1", "running", None, None, false, "", "", 4_000)
+                .sup_finish(SupFinishUpdate {
+                    id: "run-1",
+                    state: "running",
+                    exit_code: None,
+                    signal: None,
+                    timed_out: false,
+                    stdout: "",
+                    stderr: "",
+                    finished_at: 4_000,
+                })
                 .is_err(),
             "sup_finish only accepts terminal states"
         );
@@ -914,16 +926,16 @@ mod tests {
         newer.cmd = "cd /tmp && echo hi".to_string();
         store.save_sup_run(newer).unwrap();
         store
-            .sup_finish(
-                "newer",
-                "killed",
-                None,
-                Some("term"),
-                false,
-                "partial\n",
-                "warn\n",
-                2_500,
-            )
+            .sup_finish(SupFinishUpdate {
+                id: "newer",
+                state: "killed",
+                exit_code: None,
+                signal: Some("term"),
+                timed_out: false,
+                stdout: "partial\n",
+                stderr: "warn\n",
+                finished_at: 2_500,
+            })
             .unwrap();
 
         let summaries = store.sup_recent(10).unwrap();
@@ -973,16 +985,16 @@ mod tests {
             row.started_at = 1_000 + i;
             store.save_sup_run(row).unwrap();
             store
-                .sup_finish(
-                    &format!("run-{i}"),
-                    "exited",
-                    Some(0),
-                    None,
-                    false,
-                    "large-stdout-blob",
-                    "large-stderr-blob",
-                    2_000 + i,
-                )
+                .sup_finish(SupFinishUpdate {
+                    id: &format!("run-{i}"),
+                    state: "exited",
+                    exit_code: Some(0),
+                    signal: None,
+                    timed_out: false,
+                    stdout: "large-stdout-blob",
+                    stderr: "large-stderr-blob",
+                    finished_at: 2_000 + i,
+                })
                 .unwrap();
         }
         let limited = store.sup_list_limited(Some("sess-1"), false, 2).unwrap();
@@ -1021,16 +1033,16 @@ mod tests {
             row.started_at = 1_000 + i;
             store.save_sup_run(row).unwrap();
             store
-                .sup_finish(
-                    &format!("term-{i}"),
-                    "exited",
-                    Some(0),
-                    None,
-                    false,
-                    "",
-                    "",
-                    2_000 + i,
-                )
+                .sup_finish(SupFinishUpdate {
+                    id: &format!("term-{i}"),
+                    state: "exited",
+                    exit_code: Some(0),
+                    signal: None,
+                    timed_out: false,
+                    stdout: "",
+                    stderr: "",
+                    finished_at: 2_000 + i,
+                })
                 .unwrap();
         }
         let mut pinned = sup_row("pinned-old");
@@ -1038,7 +1050,16 @@ mod tests {
         pinned.keep = true;
         store.save_sup_run(pinned).unwrap();
         store
-            .sup_finish("pinned-old", "exited", Some(0), None, false, "", "", 200)
+            .sup_finish(SupFinishUpdate {
+                id: "pinned-old",
+                state: "exited",
+                exit_code: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout: "",
+                stderr: "",
+                finished_at: 200,
+            })
             .unwrap();
 
         let mut active = sup_row("active-1");
