@@ -37,6 +37,7 @@ import {
   type ExtendedToolsService,
   requireService,
 } from "../lib/host-services.ts";
+import { registerPtcDeadlineExemption } from "../lib/ptc-exempt.ts";
 import { withSessionRead } from "../lib/session-read.ts";
 import { childStatus, directChildren, resolveChildRef } from "../lib/subagents.ts";
 import {
@@ -835,4 +836,6 @@ export function apply(ctx: KagariContext): void {
       return build(false, outcome === "inbox");
     },
   });
+
+  registerPtcDeadlineExemption(ctx, "wait_agent");
 }

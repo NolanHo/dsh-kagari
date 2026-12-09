@@ -16,6 +16,7 @@
 
 import type { Disposer, KagariContext } from "../../types/dsh.ts";
 import { requireService } from "../lib/host-services.ts";
+import { registerPtcDeadlineExemption } from "../lib/ptc-exempt.ts";
 import { createJobsExecutor, DEFAULT_JOB_LIST_LIMIT, MAX_JOB_LIST_LIMIT } from "./execute.ts";
 import {
   compileMatch,
@@ -232,6 +233,8 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     isConcurrencySafe: () => true,
     execute: (args, exec) => executor.executeJobOutput(args, exec),
   });
+
+  registerPtcDeadlineExemption(ctx, "job_output");
 
   tools.register<Record<string, unknown>, JobListValue>({
     name: "job_list",

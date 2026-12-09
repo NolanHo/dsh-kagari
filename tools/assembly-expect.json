@@ -10,9 +10,17 @@
       "goal-round-driver",
       "command-goal",
       "tool-goal",
-      "ui-goal"
+      "ui-goal",
+      "ui-user-questions"
     ],
-    "insert": ["kagari", "kagari-compaction", "dsh-better-compact", "dsh-better-goal"]
+    "insert": [
+      "kagari",
+      "kagari-compaction",
+      "dsh-better-compact",
+      "dsh-better-goal",
+      "dsh-better-ptc",
+      "dsh-better-ask-user"
+    ]
   },
   "packages/kagari/patches/workspace.cordis.patch.yml": {
     "disabled": [],

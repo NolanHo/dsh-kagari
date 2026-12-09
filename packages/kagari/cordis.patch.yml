@@ -74,3 +74,32 @@
         roundLimitMode: fixed
         roundLimit: 1024
         jobWaitSeconds: 60
+
+# ── PTC deadline exemption & 24/7 ask-user ──────────────────────────────────
+# dsh-better-ptc provides the singleton `betterPtc` host service that pauses
+# `run_code`'s elapsed deadline while registered blocking tools are in flight
+# (`exit_plan_mode` by default, `ask_user_question` via dsh-better-ask-user,
+# and `wait_agent` / `job_output` via kagari's preset plugins).
+#
+# dsh-better-ask-user shadows each preset's `tool-ask-user` row (which stays
+# enabled as the base/fallback probe point) and replaces the official Web
+# question card (`ui-user-questions` must be disabled here because DSH does not
+# apply transitive dependency bundle patches).
+#
+# Kagari 24/7 defaults: wait 120 s (typing extends the countdown); keep
+# ordinary interactive questions open (`native`) so human replies can arrive
+# asynchronously, while active armed goals fall back to marked default picks
+# (`goalTimeoutBehavior: default`) so unattended runs do not stall overnight.
+# Plan review (/go / exit_plan_mode) and approvals remain strictly manual.
+- id: ui-user-questions
+  disabled: true
+
+- insert:
+    - id: dsh-better-ptc
+      name: "dsh-better-ptc"
+    - id: dsh-better-ask-user
+      name: "dsh-better-ask-user"
+      config:
+        questionTimeoutSeconds: 120
+        timeoutBehavior: native
+        goalTimeoutBehavior: default

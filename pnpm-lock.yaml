@@ -133,12 +133,18 @@ importers:
       dsh-agentport:
         specifier: workspace:*
         version: link:../agentport
+      dsh-better-ask-user:
+        specifier: 0.3.6
+        version: 0.3.6(9eeaa193d87ff85312791444dc8cd2b0)
       dsh-better-compact:
         specifier: 0.5.0
         version: 0.5.0(64d2f15280fb2566cbb194dc16b4f63f)
       dsh-better-goal:
         specifier: 0.4.5
         version: 0.4.5(f95e0385763276a6de8062aed66b1456)
+      dsh-better-ptc:
+        specifier: 0.2.2
+        version: 0.2.2(@deepseek-ai/cordis@4.1.0)
       dsh-better-sidebar:
         specifier: 0.33.0
         version: 0.33.0(8e37836304c53bfb3e12c866fd99c4c1)
@@ -2662,6 +2668,19 @@ packages:
     resolution: {integrity: sha512-2sJGJTaXIIaR1w4iJSNoN0hnMY7Gpc/n8D4qSCJw8QqFWXf7cuAgnEHxBpweaVcPevC2l3KpjYCx3NypQQgaJg==}
     engines: {node: '>= 0.8', npm: 1.2.8000 || >= 1.4.16}
 
+  dsh-better-ask-user@0.3.6:
+    resolution: {integrity: sha512-sabyY4OzzmYsoD6ex2PN6kK9nkD/CjJQxyMPl6guwBu/K5PRc5i28OJg/CBWsKvy1jlGQFPGthDVhAPkKKpf6Q==}
+    engines: {dsh: '>=0.2.2-rc.2 <0.3.0', node: '>=24.9.0'}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.1.0
+      '@deepseek-ai/dsh-agent': '>=0.2.2-rc.2 <0.3.0'
+      '@deepseek-ai/dsh-llm': '>=0.2.2-rc.2 <0.3.0'
+      '@deepseek-ai/dsh-session': '>=0.2.2-rc.2 <0.3.0'
+      '@deepseek-ai/dsh-system-prompt': '>=0.2.2-rc.2 <0.3.0'
+      '@deepseek-ai/dsh-tools': '>=0.2.2-rc.2 <0.3.0'
+      '@deepseek-ai/dsh-user-questions': '>=0.2.2-rc.2 <0.3.0'
+      react: ^18.2.0
+
   dsh-better-compact@0.5.0:
     resolution: {integrity: sha512-uXVY2w+d4vHH74YIYlKL2DsqcRDIxNGfpdP2ObGWwLJHOZeE4Pjj2FIuYBPRBt6ayUwd42dSyq4XscAYaHWEyg==}
     engines: {dsh: '>=0.2.2-rc.2 <0.3.0', node: '>=24.9.0'}
@@ -2709,6 +2728,12 @@ packages:
       '@deepseek-ai/dsh-typert-protocol': '>=0.2.2-rc.2 <0.3.0'
       '@deepseek-ai/dsh-user-questions': '>=0.2.2-rc.2 <0.3.0'
       react: ^18.2.0
+
+  dsh-better-ptc@0.2.2:
+    resolution: {integrity: sha512-m+Zd7N2h0Zs/1VLM3kptczJyo/RdB67A02RCpUb5s1KzzlyZ5WyA5fJ01AMCVzrwDZ27Ce6gtjzEKu10meveiQ==}
+    engines: {dsh: '>=0.2.2-rc.2 <0.3.0', node: '>=24.9.0'}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.1.0
 
   dsh-better-sidebar@0.33.0:
     resolution: {integrity: sha512-ZWiFCkFe9dgl9YvzQSACs+N0stvdyx5SmDFeVrVSs7xQnbtEX78Z/55tmBDvcluBzNPiM5SS4hfa7Q8DgQDxsQ==}
@@ -5729,6 +5754,19 @@ snapshots:
 
   destroy@1.2.0: {}
 
+  dsh-better-ask-user@0.3.6(9eeaa193d87ff85312791444dc8cd2b0):
+    dependencies:
+      '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
+      '@deepseek-ai/dsh-agent': 0.2.2-rc.5(0ed64d44925d0c713f38f0da8dc986ac)
+      '@deepseek-ai/dsh-llm': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/dsh-session': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/dsh-system-prompt': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/dsh-tools': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-agent@0.2.2-rc.5(0ed64d44925d0c713f38f0da8dc986ac))(@deepseek-ai/dsh-llm@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-session@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-system-prompt@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-llm@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-user-approval@0.2.2-rc.5(3b5da5a163d911e06a2cca6f415e2b64))
+      '@deepseek-ai/dsh-user-questions': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-agent@0.2.2-rc.5(0ed64d44925d0c713f38f0da8dc986ac))(@deepseek-ai/dsh-llm@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-session-projection@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-session@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))))(@deepseek-ai/dsh-session@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)(@deepseek-ai/dsh-error@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))(@deepseek-ai/dsh-scope@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)))(@deepseek-ai/dsh-typert-protocol@0.2.2-rc.5(@deepseek-ai/cordis@4.1.0))
+      '@deepseek-ai/schemastery': 3.19.0
+      dsh-better-ptc: 0.2.2(@deepseek-ai/cordis@4.1.0)
+      react: 18.3.1
+
   dsh-better-compact@0.5.0(64d2f15280fb2566cbb194dc16b4f63f):
     dependencies:
       '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
@@ -5767,6 +5805,10 @@ snapshots:
       '@deepseek-ai/schemastery': 3.19.0
       react: 18.3.1
       zod: 4.4.3
+
+  dsh-better-ptc@0.2.2(@deepseek-ai/cordis@4.1.0):
+    dependencies:
+      '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
 
   dsh-better-sidebar@0.33.0(8e37836304c53bfb3e12c866fd99c4c1):
     dependencies:
