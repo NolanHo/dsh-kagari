@@ -645,6 +645,26 @@ pub unsafe fn run_supervisor(
         );
     }
 
+    if jobdir.join("killed").exists() {
+        if let Some(master) = pty_master {
+            close_fd(master);
+        }
+        if let Some(slave) = pty_slave {
+            close_fd(slave);
+        }
+        close_fd(exec_read);
+        close_fd(exec_write);
+        let _ = fsutil::write_atomic(jobdir, "rc", b"signal:TERM\n");
+        let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
+        // SAFETY: Caller guarantees `ready` is a valid open pipe write fd owned
+        // by this supervisor, and `_exit(0)` terminates cleanly after settling.
+        unsafe {
+            write_fd(ready, b"ok\n");
+            close_fd(ready);
+            libc::_exit(0);
+        }
+    }
+
     // SAFETY: The supervisor is single-threaded; the child sets its process
     // group, configures environment/stdio, and calls `execv` or `_exit`.
     let pid = unsafe { libc::fork() };
@@ -699,11 +719,30 @@ pub unsafe fn run_supervisor(
         report_failure(jobdir, ready, &message);
     }
 
-    let _ = fsutil::write_atomic(jobdir, "pid", format!("{pid}\n").as_bytes());
+    // Write `start_ticks` before `pid` so `alive(pid, start_ticks)` never
+    // observes a `pid` without its start identity.
     if let Some(ticks) = process_start_id(pid) {
         let _ = fsutil::write_atomic(jobdir, "start_ticks", format!("{ticks}\n").as_bytes());
     }
+    let _ = fsutil::write_atomic(jobdir, "pid", format!("{pid}\n").as_bytes());
+    if jobdir.join("killed").exists() {
+        if let Some(master) = pty_master {
+            close_fd(master);
+        }
+        // SAFETY: Caller guarantees `ready` is a valid open pipe write fd owned
+        // by this supervisor.
+        unsafe {
+            write_fd(ready, b"ok\n");
+            close_fd(ready);
+        }
+        settle_killed(jobdir, name, pid);
+    }
     if fsutil::write_atomic(jobdir, "state", b"running\n").is_err() {
+        if let Some(master) = pty_master {
+            close_fd(master);
+        }
+        let _ = kill_and_reap(pid);
+        terminate_survivors(name);
         report_failure(
             jobdir,
             ready,
@@ -716,6 +755,12 @@ pub unsafe fn run_supervisor(
         write_fd(ready, b"ok\n");
         close_fd(ready);
     }
+    if jobdir.join("killed").exists() {
+        if let Some(master) = pty_master {
+            close_fd(master);
+        }
+        settle_killed(jobdir, name, pid);
+    }
 
     if let Some(master) = pty_master {
         // SAFETY: `master` is a valid open non-blocking PTY master fd owned by
@@ -723,6 +768,20 @@ pub unsafe fn run_supervisor(
         unsafe { crate::sup::pty::supervise(jobdir, name, pid, deadline_ms, master) }
     }
     supervise(jobdir, name, pid, deadline_ms)
+}
+
+/// Immediately kill, reap, and settle a child when `sup kill` arrived during
+/// startup and recorded the `killed` sentinel before `supervise()` began.
+fn settle_killed(jobdir: &Path, name: &str, pid: libc::pid_t) -> ! {
+    let rc = match kill_and_reap(pid) {
+        Some(status) => status_text(status),
+        None => "signal:TERM".to_string(),
+    };
+    let _ = fsutil::write_atomic(jobdir, "rc", format!("{rc}\n").as_bytes());
+    let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
+    terminate_survivors(name);
+    // SAFETY: Terminates the forked supervisor cleanly after settling state.
+    unsafe { libc::_exit(0) }
 }
 
 /// Wait for the command, enforce the deadline and write `rc`/`state`.
@@ -861,6 +920,54 @@ pub fn signal_job(pid: libc::pid_t, signal: libc::c_int) {
 fn job_running(pid: libc::pid_t) -> bool {
     // SAFETY: Signal `0` performs an existence check without delivering a signal.
     unsafe { libc::kill(-pid, 0) == 0 || libc::kill(pid, 0) == 0 }
+}
+
+/// Terminate a direct child process group (SIGTERM, escalating to SIGKILL after
+/// `KILL_GRACE_MS`) and reap the leader via `waitpid` so it cannot linger as a
+/// zombie. Returns the leader's wait status when reaped.
+pub fn kill_and_reap(pid: libc::pid_t) -> Option<libc::c_int> {
+    if pid <= 0 {
+        return None;
+    }
+    signal_job(pid, libc::SIGTERM);
+    let mut status: libc::c_int = 0;
+    let grace = Instant::now();
+    loop {
+        // SAFETY: `pid` is our direct child and `&mut status` is a valid stack pointer.
+        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if reaped == pid {
+            return Some(status);
+        }
+        if reaped < 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return None;
+        }
+        if grace.elapsed() >= Duration::from_millis(KILL_GRACE_MS) {
+            signal_job(pid, libc::SIGKILL);
+            // Target the direct child PID explicitly in addition to `-pid`: if
+            // the child moved to another process group while a descendant kept
+            // pgrp `pid` alive, `signal_job`'s fallback would not fire and
+            // blocking `waitpid` below would hang.
+            // SAFETY: `pid` is our direct un-reaped child process.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+            loop {
+                // SAFETY: Blocking wait on our direct child after SIGKILL.
+                let reaped = unsafe { libc::waitpid(pid, &mut status, 0) };
+                if reaped == pid {
+                    return Some(status);
+                }
+                if reaped < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return None;
+            }
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
 }
 
 /// `kill -TERM` a job's process group, escalating to SIGKILL after the grace

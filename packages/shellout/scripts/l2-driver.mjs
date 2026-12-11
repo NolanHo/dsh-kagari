@@ -222,9 +222,18 @@ function logLines(log) {
 
 const callCount = (log) => logLines(log).length;
 
-/** How many `sup start` invocations the stub recorded so far. */
-function startCount(log) {
-  return logLines(log).filter((line) => line.includes("'start'")).length;
+/** Whether the stub recorded a `sup read` invocation for `runId`. */
+function hasReadForRun(log, runId) {
+  return logLines(log).some((line) => line.includes("'read'") && line.includes(`'${runId}'`));
+}
+
+/** Read a job's trimmed state file on disk, or empty string if absent. */
+function jobState(hostRoot, runId) {
+  try {
+    return readFileSync(join(hostRoot, "jobs", runId, "state"), "utf8").trim();
+  } catch {
+    return "";
+  }
 }
 
 /** Wait for a predicate without assuming scheduling. */
@@ -346,7 +355,6 @@ async function longKillScenario({ socket, hostRoot, stubSsh, log }) {
     await handshake(killer, "long-kill-killer");
     const runId = makeRunId("long-kill");
     const before = callCount(log);
-    const beforeStarted = startCount(log);
     const pending = client.request(
       "supRun",
       {
@@ -359,9 +367,11 @@ async function longKillScenario({ socket, hostRoot, stubSsh, log }) {
     );
     // Keep an early rejection handled while the kill is being arranged.
     pending.catch(() => {});
-    await until(() => startCount(log) > beforeStarted, "sup start", 10_000);
-    // Let the supervisor write its pid and enter the command before killing.
-    await sleep(300);
+    await until(
+      () => hasReadForRun(log, runId) || jobState(hostRoot, runId) === "running",
+      `running job ${runId}`,
+      10_000,
+    );
     const killAt = Date.now();
     const kill = await killer.request("supKill", { runId }, 10_000);
     const result = await pending;

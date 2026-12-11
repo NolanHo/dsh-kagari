@@ -348,6 +348,21 @@ impl Store {
         Ok(runs)
     }
 
+    /// Advance a `starting` supervisor-plane row to `running` once launch
+    /// succeeds. Terminal rows and already-running rows are untouched.
+    pub fn sup_mark_running(&self, id: &str) -> Result<(), String> {
+        let connection = self.connection.lock().map_err(|error| error.to_string())?;
+        connection
+            .execute(
+                "UPDATE sup_runs
+                 SET state = 'running'
+                 WHERE id = ?1 AND state = 'starting'",
+                params![id],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Settle one non-terminal supervisor row.
     ///
     /// Only `starting` and `running` rows are updated; a repeated or late

@@ -937,3 +937,69 @@ fn pty_settles_promptly_when_grandchild_holds_slave_fd() {
         }
     }
 }
+
+#[test]
+fn kill_during_starting_with_active_lock_writes_sentinel_and_returns_killing() {
+    use std::os::unix::io::AsRawFd;
+
+    let scratch = Scratch::new("kill-starting");
+    let jobdir = scratch.job("starting-job");
+    fs::create_dir_all(&jobdir).unwrap();
+    fs::write(jobdir.join("state"), b"starting\n").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(jobdir.join("lock"))
+        .unwrap();
+    // SAFETY: `lock` owns a valid open descriptor for the duration of the call.
+    let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(rc, 0, "failed to acquire job lock");
+
+    let out = scratch.run(&["kill", "starting-job"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "killing\n");
+    assert!(
+        jobdir.join("killed").is_file(),
+        "expected killed sentinel file to be written while starting"
+    );
+
+    // Once the supervisor lock is released and no pid exists, kill reports dead.
+    drop(lock);
+    let after = scratch.run(&["kill", "starting-job"]);
+    assert_eq!(code(&after), 0, "{}", stderr(&after));
+    assert_eq!(stdout(&after), "dead\n");
+}
+
+#[test]
+fn kill_during_running_transition_without_pid_writes_sentinel_and_returns_killing() {
+    use std::os::unix::io::AsRawFd;
+
+    let scratch = Scratch::new("kill-running-nopid");
+    let jobdir = scratch.job("transition-job");
+    fs::create_dir_all(&jobdir).unwrap();
+    // Simulate the Dekker TOCTOU window where `read_pid()` observed `None`
+    // right as the supervisor transitioned `state` from `starting` to `running`
+    // while holding the job lock.
+    fs::write(jobdir.join("state"), b"running\n").unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(jobdir.join("lock"))
+        .unwrap();
+    // SAFETY: `lock` owns a valid open descriptor for the duration of the call.
+    let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(rc, 0, "failed to acquire job lock");
+
+    let out = scratch.run(&["kill", "transition-job"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(stdout(&out), "killing\n");
+    assert!(
+        jobdir.join("killed").is_file(),
+        "expected killed sentinel file to be written during starting->running transition"
+    );
+    drop(lock);
+}

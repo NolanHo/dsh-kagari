@@ -733,6 +733,35 @@ pub fn kill(ctx: &Ctx, args: &[OsString]) -> i32 {
             return OK;
         }
     }
+    let state = fsutil::read_trimmed(&jobdir.join("state")).unwrap_or_default();
+    // Cover both `starting` and the `starting -> running` Dekker transition
+    // where `read_pid()` observed `None` right before the supervisor published
+    // `pid`/`state=running`, while preserving PID-reuse (`dead`) semantics when
+    // a stale `pid` file was already present on a `running` job.
+    if lock_held(&jobdir) && (state == "starting" || (state == "running" && pid.is_none())) {
+        if let Err(err) = fsutil::write_atomic(&jobdir, "killed", b"1\n") {
+            return fail(
+                IO_ERROR,
+                &format!("phase: kill, error: cannot record kill sentinel: {err}"),
+            );
+        }
+        // Re-check pid after writing the sentinel so a supervisor that wrote
+        // `pid` and transitioned `starting -> running` right before our rename
+        // cannot miss the kill.
+        let pid = process::read_pid(&jobdir);
+        let ticks = process::read_start_ticks(&jobdir);
+        if let Some(pid) = pid {
+            if process::alive(pid, ticks) {
+                process::kill_group(pid);
+                process::terminate_survivors(&name);
+                println!("killed");
+                return OK;
+            }
+        }
+        process::terminate_survivors(&name);
+        println!("killing");
+        return OK;
+    }
     // Idempotent: an already dead job is a successful no-op.
     process::terminate_survivors(&name);
     println!("dead");
