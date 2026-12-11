@@ -61,7 +61,6 @@ export interface KagariDeploymentConfig {
   readonly plan?: Record<string, unknown>;
   readonly thrashGuard?: Record<string, unknown>;
   readonly turnGuard?: Record<string, unknown>;
-  readonly officeSkills?: Record<string, unknown>;
   /** Optional generic per-row shallow config overrides keyed by preset row `id`. */
   readonly plugins?: Record<string, Record<string, unknown>>;
 }
@@ -79,7 +78,6 @@ const SHALLOW_ROW_OVERRIDES: Readonly<Record<string, keyof KagariDeploymentConfi
   "kagari-plan": "plan",
   "kagari-thrash-guard": "thrashGuard",
   "kagari-turn-guard": "turnGuard",
-  "office-skills": "officeSkills",
 };
 
 const SPAWN_SCALAR_KEYS = [

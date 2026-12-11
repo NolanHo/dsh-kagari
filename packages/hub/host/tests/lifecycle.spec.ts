@@ -48,6 +48,11 @@ describe("dsh-hub lifecycle", () => {
   it("closes active SSE streams and unregisters routes when dsh-hub disposes", async () => {
     const registered: Array<{
       path: string;
+      auth?:
+        | "anonymous"
+        | "required"
+        | "deny"
+        | ((request: { method?: string; url: URL }) => "anonymous" | "required" | "deny");
       handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
     }> = [];
     const root = new Context();
@@ -58,6 +63,11 @@ describe("dsh-hub lifecycle", () => {
       register(entry: {
         kind: "prefix";
         path: string;
+        auth?:
+          | "anonymous"
+          | "required"
+          | "deny"
+          | ((request: { method?: string; url: URL }) => "anonymous" | "required" | "deny");
         handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
       }) {
         registered.push(entry);
@@ -67,13 +77,20 @@ describe("dsh-hub lifecycle", () => {
         };
       },
     });
-    root.provide("connection" as never, {
-      requestRejection: () => undefined,
-    });
 
-    const scope = root.plugin({ name: "dsh-hub", apply });
+    const scope = root.plugin({ name: "dsh-hub", apply }, { token: "hub-secret" });
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(registered).toHaveLength(1);
+    const authRule = registered[0]!.auth;
+    expect(typeof authRule).toBe("function");
+    if (typeof authRule === "function") {
+      expect(
+        authRule({ method: "POST", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/ingest`) }),
+      ).toBe("anonymous");
+      expect(
+        authRule({ method: "GET", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/stream`) }),
+      ).toBe("required");
+    }
 
     const { response, log } = fakeResponse();
     await registered[0]!.handler(
@@ -87,6 +104,47 @@ describe("dsh-hub lifecycle", () => {
 
     expect(registered).toHaveLength(0);
     expect(log.ended).toBe(true);
+  });
+
+  it("ignores user messages from subagent and side sessions on the consumption path", async () => {
+    const root = new Context();
+    root.provide("storageDomain" as never, {
+      open: async () => memoryDomain(),
+    });
+
+    const scope = root.plugin({ name: "dsh-hub", apply });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const hub = root.hub!;
+    await hub.push({
+      kind: "session.completed",
+      source: "dsh",
+      title: "side entry",
+      link: { sessionId: "side-1" },
+    });
+    await hub.push({
+      kind: "session.completed",
+      source: "dsh",
+      title: "top entry",
+      link: { sessionId: "top-1" },
+    });
+
+    (root as unknown as { emit(name: string, ...args: unknown[]): void }).emit(
+      "session/event",
+      { id: "side-1", header: { origin: "side" } },
+      { type: "user/message" },
+    );
+    (root as unknown as { emit(name: string, ...args: unknown[]): void }).emit(
+      "session/event",
+      { id: "top-1", header: {} },
+      { type: "user/message" },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const unread = await hub.list({ status: "unread" });
+    expect(unread.map((item) => item.link?.sessionId)).toEqual(["side-1"]);
+
+    await scope.dispose();
   });
 });
 

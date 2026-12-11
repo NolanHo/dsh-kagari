@@ -4,7 +4,7 @@ import type {
   SessionId,
   SessionSeqCursor,
 } from "@deepseek-ai/dsh-session";
-import type { ProjectionCheckpoint } from "@deepseek-ai/dsh-session-projection";
+import type { CheckpointRows } from "@deepseek-ai/dsh-session-projection-cache";
 import type {
   SessionHistoryRecord,
   SessionProjectionBaseline,
@@ -68,7 +68,7 @@ export interface WindowOpening extends WindowPage {
 }
 
 export interface CheckpointRead {
-  readonly rows: ProjectionCheckpoint;
+  readonly rows: CheckpointRows;
   /** Lowest stored watermark; the read window starts at or below it. */
   readonly floor: number;
   /** Inherited event count recorded in the checkpoint identity (0 for unseeded logs). */
@@ -81,13 +81,6 @@ export interface TailRead {
   readonly cursor: SessionSeqCursor;
   /** Present when the caller asked for a page. */
   readonly page?: { readonly events: readonly SessionEvent[]; readonly hasMore: boolean };
-}
-
-export interface InMemoryProjectionCache {
-  cachedSnapshot(
-    meta: SessionHeader,
-    keys?: readonly string[],
-  ): { readonly asOfSeq: number; readonly values: Record<string, unknown> } | undefined;
 }
 
 export type WindowReporter = (message: string, sessionId: SessionId, error: unknown) => void;

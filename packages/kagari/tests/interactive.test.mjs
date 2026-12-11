@@ -508,6 +508,7 @@ test("job_input activation is scoped per agent and mirrors parent onto sidecar:i
     await import("../lib/plugins/lib/review-children.js");
   const { rememberRun, forgetRun } = await import("../lib/plugins/lib/pty-runs.js");
   const registered = new Map();
+  const listeners = new Map();
   const jobsService = {
     start(spec) {
       spec.run({ id: "job-scoped-1" });
@@ -515,7 +516,16 @@ test("job_input activation is scoped per agent and mirrors parent onto sidecar:i
     },
   };
   const ctx = {
-    effect: () => {},
+    effect: (run) => {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {};
+    },
     get(key) {
       return this[key];
     },
@@ -539,40 +549,78 @@ test("job_input activation is scoped per agent and mirrors parent onto sidecar:i
     jobs: jobsService,
   };
   apply(ctx);
-  const when = registered.get("job_input").opts.when;
+  assert.equal(registered.get("job_input").opts, undefined);
 
-  const agentA = { id: "agent-a" };
-  const agentB = { id: "agent-b" };
-  const inspectorOfA = {
+  function makeScopedAgent(id, header = { id }) {
+    const denied = new Set();
+    return {
+      agent: {
+        id,
+        session: { header },
+        ctx: {
+          tools: {
+            restrict({ deny = [] }) {
+              for (const name of deny) denied.add(name);
+              return () => {
+                for (const name of deny) denied.delete(name);
+              };
+            },
+          },
+        },
+      },
+      denied,
+    };
+  }
+
+  async function emit(event, payload) {
+    for (const fn of listeners.get(event) ?? []) {
+      await fn(payload, async () => ({ kind: "enter" }));
+    }
+  }
+
+  const recA = makeScopedAgent("agent-a");
+  const recB = makeScopedAgent("agent-b");
+  const recInspectorA = makeScopedAgent("inspector-a", {
     id: "inspector-a",
-    session: { header: { id: "inspector-a", origin: "subagent", parentSession: "agent-a" } },
-  };
-  const inspectorOfB = {
+    origin: "subagent",
+    parentSession: "agent-a",
+  });
+  const recInspectorB = makeScopedAgent("inspector-b", {
     id: "inspector-b",
-    session: { header: { id: "inspector-b", origin: "subagent", parentSession: "agent-b" } },
-  };
+    origin: "subagent",
+    parentSession: "agent-b",
+  });
 
   markReviewChild("inspector-a", "complete");
   markReviewChild("inspector-b", "complete");
   try {
-    assert.equal(when({ agent: undefined }), false);
-    assert.equal(when({ agent: agentA }), false);
-    assert.equal(when({ agent: agentB }), false);
+    await emit("agent/created", { agent: recA.agent });
+    await emit("agent/created", { agent: recB.agent });
+    await emit("agent/created", { agent: recInspectorA.agent });
+    await emit("agent/created", { agent: recInspectorB.agent });
+    assert.equal(recA.denied.has("job_input"), true);
+    assert.equal(recB.denied.has("job_input"), true);
+    assert.equal(recInspectorA.denied.has("job_input"), true);
+    assert.equal(recInspectorB.denied.has("job_input"), true);
 
     // Spawning a local pipe job for agentA activates job_input only for agentA and its inspector.
-    await registered.get("job_spawn").def.execute({ command: "cat" }, { agent: agentA });
-    assert.equal(when({ agent: agentA }), true);
-    assert.equal(when({ agent: inspectorOfA }), true);
-    assert.equal(when({ agent: agentB }), false);
-    assert.equal(when({ agent: inspectorOfB }), false);
+    await registered.get("job_spawn").def.execute({ command: "cat" }, { agent: recA.agent });
+    assert.equal(recA.denied.has("job_input"), false);
+    assert.equal(recInspectorA.denied.has("job_input"), false);
+    assert.equal(recB.denied.has("job_input"), true);
+    assert.equal(recInspectorB.denied.has("job_input"), true);
 
-    // An adopted PTY run owned by agentB activates job_input for agentB and its inspector.
+    // An adopted PTY run owned by agentB activates job_input on pre-step for agentB and its inspector.
     rememberRun("job-adopted-b", "run-adopted-b", "mint", jobsService, "agent-b");
-    assert.equal(when({ agent: agentB }), true);
-    assert.equal(when({ agent: inspectorOfB }), true);
+    await emit("agent/pre-step", { agent: recB.agent });
+    await emit("agent/pre-step", { agent: recInspectorB.agent });
+    assert.equal(recB.denied.has("job_input"), false);
+    assert.equal(recInspectorB.denied.has("job_input"), false);
     forgetRun("job-adopted-b", jobsService);
-    assert.equal(when({ agent: agentB }), false);
-    assert.equal(when({ agent: inspectorOfB }), false);
+    await emit("agent/pre-step", { agent: recB.agent });
+    await emit("agent/pre-step", { agent: recInspectorB.agent });
+    assert.equal(recB.denied.has("job_input"), true);
+    assert.equal(recInspectorB.denied.has("job_input"), true);
   } finally {
     clearReviewChild("inspector-a");
     clearReviewChild("inspector-b");

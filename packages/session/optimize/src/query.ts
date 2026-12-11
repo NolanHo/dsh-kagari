@@ -2,10 +2,12 @@
 //
 // The listing path does not need subagent child Sessions: the workspace tree
 // hides them and the parent's `subagentCatalog` projection carries their
-// identities. Serving them costs rows, bytes, and one summary per child. The
-// filter lives on the public `listSessions` method so the cold-read `load`
-// path (which resolves children by id through the inherited corpus) keeps
-// working unchanged.
+// identities. Side conversations (`origin: "side"`) and rewind children
+// (`origin: "rewind"`) stay in `listSessions` so sidechat/workspace clients can
+// resolve them; `ui-workspace` hides `side` from the sidebar and
+// `sessionController.search()` excludes both `subagent` and `side`. The filter
+// lives on the public `listSessions` method so the cold-read `load` path (which
+// resolves children by id through the inherited corpus) keeps working unchanged.
 import type { Context } from "@deepseek-ai/cordis";
 import {
   SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY,

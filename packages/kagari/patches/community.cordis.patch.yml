@@ -9,8 +9,5 @@
       name: "dsh-context"
     - id: dsh-rewind-plugin
       name: "dsh-rewind-plugin"
-    - id: better-sidebar
-      name: "dsh-better-sidebar"
-      disabled: !!js "[...ctx.loader.entries()].some((e) => e.options.name === 'dsh-better-sidebar' && e.options.id !== 'better-sidebar' && !e.disabled)"
     - id: ui-neartoken-provider
       name: "dsh-neartoken"

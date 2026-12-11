@@ -22,11 +22,10 @@
  * @module plugins/interactive
  */
 
-import type { AgentLike, KagariContext, ToolExecLike } from "../../types/dsh.ts";
+import type { AgentLike, Disposer, KagariContext, ToolExecLike } from "../../types/dsh.ts";
 import { requireService, type ShelloutHostsServiceLike } from "../lib/host-services.ts";
 import { forgetRun, hasRunForOwner } from "../lib/pty-runs.ts";
 import { resolvePromptTier } from "../lib/tier.ts";
-import { isToolActivated } from "../lib/tool-gate-state.ts";
 import {
   assertAdmissible,
   type JobInputValue,
@@ -51,12 +50,83 @@ export function apply(ctx: KagariContext): void {
   const ownedJobIds = new Map<string, string>();
   /** Agents that have spawned or seen an interactive PTY job (monotonic for KV-Cache stability). */
   const interactiveAgents = new Set<string>();
+  /** Per-agent `job_input` deny disposers lifted once the agent owns an interactive job/PTY run. */
+  const inputDisposers = new Map<string, Disposer>();
+  /** Live agents tracked for `job_input` visibility sync and cleanup. */
+  const trackedAgents = new Map<string, AgentLike>();
 
   const jobs = requireService(ctx.jobs, name, "jobs");
   const tools = requireService(ctx.tools, name, "tools");
 
+  function ownsInteractive(agentId: string): boolean {
+    if (interactiveAgents.has(agentId)) return true;
+    for (const entry of handles.values()) {
+      if (entry.owner === agentId) return true;
+    }
+    return hasRunForOwner(agentId, ctx.jobs);
+  }
+
+  function shouldAllowJobInput(agent: AgentLike): boolean {
+    if (ownsInteractive(agent.id)) return true;
+    if (resolvePromptTier({ agent }) === "sidecar:inspector") {
+      const parentId = agent.session?.header?.parentSession;
+      return typeof parentId === "string" && parentId !== "" && ownsInteractive(parentId);
+    }
+    return false;
+  }
+
+  function syncJobInputVisibility(agent: AgentLike | undefined): void {
+    if (agent === undefined || agent === null || typeof agent !== "object") return;
+    const agentTools = agent.ctx?.tools;
+    if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
+    if (shouldAllowJobInput(agent)) {
+      const dispose = inputDisposers.get(agent.id);
+      if (dispose !== undefined) {
+        inputDisposers.delete(agent.id);
+        try {
+          dispose();
+        } catch {
+          // Agent scope may already be closing.
+        }
+      }
+      return;
+    }
+    if (inputDisposers.has(agent.id)) return;
+    try {
+      const dispose = agentTools.restrict({ deny: ["job_input"] });
+      if (typeof dispose === "function") inputDisposers.set(agent.id, dispose);
+    } catch {
+      // Agent scope may be unavailable in minimal test fixtures.
+    }
+  }
+
   if (typeof ctx.on === "function") {
     ctx.effect?.(() => {
+      const offCreated = ctx.on?.("agent/created", (rawPayload: unknown) => {
+        const rec =
+          rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
+            ? (rawPayload as { readonly agent?: AgentLike })
+            : undefined;
+        const agent =
+          rec?.agent !== undefined && typeof rec.agent === "object"
+            ? rec.agent
+            : rawPayload !== undefined &&
+                rawPayload !== null &&
+                typeof rawPayload === "object" &&
+                "id" in rawPayload
+              ? (rawPayload as AgentLike)
+              : undefined;
+        if (agent === undefined || typeof agent.id !== "string") return;
+        trackedAgents.set(agent.id, agent);
+        syncJobInputVisibility(agent);
+      });
+      const offPreStep = ctx.on?.(
+        "agent/pre-step",
+        (event: { readonly agent?: AgentLike } | undefined, next: () => unknown) => {
+          syncJobInputVisibility(event?.agent);
+          return next();
+        },
+      );
       const offDisposed = ctx.on?.("agent/disposed", (rawPayload: unknown) => {
         const rec =
           rawPayload !== undefined && rawPayload !== null && typeof rawPayload === "object"
@@ -68,13 +138,28 @@ export function apply(ctx: KagariContext): void {
             : typeof rec?.id === "string"
               ? rec.id
               : undefined;
-        if (disposedId !== undefined) interactiveAgents.delete(disposedId);
+        if (disposedId !== undefined) {
+          interactiveAgents.delete(disposedId);
+          trackedAgents.delete(disposedId);
+          inputDisposers.delete(disposedId);
+        }
       });
       return () => {
+        offCreated?.();
+        offPreStep?.();
         offDisposed?.();
+        for (const dispose of inputDisposers.values()) {
+          try {
+            dispose();
+          } catch {
+            // Best-effort cleanup on plugin teardown.
+          }
+        }
+        inputDisposers.clear();
+        trackedAgents.clear();
         interactiveAgents.clear();
       };
-    }, "kagari-interactive.agent-disposed");
+    }, "kagari-interactive.agent-lifecycle");
   }
 
   const jobEvents = jobs?.events;
@@ -119,232 +204,211 @@ export function apply(ctx: KagariContext): void {
     "kagari-interactive.handles",
   );
 
-  tools.register<Record<string, unknown>, JobSpawnValue>(
-    {
-      name: "job_spawn",
-      // 中文：起一个可交互终端进程。只要 shellout runner 在线，本机与远端都走真实
-      // PTY（sup --pty），支持回显、Ctrl-C、行编辑与跨重启存活；仅在 runner 离线时
-      // 降级到本机管道并显式标注 pty: false。输出通过 job_output 读、job_kill 杀。
-      description:
-        "Start an interactive command registered as a background job you can write to with `job_input`. " +
-        "Runs on a real PTY via the host execution supervisor (locally when `host` is omitted, or on a named `host`) so echo, Ctrl-C, REPLs, and SSH prompts work and survive restarts; degrades explicitly to a local pipe only when the supervisor is unavailable. " +
-        "`job_output` reads/waits on its output and `job_kill` stops it. A plain one-shot command belongs in `bash`.",
-      parameters: {
+  tools.register<Record<string, unknown>, JobSpawnValue>({
+    name: "job_spawn",
+    // 中文：起一个可交互终端进程。只要 shellout runner 在线，本机与远端都走真实
+    // PTY（sup --pty），支持回显、Ctrl-C、行编辑与跨重启存活；仅在 runner 离线时
+    // 降级到本机管道并显式标注 pty: false。输出通过 job_output 读、job_kill 杀。
+    description:
+      "Start an interactive command registered as a background job you can write to with `job_input`. " +
+      "Runs on a real PTY via the host execution supervisor (locally when `host` is omitted, or on a named `host`) so echo, Ctrl-C, REPLs, and SSH prompts work and survive restarts; degrades explicitly to a local pipe only when the supervisor is unavailable. " +
+      "`job_output` reads/waits on its output and `job_kill` stops it. A plain one-shot command belongs in `bash`.",
+    parameters: {
+      type: "object",
+      properties: {
+        command: {
+          type: "string",
+          description: "Shell command to run.",
+        },
+        workdir: {
+          type: "string",
+          description: "Working directory. Defaults to the session workspace.",
+        },
+        host: {
+          type: "string",
+          description: "Optional configured host alias. Omit to start a local PTY job.",
+        },
+        description: {
+          type: "string",
+          description: "Short label for the job.",
+        },
+        cols: {
+          type: "integer",
+          description: "Optional terminal width in columns for a PTY run.",
+        },
+        rows: {
+          type: "integer",
+          description: "Optional terminal height in rows for a PTY run.",
+        },
+      },
+      required: ["command"],
+    },
+    output: {
+      schema: {
         type: "object",
+        additionalProperties: false,
+        required: ["jobId", "cwd", "pty"],
         properties: {
-          command: {
-            type: "string",
-            description: "Shell command to run.",
-          },
-          workdir: {
-            type: "string",
-            description: "Working directory. Defaults to the session workspace.",
-          },
-          host: {
-            type: "string",
-            description: "Optional configured host alias. Omit to start a local PTY job.",
-          },
-          description: {
-            type: "string",
-            description: "Short label for the job.",
-          },
-          cols: {
-            type: "integer",
-            description: "Optional terminal width in columns for a PTY run.",
-          },
-          rows: {
-            type: "integer",
-            description: "Optional terminal height in rows for a PTY run.",
-          },
+          jobId: { type: "string" },
+          cwd: { type: "string" },
+          label: { type: "string" },
+          pty: { type: "boolean" },
+          host: { type: "string" },
         },
-        required: ["command"],
       },
-      output: {
-        schema: {
-          type: "object",
-          additionalProperties: false,
-          required: ["jobId", "cwd", "pty"],
-          properties: {
-            jobId: { type: "string" },
-            cwd: { type: "string" },
-            label: { type: "string" },
-            pty: { type: "boolean" },
-            host: { type: "string" },
-          },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: [
+            `started interactive job ${value.jobId}${value.host ? ` on ${value.host}` : ""} in ${value.cwd} (${value.pty ? "pty" : "pipe"})`,
+            ...(value.pty
+              ? []
+              : ["[pipe fallback: no PTY/echo/Ctrl-C; start dsh-shellout-runner for real PTY]"]),
+            "job_input to type, job_output to read, job_kill to stop",
+          ].join("\n"),
         },
-        render: (_args, value) => [
-          {
-            type: "text",
-            text: [
-              `started interactive job ${value.jobId}${value.host ? ` on ${value.host}` : ""} in ${value.cwd} (${value.pty ? "pty" : "pipe"})`,
-              ...(value.pty
-                ? []
-                : ["[pipe fallback: no PTY/echo/Ctrl-C; start dsh-shellout-runner for real PTY]"]),
-              "job_input to type, job_output to read, job_kill to stop",
-            ].join("\n"),
-          },
-        ],
-        presentationMeta: (_args, value) => ({ jobId: value.jobId, pty: value.pty }),
-      },
-      presentCall(args) {
-        return {
-          card: "terminal",
-          title: `Spawn ${typeof args?.description === "string" && args.description !== "" ? args.description : "interactive job"}`,
-        };
-      },
-      presentResult(_args, result) {
-        const text = (result.content ?? []).map((block) => block.text ?? "").join("");
-        return { card: "generic", title: "Interactive job", content: [{ type: "text", text }] };
-      },
-      async execute(args, exec) {
-        const command = typeof args.command === "string" ? args.command : "";
-        if (command.trim() === "") {
-          throw new Error('job_spawn: "command" must be a non-empty string');
-        }
-        if (exec.agent === undefined) throw new Error("job_spawn requires a calling agent");
-        const execWithAgent = exec as ToolExecLike & { readonly agent: AgentLike };
-        const hostAlias = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
-        assertAdmissible(ctx, command, { remoteHost: hostAlias !== undefined });
-        interactiveAgents.add(exec.agent.id);
-        const workingDirectory = ctx.workingDirectory;
-        if (workingDirectory === undefined) {
-          throw new Error("job_spawn requires the workingDirectory service");
-        }
-        const sessionCwd = await workingDirectory.ensure(exec.agent, exec.signal);
-        const cwd =
-          typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : sessionCwd;
-        const firstLine = command.split("\n")[0] ?? command;
-        const label =
-          typeof args.description === "string" && args.description !== ""
-            ? args.description
-            : firstLine.slice(0, 60);
-        const hosts = ctx.get?.("shelloutHosts") as ShelloutHostsServiceLike | undefined;
-        if (hostAlias !== undefined && hosts === undefined) {
-          throw new Error(
-            `job_spawn: host ${hostAlias} needs the shellout host service (mount dsh-shellout)`,
-          );
-        }
-
-        if (hostAlias !== undefined && hosts !== undefined) {
-          return spawnOnRun(ctx, execWithAgent, {
-            pluginName: name,
-            command,
-            cwd,
-            label,
-            hosts,
-            host: hostAlias,
-            cols: args.cols,
-            rows: args.rows,
-            runCache,
-            ownedJobIds,
-          });
-        }
-
-        // Prefer real local PTY via shelloutHosts (`sup start --pty`) whenever the
-        // host execution service is mounted and connected.
-        const localPtyReady =
-          hosts !== undefined &&
-          typeof hosts.startLocal === "function" &&
-          (typeof hosts.isConnected !== "function" || hosts.isConnected() === true);
-        if (localPtyReady) {
-          return spawnOnRun(ctx, execWithAgent, {
-            pluginName: name,
-            command,
-            cwd,
-            label,
-            hosts,
-            host: undefined,
-            cols: args.cols,
-            rows: args.rows,
-            runCache,
-            ownedJobIds,
-          });
-        }
-
-        return spawnLocalPipe(ctx, name, execWithAgent, command, cwd, label, handles);
-      },
+      ],
+      presentationMeta: (_args, value) => ({ jobId: value.jobId, pty: value.pty }),
     },
-    {
-      when: ({ agent }) => isToolActivated(agent, "job_spawn"),
+    presentCall(args) {
+      return {
+        card: "terminal",
+        title: `Spawn ${typeof args?.description === "string" && args.description !== "" ? args.description : "interactive job"}`,
+      };
     },
-  );
+    presentResult(_args, result) {
+      const text = (result.content ?? []).map((block) => block.text ?? "").join("");
+      return { card: "generic", title: "Interactive job", content: [{ type: "text", text }] };
+    },
+    async execute(args, exec) {
+      const command = typeof args.command === "string" ? args.command : "";
+      if (command.trim() === "") {
+        throw new Error('job_spawn: "command" must be a non-empty string');
+      }
+      if (exec.agent === undefined) throw new Error("job_spawn requires a calling agent");
+      const execWithAgent = exec as ToolExecLike & { readonly agent: AgentLike };
+      const hostAlias = typeof args.host === "string" && args.host !== "" ? args.host : undefined;
+      assertAdmissible(ctx, command, { remoteHost: hostAlias !== undefined });
+      interactiveAgents.add(exec.agent.id);
+      syncJobInputVisibility(exec.agent);
+      for (const candidate of trackedAgents.values()) {
+        if (candidate.session?.header?.parentSession === exec.agent.id) {
+          syncJobInputVisibility(candidate);
+        }
+      }
+      const workingDirectory = ctx.workingDirectory;
+      if (workingDirectory === undefined) {
+        throw new Error("job_spawn requires the workingDirectory service");
+      }
+      const sessionCwd = await workingDirectory.ensure(exec.agent, exec.signal);
+      const cwd =
+        typeof args.workdir === "string" && args.workdir !== "" ? args.workdir : sessionCwd;
+      const firstLine = command.split("\n")[0] ?? command;
+      const label =
+        typeof args.description === "string" && args.description !== ""
+          ? args.description
+          : firstLine.slice(0, 60);
+      const hosts = ctx.get?.("shelloutHosts") as ShelloutHostsServiceLike | undefined;
+      if (hostAlias !== undefined && hosts === undefined) {
+        throw new Error(
+          `job_spawn: host ${hostAlias} needs the shellout host service (mount dsh-shellout)`,
+        );
+      }
 
-  tools.register<Record<string, unknown>, JobInputValue>(
-    {
-      name: "job_input",
-      // 中文：往 job 的 stdin/PTY 写字。close 表示送 EOF（等同 Ctrl-D）；要发控制字符
-      // 就直接写在 text 里（例如 "\u0003" 是 Ctrl-C），纯控制字符或 raw: true 不自动补换行。
-      description:
-        "Write to a running `job_spawn` job's PTY/stdin. Pass `close: true` to send EOF (Ctrl-D) after the text; control characters can be included in `text` (\\u0003 is Ctrl-C) and are sent without adding a trailing newline. Pass `raw: true` to suppress automatic newline on pipe fallbacks. A job started by `bash` took its stdin at spawn and cannot accept input.",
-      parameters: {
+      if (hostAlias !== undefined && hosts !== undefined) {
+        return spawnOnRun(ctx, execWithAgent, {
+          pluginName: name,
+          command,
+          cwd,
+          label,
+          hosts,
+          host: hostAlias,
+          cols: args.cols,
+          rows: args.rows,
+          runCache,
+          ownedJobIds,
+        });
+      }
+
+      // Prefer real local PTY via shelloutHosts (`sup start --pty`) whenever the
+      // host execution service is mounted and connected.
+      const localPtyReady =
+        hosts !== undefined &&
+        typeof hosts.startLocal === "function" &&
+        (typeof hosts.isConnected !== "function" || hosts.isConnected() === true);
+      if (localPtyReady) {
+        return spawnOnRun(ctx, execWithAgent, {
+          pluginName: name,
+          command,
+          cwd,
+          label,
+          hosts,
+          host: undefined,
+          cols: args.cols,
+          rows: args.rows,
+          runCache,
+          ownedJobIds,
+        });
+      }
+
+      return spawnLocalPipe(ctx, name, execWithAgent, command, cwd, label, handles);
+    },
+  });
+
+  tools.register<Record<string, unknown>, JobInputValue>({
+    name: "job_input",
+    // 中文：往 job 的 stdin/PTY 写字。close 表示送 EOF（等同 Ctrl-D）；要发控制字符
+    // 就直接写在 text 里（例如 "\u0003" 是 Ctrl-C），纯控制字符或 raw: true 不自动补换行。
+    description:
+      "Write to a running `job_spawn` job's PTY/stdin. Pass `close: true` to send EOF (Ctrl-D) after the text; control characters can be included in `text` (\\u0003 is Ctrl-C) and are sent without adding a trailing newline. Pass `raw: true` to suppress automatic newline on pipe fallbacks. A job started by `bash` took its stdin at spawn and cannot accept input.",
+    parameters: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "Job id returned by `job_spawn`." },
+        text: {
+          type: "string",
+          description: "Text or keystrokes to write.",
+        },
+        close: { type: "boolean", description: "Close stdin / send Ctrl-D after writing." },
+        raw: {
+          type: "boolean",
+          description: "Send `text` verbatim without appending a trailing newline.",
+        },
+      },
+      required: ["job_id"],
+    },
+    output: {
+      schema: {
         type: "object",
+        additionalProperties: false,
+        required: ["jobId", "written", "closed"],
         properties: {
-          job_id: { type: "string", description: "Job id returned by `job_spawn`." },
-          text: {
-            type: "string",
-            description: "Text or keystrokes to write.",
-          },
-          close: { type: "boolean", description: "Close stdin / send Ctrl-D after writing." },
-          raw: {
-            type: "boolean",
-            description: "Send `text` verbatim without appending a trailing newline.",
-          },
+          jobId: { type: "string" },
+          written: { type: "number" },
+          closed: { type: "boolean" },
         },
-        required: ["job_id"],
       },
-      output: {
-        schema: {
-          type: "object",
-          additionalProperties: false,
-          required: ["jobId", "written", "closed"],
-          properties: {
-            jobId: { type: "string" },
-            written: { type: "number" },
-            closed: { type: "boolean" },
-          },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: `${value.written} chars written to ${value.jobId}${value.closed ? ", stdin closed" : ""}`,
         },
-        render: (_args, value) => [
-          {
-            type: "text",
-            text: `${value.written} chars written to ${value.jobId}${value.closed ? ", stdin closed" : ""}`,
-          },
-        ],
-        presentationMeta: (_args, value) => ({ jobId: value.jobId }),
-      },
-      presentCall(args) {
-        return {
-          card: "terminal",
-          title: `Type into ${typeof args?.job_id === "string" ? args.job_id : "job"}`,
-          content: [{ type: "text", text: typeof args?.text === "string" ? args.text : "" }],
-        };
-      },
-      presentResult(_args, result) {
-        const text = (result.content ?? []).map((block) => block.text ?? "").join("");
-        return { card: "generic", title: "Input", content: [{ type: "text", text }] };
-      },
-      execute(args, exec) {
-        return writeInteractiveInput(ctx, handles, args, exec);
-      },
+      ],
+      presentationMeta: (_args, value) => ({ jobId: value.jobId }),
     },
-    {
-      // Auto-activate per agent once this agent owns an interactive handle or live PTY run,
-      // mirroring parent L0 onto `sidecar:inspector` to preserve forked KV-Cache prefixes.
-      when: ({ agent }) => {
-        if (agent === undefined) return false;
-        const ownsInteractive = (agentId: string): boolean => {
-          if (interactiveAgents.has(agentId)) return true;
-          for (const entry of handles.values()) {
-            if (entry.owner === agentId) return true;
-          }
-          return hasRunForOwner(agentId, ctx.jobs);
-        };
-        if (ownsInteractive(agent.id)) return true;
-        if (resolvePromptTier({ agent }) === "sidecar:inspector") {
-          const parentId = agent.session?.header?.parentSession;
-          return typeof parentId === "string" && parentId !== "" && ownsInteractive(parentId);
-        }
-        return false;
-      },
+    presentCall(args) {
+      return {
+        card: "terminal",
+        title: `Type into ${typeof args?.job_id === "string" ? args.job_id : "job"}`,
+        content: [{ type: "text", text: typeof args?.text === "string" ? args.text : "" }],
+      };
     },
-  );
+    presentResult(_args, result) {
+      const text = (result.content ?? []).map((block) => block.text ?? "").join("");
+      return { card: "generic", title: "Input", content: [{ type: "text", text }] };
+    },
+    execute(args, exec) {
+      return writeInteractiveInput(ctx, handles, args, exec);
+    },
+  });
 }

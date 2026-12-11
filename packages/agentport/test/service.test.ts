@@ -1,7 +1,23 @@
 import { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
-import type { SessionEvent } from "@deepseek-ai/dsh-session";
-import { pluginRecordOf, Session, SessionId } from "@deepseek-ai/dsh-session";
+import {
+  buildSessionHeader,
+  checkSessionLog,
+  SessionId,
+  SessionLogOffset,
+  type SessionEvent,
+  type SessionHeader,
+} from "@deepseek-ai/dsh-session";
+import {
+  ArraySessionData,
+  SessionDataService,
+  type ReadonlySessionData,
+  type SessionData,
+  type SessionDataCreateOptions,
+  type SessionDataReadOptions,
+  type SessionDataWriteOptions,
+} from "@deepseek-ai/dsh-session-data";
+import { pluginRecordOf, Session } from "@deepseek-ai/dsh-session-store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -157,6 +173,67 @@ function expectToolLifecycle(events: readonly SessionEvent[]): {
   return { calls, results, advertised };
 }
 
+function mountTestSessionEnv(
+  ctx: Context,
+  fixedChildId: SessionId,
+  options: { readonly onClose?: () => void } = {},
+): Session {
+  class CloseableSessionData extends ArraySessionData {
+    override async close(): Promise<void> {
+      options.onClose?.();
+    }
+  }
+  const childSessionBox: { current?: Session } = {};
+  class TestSessionData extends SessionDataService {
+    protected override async createData(
+      header: SessionHeader,
+      createOptions: SessionDataCreateOptions,
+    ): Promise<SessionData> {
+      const log = checkSessionLog(
+        header.id,
+        header,
+        createOptions.seed,
+        createOptions.inheritedEventCount,
+        "snapshot",
+      );
+      return new CloseableSessionData(log, this);
+    }
+    override open(id: SessionId, openOptions: SessionDataWriteOptions): Promise<SessionData>;
+    override open(id: SessionId, openOptions: SessionDataReadOptions): Promise<ReadonlySessionData>;
+    override async open(): Promise<ReadonlySessionData> {
+      const current = childSessionBox.current!;
+      const log = checkSessionLog(
+        current.id,
+        current.header,
+        current.snapshotEvents(),
+        SessionLogOffset(0),
+        "snapshot",
+      );
+      return new CloseableSessionData(log, this);
+    }
+  }
+  const dataService = new TestSessionData(ctx);
+  const initialData = new CloseableSessionData(
+    checkSessionLog(
+      fixedChildId,
+      buildSessionHeader(fixedChildId),
+      undefined,
+      undefined,
+      "snapshot",
+    ),
+    dataService,
+  );
+  const childSession = Session.fromData(initialData, { mode: "create" });
+  childSessionBox.current = childSession;
+  ctx.provide("sessions", {
+    prepare: () => childSession,
+    enter: () => () => undefined,
+    announce: () => undefined,
+    flush: async () => true,
+  });
+  return childSession;
+}
+
 describe("AgentPortService", () => {
   it("writes a native child transcript for a delegate and a follow-up", async () => {
     const home = await mkdtemp(join(tmpdir(), "agentport-service-"));
@@ -165,19 +242,9 @@ describe("AgentPortService", () => {
 
     const parentSession = new FakeSession();
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-    const childSession = Session.create(SessionId("child-service"));
     const disposers: Array<() => void> = [];
     const ctx = new Context();
-    ctx.provide("sessions", {
-      prepare: () => childSession,
-      enter: () => () => undefined,
-      announce: () => undefined,
-    });
-    ctx.provide("sessionPersistence", {
-      async create() {
-        return { async close() {}, async flush() {} };
-      },
-    });
+    const childSession = mountTestSessionEnv(ctx, SessionId("child-service"));
     ctx.provide("agents", {
       register: () => {
         disposers.push(() => undefined);
@@ -266,18 +333,8 @@ describe("AgentPortService", () => {
     vi.stubEnv("DSH_HOME", home);
     const parentSession = new FakeSession();
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-    const childSession = Session.create(SessionId("child-tool-order"));
     const ctx = new Context();
-    ctx.provide("sessions", {
-      prepare: () => childSession,
-      enter: () => () => undefined,
-      announce: () => undefined,
-    });
-    ctx.provide("sessionPersistence", {
-      async create() {
-        return { async close() {}, async flush() {} };
-      },
-    });
+    const childSession = mountTestSessionEnv(ctx, SessionId("child-tool-order"));
     ctx.provide("agents", { register: () => () => undefined });
     const adapter = fakeAdapter([
       { kind: "text_delta", text: "checking the tree" },
@@ -326,18 +383,8 @@ describe("AgentPortService", () => {
     vi.stubEnv("DSH_HOME", home);
     const parentSession = new FakeSession();
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-    const childSession = Session.create(SessionId("child-interrupt-tool"));
     const ctx = new Context();
-    ctx.provide("sessions", {
-      prepare: () => childSession,
-      enter: () => () => undefined,
-      announce: () => undefined,
-    });
-    ctx.provide("sessionPersistence", {
-      async create() {
-        return { async close() {}, async flush() {} };
-      },
-    });
+    const childSession = mountTestSessionEnv(ctx, SessionId("child-interrupt-tool"));
     ctx.provide("agents", { register: () => () => undefined });
     // Readiness signal: the generator resumes after a `yield` only once the
     // bridge has consumed that event, so this resolves after `tool_start`.
@@ -413,18 +460,8 @@ describe("AgentPortService", () => {
     vi.stubEnv("DSH_HOME", home);
     const parentSession = new FakeSession();
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-    const childSession = Session.create(SessionId("child-interrupt"));
     const ctx = new Context();
-    ctx.provide("sessions", {
-      prepare: () => childSession,
-      enter: () => () => undefined,
-      announce: () => undefined,
-    });
-    ctx.provide("sessionPersistence", {
-      async create() {
-        return { async close() {}, async flush() {} };
-      },
-    });
+    mountTestSessionEnv(ctx, SessionId("child-interrupt"));
     ctx.provide("agents", { register: () => () => undefined });
     const adapter: ExternalAdapter = {
       id: "hanging",
@@ -479,18 +516,8 @@ describe("AgentPortService", () => {
     vi.stubEnv("DSH_HOME", home);
     const parentSession = new FakeSession();
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-    const childSession = Session.create(SessionId("child-empty"));
     const ctx = new Context();
-    ctx.provide("sessions", {
-      prepare: () => childSession,
-      enter: () => () => undefined,
-      announce: () => undefined,
-    });
-    ctx.provide("sessionPersistence", {
-      async create() {
-        return { async close() {}, async flush() {} };
-      },
-    });
+    mountTestSessionEnv(ctx, SessionId("child-empty"));
     ctx.provide("agents", { register: () => () => undefined });
     const adapter = fakeAdapter([{ kind: "turn_end", stopReason: "end_turn" }]);
     const service = new AgentPortService(ctx, 2, new Map([["fake", adapter]]), () => ({
@@ -540,33 +567,9 @@ async function isolatedService(
   vi.stubEnv("DSH_HOME", home);
   const parentSession = new FakeSession();
   const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
-  const childSession = Session.create(SessionId(`child-isolated-${++fakeSessionCount}`));
   const ctx = new Context();
-  ctx.provide("sessions", {
-    prepare: () => childSession,
-    enter: () => () => undefined,
-    announce: () => undefined,
-  });
-  ctx.provide("sessionPersistence", {
-    async create() {
-      return {
-        async close() {
-          options.onStoredClose?.();
-        },
-        async flush() {},
-      };
-    },
-    async open() {
-      return {
-        header: childSession.header,
-        inheritedEventCount: 0,
-        async read() {
-          return { events: [], eventState: { version: 4 } };
-        },
-        async close() {},
-        async flush() {},
-      };
-    },
+  const childSession = mountTestSessionEnv(ctx, SessionId(`child-isolated-${++fakeSessionCount}`), {
+    onClose: options.onStoredClose,
   });
   ctx.provide("agents", { register: () => () => undefined });
   // Lifecycle knobs travel as one object (R14), so this call site cannot shift

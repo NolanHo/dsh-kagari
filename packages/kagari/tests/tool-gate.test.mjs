@@ -135,7 +135,7 @@ test("tool-gate restricts deferred host/MCP tools and activates groups monotonic
   assert.equal(isToolActivated(agent, "job_spawn"), true);
 });
 
-test("kagari-tool-defer wraps preset-scoped tools with when predicates activated by tool_search", async () => {
+test("kagari-tool-defer records preset-scoped tools restricted via agent.ctx.tools.restrict and activated by tool_search", async () => {
   const h = makeHarness();
   applyToolGate(h.ctx);
 
@@ -164,19 +164,19 @@ test("kagari-tool-defer wraps preset-scoped tools with when predicates activated
     execute: async () => "ok",
   });
 
-  const { agent } = h.makeAgent("root-2");
+  const { agent, denied } = h.makeAgent("root-2");
   await h.emit("agent/created", { agent, source: "user" });
 
-  const schedWhen = h.registered.get("schedule_create").options.when;
-  const wfWhen = h.registered.get("workflow").options.when;
-  assert.equal(await schedWhen({ agent }), false);
-  assert.equal(await wfWhen({ agent }), false);
+  assert.equal(h.registered.get("schedule_create").options.when, undefined);
+  assert.equal(h.registered.get("workflow").options.when, undefined);
+  assert.equal(denied.has("schedule_create"), true);
+  assert.equal(denied.has("workflow"), true);
 
   const searchTool = h.registered.get("tool_search").def;
   const res = await searchTool.execute({ query: "schedule" }, { agent });
   assert.deepEqual(res.activated, ["schedule_create"]);
-  assert.equal(await schedWhen({ agent }), true);
-  assert.equal(await wfWhen({ agent }), false);
+  assert.equal(denied.has("schedule_create"), false);
+  assert.equal(denied.has("workflow"), true);
 });
 
 test("tool-gate auto-activates team_task_* for leads and lsp when workspace has source files", async () => {
@@ -336,7 +336,8 @@ test("tool-gate trims dsh-mnemon surface on main dialogue while preserving idle/
   assert.equal(denied.has("mnemon_memory_body_create"), true);
   assert.equal(denied.has("mnemon_view_route"), true);
 
-  // Mnemon-managed background subagents (skill review, idle review, standalone tasks) are exempt.
+  // Mnemon-managed background subagents (skill review, idle review, standalone tasks) hide only tool_search
+  // and keep all mnemon/host tools unrestricted.
   const { agent: skillChild, denied: skillDenied } = h.makeAgent(
     "mnemon-run-v1-00000000-0000-4000-8000-000000000001",
     { parentSession: "root-mem", delegationDepth: 1 },
@@ -347,12 +348,13 @@ test("tool-gate trims dsh-mnemon surface on main dialogue while preserving idle/
   });
   await h.emit("agent/created", { agent: skillChild, source: "subagent" });
   await h.emit("agent/created", { agent: reviewChild, source: "subagent" });
-  assert.equal(skillDenied.size, 0);
-  assert.equal(reviewDenied.size, 0);
+  assert.deepEqual([...skillDenied], ["tool_search"]);
+  assert.deepEqual([...reviewDenied], ["tool_search"]);
 });
 
-test("job_bypass, job_input, and skill_index wire conditional activation and concurrency flags", async () => {
+test("job_bypass, job_input, and skill_index wire restrict-based gating and concurrency flags", async () => {
   const registered = new Map();
+  const listeners = new Map();
   const baseCtx = {
     provide: () => {},
     get: () => undefined,
@@ -360,7 +362,12 @@ test("job_bypass, job_input, and skill_index wire conditional activation and con
       const d = run();
       return typeof d === "function" ? d : () => {};
     },
-    on: () => () => {},
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {};
+    },
     jobs: {
       start: () => "j1",
       wait: async () => ({ status: "completed" }),
@@ -386,11 +393,30 @@ test("job_bypass, job_input, and skill_index wire conditional activation and con
   applyInteractive(baseCtx);
   applySkillIndex(baseCtx);
 
-  const agent = { id: "a1" };
-  assert.equal(registered.get("job_bypass").options.when({ agent }), false);
-  assert.equal(registered.get("job_input").options.when({ agent }), false);
+  const denied = new Set();
+  const agent = {
+    id: "a1",
+    ctx: {
+      tools: {
+        restrict({ deny = [] }) {
+          for (const name of deny) denied.add(name);
+          return () => {
+            for (const name of deny) denied.delete(name);
+          };
+        },
+      },
+    },
+  };
+  for (const fn of listeners.get("agent/created") ?? []) {
+    await fn({ agent, source: "user" });
+  }
+  assert.equal(registered.get("job_bypass").options.when, undefined);
+  assert.equal(registered.get("job_input").options.when, undefined);
+  assert.equal(registered.get("job_spawn").options.when, undefined);
+  assert.equal(denied.has("job_bypass"), true);
+  assert.equal(denied.has("job_input"), true);
   // Without kagari-tool-gate mounted, job_spawn defaults to enabled.
-  assert.equal(registered.get("job_spawn").options.when({ agent }), true);
+  assert.equal(denied.has("job_spawn"), false);
   assert.equal(registered.get("skill_index").def.isConcurrencySafe(), true);
 });
 
@@ -542,11 +568,12 @@ test("tool-gate does not recurse when tools.restrict() synchronously emits tools
     await fn({ agent: kagari.agent, source: "user" });
   }
 
-  // Exactly 4 deferred tools (exa_search, exa_fetch, session_recall, mcp__playwright__click) -> exactly 4 restrict() calls, zero recursion!
-  assert.equal(kagari.getRestrictCalls(), 4);
-  assert.equal(kagari.getRestrictionCount(), 4);
+  // 4 deferred global tools + preset-deferred `job_spawn` -> exactly 5 restrict() calls, zero recursion!
+  assert.equal(kagari.getRestrictCalls(), 5);
+  assert.equal(kagari.getRestrictionCount(), 5);
   assert.equal(kagari.isDenied("exa_search"), true);
   assert.equal(kagari.isDenied("mcp__playwright__click"), true);
+  assert.equal(kagari.isDenied("job_spawn"), true);
   assert.equal(kagari.isDenied("read"), false);
 
   // Another non-preset agent created later triggers a global tools/change event; must stay untouched.
@@ -554,20 +581,20 @@ test("tool-gate does not recurse when tools.restrict() synchronously emits tools
   emitSync("tools/change", {});
   assert.equal(standardBefore.getRestrictCalls(), 0);
   assert.equal(standardAfter.getRestrictCalls(), 0);
-  assert.equal(kagari.getRestrictCalls(), 4);
+  assert.equal(kagari.getRestrictCalls(), 5);
 
   // tool_search cleanly lifts the single restriction (no leaked duplicate restrictions left behind!).
   const searchTool = registered.get("tool_search").def;
   const res = await searchTool.execute({ query: "mcp:playwright" }, { agent: kagari.agent });
   assert.deepEqual(res.activated, ["mcp__playwright__click"]);
   assert.equal(kagari.isDenied("mcp__playwright__click"), false);
-  assert.equal(kagari.getRestrictionCount(), 3);
+  assert.equal(kagari.getRestrictionCount(), 4);
 
   // Late MCP tool registered later still gets restricted once on tracked kagari agent only.
   globalTools.push("mcp__siyuan__search");
   emitSync("tools/change", {});
   assert.equal(kagari.isDenied("mcp__siyuan__search"), true);
-  assert.equal(kagari.getRestrictCalls(), 5);
+  assert.equal(kagari.getRestrictCalls(), 6);
   assert.equal(standardBefore.getRestrictCalls(), 0);
   assert.equal(standardAfter.getRestrictCalls(), 0);
 });
@@ -649,21 +676,19 @@ test("tool_search hides from mnemon-managed review subagents and sidecar:inspect
 
   applyToolGate(h.ctx);
   const searchEntry = h.registered.get("tool_search");
-  assert.equal(typeof searchEntry.options?.when, "function");
+  assert.equal(searchEntry.options?.when, undefined);
 
-  // 1. Mnemon-managed agent must NOT see `tool_search`.
-  const mnemonAgent = {
-    id: "mnemon-review-1",
-    session: { header: { id: "mnemon-review-1", origin: "mnemon" } },
-  };
-  assert.equal(searchEntry.options.when({ agent: mnemonAgent }), false);
+  // 1. Mnemon-managed agent restricts `tool_search` on agent/created (no `{ when }` predicate).
+  const mnemon = h.makeAgent("mnemon-review-1", { id: "mnemon-review-1", origin: "mnemon" });
+  await h.emit("agent/created", { agent: mnemon.agent, source: "subagent" });
+  assert.equal(mnemon.denied.has("tool_search"), true);
 
   // 2. Root L0 activates team_task_list (auto) and session_recall (via tool_search).
   const root = h.makeAgent("root-kv", { id: "root-kv" });
   agentsMap.set("root-kv", root.agent);
   await h.emit("agent/created", { agent: root.agent, source: "user" });
   await searchEntry.def.execute({ query: "recall" }, { agent: root.agent });
-  assert.equal(searchEntry.options.when({ agent: root.agent }), true);
+  assert.equal(root.denied.has("tool_search"), false);
   assert.equal(root.denied.has("team_task_list"), false);
   assert.equal(root.denied.has("session_recall"), false);
   assert.equal(root.denied.has("exa_search"), true);
@@ -834,4 +859,39 @@ test("tool-gate clears trackedAgents and lspScanCache on plugin disposal and bou
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
+});
+
+test("tool-gate restricts deferred and tier-gated tools under a PTC root where getAll() only lists run_code", async () => {
+  const h = makeHarness({ globalTools: ["run_code"] });
+  h.ctx.tools.getAll = () => [{ name: "run_code" }];
+  delete h.ctx.tools.definitions;
+
+  applyToolGate(h.ctx);
+
+  const { agent: rootAgent, denied: rootDenied } = h.makeAgent("ptc-root");
+  const { agent: workerAgent, denied: workerDenied } = h.makeAgent("ptc-worker", {
+    parentSession: "ptc-root",
+    delegationDepth: 2,
+  });
+
+  await h.emit("agent/created", { agent: rootAgent, source: "user" });
+  await h.emit("agent/created", { agent: workerAgent, source: "subagent" });
+
+  // Reserved PTC entry must never be passed to restrict({ deny }).
+  assert.equal(rootDenied.has("run_code"), false);
+  assert.equal(workerDenied.has("run_code"), false);
+
+  // Known deferred & hidden tools are still restricted even when getAll() only reports run_code.
+  assert.equal(rootDenied.has("exa_search"), true);
+  assert.equal(rootDenied.has("mnemon_remember"), true);
+  assert.equal(rootDenied.has("mnemon_view_route"), true);
+  assert.equal(rootDenied.has("job_spawn"), true);
+  assert.equal(workerDenied.has("goal"), true);
+  assert.equal(workerDenied.has("subagent"), true);
+
+  // tool_search still lists and activates deferred groups under PTC.
+  const searchTool = h.registered.get("tool_search").def;
+  const res = await searchTool.execute({ query: "memory" }, { agent: rootAgent });
+  assert.deepEqual(res.activated, ["mnemon_view_action", "mnemon_remember"]);
+  assert.equal(rootDenied.has("mnemon_remember"), false);
 });

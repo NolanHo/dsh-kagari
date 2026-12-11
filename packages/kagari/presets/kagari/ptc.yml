@@ -13,8 +13,8 @@
 # program that calls tools" on the same tasks. It is an experiment scope, not a
 # recommended default.
 
-- id: tool-executor-ptc
-  name: "@deepseek-ai/dsh-tool-executor-ptc"
+- id: tool-registry-ptc
+  name: "@deepseek-ai/dsh-tool-registry-ptc"
   config:
     maxSubCallsPerMinute: 1024
     maxParallelSubCalls: 10

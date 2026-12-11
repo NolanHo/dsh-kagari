@@ -1,6 +1,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { createUserMessage, type ContentBlock, type MessageId } from "@deepseek-ai/dsh-llm";
+import type {} from "@deepseek-ai/dsh-session";
 import { DEFAULT_TURN_WATCHDOG_MS } from "./config.ts";
 import { AgentPortRegistry } from "./registry.ts";
 import { ResidentAdmissionPool } from "./service-admission.ts";
@@ -239,7 +240,7 @@ export class AgentPortService {
       await child.agent.whenIdle();
       const settledAt = Date.now();
       await refreshChildTerminal(this.#host, child);
-      await child.stored?.flush().catch(() => undefined);
+      await this.#ctx.sessions.flush?.(child.agent.session).catch(() => undefined);
       this.#settleActivity(child, settledAt);
       // A read-only wait can be the call that materializes a released child
       // whose release was requested while it was resuming; honour it here
@@ -264,7 +265,7 @@ export class AgentPortService {
         timeout.promise,
       ]);
       if (settled) await refreshChildTerminal(this.#host, child);
-      if (settled) await child.stored?.flush().catch(() => undefined);
+      if (settled) await this.#ctx.sessions.flush?.(child.agent.session).catch(() => undefined);
       if (settled) this.#settleActivity(child, settledAt);
       if (settled && child.releaseRequested === true) await this.#releaseIfIdle(child);
       const terminal = settled ? child.record.terminal : undefined;
@@ -450,7 +451,7 @@ export class AgentPortService {
       child.record = { ...child.record, remoteId };
     }
     await refreshChildTerminal(this.#host, child);
-    await child.stored?.flush().catch(() => undefined);
+    await this.#ctx.sessions.flush?.(child.agent.session).catch(() => undefined);
     if (this.#children.get(child.record.childId) !== child) return;
     // A crashed product process cannot serve a follow-up. Release the resident
     // tombstone after its failed turn settles so the next send cold-resumes.

@@ -93,8 +93,11 @@ function makeContext(collect) {
         collect(definition);
         return () => {};
       },
+      include: () => () => {},
+      get: () => undefined,
+      getAll: () => [],
       definitions: () => [],
-      restrict: () => undefined,
+      restrict: () => () => {},
     },
     subagents: {
       async listChildren() {

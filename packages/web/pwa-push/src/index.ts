@@ -258,7 +258,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
     });
   });
 
-  ctx.inject(["webServer", "connection"], (injected) => {
+  ctx.inject(["webServer"], (injected) => {
     let disposed = false;
     let disposeRoutes: (() => void) | undefined;
     injected.effect(

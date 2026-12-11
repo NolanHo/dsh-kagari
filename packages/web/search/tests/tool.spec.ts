@@ -33,7 +33,14 @@ function signal(): AbortSignal {
 
 interface RegisteredWebSearchTool {
   readonly name: string;
+  readonly host?: string;
   readonly timeoutMs?: number;
+  readonly guidance?: {
+    readonly section?: string;
+    readonly order: string;
+    readonly text: string | ((available: readonly string[]) => string);
+    readonly retirement?: string;
+  };
   readonly parameters: {
     readonly required?: readonly string[];
     readonly properties: Record<
@@ -78,7 +85,6 @@ function harness(
       ["beta", provider("beta")],
     ]);
   const registered: RegisteredWebSearchTool[] = [];
-  const sections: { name: string; text: (ctx: unknown) => string }[] = [];
   const web: {
     searchProviders?: Map<string, WebSearchProviderLike>;
     listProviders(): { search: { id: string }[]; fetch: never[] };
@@ -105,18 +111,6 @@ function harness(
         registered.push(definition as unknown as RegisteredWebSearchTool);
         return () => {};
       },
-      get(toolName) {
-        return registered.some((definition) => definition.name === toolName) ? {} : undefined;
-      },
-    },
-    systemPrompt: {
-      getSectionOrder() {
-        return 1;
-      },
-      section(section) {
-        sections.push(section as unknown as { name: string; text: (ctx: unknown) => string });
-        return () => {};
-      },
     },
     web,
   };
@@ -134,17 +128,17 @@ function harness(
     calls,
     providers,
     registered,
-    sections,
     tool,
   };
 }
 
 describe("dsh-web-search/tool", () => {
-  it("registers one channel-aware web_search tool and prompt section", () => {
-    const { tool, sections } = harness();
+  it("registers one channel-aware web_search tool with ToolDefinition.guidance", () => {
+    const { tool } = harness();
     expect(name).toBe("kagari-web-search");
-    expect(inject).toEqual(["tools", "web", "systemPrompt"]);
+    expect(inject).toEqual(["tools", "web"]);
     expect(tool.name).toBe("web_search");
+    expect(tool.host).toBe("independent");
     expect(tool.parameters.required).toEqual(["queries"]);
     expect("required" in (tool.parameters.properties.queries ?? {})).toBe(false);
     expect(tool.output.schema.required).toEqual(["sources", "truncated"]);
@@ -155,7 +149,11 @@ describe("dsh-web-search/tool", () => {
     expect(tool.parameters.properties.channels).toBeDefined();
     expect(tool.parameters.properties.channels?.type).toBe("array");
     expect(tool.timeoutMs).toBe(1_000);
-    expect(sections[0]?.name).toBe("tool:web_search");
+    expect(tool.guidance?.section).toBe("tool:web_search");
+    expect(tool.guidance?.order).toBe("TOOL_WEB_SEARCH");
+    expect(tool.guidance?.retirement).toBe(
+      "The web_search tool is no longer available. Its guidance no longer applies.",
+    );
   });
 
   it("omitting channels keeps the configured default path", async () => {
@@ -392,7 +390,7 @@ describe("dsh-web-search/tool", () => {
     await expect(pending).rejects.toThrow(/caller aborted mid-flight/);
   });
 
-  it("computes available channels dynamically in systemPrompt", () => {
+  it("computes available channels dynamically in ToolDefinition.guidance", () => {
     let betaAvailable = false;
     const providers = new Map<string, WebSearchProviderLike>([
       ["alpha", provider("alpha")],
@@ -404,21 +402,25 @@ describe("dsh-web-search/tool", () => {
         },
       ],
     ]);
-    const { sections, providers: registry, web } = harness({ providers });
+    const { tool, providers: registry, web } = harness({ providers });
+    const renderGuidance = tool.guidance?.text;
+    if (typeof renderGuidance !== "function") {
+      throw new Error("expected dynamic guidance.text function");
+    }
 
-    const prompt1 = sections[0]!.text({});
+    const prompt1 = renderGuidance(["web_search"]);
     expect(prompt1).toMatch(/\(alpha\)/);
     expect(prompt1).not.toMatch(/beta/);
 
     // Toggling availability and registering a late provider are reflected dynamically.
     betaAvailable = true;
     registry.set("gamma", provider("gamma"));
-    const prompt2 = sections[0]!.text({});
+    const prompt2 = renderGuidance(["web_search"]);
     expect(prompt2).toMatch(/\(alpha, beta, gamma\)/);
 
     // Falls back to listProviders() when searchProviders map is absent.
     web.searchProviders = undefined;
-    const prompt3 = sections[0]!.text({});
+    const prompt3 = renderGuidance(["web_search"]);
     expect(prompt3).toMatch(/\(alpha, beta, gamma\)/);
   });
 

@@ -99,8 +99,12 @@ async function fixture(options: { seeded?: boolean } = {}): Promise<Fixture> {
 
 function fakeContext(
   file: Fixture,
-  calls: Array<{ baseSeq: number; first: number | undefined; last: number | undefined }>,
-  options: { readonly failRestore?: boolean } = {},
+  calls: Array<{ seq: number; inheritedEventCount: number }>,
+  options: {
+    readonly cachedAsOfSeq?: number;
+    readonly failProjections?: boolean;
+    readonly stoppedUnit?: boolean;
+  } = {},
 ): Context {
   return {
     get(name: string) {
@@ -116,21 +120,35 @@ function fakeContext(
           },
         };
       }
+      if (name === "sessionData") {
+        return {};
+      }
       if (name === "sessionProjections") {
         return {
-          restore(_rows: unknown, events: readonly { seq: number }[], baseSeq: number) {
-            if (options.failRestore === true) throw new Error("missing unit row");
-            calls.push({ baseSeq, first: events[0]?.seq, last: events.at(-1)?.seq });
+          getProjectionsFromCache() {
+            if (options.cachedAsOfSeq === undefined) return undefined;
             return {
-              snapshot: {
-                asOfSeq: events.at(-1)?.seq ?? -1,
-                values: {},
-              },
-              checkpoint: {},
+              asOfSeq: options.cachedAsOfSeq,
+              values: { tokenUsage: {} },
+              meta: {},
             };
           },
-          viewCheckpoint() {
-            return { tokenUsage: {} };
+          getProjections(data: { seq: number; inheritedEventCount: number }) {
+            if (options.failProjections === true) throw new Error("projection fold error");
+            calls.push({ seq: data.seq, inheritedEventCount: data.inheritedEventCount });
+            if (options.stoppedUnit === true) {
+              return {
+                asOfSeq: data.seq - 1,
+                values: {},
+                meta: {},
+                error: new Error("stopped unit"),
+              };
+            }
+            return {
+              asOfSeq: data.seq - 1,
+              values: { tokenUsage: {} },
+              meta: {},
+            };
           },
         };
       }
@@ -143,9 +161,10 @@ function fakeContext(
 describe("HistoryWindow", () => {
   it("serves the same page as the whole-log rule", async () => {
     const file = await fixture();
-    const calls: Array<{ baseSeq: number; first: number | undefined; last: number | undefined }> =
-      [];
-    const window = new HistoryWindow(fakeContext(file, calls), { cacheRoot: file.cacheRoot });
+    const calls: Array<{ seq: number; inheritedEventCount: number }> = [];
+    const window = new HistoryWindow(fakeContext(file, calls, { cachedAsOfSeq: file.lastSeq }), {
+      cacheRoot: file.cacheRoot,
+    });
     const opening = await window.open(
       {
         sessionId: SessionId("session-test"),
@@ -171,28 +190,49 @@ describe("HistoryWindow", () => {
     expect(opening?.records).toEqual(pageRecords(expected.events));
     expect(opening?.cursor).toBe(file.lastSeq);
     expect(opening?.hasMore).toBe(expected.hasMore);
-    expect(calls[0]?.baseSeq).toBe(file.lastSeq - 5);
-    expect(calls[0]?.first).toBe(file.lastSeq - 5);
+    expect(opening?.projections).toEqual({
+      asOfSeq: file.lastSeq,
+      values: { tokenUsage: {} },
+    });
+    expect(calls).toHaveLength(0);
   });
 
-  it("falls back to the durable checkpoint block when a unit row is missing", async () => {
+  it("folds full-log windows on cache miss and declines when a projection unit stops with an error", async () => {
     const file = await fixture();
-    const window = new HistoryWindow(fakeContext(file, [], { failRestore: true }), {
+    const calls: Array<{ seq: number; inheritedEventCount: number }> = [];
+    const okWindow = new HistoryWindow(fakeContext(file, calls), {
       cacheRoot: file.cacheRoot,
+      buildFramesOnOpen: false,
     });
-    const opening = await window.open(
+    const opening = await okWindow.open(
       {
         sessionId: SessionId("session-test"),
-        maxMessages: 2,
+        maxMessages: 100,
         needProjections: true,
       },
       new AbortController().signal,
     );
     expect(opening).toBeDefined();
     expect(opening?.projections).toEqual({
-      asOfSeq: file.lastSeq - 5,
+      asOfSeq: file.lastSeq,
       values: { tokenUsage: {} },
     });
+    expect(calls).toEqual([{ seq: file.lastSeq + 1, inheritedEventCount: 0 }]);
+
+    const stoppedWindow = new HistoryWindow(fakeContext(file, [], { stoppedUnit: true }), {
+      cacheRoot: file.cacheRoot,
+      buildFramesOnOpen: false,
+    });
+    await expect(
+      stoppedWindow.open(
+        {
+          sessionId: SessionId("session-test"),
+          maxMessages: 100,
+          needProjections: true,
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toBeUndefined();
   });
 
   it("serves the same page from persisted frame spans", async () => {
@@ -207,7 +247,7 @@ describe("HistoryWindow", () => {
       info.size,
       info.mtimeMs,
     );
-    const window = new HistoryWindow(fakeContext(file, []), {
+    const window = new HistoryWindow(fakeContext(file, [], { cachedAsOfSeq: file.lastSeq }), {
       cacheRoot: file.cacheRoot,
       indexPath,
     });
@@ -234,7 +274,7 @@ describe("HistoryWindow", () => {
 
   it("declines a window above the decoded byte bound", async () => {
     const file = await fixture();
-    const window = new HistoryWindow(fakeContext(file, []), {
+    const window = new HistoryWindow(fakeContext(file, [], { cachedAsOfSeq: file.lastSeq }), {
       cacheRoot: file.cacheRoot,
       maxWindowBytes: 1,
     });
@@ -250,16 +290,15 @@ describe("HistoryWindow", () => {
     ).resolves.toBeUndefined();
   });
 
-  it("declines a seeded Session and a missing checkpoint", async () => {
+  it("declines a seeded Session without matching cache/checkpoint and a partial window without cache", async () => {
     const seeded = await fixture({ seeded: true });
-    const calls: Array<{ baseSeq: number; first: number | undefined; last: number | undefined }> =
-      [];
+    const calls: Array<{ seq: number; inheritedEventCount: number }> = [];
     const window = new HistoryWindow(fakeContext(seeded, calls), { cacheRoot: seeded.cacheRoot });
     await expect(
       window.open(
         {
           sessionId: SessionId("session-test"),
-          maxMessages: 2,
+          maxMessages: 100,
           needProjections: true,
         },
         new AbortController().signal,
@@ -366,10 +405,10 @@ describe("HistoryWindow", () => {
             },
           };
         }
-        if (name === "sessionProjectionCache") {
+        if (name === "sessionProjections") {
           return {
-            cachedSnapshot() {
-              return { asOfSeq: seeded.lastSeq, values: { tokenUsage: { total: 42 } } };
+            getProjectionsFromCache() {
+              return { asOfSeq: seeded.lastSeq, values: { tokenUsage: { total: 42 } }, meta: {} };
             },
           };
         }
@@ -451,11 +490,12 @@ describe("HistoryWindow", () => {
       sessions: { get: () => undefined },
       agents: { get: () => undefined },
       workingDirectory: { defaultDirectory: "/default" },
-      sessionProjectionCache: {
-        cachedSnapshot() {
+      sessionProjections: {
+        getProjectionsFromCache() {
           return {
             asOfSeq: file.lastSeq,
             values: { workingDirectory: "/proj", agentPreset: "kagari" },
+            meta: {},
           };
         },
       },
@@ -561,14 +601,15 @@ describe("HistoryWindow", () => {
     // Cold goals/get serves durable goal projection as disarmed without activating Agent.
     services.goals = {};
     let goalValue: unknown = null;
-    services.sessionProjectionCache = {
-      cachedSnapshot(_header: unknown, keys?: readonly string[]) {
+    services.sessionProjections = {
+      getProjectionsFromCache(_header: unknown, keys?: readonly string[]) {
         if (keys?.includes("goal")) {
-          return { asOfSeq: file.lastSeq, values: { goal: goalValue } };
+          return { asOfSeq: file.lastSeq, values: { goal: goalValue }, meta: {} };
         }
         return {
           asOfSeq: file.lastSeq,
           values: { workingDirectory: "/proj", agentPreset: "kagari" },
+          meta: {},
         };
       },
     };
@@ -647,7 +688,10 @@ describe("HistoryWindow", () => {
     const firstFrame = await iter.next();
     expect(originalStreamCalls).toBe(0);
     expect(firstFrame.done).toBe(false);
-    expect((firstFrame.value as { checkout: { state: string } }).checkout.state).toBe("pending");
+    expect(firstFrame.value).toMatchObject({
+      checkout: { state: "pending" },
+      worktree: { editable: false, namePrefix: "dsh/" },
+    });
 
     // Simulate Session activation: stream transitions seamlessly to upstream live stream.
     let liveSession: { id: string } | undefined = { id: "session-test" };

@@ -159,10 +159,12 @@ writing.
 
 - The window reader understands the current v4 `zstd` generation and unseeded Sessions; every
   other shape falls back to the upstream whole-log read.
-- Projection restoration reads the documented per-record `session_projcache` JSON layout. A
-  different cache backend disables the fast projection path, not the page path.
+- Projection fast paths read via `ctx.sessionProjections.getProjectionsFromCache(header)` (backed
+  by `ctx.sessionData` + `ctx.sessionProjectionCache`) and fold full-log windows through
+  `ctx.sessionProjections.getProjections(data)`; partial-tail cache misses fall back cleanly to the
+  upstream whole-log observation path.
 - The controller adapter depends on the public method signatures of
-  `@deepseek-ai/dsh-api-session-controller` 0.2.2-rc.5; the package pins that range.
+  `@deepseek-ai/dsh-api-session-controller` 0.3.0-alpha.1; the package pins that range.
 - **Runtime loader (`tsx`) requirement**: `pnpm build` compiles `src/` to `lib/` via
   `tsconfig.build.json` to verify emit and declarations, but `package.json` `exports`
   intentionally remain on `./src/*.ts` and require a TypeScript-capable ESM loader such as

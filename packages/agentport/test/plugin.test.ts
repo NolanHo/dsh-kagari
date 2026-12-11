@@ -63,6 +63,7 @@ async function mount(overrides: Record<string, unknown> = {}): Promise<Mounted> 
     },
   });
   ctx.provide("sessions", {});
+  ctx.provide("sessionData", {});
   ctx.provide("agents", {
     get() {
       return undefined;

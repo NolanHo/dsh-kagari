@@ -49,17 +49,15 @@
   "dependencies": {
     "dsh-agentport": "workspace:*",
     "dsh-better-ask-user": "0.3.6",
-    "dsh-better-compact": "0.5.0",
     "dsh-better-goal": "0.4.5",
     "dsh-better-ptc": "0.2.2",
-    "dsh-better-sidebar": "0.33.0",
     "dsh-chrome-tidy": "workspace:*",
     "dsh-code-structure": "workspace:*",
     "dsh-context": "0.91.0",
-    "dsh-cost-meter": "1.9.105",
+    "dsh-cost-meter": "1.9.110",
     "dsh-hub": "workspace:*",
     "dsh-kagari-memory": "workspace:*",
-    "dsh-mnemon": "0.5.62",
+    "dsh-mnemon": "0.5.65",
     "dsh-neartoken": "0.27.2",
     "dsh-pwa-push": "workspace:*",
     "dsh-rewind-plugin": "0.26.0",
@@ -71,29 +69,31 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "^3.19.0",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-alpha.1",
+    "@deepseek-ai/dsh-client-ui-session-status": "0.3.0-alpha.1",
+    "@deepseek-ai/dsh-client-ui-settings": "0.3.0-alpha.1",
+    "@deepseek-ai/schemastery": "^3.19.0 || ^3.20.0-alpha.4",
     "@types/node": "^22.10.0",
-    "@types/react": "^18.3.0",
-    "react": "^18.3.1",
+    "@types/react": "~19.3.2",
+    "react": "^19.3.1",
     "tsdown": "^0.22.0",
     "typescript": "^5.9.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/dsh-client-locale": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/dsh-client-ui-primitives": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/dsh-client-ui-session": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/dsh-client-ui-slots": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/dsh-client-ui-workspace": ">=0.2.2-rc.5 <0.2.3",
-    "@deepseek-ai/schemastery": "^3.19.0",
+    "@deepseek-ai/dsh-api-session-controller": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-locale": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-ui-primitives": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-ui-session": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-ui-session-status": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-ui-settings": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-ui-slots": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/dsh-client-ui-workspace": ">=0.3.0-alpha.1 <0.3.1",
+    "@deepseek-ai/schemastery": "^3.19.0 || ^3.20.0-alpha.4",
     "react": "^18.2.0 || ^19.0.0"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.2.3",
-    "node": "^22.19.0 || >=24.0.0"
+    "dsh": ">=0.3.0-alpha.1 <0.3.1",
+    "node": "^24.22.3 || >=26.13.1"
   },
   "dsh": {
     "bundle": {
@@ -110,6 +110,7 @@
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-ui-workspace"

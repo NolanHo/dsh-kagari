@@ -130,7 +130,7 @@ const EVENT = /\bctx\.(?:on|waterfall)\(\s*["']([^"']+)["']/g;
 const DATA_ATTR = /\bdata-[a-z][a-z0-9-]*/g;
 
 /** Row IDs belonging to local/community plugins or example-defined rows rather than upstream DSH YAML IDs. */
-const NON_HOST_ROW_IDS = new Set(["bash-local", "better-sidebar", "kagari-bash", "mnemon-bundle"]);
+const NON_HOST_ROW_IDS = new Set(["bash-local", "kagari-bash", "mnemon-bundle"]);
 /** Services provided by this repo or community plugins rather than upstream DSH core. */
 const NON_HOST_SERVICES = new Set([
   "betterPtc",
@@ -141,7 +141,7 @@ const NON_HOST_SERVICES = new Set([
   "shelloutHosts",
 ]);
 /** Client `data-*` attributes owned by this repo or community plugins (not upstream DSH DOM). */
-const NON_HOST_DATA_ATTRS = new Set(["data-dsh-chrome-tidy", "data-goal-bar"]);
+const NON_HOST_DATA_ATTRS = new Set(["data-dsh-chrome-tidy", "data-goal-bar", "data-plugin-css"]);
 const NON_HOST_DATA_PREFIXES = [
   "data-kagari-",
   "data-dsh-kagari-",

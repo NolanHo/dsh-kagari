@@ -2,18 +2,16 @@
  * The plugin's HTTP face: the VAPID public key the page subscribes with, the
  * subscription registry, and the service worker itself.
  *
- * Every route passes the connection service's own request fence first, because
- * a subscription is a device credential: an untrusted caller able to register an
- * endpoint would receive this deployment's turn notifications. Delegating to
- * `connection.requestRejection` keeps one fence in the deployment instead of a
- * second copy that could drift from it.
+ * Every route registers with `auth: "required"` so WebServer enforces the
+ * deployment's Host/Origin and authentication fence centrally before any
+ * handler runs.
  * @module dsh-pwa-push/routes
  */
 
 import { readFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import type { PwaPushSettings } from "./config.ts";
-import type { ApiRequest, ApiResponse, ConnectionService, WebServerService } from "./shims.d.ts";
+import type { WebServerService } from "./shims.d.ts";
 import type { StoredSubscription, SubscriptionStore } from "./store.ts";
 import { readJsonBody, writeError, writeJson } from "./wire.ts";
 
@@ -31,10 +29,9 @@ export interface PushRoutesDeps {
   pluginVersion: string;
 }
 
-/** The services the routes need to mount and to fence requests. */
+/** The services the routes need to mount. */
 export interface PushRouteContext {
   webServer?: WebServerService;
-  connection?: ConnectionService;
 }
 
 /** Maximum accepted length for a push subscription endpoint URL. */
@@ -283,40 +280,28 @@ export function parseSubscription(
 
 /**
  * Register every route this plugin owns.
- * @param ctx - the injected web context (webServer plus the connection fence).
+ * @param ctx - the injected web context carrying `webServer`.
  * @param deps - store, settings, and the packaged worker source.
  * @returns a disposer removing all registrations.
  */
 export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps): () => void {
   const server = ctx.webServer;
-  const connection = ctx.connection;
-  if (server === undefined || connection === undefined) return () => {};
+  if (server === undefined) return () => {};
   const disposers: Array<() => void> = [];
-  const fenced = (handle: (req: ApiRequest, res: ApiResponse) => Promise<void> | void) => {
-    return async (req: ApiRequest, res: ApiResponse): Promise<void> => {
-      const rejection = connection.requestRejection(req);
-      if (rejection !== undefined) {
-        writeJson(res, rejection, {
-          error: rejection === 403 ? "untrusted browser origin" : "not authenticated",
-        });
-        return;
-      }
-      await handle(req, res);
-    };
-  };
   const { apiPrefix } = deps.settings;
 
   disposers.push(
     server.register({
       kind: "exact",
       path: `${apiPrefix}/version`,
-      handler: fenced((req, res) => {
+      auth: "required",
+      handler: (req, res) => {
         if (req.method !== "GET" && req.method !== "HEAD") {
           writeJson(res, 405, { error: "method not allowed" });
           return;
         }
         writeJson(res, 200, { plugin: deps.pluginName, version: deps.pluginVersion });
-      }),
+      },
     }),
   );
 
@@ -324,7 +309,8 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
     server.register({
       kind: "exact",
       path: `${apiPrefix}/vapid`,
-      handler: fenced(async (req, res) => {
+      auth: "required",
+      handler: async (req, res) => {
         if (req.method !== "GET" && req.method !== "HEAD") {
           writeJson(res, 405, { error: "method not allowed" });
           return;
@@ -334,7 +320,7 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
         } catch (error) {
           writeError(res, 500, error);
         }
-      }),
+      },
     }),
   );
 
@@ -342,7 +328,8 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
     server.register({
       kind: "exact",
       path: `${apiPrefix}/subscriptions`,
-      handler: fenced(async (req, res) => {
+      auth: "required",
+      handler: async (req, res) => {
         if (req.method === "GET") {
           try {
             const subscriptions = await deps.store.list();
@@ -402,7 +389,7 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
           return;
         }
         writeJson(res, 405, { error: "method not allowed" });
-      }),
+      },
     }),
   );
 
@@ -410,7 +397,8 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
     server.register({
       kind: "exact",
       path: deps.settings.workerPath,
-      handler: fenced((req, res) => {
+      auth: "required",
+      handler: (req, res) => {
         if (req.method !== "GET" && req.method !== "HEAD") {
           writeJson(res, 405, { error: "method not allowed" });
           return;
@@ -421,7 +409,7 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
           "service-worker-allowed": "/",
         });
         res.end(deps.workerSource);
-      }),
+      },
     }),
   );
 

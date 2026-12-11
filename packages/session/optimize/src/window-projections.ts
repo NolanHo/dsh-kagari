@@ -2,14 +2,14 @@ import { readFile } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
 import { SessionLogOffset } from "@deepseek-ai/dsh-session";
 import type { SessionHeader, SessionId } from "@deepseek-ai/dsh-session";
-import { checkpointRecord } from "@deepseek-ai/dsh-session-projection-cache";
-import type { ProjectionCheckpoint } from "@deepseek-ai/dsh-session-projection";
+import { ReadonlyArraySessionData } from "@deepseek-ai/dsh-session-data";
+import { checkpointRecord, type CheckpointRows } from "@deepseek-ai/dsh-session-projection-cache";
+import type {} from "@deepseek-ai/dsh-session-projection";
 import type { SessionProjectionBaseline } from "@deepseek-ai/dsh-api-session-controller/types";
 import { z } from "zod";
 import {
   CHECKPOINT_DOMAIN_VERSION,
   type CheckpointRead,
-  type InMemoryProjectionCache,
   type TailRead,
   type WindowReporter,
 } from "./window-types.ts";
@@ -20,15 +20,22 @@ const cacheDocumentSchema = z.object({
   record: z.unknown(),
 });
 
+/**
+ * Zero-I/O projection read through `ctx.sessionProjections.getProjectionsFromCache`.
+ * Returns `undefined` when the projection registry is absent, no row decodes,
+ * or a stopped unit reported an error.
+ */
 export function readCachedProjections(
   ctx: Context,
   header: SessionHeader,
 ): SessionProjectionBaseline | undefined {
-  const cache = ctx.get("sessionProjectionCache") as InMemoryProjectionCache | undefined;
-  if (cache === undefined || typeof cache.cachedSnapshot !== "function") return undefined;
+  const registry = ctx.get("sessionProjections");
+  if (registry === undefined || typeof registry.getProjectionsFromCache !== "function") {
+    return undefined;
+  }
   try {
-    const snapshot = cache.cachedSnapshot(header);
-    if (snapshot === undefined) return undefined;
+    const snapshot = registry.getProjectionsFromCache(header);
+    if (snapshot === undefined || "error" in snapshot) return undefined;
     return {
       asOfSeq: snapshot.asOfSeq,
       values: snapshot.values as SessionProjectionBaseline["values"],
@@ -39,62 +46,58 @@ export function readCachedProjections(
 }
 
 /**
- * View the durable checkpoint rows without touching event zero.
- * @param ctx - context carrying `sessionProjections`.
- * @param rows - stored checkpoint rows for one lifecycle.
- * @returns the wire block at the lowest served watermark, or undefined.
+ * Fold exact projections from a complete decoded log using `ctx.sessionData`
+ * and `ctx.sessionProjections.getProjections`. Returns `undefined` when the
+ * window does not start at seq 0, when a seeded log lacks its exact
+ * `inheritedEventCount`, or when any client-visible unit stops with an error
+ * so the caller falls back to the authoritative `sessionQuery.observeSession`
+ * path.
  */
-export function viewCheckpointProjections(
-  ctx: Context,
-  rows: ProjectionCheckpoint,
-): SessionProjectionBaseline | undefined {
-  const registry = ctx.get("sessionProjections");
-  if (registry === undefined) return undefined;
-  const values = registry.viewCheckpoint(rows) as SessionProjectionBaseline["values"];
-  let asOfSeq: number | undefined;
-  for (const key of Object.keys(values)) {
-    const row = rows[key];
-    if (row !== undefined && (asOfSeq === undefined || row.seq < asOfSeq)) asOfSeq = row.seq;
-  }
-  return asOfSeq === undefined ? undefined : { asOfSeq, values };
-}
-
-export async function restoreWindowProjections(
+export function computeWindowProjections(
   ctx: Context,
   sessionId: SessionId,
   checkpoint: CheckpointRead | undefined,
   read: TailRead,
   signal: AbortSignal,
   report: WindowReporter,
-): Promise<SessionProjectionBaseline | undefined> {
+): SessionProjectionBaseline | undefined {
   signal.throwIfAborted();
   const registry = ctx.get("sessionProjections");
-  const cached = () =>
-    checkpoint === undefined ? undefined : viewCheckpointProjections(ctx, checkpoint.rows);
-  if (registry === undefined || checkpoint === undefined) return cached();
-  // Only the suffix from the checkpoint floor is needed; events below it are
-  // already folded into the stored rows.
-  const fromFloor = read.events.filter((event) => event.seq >= checkpoint.floor);
-  if (fromFloor[0]?.seq !== checkpoint.floor) return cached();
+  const sessionData = ctx.get("sessionData");
+  if (
+    registry === undefined ||
+    sessionData === undefined ||
+    typeof registry.getProjections !== "function"
+  ) {
+    return undefined;
+  }
+  const hasFullLog =
+    (read.cursor === -1 && read.events.length === 0) ||
+    (read.events[0]?.seq === 0 && read.events.length === read.cursor + 1);
+  if (!hasFullLog) return undefined;
+  const inheritedEventCount = read.header.isSeeded ? checkpoint?.inheritedEventCount : 0;
+  if (inheritedEventCount === undefined) return undefined;
   try {
-    const restored = registry.restore(
-      checkpoint.rows,
-      fromFloor,
-      SessionLogOffset(checkpoint.floor),
-      read.header,
-      SessionLogOffset(checkpoint.inheritedEventCount),
+    const data = new ReadonlyArraySessionData(
+      {
+        header: read.header,
+        events: [...read.events],
+        inheritedEventCount: SessionLogOffset(inheritedEventCount),
+      },
+      sessionData,
     );
+    const snapshot = registry.getProjections(data);
+    if ("error" in snapshot) {
+      report("projection fold encountered a stopped unit", sessionId, snapshot.error);
+      return undefined;
+    }
     return {
-      asOfSeq: restored.snapshot.asOfSeq,
-      values: restored.snapshot.values as SessionProjectionBaseline["values"],
+      asOfSeq: snapshot.asOfSeq,
+      values: snapshot.values as SessionProjectionBaseline["values"],
     };
   } catch (error: unknown) {
-    // A unit registered after this Session's last checkpoint has no row, so
-    // an exact fold would have to start at event zero. Serve the durable
-    // checkpoint block instead: its own watermark says how stale it is, and
-    // the client lets later frames supersede it.
-    report("projection restore fell back to the checkpoint block", sessionId, error);
-    return cached();
+    report("projection fold failed", sessionId, error);
+    return undefined;
   }
 }
 
@@ -127,7 +130,7 @@ export async function readDiskCheckpoint(
   ) {
     return undefined;
   }
-  const rows = record.data.rows as ProjectionCheckpoint;
+  const rows = record.data.rows as CheckpointRows;
   const floor = Math.min(...Object.values(rows).map((row) => row.seq));
   if (!Number.isSafeInteger(floor) || floor <= 0) return undefined;
   return { rows, floor, inheritedEventCount };

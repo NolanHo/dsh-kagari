@@ -27,18 +27,9 @@ export interface WebServerService {
   register(entry: {
     kind: "exact" | "prefix";
     path: string;
+    auth?: "anonymous" | "required" | "deny";
     handler: (req: ApiRequest, res: ApiResponse) => void | Promise<void>;
   }): () => void;
-}
-
-/**
- * The connection service's request fence: the same Host/Origin admission and
- * live-Peer requirement the /api gateway applies, so a plugin route inherits
- * the deployment's trusted authorities and browser-auth policy instead of
- * reimplementing them.
- */
-export interface ConnectionService {
-  requestRejection(request: ApiRequest): number | undefined;
 }
 
 /** The host's title service, as far as a notification needs it. */
@@ -86,7 +77,6 @@ declare module "@deepseek-ai/cordis" {
     /** Resolve an optional peer service by name (undefined when the profile omits it). */
     get(name: string): unknown;
     webServer?: WebServerService;
-    connection?: ConnectionService;
   }
 
   interface Events {

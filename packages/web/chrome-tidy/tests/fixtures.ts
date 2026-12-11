@@ -92,14 +92,14 @@ export function badgeNode(): HTMLElement | null {
 /** Every tag the plugin may inject its stylesheet under. */
 export function styleTags(): HTMLStyleElement[] {
   return Array.from(
-    document.querySelectorAll<HTMLStyleElement>(`style[data-plugin-css="${STYLE_TAG_ID}"]`),
+    document.querySelectorAll<HTMLStyleElement>(`style[data-dsh-tidy-css="${STYLE_TAG_ID}"]`),
   );
 }
 
-/** Every `data-dsh-tidy-*` attribute anywhere in the document, as `name="value"`. */
+/** Every `data-dsh-tidy-*` decoration marker on body elements, as `name="value"`. */
 export function tidyMarkers(): string[] {
   const found: string[] = [];
-  for (const element of document.querySelectorAll("*")) {
+  for (const element of document.body.querySelectorAll("*")) {
     for (const attribute of element.attributes) {
       if (attribute.name.startsWith("data-dsh-tidy")) {
         found.push(`${attribute.name}="${attribute.value}"`);
@@ -163,7 +163,7 @@ export function waitPastFeedback(feedbackMs: number): Promise<void> {
 /** Dispose everything a spec installed and return the document to its bare state. */
 export function resetDocument(): void {
   for (const dispose of trackedDisposers.splice(0)) dispose();
-  for (const tag of document.querySelectorAll("style[data-plugin-css]")) tag.remove();
+  for (const tag of document.querySelectorAll("style[data-dsh-tidy-css]")) tag.remove();
   document.body.innerHTML = "";
   document.body.removeAttribute(ATTR.body);
 }

@@ -64,6 +64,7 @@ function platformInternals(): Record<string, unknown> {
     },
     "react/jsx-runtime": { jsx: () => null, jsxs: () => null, Fragment: "Fragment" },
     "@deepseek-ai/dsh-client-ui-primitives": { MarkdownText: () => null },
+    "@deepseek-ai/dsh-client-ui-primitives/client": { MarkdownText: () => null },
   };
 }
 

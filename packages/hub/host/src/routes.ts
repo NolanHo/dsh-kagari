@@ -150,16 +150,51 @@ function openStream(
   }
 }
 
+/** Request facts supplied to WebServer's per-route `auth` callback. */
+export interface HubWebAuthRequest {
+  readonly method?: string | undefined;
+  readonly url: URL;
+}
+
+/** Normalize a pathname under {@link API_PREFIX} into its sub-route path. */
+function routeSubpath(pathname: string): string {
+  const rest = pathname.startsWith(API_PREFIX) ? pathname.slice(API_PREFIX.length) : pathname;
+  const trimmed = rest.replace(/\/+$/, "");
+  return trimmed === "" ? "/" : trimmed;
+}
+
+/**
+ * Build the WebServer `auth` policy selector for the hub prefix route:
+ * - `POST /ingest` returns `"anonymous"` when a hub bearer token is configured
+ *   so external adapters with `Authorization: Bearer <token>` reach the handler
+ *   (WebServer still enforces its Host/Origin fence) and are validated there;
+ *   when no token is configured, it requires WebServer authentication.
+ * - Every other route under {@link API_PREFIX} requires WebServer authentication.
+ * @param token - accessor returning the configured bearer token, if any.
+ * @returns synchronous WebServer auth policy selector.
+ */
+export function createHubAuthRule(
+  token: () => string | undefined,
+): (request: HubWebAuthRequest) => "anonymous" | "required" {
+  return (request) => {
+    if (request.method === "POST" && routeSubpath(request.url.pathname) === "/ingest") {
+      return token() !== undefined ? "anonymous" : "required";
+    }
+    return "required";
+  };
+}
+
 /** What the handler needs from its owner. */
 export interface HubRouteOptions {
   /** The store, once the domain is open. */
   readonly store: () => Promise<HubStore>;
   /** Bearer token for adapter deliveries; absent disables the token path. */
   readonly token: () => string | undefined;
-  /** Non-loopback authorities this deployment serves (fallback when `requestRejection` is omitted). */
+  /**
+   * Optional Host/Origin trust list for standalone callers outside WebServer.
+   * When omitted, WebServer owns Host/Origin and authentication enforcement.
+   */
   readonly trustedHosts?: () => readonly string[];
-  /** Host connection service fence (`connection.requestRejection`); enforces Host/Origin + browser auth. */
-  readonly requestRejection?: (request: IncomingMessage) => number | undefined;
   /** Maximum concurrent SSE streams; defaults to {@link STREAM_MAX_CONCURRENT}. */
   readonly maxStreams?: number;
 }
@@ -210,25 +245,14 @@ export function createHubHandler(options: HubRouteOptions): HubHandler {
   const activeStreams = new Set<() => void>();
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? "/", "http://localhost");
-    const rest = url.pathname.startsWith(API_PREFIX)
-      ? url.pathname.slice(API_PREFIX.length)
-      : url.pathname;
-    const path = rest.replace(/\/+$/, "") === "" ? "/" : rest.replace(/\/+$/, "");
+    const path = routeSubpath(url.pathname);
     const method = request.method ?? "GET";
     try {
-      const rejection =
-        options.requestRejection !== undefined
-          ? options.requestRejection(request)
-          : isTrustedApiRequest(request, options.trustedHosts?.() ?? [])
-            ? undefined
-            : 403;
       const assertAdmitted = (): void => {
-        if (rejection === undefined) return;
-        throw new HubError(
-          rejection === 401 ? "unauthorized" : "forbidden",
-          rejection === 401 ? "not authenticated" : "untrusted request",
-          rejection,
-        );
+        if (options.trustedHosts === undefined) return;
+        if (!isTrustedApiRequest(request, options.trustedHosts())) {
+          throw new HubError("forbidden", "untrusted request", 403);
+        }
       };
       const token = options.token();
       const bearer = bearerOf(request.headers.authorization);

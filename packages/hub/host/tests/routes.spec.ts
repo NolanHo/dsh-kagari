@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { API_PREFIX, createHubHandler } from "../src/routes.ts";
+import { API_PREFIX, createHubAuthRule, createHubHandler } from "../src/routes.ts";
 import { HubStore } from "../src/store.ts";
 import { fakeRequest, fakeResponse, memoryDomain } from "./helpers.ts";
 
@@ -503,44 +503,37 @@ describe("GET /stream", () => {
   });
 });
 
-describe("connection.requestRejection delegation", () => {
-  it("returns 401 on protected routes and token-less ingest when connection rejects as unauthenticated", async () => {
-    const store = await openStore();
-    const handler = createHubHandler({
-      store: async () => store,
-      token: () => undefined,
-      requestRejection: (req) => (req.headers.cookie === "dsh=ok" ? undefined : 401),
-    });
+describe("WebServer dynamic auth rule", () => {
+  it("allows anonymous WebServer admission only for POST /ingest when a hub token is configured", () => {
+    const withToken = createHubAuthRule(() => TOKEN);
+    expect(
+      withToken({ method: "POST", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/ingest`) }),
+    ).toBe("anonymous");
+    expect(
+      withToken({ method: "POST", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/ingest/`) }),
+    ).toBe("anonymous");
+    expect(
+      withToken({ method: "GET", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/ingest`) }),
+    ).toBe("required");
+    expect(
+      withToken({ method: "GET", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/health`) }),
+    ).toBe("required");
+    expect(
+      withToken({ method: "GET", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/items`) }),
+    ).toBe("required");
+    expect(
+      withToken({ method: "POST", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/mark`) }),
+    ).toBe("required");
+    expect(
+      withToken({ method: "GET", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/stream`) }),
+    ).toBe("required");
 
-    const unauthItems = await call(
-      handler,
-      fakeRequest({ url: `${API_PREFIX}/items`, headers: LOOPBACK }),
-    );
-    expect(unauthItems.status).toBe(401);
-    expect(unauthItems.json()).toMatchObject({ ok: false, error: { code: "unauthorized" } });
-
-    const unauthIngest = await call(
-      handler,
-      fakeRequest({
-        url: `${API_PREFIX}/ingest`,
-        method: "POST",
-        headers: LOOPBACK,
-        body: JSON.stringify({ kind: "note", source: "probe", title: "blocked" }),
-      }),
-    );
-    expect(unauthIngest.status).toBe(401);
-    expect(store.list()).toHaveLength(0);
-
-    const authedIngest = await call(
-      handler,
-      fakeRequest({
-        url: `${API_PREFIX}/ingest`,
-        method: "POST",
-        headers: { ...LOOPBACK, cookie: "dsh=ok" },
-        body: JSON.stringify({ kind: "note", source: "probe", title: "allowed" }),
-      }),
-    );
-    expect(authedIngest.status).toBe(201);
-    expect(store.list()).toHaveLength(1);
+    const withoutToken = createHubAuthRule(() => undefined);
+    expect(
+      withoutToken({ method: "POST", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/ingest`) }),
+    ).toBe("required");
+    expect(
+      withoutToken({ method: "GET", url: new URL(`http://127.0.0.1:3097${API_PREFIX}/items`) }),
+    ).toBe("required");
   });
 });

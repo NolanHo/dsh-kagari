@@ -1,7 +1,6 @@
 /**
- * Tests for `src/auth-bypass.js`: turning 401 token rejections into the owner
- * browser peer while preserving Host/Origin 403 rejections and restoring the
- * original connection methods on Cordis disposal.
+ * Tests for `src/auth-bypass.js`: registering a perimeter-trust owner Peer
+ * through `connection.authentication` and withdrawing it on Cordis disposal.
  */
 import { Context } from "@deepseek-ai/cordis";
 import { describe, expect, it } from "vitest";
@@ -14,98 +13,97 @@ const authBypass = authBypassModule as {
   apply(ctx: Context): void;
 };
 
-interface FakeRequest {
-  host: string;
-  origin?: string;
-  cookie?: string;
+interface FakePeer {
+  readonly id: string;
+  readonly principal: { readonly kind: string };
+  readonly interactions: string;
 }
 
-interface FakeConnection {
-  browserPeer: { id: string; role: string };
-  admit(request: FakeRequest): { peer: { id: string; role: string } } | { rejection: number };
-  authorizeIndex(): boolean;
-  authenticatedUrl(baseUrl: string): string;
+interface FakeAuthProvider {
+  authenticate(request?: unknown): FakePeer | undefined;
 }
 
-function createFakeConnection(): FakeConnection {
-  const browserPeer = { id: "owner-browser", role: "owner" };
-  return {
-    browserPeer,
-    admit(request) {
-      if (request.host !== "127.0.0.1:3080") return { rejection: 403 };
-      if (request.origin === "https://evil.example") return { rejection: 403 };
-      if (request.cookie !== "dsh=valid") return { rejection: 401 };
-      return { peer: browserPeer };
-    },
-    authorizeIndex() {
-      return false;
-    },
-    authenticatedUrl(baseUrl) {
-      return `${baseUrl}?token=secret`;
+function createFakeConnectionStack() {
+  const createdPeers: FakePeer[] = [];
+  const providers: FakeAuthProvider[] = [];
+
+  const connection = {
+    createPeer(options: {
+      readonly principal: { readonly kind: string };
+      readonly interactions?: string;
+    }): FakePeer {
+      const peer: FakePeer = {
+        id: `peer-${createdPeers.length + 1}`,
+        principal: options.principal,
+        interactions: options.interactions ?? "answer",
+      };
+      createdPeers.push(peer);
+      return peer;
     },
   };
+
+  const authentication = {
+    register(provider: FakeAuthProvider): () => void {
+      providers.push(provider);
+      return () => {
+        const index = providers.indexOf(provider);
+        if (index >= 0) providers.splice(index, 1);
+      };
+    },
+    authenticate(request?: unknown): { peer: FakePeer } | { rejection: 401 } {
+      for (const provider of providers) {
+        const peer = provider.authenticate(request);
+        if (peer !== undefined) return { peer };
+      }
+      return { rejection: 401 };
+    },
+  };
+
+  return { connection, authentication, createdPeers, providers };
 }
 
 describe("dsh-web-personal/auth-bypass", () => {
-  it("admits trusted Host/Origin requests when token auth returns 401, while keeping 403 rejections", async () => {
+  it("declares the web-auth-bypass identity and ConnectionAuthentication injections", () => {
+    expect(authBypass.name).toBe("web-auth-bypass");
+    expect(authBypass.inject).toEqual(["connection", "connection.authentication"]);
+  });
+
+  it("creates an owner peer with interactions='answer' and admits requests through connection.authentication", async () => {
     const root = new Context();
-    const connection = createFakeConnection();
+    const { connection, authentication, createdPeers, providers } = createFakeConnectionStack();
     root.provide("connection" as never, connection);
+    root.provide("connection.authentication" as never, authentication);
 
     const scope = root.plugin(authBypass);
     await Promise.resolve();
 
-    // Missing token on trusted host/origin -> bypassed to browserPeer.
-    expect(connection.admit({ host: "127.0.0.1:3080" })).toEqual({
-      peer: connection.browserPeer,
+    expect(createdPeers).toHaveLength(1);
+    expect(createdPeers[0]).toMatchObject({
+      principal: { kind: "owner" },
+      interactions: "answer",
     });
-    // Already authenticated request -> still passes.
-    expect(connection.admit({ host: "127.0.0.1:3080", cookie: "dsh=valid" })).toEqual({
-      peer: connection.browserPeer,
+    expect(providers).toHaveLength(1);
+    expect(authentication.authenticate({ headers: { host: "127.0.0.1:3080" } })).toEqual({
+      peer: createdPeers[0],
     });
-    // Untrusted Host -> still rejected with 403.
-    expect(connection.admit({ host: "evil.example" })).toEqual({ rejection: 403 });
-    // Cross-site Origin -> still rejected with 403.
-    expect(connection.admit({ host: "127.0.0.1:3080", origin: "https://evil.example" })).toEqual({
-      rejection: 403,
-    });
-
-    expect(connection.authorizeIndex()).toBe(true);
-    expect(connection.authenticatedUrl("https://dsh.example")).toBe("https://dsh.example");
 
     await scope.dispose();
   });
 
-  it("restores original connection methods on disposal", async () => {
+  it("withdraws the authentication provider on disposal", async () => {
     const root = new Context();
-    const connection = createFakeConnection();
+    const { connection, authentication, providers } = createFakeConnectionStack();
     root.provide("connection" as never, connection);
+    root.provide("connection.authentication" as never, authentication);
 
     const scope = root.plugin(authBypass);
     await Promise.resolve();
-    expect(connection.admit({ host: "127.0.0.1:3080" })).toEqual({
-      peer: connection.browserPeer,
-    });
+    expect(providers).toHaveLength(1);
+    expect("peer" in authentication.authenticate({})).toBe(true);
 
     await scope.dispose();
 
-    expect(connection.admit({ host: "127.0.0.1:3080" })).toEqual({ rejection: 401 });
-    expect(connection.authorizeIndex()).toBe(false);
-    expect(connection.authenticatedUrl("https://dsh.example")).toBe(
-      "https://dsh.example?token=secret",
-    );
-  });
-
-  it("is a no-op when connection service is absent", () => {
-    const cleanups: Array<() => void> = [];
-    const ctx = {
-      get: () => undefined,
-      effect: (fn: () => (() => void) | void) => {
-        const res = fn();
-        if (typeof res === "function") cleanups.push(res);
-      },
-    };
-    expect(() => authBypass.apply(ctx as unknown as Context)).not.toThrow();
-    expect(cleanups).toHaveLength(0);
+    expect(providers).toHaveLength(0);
+    expect(authentication.authenticate({})).toEqual({ rejection: 401 });
   });
 });

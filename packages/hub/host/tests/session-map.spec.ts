@@ -14,6 +14,7 @@ import {
 
 const session: SessionLike = { id: "s1", header: { cwd: "/workspace/inbox" } };
 const child: SessionLike = { id: "c1", header: { cwd: "/workspace/inbox", origin: "subagent" } };
+const side: SessionLike = { id: "side1", header: { cwd: "/workspace/inbox", origin: "side" } };
 
 function event(type: string, data?: unknown): SessionEventLike {
   return { type, data, seq: 7 };
@@ -27,8 +28,9 @@ describe("sessionLabel", () => {
 });
 
 describe("isChild", () => {
-  it("recognises a subagent child", () => {
+  it("recognises a subagent or side child", () => {
     expect(isChild(child)).toBe(true);
+    expect(isChild(side)).toBe(true);
     expect(isChild(session)).toBe(false);
   });
 });
@@ -86,12 +88,15 @@ describe("entryForEvent", () => {
     ).toBeUndefined();
   });
 
-  it("never reports a subagent child", () => {
+  it("never reports a subagent or side child", () => {
     expect(
       entryForEvent(child, event("turn/end", { turn: 1, reason: { kind: "completed" } })),
     ).toBeUndefined();
     expect(
       entryForEvent(child, event("approval/asked", { id: "a1", toolName: "bash" })),
+    ).toBeUndefined();
+    expect(
+      entryForEvent(side, event("turn/end", { turn: 1, reason: { kind: "completed" } })),
     ).toBeUndefined();
   });
 

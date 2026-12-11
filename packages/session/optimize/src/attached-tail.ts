@@ -10,6 +10,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller";
 import { SessionLogOffset, SessionSeq } from "@deepseek-ai/dsh-session";
 import type { Session, SessionId, SessionSeqCursor } from "@deepseek-ai/dsh-session";
+import type {} from "@deepseek-ai/dsh-session-projection";
 import type { SessionAssistantStreamsListener } from "@deepseek-ai/dsh-api-session-controller/src/history/assistant-stream.ts";
 import {
   EventListener,
@@ -209,6 +210,7 @@ function liveWindow(
     readonly beforeSeq?: number;
     readonly throughSeq?: number;
   },
+  needProjections: boolean,
 ):
   | {
       readonly cursor: SessionSeqCursor;
@@ -217,14 +219,18 @@ function liveWindow(
       readonly projections?: SessionProjectionBaseline;
     }
   | undefined {
-  const registry = ctx.get("sessionProjections");
-  if (registry === undefined) return undefined;
+  let projections: SessionProjectionBaseline | undefined;
+  if (needProjections) {
+    const registry = ctx.get("sessionProjections");
+    if (registry === undefined) return undefined;
+    const snapshot = registry.getProjections(session);
+    if ("error" in snapshot) return undefined;
+    projections = {
+      asOfSeq: snapshot.asOfSeq,
+      values: snapshot.values as SessionProjectionBaseline["values"],
+    };
+  }
   const end = session.seq;
-  const snapshot = registry.snapshot(session);
-  const projections: SessionProjectionBaseline = {
-    asOfSeq: snapshot.asOfSeq,
-    values: snapshot.values as SessionProjectionBaseline["values"],
-  };
   const logCursor: SessionSeqCursor = end === 0 ? -1 : SessionSeq(end - 1);
   const requestedThrough = request.throughSeq;
   if (requestedThrough !== undefined) {
@@ -274,7 +280,7 @@ function liveOpening(
   session: Session,
   request: Parameters<typeof liveWindow>[2],
 ): WindowOpening | undefined {
-  const window = liveWindow(ctx, session, request);
+  const window = liveWindow(ctx, session, request, true);
   if (window === undefined || window.projections === undefined) return undefined;
   return {
     header: session.header,
@@ -290,7 +296,7 @@ function livePage(
   session: Session,
   request: Parameters<typeof liveWindow>[2],
 ): WindowPage | undefined {
-  const window = liveWindow(ctx, session, request);
+  const window = liveWindow(ctx, session, request, false);
   if (window === undefined) return undefined;
   return {
     header: session.header,

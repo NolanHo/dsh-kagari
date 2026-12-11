@@ -1,48 +1,30 @@
 /**
- * Disable the upstream DSH browser-token fence for deployments whose perimeter
- * already authenticates every request (Caddy Basic Auth in front of the
- * loopback-bound dsh listener). The Host/Origin fence still runs first; this
- * plugin only turns an authentication rejection (401) into the existing
- * owner browser peer.
+ * Perimeter-trust authentication provider for deployments whose fronting proxy
+ * already authenticates every request in front of a loopback-bound DSH
+ * listener. WebServer's Host/Origin fence still runs first in Connection's
+ * `webserver/authorize` listener; this plugin supplies an owner Peer through
+ * the official `connection.authentication` registry.
  */
 
-export const name = "dsh-web-personal/auth-bypass";
+export const name = "web-auth-bypass";
 
-export const inject = ["connection"];
+export const inject = ["connection", "connection.authentication"];
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
 export function apply(ctx) {
-  const connection = ctx.get("connection");
-  if (connection === undefined) return;
-
-  const originalAdmit = connection.admit.bind(connection);
-  const originalAuthorizeIndex = connection.authorizeIndex.bind(connection);
-  const originalAuthenticatedUrl = connection.authenticatedUrl.bind(connection);
-
-  const admit = (request) => {
-    const result = originalAdmit(request);
-    if ("rejection" in result && result.rejection === 401) {
-      return { peer: connection.browserPeer };
-    }
-    return result;
-  };
-  const authorizeIndex = () => true;
-  const authenticatedUrl = (baseUrl) => baseUrl;
-
-  connection.admit = admit;
-  connection.authorizeIndex = authorizeIndex;
-  connection.authenticatedUrl = authenticatedUrl;
-
+  const peer = ctx.connection.createPeer({
+    principal: { kind: "owner" },
+    interactions: "answer",
+  });
   ctx.effect(
-    () => () => {
-      if (connection.admit === admit) connection.admit = originalAdmit;
-      if (connection.authorizeIndex === authorizeIndex)
-        connection.authorizeIndex = originalAuthorizeIndex;
-      if (connection.authenticatedUrl === authenticatedUrl)
-        connection.authenticatedUrl = originalAuthenticatedUrl;
-    },
-    "web-personal/auth-bypass: restore connection authentication",
+    () =>
+      ctx["connection.authentication"].register({
+        authenticate() {
+          return peer;
+        },
+      }),
+    "web-auth-bypass: perimeter-trust authentication provider",
   );
 }

@@ -31,7 +31,7 @@ export { KagariSettingsController, KagariSettingsSection, SETTINGS_NS };
 
 export const name = "dsh-kagari";
 
-export const inject = ["locale", "sessions", "uiWorkspace", "uiSession"];
+export const inject = ["locale", "sessions", "uiWorkspace", "uiSession", "uiSession.sessionStatus"];
 
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => installStyles(), "kagari: shared client styles");

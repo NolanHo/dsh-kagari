@@ -1,17 +1,16 @@
 import { stat as fsStat } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
-import type { Session, SessionId } from "@deepseek-ai/dsh-session";
+import type { Session, SessionHeader, SessionId } from "@deepseek-ai/dsh-session";
+import type {} from "@deepseek-ai/dsh-session-projection";
 import {
   coalesceInflight,
-  FeedbackCache,
-  hasNoFeedbackEventsInLog,
   MnemonColdCache,
   stableSerialize,
   type MnemonReadIdentity,
 } from "./cold-rpc-cache.ts";
 import type { HistoryWindow } from "./window.ts";
 
-export { FeedbackCache, MnemonColdCache };
+export { MnemonColdCache };
 
 export interface SkillListRequestLike {
   readonly sessionId: SessionId;
@@ -49,11 +48,23 @@ interface AgentPresetsLike {
   ): Promise<({ readonly key: unknown } & AsyncDisposable) | undefined>;
 }
 
-interface ProjectionCacheLike {
-  cachedSnapshot(
-    meta: unknown,
+interface ProjectionRegistryLike {
+  getProjectionsFromCache(
+    header: SessionHeader,
     keys?: readonly string[],
   ): { readonly asOfSeq: number; readonly values: Record<string, unknown> } | undefined;
+}
+
+function getCachedProjections(
+  ctx: Context,
+  header: SessionHeader,
+  keys?: readonly string[],
+): { readonly asOfSeq: number; readonly values: Record<string, unknown> } | undefined {
+  const registry = ctx.get("sessionProjections") as ProjectionRegistryLike | undefined;
+  if (registry === undefined || typeof registry.getProjectionsFromCache !== "function") {
+    return undefined;
+  }
+  return registry.getProjectionsFromCache(header, keys);
 }
 
 interface CommandRuntimeLike {
@@ -100,7 +111,6 @@ export async function fastColdSkillList(
   const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
   if (agents?.get(sessionId) !== undefined) return undefined;
   const persistence = ctx.get("sessionPersistence");
-  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
   const skillRegistry = ctx.get("skills" as never) as SkillRegistryLike | undefined;
   const workingDirectory = ctx.get("workingDirectory" as never) as
     | { defaultDirectory: string }
@@ -111,7 +121,7 @@ export async function fastColdSkillList(
   const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
   if (snapshot === undefined) return undefined;
   const cached =
-    cache?.cachedSnapshot(snapshot.header, ["workingDirectory", "agentPreset"]) ??
+    getCachedProjections(ctx, snapshot.header, ["workingDirectory", "agentPreset"]) ??
     (await window.projections(sessionId, signal));
   if (cached === undefined) return undefined;
 
@@ -188,7 +198,10 @@ export async function deferColdForgePanelFollow(
   if (ctx.sessions.get(sessionId) !== undefined) return undefined;
   const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
   if (agents?.get(sessionId) !== undefined) return undefined;
-  if (ctx.get("forgePanel" as never) === undefined) return undefined;
+  const forgePanel = ctx.get("forgePanel" as never) as
+    | { readonly config?: { readonly worktreePrefix?: string } }
+    | undefined;
+  if (forgePanel === undefined) return undefined;
   const persistence = ctx.get("sessionPersistence");
   if (persistence === undefined) return undefined;
 
@@ -198,8 +211,7 @@ export async function deferColdForgePanelFollow(
   // Re-check after await in case the Session activated concurrently.
   if (ctx.sessions.get(sessionId) !== undefined) return undefined;
 
-  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
-  const cached = cache?.cachedSnapshot(snapshot.header, [
+  const cached = getCachedProjections(ctx, snapshot.header, [
     "workingDirectory",
     "forgeChangeRequests",
   ]);
@@ -216,16 +228,26 @@ export async function deferColdForgePanelFollow(
   const rawChangeRequests = Array.isArray(cached?.values.forgeChangeRequests)
     ? (cached.values.forgeChangeRequests as readonly Record<string, unknown>[])
     : [];
+  const namePrefix =
+    typeof forgePanel.config?.worktreePrefix === "string"
+      ? forgePanel.config.worktreePrefix
+      : "dsh/";
 
   const coldInitialState = {
     directory,
     checkout: { state: "pending" as const },
     repository: null,
     readiness: null,
-    changeRequests: rawChangeRequests.map((entry) => ({ ...entry, snapshot: null })),
+    changeRequests: rawChangeRequests.map((entry) => ({
+      ...entry,
+      forge: null,
+      snapshot: null,
+      reviewRevision: 0,
+    })),
     worktree: {
       editable: false,
       blocker: null,
+      namePrefix,
       request: null,
       created: null,
       creation: null,
@@ -310,8 +332,7 @@ export async function fastColdGoalsGet(
   if (snapshot === undefined) return undefined;
   signal.throwIfAborted();
 
-  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
-  let values: Record<string, unknown> | undefined = cache?.cachedSnapshot(snapshot.header, [
+  let values: Record<string, unknown> | undefined = getCachedProjections(ctx, snapshot.header, [
     "goal",
   ])?.values;
   if (values === undefined || !("goal" in values)) {
@@ -355,8 +376,7 @@ export async function fastColdCommandsList(
   if (snapshot === undefined) return undefined;
   signal.throwIfAborted();
 
-  const cache = ctx.get("sessionProjectionCache" as never) as ProjectionCacheLike | undefined;
-  const cached = cache?.cachedSnapshot(snapshot.header, ["agentPreset"]);
+  const cached = getCachedProjections(ctx, snapshot.header, ["agentPreset"]);
   const agentPreset =
     (typeof cached?.values.agentPreset === "string" ? cached.values.agentPreset : undefined) ??
     (typeof snapshot.header.agentPreset === "string" ? snapshot.header.agentPreset : undefined);
@@ -382,148 +402,6 @@ export async function fastColdCommandsList(
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Extract the target Session id from a canonical `messageFeedback/list` wire payload. */
-function extractFeedbackListSessionId(
-  payload: unknown,
-  peer: GatewayPeerLike,
-): SessionId | undefined {
-  if (peer?.disposed === true || peer?.principal?.kind !== "owner") return undefined;
-  if (!isPlainRecord(payload) || !("args" in payload)) return undefined;
-  const args = payload.args;
-  if (!isPlainRecord(args) || Reflect.ownKeys(args).length !== 1) return undefined;
-  if (
-    "request" in args &&
-    isPlainRecord(args.request) &&
-    Reflect.ownKeys(args.request).length === 1
-  ) {
-    const id = args.request.sessionId;
-    return typeof id === "string" && id.length > 0 ? (id as SessionId) : undefined;
-  }
-  return undefined;
-}
-
-/** Extract a Session id from any `messageFeedback` mutation payload for cache invalidation. */
-export function extractFeedbackMutationSessionId(payload: unknown): SessionId | undefined {
-  if (!isPlainRecord(payload) || !isPlainRecord(payload.args)) return undefined;
-  const args = payload.args;
-  if (
-    isPlainRecord(args.request) &&
-    typeof args.request.sessionId === "string" &&
-    args.request.sessionId.length > 0
-  ) {
-    return args.request.sessionId as SessionId;
-  }
-  if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
-    return args.sessionId as SessionId;
-  }
-  return undefined;
-}
-
-/** Whether `endpoint` mutates message feedback and must invalidate `feedback_cache`. */
-export function isFeedbackMutationEndpoint(endpoint: string): boolean {
-  return (
-    endpoint === "messageFeedback/put" ||
-    endpoint === "messageFeedback/set" ||
-    endpoint === "messageFeedback/delete"
-  );
-}
-
-function extractFeedbackItems(response: unknown): readonly unknown[] | undefined {
-  if (!isPlainRecord(response) || response.ok !== true) return undefined;
-  const outer = response.value;
-  if (!isPlainRecord(outer) || outer.ok !== true) return undefined;
-  const inner = outer.value;
-  if (!isPlainRecord(inner) || !Array.isArray(inner.items)) return undefined;
-  return inner.items as readonly unknown[];
-}
-
-function wrapFeedbackListResult(items: readonly unknown[]): {
-  readonly ok: true;
-  readonly value: { readonly ok: true; readonly value: { readonly items: readonly unknown[] } };
-} {
-  return { ok: true, value: { ok: true, value: { items } } };
-}
-
-/**
- * Cold-session fast path for `messageFeedback/list`.
- * - Live sessions delegate immediately to `originalInvokeRpc` (~7 ms).
- * - Cold sessions hit `(sessionId, size, mtime)` in `feedback_cache` (<2 ms).
- * - On miss, concurrent reads coalesce and a zero-`JSON.parse` byte/frame scan
- *   proves empty logs immediately before falling back to `originalInvokeRpc`.
- */
-export async function fastColdMessageFeedbackList(
-  ctx: Context,
-  cache: FeedbackCache,
-  payload: unknown,
-  signal: AbortSignal,
-  peer: GatewayPeerLike,
-  originalInvokeRpc: GatewayLike["invokeRpc"],
-): Promise<unknown> {
-  const sessionId = extractFeedbackListSessionId(payload, peer);
-  if (sessionId === undefined) return undefined;
-  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
-  if (ctx.get("messageFeedback" as never) === undefined) return undefined;
-  const persistence = ctx.get("sessionPersistence");
-  if (persistence === undefined) return undefined;
-
-  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
-  if (snapshot === undefined) return undefined;
-  signal.throwIfAborted();
-  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
-
-  const location = snapshot.location as
-    | { readonly kind?: string; readonly path?: string }
-    | undefined;
-  if (location?.kind !== "jsonl" || typeof location.path !== "string") return undefined;
-  const filePath = location.path;
-
-  const fileInfo = await fsStat(filePath).catch(() => undefined);
-  if (fileInfo === undefined) return undefined;
-  signal.throwIfAborted();
-  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
-
-  const cached = cache.get(sessionId, fileInfo.size, fileInfo.mtimeMs);
-  if (cached !== undefined) return wrapFeedbackListResult(cached);
-
-  const inflightKey = `${sessionId}\0${fileInfo.size}\0${fileInfo.mtimeMs}`;
-  return coalesceInflight(cache.inflight, inflightKey, signal, async (sharedSignal) => {
-    const again = cache.get(sessionId, fileInfo.size, fileInfo.mtimeMs);
-    if (again !== undefined) return wrapFeedbackListResult(again);
-
-    const gen = cache.generationOf(sessionId);
-    const empty = await hasNoFeedbackEventsInLog(
-      filePath,
-      fileInfo.size,
-      fileInfo.mtimeMs,
-      sharedSignal,
-    );
-    if (empty) {
-      if (cache.generationOf(sessionId) === gen && ctx.sessions.get(sessionId) === undefined) {
-        cache.set(sessionId, fileInfo.size, fileInfo.mtimeMs, []);
-      }
-      return wrapFeedbackListResult([]);
-    }
-
-    const response = await originalInvokeRpc("messageFeedback/list", payload, sharedSignal, peer);
-    const items = extractFeedbackItems(response);
-    if (
-      items !== undefined &&
-      cache.generationOf(sessionId) === gen &&
-      ctx.sessions.get(sessionId) === undefined
-    ) {
-      const after = await fsStat(filePath).catch(() => undefined);
-      if (
-        after !== undefined &&
-        after.size === fileInfo.size &&
-        after.mtimeMs === fileInfo.mtimeMs
-      ) {
-        cache.set(sessionId, fileInfo.size, fileInfo.mtimeMs, items);
-      }
-    }
-    return response;
-  });
 }
 
 /** Whether a `dshMnemon/settings` RPC payload is a read-only `get` call. */

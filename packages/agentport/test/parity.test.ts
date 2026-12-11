@@ -1,7 +1,22 @@
 import { Context } from "@deepseek-ai/cordis";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
-import { Session, SessionId } from "@deepseek-ai/dsh-session";
+import {
+  buildSessionHeader,
+  checkSessionLog,
+  SessionId,
+  type SessionHeader,
+} from "@deepseek-ai/dsh-session";
+import {
+  ArraySessionData,
+  SessionDataService,
+  type ReadonlySessionData,
+  type SessionData,
+  type SessionDataCreateOptions,
+  type SessionDataReadOptions,
+  type SessionDataWriteOptions,
+} from "@deepseek-ai/dsh-session-data";
+import { Session } from "@deepseek-ai/dsh-session-store";
 import { afterEach, describe, expect, it } from "vitest";
 import { BridgeAgent } from "../src/bridge-agent.ts";
 import type {
@@ -63,13 +78,40 @@ class GatedAdapter implements ExternalAdapter {
   }
 }
 
+class MemoryDataService extends SessionDataService {
+  protected override async createData(
+    header: SessionHeader,
+    options: SessionDataCreateOptions,
+  ): Promise<SessionData> {
+    const log = checkSessionLog(
+      header.id,
+      header,
+      options.seed,
+      options.inheritedEventCount,
+      "snapshot",
+    );
+    return new ArraySessionData(log, this);
+  }
+  override open(id: SessionId, options: SessionDataWriteOptions): Promise<SessionData>;
+  override open(id: SessionId, options: SessionDataReadOptions): Promise<ReadonlySessionData>;
+  override async open(): Promise<ReadonlySessionData> {
+    throw new Error("not used in parity tests");
+  }
+}
+
 function makeAgent(adapter: GatedAdapter): {
   readonly ctx: Context;
   readonly session: Session;
   readonly agent: BridgeAgent;
 } {
   const ctx = new Context();
-  const session = Session.create(SessionId(`parity-${++sessionCounter}`));
+  const dataService = new MemoryDataService(ctx);
+  const id = SessionId(`parity-${++sessionCounter}`);
+  const data = new ArraySessionData(
+    checkSessionLog(id, buildSessionHeader(id), undefined, undefined, "snapshot"),
+    dataService,
+  );
+  const session = Session.fromData(data, { mode: "create" });
   const agent = new BridgeAgent(
     ctx,
     session,

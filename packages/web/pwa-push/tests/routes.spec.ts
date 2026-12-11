@@ -20,6 +20,7 @@ function fakeServer() {
   const registrations: Array<{
     kind: string;
     path: string;
+    auth?: string;
     handler: (req: ApiRequest, res: ApiResponse) => Promise<void> | void;
   }> = [];
   return {
@@ -27,6 +28,7 @@ function fakeServer() {
     register(entry: {
       kind: string;
       path: string;
+      auth?: string;
       handler: (req: ApiRequest, res: ApiResponse) => Promise<void> | void;
     }) {
       registrations.push(entry);
@@ -88,20 +90,6 @@ function response(): ApiResponse & { captured: Captured } {
   return res;
 }
 
-/**
- * Stand-in for `connection.requestRejection`: the production fence is upstream's
- * and tested there, so these cases pin only that this plugin refuses when the
- * fence refuses and proceeds when it admits.
- */
-function fence(req: ApiRequest): number | undefined {
-  const host = String(req.headers["host"] ?? "");
-  const site = req.headers["sec-fetch-site"];
-  if (typeof site === "string" && site === "cross-site") return 403;
-  const trusted =
-    host.startsWith("127.") || host.startsWith("localhost") || host === "dsh.example.com";
-  return trusted ? undefined : 403;
-}
-
 const dirs: string[] = [];
 
 afterEach(async () => {
@@ -115,7 +103,7 @@ async function harness() {
   const server = fakeServer();
   const store = new SubscriptionStore(dir);
   const dispose = registerPushRoutes(
-    { webServer: server, connection: { requestRejection: fence } },
+    { webServer: server },
     {
       settings,
       store,
@@ -158,34 +146,14 @@ describe("push routes", () => {
     expect(JSON.parse(res.captured.body)).toEqual({ publicKey: "vapid-public-key" });
   });
 
-  it("refuses a cross-site browser request before any body is read", async () => {
+  it("registers all four routes with auth: 'required' for WebServer enforcement", async () => {
     const { server, settings } = await harness();
-    const res = response();
-    await server.handler(`${settings.apiPrefix}/subscriptions`)(
-      request("POST", subscription, { "sec-fetch-site": "cross-site" }),
-      res,
-    );
-    expect(res.captured.status).toBe(403);
-  });
-
-  it("refuses a foreign Host the deployment never trusted", async () => {
-    const { server, settings } = await harness();
-    const res = response();
-    await server.handler(`${settings.apiPrefix}/vapid`)(
-      request("GET", undefined, { host: "evil.example" }),
-      res,
-    );
-    expect(res.captured.status).toBe(403);
-  });
-
-  it("accepts a trusted non-loopback Host from the runtime trust list", async () => {
-    const { server, settings } = await harness();
-    const res = response();
-    await server.handler(`${settings.apiPrefix}/vapid`)(
-      request("GET", undefined, { host: "dsh.example.com" }),
-      res,
-    );
-    expect(res.captured.status).toBe(200);
+    expect(server.registrations.map(({ kind, path, auth }) => ({ kind, path, auth }))).toEqual([
+      { kind: "exact", path: `${settings.apiPrefix}/version`, auth: "required" },
+      { kind: "exact", path: `${settings.apiPrefix}/vapid`, auth: "required" },
+      { kind: "exact", path: `${settings.apiPrefix}/subscriptions`, auth: "required" },
+      { kind: "exact", path: settings.workerPath, auth: "required" },
+    ]);
   });
 
   it("registers, lists, and deletes one subscription", async () => {

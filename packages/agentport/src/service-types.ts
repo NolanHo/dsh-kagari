@@ -2,7 +2,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
 import { SessionId, type Session, type SessionEvent } from "@deepseek-ai/dsh-session";
-import type { SessionHandle } from "@deepseek-ai/dsh-session-persistence";
+import type { SessionData } from "@deepseek-ai/dsh-session-data";
 import type { SubagentResult } from "@deepseek-ai/dsh-subagent";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
@@ -64,7 +64,7 @@ export interface LiveChild {
   record: AgentPortChildRecord;
   detachAgent: () => Promise<void> | void;
   detachSession: () => void;
-  readonly stored?: SessionHandle;
+  readonly data?: SessionData;
   readonly ready: Promise<void>;
   published: boolean;
   /** Admission/LRU clock: wall time of the last start, send, or settled turn. */
@@ -194,17 +194,26 @@ export function runtimeSnapshot(runtime: ProviderRuntimeOptions): AgentPortRunti
   };
 }
 
-export function createChildSession(ctx: Context, parent: Agent, cwd: string): Session {
+export async function createChildSession(
+  ctx: Context,
+  parent: Agent,
+  cwd: string,
+): Promise<{ readonly data: SessionData; readonly session: Session }> {
   const childId = SessionId(randomUUID());
   const depth = (parent.session.header.delegationDepth ?? 0) + 1;
-  return ctx.sessions.prepare(childId, {
-    meta: {
-      cwd,
-      parentSession: parent.session.id,
-      origin: "subagent",
-      delegationDepth: depth,
-    },
+  const data = await ctx.sessionData.create(childId, {
+    cwd,
+    parentSession: parent.session.id,
+    origin: "subagent",
+    delegationDepth: depth,
   });
+  try {
+    const session = ctx.sessions.prepare(data, { mode: "create" });
+    return { data, session };
+  } catch (error: unknown) {
+    await data.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 export function appendSubagentCatalog(

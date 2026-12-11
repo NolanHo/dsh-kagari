@@ -64,12 +64,9 @@ interface WebServerServiceLike {
   register?(route: {
     readonly kind: "prefix" | "exact";
     readonly path: string;
+    readonly auth?: "anonymous" | "required" | "deny";
     readonly handler: (request: IncomingMessage, response: ServerResponse) => Promise<void> | void;
   }): Disposer;
-}
-
-interface ConnectionServiceLike {
-  requestRejection(request: IncomingMessage): number | undefined;
 }
 
 /** Build a non-empty cache stamp from known persistence stat fields, or `""` when unversioned. */
@@ -243,29 +240,16 @@ export function installTurnTimesRoute(ctx: KagariContext): void {
     { readonly stamp: string; readonly turns: Record<string, TurnTimeRecord> }
   >();
 
-  ctx.inject(["webServer", "sessionPersistence", "connection"], (scoped) => {
+  ctx.inject(["webServer", "sessionPersistence"], (scoped) => {
     const web = scoped.get?.("webServer") as WebServerServiceLike | undefined;
     const persistence = scoped.get?.("sessionPersistence") as PersistenceServiceLike | undefined;
-    const connection = scoped.get?.("connection") as ConnectionServiceLike | undefined;
-    if (
-      typeof web?.register !== "function" ||
-      persistence === undefined ||
-      typeof connection?.requestRejection !== "function"
-    ) {
+    if (typeof web?.register !== "function" || persistence === undefined) {
       return;
     }
 
     const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
       if (request.method !== "GET") {
         writeJson(response, 405, { ok: false, error: "method not allowed" });
-        return;
-      }
-      const rejection = connection.requestRejection(request);
-      if (rejection !== undefined) {
-        writeJson(response, rejection, {
-          ok: false,
-          error: rejection === 403 ? "untrusted browser origin" : "not authenticated",
-        });
         return;
       }
       let sessionId = "";
@@ -326,7 +310,7 @@ export function installTurnTimesRoute(ctx: KagariContext): void {
     };
 
     scoped.effect?.(
-      () => web.register?.({ kind: "exact", path: TURN_TIMES_ROUTE, handler }),
+      () => web.register?.({ kind: "exact", path: TURN_TIMES_ROUTE, auth: "required", handler }),
       "kagari.turn-times-route",
     );
   });

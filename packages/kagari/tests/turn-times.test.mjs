@@ -61,7 +61,7 @@ test("collectTurnTimesFromEvents records send and final reply timestamps per tur
   assert.deepEqual(hostMap["2"], { sentAt: t2Start, repliedAt: t2End });
 });
 
-test("installTurnTimesRoute serves live sessions, caches cold reads with revision/sizeBytes, opens read-only, and delegates to connection fence", async () => {
+test("installTurnTimesRoute serves live sessions, caches cold reads with revision/sizeBytes, opens read-only, and requires webserver auth", async () => {
   let registeredRoute;
   let openCalls = 0;
   let closeCalls = 0;
@@ -86,15 +86,6 @@ test("installTurnTimesRoute serves live sessions, caches cold reads with revisio
       register(route) {
         registeredRoute = route;
         return () => {};
-      },
-    },
-    connection: {
-      requestRejection(req) {
-        if (req.headers.host === "evil.example" || req.headers["sec-fetch-site"] === "cross-site") {
-          return 403;
-        }
-        if (req.headers.cookie !== "dsh=ok") return 401;
-        return undefined;
       },
     },
     sessionPersistence: {
@@ -126,7 +117,7 @@ test("installTurnTimesRoute serves live sessions, caches cold reads with revisio
 
   const ctx = {
     inject(deps, cb) {
-      assert.deepEqual(deps, ["webServer", "sessionPersistence", "connection"]);
+      assert.deepEqual(deps, ["webServer", "sessionPersistence"]);
       cb({
         get: (name) => services[name],
         effect: (run) => run(),
@@ -136,7 +127,9 @@ test("installTurnTimesRoute serves live sessions, caches cold reads with revisio
 
   installTurnTimesRoute(ctx);
   assert.ok(registeredRoute);
+  assert.equal(registeredRoute.kind, "exact");
   assert.equal(registeredRoute.path, TURN_TIMES_ROUTE);
+  assert.equal(registeredRoute.auth, "required");
 
   async function invoke(method, url, headers) {
     let statusCode = 0;
@@ -155,29 +148,10 @@ test("installTurnTimesRoute serves live sessions, caches cold reads with revisio
 
   const authed = { host: "127.0.0.1:3080", cookie: "dsh=ok" };
 
-  // Rejects non-GET, unauthenticated (401), and cross-site / untrusted Host (403).
+  // Rejects non-GET; authentication & origin fencing are enforced by WebServer (`auth: "required"`).
   assert.equal(
     (await invoke("POST", `${TURN_TIMES_ROUTE}?sessionId=session-live`, authed)).statusCode,
     405,
-  );
-  assert.equal(
-    (await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-live`, { host: "127.0.0.1:3080" }))
-      .statusCode,
-    401,
-  );
-  assert.equal(
-    (await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-live`, { host: "evil.example" }))
-      .statusCode,
-    403,
-  );
-  assert.equal(
-    (
-      await invoke("GET", `${TURN_TIMES_ROUTE}?sessionId=session-live`, {
-        host: "127.0.0.1:3080",
-        "sec-fetch-site": "cross-site",
-      })
-    ).statusCode,
-    403,
   );
 
   // Live session fast path (zero disk open).

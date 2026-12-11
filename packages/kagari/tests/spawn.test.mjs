@@ -1530,7 +1530,7 @@ test("L1 coordinator (roundtable and custom-named coordinator) keeps subagent an
     assert.equal(rtRec.denied.has("subagent"), false, "roundtable must keep subagent");
     assert.equal(rtRec.denied.has("team_task_create"), false, "roundtable must get team_task_*");
     assert.equal(rtRec.denied.has("goal"), true, "L1 coordinator still restricts root-only goal");
-    assert.equal(subagentEntry.options.when({ agent: rtRec.agent }), true);
+    assert.equal(subagentEntry.options.when, undefined);
 
     // 2. custom-named role: "coordinator" with custom description & name.
     const coordOut = await subagentEntry.def.execute(
@@ -1545,7 +1545,6 @@ test("L1 coordinator (roundtable and custom-named coordinator) keeps subagent an
     const coordRec = childRecords.get(coordOut.childId);
     assert.equal(coordRec.denied.has("subagent"), false, "custom-named coordinator keeps subagent");
     assert.equal(coordRec.denied.has("team_task_list"), false);
-    assert.equal(subagentEntry.options.when({ agent: coordRec.agent }), true);
 
     // 3. Cold resume after host restart: clear in-memory markedTiers and verify durable session detection.
     clearAgentTier(rtOut.childId);
@@ -1588,8 +1587,19 @@ test("L1 coordinator (roundtable and custom-named coordinator) keeps subagent an
 
 test("subagent keeps tool schema visible on sidecar:inspector for KV-Cache parity while execute still denies it", async () => {
   const registered = new Map();
+  const listeners = new Map();
   const ctx = {
     get: () => undefined,
+    effect(run) {
+      const dispose = run();
+      return typeof dispose === "function" ? dispose : () => {};
+    },
+    on(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+      return () => {};
+    },
     tools: {
       register(definition, options = {}) {
         registered.set(definition.name, { def: definition, options });
@@ -1607,23 +1617,52 @@ test("subagent keeps tool schema visible on sidecar:inspector for KV-Cache parit
   };
   apply(ctx, { defaultProvider: "provider-a", defaultModel: "model-a" });
   const subagentEntry = registered.get("subagent");
-  const inspector = {
+  assert.equal(subagentEntry.options.when, undefined);
+
+  function makeScopedAgent(id, header) {
+    const denied = new Set();
+    return {
+      agent: {
+        id,
+        session: { header },
+        ctx: {
+          tools: {
+            restrict({ deny = [] }) {
+              for (const name of deny) denied.add(name);
+              return () => {
+                for (const name of deny) denied.delete(name);
+              };
+            },
+          },
+        },
+      },
+      denied,
+    };
+  }
+
+  const inspectorRec = makeScopedAgent("inspector-kv-1", {
     id: "inspector-kv-1",
-    session: { header: { id: "inspector-kv-1", parentSession: "root-1", delegationDepth: 1 } },
-  };
-  const worker = {
+    parentSession: "root-1",
+    delegationDepth: 1,
+  });
+  const workerRec = makeScopedAgent("worker-kv-1", {
     id: "worker-kv-1",
-    session: { header: { id: "worker-kv-1", parentSession: "root-1", delegationDepth: 1 } },
-  };
+    parentSession: "root-1",
+    delegationDepth: 1,
+  });
 
   markReviewChild("inspector-kv-1", "pause");
   try {
-    assert.equal(subagentEntry.options.when({ agent: inspector }), true);
-    assert.equal(subagentEntry.options.when({ agent: worker }), false);
+    for (const fn of listeners.get("agent/created") ?? []) {
+      await fn({ agent: inspectorRec.agent, source: "subagent" });
+      await fn({ agent: workerRec.agent, source: "subagent" });
+    }
+    assert.equal(inspectorRec.denied.has("subagent"), false);
+    assert.equal(workerRec.denied.has("subagent"), true);
     await assert.rejects(
       subagentEntry.def.execute(
         { prompt: "try to spawn" },
-        { agent: inspector, signal: new AbortController().signal },
+        { agent: inspectorRec.agent, signal: new AbortController().signal },
       ),
       /Inspector Sidecar is read-only and cannot spawn children/,
     );

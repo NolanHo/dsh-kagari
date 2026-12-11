@@ -12,7 +12,7 @@
  */
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Button, Input, Modal } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Input, Modal } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import { MAX_CUSTOM_DAYS, MAX_CUSTOM_HOURS, customHours } from "./menu.ts";
 import type { SnoozeUnit } from "./menu.ts";
 import { PREFIX } from "./styles.ts";
