@@ -30,6 +30,8 @@ if (mode !== "hang-ready") {
 }
 
 let pendingPrompt = null;
+let turnCount = 0;
+let firstPromptId = null;
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   let frame;
@@ -37,7 +39,20 @@ rl.on("line", (line) => {
   log(sessionId + " recv " + frame.type + (frame.id ? " " + frame.id : ""));
 
   if (frame.type === "get_state") {
+    if (mode === "resume-fail-state") {
+      send({ type: "response", id: frame.id, success: false, error: "session file corrupt" });
+      return;
+    }
+    if (mode === "resume-empty-state") {
+      send({ type: "response", id: frame.id, success: true, data: {} });
+      return;
+    }
     send({ type: "response", id: frame.id, success: true, data: { sessionFile: sessionId } });
+    return;
+  }
+
+  if (frame.type === "abort") {
+    log(sessionId + " aborted");
     return;
   }
 
@@ -57,9 +72,61 @@ rl.on("line", (line) => {
   }
 
   if (frame.type === "prompt") {
+    turnCount += 1;
     if (mode === "crash-on-prompt") {
       process.stderr.write("omp crash boom\\n");
       process.exit(2);
+      return;
+    }
+    if (mode === "hang-turn") {
+      send({ type: "response", id: frame.id, success: true, data: { agentInvoked: true } });
+      send({
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "partial-stream" },
+      });
+      return;
+    }
+    if (mode === "agent-not-invoked-with-settled") {
+      // Write response (agentInvoked: false) and session_settled in one stdout chunk.
+      process.stdout.write(
+        JSON.stringify({
+          type: "response",
+          id: frame.id,
+          success: true,
+          data: { agentInvoked: false },
+        }) +
+          "\\n" +
+          JSON.stringify({ type: "session_settled" }) +
+          "\\n",
+      );
+      return;
+    }
+    if (mode === "stale-settled-before-ack") {
+      if (turnCount === 1) {
+        firstPromptId = frame.id;
+        send({ type: "response", id: frame.id, success: true, data: { agentInvoked: true } });
+        send({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", delta: "turn-1-partial" },
+        });
+        return;
+      }
+      // Emit stale Turn 1 deltas, tool events, and unkeyed session_settled BEFORE acknowledging Turn 2,
+      // then ack Turn 2, then emit a late keyed session_settled carrying Turn 1's id, then Turn 2's reply.
+      send({
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "stale-turn-1-delta" },
+      });
+      send({ type: "tool_execution_start", toolCallId: "stale-tc", toolName: "bash", args: {} });
+      send({ type: "tool_execution_end", toolCallId: "stale-tc", result: "stale", isError: false });
+      send({ type: "session_settled" });
+      send({ type: "response", id: frame.id, success: true, data: { agentInvoked: true } });
+      send({ type: "session_settled", id: firstPromptId });
+      send({
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", delta: "turn-2-ok" },
+      });
+      send({ type: "prompt_result", id: frame.id, status: "completed" });
       return;
     }
     if (mode === "wait-gate-confirm") {
@@ -348,6 +415,151 @@ describe("OmpAdapter lifecycle and concurrency", () => {
       expect(adapter.isAlive(live)).toBe(true);
       await adapter.dispose(live);
       expect(adapter.isAlive(live)).toBe(false);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("declares supportsModel = true matching --model launch support", () => {
+    const adapter = new OmpAdapter(new Context());
+    expect(adapter.supportsModel).toBe(true);
+  });
+
+  it("ignores stale session_settled frames from an aborted previous turn", async () => {
+    const h = await createOmpHarness();
+    const adapter = new OmpAdapter(h.ctx);
+    try {
+      const opts = h.options({
+        env: { FAKE_OMP_SESSION: "sess-bleed", FAKE_OMP_MODE: "stale-settled-before-ack" },
+      });
+      const session = await adapter.start(opts, h.dir);
+
+      const firstAbort = new AbortController();
+      const firstIter = adapter
+        .prompt(session, PROMPT, firstAbort.signal, opts)
+        [Symbol.asyncIterator]();
+      const firstEvent = await firstIter.next();
+      expect(firstEvent.done).toBe(false);
+      expect(firstEvent.value).toEqual({ kind: "text_delta", text: "turn-1-partial" });
+      firstAbort.abort();
+      const afterAbort = await firstIter.next();
+      expect(afterAbort.done).toBe(true);
+
+      const second = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, opts),
+      );
+      expect(second.error).toBeUndefined();
+      expect(second.events).toEqual([
+        { kind: "text_delta", text: "turn-2-ok" },
+        { kind: "turn_end", stopReason: "completed" },
+      ]);
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("sends abort to the OMP child when the consumer breaks out of prompt() early", async () => {
+    const h = await createOmpHarness();
+    const adapter = new OmpAdapter(h.ctx);
+    try {
+      const opts = h.options({
+        env: { FAKE_OMP_SESSION: "sess-break", FAKE_OMP_MODE: "hang-turn" },
+      });
+      const session = await adapter.start(opts, h.dir);
+      const received: ExternalEvent[] = [];
+      for await (const event of adapter.prompt(
+        session,
+        PROMPT,
+        new AbortController().signal,
+        opts,
+      )) {
+        received.push(event);
+        break;
+      }
+      expect(received).toEqual([{ kind: "text_delta", text: "partial-stream" }]);
+      await waitForLog(h.logPath, "sess-break aborted");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("writes abort and ends the active prompt queue on cancel() without hanging", async () => {
+    const h = await createOmpHarness();
+    const adapter = new OmpAdapter(h.ctx);
+    try {
+      const opts = h.options({
+        env: { FAKE_OMP_SESSION: "sess-cancel", FAKE_OMP_MODE: "hang-turn" },
+      });
+      const session = await adapter.start(opts, h.dir);
+      const iterator = adapter
+        .prompt(session, PROMPT, new AbortController().signal, opts)
+        [Symbol.asyncIterator]();
+      const first = await iterator.next();
+      expect(first.done).toBe(false);
+      expect(first.value).toEqual({ kind: "text_delta", text: "partial-stream" });
+
+      const pendingNext = iterator.next();
+      await adapter.cancel(session);
+      const settled = await pendingNext;
+      expect(settled.done).toBe(true);
+      await waitForLog(h.logPath, "sess-cancel aborted");
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("validates resumed sessions via get_state and fails loud on broken sessions", async () => {
+    const h = await createOmpHarness();
+    const adapter = new OmpAdapter(h.ctx);
+    try {
+      const okOpts = h.options({
+        env: { FAKE_OMP_SESSION: "sess-resumed", FAKE_OMP_MODE: "echo" },
+      });
+      const resumed = await adapter.resume(okOpts, "sess-resumed", h.dir);
+      expect(resumed).toEqual({ remoteId: "sess-resumed", cwd: h.dir });
+      expect(adapter.isAlive(resumed)).toBe(true);
+      await adapter.dispose(resumed);
+
+      const failOpts = h.options({
+        env: { FAKE_OMP_SESSION: "sess-bad", FAKE_OMP_MODE: "resume-fail-state" },
+      });
+      await expect(adapter.resume(failOpts, "sess-bad", h.dir)).rejects.toThrow(
+        "session file corrupt",
+      );
+      expect(adapter.isAlive({ remoteId: "sess-bad", cwd: h.dir })).toBe(false);
+
+      const emptyOpts = h.options({
+        env: { FAKE_OMP_SESSION: "sess-empty", FAKE_OMP_MODE: "resume-empty-state" },
+      });
+      await expect(adapter.resume(emptyOpts, "sess-empty", h.dir)).rejects.toThrow(
+        "get_state returned no session identity",
+      );
+      expect(adapter.isAlive({ remoteId: "sess-empty", cwd: h.dir })).toBe(false);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("emits turn_end synchronously for agentInvoked=false even when session_settled arrives in the same chunk", async () => {
+    const h = await createOmpHarness();
+    const adapter = new OmpAdapter(h.ctx);
+    try {
+      const opts = h.options({
+        env: {
+          FAKE_OMP_SESSION: "sess-no-agent",
+          FAKE_OMP_MODE: "agent-not-invoked-with-settled",
+        },
+      });
+      const session = await adapter.start(opts, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, opts),
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.events).toEqual([{ kind: "turn_end", stopReason: "completed" }]);
+      await adapter.dispose(session);
     } finally {
       await h.cleanup();
     }

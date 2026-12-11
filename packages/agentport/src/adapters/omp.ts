@@ -40,6 +40,9 @@ interface PendingRequest {
 interface OmpSink {
   readonly promptId: string;
   readonly queue: EventQueue;
+  acknowledged: boolean;
+  settled: boolean;
+  abortSent: boolean;
 }
 
 type Frame = Record<string, unknown>;
@@ -52,6 +55,7 @@ type Frame = Record<string, unknown>;
 export class OmpAdapter implements ExternalAdapter {
   readonly id = "omp";
   readonly label = "OMP";
+  readonly supportsModel = true;
   readonly #ctx: Context;
   readonly #live = new Map<string, LiveOmp>();
   #nextId = 0;
@@ -71,27 +75,7 @@ export class OmpAdapter implements ExternalAdapter {
 
   async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
     const live = await this.#launch(options, cwd, []);
-    const state = await this.#request(
-      live,
-      { type: "get_state" },
-      readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
-    ).catch(async (error: unknown) => {
-      live.lines.close();
-      await disposeManaged(live.process).catch(() => undefined);
-      throw error;
-    });
-    const data = isObject(state.data) ? state.data : {};
-    const sessionFile =
-      typeof data.sessionFile === "string"
-        ? data.sessionFile
-        : typeof data.sessionId === "string"
-          ? data.sessionId
-          : undefined;
-    if (sessionFile === undefined) {
-      live.lines.close();
-      await disposeManaged(live.process);
-      throw new Error("agentport/omp: get_state returned no session identity");
-    }
+    const sessionFile = await this.#verifyState(live, options);
     live.sessionFile = sessionFile;
     this.#live.set(sessionFile, live);
     return { remoteId: sessionFile, cwd };
@@ -103,8 +87,19 @@ export class OmpAdapter implements ExternalAdapter {
     cwd: string,
   ): Promise<ExternalSession> {
     const live = await this.#launch(options, cwd, ["--resume", remoteId]);
+    await this.#verifyState(live, options);
+    const existing = this.#live.get(remoteId);
     live.sessionFile = remoteId;
     this.#live.set(remoteId, live);
+    if (existing !== undefined && existing !== live) {
+      existing.sink?.queue.end();
+      this.#rejectAllPending(
+        existing,
+        new Error(`agentport/omp: session "${remoteId}" replaced by resume`),
+      );
+      existing.lines.close();
+      await disposeManaged(existing.process).catch(() => undefined);
+    }
     return { remoteId, cwd };
   }
 
@@ -132,33 +127,35 @@ export class OmpAdapter implements ExternalAdapter {
     }
     const promptId = `prompt-${++this.#nextId}`;
     const queue = new EventQueue();
-    const sink: OmpSink = { promptId, queue };
+    const sink: OmpSink = {
+      promptId,
+      queue,
+      acknowledged: false,
+      settled: false,
+      abortSent: false,
+    };
     live.sink = sink;
     const onAbort = (): void => {
-      this.#write(live, { type: "abort" });
+      if (!sink.abortSent) {
+        sink.abortSent = true;
+        this.#write(live, { type: "abort" });
+      }
+      this.#rejectPending(live, promptId, new Error(`agentport/omp: prompt "${promptId}" aborted`));
       queue.end();
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    const listener = (frame: Frame): void => this.#onFrame(frame, sink);
+    const listener = (frame: Frame): void => this.#onFrame(frame, sink, live);
     live.listeners.add(listener);
     void this.#request(live, {
       id: promptId,
       type: "prompt",
       message: promptInput.message,
       ...(promptInput.images.length === 0 ? {} : { images: promptInput.images }),
-    })
-      .then((response) => {
-        if (response.success === false) {
-          queue.fail(new Error(readString(response, "error") ?? "OMP prompt failed"));
-          return;
-        }
-        const data = isObject(response.data) ? response.data : {};
-        if (data.agentInvoked === false) {
-          queue.push({ kind: "turn_end", stopReason: "completed" });
-          queue.end();
-        }
-      })
-      .catch((error: unknown) => queue.fail(error));
+    }).catch((error: unknown) => {
+      if (sink.settled || sink.abortSent) return;
+      sink.settled = true;
+      queue.fail(error);
+    });
     try {
       for (;;) {
         const next = await queue.next();
@@ -169,13 +166,39 @@ export class OmpAdapter implements ExternalAdapter {
       signal.removeEventListener("abort", onAbort);
       live.listeners.delete(listener);
       if (live.sink === sink) live.sink = undefined;
+      if (!sink.settled && !sink.abortSent && live.exited === undefined) {
+        sink.abortSent = true;
+        this.#write(live, { type: "abort" });
+      }
+      if (!sink.settled) {
+        this.#rejectPending(
+          live,
+          promptId,
+          new Error(`agentport/omp: prompt "${promptId}" ended before response`),
+        );
+      }
       await promptInput.cleanup();
     }
   }
 
   async cancel(session: ExternalSession): Promise<void> {
     const live = this.#live.get(session.remoteId);
-    if (live !== undefined) this.#write(live, { type: "abort" });
+    if (live === undefined) return;
+    const sink = live.sink;
+    if (sink !== undefined) {
+      if (!sink.abortSent) {
+        sink.abortSent = true;
+        this.#write(live, { type: "abort" });
+      }
+      this.#rejectPending(
+        live,
+        sink.promptId,
+        new Error(`agentport/omp: prompt "${sink.promptId}" cancelled`),
+      );
+      sink.queue.end();
+      return;
+    }
+    this.#write(live, { type: "abort" });
   }
 
   async dispose(session: ExternalSession): Promise<void> {
@@ -183,9 +206,10 @@ export class OmpAdapter implements ExternalAdapter {
     if (live === undefined) return;
     this.#live.delete(session.remoteId);
     live.sink?.queue.end();
-    const error = new Error(`agentport/omp: session "${session.remoteId}" disposed`);
-    for (const pending of live.pending.values()) pending.reject(error);
-    live.pending.clear();
+    this.#rejectAllPending(
+      live,
+      new Error(`agentport/omp: session "${session.remoteId}" disposed`),
+    );
     this.#write(live, { type: "abort" });
     live.lines.close();
     await disposeManaged(live.process);
@@ -223,8 +247,7 @@ export class OmpAdapter implements ExternalAdapter {
     const onExit = (error: Error): void => {
       live.exited = error;
       ready.reject(error);
-      for (const pending of live.pending.values()) pending.reject(error);
-      live.pending.clear();
+      this.#rejectAllPending(live, error);
       live.sink?.queue.fail(error);
     };
     managed.handle.done.then(
@@ -267,6 +290,39 @@ export class OmpAdapter implements ExternalAdapter {
     return live;
   }
 
+  async #verifyState(live: LiveOmp, options: ProviderRuntimeOptions): Promise<string> {
+    let state: Frame;
+    try {
+      state = await this.#request(
+        live,
+        { type: "get_state" },
+        readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS),
+      );
+    } catch (error: unknown) {
+      live.lines.close();
+      await disposeManaged(live.process).catch(() => undefined);
+      throw error;
+    }
+    if (state.success === false) {
+      live.lines.close();
+      await disposeManaged(live.process).catch(() => undefined);
+      throw new Error(readString(state, "error") ?? "agentport/omp: get_state failed");
+    }
+    const data = isObject(state.data) ? state.data : {};
+    const sessionFile =
+      typeof data.sessionFile === "string" && data.sessionFile !== ""
+        ? data.sessionFile
+        : typeof data.sessionId === "string" && data.sessionId !== ""
+          ? data.sessionId
+          : undefined;
+    if (sessionFile === undefined) {
+      live.lines.close();
+      await disposeManaged(live.process).catch(() => undefined);
+      throw new Error("agentport/omp: get_state returned no session identity");
+    }
+    return sessionFile;
+  }
+
   #accept(frame: Frame, ready: PromiseWithResolvers<void>, live: LiveOmp): void {
     const type = readString(frame, "type");
     if (type === "ready") {
@@ -279,6 +335,25 @@ export class OmpAdapter implements ExternalAdapter {
       const pending = live.pending.get(id);
       if (pending === undefined) return;
       live.pending.delete(id);
+      if (live.sink !== undefined && live.sink.promptId === id) {
+        if (frame.success === false) {
+          live.sink.settled = true;
+          live.sink.queue.fail(new Error(readString(frame, "error") ?? "OMP prompt failed"));
+        } else {
+          const data = isObject(frame.data) ? frame.data : {};
+          if (data.agentInvoked === false) {
+            // Handle `agentInvoked: false` synchronously so a same-chunk
+            // `session_settled` frame cannot end the queue without `turn_end`.
+            live.sink.settled = true;
+            live.sink.queue.push({ kind: "turn_end", stopReason: "completed" });
+            live.sink.queue.end();
+          } else {
+            // Mark the active prompt sink acknowledged synchronously before any
+            // same-chunk follow-up frames (such as deltas or `session_settled`).
+            live.sink.acknowledged = true;
+          }
+        }
+      }
       pending.resolve(frame);
       return;
     }
@@ -289,10 +364,12 @@ export class OmpAdapter implements ExternalAdapter {
     for (const listener of live.listeners) listener(frame);
   }
 
-  #onFrame(frame: Frame, sink: OmpSink): void {
+  #onFrame(frame: Frame, sink: OmpSink, live: LiveOmp): void {
+    if (live.sink !== sink) return;
     const type = readString(frame, "type");
     switch (type) {
       case "message_update": {
+        if (!sink.acknowledged) return;
         const delta = isObject(frame.assistantMessageEvent)
           ? frame.assistantMessageEvent
           : undefined;
@@ -308,6 +385,7 @@ export class OmpAdapter implements ExternalAdapter {
         return;
       }
       case "message_end": {
+        if (!sink.acknowledged) return;
         const message = isObject(frame.message) ? frame.message : undefined;
         if (message === undefined || readString(message, "role") !== "assistant") return;
         const errorMessage = readString(message, "errorMessage");
@@ -326,6 +404,7 @@ export class OmpAdapter implements ExternalAdapter {
         return;
       }
       case "tool_execution_start": {
+        if (!sink.acknowledged) return;
         const id = readString(frame, "toolCallId");
         const name = readString(frame, "toolName");
         if (id === undefined || name === undefined) return;
@@ -338,6 +417,7 @@ export class OmpAdapter implements ExternalAdapter {
         return;
       }
       case "tool_execution_update": {
+        if (!sink.acknowledged) return;
         const id = readString(frame, "toolCallId");
         if (id === undefined) return;
         sink.queue.push({
@@ -348,6 +428,7 @@ export class OmpAdapter implements ExternalAdapter {
         return;
       }
       case "tool_execution_end": {
+        if (!sink.acknowledged) return;
         const id = readString(frame, "toolCallId");
         if (id === undefined) return;
         sink.queue.push({
@@ -362,6 +443,8 @@ export class OmpAdapter implements ExternalAdapter {
       case "prompt_result": {
         const id = readString(frame, "id");
         if (id !== undefined && id !== sink.promptId) return;
+        if (id === undefined && !sink.acknowledged) return;
+        sink.settled = true;
         const status = readString(frame, "status") ?? "completed";
         const errorMessage = ompErrorMessage(frame);
         sink.queue.push({
@@ -372,9 +455,14 @@ export class OmpAdapter implements ExternalAdapter {
         sink.queue.end();
         return;
       }
-      case "session_settled":
+      case "session_settled": {
+        const id = readString(frame, "id") ?? readString(frame, "promptId");
+        if (id !== undefined && id !== sink.promptId) return;
+        if (id === undefined && !sink.acknowledged) return;
+        sink.settled = true;
         sink.queue.end();
         return;
+      }
       default:
         return;
     }
@@ -447,6 +535,18 @@ export class OmpAdapter implements ExternalAdapter {
     });
     this.#write(live, { ...command, id });
     return promise;
+  }
+
+  #rejectPending(live: LiveOmp, id: string, reason: Error): void {
+    const pending = live.pending.get(id);
+    if (pending === undefined) return;
+    live.pending.delete(id);
+    pending.reject(reason);
+  }
+
+  #rejectAllPending(live: LiveOmp, reason: Error): void {
+    for (const pending of live.pending.values()) pending.reject(reason);
+    live.pending.clear();
   }
 
   #write(live: LiveOmp, frame: Frame): void {

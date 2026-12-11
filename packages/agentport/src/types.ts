@@ -112,6 +112,8 @@ export interface ProviderRuntimeOptions {
   readonly turnIdleTimeoutMs?: number;
   readonly disposeGraceMs?: number;
   readonly codexPath?: string;
+  /** Opt-in flag enabling Codex experimental dynamic tool callbacks when handlers are registered. */
+  readonly enableDynamicTools?: boolean;
 }
 
 /** Product-supplied failure detail for a terminal turn. */

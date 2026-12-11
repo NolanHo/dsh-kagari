@@ -12,10 +12,10 @@ import type {
 } from "../types.ts";
 import {
   buildCodexIdleError,
+  buildCodexInitializeParams,
   buildCodexSpawnError,
   buildCodexThreadParams,
   buildTurnFailureError,
-  CODEX_INITIALIZE_PARAMS,
   codexProcessExitError,
   codexPromptInput,
   createCodexSink,
@@ -26,11 +26,24 @@ import {
   readTurnId,
   registerCodexRequestHandlers,
   turnIdOfNotification,
+  type CodexAdapterOptions,
+  type CodexDynamicToolHandler,
+  type CodexDynamicToolSpec,
   type CodexSink,
 } from "./codex-protocol.ts";
 import { executableExists, isObject, readPermission, readString, readTimeout } from "./shared.ts";
 
-export { codexToolEnd, codexToolStart, commandLabel } from "./codex-protocol.ts";
+export {
+  codexToolEnd,
+  codexToolStart,
+  commandLabel,
+  type CodexAdapterOptions,
+  type CodexDynamicToolCall,
+  type CodexDynamicToolContentItem,
+  type CodexDynamicToolHandler,
+  type CodexDynamicToolResult,
+  type CodexDynamicToolSpec,
+} from "./codex-protocol.ts";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 600_000;
 const DEFAULT_TURN_START_TIMEOUT_MS = 60_000;
@@ -68,13 +81,17 @@ export class CodexAdapter implements ExternalAdapter {
   readonly label = "Codex";
   readonly supportsModel = true;
   readonly #ctx: Context;
+  readonly #dynamicTools: readonly CodexDynamicToolSpec[];
+  readonly #onToolCall: CodexDynamicToolHandler | undefined;
   readonly #live = new Map<string, LiveCodex>();
   readonly #sinks = new Map<string, CodexSink>();
   /** Terminal turn ids retained per thread so late notifications cannot hit a new sink. */
   readonly #closedTurns = new Map<string, Set<string>>();
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, adapterOptions: CodexAdapterOptions = {}) {
     this.#ctx = ctx;
+    this.#dynamicTools = adapterOptions.dynamicTools ?? [];
+    this.#onToolCall = adapterOptions.onToolCall;
   }
 
   async available(options: ProviderRuntimeOptions): Promise<boolean> {
@@ -88,11 +105,23 @@ export class CodexAdapter implements ExternalAdapter {
   async start(options: ProviderRuntimeOptions, cwd: string): Promise<ExternalSession> {
     const permission = readPermission(options.permissionMode);
     const requestTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
-    const launched = await this.#launch(options, cwd, requestTimeoutMs, permission);
+    const dynamicToolsActive = this.#dynamicToolsActive(options);
+    const launched = await this.#launch(
+      options,
+      cwd,
+      requestTimeoutMs,
+      permission,
+      dynamicToolsActive,
+    );
     try {
       const response = await launched.peer.request(
         "thread/start",
-        buildCodexThreadParams(options, cwd),
+        buildCodexThreadParams(
+          options,
+          cwd,
+          undefined,
+          dynamicToolsActive ? this.#dynamicTools : undefined,
+        ),
         { timeoutMs: requestTimeoutMs, label: "thread/start" },
       );
       const threadId = readThreadId(response);
@@ -110,7 +139,14 @@ export class CodexAdapter implements ExternalAdapter {
   ): Promise<ExternalSession> {
     const permission = readPermission(options.permissionMode);
     const requestTimeoutMs = readTimeout(options.timeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
-    const launched = await this.#launch(options, cwd, requestTimeoutMs, permission);
+    const dynamicToolsActive = this.#dynamicToolsActive(options);
+    const launched = await this.#launch(
+      options,
+      cwd,
+      requestTimeoutMs,
+      permission,
+      dynamicToolsActive,
+    );
     try {
       await launched.peer.request("thread/resume", buildCodexThreadParams(options, cwd, remoteId), {
         timeoutMs: requestTimeoutMs,
@@ -261,11 +297,16 @@ export class CodexAdapter implements ExternalAdapter {
     }
   }
 
+  #dynamicToolsActive(options: ProviderRuntimeOptions): boolean {
+    return options.enableDynamicTools === true && this.#onToolCall !== undefined;
+  }
+
   async #launch(
     options: ProviderRuntimeOptions,
     cwd: string,
     requestTimeoutMs: number,
     permission: "allow" | "reject",
+    dynamicToolsActive: boolean,
   ): Promise<LaunchedCodex> {
     const command = options.codexPath ?? process.env.CODEX_BIN ?? options.command;
     const argv = [command, ...options.args];
@@ -292,9 +333,13 @@ export class CodexAdapter implements ExternalAdapter {
       close: () => managed.handle.terminate(),
     });
     peer.onNotification((method, params) => this.#onNotification(method, params));
-    registerCodexRequestHandlers(peer, (params) => this.#approvalDecision(params, permission));
+    registerCodexRequestHandlers(
+      peer,
+      (params) => this.#approvalDecision(params, permission),
+      dynamicToolsActive ? this.#onToolCall : undefined,
+    );
     try {
-      await peer.request("initialize", CODEX_INITIALIZE_PARAMS, {
+      await peer.request("initialize", buildCodexInitializeParams(dynamicToolsActive), {
         timeoutMs: requestTimeoutMs,
         label: "initialize",
       });

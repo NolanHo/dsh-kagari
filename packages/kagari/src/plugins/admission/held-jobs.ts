@@ -27,6 +27,23 @@ export const MIN_BYPASS_REASON = 24;
 export const DEFAULT_HELD_TTL_MS = 10 * 60 * 1000;
 /** Waiter horizon for a held job; the registry settles it long before this. */
 const HELD_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
+/** Maximum length of an inline-code preview shown on a held job record. */
+const INLINE_PREVIEW_LIMIT = 120;
+
+/**
+ * Derive the display command for a held job: uses `command` when present, or a
+ * bounded single-line preview of inline `code` when holding `bash({ code })`.
+ */
+export function heldCommandPreview(command: unknown, code: unknown, language?: string): string {
+  if (typeof command === "string" && command !== "") return command;
+  if (typeof code !== "string" || code.trim() === "") return "";
+  const collapsed = code.trim().replace(/\s+/gu, " ");
+  const preview =
+    collapsed.length > INLINE_PREVIEW_LIMIT
+      ? `${collapsed.slice(0, INLINE_PREVIEW_LIMIT - 3)}...`
+      : collapsed;
+  return typeof language === "string" && language !== "" ? `[${language}] ${preview}` : preview;
+}
 
 export interface Deferred<T> {
   readonly promise: Promise<T>;

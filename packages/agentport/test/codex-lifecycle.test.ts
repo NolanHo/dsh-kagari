@@ -148,6 +148,29 @@ const afterTurnStart = (threadId) => {
     } });
     return;
   }
+  if (mode === "permissions-approval") {
+    const id = "srv_" + (++serverCounter);
+    serverRequests.set(id, { threadId, label, mode: "permission" });
+    send({ jsonrpc: "2.0", id, method: "item/permissions/requestApproval", params: {
+      threadId,
+      itemId: "item-perm-1",
+      permissions: { network: { enabled: true }, fileSystem: { write: ["/tmp/out"] } },
+    } });
+    return;
+  }
+  if (mode === "dynamic-tool") {
+    const turnId = "turn-" + turnCounter;
+    const id = "srv_" + (++serverCounter);
+    serverRequests.set(id, { threadId, turnId, label, mode: "permission" });
+    send({ jsonrpc: "2.0", id, method: "item/tool/call", params: {
+      threadId,
+      turnId,
+      callId: "call-dyn-" + turnCounter,
+      tool: "send_parent_note",
+      arguments: { text: "halfway done" },
+    } });
+    return;
+  }
   send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turn: {
     id: "turn-1", status: "completed",
     // Codex reports the prompt whole, cached part included; the adapter is the
@@ -173,7 +196,7 @@ rl.on("line", (line) => {
     }
     if (info.mode === "permission") {
       send({ jsonrpc: "2.0", method: "turn/completed", params: {
-        threadId: info.threadId, turn: { id: "turn-1", status: "completed" },
+        threadId: info.threadId, turn: { id: info.turnId || "turn-1", status: "completed" },
       } });
     }
     return;
@@ -272,9 +295,10 @@ rl.on("line", (line) => {
         return;
       }
       const threadId = frame.params.threadId;
+      const turnId = mode === "dynamic-tool" ? "turn-" + (++turnCounter) : "turn-1";
       const delay = mode === "abort-before-id" ? 1_000 : 0;
       setTimeout(() => {
-        send({ jsonrpc: "2.0", id: frame.id, result: { turn: { id: "turn-1" } } });
+        send({ jsonrpc: "2.0", id: frame.id, result: { turn: { id: turnId } } });
         afterTurnStart(threadId);
       }, delay);
       return;
@@ -1091,18 +1115,198 @@ describe("Codex lifecycle failures", () => {
       await h.cleanup();
     }
   });
+
+  it("grants requested permissions on item/permissions/requestApproval when allowed and denies when rejected", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const allowOptions = optionsFor(h, "permissions-approval", {
+        permissionMode: "allow",
+        env: { FAKE_CODEX_MODE: "permissions-approval", FAKE_CODEX_LABEL: "perm-allow" },
+      });
+      const rejectOptions = optionsFor(h, "permissions-approval", {
+        permissionMode: "reject",
+        env: { FAKE_CODEX_MODE: "permissions-approval", FAKE_CODEX_LABEL: "perm-reject" },
+      });
+      const allow = await adapter.start(allowOptions, h.dir);
+      const reject = await adapter.start(rejectOptions, h.dir);
+      const signal = new AbortController().signal;
+      await Promise.all([
+        collect(adapter.prompt(allow, PROMPT, signal, allowOptions)),
+        collect(adapter.prompt(reject, PROMPT, signal, rejectOptions)),
+      ]);
+      const log = await readLog(h);
+      expect(log).toContain(
+        ' perm-allow {"permissions":{"network":{"enabled":true},"fileSystem":{"write":["/tmp/out"]}},"scope":"turn"}',
+      );
+      expect(log).toContain(' perm-reject {"permissions":{},"scope":"turn"}');
+      await adapter.dispose(allow);
+      await adapter.dispose(reject);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("declines item/tool/call safely with a structured message when no dynamic tool handler is registered", async () => {
+    const h = await harness();
+    try {
+      const adapter = new CodexAdapter(h.ctx);
+      const options = optionsFor(h, "dynamic-tool", {
+        env: { FAKE_CODEX_MODE: "dynamic-tool", FAKE_CODEX_LABEL: "dyn-none" },
+      });
+      const session = await adapter.start(options, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(result.error).toBeUndefined();
+      const log = await readLog(h);
+      expect(log).toContain('"experimentalApi":false');
+      expect(log).not.toContain('"dynamicTools"');
+      expect(log).toContain(
+        ' dyn-none {"contentItems":[{"type":"inputText","text":"Dynamic tool \\"send_parent_note\\" is not available: no dynamic tool handler is registered on this AgentPort session."}],"success":false}',
+      );
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("advertises dynamicTools with experimentalApi=true, dispatches onToolCall, and contains handler errors", async () => {
+    const h = await harness();
+    try {
+      const seenCalls: unknown[] = [];
+      const dynamicTools = [
+        {
+          name: "send_parent_note",
+          description: "Send a status note back to the parent session.",
+          inputSchema: {
+            type: "object",
+            properties: { text: { type: "string" } },
+            required: ["text"],
+          },
+        },
+      ];
+      let shouldThrow = false;
+      const adapter = new CodexAdapter(h.ctx, {
+        dynamicTools,
+        onToolCall: async (call) => {
+          seenCalls.push(call);
+          if (shouldThrow) throw new Error("parent channel closed");
+          return {
+            contentItems: [{ type: "inputText", text: "note delivered" }],
+            success: true,
+          };
+        },
+      });
+      const options = optionsFor(h, "dynamic-tool", {
+        enableDynamicTools: true,
+        env: { FAKE_CODEX_MODE: "dynamic-tool", FAKE_CODEX_LABEL: "dyn-ok" },
+      });
+      const session = await adapter.start(options, h.dir);
+      const okResult = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(okResult.error).toBeUndefined();
+      expect(seenCalls).toEqual([
+        {
+          threadId: session.remoteId,
+          turnId: "turn-1",
+          callId: "call-dyn-1",
+          tool: "send_parent_note",
+          arguments: { text: "halfway done" },
+        },
+      ]);
+      const okLog = await readLog(h);
+      expect(okLog).toContain('"experimentalApi":true');
+      expect(okLog).toContain('"dynamicTools":[{"name":"send_parent_note"');
+      expect(okLog).toContain(
+        ' dyn-ok {"contentItems":[{"type":"inputText","text":"note delivered"}],"success":true}',
+      );
+
+      // Handler exception must become a structured failed tool response, not a protocol fault.
+      shouldThrow = true;
+      const errResult = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, options),
+      );
+      expect(errResult.error).toBeUndefined();
+      expect(await readLog(h)).toContain(
+        '{"contentItems":[{"type":"inputText","text":"Dynamic tool \\"send_parent_note\\" failed: parent channel closed"}],"success":false}',
+      );
+
+      // Explicit enableDynamicTools=false disables experimentalApi and dynamic tool dispatch.
+      const disabledOpts = optionsFor(h, "dynamic-tool", {
+        enableDynamicTools: false,
+        env: { FAKE_CODEX_MODE: "dynamic-tool", FAKE_CODEX_LABEL: "dyn-off" },
+      });
+      const disabledSession = await adapter.start(disabledOpts, h.dir);
+      await collect(
+        adapter.prompt(disabledSession, PROMPT, new AbortController().signal, disabledOpts),
+      );
+      expect(await readLog(h)).toContain(
+        ' dyn-off {"contentItems":[{"type":"inputText","text":"Dynamic tool \\"send_parent_note\\" is not available: no dynamic tool handler is registered on this AgentPort session."}],"success":false}',
+      );
+      await adapter.dispose(session);
+      await adapter.dispose(disabledSession);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it("keeps dynamicTools strictly opt-in when enableDynamicTools is undefined even if specs and onToolCall are passed", async () => {
+    const h = await harness();
+    try {
+      const onToolCall = vi.fn(async () => ({
+        contentItems: [{ type: "inputText" as const, text: "should not run" }],
+        success: true,
+      }));
+      const adapter = new CodexAdapter(h.ctx, {
+        dynamicTools: [
+          {
+            name: "send_parent_note",
+            description: "Send note.",
+            inputSchema: { type: "object" },
+          },
+        ],
+        onToolCall,
+      });
+      const opts = optionsFor(h, "dynamic-tool", {
+        env: { FAKE_CODEX_MODE: "dynamic-tool", FAKE_CODEX_LABEL: "dyn-default-off" },
+      });
+      const session = await adapter.start(opts, h.dir);
+      const result = await collect(
+        adapter.prompt(session, PROMPT, new AbortController().signal, opts),
+      );
+      expect(result.error).toBeUndefined();
+      expect(onToolCall).not.toHaveBeenCalled();
+      const log = await readLog(h);
+      expect(log).toContain('"experimentalApi":false');
+      expect(log).not.toContain('"dynamicTools"');
+      expect(log).toContain(
+        ' dyn-default-off {"contentItems":[{"type":"inputText","text":"Dynamic tool \\"send_parent_note\\" is not available: no dynamic tool handler is registered on this AgentPort session."}],"success":false}',
+      );
+      await adapter.dispose(session);
+    } finally {
+      await h.cleanup();
+    }
+  });
 });
 
 describe("AgentPort configuration for Codex timing and capacity", () => {
-  it("projects the turn timing fields into provider runtime options", () => {
+  it("projects the turn timing fields and enableDynamicTools into provider runtime options", () => {
     const config = Config({
       providers: {
-        codex: { turnStartTimeoutMs: 15_000, turnIdleTimeoutMs: 120_000, maxConcurrent: 2 },
+        codex: {
+          turnStartTimeoutMs: 15_000,
+          turnIdleTimeoutMs: 120_000,
+          maxConcurrent: 2,
+          enableDynamicTools: true,
+        },
       },
     } as never);
     const options = resolveProviderOptions("codex", config);
     expect(options.turnStartTimeoutMs).toBe(15_000);
     expect(options.turnIdleTimeoutMs).toBe(120_000);
+    expect(options.enableDynamicTools).toBe(true);
     expect(config.providers.codex?.maxConcurrent).toBe(2);
   });
 

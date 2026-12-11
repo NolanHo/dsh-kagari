@@ -239,4 +239,397 @@ describe("ClaudeAdapter staging and lifecycle hardening", () => {
     expect(leaked).toEqual([]);
     await adapter.dispose(session);
   });
+
+  it("enables includePartialMessages and streams live deltas without duplicating assistant text", async () => {
+    const ctx = new Context();
+    const adapter = new ClaudeAdapter(ctx);
+    const session = await adapter.start(OPTIONS, "/tmp");
+
+    queryMock.mockImplementation((arg: { options: { includePartialMessages?: boolean } }) => {
+      expect(arg.options.includePartialMessages).toBe(true);
+      async function* stream() {
+        yield {
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "live " },
+          },
+        };
+        yield {
+          type: "stream_event",
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "chunk" },
+          },
+        };
+        yield {
+          type: "assistant",
+          message: { content: [{ type: "text", text: "live chunk" }] },
+        };
+        yield { type: "result", subtype: "success", is_error: false };
+      }
+      return Object.assign(stream(), { close: vi.fn(), interrupt: vi.fn(async () => undefined) });
+    });
+
+    const events = [];
+    for await (const event of adapter.prompt(
+      session,
+      [{ type: "text", text: "hi" }],
+      new AbortController().signal,
+      OPTIONS,
+    )) {
+      events.push(event);
+    }
+
+    expect(events).toEqual([
+      { kind: "text_delta", text: "live " },
+      { kind: "text_delta", text: "chunk" },
+      { kind: "turn_end", stopReason: "completed" },
+    ]);
+    await adapter.dispose(session);
+  });
+
+  it("unblocks promptly when signal aborts a wedged prompt() iterator and cleans up child", async () => {
+    const ctx = new Context();
+    const terminate = vi.fn();
+    const waitForExit = vi.fn(async () => true);
+    ctx.provide("subprocess", {
+      spawn: () => ({
+        stdin: {
+          write: vi.fn(),
+          end: vi.fn(),
+          on: vi.fn(),
+          once: vi.fn(),
+          removeListener: vi.fn(),
+        },
+        stdout: { on: vi.fn(), once: vi.fn(), removeListener: vi.fn() },
+        stderr: { on: vi.fn(), once: vi.fn(), removeListener: vi.fn() },
+        done: new Promise(() => undefined),
+        terminate,
+        waitForExit,
+      }),
+    } as never);
+
+    const adapter = new ClaudeAdapter(ctx);
+    const session = await adapter.start(OPTIONS, "/tmp");
+    const close = vi.fn();
+    const interrupt = vi.fn(() => new Promise<void>(() => undefined));
+    const started = Promise.withResolvers<void>();
+
+    queryMock.mockImplementation(
+      (arg: {
+        options: {
+          spawnClaudeCodeProcess?: (opts: {
+            command: string;
+            args: string[];
+            cwd: string;
+            env: Record<string, string | undefined>;
+            signal: AbortSignal;
+          }) => unknown;
+        };
+      }) => {
+        arg.options.spawnClaudeCodeProcess?.({
+          command: "claude",
+          args: [],
+          cwd: "/tmp",
+          env: {},
+          signal: new AbortController().signal,
+        });
+        const wedged: AsyncIterable<unknown> = {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                started.resolve();
+                return new Promise(() => undefined);
+              },
+            };
+          },
+        };
+        return Object.assign(wedged, { close, interrupt });
+      },
+    );
+
+    const controller = new AbortController();
+    const collected = (async () => {
+      const events = [];
+      for await (const event of adapter.prompt(
+        session,
+        [{ type: "text", text: "wedged" }],
+        controller.signal,
+        OPTIONS,
+      )) {
+        events.push(event);
+      }
+      return events;
+    })();
+
+    await started.promise;
+    controller.abort("cancelled");
+    await expect(collected).resolves.toEqual([]);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(terminate).toHaveBeenCalledTimes(1);
+    await adapter.dispose(session);
+  });
+
+  it("cancel() interrupts, aborts, and terminates a wedged Claude prompt deterministically", async () => {
+    const ctx = new Context();
+    const terminate = vi.fn();
+    const waitForExit = vi.fn(async () => true);
+    ctx.provide("subprocess", {
+      spawn: () => ({
+        stdin: {
+          write: vi.fn(),
+          end: vi.fn(),
+          on: vi.fn(),
+          once: vi.fn(),
+          removeListener: vi.fn(),
+        },
+        stdout: { on: vi.fn(), once: vi.fn(), removeListener: vi.fn() },
+        stderr: { on: vi.fn(), once: vi.fn(), removeListener: vi.fn() },
+        done: new Promise(() => undefined),
+        terminate,
+        waitForExit,
+      }),
+    } as never);
+
+    const adapter = new ClaudeAdapter(ctx);
+    const session = await adapter.start(OPTIONS, "/tmp");
+    const close = vi.fn();
+    const interrupt = vi.fn(async () => undefined);
+    const started = Promise.withResolvers<void>();
+    let capturedAbort: AbortController | undefined;
+
+    queryMock.mockImplementation(
+      (arg: {
+        options: {
+          abortController?: AbortController;
+          spawnClaudeCodeProcess?: (opts: {
+            command: string;
+            args: string[];
+            cwd: string;
+            env: Record<string, string | undefined>;
+            signal: AbortSignal;
+          }) => unknown;
+        };
+      }) => {
+        capturedAbort = arg.options.abortController;
+        arg.options.spawnClaudeCodeProcess?.({
+          command: "claude",
+          args: [],
+          cwd: "/tmp",
+          env: {},
+          signal: new AbortController().signal,
+        });
+        const wedged: AsyncIterable<unknown> = {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                started.resolve();
+                return new Promise(() => undefined);
+              },
+            };
+          },
+        };
+        return Object.assign(wedged, { close, interrupt });
+      },
+    );
+
+    const collected = (async () => {
+      const events = [];
+      for await (const event of adapter.prompt(
+        session,
+        [{ type: "text", text: "wedged-cancel" }],
+        new AbortController().signal,
+        OPTIONS,
+      )) {
+        events.push(event);
+      }
+      return events;
+    })();
+
+    await started.promise;
+    await adapter.cancel(session);
+    await expect(collected).resolves.toEqual([]);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(capturedAbort?.signal.aborted).toBe(true);
+    expect(close).toHaveBeenCalled();
+    expect(terminate).toHaveBeenCalled();
+    await adapter.dispose(session);
+  });
+
+  it("cancel() awaits interrupt before aborting and survives synchronous interrupt throws", async () => {
+    const ctx = new Context();
+    const adapter = new ClaudeAdapter(ctx);
+    const session = await adapter.start(OPTIONS, "/tmp");
+    const order: string[] = [];
+    const started = Promise.withResolvers<void>();
+
+    queryMock.mockImplementation((arg: { options: { abortController?: AbortController } }) => {
+      arg.options.abortController?.signal.addEventListener("abort", () => order.push("abort"), {
+        once: true,
+      });
+      const wedged: AsyncIterable<unknown> = {
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              started.resolve();
+              return new Promise(() => undefined);
+            },
+          };
+        },
+      };
+      return Object.assign(wedged, {
+        close: vi.fn(() => order.push("close")),
+        interrupt: vi.fn(async () => {
+          order.push("interrupt-start");
+          await Promise.resolve();
+          order.push("interrupt-end");
+        }),
+      });
+    });
+
+    const collected = (async () => {
+      for await (const _event of adapter.prompt(
+        session,
+        [{ type: "text", text: "grace-order" }],
+        new AbortController().signal,
+        OPTIONS,
+      )) {
+        // unreachable
+      }
+    })();
+
+    await started.promise;
+    await adapter.cancel(session);
+    await collected;
+    expect(order.slice(0, 3)).toEqual(["interrupt-start", "interrupt-end", "abort"]);
+    await adapter.dispose(session);
+
+    // Synchronous throw from interrupt() must not prevent abort/cleanup.
+    const session2 = await adapter.start(OPTIONS, "/tmp");
+    const started2 = Promise.withResolvers<void>();
+    let aborted2 = false;
+    queryMock.mockImplementation((arg: { options: { abortController?: AbortController } }) => {
+      arg.options.abortController?.signal.addEventListener("abort", () => {
+        aborted2 = true;
+      });
+      const wedged: AsyncIterable<unknown> = {
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              started2.resolve();
+              return new Promise(() => undefined);
+            },
+          };
+        },
+      };
+      return Object.assign(wedged, {
+        close: vi.fn(),
+        interrupt: vi.fn(() => {
+          throw new Error("transport already closed");
+        }),
+      });
+    });
+
+    const collected2 = (async () => {
+      for await (const _event of adapter.prompt(
+        session2,
+        [{ type: "text", text: "sync-throw" }],
+        new AbortController().signal,
+        OPTIONS,
+      )) {
+        // unreachable
+      }
+    })();
+
+    await started2.promise;
+    await adapter.cancel(session2);
+    await collected2;
+    expect(aborted2).toBe(true);
+    await adapter.dispose(session2);
+  });
+
+  it("dispose() bounds a wedged query.interrupt() instead of hanging forever", async () => {
+    const ctx = new Context();
+    const terminate = vi.fn();
+    const waitForExit = vi.fn(async () => true);
+    ctx.provide("subprocess", {
+      spawn: () => ({
+        stdin: {
+          write: vi.fn(),
+          end: vi.fn(),
+          on: vi.fn(),
+          once: vi.fn(),
+          removeListener: vi.fn(),
+        },
+        stdout: { on: vi.fn(), once: vi.fn(), removeListener: vi.fn() },
+        stderr: { on: vi.fn(), once: vi.fn(), removeListener: vi.fn() },
+        done: new Promise(() => undefined),
+        terminate,
+        waitForExit,
+      }),
+    } as never);
+
+    const adapter = new ClaudeAdapter(ctx);
+    const session = await adapter.start(OPTIONS, "/tmp");
+    const started = Promise.withResolvers<void>();
+    queryMock.mockImplementation(
+      (arg: {
+        options: {
+          spawnClaudeCodeProcess?: (opts: {
+            command: string;
+            args: string[];
+            cwd: string;
+            env: Record<string, string | undefined>;
+            signal: AbortSignal;
+          }) => unknown;
+        };
+      }) => {
+        arg.options.spawnClaudeCodeProcess?.({
+          command: "claude",
+          args: [],
+          cwd: "/tmp",
+          env: {},
+          signal: new AbortController().signal,
+        });
+        const wedged: AsyncIterable<unknown> = {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                started.resolve();
+                return new Promise(() => undefined);
+              },
+            };
+          },
+        };
+        return Object.assign(wedged, {
+          close: vi.fn(),
+          interrupt: vi.fn(() => new Promise<void>(() => undefined)),
+        });
+      },
+    );
+
+    const collected = (async () => {
+      for await (const _event of adapter.prompt(
+        session,
+        [{ type: "text", text: "wedged-dispose" }],
+        new AbortController().signal,
+        OPTIONS,
+      )) {
+        // unreachable
+      }
+    })();
+
+    await started.promise;
+    const t0 = Date.now();
+    await adapter.dispose(session);
+    await collected;
+    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(terminate).toHaveBeenCalled();
+  });
 });
