@@ -256,8 +256,10 @@ function renderStandalonePtcSdk(toolDefs) {
 function createPromptHarness() {
   const sections = new Map();
   const tools = new Map();
+  const deniedByAgent = new WeakMap();
   const skillProviders = [];
   const assembleHandlers = [];
+  const eventListeners = new Map();
   const disposers = [];
 
   const systemPrompt = {
@@ -332,33 +334,28 @@ function createPromptHarness() {
     },
   };
 
-  const isToolVisible = (entry, context) => {
-    if (typeof entry.when !== "function") return true;
-    return entry.when({
-      agent: context?.agent,
-      scope: context?.scope ?? context?.agent,
-    });
+  const isToolDenied = (toolName, scope) => {
+    if (scope === undefined || scope === null || typeof scope !== "object") return false;
+    const denied = deniedByAgent.get(scope);
+    return denied !== undefined && denied.has(toolName);
   };
 
   const toolsService = {
-    register(definition, options) {
-      const entry = { definition, when: options?.when };
-      tools.set(definition.name, entry);
+    register(definition) {
+      tools.set(definition.name, definition);
       return () => {
-        if (tools.get(definition.name) === entry) tools.delete(definition.name);
+        if (tools.get(definition.name) === definition) tools.delete(definition.name);
       };
     },
-    get(toolName, context) {
-      const entry = tools.get(toolName);
-      if (entry === undefined) return undefined;
-      return context !== undefined && !isToolVisible(entry, context) ? undefined : entry.definition;
+    get(toolName, scope) {
+      const def = tools.get(toolName);
+      if (def === undefined) return undefined;
+      return isToolDenied(toolName, scope) ? undefined : def;
     },
-    definitions(context) {
+    getAll(scope) {
       const visible = [];
-      for (const entry of tools.values()) {
-        if (context === undefined || isToolVisible(entry, context)) {
-          visible.push(entry.definition);
-        }
+      for (const def of tools.values()) {
+        if (!isToolDenied(def.name, scope)) visible.push(def);
       }
       return visible;
     },
@@ -394,7 +391,36 @@ function createPromptHarness() {
           if (idx !== -1) assembleHandlers.splice(idx, 1);
         };
       }
-      return () => {};
+      const list = eventListeners.get(event) ?? [];
+      list.push(listener);
+      eventListeners.set(event, list);
+      return () => {
+        const idx = list.indexOf(listener);
+        if (idx !== -1) list.splice(idx, 1);
+      };
+    },
+    async emitAgentCreated(agent) {
+      for (const listener of eventListeners.get("agent/created") ?? []) {
+        await listener({ agent, source: "user" });
+      }
+    },
+    attachScopedAgent(baseAgent) {
+      const denied = new Set();
+      const scoped = {
+        ...baseAgent,
+        ctx: {
+          tools: {
+            restrict({ deny = [] }) {
+              for (const toolName of deny) denied.add(toolName);
+              return () => {
+                for (const toolName of deny) denied.delete(toolName);
+              };
+            },
+          },
+        },
+      };
+      deniedByAgent.set(scoped, denied);
+      return scoped;
     },
     systemPrompt,
     skills: skillsService,
@@ -465,8 +491,8 @@ async function assemblePreset(preset, plugins) {
     plugins.toolGate.apply(ctx, configOf("kagari-tool-gate"));
     plugins.webSearch.apply(ctx, configOf("kagari-web-search"));
 
-    // 4. For `kagari-ptc`, register PTC executor prompt sections (`tools:ptc-only` + `tools:sdk`).
-    const isPtc = flat.some((row) => row?.id === "tool-executor-ptc");
+    // 4. For `kagari-ptc`, register PTC root registry prompt sections (`tools:ptc-only` + `tools:sdk`).
+    const isPtc = flat.some((row) => row?.id === "tool-registry-ptc");
     if (isPtc) {
       ctx.systemPrompt.section({
         name: "tools:ptc-only",
@@ -477,16 +503,19 @@ async function assemblePreset(preset, plugins) {
       ctx.systemPrompt.section({
         name: "tools:sdk",
         order: SECTION_ORDERS.TOOLS_SDK,
-        text: (context) => renderStandalonePtcSdk(ctx.tools.definitions(context)),
+        text: (context) =>
+          renderStandalonePtcSdk(ctx.tools.getAll(context?.scope ?? context?.agent)),
         interpolate: false,
       });
     }
 
     const tiers = new Map();
     for (const spec of TIER_SPECS) {
+      const scopedAgent = ctx.attachScopedAgent(spec.agent);
+      await ctx.emitAgentCreated(scopedAgent);
       const assembled = await ctx.systemPrompt.assemble({
-        agent: spec.agent,
-        scope: spec.agent,
+        agent: scopedAgent,
+        scope: scopedAgent,
       });
       tiers.set(spec.label, { spec, ...assembled });
     }

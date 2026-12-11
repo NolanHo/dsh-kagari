@@ -20,7 +20,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
 import { hubDomainSpec, type HubDomainHandle, type HubStorageDomain } from "./domain.ts";
-import { API_PREFIX, createHubHandler } from "./routes.ts";
+import {
+  API_PREFIX,
+  createHubAuthRule,
+  createHubHandler,
+  type HubWebAuthRequest,
+} from "./routes.ts";
 import { HUB_DEFAULT_RETENTION, HubStore, type HubRetention } from "./store.ts";
 import type {
   HubChange,
@@ -90,20 +95,19 @@ interface HubWebServer {
   register(route: {
     kind: "prefix";
     path: string;
+    auth?:
+      | "anonymous"
+      | "required"
+      | "deny"
+      | ((request: HubWebAuthRequest) => "anonymous" | "required" | "deny");
     handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
   }): () => void;
-}
-
-/** Structural view of the host connection service fence. */
-interface HubConnectionService {
-  requestRejection(request: IncomingMessage): number | undefined;
 }
 
 /** Structural view of the host services this plugin injects. */
 interface HubHostServices {
   storageDomain: HubStorageDomain;
   webServer: HubWebServer;
-  connection: HubConnectionService;
   on(
     name: "session/event",
     listener: (session: HubSessionLike, event: HubSessionEventLike) => void,
@@ -113,7 +117,7 @@ interface HubHostServices {
 /** The Session face the append feed exposes (structural subset). */
 interface HubSessionLike {
   readonly id: string;
-  readonly header?: { readonly origin?: "subagent" };
+  readonly header?: { readonly origin?: "subagent" | "side" | "rewind" };
 }
 
 /** One appended Session event (structural subset). */
@@ -212,17 +216,17 @@ export function apply(ctx: Context, config: Config = {}): void {
       return () => clearInterval(timer);
     }, "dsh-hub.retention");
 
-    sctx.inject(["webServer", "connection"], (wctx: Context) => {
+    sctx.inject(["webServer"], (wctx: Context) => {
       const webServices = wctx as unknown as HubHostServices;
       const handler = createHubHandler({
         store: () => ready,
         token: tokenOf,
-        requestRejection: (request) => webServices.connection.requestRejection(request),
       });
       wctx.effect(() => {
         const unregister = webServices.webServer.register({
           kind: "prefix",
           path: API_PREFIX,
+          auth: createHubAuthRule(tokenOf),
           handler,
         });
         return () => {
@@ -233,11 +237,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     });
     // Consumption path: a human message in the Session behind an entry means
     // the human is there, so the linked entries settle themselves. Subagent
-    // children never drive this — the human only ever sees top-level Sessions.
+    // and sidechat children never drive this — only top-level Sessions do.
     sctx.effect(() => {
       const listener = (session: HubSessionLike, event: HubSessionEventLike): void => {
         if (event.type !== "user/message") return;
-        if (session.header?.origin === "subagent") return;
+        if (session.header?.origin === "subagent" || session.header?.origin === "side") return;
         void ready.then(async (store) => store.markBySession(session.id)).catch(() => undefined);
       };
       return services.on("session/event", listener) as () => void;

@@ -26,13 +26,13 @@
  * @module plugins/spawn
  */
 
-import type { AgentLike, KagariContext, ToolExecLike } from "../../types/dsh.ts";
+import type { AgentLike, Disposer, KagariContext, ToolExecLike } from "../../types/dsh.ts";
 import { clearBrief } from "../lib/brief.ts";
 import { scopeKeyOf } from "../lib/cordis-identity.ts";
 import { resetWaitByDefault, setWaitByDefault } from "../lib/delegation.ts";
 import { type ExtendedToolsService, requireService } from "../lib/host-services.ts";
 import { attachJitContexts, type PostExecuteDecisionWithContexts } from "../lib/jit-context.ts";
-import { clearAgentTier, isLeadTier, resolvePromptTier } from "../lib/tier.ts";
+import { clearAgentTier, isLeadTier, onAgentTierMarked, resolvePromptTier } from "../lib/tier.ts";
 import { clearAgentWaitState } from "../lib/turn-wait-state.ts";
 import { resolveSpawnConfig, type SpawnConfig } from "./config.ts";
 import { executeSubagent } from "./execute.ts";
@@ -72,25 +72,103 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
     ctx.effect?.(() => () => resetWaitByDefault(pluginScope), "kagari-spawn.wait-posture");
   }
 
+  /** Per-agent `subagent` deny disposers hiding delegation from L2 leaf workers & infra sidecars. */
+  const subagentDisposers = new Map<string, Disposer>();
+  /** Live agents tracked for `subagent` restriction reconciliation (e.g. tier upgrades). */
+  const trackedAgents = new Map<string, AgentLike>();
+
+  function shouldAllowSubagent(agent: AgentLike): boolean {
+    const tier = resolvePromptTier({ agent });
+    return isLeadTier(tier) || tier === "sidecar:inspector";
+  }
+
+  function syncSubagentVisibility(agent: AgentLike | undefined): void {
+    if (agent === undefined || agent === null || typeof agent !== "object") return;
+    const agentTools = agent.ctx?.tools;
+    if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
+    if (shouldAllowSubagent(agent)) {
+      const dispose = subagentDisposers.get(agent.id);
+      if (dispose !== undefined) {
+        subagentDisposers.delete(agent.id);
+        try {
+          dispose();
+        } catch {
+          // Agent scope may already be closing.
+        }
+      }
+      return;
+    }
+    if (subagentDisposers.has(agent.id)) return;
+    try {
+      const dispose = agentTools.restrict({ deny: ["subagent"] });
+      if (typeof dispose === "function") subagentDisposers.set(agent.id, dispose);
+    } catch {
+      // Agent scope may be unavailable in minimal test fixtures.
+    }
+  }
+
   ctx.effect?.(() => {
-    if (typeof ctx.on !== "function") return undefined;
-    return ctx.on("agent/disposed", (payload: unknown) => {
-      const record =
-        payload !== null && payload !== undefined && typeof payload === "object"
-          ? (payload as { readonly agent?: AgentLike; readonly id?: unknown })
-          : undefined;
-      const disposedId =
-        typeof record?.agent?.id === "string"
-          ? record.agent.id
-          : typeof record?.id === "string"
-            ? record.id
-            : undefined;
-      if (disposedId === undefined) return;
-      clearAgentTier(disposedId);
-      clearBrief(disposedId, pluginScope);
-      clearAgentWaitState(ctx.agents, disposedId);
+    const offCreated =
+      typeof ctx.on === "function"
+        ? ctx.on("agent/created", (payload: unknown) => {
+            const record =
+              payload !== null && payload !== undefined && typeof payload === "object"
+                ? (payload as { readonly agent?: AgentLike })
+                : undefined;
+            const agent =
+              record?.agent !== undefined && typeof record.agent === "object"
+                ? record.agent
+                : payload !== null &&
+                    payload !== undefined &&
+                    typeof payload === "object" &&
+                    "id" in payload
+                  ? (payload as AgentLike)
+                  : undefined;
+            if (agent === undefined || typeof agent.id !== "string") return;
+            trackedAgents.set(agent.id, agent);
+            syncSubagentVisibility(agent);
+          })
+        : undefined;
+    const offTier = onAgentTierMarked((sessionId) => {
+      const target = trackedAgents.get(sessionId);
+      if (target !== undefined) syncSubagentVisibility(target);
     });
-  }, "kagari-spawn.agent-disposed");
+    const offDisposed =
+      typeof ctx.on === "function"
+        ? ctx.on("agent/disposed", (payload: unknown) => {
+            const record =
+              payload !== null && payload !== undefined && typeof payload === "object"
+                ? (payload as { readonly agent?: AgentLike; readonly id?: unknown })
+                : undefined;
+            const disposedId =
+              typeof record?.agent?.id === "string"
+                ? record.agent.id
+                : typeof record?.id === "string"
+                  ? record.id
+                  : undefined;
+            if (disposedId === undefined) return;
+            trackedAgents.delete(disposedId);
+            subagentDisposers.delete(disposedId);
+            clearAgentTier(disposedId);
+            clearBrief(disposedId, pluginScope);
+            clearAgentWaitState(ctx.agents, disposedId);
+          })
+        : undefined;
+    return () => {
+      offCreated?.();
+      offTier();
+      offDisposed?.();
+      for (const dispose of subagentDisposers.values()) {
+        try {
+          dispose();
+        } catch {
+          // Best-effort cleanup on plugin teardown.
+        }
+      }
+      subagentDisposers.clear();
+      trackedAgents.clear();
+    };
+  }, "kagari-spawn.agent-lifecycle");
 
   const tools: ExtendedToolsService = requireService(ctx.tools, name, "tools");
 
@@ -153,43 +231,29 @@ export function apply(ctx: KagariContext, config: SpawnConfig = {}): void {
 
   const runtime = { ctx, config: resolvedConfig, pluginScope, stepReviewRoles };
 
-  tools.register(
-    {
-      name: "subagent",
-      description:
-        // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
-        // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
-        // 明确点名双塔角色 `reviewer` + `code-quality-reviewer` 并行派发；
-        // 绑定 Team 任务直接传 `task_id` 一步完成，不再引导手动 reassign。
-        "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
-        "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
-        "With a Team task, create it first and pass `task_id` to bind it in one call (only the Lead may reassign), then complete it after collecting the settlement. " +
-        "When the review gate applies, dispatch two independent reviews in parallel across distinct models/providers — `reviewer` (correctness/spec) + `code-quality-reviewer` (structure/quality/failure paths) — wait for both with `wait_agent`, and merge the two results per the review gate. " +
-        describeRoles(roles),
-      parameters: SUBAGENT_PARAMETERS,
-      output: {
-        schema: SUBAGENT_OUTPUT_SCHEMA,
-        presentationMeta: subagentPresentationMeta,
-        render: renderSubagentOutput,
-      },
-      presentCall: presentSubagentCall,
-      presentResult: presentSubagentResult,
-      isConcurrencySafe: () => true,
-      execute: (args, exec) => executeSubagent(runtime, args ?? {}, exec),
+  tools.register({
+    name: "subagent",
+    description:
+      // 中文：说明压到四段——怎么起、结果怎么回、路由谁定、审查怎么派。
+      // 审查的判据（适用线、两个轴、合并、降级披露）在宪法 `### Review gate`；
+      // 明确点名双塔角色 `reviewer` + `code-quality-reviewer` 并行派发；
+      // 绑定 Team 任务直接传 `task_id` 一步完成，不再引导手动 reassign。
+      "Create a child session and deliver its first message. One settlement notice carries the child's closing text at a final state (completed, errored, aborted, evicted, held-expired); it is the only channel for the child's words. " +
+      "`provider` and `model` fall back to the configured default route; a role adds persona and spawn defaults only. An AgentPort provider (`agentport:codex`, ...) runs an external child. " +
+      "With a Team task, create it first and pass `task_id` to bind it in one call (only the Lead may reassign), then complete it after collecting the settlement. " +
+      "When the review gate applies, dispatch two independent reviews in parallel across distinct models/providers — `reviewer` (correctness/spec) + `code-quality-reviewer` (structure/quality/failure paths) — wait for both with `wait_agent`, and merge the two results per the review gate. " +
+      describeRoles(roles),
+    parameters: SUBAGENT_PARAMETERS,
+    output: {
+      schema: SUBAGENT_OUTPUT_SCHEMA,
+      presentationMeta: subagentPresentationMeta,
+      render: renderSubagentOutput,
     },
-    {
-      // Hide `subagent` from L2 Leaf Workers so delegation strictly follows L0/L1 -> L2.
-      // Keep the schema visible on `sidecar:inspector` so forked inspector prompts
-      // preserve L0's KV-Cache prefix; runtime execution stays hard-denied in execute()
-      // and kagari-goal-review.
-      when: (actCtx) => {
-        const agent = actCtx?.agent;
-        if (agent === undefined) return true;
-        const tier = resolvePromptTier({ agent });
-        return isLeadTier(tier) || tier === "sidecar:inspector";
-      },
-    },
-  );
+    presentCall: presentSubagentCall,
+    presentResult: presentSubagentResult,
+    isConcurrencySafe: () => true,
+    execute: (args, exec) => executeSubagent(runtime, args ?? {}, exec),
+  });
 
   tools.register({
     name: "interrupt_agent",

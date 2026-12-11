@@ -23,6 +23,7 @@ const CLIENT_EXTERNALS = [
   "react-dom",
   "react-dom/client",
   "@deepseek-ai/dsh-client-ui-primitives",
+  "@deepseek-ai/dsh-client-ui-primitives/client",
 ];
 
 /** Client-bundle purity gate: @deepseek-ai value imports outside the table are forbidden. */

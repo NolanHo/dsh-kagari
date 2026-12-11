@@ -9,12 +9,8 @@ import type {
 import { agentEvents, type AgentEventDispatch } from "@deepseek-ai/dsh-agent";
 import { ReasoningEffortId } from "@deepseek-ai/dsh-llm";
 import { createScope, type Scope } from "@deepseek-ai/dsh-scope";
-import {
-  appendPluginRecord,
-  type AgentCancelCause,
-  type Session,
-  type UserMessage,
-} from "@deepseek-ai/dsh-session";
+import type { AgentCancelCause, Session, UserMessage } from "@deepseek-ai/dsh-session";
+import { appendPluginRecord } from "@deepseek-ai/dsh-session-store";
 import { AssistantStreamBridge } from "./assistant-stream.ts";
 import { DEFAULT_TURN_WATCHDOG_MS } from "./config.ts";
 import { AgentPortInbox } from "./inbox.ts";

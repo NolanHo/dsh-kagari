@@ -32,18 +32,9 @@ export interface ToolGateConfig {
   readonly lspExtensions?: readonly string[];
 }
 
-export type ToolWhenPredicate = (actCtx: {
-  readonly agent?: AgentLike;
-  readonly [key: string]: unknown;
-}) => boolean | Promise<boolean>;
-
 export interface KagariToolGateService {
   readonly outerTools: ToolsServiceLike | undefined;
   recordDeferredPresetTool(toolName: string): void;
-  whenFor(
-    toolName: string,
-    innerWhen?: ToolWhenPredicate,
-  ): (actCtx: { readonly agent?: AgentLike; readonly [key: string]: unknown }) => Promise<boolean>;
 }
 
 const SKIP_SCAN_DIRS = new Set([
@@ -73,6 +64,13 @@ export const AUTO_SYNC_TRIGGER_TOOLS = new Set([
   "bash",
   "team_task_create",
 ]);
+
+/** MCP resource tools deferred under `mcp:resources` (also needed when PTC root hides global names). */
+const MCP_RESOURCE_TOOLS = [
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+] as const;
 
 /** Root-only deferred groups hidden from leaf L2 workers. */
 const WORKER_HIDDEN_GROUPS = new Set(["schedule", "workflow", "recall"]);
@@ -321,32 +319,56 @@ export function createToolVisibilityController(
     for (const toolName of parentState.activatedTools) activateTool(agent, toolName);
   }
 
-  /** Decide whether a global tool should start restricted for `agent`. */
+  /** Decide whether a tool should start restricted for `agent`. */
   function shouldRestrictGlobal(toolName: string, agent: AgentLike): boolean {
-    if (toolName === "tool_search") return false;
+    if (toolName === "tool_search" || toolName === "run_code") return false;
     if (mnemonHiddenSet.has(toolName)) return true;
     const tier = resolvePromptTier({ agent });
     if (tier === "worker" && WORKER_RESTRICTED_TOOLS.has(toolName)) return true;
     if (tier === "coordinator" && NON_ROOT_RESTRICTED_TOOLS.has(toolName)) return true;
+    if (presetDeferredNames.has(toolName)) return true;
     if (staticDeferredNames.has(toolName)) return true;
     if (teamToolSet.has(toolName)) return true;
     return mcpGroupOf(toolName) !== undefined;
   }
 
   /**
-   * Idempotently restrict all currently registered deferred/MCP global tools for `agent`
-   * and register preset deferred names. Safe to invoke on `agent/created`, `agent/pre-step`,
-   * and `tools/change` so late-starting or reconnected MCP servers can never bypass the gate.
+   * Idempotently restrict all deferred/MCP global and preset-scoped tools for `agent`.
+   * Safe to invoke on `agent/created`, `agent/pre-step`, and `tools/change` so
+   * late-starting or reconnected MCP servers can never bypass the gate.
+   * Under PTC (where `ctx.tools.getAll()` only lists `run_code`), also restricts
+   * all known deferred/hidden/tier-restricted tool names directly (`restrict({ deny })`
+   * accepts unoffered names in DSH 0.3.0+).
    */
   function syncDeferredGlobalTools(
     agent: AgentLike | undefined,
     precomputedGlobals?: readonly string[],
   ): void {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
-    if (isMnemonManagedAgent(agent)) return;
     if (syncingAgents.has(agent)) return;
     syncingAgents.add(agent);
     try {
+      const agentTools = agent.ctx?.tools;
+      if (isMnemonManagedAgent(agent)) {
+        // Hide `tool_search` from mnemon-managed background subagents while keeping
+        // all mnemon/host tools unrestricted for idle and skill review.
+        if (agentTools !== undefined && typeof agentTools.restrict === "function") {
+          const state = ensureGateState(agent);
+          if (!state.disposers.has("tool_search")) {
+            selfMutationDepth += 1;
+            try {
+              const dispose = agentTools.restrict({ deny: ["tool_search"] });
+              if (typeof dispose === "function") state.disposers.set("tool_search", dispose);
+            } catch {
+              // Non-fatal if agent scope already closed.
+            } finally {
+              selfMutationDepth -= 1;
+            }
+          }
+        }
+        return;
+      }
+
       trackedAgents.add(agent);
       const state = ensureGateState(agent);
       state.initialized = true;
@@ -355,10 +377,9 @@ export function createToolVisibilityController(
         registerDeferredToolForAgent(agent, presetTool);
       }
 
-      const agentTools = agent.ctx?.tools;
       if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
 
-      // Reconcile existing restrictions: if a previously restricted global tool
+      // Reconcile existing restrictions: if a previously restricted tool
       // (such as `subagent`) is no longer restricted (e.g. tier upgraded to
       // `coordinator`), release its deny disposer immediately.
       for (const restrictedTool of state.disposers.keys()) {
@@ -368,7 +389,19 @@ export function createToolVisibilityController(
       }
 
       const globals = precomputedGlobals ?? globalToolNames();
-      for (const toolName of globals) {
+      const isPtcRoot = globals.length === 1 && globals[0] === "run_code";
+      const candidates = new Set<string>(globals);
+      for (const presetTool of presetDeferredNames) candidates.add(presetTool);
+      if (isPtcRoot) {
+        for (const toolName of staticDeferredNames) candidates.add(toolName);
+        for (const toolName of teamToolSet) candidates.add(toolName);
+        for (const toolName of mnemonHiddenSet) candidates.add(toolName);
+        for (const toolName of WORKER_RESTRICTED_TOOLS) candidates.add(toolName);
+        for (const toolName of NON_ROOT_RESTRICTED_TOOLS) candidates.add(toolName);
+        for (const toolName of MCP_RESOURCE_TOOLS) candidates.add(toolName);
+      }
+
+      for (const toolName of candidates) {
         if (!shouldRestrictGlobal(toolName, agent)) continue;
         if (state.activatedTools.has(toolName)) continue;
 
@@ -409,8 +442,8 @@ export function createToolVisibilityController(
     options?: { readonly forceLspRescan?: boolean },
   ): Promise<void> {
     if (!enabled || agent === undefined || agent === null || typeof agent !== "object") return;
-    if (isMnemonManagedAgent(agent)) return;
     syncDeferredGlobalTools(agent);
+    if (isMnemonManagedAgent(agent)) return;
     const state = ensureGateState(agent);
 
     // 1. Agent Teams auto-activation (always enabled for L0 Root & L1 Coordinator).
@@ -449,7 +482,13 @@ export function createToolVisibilityController(
 
   /** Build the live deferred group catalog visible to `agent`. */
   function liveCatalogFor(agent: AgentLike | undefined): Map<string, CatalogGroupEntry> {
-    const known = new Set<string>([...globalToolNames(), ...presetDeferredNames]);
+    const globals = globalToolNames();
+    const isPtcRoot = globals.length === 1 && globals[0] === "run_code";
+    const known = new Set<string>([
+      ...globals,
+      ...presetDeferredNames,
+      ...(isPtcRoot ? staticDeferredNames : []),
+    ]);
     const state = agent !== undefined ? ensureGateState(agent) : undefined;
     if (state !== undefined) {
       for (const toolName of state.deferredTools) known.add(toolName);
@@ -493,21 +532,9 @@ export function createToolVisibilityController(
       return Object.freeze({
         outerTools: ctx.tools,
         recordDeferredPresetTool(toolName: string): void {
+          if (presetDeferredNames.has(toolName)) return;
           presetDeferredNames.add(toolName);
-        },
-        whenFor(toolName: string, innerWhen?: ToolWhenPredicate) {
-          presetDeferredNames.add(toolName);
-          return async (actCtx: {
-            readonly agent?: AgentLike;
-            readonly [key: string]: unknown;
-          }): Promise<boolean> => {
-            if (enabled && actCtx?.agent !== undefined) {
-              syncDeferredGlobalTools(actCtx.agent);
-              const state = ensureGateState(actCtx.agent);
-              if (!state.activatedTools.has(toolName)) return false;
-            }
-            return innerWhen === undefined ? true : Boolean(await innerWhen(actCtx));
-          };
+          for (const agent of trackedAgents) syncDeferredGlobalTools(agent);
         },
       });
     },

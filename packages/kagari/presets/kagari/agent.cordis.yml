@@ -102,12 +102,6 @@
 - id: kagari-skills
   name: ./plugins/skills/index.js
 
-# 宿主那四条 office 技能在目录里占 385 字符，而它们的工具由「加载任一激活名」准入。
-# 这个 provider 在 preset 层 shadow 掉宿主那份：只留 office 一行，三条格式技能转按需，
-# 描述与正文仍从宿主资产现读。未配置 assets 时整体不生效，宿主原样服务。
-- id: office-skills
-  name: ./plugins/office-skills/index.js
-
 - id: tool-skill
   name: "@deepseek-ai/dsh-tool-skill"
 
@@ -326,9 +320,10 @@
 # 中文：三层工具门控（核心常驻 / 状态自动激活 / 按组延迟激活）。
 # - kagari-tool-gate 管控 host/global 与 MCP 工具（逐个 restrict，激活后单调释放），
 #   并向模型暴露 `tool_search`；
-# - deferred-tools 通过独立的 `isolate: { tools: true }` 门面把 preset 内的低频工具
-#   （schedule / present / skill_index / workflow / ralph）统一包上 `{ when }` 延迟激活，
-#   零改动 DSH 内核、不污染 host 作用域，且走 DSH `tool-addition` 保 KV-Cache。
+# - deferred-tools 通过独立的 `isolate: { tools: true }` 门面登记 preset 内的低频工具
+#   （schedule / present / skill_index / workflow / ralph），交由 kagari-tool-gate 通过
+#   `agent.ctx.tools.restrict({ deny })` 按会话延迟激活，零改动 DSH 内核、不污染 host 作用域，
+#   且走 DSH `tool-addition` 保 KV-Cache。
 - id: tool-gate
   name: cordis:group
   group: true
@@ -405,13 +400,9 @@
     compaction: true
     toolResultPruner: true
   config:
-    # Goal-aware compaction: same native engine and transaction, but the summary
-    # is built from the authoritative goal/todo/questions/jobs/children so a
-    # compacted session continues instead of restarting. The threshold policy
-    # lives on the host companion row (`dsh-better-compact` in the profile
-    # patch), because the engine reads its configuration from that service.
-    - id: dsh-better-compact-engine
-      name: dsh-better-compact/engine
+    # Upstream native compaction backend (with native `modelPolicies` support).
+    - id: compaction-basic
+      name: "@deepseek-ai/dsh-compaction-basic"
 
     # The engine's summarize hook gets one bounded authoritative Team task
     # snapshot, so a compaction does not drop durable ownership/dependency state.

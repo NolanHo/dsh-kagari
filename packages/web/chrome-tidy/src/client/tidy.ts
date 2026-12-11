@@ -115,7 +115,7 @@ async function writeToClipboard(text: string): Promise<void> {
  *
  * Effects, all idempotent:
  * - marks `<body>` with {@link ATTR}.body and injects {@link STYLESHEET} once,
- *   under a `style[data-plugin-css="${STYLE_TAG_ID}"]` tag;
+ *   under a `style[data-dsh-tidy-css="${STYLE_TAG_ID}"]` tag;
  * - decorates the first sidebar build pill: captures its text into
  *   {@link ATTR}.build, sets `title` to {@link titleFor} filled with that
  *   string, sets {@link ATTR}.versionState to `idle`, and attaches the copy
@@ -467,13 +467,13 @@ export function installTidy(doc: Document, options: TidyOptions): () => void {
   }
 
   body.setAttribute(ATTR.body, "");
-  let styleTag = doc.querySelector<HTMLStyleElement>(`style[data-plugin-css="${STYLE_TAG_ID}"]`);
+  let styleTag = doc.querySelector<HTMLStyleElement>(`style[data-dsh-tidy-css="${STYLE_TAG_ID}"]`);
   if (!styleTag) {
     styleTag = doc.createElement("style");
-    // Both attributes mirror the bundle preset's injection: the module loader
-    // claims plugin-owned tags by data-plugin and drops them on unload.
+    // `data-plugin` lets the module loader claim and drop the tag on unload;
+    // `data-dsh-tidy-css` deduplicates this plugin's own stylesheet tag.
     styleTag.setAttribute("data-plugin", "dsh-chrome-tidy");
-    styleTag.setAttribute("data-plugin-css", STYLE_TAG_ID);
+    styleTag.setAttribute("data-dsh-tidy-css", STYLE_TAG_ID);
     styleTag.textContent = STYLESHEET;
     doc.head.append(styleTag);
   }

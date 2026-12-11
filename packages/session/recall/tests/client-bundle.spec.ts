@@ -24,6 +24,7 @@ const PLATFORM_MODULES = new Set([
   "@deepseek-ai/dsh-client-store",
   "@deepseek-ai/dsh-client-ui-slots",
   "@deepseek-ai/dsh-client-ui-primitives",
+  "@deepseek-ai/dsh-client-ui-primitives/client",
   "@deepseek-ai/dsh-client-ui-dockkit",
 ]);
 
@@ -55,7 +56,7 @@ describe.skipIf(!CLIENT_BUILT)("built client bundle", () => {
     // The three the source actually value-imports must be there; the bare
     // `cordis` key is not part of the platform table.
     expect(requested.sort()).toEqual([
-      "@deepseek-ai/dsh-client-ui-primitives",
+      "@deepseek-ai/dsh-client-ui-primitives/client",
       "react",
       "react/jsx-runtime",
     ]);

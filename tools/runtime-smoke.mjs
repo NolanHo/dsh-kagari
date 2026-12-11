@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Keyless end-to-end integration smoke against a real DSH 0.2.2-rc.5 runtime.
+ * Keyless end-to-end integration smoke against a real DSH 0.3.0-alpha.1 runtime.
  *
  * Boots an isolated Cordis + DSH runtime inside a temporary directory (no API
  * keys, no network calls, no mutations outside `os.tmpdir()`) and verifies:
@@ -9,7 +9,7 @@
  *      `dsh-code-structure`, `dsh-web-search/tool`, and `dsh-session-micro-compact`).
  *   2. Every one of the 19 workspace tools passes real DSH
  *      `assertSupportedJsonSchema()` on both `parameters` and `output.schema`,
- *      plus real PTC SDK codegen (`renderToolsSdk` and `renderToolsSdkPy`).
+ *      plus real PTC TypeScript SDK codegen (`renderToolsSdk`).
  *   3. Real tool execution through DSH's `ToolExecutionPipeline` and
  *      `createSuccessResult()` (closed-schema validation + `deepFreeze`):
  *      `bash` foreground, `bash` admission forbidden/held, `job_list`,
@@ -220,15 +220,17 @@ const totalStart = performance.now();
 const harnessPackages = indexHarnessPackages(HARNESS_DIR);
 installHarnessResolveHook(harnessPackages);
 
-// Import real DSH 0.2.2-rc.5 runtime modules through the resolve hook.
+// Import real DSH 0.3.0-alpha.1 runtime modules through the resolve hook.
 const [
   cordisMod,
   toolsMod,
   ptcMod,
-  nativeExecMod,
+  nativeRegMod,
   systemPromptMod,
   llmMod,
   sessionMod,
+  sessionStoreMod,
+  sessionDataPersistedMod,
   sessionProjMod,
   sessionPersistenceJsonlMod,
   agentMod,
@@ -240,11 +242,13 @@ const [
 ] = await Promise.all([
   import("@deepseek-ai/cordis"),
   import("@deepseek-ai/dsh-tools"),
-  import("@deepseek-ai/dsh-tool-executor-ptc"),
-  import("@deepseek-ai/dsh-tool-executor-native"),
+  import("@deepseek-ai/dsh-tool-registry-ptc"),
+  import("@deepseek-ai/dsh-tool-registry-native"),
   import("@deepseek-ai/dsh-system-prompt"),
   import("@deepseek-ai/dsh-llm"),
   import("@deepseek-ai/dsh-session"),
+  import("@deepseek-ai/dsh-session-store"),
+  import("@deepseek-ai/dsh-session-data-persisted"),
   import("@deepseek-ai/dsh-session-projection"),
   import("@deepseek-ai/dsh-session-persistence-jsonl"),
   import("@deepseek-ai/dsh-agent"),
@@ -257,9 +261,11 @@ const [
 
 const { Context, Service } = cordisMod;
 const { assertSupportedJsonSchema, projectToolSchema, default: ToolsService } = toolsMod;
-const { jsonSchemaToTs, jsonSchemaToPy, renderToolsSdk, renderToolsSdkPy } = ptcMod;
+const { jsonSchemaToTs, renderToolsSdk } = ptcMod;
 const { LlmAdapter, ToolCallId, createUserMessage, default: LlmRuntime } = llmMod;
-const { SessionId, default: SessionStore } = sessionMod;
+const { SessionId } = sessionMod;
+const { default: SessionStore } = sessionStoreMod;
+const { default: PersistedSessionDataService } = sessionDataPersistedMod;
 const { default: SessionProjectionRegistry } = sessionProjMod;
 const { default: SystemPrompt } = systemPromptMod;
 const { default: AgentRegistry } = agentMod;
@@ -481,11 +487,11 @@ try {
       }
 
       if (preset.id === "kagari-ptc") {
-        const ptcRow = flat.find((row) => row?.id === "tool-executor-ptc");
+        const ptcRow = flat.find((row) => row?.id === "tool-registry-ptc");
         assert.equal(
           ptcRow?.name,
-          "@deepseek-ai/dsh-tool-executor-ptc",
-          "kagari-ptc must mount @deepseek-ai/dsh-tool-executor-ptc",
+          "@deepseek-ai/dsh-tool-registry-ptc",
+          "kagari-ptc must mount @deepseek-ai/dsh-tool-registry-ptc",
         );
       }
 
@@ -551,12 +557,13 @@ try {
   ctx = new Context();
   await ctx.plugin(LlmRuntime);
   await ctx.plugin(SessionStore);
+  await ctx.plugin(PersistedSessionDataService);
   await ctx.plugin(SessionProjectionRegistry);
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(ToolsService);
-  await ctx.plugin(nativeExecMod);
+  await ctx.plugin(nativeRegMod);
   await ctx.plugin(AgentRegistry);
-  await ctx.plugin(AgentLoop, { agents: [] });
+  await ctx.plugin(AgentLoop, {});
   await ctx.plugin(LocalSubprocessRuntime);
   await ctx.plugin(LocalBashExecutor, { cwd: tmpDir });
   await ctx.plugin(shellEnvMod, { dshHome: tmpDir });
@@ -681,8 +688,8 @@ try {
   });
 
   // ── Phase 2: All 19 workspace tools schema + PTC SDK compilation ──────────
-  await runPhase("2. 19 workspace tools schema + PTC SDK codegen (TS & Python)", () => {
-    const defs = ctx.tools.definitions();
+  await runPhase("2. 19 workspace tools schema + PTC TypeScript SDK codegen", () => {
+    const defs = ctx.tools.getAll();
     const byName = new Map(defs.map((def) => [def.name, def]));
 
     const missing = EXPECTED_WORKSPACE_TOOLS.filter((toolName) => !byName.has(toolName));
@@ -704,11 +711,6 @@ try {
         `tool "${toolName}" output.schema degraded to TS unknown`,
       );
 
-      const pyParams = jsonSchemaToPy(def.parameters);
-      const pyOutput = jsonSchemaToPy(def.output.schema);
-      assert.notEqual(pyParams, "Any", `tool "${toolName}" parameters degraded to Python Any`);
-      assert.notEqual(pyOutput, "Any", `tool "${toolName}" output.schema degraded to Python Any`);
-
       sdkSchemas.push({
         ...projectToolSchema(def, false),
         output: def.output.schema,
@@ -716,19 +718,23 @@ try {
     }
 
     const tsSdk = renderToolsSdk(sdkSchemas, "function-body");
-    const pySdk = renderToolsSdkPy(sdkSchemas, "script");
     assert.ok(tsSdk.length > 500, "renderToolsSdk output unexpectedly short");
-    assert.ok(pySdk.length > 500, "renderToolsSdkPy output unexpectedly short");
 
     for (const toolName of EXPECTED_WORKSPACE_TOOLS) {
       assert.ok(tsSdk.includes(toolName), `renderToolsSdk missing "${toolName}"`);
-      assert.ok(pySdk.includes(toolName), `renderToolsSdkPy missing "${toolName}"`);
     }
 
-    assert.ok(!/:\s*unknown\b/.test(tsSdk), "renderToolsSdk emitted fallback `unknown` type");
-    assert.ok(!/->\s*Any\b|:\s*Any\b/.test(pySdk), "renderToolsSdkPy emitted fallback `Any` type");
+    // Exclude `declare function inspect(...values: unknown[]): void;` emitted by DSH 0.3.0+ PTC SDK header.
+    const sdkWithoutInspect = tsSdk.replace(
+      /declare function inspect\(\.\.\.values: unknown\[\]\): void;/g,
+      "",
+    );
+    assert.ok(
+      !/:\s*unknown\b/.test(sdkWithoutInspect),
+      "renderToolsSdk emitted fallback `unknown` type",
+    );
 
-    return `${EXPECTED_WORKSPACE_TOOLS.length}/19 tools validated; TS SDK ${tsSdk.length}B, Py SDK ${pySdk.length}B`;
+    return `${EXPECTED_WORKSPACE_TOOLS.length}/19 tools validated; TS SDK ${tsSdk.length}B`;
   });
 
   // ── Phase 3: Real tool execution through DSH ToolExecutionPipeline ────────
@@ -745,23 +751,13 @@ try {
       callSeq += 1;
       const callId = ToolCallId(`smoke-call-${callSeq}`);
       const signal = new AbortController().signal;
-      const toolSet = await ctx.tools.resolve({
+      const batch = await ctx.tools.execute({
         agent: smokeAgent,
-        model: { provider: "mock-exec", id: "mock", name: "mock" },
         signal,
+        calls: [{ callId, name: toolName, arguments: args }],
       });
-      try {
-        const batch = await ctx.tools.execute({
-          agent: smokeAgent,
-          toolSet,
-          signal,
-          calls: [{ callId, name: toolName, arguments: args }],
-        });
-        assert.equal(batch.results.length, 1, `${toolName}: expected 1 batch result`);
-        return batch.results[0].result;
-      } finally {
-        toolSet.dispose();
-      }
+      assert.equal(batch.results.length, 1, `${toolName}: expected 1 batch result`);
+      return batch.results[0].result;
     }
 
     // 3a. bash foreground success

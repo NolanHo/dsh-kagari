@@ -183,8 +183,7 @@ export interface WorkingDirectoryServiceLike {
 }
 
 /**
- * Extended tools registry contract accepting typed tool definitions and
- * optional activation predicates.
+ * Extended tools registry contract accepting typed tool definitions.
  */
 export type ExtendedToolsService = ToolsServiceLike;
 

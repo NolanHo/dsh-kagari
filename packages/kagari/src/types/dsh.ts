@@ -416,16 +416,6 @@ export interface ToolResultLike {
   readonly [key: string]: unknown;
 }
 
-export type ToolWhenContextLike = {
-  readonly agent?: AgentLike;
-  readonly [key: string]: unknown;
-};
-
-export interface ToolRegisterOptionsLike {
-  readonly when?: (context: ToolWhenContextLike) => boolean | Promise<boolean>;
-  readonly [key: string]: unknown;
-}
-
 export interface ToolDefinitionLike<TArgs = Record<string, unknown>, TValue = unknown> {
   readonly name: string;
   readonly description?: string;
@@ -445,7 +435,6 @@ export interface ToolDefinitionLike<TArgs = Record<string, unknown>, TValue = un
   readonly presentCall?: (args: TArgs) => object | undefined;
   readonly presentResult?: (args: TArgs, result: ToolResultLike) => object | undefined;
   readonly isConcurrencySafe?: () => boolean;
-  readonly when?: (context: ToolWhenContextLike) => boolean | Promise<boolean>;
   execute(args: TArgs, exec: ToolExecLike): Promise<TValue> | TValue;
 }
 
@@ -453,12 +442,17 @@ export interface ToolsServiceLike {
   readonly supportsHeldDecision?: boolean;
   register<TArgs = Record<string, unknown>, TValue = unknown>(
     definition: ToolDefinitionLike<TArgs, TValue>,
-    options?: ToolRegisterOptionsLike,
   ): Disposer;
-  getAll?(): readonly ToolDefinitionLike[];
+  include?(registry: {
+    get(name: string, scope?: unknown): ToolDefinitionLike | undefined;
+    getAll(scope?: unknown): readonly ToolDefinitionLike[];
+  }): Disposer;
+  get?(name: string, scope?: unknown): ToolDefinitionLike | undefined;
+  getAll?(scope?: unknown): readonly ToolDefinitionLike[];
   definitions?(): readonly ToolDefinitionLike[];
   restrict?(...args: unknown[]): Disposer | undefined;
   setRoot?(...args: unknown[]): unknown;
+  setHosts?(...args: unknown[]): unknown;
   [key: string]: unknown;
 }
 

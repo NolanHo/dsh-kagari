@@ -1,4 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis";
+import type {} from "@deepseek-ai/dsh-session-data";
 import { ClaudeAdapter } from "./adapters/claude.ts";
 import { CodexAdapter } from "./adapters/codex.ts";
 import { OmpAdapter } from "./adapters/omp.ts";
@@ -22,6 +23,7 @@ export type { AgentPortErrorCode, AgentPortErrorOptions } from "./error.ts";
 export const name = "agentport";
 export const inject = [
   "sessions",
+  "sessionData",
   "agents",
   "sessionPersistence",
   "subagents",

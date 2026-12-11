@@ -29,7 +29,13 @@
  */
 
 import { type AdmissionVerdict, judgeInlineCode } from "dsh-shell-policy";
-import type { AgentLike, KagariContext, ToolExecLike, ToolResultLike } from "../../types/dsh.ts";
+import type {
+  AgentLike,
+  Disposer,
+  KagariContext,
+  ToolExecLike,
+  ToolResultLike,
+} from "../../types/dsh.ts";
 import { errorMessage } from "../lib/errors.ts";
 import { clearHeldJob } from "../lib/held-jobs.ts";
 import { requireService } from "../lib/host-services.ts";
@@ -68,9 +74,47 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
   const held = new Map<string, HeldRecord>();
   /** Agents that have seen at least one held job in this session (monotonic for KV-Cache stability). */
   const sawHeldAgent = new Set<string>();
+  /** Per-agent `job_bypass` deny disposers lifted monotonically once a held job appears. */
+  const bypassDisposers = new Map<string, Disposer>();
+  /** Live agents tracked for `job_bypass` restriction sync and teardown. */
+  const trackedAgents = new Map<string, AgentLike>();
 
   const tools = requireService(ctx.tools, name, "tools");
   const jobs = ctx.jobs;
+
+  function shouldAllowJobBypass(agent: AgentLike): boolean {
+    if (sawHeldAgent.has(agent.id)) return true;
+    if (resolvePromptTier({ agent }) === "sidecar:inspector") {
+      const parentId = agent.session?.header?.parentSession;
+      return typeof parentId === "string" && parentId !== "" && sawHeldAgent.has(parentId);
+    }
+    return false;
+  }
+
+  function syncJobBypassVisibility(agent: AgentLike | undefined): void {
+    if (agent === undefined || agent === null || typeof agent !== "object") return;
+    const agentTools = agent.ctx?.tools;
+    if (agentTools === undefined || typeof agentTools.restrict !== "function") return;
+    if (shouldAllowJobBypass(agent)) {
+      const dispose = bypassDisposers.get(agent.id);
+      if (dispose !== undefined) {
+        bypassDisposers.delete(agent.id);
+        try {
+          dispose();
+        } catch {
+          // Agent scope may already be closing.
+        }
+      }
+      return;
+    }
+    if (bypassDisposers.has(agent.id)) return;
+    try {
+      const dispose = agentTools.restrict({ deny: ["job_bypass"] });
+      if (typeof dispose === "function") bypassDisposers.set(agent.id, dispose);
+    } catch {
+      // Agent scope may be unavailable in minimal test fixtures.
+    }
+  }
 
   // A kagari-owned probe runs outside the bash tool, so the tool hook never
   // sees it; this service gives it the same rules and the same verdict.
@@ -94,6 +138,24 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
 
   ctx.effect?.(() => {
     if (typeof ctx.on !== "function") return undefined;
+    const offCreated = ctx.on("agent/created", (rawPayload: unknown) => {
+      const record =
+        rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
+          ? (rawPayload as { readonly agent?: AgentLike })
+          : undefined;
+      const agent =
+        record?.agent !== undefined && typeof record.agent === "object"
+          ? record.agent
+          : rawPayload !== null &&
+              rawPayload !== undefined &&
+              typeof rawPayload === "object" &&
+              "id" in rawPayload
+            ? (rawPayload as AgentLike)
+            : undefined;
+      if (agent === undefined || typeof agent.id !== "string") return;
+      trackedAgents.set(agent.id, agent);
+      syncJobBypassVisibility(agent);
+    });
     const offDisposed = ctx.on("agent/disposed", (rawPayload: unknown) => {
       const record =
         rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
@@ -105,13 +167,27 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
           : typeof record?.id === "string"
             ? record.id
             : undefined;
-      if (disposedId !== undefined) sawHeldAgent.delete(disposedId);
+      if (disposedId !== undefined) {
+        sawHeldAgent.delete(disposedId);
+        trackedAgents.delete(disposedId);
+        bypassDisposers.delete(disposedId);
+      }
     });
     return () => {
+      offCreated();
       offDisposed();
+      for (const dispose of bypassDisposers.values()) {
+        try {
+          dispose();
+        } catch {
+          // Best-effort cleanup on plugin teardown.
+        }
+      }
+      bypassDisposers.clear();
+      trackedAgents.clear();
       sawHeldAgent.clear();
     };
-  }, "kagari-admission.agent-disposed");
+  }, "kagari-admission.agent-lifecycle");
 
   ctx.effect?.(
     () =>
@@ -167,6 +243,12 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
                   ttlMs,
                 );
                 sawHeldAgent.add(exec.agent.id);
+                syncJobBypassVisibility(exec.agent);
+                for (const candidate of trackedAgents.values()) {
+                  if (candidate.session?.header?.parentSession === exec.agent.id) {
+                    syncJobBypassVisibility(candidate);
+                  }
+                }
                 const reason = heldText(record);
                 if (tools.supportsHeldDecision === true) {
                   return {
@@ -239,134 +321,118 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
     "kagari-admission.post-execute",
   );
 
-  tools.register<Record<string, unknown>, JobBypassValue>(
-    {
-      name: "job_bypass",
-      description: "Release a job held by kagari admission so its command executes.",
-      parameters: {
+  tools.register<Record<string, unknown>, JobBypassValue>({
+    name: "job_bypass",
+    description: "Release a job held by kagari admission so its command executes.",
+    parameters: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", description: "Held job id from the admission response." },
+        // 中文：bypass 必须带理由。规则被 held 时唯一的把关就是这一步，写成反射的
+        // 「放行一下」等于没有规则；理由会进结果与图示，成为可查的判断记录。
+        reason: {
+          type: "string",
+          description:
+            "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release.",
+        },
+      },
+      required: ["job_id", "reason"],
+    },
+    output: {
+      schema: {
         type: "object",
+        additionalProperties: false,
+        required: ["accepted", "jobId"],
         properties: {
-          job_id: { type: "string", description: "Held job id from the admission response." },
-          // 中文：bypass 必须带理由。规则被 held 时唯一的把关就是这一步，写成反射的
-          // 「放行一下」等于没有规则；理由会进结果与图示，成为可查的判断记录。
-          reason: {
-            type: "string",
-            description:
-              "Why this held command must run as written, and why the rule's suggested alternative does not work here. One sentence; it is recorded with the release.",
-          },
+          accepted: { type: "boolean" },
+          jobId: { type: "string" },
+          reason: { type: "string" },
+          justification: { type: "string" },
         },
-        required: ["job_id", "reason"],
       },
-      output: {
-        schema: {
-          type: "object",
-          additionalProperties: false,
-          required: ["accepted", "jobId"],
-          properties: {
-            accepted: { type: "boolean" },
-            jobId: { type: "string" },
-            reason: { type: "string" },
-            justification: { type: "string" },
-          },
+      render: (_args, value) => [
+        {
+          type: "text",
+          text: value.accepted
+            ? `job ${value.jobId} released: ${value.justification ?? ""}`.trimEnd()
+            : (value.reason ?? `no held job ${value.jobId}`),
         },
-        render: (_args, value) => [
-          {
-            type: "text",
-            text: value.accepted
-              ? `job ${value.jobId} released: ${value.justification ?? ""}`.trimEnd()
-              : (value.reason ?? `no held job ${value.jobId}`),
-          },
-        ],
-        presentationMeta: (_args, value) => ({ accepted: value.accepted, jobId: value.jobId }),
-      },
-      presentCall(args) {
-        const jobId = typeof args?.job_id === "string" ? args.job_id : "held job";
-        return { card: "generic", title: `Release ${jobId}` };
-      },
-      presentResult(_args, result) {
-        if (result.isError) return undefined;
-        const accepted = result.meta?.accepted === true;
+      ],
+      presentationMeta: (_args, value) => ({ accepted: value.accepted, jobId: value.jobId }),
+    },
+    presentCall(args) {
+      const jobId = typeof args?.job_id === "string" ? args.job_id : "held job";
+      return { card: "generic", title: `Release ${jobId}` };
+    },
+    presentResult(_args, result) {
+      if (result.isError) return undefined;
+      const accepted = result.meta?.accepted === true;
+      return {
+        card: "generic",
+        title: accepted ? "Held job released" : "Held job not released",
+        content: result.content,
+      };
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      // A release is a judgement, not a keystroke: require the judgement to be
+      // written down, and refuse the reflex that a one-word reason exposes.
+      const justification = typeof args.reason === "string" ? args.reason.trim() : "";
+      if (justification.length < MIN_BYPASS_REASON) {
+        throw new Error(
+          `job_bypass: "reason" must state why the held command must run (at least ${MIN_BYPASS_REASON} characters); a held rule exists so the release is a decision`,
+        );
+      }
+      if (exec?.agent === undefined) {
+        throw new Error("job_bypass: releasing a held job requires a calling agent");
+      }
+      const jobId =
+        typeof args.job_id === "string"
+          ? args.job_id
+          : typeof args.job_id === "number"
+            ? String(args.job_id)
+            : "";
+      const record = held.get(jobId);
+      if (record === undefined) {
+        return { accepted: false, jobId, reason: `no held job ${jobId}` };
+      }
+      if (record.owner !== exec.agent.id) {
         return {
-          card: "generic",
-          title: accepted ? "Held job released" : "Held job not released",
-          content: result.content,
+          accepted: false,
+          jobId,
+          reason: `held job ${jobId} belongs to another session`,
         };
-      },
-      isConcurrencySafe: () => true,
-      async execute(args, exec) {
-        // A release is a judgement, not a keystroke: require the judgement to be
-        // written down, and refuse the reflex that a one-word reason exposes.
-        const justification = typeof args.reason === "string" ? args.reason.trim() : "";
-        if (justification.length < MIN_BYPASS_REASON) {
-          throw new Error(
-            `job_bypass: "reason" must state why the held command must run (at least ${MIN_BYPASS_REASON} characters); a held rule exists so the release is a decision`,
-          );
-        }
-        if (exec?.agent === undefined) {
-          throw new Error("job_bypass: releasing a held job requires a calling agent");
-        }
-        const jobId =
-          typeof args.job_id === "string"
-            ? args.job_id
-            : typeof args.job_id === "number"
-              ? String(args.job_id)
-              : "";
-        const record = held.get(jobId);
-        if (record === undefined) {
-          return { accepted: false, jobId, reason: `no held job ${jobId}` };
-        }
-        if (record.owner !== exec.agent.id) {
+      }
+      if (typeof ctx.jobs?.get === "function") {
+        try {
+          ctx.jobs.get(jobId, exec.agent.id);
+        } catch (error) {
           return {
             accepted: false,
             jobId,
-            reason: `held job ${jobId} belongs to another session`,
+            reason: errorMessage(error),
           };
         }
-        if (typeof ctx.jobs?.get === "function") {
-          try {
-            ctx.jobs.get(jobId, exec.agent.id);
-          } catch (error) {
-            return {
-              accepted: false,
-              jobId,
-              reason: errorMessage(error),
-            };
-          }
+      }
+      if (record.heldByJobs) {
+        try {
+          // `release` is owner-fenced: an owned held job rejects a caller-less
+          // release with "belongs to another session".
+          jobs?.release?.(jobId, exec.agent.id);
+        } catch (error) {
+          return {
+            accepted: false,
+            jobId,
+            reason: errorMessage(error),
+          };
         }
-        if (record.heldByJobs) {
-          try {
-            // `release` is owner-fenced: an owned held job rejects a caller-less
-            // release with "belongs to another session".
-            jobs?.release?.(jobId, exec.agent.id);
-          } catch (error) {
-            return {
-              accepted: false,
-              jobId,
-              reason: errorMessage(error),
-            };
-          }
-        }
-        held.delete(jobId);
-        clearHeldJob(ctx.jobs, jobId);
-        const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
-        recordJobStarted(agents, exec.agent.id, Date.now());
-        record.gate.resolve("bypass");
-        return { accepted: true, jobId, justification };
-      },
+      }
+      held.delete(jobId);
+      clearHeldJob(ctx.jobs, jobId);
+      const agents = typeof ctx.get === "function" ? ctx.get("agents") : undefined;
+      recordJobStarted(agents, exec.agent.id, Date.now());
+      record.gate.resolve("bypass");
+      return { accepted: true, jobId, justification };
     },
-    {
-      // Auto-activate only once this agent has a held job (monotonic to avoid tool-removal cache rebuilds).
-      // Mirror parent L0's held-job visibility onto `sidecar:inspector` so forked inspector tool
-      // schemas stay identical to L0 (preserving KV-Cache); goal-review still hard-denies execution.
-      when: ({ agent }) => {
-        if (agent === undefined) return false;
-        if (sawHeldAgent.has(agent.id)) return true;
-        if (resolvePromptTier({ agent }) === "sidecar:inspector") {
-          const parentId = agent.session?.header?.parentSession;
-          return typeof parentId === "string" && parentId !== "" && sawHeldAgent.has(parentId);
-        }
-        return false;
-      },
-    },
-  );
+  });
 }

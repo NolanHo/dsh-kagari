@@ -317,18 +317,25 @@ test("declares the KAGARI browser plugin and its client service injects in the p
   assert.equal(manifest.dsh.client.platform, "web");
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-workspace"));
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-session"));
+  assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-session-status"));
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-api-session-controller"));
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-locale"));
   assert.ok(manifest.files.includes("lib"));
 });
 
-test("injects uiWorkspace and uiSession and leaves wait_agent rendering to the Host DetailsRow", async () => {
+test("injects uiWorkspace, uiSession, and uiSession.sessionStatus and leaves wait_agent rendering to the Host DetailsRow", async () => {
   const { spec } = await loadClient();
   const plugin = spec.factory(() => React);
   const { ctx, registered, locale } = fakeContext();
   plugin.apply(ctx);
 
-  assert.deepEqual(Array.from(plugin.inject), ["locale", "sessions", "uiWorkspace", "uiSession"]);
+  assert.deepEqual(Array.from(plugin.inject), [
+    "locale",
+    "sessions",
+    "uiWorkspace",
+    "uiSession",
+    "uiSession.sessionStatus",
+  ]);
   assert.deepEqual(registered, [], "no keyed tool view shadows the Host's structured DetailsRow");
   assert.ok(
     locale.some(

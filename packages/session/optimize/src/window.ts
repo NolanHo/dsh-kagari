@@ -15,9 +15,9 @@ import type { SessionProjectionBaseline } from "@deepseek-ai/dsh-api-session-con
 import { FrameIndex } from "./frames.ts";
 import { generationOf } from "./window-pagination.ts";
 import {
+  computeWindowProjections,
   readCachedProjections,
   readDiskCheckpoint,
-  restoreWindowProjections,
 } from "./window-projections.ts";
 import {
   readIndexedFrames,
@@ -87,68 +87,32 @@ export class HistoryWindow {
     const snapshot = await this.stat(request.sessionId, signal);
     if (snapshot === undefined) return undefined;
 
-    // Fast path: when the in-memory projection cache already holds a validated
-    // snapshot for this Session lifecycle, read only the page tail first (zero
-    // 1.5 MB projcache disk read + zero double Zod validation).
+    // Fast path: when the projection cache already holds a validated snapshot
+    // covering this Session's tail cursor, read only the page tail (zero
+    // full-log decode and zero extra disk checkpoint reads).
     const memProjections = readCachedProjections(this.ctx, snapshot.header);
-    if (memProjections !== undefined) {
-      const read = await this.readTail(request.sessionId, snapshot, undefined, request, signal);
-      if (read === undefined || read.page === undefined) return undefined;
-      if (memProjections.asOfSeq >= read.cursor) {
-        return {
-          header: read.header,
-          cursor: read.cursor,
-          records: pageRecords(read.page.events),
-          hasMore: read.page.hasMore,
-          projections: memProjections,
-        };
-      }
-      // Cache lags the tail: never serve stale projections for a cold Session
-      // (under `activation: "on-prompt"`, no live frames will arrive to repair them).
-      // Advance from the durable checkpoint by extending the tail down to its
-      // floor if needed; otherwise fall back to whole-log observation.
-      const checkpoint = await readDiskCheckpoint(
-        this.config.cacheRoot,
-        request.sessionId,
-        snapshot.header,
-        signal,
-      );
-      if (checkpoint === undefined) return undefined;
-      const readStart = read.events[0]?.seq;
-      const targetRead =
-        readStart !== undefined && readStart <= checkpoint.floor
-          ? read
-          : await this.readTail(request.sessionId, snapshot, checkpoint, request, signal);
-      if (targetRead === undefined || targetRead.page === undefined) return undefined;
-      const targetStart = targetRead.events[0]?.seq;
-      if (targetStart === undefined || targetStart > checkpoint.floor) return undefined;
-      const projections = await restoreWindowProjections(
-        this.ctx,
-        request.sessionId,
-        checkpoint,
-        targetRead,
-        signal,
-        this.limits.report,
-      );
-      if (projections === undefined) return undefined;
+    const read = await this.readTail(request.sessionId, snapshot, undefined, request, signal);
+    if (read === undefined || read.page === undefined) return undefined;
+    if (memProjections !== undefined && memProjections.asOfSeq >= read.cursor) {
       return {
-        header: targetRead.header,
-        cursor: targetRead.cursor,
-        records: pageRecords(targetRead.page.events),
-        hasMore: targetRead.page.hasMore,
-        projections,
+        header: read.header,
+        cursor: read.cursor,
+        records: pageRecords(read.page.events),
+        hasMore: read.page.hasMore,
+        projections: memProjections,
       };
     }
 
-    const checkpoint = await readDiskCheckpoint(
-      this.config.cacheRoot,
-      request.sessionId,
-      snapshot.header,
-      signal,
-    );
-    const read = await this.readTail(request.sessionId, snapshot, checkpoint, request, signal);
-    if (read === undefined) return undefined;
-    const projections = await restoreWindowProjections(
+    // Cache missed or lags the tail: never serve stale projections for a cold
+    // Session (under `activation: "on-prompt"`, no live frames arrive to repair
+    // them). If the tail read already covered event 0, fold exact projections
+    // directly via `sessionData` + `sessionProjections.getProjections`;
+    // otherwise return `undefined` so the caller delegates to the authoritative
+    // `sessionQuery.observeSession` path (which seeds from `checkpointRowsFor`).
+    const checkpoint = read.header.isSeeded
+      ? await readDiskCheckpoint(this.config.cacheRoot, request.sessionId, snapshot.header, signal)
+      : undefined;
+    const projections = computeWindowProjections(
       this.ctx,
       request.sessionId,
       checkpoint,
@@ -157,13 +121,11 @@ export class HistoryWindow {
       this.limits.report,
     );
     if (projections === undefined) return undefined;
-    const page = read.page;
-    if (page === undefined) return undefined;
     return {
       header: read.header,
       cursor: read.cursor,
-      records: pageRecords(page.events),
-      hasMore: page.hasMore,
+      records: pageRecords(read.page.events),
+      hasMore: read.page.hasMore,
       projections,
     };
   }
@@ -200,26 +162,27 @@ export class HistoryWindow {
     signal: AbortSignal,
   ): Promise<SessionProjectionBaseline | undefined> {
     const snapshot = await this.stat(sessionId, signal);
-    if (snapshot === undefined) return undefined;
+    if (snapshot === undefined || snapshot.formatStatus !== "current") return undefined;
     const memProjections = readCachedProjections(this.ctx, snapshot.header);
-    const checkpoint = await readDiskCheckpoint(
-      this.config.cacheRoot,
+    if (memProjections === undefined) return undefined;
+    const floorProbe: CheckpointRead = {
+      rows: {},
+      floor: Math.max(0, memProjections.asOfSeq),
+      inheritedEventCount: 0,
+    };
+    const read = await this.readTail(sessionId, snapshot, floorProbe, undefined, signal);
+    if (read === undefined) return undefined;
+    if (memProjections.asOfSeq >= read.cursor) return memProjections;
+    const checkpoint = read.header.isSeeded
+      ? await readDiskCheckpoint(this.config.cacheRoot, sessionId, snapshot.header, signal)
+      : undefined;
+    return computeWindowProjections(
+      this.ctx,
       sessionId,
-      snapshot.header,
+      checkpoint,
+      read,
       signal,
-    );
-    if (checkpoint === undefined) return memProjections;
-    const read = await this.readTail(sessionId, snapshot, checkpoint, undefined, signal);
-    if (read === undefined) return memProjections;
-    return (
-      (await restoreWindowProjections(
-        this.ctx,
-        sessionId,
-        checkpoint,
-        read,
-        signal,
-        this.limits.report,
-      )) ?? memProjections
+      this.limits.report,
     );
   }
 

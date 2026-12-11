@@ -1,6 +1,5 @@
-import type { ReasoningEffortId } from "@deepseek-ai/dsh-llm";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { appendPluginRecord } from "@deepseek-ai/dsh-session";
+import { appendPluginRecord } from "@deepseek-ai/dsh-session-store";
 import {
   snapshotSubagentDescriptor,
   SUBAGENT_DESCRIPTOR_VERSION,
@@ -36,7 +35,7 @@ export async function startLiveChild(
   if (host.isDisposed()) throw new Error("agentport: service is disposed");
   const parentCwd = request.parent.session.header.cwd;
   const cwd = resolveCwd(request.cwd ?? parentCwd, "agentport");
-  const session = createChildSession(host.ctx, request.parent, cwd);
+  const { data, session } = await createChildSession(host.ctx, request.parent, cwd);
   const label = request.label.trim() === "" ? request.adapter.label : request.label;
   const mode = request.mode ?? "continuable";
   const descriptor: SubagentDescriptorData =
@@ -51,24 +50,19 @@ export async function startLiveChild(
           mode: "continuable",
           provider: `agentport:${request.adapter.id}`,
           label,
-          ...(request.runtime.model === undefined ? {} : { agentModel: request.runtime.model }),
-          ...(request.runtime.reasoningEffort === undefined
-            ? {}
-            : { agentReasoningEffort: request.runtime.reasoningEffort as ReasoningEffortId }),
         });
 
-  const stored = await host.ctx.sessionPersistence.create(session.header);
   if (host.isDisposed()) {
-    await stored.close().catch(() => undefined);
+    await data.close().catch(() => undefined);
     throw new Error("agentport: service is disposed");
   }
   const remote = await request.adapter.start(request.runtime, cwd).catch(async (error: unknown) => {
-    await stored.close().catch(() => undefined);
+    await data.close().catch(() => undefined);
     throw error;
   });
   if (host.isDisposed()) {
     await request.adapter.dispose(remote).catch(() => undefined);
-    await stored.close().catch(() => undefined);
+    await data.close().catch(() => undefined);
     throw new Error("agentport: service is disposed");
   }
   let agent: BridgeAgent;
@@ -83,7 +77,7 @@ export async function startLiveChild(
     );
   } catch (error) {
     await request.adapter.dispose(remote).catch(() => undefined);
-    await stored.close().catch(() => undefined);
+    await data.close().catch(() => undefined);
     throw error;
   }
   const record: AgentPortChildRecord = {
@@ -111,7 +105,7 @@ export async function startLiveChild(
     record,
     detachAgent: () => undefined,
     detachSession: () => undefined,
-    stored,
+    data,
     ready: ready.promise,
     published: false,
     lastActivityAt: Date.now(),
@@ -134,7 +128,7 @@ export async function startLiveChild(
       await agent.dispose().catch(() => undefined);
       await Promise.resolve(live.detachAgent()).catch(() => undefined);
       live.detachSession();
-      await stored.close().catch(() => undefined);
+      await data.close().catch(() => undefined);
       await host.registry.delete(session.id).catch(() => undefined);
     })();
     host.releasing.set(session.id, failPromise);
@@ -163,6 +157,7 @@ export async function startLiveChild(
     throw error;
   }
 
+  const isDisposedBeforePublish = (): boolean => live.disposedBeforePublish === true;
   const publish = async (): Promise<void> => {
     live.publishTimer = undefined;
     if (live.published || failPromise !== undefined) return;
@@ -172,10 +167,20 @@ export async function startLiveChild(
     if (request.signal?.aborted) {
       throw new Error(`agentport: child "${session.id}" was aborted before publication`);
     }
-    if (live.disposedBeforePublish === true) {
+    if (isDisposedBeforePublish()) {
       throw new Error(`agentport: child "${session.id}" was disposed before publication`);
     }
     if (host.children.get(session.id) !== live) {
+      throw new Error(`agentport: child "${session.id}" was disposed before publication`);
+    }
+    await data.flush();
+    if (host.isDisposed()) {
+      throw new Error(`agentport: service disposed before child "${session.id}" published`);
+    }
+    if (request.signal?.aborted) {
+      throw new Error(`agentport: child "${session.id}" was aborted before publication`);
+    }
+    if (isDisposedBeforePublish() || host.children.get(session.id) !== live) {
       throw new Error(`agentport: child "${session.id}" was disposed before publication`);
     }
     live.detachSession = agent.ctx.sessions.enter(session);

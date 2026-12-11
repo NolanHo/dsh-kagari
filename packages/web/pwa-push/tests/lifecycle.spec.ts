@@ -38,9 +38,6 @@ function createFakeContext() {
       get webServer() {
         return lookup("webServer");
       },
-      get connection() {
-        return lookup("connection");
-      },
       on: (event: string, listener: (...args: unknown[]) => void) => {
         const list = eventListeners.get(event) ?? [];
         list.push(listener);
@@ -113,9 +110,8 @@ describe("pwa-push Cordis lifecycle", () => {
       },
     };
 
-    const webScope = harness.mountInjection(["webServer", "connection"], {
+    const webScope = harness.mountInjection(["webServer"], {
       webServer,
-      connection: { requestRejection: () => undefined },
     });
     // Dispose synchronously before async readWorkerSource finishes.
     webScope.dispose();

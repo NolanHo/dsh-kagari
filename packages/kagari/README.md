@@ -6,8 +6,8 @@
 
 <p align="center">
   <a href="../../LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
-  <a href="package.json"><img alt="Node ^22.19.0 || >=24.0.0" src="https://img.shields.io/badge/node-%5E22.19.0%20%7C%7C%20%3E%3D24-339933?logo=node.js&amp;logoColor=white"></a>
-  <a href="package.json"><img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-0.2.2--rc.5-4B32C3"></a>
+  <a href="package.json"><img alt="Node ^24.22.3 || >=26.13.1" src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&amp;logoColor=white"></a>
+  <a href="package.json"><img alt="DSH 0.3.0-alpha.1" src="https://img.shields.io/badge/DSH-0.3.0--alpha.1-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -79,18 +79,18 @@ kagari（篝火）是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek
 
 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 与本仓库同源：两支都在 DSH 上把工程工作流做成 preset，并在同一组问题上互相借鉴思想——
 
-| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                          |
-| ---------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | 合并单一 `kagari-constitution` + `PROMPT_ARCHITECTURE.md` + `delegation.waitByDefault` |
-| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                           |
-| 压缩       | better-compact：native / goal / handoff 三种模式                   | 用 better-compact 的 goal 模式（自动与手动同规则），配置在 profile 的伴随行            |
-| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限                    |
+| 问题       | dsh-apollo 的答案                                                  | kagari 的答案                                                                                                       |
+| ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| 工程纪律   | `eng` / `eng-ptc` 预设内置                                         | 合并单一 `kagari-constitution` + `PROMPT_ARCHITECTURE.md` + `delegation.waitByDefault`                              |
+| 子代理调度 | better-subagent：CLI 子代理、`wait_subagent`、运行中守卫、模型分档 | 五操作面、`subagent`/`wait_agent`、admission                                                                        |
+| 压缩       | better-compact：native / goal / handoff 三种模式                   | 复用上游原生 `compaction-basic`（原生支持 `modelPolicies`）+ `kagari-team-compaction` + `dsh-session-micro-compact` |
+| 长期目标   | better-goal：目标、暂停、轮数策略                                  | `dsh-better-goal` 行：单一 `goal` 工具、`/goal`、宿主固定的轮次上限                                                 |
 
-两边实现独立，但 kagari 复用同一族的四个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-compact` 提供压缩引擎、`dsh-better-ptc` 提供 PTC deadline 豁免单例、`dsh-better-ask-user` 提供 24/7 提问等待与卡片）；它们不共享 kagari 的代码，装在同一 profile 时保留上游规范行 id。
+两边实现独立，但 kagari 复用同一族的三个插件作为依赖（`dsh-better-goal` 提供目标域、`dsh-better-ptc` 提供 PTC deadline 豁免单例、`dsh-better-ask-user` 提供 24/7 提问等待与卡片）；它们不共享 kagari 的代码，装在同一 profile 时保留上游规范行 id。
 
 ```mermaid
 flowchart TB
-    B["bundle<br/>kagari · better-compact engine · better-goal"] --> R["agent preset：kagari"]
+    B["bundle<br/>kagari · better-goal · better-ptc · better-ask-user"] --> R["agent preset：kagari"]
     R --> O["官方行<br/>文件 · 执行 · jobs · skills · plan · 压缩"]
     R --> K["kagari 插件<br/>调度 · 准入 · 观测 · 等待 · 监护"]
     O --> S["子会话"]
@@ -200,17 +200,6 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 工具定义不用 `defineTool` 而写成 `tools.register()` 校验的普通对象：preset 插件从自己的目录 import `@deepseek-ai/dsh-tools` 会 `ERR_MODULE_NOT_FOUND`（宿主那份在 profile 里），而声明依赖又会在 workspace 装一份别的版本贴在运行实例旁。
 
-### Office：一条目录行 + 三条按需
-
-宿主自带的四条 office 技能（router + docx/pptx/xlsx）合计 385 字符常驻描述。它们的 provider 不能按技能调，但**三个工具只要求加载过任一激活名**（`office` 本身就在激活集里），所以可以把三条格式技能移出目录、走「读文件」的按需形态：
-
-- `office-skills` 插件在 preset 层 shadow 宿主那四个名字（近层直接赢），只让 `office` 常驻；
-- `office-docx` / `pptx` / `xlsx` 变 on-demand，带真实 `path`；**这三条的描述与正文都在 list/get 时从宿主资产目录现读**，本仓库不存第二份内容（router 那行与正文归本仓库，宿主改 router 规则时要跟）；
-- `office` 的正文由本仓库生成（带真实绝对路径），因为宿主那份要求「用 `skill` 加载 docx」，而按需形态下那条会失效；
-- 配置给资产目录才生效（`assets`），不配就是 no-op，宿主原样服务四条。
-
-效果：目录 4 行 → 1 行，省 270 字符（385 → 115）；Office 能力不变——加载 `office` 后三个工具上线，正文按路径读。
-
 ## 派发与任务板
 
 派发是一次 `subagent` 调用：role 决定 persona 与后端，工具把 persona 拼在 prompt 前面，子会话结束时的结算 notice 带回它的原话。工单信封已撤销（2026-11-19）——它要求「声明即执行」，而 `acceptance.verify` 从未被执行过，留着只会给出一张看起来很严的假闸门。
@@ -229,7 +218,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 安装
 
-需要 Node.js `^22.19.0 || >=24.0.0` 与 DSH `>=0.2.2-rc.5 <0.2.3`（测试基线 `0.2.2-rc.5`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
+需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.3.0-alpha.1 <0.3.1`（测试基线 `0.3.0-alpha.1`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
 
 ```sh
 # 构建 workspace（dsh-kagari 与 dsh-agentport 等 TypeScript 包均编译到 lib/，lib/ 不入库）
@@ -244,7 +233,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 >
 > `dsh-kagari` 已通过 `package.json` 的 `dsh.bundle.patch` 打包并按序挂载 `dsh-agentport`（`patches/agentport.cordis.patch.yml` 排在 `cordis.patch.yml` 之前）以及全部核心、工作区与社区依赖；**不要**同时执行 `dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'`（否则会重复插入 `- id: agentport` 行）。仅在不安装 `dsh-kagari` 时才单独链接 `packages/agentport`。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.5`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。`0.4.5` 的 `engines.dsh` 已对齐 `0.2.2-rc.5`。
+> `dsh-better-goal` 从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.5`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。
 
 - `dsh-kagari` 的整合 patch 已自动将 `agentport` 挂载在 `kagari` 之前；若仅单独使用 `packages/agentport` 与其他 preset 组合，则需确保 `dsh-agentport` 排在消费它的 preset 之前。Headless 场景关闭可选 Web/记忆行及覆盖 `KAGARI_MEMORY_ENDPOINT` 的方式见 [`docs/getting-started.md`](../../docs/getting-started.md)。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
@@ -286,12 +275,12 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 
 ## 配置在哪
 
-配置的落点是 `presets/kagari/agent.cordis.yml`（包括 `kagari-watchdog` 的 `job` 与 `stalled` 三阶段监护策略）；goal 域与提问等待行是例外——两者都自带设置页，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，`kagari-compaction` 指向 `dsh-better-compact/engine`（压缩本身由 better-compact 提供，`mode`/阈值配在 `dsh-better-compact` 行上），配置 `spill-policy` 与 `agent-team`，关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`），并关闭 `ui-user-questions` 后插入 `dsh-better-ptc` 与 `dsh-better-ask-user`（`questionTimeoutSeconds: 120`、`timeoutBehavior: native`、`goalTimeoutBehavior: default`；preset 里的 `tool-ask-user` 保持启用供其 shadow）。**轮次与提问等待策略改在对应 host 行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 仍要重启 DSH。
+配置的落点是 `presets/kagari/agent.cordis.yml`（包括 `kagari-watchdog` 的 `job` 与 `stalled` 三阶段监护策略）；goal 域与提问等待行是例外——两者都自带设置页，下面的 patch 只是默认值。host 侧由 `cordis.patch.yml` 声明：`kagari` 注册 preset，保留上游原生 `compaction-basic`（支持 `modelPolicies`），配置 `spill-policy` 与 `agent-team`，关闭五行原生 goal 行后插入 `dsh-better-goal`（`implementation: enhanced`、`roundLimitMode: fixed`、`roundLimit: 1024`、`jobWaitSeconds: 60`），并关闭 `ui-user-questions` 后插入 `dsh-better-ptc` 与 `dsh-better-ask-user`（`questionTimeoutSeconds: 120`、`timeoutBehavior: native`、`goalTimeoutBehavior: default`；preset 里的 `tool-ask-user` 保持启用供其 shadow）。**轮次与提问等待策略改在对应 host 行上，不在 preset 里**；其余都是 preset 自己的组合。改 YAML 仍要重启 DSH。
 
 ## 依赖方向
 
 - **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，可脱离 kagari 独立安装；同时 `dsh-kagari` 将其作为依赖打包并通过 `patches/agentport.cordis.patch.yml` 自动挂载，安装 `dsh-kagari` 时不要重复链接 `packages/agentport`。
-- **目标域、压缩、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-compact`（压缩）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 的 `0.4.5` 已对齐 `0.2.2-rc.5`；它拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 的 `0.3.6` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
+- **目标域、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 的 `0.3.6` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
 - **角色正文、宪法与通用技能都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的 7 个通用技能随包发布，不依赖外部兄弟仓库（见「角色正文」「宪法层」「随包技能」）。
@@ -329,6 +318,6 @@ pnpm run telemetry -- --days 14   # 只读分析本地 DSH JSONL / .jsonl.zstd �
 
 ## 许可与致谢
 
-本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；`presets/kagari/skills/` 下的随包技能与 `presets/kagari/roles/` 下的角色正文在本仓库维护，历史来源版权说明见 [NOTICE](../../NOTICE)；`dsh-better-goal` / `dsh-better-compact` / `dsh-better-ptc` / `dsh-better-ask-user` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
+本仓库采用 **Apache-2.0**，见 [LICENSE](../../LICENSE) 与 [NOTICE](../../NOTICE)。`packages/agentport` 并入前以 MIT 发布，其原始声明保留在 [NOTICE](../../NOTICE) 与该子包的 LICENSE。预设里的官方行来自 DeepSeek Harness（MIT）；`presets/kagari/skills/` 下的随包技能与 `presets/kagari/roles/` 下的角色正文在本仓库维护，历史来源版权说明见 [NOTICE](../../NOTICE)；`dsh-better-goal` / `dsh-better-ptc` / `dsh-better-ask-user` 按各自 Apache-2.0 使用。本仓库与 [dsh-apollo](https://github.com/Menghuan1918/dsh-apollo) 同源，互相借鉴思想，实现各自独立。
 
 名字致敬：`kagari` 取自 Key《Rewrite》Moon 线的女主角「篝」，仅借用意象，与 Key 无关联。

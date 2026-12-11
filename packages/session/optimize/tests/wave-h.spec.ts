@@ -336,7 +336,7 @@ describe("history liveWindow and cold metadata fast paths", () => {
       sessionController: controller,
       sessionPersistence: {},
       sessionProjections: {
-        snapshot: () => ({ asOfSeq: 6, values: {} }),
+        getProjections: () => ({ asOfSeq: 6, values: {}, meta: {} }),
       },
       sessions: { get: (id: string) => (id === "live-1" ? liveSession : undefined) },
     };
@@ -431,11 +431,11 @@ describe("history liveWindow and cold metadata fast paths", () => {
       sessions: { get: () => undefined },
       agents: { get: () => undefined },
       workingDirectory: { defaultDirectory: "/default" },
-      sessionProjectionCache: {
-        cachedSnapshot(_h: unknown, keys?: readonly string[]) {
+      sessionProjections: {
+        getProjectionsFromCache(_h: unknown, keys?: readonly string[]) {
           // Simulate a cache entry missing `agentPreset` (or returning undefined for commands/list).
           if (keys?.length === 1 && keys[0] === "agentPreset") return undefined;
-          return { asOfSeq: 5, values: { workingDirectory: "/tmp/proj" } };
+          return { asOfSeq: 5, values: { workingDirectory: "/tmp/proj" }, meta: {} };
         },
       },
       agentPresets: {
@@ -527,11 +527,9 @@ describe("history liveWindow and cold metadata fast paths", () => {
 });
 
 describe("HistoryWindow cold stale-projection prevention", () => {
-  it("re-reads tail down to checkpoint floor when memProjections lags cursor, or returns undefined without checkpoint", async () => {
+  it("declines partial-tail reads when cached projections lag cursor, and folds full-log windows via sessionData", async () => {
     const dir = await makeTempDir("session-optimize-stale-proj-");
     const logPath = join(dir, "session.v4.jsonl.zstd");
-    const cacheRoot = join(dir, "cache");
-    await mkdir(cacheRoot, { recursive: true });
     const id = "session-stale";
     const header = {
       type: "session",
@@ -575,8 +573,8 @@ describe("HistoryWindow cold stale-projection prevention", () => {
     }
     await writeFile(logPath, Buffer.concat(frames));
     const lastSeq = seq - 1;
-    // Build a frame index so the initial page-only read only decodes the last 2 turns (seq >= 24),
-    // while the checkpoint floor sits earlier at seq = 12.
+    // Build a frame index so the page-only read only decodes the last 2 turns (seq > 0),
+    // while the cached projection lags at seq = 12.
     const indexPath = join(dir, "index.sqlite");
     const bytes = await readFile(logPath);
     const info = await stat(logPath);
@@ -584,23 +582,8 @@ describe("HistoryWindow cold stale-projection prevention", () => {
     await fi.build(SessionId(id), 4, bytes, info.size, info.mtimeMs);
     fi.dispose();
 
-    const checkpointFloor = 12;
-    const checkpointDoc = {
-      version: 7,
-      record: {
-        identity: {
-          formatVersion: 4,
-          createdAt: 1,
-          cwd: "/tmp/work",
-          isSeeded: false,
-          inheritedEventCount: 0,
-        },
-        rows: { tokenUsage: { ver: 1, seq: checkpointFloor, val: { total: 10 } } },
-      },
-    };
-    await writeFile(join(cacheRoot, `${id}.json`), JSON.stringify(checkpointDoc));
-
-    let restoredRange: { first: number | undefined; last: number | undefined } | undefined;
+    const staleSeq = 12;
+    let foldedEventCount: number | undefined;
     const makeCtx = (): Context =>
       ({
         get(name: string) {
@@ -616,27 +599,23 @@ describe("HistoryWindow cold stale-projection prevention", () => {
               },
             };
           }
-          if (name === "sessionProjectionCache") {
-            return {
-              cachedSnapshot() {
-                // Stale in-memory projection cache lagging well behind lastSeq.
-                return { asOfSeq: checkpointFloor, values: { tokenUsage: { total: 10 } } };
-              },
-            };
+          if (name === "sessionData") {
+            return {};
           }
           if (name === "sessionProjections") {
             return {
-              restore(_rows: unknown, suffix: readonly { seq: number }[]) {
-                restoredRange = { first: suffix[0]?.seq, last: suffix.at(-1)?.seq };
+              getProjectionsFromCache() {
+                // Stale in-memory projection cache lagging well behind lastSeq.
+                return { asOfSeq: staleSeq, values: { tokenUsage: { total: 10 } }, meta: {} };
+              },
+              getProjections(data: { seq: number }) {
+                foldedEventCount = data.seq;
                 return {
-                  snapshot: {
-                    asOfSeq: suffix.at(-1)?.seq ?? -1,
-                    values: { tokenUsage: { total: 99 } },
-                  },
-                  checkpoint: {},
+                  asOfSeq: data.seq - 1,
+                  values: { tokenUsage: { total: 99 } },
+                  meta: {},
                 };
               },
-              viewCheckpoint: () => ({ tokenUsage: { total: 10 } }),
             };
           }
           return undefined;
@@ -644,11 +623,25 @@ describe("HistoryWindow cold stale-projection prevention", () => {
         logger: { debug() {}, warn() {} },
       }) as unknown as Context;
 
-    // With checkpoint: re-reads down to checkpointFloor and advances projections to lastSeq.
-    const winWithCheckpoint = new HistoryWindow(makeCtx(), { cacheRoot, indexPath });
+    // Indexed partial-tail read (does not reach seq 0): declines instead of serving stale cache.
+    const winPartial = new HistoryWindow(makeCtx(), { indexPath });
     try {
-      const opening = await winWithCheckpoint.open(
+      const opening = await winPartial.open(
         { sessionId: SessionId(id), maxMessages: 2, needProjections: true },
+        new AbortController().signal,
+      );
+      expect(opening).toBeUndefined();
+      expect(foldedEventCount).toBeUndefined();
+    } finally {
+      winPartial.dispose();
+    }
+
+    // Full-window read covering seq 0..lastSeq (e.g. maxMessages covers entire small log):
+    // folds exact projections through `sessionData` + `sessionProjections.getProjections(data)`.
+    const winFull = new HistoryWindow(makeCtx(), { buildFramesOnOpen: false });
+    try {
+      const opening = await winFull.open(
+        { sessionId: SessionId(id), maxMessages: 100, needProjections: true },
         new AbortController().signal,
       );
       expect(opening).toBeDefined();
@@ -656,21 +649,9 @@ describe("HistoryWindow cold stale-projection prevention", () => {
         asOfSeq: lastSeq,
         values: { tokenUsage: { total: 99 } },
       });
-      expect(restoredRange).toEqual({ first: checkpointFloor, last: lastSeq });
+      expect(foldedEventCount).toBe(lastSeq + 1);
     } finally {
-      winWithCheckpoint.dispose();
-    }
-
-    // Without checkpoint: declines (returns undefined) instead of returning stale memProjections.
-    const winWithoutCheckpoint = new HistoryWindow(makeCtx(), { indexPath });
-    try {
-      const opening = await winWithoutCheckpoint.open(
-        { sessionId: SessionId(id), maxMessages: 2, needProjections: true },
-        new AbortController().signal,
-      );
-      expect(opening).toBeUndefined();
-    } finally {
-      winWithoutCheckpoint.dispose();
+      winFull.dispose();
     }
     expect(hasOpenFrameIndex(indexPath)).toBe(false);
   });
@@ -920,7 +901,7 @@ describe("fastFollow assistantStream baseline fallback", () => {
     const services: Record<string, unknown> = {
       sessionController: controller,
       sessionPersistence: {},
-      sessionProjections: { snapshot: () => ({ asOfSeq: -1, values: {} }) },
+      sessionProjections: { getProjections: () => ({ asOfSeq: -1, values: {}, meta: {} }) },
       sessions: { get: () => undefined },
     };
     const cleanups: Array<() => void> = [];

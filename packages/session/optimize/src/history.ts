@@ -25,18 +25,14 @@ import {
   resolveControllerStreamsListener,
   unwrapTarget,
 } from "./attached-tail.ts";
-import type { Session, SessionId } from "@deepseek-ai/dsh-session";
+import type { Session } from "@deepseek-ai/dsh-session";
 import {
   deferColdForgePanelFollow,
-  extractFeedbackMutationSessionId,
   fastCoalescedMnemonSettings,
   fastColdCommandsList,
   fastColdGoalsGet,
-  fastColdMessageFeedbackList,
   fastColdMnemonRead,
   fastColdSkillList,
-  FeedbackCache,
-  isFeedbackMutationEndpoint,
   isMutatingMnemonRpc,
   MnemonColdCache,
   type GatewayLike,
@@ -234,7 +230,6 @@ export function apply(ctx: Context, config: Config = {}): void {
   );
 
   // Cold gateway RPC & stream fast paths:
-  // - `messageFeedback/list`: SQLite/LRU cached cold reads + zero-parse empty-log scan + in-flight coalescing.
   // - `dshMnemon/settings`: zero-TTL in-flight coalescing for page-load bursts.
   // - `dshMnemon/read`: bounded LRU + in-flight coalescing for cold session reads.
   // - When `activation === "on-prompt"`: `commands/list`, `goals/get`, and `forgePanel/follow`
@@ -243,7 +238,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     const gateway = branch.get("typertGateway" as never) as GatewayLike | undefined;
     if (gateway === undefined || typeof gateway.invokeRpc !== "function") return;
     const window = new HistoryWindow(branch, resolved);
-    const feedbackCache = new FeedbackCache(resolved.indexPath);
     const mnemonCache = new MnemonColdCache();
     const target = unwrapTarget(gateway);
     const originalInvokeRpc = target.invokeRpc.bind(gateway);
@@ -265,25 +259,7 @@ export function apply(ctx: Context, config: Config = {}): void {
             if (fast !== undefined) return fast;
           }
         }
-        if (endpoint === "messageFeedback/list") {
-          const fast = await fastColdMessageFeedbackList(
-            branch,
-            feedbackCache,
-            payload,
-            signal,
-            peer,
-            originalInvokeRpc,
-          );
-          if (fast !== undefined) return fast;
-        } else if (isFeedbackMutationEndpoint(endpoint)) {
-          const targetSessionId = extractFeedbackMutationSessionId(payload);
-          if (targetSessionId !== undefined) feedbackCache.invalidate(targetSessionId);
-          try {
-            return await originalInvokeRpc(endpoint, payload, signal, peer);
-          } finally {
-            if (targetSessionId !== undefined) feedbackCache.invalidate(targetSessionId);
-          }
-        } else if (endpoint === "dshMnemon/settings") {
+        if (endpoint === "dshMnemon/settings") {
           const coalesced = await fastCoalescedMnemonSettings(
             mnemonCache,
             payload,
@@ -362,25 +338,13 @@ export function apply(ctx: Context, config: Config = {}): void {
             );
           })();
     const offCreated = branch.on("session/created", (created: Session) => {
-      feedbackCache.invalidate(created.id);
       mnemonCache.invalidateSession(created.id);
     });
-    const offFeedbackCommitted = branch.on(
-      "feedback/committed" as never,
-      (inspection: { readonly meta?: { readonly id?: SessionId } }) => {
-        const committedId = inspection?.meta?.id;
-        if (typeof committedId === "string" && committedId.length > 0) {
-          feedbackCache.invalidate(committedId);
-        }
-      },
-    );
     branch.effect(
       () => () => {
         offCreated();
-        offFeedbackCommitted();
         restoreRpc();
         restoreStream();
-        feedbackCache.dispose();
         mnemonCache.dispose();
         window.dispose();
       },

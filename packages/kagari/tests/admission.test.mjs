@@ -471,19 +471,46 @@ test("releasing a held job demands a justification", async () => {
   );
 });
 
-test("evicts sawHeldAgent entry when an agent is disposed", async () => {
+test("gates job_bypass via restrict({ deny }) and evicts sawHeldAgent entry when an agent is disposed", async () => {
   const h = harness();
-  const when = h.toolOptions.get("job_bypass")?.when;
-  assert.equal(typeof when, "function");
-  assert.equal(when({ agent }), false);
+  assert.equal(h.toolOptions.get("job_bypass"), undefined);
 
-  await h.handlers.get("tools/pre-execute")(execution("find / -name x"), async () => ({
-    kind: "allow",
-  }));
-  assert.equal(when({ agent }), true);
+  function makeScopedAgent(id) {
+    const denied = new Set();
+    return {
+      agent: {
+        id,
+        session: { header: { id } },
+        ctx: {
+          tools: {
+            restrict({ deny = [] }) {
+              for (const name of deny) denied.add(name);
+              return () => {
+                for (const name of deny) denied.delete(name);
+              };
+            },
+          },
+        },
+      },
+      denied,
+    };
+  }
 
-  h.handlers.get("agent/disposed")({ agent });
-  assert.equal(when({ agent }), false);
+  const first = makeScopedAgent(agent.id);
+  h.handlers.get("agent/created")({ agent: first.agent });
+  assert.equal(first.denied.has("job_bypass"), true);
+
+  await h.handlers.get("tools/pre-execute")(
+    { ...execution("find / -name x"), agent: first.agent },
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(first.denied.has("job_bypass"), false);
+
+  h.handlers.get("agent/disposed")({ agent: first.agent });
+  // Recreating an agent with the same id starts restricted again because sawHeldAgent was evicted.
+  const recreated = makeScopedAgent(agent.id);
+  h.handlers.get("agent/created")({ agent: recreated.agent });
+  assert.equal(recreated.denied.has("job_bypass"), true);
 });
 
 test("held job_bypass preserves workdir and dispatches remote host via shelloutHosts instead of running locally", async () => {
@@ -654,38 +681,61 @@ test("recursive-rm exempts safe disposable temp/build dirs while still holding s
 
 test("job_bypass mirrors parent L0 sawHeldAgent visibility onto sidecar:inspector for KV-Cache parity", async () => {
   const h = harness();
-  const bypassWhen = h.toolOptions.get("job_bypass").when;
-  const inspector = {
+  function makeScopedAgent(id, header = { id }) {
+    const denied = new Set();
+    return {
+      agent: {
+        id,
+        session: { header },
+        ctx: {
+          tools: {
+            restrict({ deny = [] }) {
+              for (const name of deny) denied.add(name);
+              return () => {
+                for (const name of deny) denied.delete(name);
+              };
+            },
+          },
+        },
+      },
+      denied,
+    };
+  }
+
+  const parentRec = makeScopedAgent(agent.id, { id: "session-1" });
+  const inspectorRec = makeScopedAgent("inspector-bypass-1", {
     id: "inspector-bypass-1",
-    session: {
-      header: { id: "inspector-bypass-1", parentSession: agent.id, origin: "subagent" },
-    },
-  };
-  const normalChild = {
+    parentSession: agent.id,
+    origin: "subagent",
+  });
+  const normalChildRec = makeScopedAgent("worker-bypass-1", {
     id: "worker-bypass-1",
-    session: {
-      header: { id: "worker-bypass-1", parentSession: agent.id, origin: "subagent" },
-    },
-  };
+    parentSession: agent.id,
+    origin: "subagent",
+  });
 
   markReviewChild("inspector-bypass-1", "complete");
   try {
-    // Before parent L0 has any held job, neither parent nor inspector sees job_bypass.
-    assert.equal(bypassWhen({ agent }), false);
-    assert.equal(bypassWhen({ agent: inspector }), false);
+    // Before parent L0 has any held job, parent, inspector, and worker all deny job_bypass.
+    h.handlers.get("agent/created")({ agent: parentRec.agent });
+    h.handlers.get("agent/created")({ agent: inspectorRec.agent });
+    h.handlers.get("agent/created")({ agent: normalChildRec.agent });
+    assert.equal(parentRec.denied.has("job_bypass"), true);
+    assert.equal(inspectorRec.denied.has("job_bypass"), true);
+    assert.equal(normalChildRec.denied.has("job_bypass"), true);
 
     // Trigger one held command on parent L0.
     const decision = await h.handlers.get("tools/pre-execute")(
-      execution("rm -rf important-data"),
+      { ...execution("rm -rf important-data"), agent: parentRec.agent },
       async () => ({ kind: "allow" }),
     );
     assert.equal(decision.kind, "held");
 
     // Now parent L0 AND its forked sidecar:inspector both expose job_bypass (identical tool schema),
     // while regular L2 children still hide it.
-    assert.equal(bypassWhen({ agent }), true);
-    assert.equal(bypassWhen({ agent: inspector }), true);
-    assert.equal(bypassWhen({ agent: normalChild }), false);
+    assert.equal(parentRec.denied.has("job_bypass"), false);
+    assert.equal(inspectorRec.denied.has("job_bypass"), false);
+    assert.equal(normalChildRec.denied.has("job_bypass"), true);
   } finally {
     clearReviewChild("inspector-bypass-1");
   }

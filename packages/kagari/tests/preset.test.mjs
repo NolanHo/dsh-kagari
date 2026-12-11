@@ -119,7 +119,6 @@ test("bundle config overlays deployment routes, roles, persona note, and interpr
       },
     },
     bash: { interpreters: { python: "/opt/venv/bin/python" } },
-    officeSkills: { assets: "/opt/dsh/office/assets" },
   });
   for (const def of [base, ptc]) {
     const persona = def.plugins.find((row) => row.id === "persona");
@@ -134,8 +133,6 @@ test("bundle config overlays deployment routes, roles, persona note, and interpr
     assert.equal(spawn.config.roles.roundtable, undefined);
     const bash = def.plugins.find((row) => row.id === "kagari-bash");
     assert.equal(bash.config.interpreters.python, "/opt/venv/bin/python");
-    const office = def.plugins.find((row) => row.id === "office-skills");
-    assert.equal(office.config.assets, "/opt/dsh/office/assets");
   }
 });
 
@@ -391,20 +388,17 @@ test("an absolute rolesRoot wins over KAGARI_ROLES_ROOT", () => {
   }
 });
 
-test("mounts the goal-aware compaction engine", () => {
+test("mounts the native compaction-basic engine inside the compaction group", () => {
   const preset = loadPreset();
   const compaction = preset.plugins.find((row) => row.id === "compaction");
   assert.ok(compaction);
-  const backend = compaction.config.find((row) => row.id === "dsh-better-compact-engine");
-  assert.ok(backend, "the compaction group mounts dsh-better-compact/engine");
-  assert.equal(backend.name, "dsh-better-compact/engine");
-  // The engine reads its configuration from the host companion row, so the
-  // threshold policy lives in the profile patch, not here. Asserting it from
-  // this repo would only ever test a copy.
+  const backend = compaction.config.find((row) => row.id === "compaction-basic");
+  assert.ok(backend, "the compaction group mounts @deepseek-ai/dsh-compaction-basic");
+  assert.equal(backend.name, "@deepseek-ai/dsh-compaction-basic");
   assert.equal(
-    compaction.config.some((row) => row.id === "compaction-basic"),
+    compaction.config.some((row) => row.id === "dsh-better-compact-engine"),
     false,
-    "the native backend must not also be mounted",
+    "retired dsh-better-compact-engine must not be mounted",
   );
 });
 
@@ -493,17 +487,17 @@ test("the PTC variant is the same preset with the executor swapped", async () =>
   const ids = (rows) => rows.map((row) => row.id);
   // The nearest scoped executor wins, so naming PTC here is enough; a disabled
   // native row would be noise in a list that never had one.
-  const ptcRow = variant.plugins.find((row) => row.id === "tool-executor-ptc");
-  assert.equal(ptcRow.name, "@deepseek-ai/dsh-tool-executor-ptc");
+  const ptcRow = variant.plugins.find((row) => row.id === "tool-registry-ptc");
+  assert.equal(ptcRow.name, "@deepseek-ai/dsh-tool-registry-ptc");
   assert.equal(ptcRow.disabled, undefined);
 
-  // Everything else is shared, not duplicated: the variant adds exactly the two
-  // executor rows and keeps the base order for the rest.
+  // Everything else is shared, not duplicated: the variant adds only the PTC
+  // root registry row and keeps the base order for the rest.
   const added = ids(variant.plugins).filter((id) => !ids(base.plugins).includes(id));
-  assert.deepEqual(added, ["tool-executor-ptc"]);
+  assert.deepEqual(added, ["tool-registry-ptc"]);
   const shared = ids(base.plugins);
   for (const id of shared) assert.ok(ids(variant.plugins).includes(id), `${id} survives`);
-  assert.ok(!ids(base.plugins).includes("tool-executor-ptc"), "the base preset stays native");
+  assert.ok(!ids(base.plugins).includes("tool-registry-ptc"), "the base preset stays native");
 });
 
 test("applyDeploymentConfig recurses into cordis:group rows, forwards all configurable plugins, and survives PTC variant merging", async () => {

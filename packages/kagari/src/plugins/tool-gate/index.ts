@@ -10,7 +10,6 @@
  */
 
 import type { AgentLike, Disposer, KagariContext, ToolExecLike } from "../../types/dsh.ts";
-import { isMnemonManagedAgent } from "../lib/mnemon.ts";
 import { onAgentTierMarked } from "../lib/tier.ts";
 import { createToolSearchDefinition } from "./tool-search.ts";
 import {
@@ -19,10 +18,9 @@ import {
   extractAgent,
   type KagariToolGateService,
   type ToolGateConfig,
-  type ToolWhenPredicate,
 } from "./visibility.ts";
 
-export type { KagariToolGateService, ToolGateConfig, ToolWhenPredicate };
+export type { KagariToolGateService, ToolGateConfig };
 
 export const name = "kagari-tool-gate";
 
@@ -134,8 +132,5 @@ export function apply(ctx: KagariContext, config: ToolGateConfig = {}): void {
 
   const toolSearchDef = createToolSearchDefinition(visibility);
 
-  ctx.tools?.register(toolSearchDef, {
-    when: ({ agent }: { readonly agent?: AgentLike }) =>
-      agent === undefined || !isMnemonManagedAgent(agent),
-  });
+  ctx.tools?.register(toolSearchDef);
 }

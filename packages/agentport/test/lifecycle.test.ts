@@ -2,7 +2,23 @@ import { Context } from "@deepseek-ai/cordis";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import type { ContentBlock } from "@deepseek-ai/dsh-llm";
-import { Session, SessionId } from "@deepseek-ai/dsh-session";
+import {
+  buildSessionHeader,
+  checkSessionLog,
+  SessionId,
+  SessionLogOffset,
+  type SessionHeader,
+} from "@deepseek-ai/dsh-session";
+import {
+  ArraySessionData,
+  SessionDataService,
+  type ReadonlySessionData,
+  type SessionData,
+  type SessionDataCreateOptions,
+  type SessionDataReadOptions,
+  type SessionDataWriteOptions,
+} from "@deepseek-ai/dsh-session-data";
+import { Session } from "@deepseek-ai/dsh-session-store";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,54 +148,55 @@ async function harness(
   const parentSession = new FakeParentSession();
   const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
   const sessions = new Map<string, Session>();
-  // One handle per created child, in creation order, for per-child flush delays.
+  const flushDelays = new Map<string, number>();
+  // One delay slot per created child, in creation order, for per-child flush delays.
   let handles = 0;
   const ctx = new Context();
+  class MemorySessionData extends SessionDataService {
+    protected override async createData(
+      header: SessionHeader,
+      createOptions: SessionDataCreateOptions,
+    ): Promise<SessionData> {
+      const delayMs = createOptions.seed === undefined ? (flushDelayList?.[handles++] ?? 0) : 0;
+      flushDelays.set(String(header.id), delayMs);
+      const log = checkSessionLog(
+        header.id,
+        header,
+        createOptions.seed,
+        createOptions.inheritedEventCount,
+        "snapshot",
+      );
+      return new ArraySessionData(log, this);
+    }
+    override open(id: SessionId, openOptions: SessionDataWriteOptions): Promise<SessionData>;
+    override open(id: SessionId, openOptions: SessionDataReadOptions): Promise<ReadonlySessionData>;
+    override async open(id: SessionId): Promise<ReadonlySessionData> {
+      const session = sessions.get(String(id));
+      const header = session?.header ?? buildSessionHeader(id, { cwd: "/tmp" });
+      const log = checkSessionLog(
+        id,
+        header,
+        session?.snapshotEvents() ?? [],
+        session?.inheritedEventCount ?? SessionLogOffset(0),
+        "snapshot",
+      );
+      return new ArraySessionData(log, this);
+    }
+  }
+  const flushDelayList = options?.flushDelayMs;
+  new MemorySessionData(ctx);
   ctx.provide("sessions", {
-    prepare: (id: SessionId) => {
-      const existing = sessions.get(String(id));
-      if (existing !== undefined) return existing;
-      const created = Session.create(id);
-      sessions.set(String(id), created);
+    prepare: (data: SessionData, constructOptions: { readonly mode: "create" | "restore" }) => {
+      const created = Session.fromData(data, constructOptions);
+      sessions.set(String(data.header.id), created);
       return created;
     },
     enter: () => () => undefined,
     announce: () => undefined,
-  });
-  ctx.provide("sessionPersistence", {
-    async create(header: Session["header"]) {
-      const delayMs = options?.flushDelayMs?.[handles++] ?? 0;
-      return {
-        header,
-        inheritedEventCount: 0,
-        async close() {},
-        async flush() {
-          if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-        },
-      };
-    },
-    async open(id: SessionId) {
-      const session = sessions.get(String(id));
-      const header = session?.header ?? {
-        createdAt: Date.now(),
-        cwd: "/tmp",
-        version: 4 as const,
-        id,
-        isSeeded: false,
-      };
-      return {
-        header,
-        inheritedEventCount: 0,
-        async read() {
-          return {
-            events: session?.snapshotEvents() ?? [],
-            header,
-            inheritedEventCount: 0,
-          };
-        },
-        async close() {},
-        async flush() {},
-      };
+    async flush(session: Session) {
+      const delayMs = flushDelays.get(String(session.id)) ?? 0;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return true;
     },
   });
   ctx.provide("agents", { register: () => () => undefined });

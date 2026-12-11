@@ -17,7 +17,7 @@ export interface SessionLike {
   readonly id: string;
   readonly header?: {
     readonly cwd?: string;
-    readonly origin?: "subagent";
+    readonly origin?: "subagent" | "side" | "rewind";
   };
 }
 
@@ -71,9 +71,9 @@ export function sessionLabel(session: SessionLike): string {
   return session.id.length > 8 ? `${session.id.slice(0, 8)}…` : session.id;
 }
 
-/** Whether the Session is a subagent child. */
+/** Whether the Session is a subagent or sidechat child. */
 export function isChild(session: SessionLike): boolean {
-  return session.header?.origin === "subagent";
+  return session.header?.origin === "subagent" || session.header?.origin === "side";
 }
 
 /** One failure reason's human sentence. */

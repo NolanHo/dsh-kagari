@@ -44,21 +44,21 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "dsh-mnemon": "0.5.62"
+    "dsh-mnemon": "0.5.65"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/cordis": "4.2.0-alpha.4",
     "@types/node": "^22.10.0",
     "tsdown": "^0.22.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1"
+    "@deepseek-ai/cordis": "^4.1.0 || ^4.2.0-alpha.4"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.2.3",
-    "node": ">=20"
+    "dsh": ">=0.3.0-alpha.1 <0.3.1",
+    "node": "^24.22.3 || >=26.13.1"
   },
   "dsh": {
     "bundle": {

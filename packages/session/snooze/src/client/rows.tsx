@@ -8,7 +8,7 @@
  * module-level dictionary, so a locale switch shows on the next render.
  */
 import type { ReactNode } from "react";
-import { MenuItemButton } from "@deepseek-ai/dsh-client-ui-primitives";
+import { MenuItemButton } from "@deepseek-ai/dsh-client-ui-primitives/client";
 import { cancelApplies, cancelLabel, customLabel, presetLabel } from "./menu.ts";
 import type { SnoozeState } from "./store.ts";
 import type { SessionListStateLike } from "./services.ts";

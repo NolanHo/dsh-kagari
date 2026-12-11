@@ -1,5 +1,6 @@
 import type { Agent } from "@deepseek-ai/dsh-agent";
-import { SessionId, type SessionEvent } from "@deepseek-ai/dsh-session";
+import { SessionId, type Session } from "@deepseek-ai/dsh-session";
+import type {} from "@deepseek-ai/dsh-session-data";
 import { BridgeAgent } from "./bridge-agent.ts";
 import { computeTerminalFact, type AgentPortServiceHost, type LiveChild } from "./service-types.ts";
 import type { AgentPortChildRecord, ProviderRuntimeOptions } from "./types.ts";
@@ -20,7 +21,7 @@ export async function releaseLiveChild(
   // Persist the closing turn before the process goes away; the idle handler
   // and this release may race, and a released child must keep its terminal.
   await host.refreshTerminal(child).catch(() => undefined);
-  await child.stored?.flush().catch(() => undefined);
+  await host.ctx.sessions.flush?.(child.agent.session).catch(() => undefined);
   if (host.children.get(childId) !== child) return false;
   if (!child.published || host.pendingSends.has(childId)) return false;
   if (child.agent.status !== "idle" || child.agent.inbox.hasPending) return false;
@@ -33,7 +34,7 @@ export async function releaseLiveChild(
     });
     await Promise.resolve(child.detachAgent()).catch(() => undefined);
     child.detachSession();
-    await child.stored?.close().catch(() => undefined);
+    await child.data?.close().catch(() => undefined);
   })();
   host.releasing.set(childId, releasing);
   try {
@@ -73,15 +74,15 @@ export async function restoreLiveChild(
   try {
     const admitted = await host.admit(record.adapter);
     reservation = admitted;
-    const stored = await host.ctx.sessionPersistence.open(SessionId(childId), "write");
-    const read = await stored.read(0);
-    const events: SessionEvent[] = [...read.events];
-    const session = host.ctx.sessions.prepare(SessionId(childId), {
-      eventState: read.eventState,
-      seed: events,
-      meta: stored.header,
-      inheritedEventCount: stored.inheritedEventCount,
-    });
+    const data = await host.ctx.sessionData.open(SessionId(childId), { mode: "write" });
+    let session: Session;
+    try {
+      session = host.ctx.sessions.prepare(data, { mode: "restore" });
+      await data.flush();
+    } catch (error: unknown) {
+      await data.close().catch(() => undefined);
+      throw error;
+    }
     const baseRuntime = host.runtimeFor(record.adapter, record.harness);
     const runtime: ProviderRuntimeOptions = {
       ...baseRuntime,
@@ -92,12 +93,12 @@ export async function restoreLiveChild(
     const remote = await adapter
       .resume(runtime, record.remoteId, record.cwd)
       .catch(async (error: unknown) => {
-        await stored.close().catch(() => undefined);
+        await data.close().catch(() => undefined);
         throw error;
       });
     if (host.isDisposed()) {
       await adapter.dispose(remote).catch(() => undefined);
-      await stored.close().catch(() => undefined);
+      await data.close().catch(() => undefined);
       throw new Error("agentport: service is disposed");
     }
     const agent = new BridgeAgent(host.ctx, session, adapter, remote, runtime, host.turnWatchdogMs);
@@ -108,7 +109,7 @@ export async function restoreLiveChild(
       detachAgent = host.ctx.agents.register(agent);
     } catch (error) {
       await agent.dispose().catch(() => undefined);
-      await stored.close().catch(() => undefined);
+      await data.close().catch(() => undefined);
       detachSession();
       throw error;
     }
@@ -122,7 +123,7 @@ export async function restoreLiveChild(
       record: restoredRecord,
       detachAgent,
       detachSession,
-      stored,
+      data,
       ready: Promise.resolve(),
       published: true,
       lastActivityAt: Date.now(),
@@ -236,7 +237,7 @@ export async function disposeLiveChild(
     } finally {
       await Promise.resolve(child.detachAgent()).catch(() => undefined);
       child.detachSession();
-      await child.stored?.close().catch(() => undefined);
+      await child.data?.close().catch(() => undefined);
     }
     if (registryError !== undefined) throw registryError;
   })();
@@ -272,7 +273,7 @@ export async function disposeAllLiveChildren(host: AgentPortServiceHost): Promis
     await child.agent.dispose().catch(() => undefined);
     await Promise.resolve(child.detachAgent()).catch(() => undefined);
     child.detachSession();
-    await child.stored?.close().catch(() => undefined);
+    await child.data?.close().catch(() => undefined);
   }
   if (host.releasing.size > 0) {
     await Promise.allSettled(host.releasing.values());

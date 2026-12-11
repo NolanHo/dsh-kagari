@@ -26,7 +26,10 @@ import SessionPersistence, {
   type SessionPersistenceStatOptions,
 } from "@deepseek-ai/dsh-session-persistence";
 import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
-import type { JsonlCompression } from "@deepseek-ai/dsh-session-persistence-jsonl";
+import type {
+  JsonlCompression,
+  JsonlSessionPersistence,
+} from "@deepseek-ai/dsh-session-persistence-jsonl";
 import {
   SKIPPED_ARTIFACT_SIZE,
   catalogRows,
@@ -71,7 +74,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
 
   /** Plain properties: readable through the cordis proxy, unlike `#` fields. */
   readonly listSettings: { indexPath: string; corpusRoot: string };
-  readonly innerReady: Promise<SessionPersistence>;
+  readonly innerReady: Promise<JsonlSessionPersistence>;
   /** Unmaterialized `create()` snapshots tracked until flushed/appended/closed or seen on disk. */
   readonly pendingCreates = new Map<string, Row>();
 
@@ -94,7 +97,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       ...(config.listConcurrency === undefined ? {} : { listConcurrency: config.listConcurrency }),
     });
     this.innerReady = fiber.await().then(() => {
-      const inner = isolated.get("sessionPersistence");
+      const inner = isolated.get("sessionPersistence") as JsonlSessionPersistence | undefined;
       if (inner === undefined)
         throw new Error("session-optimize: upstream JSONL backend did not register");
       return inner;
@@ -194,6 +197,19 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     options?: SessionPersistenceOpenOptions,
   ): Promise<SessionHandle> {
     return (await this.innerReady).open(id, access, options);
+  }
+
+  /** Delegate legacy JSONL history preparation to the upstream JSONL backend. */
+  async prepare(
+    id: SessionId,
+    signal?: AbortSignal,
+  ): ReturnType<JsonlSessionPersistence["prepare"]> {
+    return (await this.innerReady).prepare(id, signal);
+  }
+
+  /** Delegate stored JSONL presence checks to the upstream JSONL backend. */
+  async hasStoredJsonl(id: SessionId): Promise<boolean> {
+    return (await this.innerReady).hasStoredJsonl(id);
   }
 
   /** Flush pending durable work upstream. */

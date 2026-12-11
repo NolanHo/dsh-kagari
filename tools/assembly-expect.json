@@ -5,7 +5,6 @@
   },
   "packages/kagari/cordis.patch.yml": {
     "disabled": [
-      "compaction-basic",
       "goal",
       "goal-round-driver",
       "command-goal",
@@ -13,14 +12,7 @@
       "ui-goal",
       "ui-user-questions"
     ],
-    "insert": [
-      "kagari",
-      "kagari-compaction",
-      "dsh-better-compact",
-      "dsh-better-goal",
-      "dsh-better-ptc",
-      "dsh-better-ask-user"
-    ]
+    "insert": ["kagari", "dsh-better-goal", "dsh-better-ptc", "dsh-better-ask-user"]
   },
   "packages/kagari/patches/workspace.cordis.patch.yml": {
     "disabled": [],
@@ -39,13 +31,7 @@
   },
   "packages/kagari/patches/community.cordis.patch.yml": {
     "disabled": [],
-    "insert": [
-      "cost-meter",
-      "dsh-context",
-      "dsh-rewind-plugin",
-      "better-sidebar",
-      "ui-neartoken-provider"
-    ]
+    "insert": ["cost-meter", "dsh-context", "dsh-rewind-plugin", "ui-neartoken-provider"]
   },
   "packages/kagari/presets/kagari/agent.cordis.yml": {
     "rows": [
@@ -62,7 +48,6 @@
       "kagari-jobs",
       "skill-filesystem",
       "kagari-skills",
-      "office-skills",
       "tool-skill",
       "kagari-goal-prompt",
       "kagari-goal-review",
