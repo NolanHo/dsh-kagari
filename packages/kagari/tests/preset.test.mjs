@@ -388,17 +388,20 @@ test("an absolute rolesRoot wins over KAGARI_ROLES_ROOT", () => {
   }
 });
 
-test("mounts the native compaction-basic engine inside the compaction group", () => {
+test("mounts the goal-aware compaction engine", () => {
   const preset = loadPreset();
   const compaction = preset.plugins.find((row) => row.id === "compaction");
   assert.ok(compaction);
-  const backend = compaction.config.find((row) => row.id === "compaction-basic");
-  assert.ok(backend, "the compaction group mounts @deepseek-ai/dsh-compaction-basic");
-  assert.equal(backend.name, "@deepseek-ai/dsh-compaction-basic");
+  const backend = compaction.config.find((row) => row.id === "dsh-better-compact-engine");
+  assert.ok(backend, "the compaction group mounts dsh-better-compact/engine");
+  assert.equal(backend.name, "dsh-better-compact/engine");
+  // The engine reads its configuration from the host companion row, so the
+  // threshold policy lives in the profile patch, not here. Asserting it from
+  // this repo would only ever test a copy.
   assert.equal(
-    compaction.config.some((row) => row.id === "dsh-better-compact-engine"),
+    compaction.config.some((row) => row.id === "compaction-basic"),
     false,
-    "retired dsh-better-compact-engine must not be mounted",
+    "the native backend must not also be mounted",
   );
 });
 
