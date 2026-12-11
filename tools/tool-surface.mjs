@@ -26,6 +26,9 @@ import { apply as applyWebSearch } from "../packages/web/search/lib/tool.js";
 import { apply as applySkillIndex } from "../packages/kagari/lib/plugins/skill-index/index.js";
 import { apply as applyToolGate } from "../packages/kagari/lib/plugins/tool-gate/index.js";
 import { apply as applyCodeStructure } from "../packages/tools/code-structure/lib/index.js";
+import { apply as applyKanonMemory } from "../packages/memory/lib/index.js";
+import { apply as applySessionRecall } from "../packages/session/recall/lib/index.js";
+import { registerShellTool } from "../packages/shellout/host/lib/dsh/tool.js";
 
 /**
  * Every preset plugin that registers a model-facing tool, with the config it
@@ -45,6 +48,13 @@ const PLUGINS = [
   { plugin: "kagari-skill-index", apply: applySkillIndex, config: undefined },
   { plugin: "kagari-tool-gate", apply: applyToolGate, config: undefined },
   { plugin: "kagari-code-structure", apply: applyCodeStructure, config: undefined },
+  { plugin: "dsh-kagari-memory", apply: applyKanonMemory, config: {} },
+  { plugin: "dsh-session-recall", apply: applySessionRecall, config: undefined },
+  {
+    plugin: "dsh-shellout",
+    apply: (ctx) => registerShellTool(ctx, {}),
+    config: undefined,
+  },
 ];
 
 /** Preset plugin ids that register a tool, exported for the composition check. */
@@ -60,7 +70,7 @@ export const TOOL_PLUGINS = PLUGINS.map(({ plugin }) => plugin);
  */
 function makeContext(collect) {
   const noop = () => () => {};
-  return {
+  const ctx = {
     get: () => undefined,
     set: () => undefined,
     provide: () => undefined,
@@ -69,6 +79,12 @@ function makeContext(collect) {
     effect: (run) => {
       const dispose = run();
       return typeof dispose === "function" ? dispose : () => {};
+    },
+    inject: (deps, run) => {
+      if (Array.isArray(deps) && deps.every((dep) => ctx[dep] !== undefined)) {
+        return run(ctx);
+      }
+      return () => {};
     },
     plugin: async () => undefined,
     logger: { info: noop(), warn: noop(), error: noop(), debug: noop() },
@@ -121,6 +137,7 @@ function makeContext(collect) {
     },
     kagariAdmission: { judge: () => undefined, rules: [] },
   };
+  return ctx;
 }
 
 /**

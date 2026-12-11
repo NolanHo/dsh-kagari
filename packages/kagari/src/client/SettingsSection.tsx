@@ -7,8 +7,18 @@
  */
 
 import { useEffect, useRef } from "react";
-import { Button, Input, Switch, Tag } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Input,
+  SegmentedControl,
+  Switch,
+  Tag,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
+  AskBehaviorFieldView,
+  AskTimeoutBehavior,
+  AskUserFieldKey,
+  FieldValidationError,
   KagariFieldKey,
   KagariFieldView,
   KagariSettingsState,
@@ -22,6 +32,12 @@ export interface KagariSettingsSectionProps {
   readonly setBoolean: (key: KagariFieldKey, value: boolean) => void;
   readonly setText: (key: KagariFieldKey, text: string) => void;
   readonly resetField: (key: KagariFieldKey) => void;
+  readonly setAskTimeoutText?: (text: string) => void;
+  readonly setAskBehavior?: (
+    key: "timeoutBehavior" | "goalTimeoutBehavior",
+    value: AskTimeoutBehavior,
+  ) => void;
+  readonly resetAskField?: (key: AskUserFieldKey) => void;
   readonly save: () => Promise<boolean>;
   readonly discard: () => void;
 }
@@ -69,9 +85,14 @@ function ToggleRow(props: ToggleRowProps) {
   );
 }
 
+interface TextFieldLike {
+  readonly text: string;
+  readonly overridden: boolean;
+}
+
 interface TextRowProps {
   readonly id: string;
-  readonly field: KagariFieldView;
+  readonly field: TextFieldLike;
   readonly label: string;
   readonly hint: string;
   readonly placeholder?: string;
@@ -129,9 +150,59 @@ function TextRow(props: TextRowProps) {
   );
 }
 
-function fieldErrorText(field: KagariFieldView, t: TranslateFn): string | null {
-  if (field.error === null) return null;
-  return t(field.error);
+interface BehaviorRowProps {
+  readonly id: string;
+  readonly field: AskBehaviorFieldView;
+  readonly label: string;
+  readonly hint: string;
+  readonly nativeLabel: string;
+  readonly defaultLabel: string;
+  readonly overriddenLabel: string;
+  readonly resetLabel: string;
+  readonly disabled: boolean;
+  readonly onChange: (value: AskTimeoutBehavior) => void;
+  readonly onReset: () => void;
+}
+
+function BehaviorRow(props: BehaviorRowProps) {
+  return (
+    <div className="kagari-settings-row">
+      <div className="kagari-settings-row-head">
+        <span className="kagari-settings-label">{props.label}</span>
+        {props.field.overridden ? (
+          <span className="kagari-settings-badges">
+            <Tag tone="neutral">{props.overriddenLabel}</Tag>
+            <button
+              type="button"
+              className="kagari-settings-reset-link"
+              disabled={props.disabled}
+              onClick={props.onReset}
+            >
+              {props.resetLabel}
+            </button>
+          </span>
+        ) : null}
+      </div>
+      <SegmentedControl<AskTimeoutBehavior>
+        id={props.id}
+        className="kagari-settings-segmented"
+        label={props.label}
+        value={props.field.value}
+        disabled={props.disabled}
+        options={[
+          { value: "native", label: props.nativeLabel },
+          { value: "default", label: props.defaultLabel },
+        ]}
+        onChange={props.onChange}
+      />
+      <p className="kagari-settings-hint">{props.hint}</p>
+    </div>
+  );
+}
+
+function fieldErrorText(error: FieldValidationError, t: TranslateFn): string | null {
+  if (error === null) return null;
+  return t(error);
 }
 
 export function KagariSettingsSection(props: KagariSettingsSectionProps) {
@@ -142,7 +213,8 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
   useEffect(() => () => discardRef.current(), []);
 
   const disabled = !state.writable || state.saving;
-  const canSave = state.dirty && !state.invalid && !disabled;
+  const askDisabled = state.askUser === null || !state.askUser.writable || state.saving;
+  const canSave = state.canSave;
   const overriddenLabel = t("overridden");
   const resetLabel = t("resetField");
 
@@ -151,10 +223,13 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
       ? t("saved")
       : state.feedback === "conflict"
         ? t("saveConflict")
-        : state.feedback === "failed"
-          ? t("saveFailed")
-          : null;
-  const feedbackIsError = state.feedback === "conflict" || state.feedback === "failed";
+        : state.feedback === "saveError"
+          ? (state.feedbackDetail ?? t("saveError"))
+          : state.feedback === "failed"
+            ? t("saveFailed")
+            : null;
+  const feedbackIsError =
+    state.feedback === "conflict" || state.feedback === "saveError" || state.feedback === "failed";
 
   return (
     <section className="kagari-settings" data-kagari-settings-section="true">
@@ -205,7 +280,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("maxDepthLabel")}
                 hint={t("maxDepthHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.maxDepth, t)}
+                errorText={fieldErrorText(state.fields.maxDepth.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -242,7 +317,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("defaultProviderLabel")}
                 hint={t("defaultProviderHint")}
                 placeholder={t("defaultProviderPlaceholder")}
-                errorText={fieldErrorText(state.fields.defaultProvider, t)}
+                errorText={fieldErrorText(state.fields.defaultProvider.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -259,7 +334,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("defaultModelLabel")}
                 hint={t("defaultModelHint")}
                 placeholder={t("defaultModelPlaceholder")}
-                errorText={fieldErrorText(state.fields.defaultModel, t)}
+                errorText={fieldErrorText(state.fields.defaultModel.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -281,7 +356,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("defaultReasoningEffortLabel")}
                 hint={t("defaultReasoningEffortHint")}
                 placeholder={t("defaultReasoningEffortPlaceholder")}
-                errorText={fieldErrorText(state.fields.defaultReasoningEffort, t)}
+                errorText={fieldErrorText(state.fields.defaultReasoningEffort.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -332,7 +407,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("turnGuardGraceMsLabel")}
                 hint={t("turnGuardGraceMsHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.turnGuardGraceMs, t)}
+                errorText={fieldErrorText(state.fields.turnGuardGraceMs.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -349,7 +424,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("thrashEscalationRoleLabel")}
                 hint={t("thrashEscalationRoleHint")}
                 placeholder={t("thrashEscalationRolePlaceholder")}
-                errorText={fieldErrorText(state.fields.thrashEscalationRole, t)}
+                errorText={fieldErrorText(state.fields.thrashEscalationRole.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -366,7 +441,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("thrashEscalationModelLabel")}
                 hint={t("thrashEscalationModelHint")}
                 placeholder={t("thrashEscalationModelPlaceholder")}
-                errorText={fieldErrorText(state.fields.thrashEscalationModel, t)}
+                errorText={fieldErrorText(state.fields.thrashEscalationModel.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -389,7 +464,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("webSearchMaxResultsLabel")}
                 hint={t("webSearchMaxResultsHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.webSearchMaxResults, t)}
+                errorText={fieldErrorText(state.fields.webSearchMaxResults.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -406,7 +481,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("webSearchTimeoutMsLabel")}
                 hint={t("webSearchTimeoutMsHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.webSearchTimeoutMs, t)}
+                errorText={fieldErrorText(state.fields.webSearchTimeoutMs.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -429,7 +504,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("microCompactKeepRecentStepsLabel")}
                 hint={t("microCompactKeepRecentStepsHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.microCompactKeepRecentSteps, t)}
+                errorText={fieldErrorText(state.fields.microCompactKeepRecentSteps.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -446,7 +521,7 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
                 label={t("microCompactIdleMsLabel")}
                 hint={t("microCompactIdleMsHint")}
                 numeric
-                errorText={fieldErrorText(state.fields.microCompactIdleMs, t)}
+                errorText={fieldErrorText(state.fields.microCompactIdleMs.error, t)}
                 overriddenLabel={overriddenLabel}
                 resetLabel={resetLabel}
                 disabled={disabled}
@@ -459,6 +534,64 @@ export function KagariSettingsSection(props: KagariSettingsSectionProps) {
               />
             </div>
           </div>
+
+          {state.askUser !== null ? (
+            <div className="kagari-settings-group" data-kagari-ask-user-group="true">
+              <h3 className="kagari-settings-group-title">{t("groupAskUser")}</h3>
+              <div className="kagari-settings-card">
+                <TextRow
+                  id="kagari-settings-ask-timeout"
+                  field={state.askUser.questionTimeoutSeconds}
+                  label={t("askTimeoutSecondsLabel")}
+                  hint={t("askTimeoutSecondsHint")}
+                  errorText={fieldErrorText(state.askUser.questionTimeoutSeconds.error, t)}
+                  overriddenLabel={overriddenLabel}
+                  resetLabel={resetLabel}
+                  disabled={askDisabled}
+                  onChange={(text) => {
+                    props.setAskTimeoutText?.(text);
+                  }}
+                  onReset={() => {
+                    props.resetAskField?.("questionTimeoutSeconds");
+                  }}
+                />
+                <BehaviorRow
+                  id="kagari-settings-ask-timeout-behavior"
+                  field={state.askUser.timeoutBehavior}
+                  label={t("askTimeoutBehaviorLabel")}
+                  hint={t("askTimeoutBehaviorHint")}
+                  nativeLabel={t("askBehaviorNative")}
+                  defaultLabel={t("askBehaviorDefault")}
+                  overriddenLabel={overriddenLabel}
+                  resetLabel={resetLabel}
+                  disabled={askDisabled}
+                  onChange={(value) => {
+                    props.setAskBehavior?.("timeoutBehavior", value);
+                  }}
+                  onReset={() => {
+                    props.resetAskField?.("timeoutBehavior");
+                  }}
+                />
+                <BehaviorRow
+                  id="kagari-settings-ask-goal-behavior"
+                  field={state.askUser.goalTimeoutBehavior}
+                  label={t("askGoalTimeoutBehaviorLabel")}
+                  hint={t("askGoalTimeoutBehaviorHint")}
+                  nativeLabel={t("askBehaviorNative")}
+                  defaultLabel={t("askBehaviorDefault")}
+                  overriddenLabel={overriddenLabel}
+                  resetLabel={resetLabel}
+                  disabled={askDisabled}
+                  onChange={(value) => {
+                    props.setAskBehavior?.("goalTimeoutBehavior", value);
+                  }}
+                  onReset={() => {
+                    props.resetAskField?.("goalTimeoutBehavior");
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
 
           <div className="kagari-settings-footer">
             <p

@@ -43,7 +43,7 @@ The body marker and the plugin's `<style>` tag are shared by every install in on
 ```jsonc
 // ~/.dsh/profiles/<profile>/package.json
 "dependencies": {
-  "dsh-chrome-tidy": "link:/root/code/dsh-kagari/packages/web/chrome-tidy"
+  "dsh-chrome-tidy": "link:/path/to/dsh-kagari/packages/web/chrome-tidy"
 },
 "dsh": {
   "profile": {
@@ -57,7 +57,7 @@ Then `pnpm install` in the profile directory and restart `dsh web`; refresh the 
 ## Build and test
 
 ```sh
-cd /root/code/dsh-kagari
+cd /path/to/dsh-kagari
 pnpm install
 pnpm --filter dsh-chrome-tidy test        # jsdom per spec file
 pnpm --filter dsh-chrome-tidy build       # lib/index.js (host row) + lib/client.js (browser half)

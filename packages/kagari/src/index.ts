@@ -1,6 +1,6 @@
 import Schema from "@deepseek-ai/schemastery";
 import type { KagariContext, MaybeAsyncDisposer } from "./types/dsh.ts";
-import { loadPresets, type KagariDeploymentConfig } from "./preset.ts";
+import { loadPresets, type KagariDeploymentConfig, type PresetDefinition } from "./preset.ts";
 import { installTurnTimesRoute } from "./turn-times-route.ts";
 
 /** Bundle row id; also the preset's stable agent-preset id. */
@@ -150,18 +150,21 @@ export async function apply(
     });
   }
 
+  interface ActivePresetEntry {
+    readonly definition: PresetDefinition;
+    readonly unregister: MaybeAsyncDisposer;
+  }
+
   let disposed = false;
-  let activeUnregisters: MaybeAsyncDisposer[] = [];
+  let activeEntries: ActivePresetEntry[] = [];
   let reloadQueue: Promise<void> = Promise.resolve();
 
-  const disposeActive = async (): Promise<void> => {
-    const previous = activeUnregisters;
-    activeUnregisters = [];
+  const disposeEntries = async (entries: readonly ActivePresetEntry[]): Promise<void> => {
     let firstError: unknown;
     let hasError = false;
-    for (const unregister of previous) {
+    for (const entry of entries) {
       try {
-        await unregister();
+        await entry.unregister();
       } catch (error) {
         if (!hasError) {
           firstError = error;
@@ -172,36 +175,105 @@ export async function apply(
     if (hasError) throw firstError;
   };
 
+  const disposeActive = async (): Promise<void> => {
+    const previous = activeEntries;
+    activeEntries = [];
+    await disposeEntries(previous);
+  };
+
   const registerCurrent = async (): Promise<void> => {
     if (disposed) return;
     const definitions = loadPresets(normalizeDeploymentConfig(config));
-    await disposeActive();
     if (disposed) return;
-    const nextUnregisters: MaybeAsyncDisposer[] = [];
+
+    const previousById = new Map<string, ActivePresetEntry>();
+    for (const entry of activeEntries) {
+      previousById.set(entry.definition.id, entry);
+    }
+    const nextEntries: ActivePresetEntry[] = [];
+    const replacedPrevious: ActivePresetEntry[] = [];
+
+    let reloadFailed = false;
+    let reloadError: unknown;
     try {
       for (const definition of definitions) {
-        const unregister = await registry.register(definition);
-        if (disposed) {
-          await unregister();
-          break;
+        if (disposed) break;
+        const previous = previousById.get(definition.id);
+        if (previous !== undefined) {
+          await previous.unregister();
+          previousById.delete(definition.id);
+          replacedPrevious.push(previous);
         }
-        nextUnregisters.push(unregister);
+        if (disposed) break;
+        const unregister = await registry.register(definition);
+        nextEntries.push({ definition, unregister });
+        if (disposed) break;
       }
-      if (disposed) {
-        for (const unregister of nextUnregisters) await unregister();
-      } else {
-        activeUnregisters = nextUnregisters;
+
+      if (!disposed) {
+        for (const [id, obsolete] of previousById.entries()) {
+          if (disposed) break;
+          await obsolete.unregister();
+          previousById.delete(id);
+          replacedPrevious.push(obsolete);
+        }
       }
     } catch (error) {
-      for (const unregister of nextUnregisters) {
+      reloadFailed = true;
+      reloadError = error;
+    }
+
+    if (reloadFailed) {
+      for (const entry of nextEntries) {
         try {
-          await unregister();
+          await entry.unregister();
         } catch {
-          // Best-effort rollback of partially registered definitions.
+          // Best-effort teardown of partially registered definitions.
         }
       }
-      throw error;
+      const restored: ActivePresetEntry[] = [];
+      for (const previous of replacedPrevious) {
+        if (disposed) break;
+        try {
+          const unregister = await registry.register(previous.definition);
+          if (disposed) {
+            try {
+              await unregister();
+            } catch {
+              // Best-effort cleanup on concurrent disposal.
+            }
+            break;
+          }
+          restored.push({ definition: previous.definition, unregister });
+        } catch (rollbackError) {
+          ctx.logger?.warn?.(
+            `kagari: failed to restore preset "${previous.definition.id}" during rollback:`,
+            rollbackError,
+          );
+        }
+      }
+      if (disposed) {
+        const toDispose = [...restored, ...previousById.values()];
+        activeEntries = [];
+        try {
+          await disposeEntries(toDispose);
+        } catch {
+          // Best-effort cleanup on concurrent disposal.
+        }
+      } else {
+        activeEntries = [...previousById.values(), ...restored];
+      }
+      throw reloadError;
     }
+
+    if (disposed) {
+      const toClean = [...nextEntries, ...previousById.values()];
+      activeEntries = [];
+      await disposeEntries(toClean);
+      return;
+    }
+
+    activeEntries = nextEntries;
   };
 
   if (typeof ctx.effect === "function") {

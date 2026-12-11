@@ -106,6 +106,7 @@ export function installSettingsStyles(): ClientDisposer {
       ".kagari-settings-reset-link:hover:not(:disabled){color:var(--dsw-alias-label-primary)}",
       ".kagari-settings-reset-link:disabled{opacity:0.45;cursor:default}",
       ".kagari-settings-input{width:100%}",
+      ".kagari-settings-segmented{max-width:320px}",
       ".kagari-settings-pair-error{margin:0;padding:8px 0 12px;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-error,var(--dsw-alias-state-error-primary))}",
       ".kagari-settings-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:12px;border-top:0.5px solid var(--dsw-alias-border-l2)}",
       ".kagari-settings-status{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary);min-width:0;flex:1}",

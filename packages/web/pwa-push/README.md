@@ -24,10 +24,10 @@
 
 ```sh
 # 1) 在 KAGARI 根构建（lib/ 由 workspace 构建，不随仓库提交）
-cd /root/code/dsh-kagari && pnpm --filter dsh-pwa-push build
+cd /path/to/dsh-kagari && pnpm --filter dsh-pwa-push build
 
 # 2) 挂到 web profile（写入依赖 + bundles 行；重启 dsh 生效）
-dsh plugin --profile web add link:/root/code/dsh-kagari/packages/web/pwa-push
+dsh plugin --profile web add link:/path/to/dsh-kagari/packages/web/pwa-push
 ```
 
 重启后：手机上用 **HTTPS 地址** 打开 DSH → 设置 → General → 「后台通知」→ 开启通知 → 允许权限。
@@ -70,7 +70,7 @@ dsh plugin --profile web add link:/root/code/dsh-kagari/packages/web/pwa-push
 ## 验证
 
 ```sh
-cd /root/code/dsh-kagari
+cd /path/to/dsh-kagari
 pnpm --filter dsh-pwa-push test              # 28 个用例：文案映射、注册表、路由栅栏、worker 行为
 cd packages/web/pwa-push
 bash scripts/verify-instance.sh 3121         # 起隔离实例（独立 DSH_HOME / 会话根 / 端口）

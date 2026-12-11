@@ -15,8 +15,10 @@ import { installExternalChildLinks, installExternalChildStates } from "./externa
 import { NS, en, zh } from "./i18n.ts";
 import { installJobTimers } from "./job-timers.ts";
 import {
+  ASK_USER_SETTINGS_ENTRY_ID,
   KAGARI_SETTINGS_ENTRY_ID,
   KagariSettingsController,
+  type AskUserSettings,
   type KagariSettings,
 } from "./settings-controller.ts";
 import { SETTINGS_NS, en as settingsEn, zh as settingsZh } from "./settings-i18n.ts";
@@ -64,6 +66,7 @@ export function apply(ctx: ClientContext): void {
       const t = child.locale.bind(SETTINGS_NS);
       const controller = new KagariSettingsController(
         configForms.get<KagariSettings>(KAGARI_SETTINGS_ENTRY_ID),
+        configForms.get<AskUserSettings>(ASK_USER_SETTINGS_ENTRY_ID),
       );
       child.effect(
         () => () => {

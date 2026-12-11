@@ -11,6 +11,7 @@
 import { execFileSync } from "node:child_process";
 import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const OUT = process.env.REPAIR_OUT ?? "/tmp/repair-dry";
@@ -160,7 +161,8 @@ for (const path of files) {
 }
 
 if (APPLY) {
-  const backupRoot = `/root/backups/fork-removal/corpus-repair-${STAMP}`;
+  const backupRoot =
+    process.env.BACKUP_DIR ?? join(tmpdir(), `fork-removal-corpus-repair-${STAMP}`);
   const applied = { copied: 0, failed: [] };
   for (const path of report.ok) {
     const repaired = join(OUT, path.replace(/^\//, ""));

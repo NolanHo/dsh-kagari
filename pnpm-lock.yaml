@@ -130,6 +130,9 @@ importers:
       '@deepseek-ai/dsh-client-ui-session':
         specifier: '>=0.2.2-rc.5 <0.2.3'
         version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
+      '@deepseek-ai/dsh-client-ui-slots':
+        specifier: '>=0.2.2-rc.5 <0.2.3'
+        version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-client-ui-workspace':
         specifier: '>=0.2.2-rc.5 <0.2.3'
         version: 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)

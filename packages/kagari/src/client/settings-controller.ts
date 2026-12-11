@@ -16,6 +16,24 @@ import type {
 } from "./types.ts";
 
 export const KAGARI_SETTINGS_ENTRY_ID = "kagari";
+export const ASK_USER_SETTINGS_ENTRY_ID = "dsh-better-ask-user";
+export const MAX_QUESTION_TIMEOUT_SECONDS = 2_147_483;
+
+export type AskTimeoutBehavior = "native" | "default";
+
+export interface AskUserSettings {
+  readonly questionTimeoutSeconds?: number;
+  readonly timeoutBehavior?: AskTimeoutBehavior;
+  readonly goalTimeoutBehavior?: AskTimeoutBehavior;
+}
+
+export type AskUserFieldKey = "questionTimeoutSeconds" | "timeoutBehavior" | "goalTimeoutBehavior";
+
+const ASK_USER_DEFAULTS = {
+  questionTimeoutSeconds: 120,
+  timeoutBehavior: "native" as AskTimeoutBehavior,
+  goalTimeoutBehavior: "native" as AskTimeoutBehavior,
+} as const;
 
 export interface KagariSettings {
   readonly spawn?: {
@@ -212,7 +230,12 @@ const FIELD_BY_KEY: ReadonlyMap<KagariFieldKey, KagariFieldSpec> = new Map(
   KAGARI_FIELDS.map((spec) => [spec.key, spec]),
 );
 
-export type FieldValidationError = "invalidInteger" | "invalidRange" | "invalidStep" | null;
+export type FieldValidationError =
+  | "invalidInteger"
+  | "invalidRange"
+  | "invalidStep"
+  | "invalidQuestionTimeout"
+  | null;
 
 export interface KagariFieldView {
   readonly key: KagariFieldKey;
@@ -224,18 +247,42 @@ export interface KagariFieldView {
   readonly error: FieldValidationError;
 }
 
-export type SaveFeedback = "saved" | "conflict" | "failed" | null;
+export interface AskTimeoutFieldView {
+  readonly text: string;
+  readonly overridden: boolean;
+  readonly dirty: boolean;
+  readonly error: FieldValidationError;
+}
+
+export interface AskBehaviorFieldView {
+  readonly value: AskTimeoutBehavior;
+  readonly overridden: boolean;
+  readonly dirty: boolean;
+}
+
+export interface AskUserSettingsState {
+  readonly writable: boolean;
+  readonly revision: number | undefined;
+  readonly questionTimeoutSeconds: AskTimeoutFieldView;
+  readonly timeoutBehavior: AskBehaviorFieldView;
+  readonly goalTimeoutBehavior: AskBehaviorFieldView;
+}
+
+export type SaveFeedback = "saved" | "conflict" | "saveError" | "failed" | null;
 
 export interface KagariSettingsState {
   readonly status: "loading" | "ready" | "unavailable";
   readonly writable: boolean;
   readonly revision: number | undefined;
   readonly dirty: boolean;
+  readonly canSave: boolean;
   readonly invalid: boolean;
   readonly saving: boolean;
   readonly feedback: SaveFeedback;
+  readonly feedbackDetail: string | null;
   readonly providerModelError: boolean;
   readonly fields: Readonly<Record<KagariFieldKey, KagariFieldView>>;
+  readonly askUser: AskUserSettingsState | null;
 }
 
 export interface KagariSettingsInjected {
@@ -245,6 +292,12 @@ export interface KagariSettingsInjected {
   readonly setBoolean: (key: KagariFieldKey, value: boolean) => void;
   readonly setText: (key: KagariFieldKey, text: string) => void;
   readonly resetField: (key: KagariFieldKey) => void;
+  readonly setAskTimeoutText: (text: string) => void;
+  readonly setAskBehavior: (
+    key: "timeoutBehavior" | "goalTimeoutBehavior",
+    value: AskTimeoutBehavior,
+  ) => void;
+  readonly resetAskField: (key: AskUserFieldKey) => void;
   readonly save: () => Promise<boolean>;
   readonly discard: () => void;
 }
@@ -252,6 +305,11 @@ export interface KagariSettingsInjected {
 type DraftEntry =
   | { readonly kind: "boolean"; readonly value: boolean }
   | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "reset" };
+
+type AskDraftEntry =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "behavior"; readonly value: AskTimeoutBehavior }
   | { readonly kind: "reset" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -304,25 +362,83 @@ function parseNumberField(
   return { value: parsed, error: null };
 }
 
+function resolveAskTimeout(source: unknown): number {
+  const raw = readNested(source, ["questionTimeoutSeconds"]);
+  if (raw === -1) return -1;
+  if (
+    typeof raw === "number" &&
+    Number.isInteger(raw) &&
+    raw >= 1 &&
+    raw <= MAX_QUESTION_TIMEOUT_SECONDS
+  ) {
+    return raw;
+  }
+  return ASK_USER_DEFAULTS.questionTimeoutSeconds;
+}
+
+function resolveAskBehavior(
+  source: unknown,
+  key: "timeoutBehavior" | "goalTimeoutBehavior",
+): AskTimeoutBehavior {
+  const raw = readNested(source, [key]);
+  return raw === "default" ? "default" : "native";
+}
+
+function parseQuestionTimeoutSeconds(text: string): {
+  readonly value?: number;
+  readonly error: FieldValidationError;
+} {
+  const trimmed = text.trim();
+  if (trimmed === "-1") return { value: -1, error: null };
+  if (!/^\d+$/.test(trimmed)) return { error: "invalidQuestionTimeout" };
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_QUESTION_TIMEOUT_SECONDS) {
+    return { error: "invalidQuestionTimeout" };
+  }
+  return { value: parsed, error: null };
+}
+
+function classifyRejection(
+  afterSnap: ConfigFormSnapshot<unknown>,
+  expectedRevision: number | undefined,
+): { readonly feedback: "conflict" | "saveError"; readonly detail: string | null } {
+  if (afterSnap.revision !== expectedRevision) {
+    return { feedback: "conflict", detail: null };
+  }
+  const detail =
+    typeof afterSnap.error === "string" && afterSnap.error.trim() !== ""
+      ? afterSnap.error.trim()
+      : null;
+  return { feedback: "saveError", detail };
+}
+
 /**
  * Staged settings form controller bridging `ConfigFormLike<KagariSettings>`
- * to the React settings section via a referentially-stable snapshot store.
+ * (and optional companion `ConfigFormLike<AskUserSettings>`) to the React
+ * settings section via a referentially-stable snapshot store.
  */
 export class KagariSettingsController {
   private readonly form: ConfigFormLike<KagariSettings>;
+  private readonly askUserForm: ConfigFormLike<AskUserSettings> | undefined;
   private readonly drafts = new Map<KagariFieldKey, DraftEntry>();
+  private readonly askDrafts = new Map<AskUserFieldKey, AskDraftEntry>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribeForm: ClientDisposer;
+  private readonly unsubscribeAskForm: ClientDisposer | undefined;
   private baselineRevision: number | undefined;
+  private askBaselineRevision: number | undefined;
   private saving = false;
   private feedback: SaveFeedback = null;
+  private feedbackDetail: string | null = null;
+  private discardGeneration = 0;
   private disposed = false;
   private snapshot: KagariSettingsState;
   readonly store: SnapshotStoreLike<KagariSettingsState>;
 
-  constructor(form: ConfigFormLike<KagariSettings>) {
+  constructor(form: ConfigFormLike<KagariSettings>, askUserForm?: ConfigFormLike<AskUserSettings>) {
     this.form = form;
-    this.snapshot = this.computeState(form.getSnapshot());
+    this.askUserForm = askUserForm;
+    this.snapshot = this.computeState(form.getSnapshot(), askUserForm?.getSnapshot());
     this.store = {
       getSnapshot: () => this.snapshot,
       subscribe: (listener) => {
@@ -333,6 +449,10 @@ export class KagariSettingsController {
       },
     };
     this.unsubscribeForm = form.subscribe(() => {
+      if (this.disposed) return;
+      this.emit();
+    });
+    this.unsubscribeAskForm = askUserForm?.subscribe(() => {
       if (this.disposed) return;
       this.emit();
     });
@@ -358,6 +478,18 @@ export class KagariSettingsController {
     }
   }
 
+  private pinAskBaseline(): void {
+    if (this.askBaselineRevision === undefined && this.askUserForm !== undefined) {
+      this.askBaselineRevision = this.askUserForm.getSnapshot().revision;
+    }
+  }
+
+  private syncAskBaseline(): void {
+    if (this.askDrafts.size === 0) {
+      this.askBaselineRevision = undefined;
+    }
+  }
+
   setBoolean(key: KagariFieldKey, value: boolean): void {
     const spec = FIELD_BY_KEY.get(key);
     if (spec === undefined || spec.kind !== "boolean") return;
@@ -370,6 +502,7 @@ export class KagariSettingsController {
       this.drafts.set(key, { kind: "boolean", value });
     }
     this.feedback = null;
+    this.feedbackDetail = null;
     this.emit();
   }
 
@@ -405,6 +538,7 @@ export class KagariSettingsController {
       }
     }
     this.feedback = null;
+    this.feedbackDetail = null;
     this.emit();
   }
 
@@ -421,16 +555,82 @@ export class KagariSettingsController {
       this.syncBaseline();
     }
     this.feedback = null;
+    this.feedbackDetail = null;
+    this.emit();
+  }
+
+  setAskTimeoutText(text: string): void {
+    if (this.askUserForm === undefined) return;
+    const askSnap = this.askUserForm.getSnapshot();
+    if (askSnap.status !== "ready") return;
+    const serverVal = resolveAskTimeout(askSnap.value);
+    if (text.trim() === String(serverVal)) {
+      this.askDrafts.delete("questionTimeoutSeconds");
+      this.syncAskBaseline();
+    } else {
+      const parsed = parseQuestionTimeoutSeconds(text);
+      if (parsed.error !== null || parsed.value !== serverVal) {
+        this.pinAskBaseline();
+      }
+      this.askDrafts.set("questionTimeoutSeconds", { kind: "text", text });
+    }
+    this.feedback = null;
+    this.feedbackDetail = null;
+    this.emit();
+  }
+
+  setAskBehavior(key: "timeoutBehavior" | "goalTimeoutBehavior", value: AskTimeoutBehavior): void {
+    if (this.askUserForm === undefined) return;
+    const askSnap = this.askUserForm.getSnapshot();
+    if (askSnap.status !== "ready") return;
+    const serverVal = resolveAskBehavior(askSnap.value, key);
+    if (value === serverVal) {
+      this.askDrafts.delete(key);
+      this.syncAskBaseline();
+    } else {
+      this.pinAskBaseline();
+      this.askDrafts.set(key, { kind: "behavior", value });
+    }
+    this.feedback = null;
+    this.feedbackDetail = null;
+    this.emit();
+  }
+
+  resetAskField(key: AskUserFieldKey): void {
+    if (this.askUserForm === undefined) return;
+    const askSnap = this.askUserForm.getSnapshot();
+    if (askSnap.status !== "ready") return;
+    const serverOverridden = hasNested(askSnap.user, [key]);
+    if (serverOverridden) {
+      this.pinAskBaseline();
+      this.askDrafts.set(key, { kind: "reset" });
+    } else {
+      this.askDrafts.delete(key);
+      this.syncAskBaseline();
+    }
+    this.feedback = null;
+    this.feedbackDetail = null;
     this.emit();
   }
 
   discard(): void {
-    if (this.drafts.size === 0 && this.baselineRevision === undefined && this.feedback === null) {
-      return;
-    }
+    this.discardGeneration += 1;
+    const hadState =
+      this.saving ||
+      this.drafts.size > 0 ||
+      this.askDrafts.size > 0 ||
+      this.baselineRevision !== undefined ||
+      this.askBaselineRevision !== undefined ||
+      this.feedback !== null ||
+      this.feedbackDetail !== null;
+    if (!hadState) return;
+    this.saving = false;
     this.drafts.clear();
+    this.askDrafts.clear();
     this.baselineRevision = undefined;
+    this.askBaselineRevision = undefined;
     this.feedback = null;
+    this.feedbackDetail = null;
     this.emit();
   }
 
@@ -440,10 +640,11 @@ export class KagariSettingsController {
    */
   buildPendingOps(): ConfigFormPathOp[] | null {
     const formSnap = this.form.getSnapshot();
-    const state = this.computeState(formSnap);
-    if (state.invalid) return null;
+    const state = this.computeState(formSnap, this.askUserForm?.getSnapshot());
+    if (state.providerModelError) return null;
     const ops: ConfigFormPathOp[] = [];
     for (const spec of KAGARI_FIELDS) {
+      if (state.fields[spec.key].error !== null) return null;
       const draft = this.drafts.get(spec.key);
       if (draft === undefined || !state.fields[spec.key].dirty) continue;
       if (draft.kind === "reset") {
@@ -473,37 +674,109 @@ export class KagariSettingsController {
     return ops;
   }
 
+  /**
+   * Build ordered atomic `SettingsPathOp` entries for staged `dsh-better-ask-user` edits.
+   * Returns `null` when validation fails, or `[]` when unavailable/clean.
+   */
+  buildPendingAskOps(): ConfigFormPathOp[] | null {
+    if (this.askUserForm === undefined) return [];
+    const askSnap = this.askUserForm.getSnapshot();
+    if (askSnap.status !== "ready") return [];
+    const state = this.computeState(this.form.getSnapshot(), askSnap);
+    if (state.askUser === null) return [];
+    if (state.askUser.questionTimeoutSeconds.error !== null) return null;
+
+    const ops: ConfigFormPathOp[] = [];
+    const timeoutDraft = this.askDrafts.get("questionTimeoutSeconds");
+    if (timeoutDraft !== undefined && state.askUser.questionTimeoutSeconds.dirty) {
+      if (timeoutDraft.kind === "reset") {
+        ops.push({ op: "unset", path: ["questionTimeoutSeconds"] });
+      } else if (timeoutDraft.kind === "text") {
+        const parsed = parseQuestionTimeoutSeconds(timeoutDraft.text);
+        if (parsed.value === undefined) return null;
+        ops.push({ op: "set", path: ["questionTimeoutSeconds"], value: parsed.value });
+      }
+    }
+    for (const key of ["timeoutBehavior", "goalTimeoutBehavior"] as const) {
+      const draft = this.askDrafts.get(key);
+      if (draft === undefined || !state.askUser[key].dirty) continue;
+      if (draft.kind === "reset") {
+        ops.push({ op: "unset", path: [key] });
+      } else if (draft.kind === "behavior") {
+        ops.push({ op: "set", path: [key], value: draft.value });
+      }
+    }
+    return ops;
+  }
+
   async save(): Promise<boolean> {
     if (this.saving || this.disposed) return false;
     const formSnap = this.form.getSnapshot();
-    if (formSnap.status !== "ready" || !formSnap.writable) return false;
-    const ops = this.buildPendingOps();
-    if (ops === null || ops.length === 0) return false;
+    const askSnap = this.askUserForm?.getSnapshot();
+    const kagariOps = this.buildPendingOps();
+    const askOps = this.buildPendingAskOps();
+    if (kagariOps === null || askOps === null) return false;
+
+    const canWriteKagari = formSnap.status === "ready" && formSnap.writable;
+    const canWriteAsk = askSnap !== undefined && askSnap.status === "ready" && askSnap.writable;
+    const submitKagari = kagariOps.length > 0 && canWriteKagari;
+    const submitAsk = askOps.length > 0 && canWriteAsk;
+    if (!submitKagari && !submitAsk) return false;
 
     const expectedRevision = this.baselineRevision ?? formSnap.revision;
+    const expectedAskRevision = this.askBaselineRevision ?? askSnap?.revision;
+    const gen = this.discardGeneration;
+
     this.saving = true;
     this.feedback = null;
+    this.feedbackDetail = null;
     this.emit();
 
     try {
-      const accepted = await this.form.mutate(ops, expectedRevision);
-      if (this.disposed) return accepted;
-      this.saving = false;
-      if (accepted) {
+      if (submitKagari) {
+        const accepted = await this.form.mutate(kagariOps, expectedRevision);
+        if (this.disposed || this.discardGeneration !== gen) return accepted;
+        if (!accepted) {
+          const afterSnap = this.form.getSnapshot();
+          const rejected = classifyRejection(afterSnap, expectedRevision);
+          this.saving = false;
+          this.baselineRevision = afterSnap.revision;
+          this.feedback = rejected.feedback;
+          this.feedbackDetail = rejected.detail;
+          this.emit();
+          return false;
+        }
         this.drafts.clear();
         this.baselineRevision = undefined;
-        this.feedback = "saved";
-      } else {
-        // Mirror has refreshed on Host refusal/conflict; advance baseline so retry succeeds.
-        this.baselineRevision = this.form.getSnapshot().revision;
-        this.feedback = "conflict";
       }
+
+      if (submitAsk && this.askUserForm !== undefined) {
+        const accepted = await this.askUserForm.mutate(askOps, expectedAskRevision);
+        if (this.disposed || this.discardGeneration !== gen) return accepted;
+        if (!accepted) {
+          const afterAskSnap = this.askUserForm.getSnapshot();
+          const rejected = classifyRejection(afterAskSnap, expectedAskRevision);
+          this.saving = false;
+          this.askBaselineRevision = afterAskSnap.revision;
+          this.feedback = rejected.feedback;
+          this.feedbackDetail = rejected.detail;
+          this.emit();
+          return false;
+        }
+        this.askDrafts.clear();
+        this.askBaselineRevision = undefined;
+      }
+
+      this.saving = false;
+      this.feedback = "saved";
+      this.feedbackDetail = null;
       this.emit();
-      return accepted;
+      return true;
     } catch {
-      if (this.disposed) return false;
+      if (this.disposed || this.discardGeneration !== gen) return false;
       this.saving = false;
       this.feedback = "failed";
+      this.feedbackDetail = null;
       this.emit();
       return false;
     }
@@ -521,6 +794,15 @@ export class KagariSettingsController {
       resetField: (key) => {
         this.resetField(key);
       },
+      setAskTimeoutText: (text) => {
+        this.setAskTimeoutText(text);
+      },
+      setAskBehavior: (key, value) => {
+        this.setAskBehavior(key, value);
+      },
+      resetAskField: (key) => {
+        this.resetAskField(key);
+      },
       save: () => this.save(),
       discard: () => {
         this.discard();
@@ -532,17 +814,100 @@ export class KagariSettingsController {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribeForm();
+    this.unsubscribeAskForm?.();
     this.listeners.clear();
   }
 
   private emit(): void {
-    this.snapshot = this.computeState(this.form.getSnapshot());
+    this.snapshot = this.computeState(this.form.getSnapshot(), this.askUserForm?.getSnapshot());
     for (const listener of this.listeners) {
       listener();
     }
   }
 
-  private computeState(formSnap: ConfigFormSnapshot<KagariSettings>): KagariSettingsState {
+  private computeAskUserState(askSnap: ConfigFormSnapshot<AskUserSettings> | undefined): {
+    readonly state: AskUserSettingsState | null;
+    readonly dirty: boolean;
+    readonly invalid: boolean;
+  } {
+    if (askSnap === undefined || askSnap.status !== "ready") {
+      return { state: null, dirty: false, invalid: false };
+    }
+    let dirty = false;
+    let invalid = false;
+
+    const timeoutServerVal = resolveAskTimeout(askSnap.value);
+    const timeoutBaseVal = resolveAskTimeout(askSnap.base);
+    const timeoutServerOverridden = hasNested(askSnap.user, ["questionTimeoutSeconds"]);
+    const timeoutDraft = this.askDrafts.get("questionTimeoutSeconds");
+    let timeoutText = String(timeoutServerVal);
+    let timeoutOverridden = timeoutServerOverridden;
+    let timeoutDirty = false;
+    let timeoutError: FieldValidationError = null;
+
+    if (timeoutDraft?.kind === "reset") {
+      timeoutText = String(timeoutBaseVal);
+      timeoutOverridden = false;
+      timeoutDirty = timeoutServerOverridden || timeoutBaseVal !== timeoutServerVal;
+    } else if (timeoutDraft?.kind === "text") {
+      timeoutText = timeoutDraft.text;
+      const parsed = parseQuestionTimeoutSeconds(timeoutDraft.text);
+      timeoutError = parsed.error;
+      timeoutDirty = timeoutError !== null || parsed.value !== timeoutServerVal;
+      timeoutOverridden = timeoutDirty || timeoutServerOverridden;
+    }
+    if (timeoutDirty) dirty = true;
+    if (timeoutError !== null) invalid = true;
+
+    const buildBehavior = (
+      key: "timeoutBehavior" | "goalTimeoutBehavior",
+    ): AskBehaviorFieldView => {
+      const serverVal = resolveAskBehavior(askSnap.value, key);
+      const baseVal = resolveAskBehavior(askSnap.base, key);
+      const serverOverridden = hasNested(askSnap.user, [key]);
+      const draft = this.askDrafts.get(key);
+      let value = serverVal;
+      let overridden = serverOverridden;
+      let fieldDirty = false;
+
+      if (draft?.kind === "reset") {
+        value = baseVal;
+        overridden = false;
+        fieldDirty = serverOverridden || baseVal !== serverVal;
+      } else if (draft?.kind === "behavior") {
+        value = draft.value;
+        fieldDirty = draft.value !== serverVal;
+        overridden = fieldDirty || serverOverridden;
+      }
+      if (fieldDirty) dirty = true;
+      return { value, overridden, dirty: fieldDirty };
+    };
+
+    const timeoutBehavior = buildBehavior("timeoutBehavior");
+    const goalTimeoutBehavior = buildBehavior("goalTimeoutBehavior");
+
+    return {
+      state: {
+        writable: askSnap.writable,
+        revision: askSnap.revision,
+        questionTimeoutSeconds: {
+          text: timeoutText,
+          overridden: timeoutOverridden,
+          dirty: timeoutDirty,
+          error: timeoutError,
+        },
+        timeoutBehavior,
+        goalTimeoutBehavior,
+      },
+      dirty,
+      invalid,
+    };
+  }
+
+  private computeState(
+    formSnap: ConfigFormSnapshot<KagariSettings>,
+    askSnap?: ConfigFormSnapshot<AskUserSettings>,
+  ): KagariSettingsState {
     const fields = {} as Record<KagariFieldKey, KagariFieldView>;
     let anyDirty = false;
     let anyInvalid = false;
@@ -655,16 +1020,29 @@ export class KagariSettingsController {
     const providerModelError = (effectiveProvider === "") !== (effectiveModel === "");
     if (providerModelError) anyInvalid = true;
 
+    const kagariDirty = anyDirty;
+    const ask = this.computeAskUserState(askSnap);
+    if (ask.dirty) anyDirty = true;
+    if (ask.invalid) anyInvalid = true;
+
+    const hasWritableDirty =
+      (kagariDirty && formSnap.status === "ready" && formSnap.writable) ||
+      (ask.dirty && ask.state !== null && ask.state.writable);
+    const canSave = hasWritableDirty && !anyInvalid && !this.saving;
+
     return {
       status: formSnap.status,
       writable: formSnap.writable,
       revision: formSnap.revision,
       dirty: anyDirty,
+      canSave,
       invalid: anyInvalid,
       saving: this.saving,
       feedback: this.feedback,
+      feedbackDetail: this.feedbackDetail,
       providerModelError,
       fields,
+      askUser: ask.state,
     };
   }
 }

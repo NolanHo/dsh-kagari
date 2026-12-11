@@ -20,8 +20,8 @@
 
 ### 1.2 为什么
 
-- **环境是第一条**：实测这台机器 `node` 在 `/root/.local/bin/node`、`pnpm` 在
-  `/root/.nvm/versions/node/v25.9.0/bin/pnpm`，都不在 `sup` 的基线
+- **环境是第一条**：实测这台机器 `node` 在 `~/.local/bin/node`、`pnpm` 在
+  `~/.nvm/versions/node/v25.9.0/bin/pnpm`，都不在 `sup` 的基线
   `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` 里。今天 `shell` 工具
   能干活只是因为命令写了绝对路径或碰巧在基线里；一旦模型写 `pnpm test`，它找不到。
   这不是配置问题，是"执行载体没有环境概念"。

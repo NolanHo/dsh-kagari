@@ -34,6 +34,9 @@ const PLUGIN_DIR = "packages/kagari/src/plugins";
 const EXTRACTED_TOOL_PLUGINS = [
   { plugin: "kagari-code-structure", dir: "packages/tools/code-structure/src" },
   { plugin: "kagari-web-search", dir: "packages/web/search/src/tool" },
+  { plugin: "dsh-kagari-memory", dir: "packages/memory/src", entry: "kanon-tool.ts" },
+  { plugin: "dsh-session-recall", dir: "packages/session/recall/src" },
+  { plugin: "dsh-shellout", dir: "packages/shellout/host/src/dsh", entry: "tool.ts" },
 ];
 const EXTRACTED_MODEL_TEXT_DIRS = [
   "packages/tools/shell-policy/src",
@@ -266,11 +269,11 @@ function checkPluginCoverage(captured) {
       );
     }
   }
-  for (const { plugin, dir } of EXTRACTED_TOOL_PLUGINS) {
-    const source = join(ROOT, dir, "index.ts");
+  for (const { plugin, dir, entry = "index.ts" } of EXTRACTED_TOOL_PLUGINS) {
+    const source = join(ROOT, dir, entry);
     const text = readFileSync(source, "utf8");
     if (/tools\s*\.\s*register\s*\(/u.test(text) && !mounted.has(plugin)) {
-      problems.push(`${dir}: registers a tool but is not in the surface capture`);
+      problems.push(`${dir}/${entry}: registers a tool but is not in the surface capture`);
     }
   }
   for (const plugin of mounted) {

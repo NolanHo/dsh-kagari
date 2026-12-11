@@ -6,6 +6,7 @@ import { resolveSettings } from "../src/config.ts";
 import { registerPushRoutes } from "../src/routes.ts";
 import type { ApiRequest, ApiResponse } from "../src/shims.d.ts";
 import { SubscriptionStore } from "../src/store.ts";
+import { readJsonBody } from "../src/wire.ts";
 
 interface Captured {
   status: number;
@@ -328,6 +329,10 @@ describe("push routes", () => {
       "https://[fe80::1]/push",
       "https://[::ffff:127.0.0.1]/push",
       "https://[::ffff:169.254.169.254]/push",
+      "https://[::ffff:0:127.0.0.1]/push",
+      "https://[64:ff9b:1::1]/push",
+      "https://[2002:7f00:0001::1]/push",
+      "https://[100::1]/push",
       "https://metadata.google.internal/computeMetadata/v1/",
       `https://push.example/${"a".repeat(2048)}`,
     ];
@@ -372,5 +377,32 @@ describe("push routes", () => {
         keys: { p256dh: stdP256, auth: stdAuth },
       }),
     ).toBe(200);
+  });
+
+  it("decodes multi-byte UTF-8 JSON bodies split mid-character across Uint8Array chunks", async () => {
+    const raw = Buffer.from(JSON.stringify({ label: "篝火🔥测试", count: 2 }), "utf8");
+    // Split right in the middle of the 3-byte UTF-8 character '篝' and the 4-byte emoji '🔥'.
+    const splitA = raw.indexOf(Buffer.from("篝", "utf8")) + 1;
+    const splitB = raw.indexOf(Buffer.from("🔥", "utf8")) + 2;
+    const parts: Uint8Array[] = [
+      raw.subarray(0, splitA),
+      raw.subarray(splitA, splitB),
+      raw.subarray(splitB),
+    ];
+    const req: ApiRequest = {
+      url: "/",
+      method: "POST",
+      headers: {},
+      [Symbol.asyncIterator]: () => {
+        let index = 0;
+        return {
+          next: async () =>
+            index < parts.length
+              ? { value: parts[index++]!, done: false }
+              : { value: new Uint8Array(), done: true },
+        };
+      },
+    };
+    await expect(readJsonBody(req)).resolves.toEqual({ label: "篝火🔥测试", count: 2 });
   });
 });

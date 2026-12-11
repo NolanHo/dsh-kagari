@@ -39,7 +39,7 @@ describe("buildTurnEndMessage", () => {
 
   it("names what happened and where", () => {
     const message = buildTurnEndMessage(
-      session("/root/code/deepseek-harness"),
+      session("/workspace/deepseek-harness"),
       turnEnd("completed"),
       {
         notifyOn: [...settings.notifyOn],
@@ -132,7 +132,7 @@ describe("buildTurnEndMessage with a title", () => {
 
   it("makes the session title the headline and keeps the place in the body", () => {
     const message = buildTurnEndMessage(
-      session("/root/code/deepseek-harness"),
+      session("/workspace/deepseek-harness"),
       turnEnd("completed"),
       base,
       () => "修复推送标题",

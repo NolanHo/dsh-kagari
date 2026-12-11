@@ -136,6 +136,10 @@ function isBlockedIpv6(address: string): boolean {
   if (allZeroPrefix5 && g5 === 0xffff) {
     return isBlockedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
   }
+  // ::ffff:0:0:0/96 IPv4-translated (RFC 2765)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return true;
+  }
   // ::/96 deprecated IPv4-compatible
   if (allZeroPrefix6) {
     return isBlockedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
@@ -144,6 +148,12 @@ function isBlockedIpv6(address: string): boolean {
   if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
     return isBlockedIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
   }
+  // 64:ff9b:1::/48 local-use NAT64 (RFC 8215)
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0x0001) return true;
+  // 100::/64 discard-only prefix (RFC 6666)
+  if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+  // 2002::/16 6to4 (RFC 3056)
+  if (g0 === 0x2002) return true;
   if ((g0 & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
   if ((g0 & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
   if ((g0 & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
@@ -151,7 +161,29 @@ function isBlockedIpv6(address: string): boolean {
   return false;
 }
 
-function isDisallowedEndpointHost(rawHostname: string): boolean {
+/**
+ * Test whether a literal IPv4 or IPv6 address belongs to a non-public range
+ * (loopback, private, link-local/metadata, CGNAT, multicast, or reserved).
+ * @param address - literal IPv4 or IPv6 address (brackets allowed).
+ * @returns true when the address is non-public or unparseable.
+ */
+export function isBlockedIpAddress(address: string): boolean {
+  const unbracketed =
+    address.startsWith("[") && address.endsWith("]") ? address.slice(1, -1) : address;
+  const trimmed = unbracketed.trim();
+  if (trimmed === "") return true;
+  const ipv4Octets = parseIpv4Octets(trimmed);
+  if (ipv4Octets !== undefined) {
+    const [a, b, c, d] = ipv4Octets;
+    return isBlockedIpv4Octets(a, b, c, d);
+  }
+  if (isIPv6(trimmed)) {
+    return isBlockedIpv6(trimmed);
+  }
+  return true;
+}
+
+export function isDisallowedEndpointHost(rawHostname: string): boolean {
   const unbracketed =
     rawHostname.startsWith("[") && rawHostname.endsWith("]")
       ? rawHostname.slice(1, -1)

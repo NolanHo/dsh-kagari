@@ -12,8 +12,8 @@ import {
   type SessionEventLike,
 } from "../src/session/map.ts";
 
-const session: SessionLike = { id: "s1", header: { cwd: "/root/code/inbox" } };
-const child: SessionLike = { id: "c1", header: { cwd: "/root/code/inbox", origin: "subagent" } };
+const session: SessionLike = { id: "s1", header: { cwd: "/workspace/inbox" } };
+const child: SessionLike = { id: "c1", header: { cwd: "/workspace/inbox", origin: "subagent" } };
 
 function event(type: string, data?: unknown): SessionEventLike {
   return { type, data, seq: 7 };
