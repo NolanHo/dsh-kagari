@@ -278,7 +278,21 @@ async fn handle_sup_run(id: u64, payload: Value, config: &Config) -> Value {
             with_store(store, move |s| s.save_sup_run(row)).await,
         );
     }
-    match sup.run(request).await {
+    let run_result = match sup.start(request).await {
+        Ok(started) => {
+            if let Some(store) = store.as_ref() {
+                let mark_id = run_id.clone();
+                log_store_err(
+                    "sup_mark_running",
+                    &run_id,
+                    with_store(store, move |s| s.sup_mark_running(&mark_id)).await,
+                );
+            }
+            sup.wait(started).await
+        }
+        Err(failure) => Err(failure),
+    };
+    match run_result {
         Ok(mut result) => {
             let options = RenderOptions::new();
             result.stdout = render_stream(result.stdout.as_bytes(), options).text;
@@ -1511,6 +1525,62 @@ mod tests {
         let pipe_json = runs.iter().find(|item| item["id"] == "run-pipe-1").unwrap();
         assert_eq!(pty_json["pty"], true);
         assert_eq!(pipe_json["pty"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sup_run_transitions_persisted_state_from_starting_to_running() {
+        let dir = temp_dir("run-running-state");
+        let read_entered = dir.join("read-entered");
+        let release = dir.join("release");
+        let artifact = fake_sup_artifact(
+            &dir,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  list)\n    printf '#fmt\\t2\\n'\n    exit 0\n    ;;\n  start)\n    printf 'started\\n'\n    exit 0\n    ;;\n  read)\n    if [ \"$3\" = stdout ]; then\n      : > '{}'\n      i=0\n      while [ ! -f '{}' ] && [ \"$i\" -lt 200 ]; do\n        sleep 0.02\n        i=$((i+1))\n      done\n      printf 'done'\n    fi\n    printf 'state\\tsettled\\trc\\t0\\ttimed_out\\t0\\n' >&2\n    exit 0\n    ;;\nesac\nexit 0\n",
+                read_entered.display(),
+                release.display(),
+            ),
+        );
+        let store = temp_store("run-running-state");
+        let sup = Arc::new(SupService::new(dir.join("root"), artifact, 30_000, 64_000));
+        let mut cfg = config();
+        cfg.sup = Some(sup);
+        cfg.store = Some(Arc::clone(&store));
+
+        let store_check = Arc::clone(&store);
+        let read_entered_check = read_entered.clone();
+        let release_check = release.clone();
+        let observer = tokio::spawn(async move {
+            for _ in 0..200 {
+                if read_entered_check.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(read_entered_check.exists(), "fake sup read never entered");
+            let mid = store_check.sup_get("run-state-1").unwrap().unwrap();
+            let _ = std::fs::write(&release_check, b"go");
+            mid.state
+        });
+
+        let mut boot = Some("b1".into());
+        let mut cap = 65_536;
+        let response = dispatch(
+            request(
+                "req",
+                "supRun",
+                json!({ "runId": "run-state-1", "command": "echo done", "timeoutMs": 5_000 }),
+            ),
+            &cfg,
+            &mut boot,
+            &mut cap,
+        )
+        .await;
+        let mid_state = observer.await.unwrap();
+        assert_eq!(mid_state, "running");
+        assert_eq!(response["kind"], "res", "supRun failed: {response}");
+        let final_row = store.sup_get("run-state-1").unwrap().unwrap();
+        assert_eq!(final_row.state, "exited");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -170,6 +170,48 @@ unsafe fn flush_pending_input(
     }
 }
 
+fn abort_pty_supervise(
+    jobdir: &Path,
+    name: &str,
+    pid: libc::pid_t,
+    control_fds: Option<(RawFd, RawFd)>,
+    master: RawFd,
+    message: &str,
+) -> ! {
+    if let Some((control_read, control_keepalive)) = control_fds {
+        close_fd(control_read);
+        close_fd(control_keepalive);
+    }
+    close_fd(master);
+    let reaped = crate::sup::process::kill_and_reap(pid);
+    let rc = resolve_pty_rc(false, true, reaped);
+    let _ = fsutil::write_atomic(jobdir, "rc", format!("{rc}\n").as_bytes());
+    let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
+    crate::sup::process::terminate_survivors(name);
+    eprintln!("{message}");
+    // SAFETY: Terminates the forked supervisor without running parent atexit handlers.
+    unsafe { libc::_exit(1) }
+}
+
+/// Compute the terminal `rc` text for a PTY run, guaranteeing an unreaped child
+/// or supervisor `poll()` failure can never be reported as exit code `0`.
+fn resolve_pty_rc(
+    timed_out: bool,
+    poll_failed: bool,
+    reaped_status: Option<libc::c_int>,
+) -> String {
+    if timed_out {
+        return "124".to_string();
+    }
+    match reaped_status {
+        Some(status) if !poll_failed => crate::sup::process::status_text(status),
+        Some(status) if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 => {
+            crate::sup::process::status_text(status)
+        }
+        _ => "signal:UNKNOWN".to_string(),
+    }
+}
+
 /// Forward the master's output into `stdout` and the control stream into the
 /// master, until the command exits.
 ///
@@ -198,11 +240,14 @@ pub unsafe fn supervise(
     let (control_read, control_keepalive) = match open_control(jobdir) {
         Ok(pair) => pair,
         Err(err) => {
-            let _ = fsutil::write_atomic(jobdir, "rc", b"signal:UNKNOWN\n");
-            let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
-            eprintln!("phase: start, error: cannot open control channel: {err}");
-            // SAFETY: Terminates the forked supervisor without running parent atexit handlers.
-            unsafe { libc::_exit(1) };
+            abort_pty_supervise(
+                jobdir,
+                name,
+                pid,
+                None,
+                master,
+                &format!("phase: start, error: cannot open control channel: {err}"),
+            );
         }
     };
     let mut output = match OpenOptions::new()
@@ -213,9 +258,14 @@ pub unsafe fn supervise(
     {
         Ok(file) => file,
         Err(err) => {
-            eprintln!("phase: start, error: cannot open stdout: {err}");
-            // SAFETY: Terminates the forked supervisor without running parent atexit handlers.
-            unsafe { libc::_exit(1) };
+            abort_pty_supervise(
+                jobdir,
+                name,
+                pid,
+                Some((control_read, control_keepalive)),
+                master,
+                &format!("phase: start, error: cannot open stdout: {err}"),
+            );
         }
     };
 
@@ -224,8 +274,10 @@ pub unsafe fn supervise(
     let mut pending_input: VecDeque<u8> = VecDeque::new();
     let mut master_readable = true;
     let mut master_writable = true;
-    let mut status: libc::c_int = 0;
+    let mut reaped_status: Option<libc::c_int> = None;
+    let mut child_gone = false;
     let mut timed_out = false;
+    let mut poll_failed = false;
     let mut size_tick: u32 = 0;
 
     'wait: loop {
@@ -258,6 +310,7 @@ pub unsafe fn supervise(
         if ready < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() != std::io::ErrorKind::Interrupted {
+                poll_failed = true;
                 break 'wait;
             }
         }
@@ -333,9 +386,11 @@ pub unsafe fn supervise(
             apply_size(master, jobdir);
         }
 
+        let mut status: libc::c_int = 0;
         // SAFETY: `pid` is our direct child and `&mut status` is a valid stack pointer.
         let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
         if reaped == pid {
+            reaped_status = Some(status);
             break;
         }
         if reaped < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
@@ -353,14 +408,45 @@ pub unsafe fn supervise(
                 loop {
                     // SAFETY: `pid` is our direct child and `&mut status` is a valid stack pointer.
                     let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-                    if reaped == pid || reaped < 0 {
+                    if reaped == pid {
+                        reaped_status = Some(status);
+                        break 'wait;
+                    }
+                    if reaped < 0 {
+                        let err = std::io::Error::last_os_error().raw_os_error();
+                        if err == Some(libc::EINTR) {
+                            continue;
+                        }
+                        if err == Some(libc::ECHILD) {
+                            child_gone = true;
+                        }
                         break 'wait;
                     }
                     if grace.elapsed() >= Duration::from_millis(KILL_GRACE_MS) {
                         crate::sup::process::signal_job(pid, libc::SIGKILL);
-                        // SAFETY: Blocking wait on our direct child after SIGKILL.
+                        // Ensure the direct child is killed even if it switched
+                        // process groups while a descendant kept `-pid` alive.
+                        // SAFETY: `pid` is our direct un-reaped child process.
                         unsafe {
-                            libc::waitpid(pid, &mut status, 0);
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                        loop {
+                            // SAFETY: Blocking wait on our direct child after SIGKILL.
+                            let final_reap = unsafe { libc::waitpid(pid, &mut status, 0) };
+                            if final_reap == pid {
+                                reaped_status = Some(status);
+                                break;
+                            }
+                            if final_reap < 0 {
+                                let err = std::io::Error::last_os_error().raw_os_error();
+                                if err == Some(libc::EINTR) {
+                                    continue;
+                                }
+                                if err == Some(libc::ECHILD) {
+                                    child_gone = true;
+                                }
+                                break;
+                            }
                         }
                         break 'wait;
                     }
@@ -370,20 +456,29 @@ pub unsafe fn supervise(
         }
     }
 
+    if reaped_status.is_none() && !child_gone {
+        // Exited `'wait` abnormally (e.g. non-EINTR `poll()` failure) before
+        // reaping the leader: terminate and reap it now instead of falling
+        // through with an uninitialized exit status.
+        reaped_status = crate::sup::process::kill_and_reap(pid);
+    }
+
     // Signal any surviving members of the job's process group (and DSH_JOB_ID
     // escapees) before draining, so a lingering grandchild cannot hold the
     // slave fd open indefinitely. Only signal the process group (`-pid`), never
     // bare `pid`, since the leader has already been reaped.
-    // SAFETY: `-pid` targets the job's process group after the leader exited.
-    unsafe {
-        libc::kill(-pid, libc::SIGTERM);
+    if !child_gone {
+        // SAFETY: `-pid` targets the job's process group after the leader exited.
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
     }
     crate::sup::process::terminate_survivors(name);
 
     // Bounded post-exit drain of remaining buffered PTY output; always finishes
     // within POST_EXIT_DRAIN_MS even if a grandchild ignores SIGTERM while
     // holding the slave fd open.
-    if master_readable {
+    if master_readable && !poll_failed {
         let drain_deadline = Instant::now() + Duration::from_millis(POST_EXIT_DRAIN_MS);
         loop {
             let remaining = drain_deadline.saturating_duration_since(Instant::now());
@@ -434,16 +529,12 @@ pub unsafe fn supervise(
     close_fd(control_keepalive);
     close_fd(master);
 
-    let rc = if timed_out {
-        "124".to_string()
-    } else {
-        crate::sup::process::status_text(status)
-    };
+    let rc = resolve_pty_rc(timed_out, poll_failed, reaped_status);
     let _ = fsutil::write_atomic(jobdir, "rc", format!("{rc}\n").as_bytes());
     let _ = fsutil::write_atomic(jobdir, "state", b"settled\n");
     crate::sup::process::terminate_survivors(name);
     // SAFETY: Terminates the forked supervisor cleanly after settling state.
-    unsafe { libc::_exit(0) }
+    unsafe { libc::_exit(if poll_failed { 1 } else { 0 }) }
 }
 
 /// Push bytes into a run's control FIFO.
@@ -503,4 +594,28 @@ pub fn write_size(jobdir: &Path, cols: u16, rows: u16) -> std::io::Result<()> {
 /// Whether the run was started with a pty.
 pub fn is_pty(jobdir: &Path) -> bool {
     jobdir.join("control").exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_pty_rc;
+
+    #[test]
+    fn resolve_pty_rc_never_reports_zero_on_poll_error_or_unreaped_child() {
+        assert_eq!(resolve_pty_rc(false, false, Some(0)), "0");
+        assert_eq!(resolve_pty_rc(false, false, Some(7 << 8)), "7");
+        assert_eq!(
+            resolve_pty_rc(false, false, Some(libc::SIGTERM)),
+            "signal:TERM"
+        );
+        assert_eq!(resolve_pty_rc(true, false, None), "124");
+        assert_eq!(resolve_pty_rc(true, true, Some(0)), "124");
+        assert_eq!(resolve_pty_rc(false, true, None), "signal:UNKNOWN");
+        assert_eq!(resolve_pty_rc(false, true, Some(0)), "signal:UNKNOWN");
+        assert_eq!(
+            resolve_pty_rc(false, true, Some(libc::SIGTERM)),
+            "signal:TERM"
+        );
+        assert_eq!(resolve_pty_rc(false, false, None), "signal:UNKNOWN");
+    }
 }

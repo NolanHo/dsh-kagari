@@ -138,10 +138,45 @@ impl Failure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunPhase {
+    Starting { cancelled: bool },
+    Active,
+}
+
 struct RunTarget {
     host: Option<Host>,
     name: String,
     carrier: &'static str,
+    phase: RunPhase,
+}
+
+/// RAII guard that removes a run entry from [`SupService::runs`] if the owning
+/// future is cancelled/dropped before normal cleanup or disarming.
+struct RunGuard<'a> {
+    service: &'a SupService,
+    name: Option<String>,
+}
+
+impl<'a> RunGuard<'a> {
+    fn new(service: &'a SupService, name: String) -> Self {
+        Self {
+            service,
+            name: Some(name),
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.name = None;
+    }
+}
+
+impl Drop for RunGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            self.service.forget(&name);
+        }
+    }
 }
 
 /// One row returned by `sup list`, parsed for restart reconciliation.
@@ -194,6 +229,8 @@ pub struct SupService {
     max_capture_bytes: usize,
     installed: tokio::sync::Mutex<HashSet<String>>,
     local_installed: tokio::sync::Mutex<bool>,
+    install_locks:
+        Mutex<std::collections::HashMap<Option<String>, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     runs: Mutex<std::collections::HashMap<String, RunTarget>>,
 }
 
@@ -214,6 +251,7 @@ impl SupService {
             max_capture_bytes,
             installed: tokio::sync::Mutex::new(HashSet::new()),
             local_installed: tokio::sync::Mutex::new(false),
+            install_locks: Mutex::new(std::collections::HashMap::new()),
             runs: Mutex::new(std::collections::HashMap::new()),
         }
     }
@@ -281,10 +319,6 @@ impl SupService {
         let name = request.run_id.clone();
 
         let carrier = if request.tmux { "tmux" } else { "sup" };
-        if !request.tmux {
-            // The tmux carrier has no artifact and no job directory.
-            self.ensure(host.as_ref()).await?;
-        }
         let redacted_host = host.as_ref().map(redact_host_env);
         {
             let mut runs = self
@@ -297,8 +331,20 @@ impl SupService {
                     host: redacted_host.clone(),
                     name: name.clone(),
                     carrier,
+                    phase: RunPhase::Starting { cancelled: false },
                 },
             );
+        }
+        let mut guard = RunGuard::new(self, name.clone());
+        if !request.tmux {
+            // The tmux carrier has no artifact and no job directory.
+            self.ensure(host.as_ref()).await?;
+        }
+        if self.is_starting_cancelled(&name) {
+            return Err(Failure::new(
+                "kill",
+                "the command was cancelled before start",
+            ));
         }
         let spec = LaunchSpec {
             host: host.as_ref(),
@@ -317,12 +363,24 @@ impl SupService {
         };
         if let Err(error) = &started {
             if error.missing.is_none() && helper_is_missing(error) {
+                if self.is_starting_cancelled(&name) {
+                    return Err(Failure::new(
+                        "kill",
+                        "the command was cancelled before start",
+                    ));
+                }
                 // The installed artifact may have been deleted or replaced by
                 // a truncated file. Reinstall once and retry the same name;
                 // `sup start` is idempotent, so a command that did start is not
                 // duplicated.
                 self.invalidate(host.as_ref()).await;
                 self.ensure(host.as_ref()).await?;
+                if self.is_starting_cancelled(&name) {
+                    return Err(Failure::new(
+                        "kill",
+                        "the command was cancelled before start",
+                    ));
+                }
                 started = if request.tmux {
                     self.start_tmux(&spec).await
                 } else {
@@ -330,11 +388,31 @@ impl SupService {
                 };
             }
         }
-        if let Err(error) = started {
-            if let Ok(mut runs) = self.runs.lock() {
-                runs.remove(&name);
+        started?;
+        let cancelled = {
+            let mut runs = self
+                .runs
+                .lock()
+                .map_err(|error| Failure::new("start", error.to_string()))?;
+            match runs.get_mut(&name) {
+                Some(entry) => match entry.phase {
+                    RunPhase::Starting { cancelled: true } => {
+                        runs.remove(&name);
+                        true
+                    }
+                    RunPhase::Starting { cancelled: false } | RunPhase::Active => {
+                        entry.phase = RunPhase::Active;
+                        false
+                    }
+                },
+                None => true,
             }
-            return Err(error);
+        };
+        if cancelled {
+            self.kill_target(redacted_host.as_ref(), &name, carrier)
+                .await?;
+        } else {
+            guard.disarm();
         }
         Ok(Begun {
             host: redacted_host,
@@ -351,8 +429,15 @@ impl SupService {
     /// shared with [`Self::start`] so the two paths cannot diverge. Returns
     /// captured bytes and terminal facts, or a phased [`Failure`] if
     /// installation, start, or read fails.
+    #[allow(dead_code)]
     pub async fn run(&self, request: RunRequest) -> Result<RunResult, Failure> {
         let started = self.start(request).await?;
+        self.wait(started).await
+    }
+
+    /// Wait for an already-started run to settle and return its captured output
+    /// and terminal facts.
+    pub async fn wait(&self, started: Started) -> Result<RunResult, Failure> {
         let Started {
             name,
             host,
@@ -360,21 +445,15 @@ impl SupService {
             tmux,
             ..
         } = started;
+        let _guard = RunGuard::new(self, name.clone());
         if tmux {
             // Tmux assembly is one merged pane stream plus the wrapper's rc;
             // there are no `jobs/` streams to read.
-            let result = self.read_tmux(host.as_ref(), &name, timeout_ms).await;
-            if let Ok(mut runs) = self.runs.lock() {
-                runs.remove(&name);
-            }
-            return result;
+            return self.read_tmux(host.as_ref(), &name, timeout_ms).await;
         }
         let read_deadline =
             tokio::time::Instant::now() + Duration::from_millis(timeout_ms.saturating_add(60_000));
         let (stdout, stderr, settled) = self.read_both(host.as_ref(), &name, read_deadline).await;
-        if let Ok(mut runs) = self.runs.lock() {
-            runs.remove(&name);
-        }
         let (stdout, stderr, settled) = match (stdout, stderr, settled) {
             (Ok(stdout), Ok(stderr), Some(settled)) => (stdout, stderr, settled),
             (Err(error), _, _) | (_, Err(error), _) => return Err(error),
@@ -541,18 +620,46 @@ impl SupService {
     /// Terminate a live run by its host-side `runId` (sent to [`Self::run`] or
     /// [`Self::start`]). Returns `true` when a kill request was issued.
     pub async fn kill(&self, id: &str) -> Result<bool, Failure> {
-        let target = {
+        let (target, starting) = {
             let mut runs = self
                 .runs
                 .lock()
                 .map_err(|error| Failure::new("kill", error.to_string()))?;
-            runs.remove(id)
+            match runs.get_mut(id) {
+                Some(entry) => match entry.phase {
+                    RunPhase::Starting { .. } => {
+                        entry.phase = RunPhase::Starting { cancelled: true };
+                        (
+                            RunTarget {
+                                host: entry.host.clone(),
+                                name: entry.name.clone(),
+                                carrier: entry.carrier,
+                                phase: entry.phase,
+                            },
+                            true,
+                        )
+                    }
+                    RunPhase::Active => {
+                        let Some(removed) = runs.remove(id) else {
+                            return Ok(false);
+                        };
+                        (removed, false)
+                    }
+                },
+                None => return Ok(false),
+            }
         };
-        let Some(target) = target else {
-            return Ok(false);
-        };
-        self.kill_target(target.host.as_ref(), &target.name, target.carrier)
-            .await?;
+        if starting {
+            // Issue a best-effort kill now in case `sup start` already committed
+            // `jobdir`; if `sup kill` returns NO_JOB (exit 2) while staging is
+            // still in flight, `begin()` has observed `cancelled = true` and
+            // will call `kill_target()` immediately after `launch()` finishes.
+            self.kill_target_inner(target.host.as_ref(), &target.name, target.carrier, true)
+                .await?;
+        } else {
+            self.kill_target(target.host.as_ref(), &target.name, target.carrier)
+                .await?;
+        }
         Ok(true)
     }
 
@@ -564,16 +671,73 @@ impl SupService {
         name: &str,
         carrier: &str,
     ) -> Result<(), Failure> {
+        self.kill_target_inner(host, name, carrier, false).await
+    }
+
+    fn mark_starting_cancelled(&self, name: &str) -> bool {
+        let Ok(mut runs) = self.runs.lock() else {
+            return false;
+        };
+        match runs.get_mut(name) {
+            Some(entry) if matches!(entry.phase, RunPhase::Starting { .. }) => {
+                entry.phase = RunPhase::Starting { cancelled: true };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn is_starting_cancelled(&self, name: &str) -> bool {
+        let Ok(runs) = self.runs.lock() else {
+            return false;
+        };
+        matches!(
+            runs.get(name).map(|entry| entry.phase),
+            Some(RunPhase::Starting { cancelled: true })
+        )
+    }
+
+    async fn kill_target_inner(
+        &self,
+        host: Option<&Host>,
+        name: &str,
+        carrier: &str,
+        allow_staging_race: bool,
+    ) -> Result<(), Failure> {
         validate_name(name).map_err(|error| Failure::new("kill", error))?;
         if carrier == "tmux" {
             self.kill_tmux(host, name).await?;
-        } else {
-            self.ensure(host).await?;
-            self.invoke(host, &["kill", name], None, CONTROL_TIMEOUT)
-                .await?;
+            if !allow_staging_race {
+                self.forget(name);
+            }
+            return Ok(());
         }
-        self.forget(name);
-        Ok(())
+        self.ensure(host).await?;
+        let output = self
+            .invoke(host, &["kill", name], None, CONTROL_TIMEOUT)
+            .await?;
+        if output.status.success() {
+            if !allow_staging_race {
+                self.forget(name);
+            }
+            return Ok(());
+        }
+        if output.status.code() == Some(2) {
+            // Exit code 2 is `NO_JOB`. When the run is still staging/launching,
+            // `begin()` will invoke `kill_target()` right after `launch()` ends.
+            if allow_staging_race || self.mark_starting_cancelled(name) {
+                return Ok(());
+            }
+            return Err(Failure::new(
+                "kill",
+                stderr_text(&output.stderr)
+                    .unwrap_or_else(|| "the job could not be found to kill".into()),
+            ));
+        }
+        Err(Failure::new(
+            "kill",
+            stderr_text(&output.stderr).unwrap_or_else(|| "the kill request failed".into()),
+        ))
     }
 
     /// Push `data` bytes into the control channel of PTY run `name` on `host`
@@ -640,7 +804,9 @@ impl SupService {
             match output {
                 Ok(output) if output.status.success() => return Ok(()),
                 Ok(output) if output.status.code() == Some(255) => {
-                    if tokio::time::Instant::now() >= deadline {
+                    if self.is_starting_cancelled(spec.name)
+                        || tokio::time::Instant::now() >= deadline
+                    {
                         return Err(Failure::new(
                             "transport",
                             "the ssh connection is unavailable before the command started",
@@ -663,7 +829,9 @@ impl SupService {
                     return Err(Failure::new(phase, message));
                 }
                 Err(error) => {
-                    if tokio::time::Instant::now() >= deadline {
+                    if self.is_starting_cancelled(spec.name)
+                        || tokio::time::Instant::now() >= deadline
+                    {
                         return Err(error);
                     }
                     tokio::time::sleep(delay).await;
@@ -798,10 +966,226 @@ mod tests {
                 host: Some(redacted),
                 name: "run-1".into(),
                 carrier: "sup",
+                phase: RunPhase::Active,
             },
         );
         assert!(service.runs.lock().unwrap().contains_key("run-1"));
         service.forget("run-1");
         assert!(!service.runs.lock().unwrap().contains_key("run-1"));
+    }
+
+    fn test_scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-supclient-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_exec(path: &std::path::Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn aborting_begin_or_wait_removes_entry_from_runs_via_raii_guard() {
+        let dir = test_scratch("raii-guard");
+        let start_entered = dir.join("start-entered");
+        let read_entered = dir.join("read-entered");
+
+        // Case 1: abort during `begin()` while `sup start` is blocked.
+        let blocking_start = dir.join("sup-block-start");
+        write_exec(
+            &blocking_start,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  list) printf '#fmt\\t2\\n'; exit 0 ;;\n  start) : > '{}'; sleep 30 ;;\nesac\nexit 0\n",
+                start_entered.display()
+            ),
+        );
+        let svc_start = std::sync::Arc::new(SupService::new(
+            dir.join("root-start"),
+            blocking_start,
+            30_000,
+            64_000,
+        ));
+        let svc_clone = std::sync::Arc::clone(&svc_start);
+        let task = tokio::spawn(async move {
+            svc_clone
+                .start(RunRequest {
+                    run_id: "abort-begin-1".into(),
+                    host: None,
+                    command: Some("sleep 30".into()),
+                    script: None,
+                    args: None,
+                    cwd: None,
+                    timeout_ms: Some(10_000),
+                    tmux: false,
+                    pty: false,
+                    env: None,
+                })
+                .await
+        });
+        for _ in 0..200 {
+            if start_entered.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(start_entered.exists(), "fake sup start never entered");
+        assert!(svc_start.runs.lock().unwrap().contains_key("abort-begin-1"));
+        task.abort();
+        let join_err = task.await.unwrap_err();
+        assert!(join_err.is_cancelled());
+        assert!(
+            !svc_start.runs.lock().unwrap().contains_key("abort-begin-1"),
+            "aborted begin() leaked entry in self.runs"
+        );
+
+        // Case 2: abort during `wait()` while `sup read` is blocked.
+        let blocking_read = dir.join("sup-block-read");
+        write_exec(
+            &blocking_read,
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  list) printf '#fmt\\t2\\n'; exit 0 ;;\n  start) printf 'started\\n'; exit 0 ;;\n  read) : > '{}'; sleep 30 ;;\nesac\nexit 0\n",
+                read_entered.display()
+            ),
+        );
+        let svc_wait = std::sync::Arc::new(SupService::new(
+            dir.join("root-wait"),
+            blocking_read,
+            30_000,
+            64_000,
+        ));
+        let started = svc_wait
+            .start(RunRequest {
+                run_id: "abort-wait-1".into(),
+                host: None,
+                command: Some("sleep 30".into()),
+                script: None,
+                args: None,
+                cwd: None,
+                timeout_ms: Some(10_000),
+                tmux: false,
+                pty: false,
+                env: None,
+            })
+            .await
+            .unwrap();
+        assert!(svc_wait.runs.lock().unwrap().contains_key("abort-wait-1"));
+        let svc_clone = std::sync::Arc::clone(&svc_wait);
+        let wait_task = tokio::spawn(async move { svc_clone.wait(started).await });
+        for _ in 0..200 {
+            if read_entered.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(read_entered.exists(), "fake sup read never entered");
+        wait_task.abort();
+        let join_err = wait_task.await.unwrap_err();
+        assert!(join_err.is_cancelled());
+        assert!(
+            !svc_wait.runs.lock().unwrap().contains_key("abort-wait-1"),
+            "aborted wait() leaked entry in self.runs"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn kill_during_ensure_cancels_before_launch_and_never_starts_command() {
+        let dir = test_scratch("cancel-during-ensure");
+        let install_entered = dir.join("install-entered");
+        let release_install = dir.join("release-install");
+        let start_log = dir.join("start.log");
+
+        let artifact = dir.join("dsh-runner-sup");
+        write_exec(
+            &artifact,
+            "#!/bin/sh\nif [ \"$1\" = list ]; then printf '#fmt\\t2\\n'; exit 0; fi\nif [ \"$1\" = kill ]; then exit 2; fi\nexit 0\n",
+        );
+
+        let stub_ssh = dir.join("stub-ssh.sh");
+        write_exec(
+            &stub_ssh,
+            &format!(
+                "#!/bin/sh\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != \"--\" ]; do shift; done\n[ \"$#\" -gt 0 ] && shift\nshift\nline=$1\ncase \"$line\" in\n  *'.sup.$$'*)\n    : > '{install_entered}'\n    i=0\n    while [ ! -f '{release_install}' ] && [ \"$i\" -lt 250 ]; do\n      sleep 0.02\n      i=$((i+1))\n    done\n    ;;\n  *\"'start'\"*)\n    echo \"$line\" >> '{start_log}'\n    ;;\nesac\nexec /bin/sh -c \"$line\"\n",
+                install_entered = install_entered.display(),
+                release_install = release_install.display(),
+                start_log = start_log.display(),
+            ),
+        );
+
+        let host = Host {
+            target: "cold-target".into(),
+            ssh: Some(vec![stub_ssh.display().to_string()]),
+            root: Some(dir.join("remote").display().to_string()),
+            cwd: None,
+            env: None,
+        };
+        let service =
+            std::sync::Arc::new(SupService::new(dir.join("local"), artifact, 30_000, 64_000));
+        let start_service = std::sync::Arc::clone(&service);
+        let start_host = host.clone();
+        let start_task = tokio::spawn(async move {
+            start_service
+                .start(RunRequest {
+                    run_id: "cancel-ensure-1".into(),
+                    host: Some(start_host),
+                    command: Some("sleep 30".into()),
+                    script: None,
+                    args: None,
+                    cwd: None,
+                    timeout_ms: Some(10_000),
+                    tmux: false,
+                    pty: false,
+                    env: None,
+                })
+                .await
+        });
+
+        for _ in 0..200 {
+            if install_entered.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(install_entered.exists(), "install never entered");
+
+        let kill_service = std::sync::Arc::clone(&service);
+        let kill_task = tokio::spawn(async move { kill_service.kill("cancel-ensure-1").await });
+        for _ in 0..200 {
+            if service.is_starting_cancelled("cancel-ensure-1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            service.is_starting_cancelled("cancel-ensure-1"),
+            "kill() did not mark run cancelled during ensure()"
+        );
+        std::fs::write(&release_install, b"go").unwrap();
+
+        let start_err = start_task
+            .await
+            .unwrap()
+            .expect_err("start() must abort cleanly when cancelled during ensure()");
+        assert_eq!(start_err.phase, "kill");
+        assert!(kill_task.await.unwrap().unwrap());
+        assert!(
+            !start_log.exists(),
+            "remote sup start was invoked despite cancellation during ensure()"
+        );
+        assert!(
+            !service.runs.lock().unwrap().contains_key("cancel-ensure-1"),
+            "cancelled run was not removed from self.runs"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
