@@ -400,9 +400,13 @@
     compaction: true
     toolResultPruner: true
   config:
-    # Upstream native compaction backend (with native `modelPolicies` support).
-    - id: compaction-basic
-      name: "@deepseek-ai/dsh-compaction-basic"
+    # Goal-aware compaction: same native engine and transaction, but the summary
+    # is built from the authoritative goal/todo/questions/jobs/children so a
+    # compacted session continues instead of restarting. The threshold policy
+    # lives on the host companion row (`dsh-better-compact` in the profile
+    # patch), because the engine reads its configuration from that service.
+    - id: dsh-better-compact-engine
+      name: dsh-better-compact/engine
 
     # The engine's summarize hook gets one bounded authoritative Team task
     # snapshot, so a compaction does not drop durable ownership/dependency state.

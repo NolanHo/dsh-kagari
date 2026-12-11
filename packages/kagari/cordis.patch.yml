@@ -1,9 +1,15 @@
 # dsh-kagari bundle patch: registers the kagari (篝火) agent preset along with
-# the companion goal domain, PTC deadline exemption, and 24/7 ask-user rows.
-# The preset composition and its local plugins live under presets/.
+# the companion compaction engine, goal domain, PTC deadline exemption, and
+# 24/7 ask-user rows. The preset composition and its local plugins live under
+# presets/.
 #
-# Compaction uses the upstream `compaction-basic` engine (which natively
-# supports `modelPolicies` in DSH 0.3.0-alpha.1).
+# Compaction belongs to dsh-better-compact: its goal mode feeds the durable
+# goal, todos, open questions, running jobs and children into the summary, which
+# covers what kagari used to do for manual /compact and extends it to automatic
+# pressure. The engine reads its configuration from the host companion row, so
+# dsh-better-compact must be mounted in the same profile.
+- id: compaction-basic
+  disabled: true
 
 # Tighten write-time spill cap (dsh-base defaults to 12500 tokens ~50KB) so
 # oversized tool results spill to files before entering history — zero KV-Cache loss.
@@ -24,6 +30,12 @@
 - insert:
     - id: kagari
       name: "dsh-kagari"
+    - id: kagari-compaction
+      name: "dsh-better-compact/engine"
+    - id: dsh-better-compact
+      name: "dsh-better-compact"
+      config:
+        mode: goal
 
 # ── goals: dsh-better-goal owns the domain ──────────────────────────────────
 # One `goal` tool, one round driver, one GoalBar — a single owner for the goal
