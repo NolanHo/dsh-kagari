@@ -38,6 +38,9 @@ test("one plugin owns each tool", async () => {
   assert.equal(owners.get("wait_agent"), "kagari-agent-wait");
   assert.equal(owners.get("web_search"), "kagari-web-search");
   assert.equal(owners.get("code_structure"), "kagari-code-structure");
+  assert.equal(owners.get("kanon_search"), "dsh-kagari-memory");
+  assert.equal(owners.get("session_recall"), "dsh-session-recall");
+  assert.equal(owners.get("shell"), "dsh-shellout");
 });
 
 test("every tool describes itself", async () => {

@@ -18,7 +18,7 @@ dsh plugin --profile <profile> add dsh-web-search@0.1.0
 For local development:
 
 ```sh
-dsh plugin --profile <profile> add link:/root/code/dsh-kagari/packages/web/search
+dsh plugin --profile <profile> add link:/path/to/dsh-kagari/packages/web/search
 ```
 
 The bundle patch inserts three rows. Disable a row, or remove its config, when

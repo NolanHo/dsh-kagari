@@ -15,16 +15,18 @@ const MAX_BODY_BYTES = 64 * 1024;
  * @returns the parsed body, or `undefined` for an empty body.
  */
 export async function readJsonBody(req: ApiRequest): Promise<unknown> {
-  const chunks: string[] = [];
+  const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of req) {
-    const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
-    size += text.length;
+    const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    size += buffer.byteLength;
     if (size > MAX_BODY_BYTES) throw new Error("request body too large");
-    chunks.push(text);
+    chunks.push(buffer);
   }
   if (chunks.length === 0) return undefined;
-  return JSON.parse(chunks.join("")) as unknown;
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (text === "") return undefined;
+  return JSON.parse(text) as unknown;
 }
 
 /**

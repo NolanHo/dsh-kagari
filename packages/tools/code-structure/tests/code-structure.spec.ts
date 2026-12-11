@@ -9,7 +9,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -24,7 +24,7 @@ import {
 } from "../src/index.ts";
 
 const AST_GREP_PRESENT =
-  existsSync("/root/.local/bin/ast-grep") || existsSync("/usr/local/bin/ast-grep");
+  existsSync(join(homedir(), ".local", "bin", "ast-grep")) || existsSync("/usr/local/bin/ast-grep");
 
 interface RegisteredTool {
   readonly name: string;
@@ -326,8 +326,10 @@ describe("dsh-code-structure", () => {
           `#!${process.execPath}`,
           'import { appendFileSync } from "node:fs";',
           "const args = process.argv.slice(2);",
-          "const files = args.slice(4);",
-          `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ files }) + "\\n");`,
+          'const sepIdx = args.indexOf("--");',
+          'if (sepIdx === -1) throw new Error("missing -- separator before file paths");',
+          "const files = args.slice(sepIdx + 1);",
+          `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, files }) + "\\n");`,
           "const matches = files.map((file) => ({",
           '  file, ruleId: "fn", text: "export function x() {}", lines: "export function x() {}",',
           "  range: { byteOffset: { start: 0, end: 20 }, start: { line: 0, column: 0 }, end: { line: 0, column: 20 } },",
@@ -360,6 +362,50 @@ describe("dsh-code-structure", () => {
       expect(allPassedFiles).not.toContain("src/gone.ts");
       for (const fileArg of allPassedFiles) {
         expect(fileArg.startsWith("/"), `expected cwd-relative path, got ${fileArg}`).toBe(false);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("inserts -- before file path arguments for outline (single file and directory) and search", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-cs-dash-"));
+    const logFile = join(dir, "argv.jsonl");
+    const mockBin = join(dir, "mock-ast-grep.mjs");
+    try {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      const dashFile = join(dir, "src", "-weird-flag.ts");
+      writeFileSync(dashFile, "export function dashFn() { return 1; }\n");
+      writeFileSync(
+        mockBin,
+        [
+          `#!${process.execPath}`,
+          'import { appendFileSync } from "node:fs";',
+          "const args = process.argv.slice(2);",
+          `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(args) + "\\n");`,
+          "process.stdout.write(JSON.stringify([]));",
+        ].join("\n"),
+      );
+      chmodSync(mockBin, 0o755);
+
+      const tool = makeTool(dir, { binary: mockBin });
+      const exec = { agent: { id: "a1" } };
+
+      await tool.execute({ action: "outline", path: "src/-weird-flag.ts" }, exec);
+      await tool.execute({ action: "outline", path: "src" }, exec);
+      await tool.execute({ action: "search", path: "src/-weird-flag.ts", pattern: "dashFn" }, exec);
+
+      const calls = readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(calls).toHaveLength(3);
+      for (const argv of calls) {
+        const sepIdx = argv.indexOf("--");
+        expect(sepIdx, `missing -- in ${JSON.stringify(argv)}`).toBeGreaterThan(0);
+        const fileArgs = argv.slice(sepIdx + 1);
+        expect(fileArgs.length).toBeGreaterThan(0);
+        expect(fileArgs.some((arg) => arg.endsWith("-weird-flag.ts"))).toBe(true);
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

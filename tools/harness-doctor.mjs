@@ -212,55 +212,59 @@ if (!STATIC) {
 
 // 6. Optional: every session log must satisfy the released v3->v4 relationship rule.
 if (WITH_CORPUS) {
-  const { assertReleasedV4Relationships } = await import(
-    `${APP}/packages/session/session-format-v3-to-v4/lib/index.js`
-  );
-  const { KNOWN_SESSION_EVENT_TYPES } = await import(`${APP}/packages/core/session/lib/index.js`);
-  const files = [];
-  const walk = (dir, depth) => {
-    if (files.length >= LIMIT) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (files.length >= LIMIT) return;
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path, depth + 1);
-      else if (
-        entry.name.startsWith("session.") &&
-        (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zstd"))
-      )
-        files.push(path);
-    }
-  };
-  walk(CORPUS, 0);
-  const unreadable = [];
-  for (const path of files) {
-    const argv = path.endsWith(".zstd") ? ["-dc", path] : [path];
-    let text;
-    try {
-      text = path.endsWith(".zstd")
-        ? execFileSync("zstd", argv, { maxBuffer: 1 << 30, timeout: 120000 }).toString("utf8")
-        : readFileSync(path, "utf8");
-    } catch {
-      unreadable.push(path);
-      continue;
-    }
-    const lines = text.split("\n").filter((line) => line !== "");
-    try {
-      const records = lines.map((line) => JSON.parse(line));
-      const [header, ...events] = records;
-      assertReleasedV4Relationships(
-        { header, inheritedEventCount: 0, events },
-        KNOWN_SESSION_EVENT_TYPES,
-      );
-    } catch (error) {
-      unreadable.push(`${path}: ${error.message.slice(0, 120)}`);
-    }
-  }
-  if (unreadable.length > 0)
-    fail(
-      "corpus",
-      `${unreadable.length} of ${files.length} logs unreadable; first: ${unreadable[0]}`,
+  if (APP === "") {
+    fail("corpus", "DSH_APP must be set when running with --corpus");
+  } else {
+    const { assertReleasedV4Relationships } = await import(
+      `${APP}/packages/session/session-format-v3-to-v4/lib/index.js`
     );
-  else ok("corpus", `${files.length} logs readable`);
+    const { KNOWN_SESSION_EVENT_TYPES } = await import(`${APP}/packages/core/session/lib/index.js`);
+    const files = [];
+    const walk = (dir, depth) => {
+      if (files.length >= LIMIT) return;
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (files.length >= LIMIT) return;
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path, depth + 1);
+        else if (
+          entry.name.startsWith("session.") &&
+          (entry.name.endsWith(".jsonl") || entry.name.endsWith(".jsonl.zstd"))
+        )
+          files.push(path);
+      }
+    };
+    walk(CORPUS, 0);
+    const unreadable = [];
+    for (const path of files) {
+      const argv = path.endsWith(".zstd") ? ["-dc", path] : [path];
+      let text;
+      try {
+        text = path.endsWith(".zstd")
+          ? execFileSync("zstd", argv, { maxBuffer: 1 << 30, timeout: 120000 }).toString("utf8")
+          : readFileSync(path, "utf8");
+      } catch {
+        unreadable.push(path);
+        continue;
+      }
+      const lines = text.split("\n").filter((line) => line !== "");
+      try {
+        const records = lines.map((line) => JSON.parse(line));
+        const [header, ...events] = records;
+        assertReleasedV4Relationships(
+          { header, inheritedEventCount: 0, events },
+          KNOWN_SESSION_EVENT_TYPES,
+        );
+      } catch (error) {
+        unreadable.push(`${path}: ${error.message.slice(0, 120)}`);
+      }
+    }
+    if (unreadable.length > 0)
+      fail(
+        "corpus",
+        `${unreadable.length} of ${files.length} logs unreadable; first: ${unreadable[0]}`,
+      );
+    else ok("corpus", `${files.length} logs readable`);
+  }
 }
 
 const failed = results.filter((row) => row.status === "FAIL").length;

@@ -592,7 +592,7 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
           }
           const matches = await runAstGrepJson(
             binary,
-            ["scan", "--inline-rules", spec.inlineRules, "--json=compact", absTarget],
+            ["scan", "--inline-rules", spec.inlineRules, "--json=compact", "--", absTarget],
             { cwd, signal: exec.signal },
           );
           const tree = buildAstTree(matches, spec.id, { kind, maxDepth: depth });
@@ -629,7 +629,7 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
             spec,
             matches: await runAstGrepJson(
               binary,
-              ["scan", "--inline-rules", spec.inlineRules, "--json=compact", ...batch],
+              ["scan", "--inline-rules", spec.inlineRules, "--json=compact", "--", ...batch],
               { cwd, signal: exec.signal },
             ),
           })),
@@ -712,7 +712,7 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
       } else if (nodeKind !== undefined) {
         cliArgs.push("-k", nodeKind);
       }
-      cliArgs.push(absTarget);
+      cliArgs.push("--", absTarget);
 
       const matches = await runAstGrepJson(binary, cliArgs, { cwd, signal: exec.signal });
       const queryDesc =

@@ -5,6 +5,8 @@
  * have.
  */
 declare module "web-push" {
+  import type { Agent as HttpsAgent } from "node:https";
+
   /** A VAPID key pair as base64url strings. */
   export interface VapidKeys {
     publicKey: string;
@@ -24,6 +26,7 @@ declare module "web-push" {
     urgency?: "very-low" | "low" | "normal" | "high";
     contentEncoding?: "aes128gcm" | "aesgcm";
     timeout?: number;
+    agent?: HttpsAgent;
   }
 
   /** The push service's answer. */

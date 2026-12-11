@@ -53,19 +53,25 @@ jobs:
           wait "$p1" || rc=1
           wait "$p2" || rc=1
           exit "$rc"
-      - name: Test, typecheck, lint, and repo gates (parallel)
+      - name: Test, typecheck, lint, prompts, and repo gates (parallel)
         run: |
           set -euo pipefail
           pnpm test & p1=$!
           pnpm typecheck & p2=$!
           pnpm lint & p3=$!
           node tools/check-repo.mjs & p4=$!
+          pnpm prompts --check & p5=$!
           rc=0
           wait "$p1" || rc=1
           wait "$p2" || rc=1
           wait "$p3" || rc=1
           wait "$p4" || rc=1
+          wait "$p5" || rc=1
           exit "$rc"
+      # Run pack verification after parallel tests/gates complete so package `prepack`
+      # hooks (which run `rm -rf lib && tsc`) cannot race with concurrent readers of `lib/`.
+      - name: Verify publishable tarballs
+        run: pnpm check:pack
 
   rust:
     runs-on: ubuntu-latest

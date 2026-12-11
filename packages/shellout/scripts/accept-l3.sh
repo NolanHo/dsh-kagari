@@ -118,12 +118,13 @@ fi
 # (the caller may be pointing at a prebuilt artifact); the default debug pair
 # is rebuilt first, which is a no-op when it is already current.
 if [ "$SVC_GIVEN" -eq 0 ]; then
-  if ! command -v cargo >/dev/null 2>&1 && [ ! -x /root/.cargo/bin/cargo ]; then
+  CARGO_BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
+  if ! command -v cargo >/dev/null 2>&1 && [ ! -x "$CARGO_BIN_DIR/cargo" ]; then
     echo "accept-l3: BLOCKED: cargo is unavailable and no --svc was given" >&2
     exit 2
   fi
   echo "--- building service and sup artifacts"
-  PATH="/root/.cargo/bin:$PATH" cargo build \
+  PATH="$CARGO_BIN_DIR:$PATH" cargo build \
     --manifest-path "$SCRIPT_DIR/../runner-rs/Cargo.toml" --bins || {
     echo "accept-l3: BLOCKED: cargo build failed" >&2
     exit 2

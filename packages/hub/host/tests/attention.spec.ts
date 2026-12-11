@@ -17,8 +17,8 @@ import {
 const sessions: SessionListLike = {
   ids: ["s1", "s2", "s3"],
   byId: {
-    s1: { sessionId: "s1", cwd: "/root/code/publish-check" },
-    s2: { sessionId: "s2", cwd: "/root/code/inbox-refactor" },
+    s1: { sessionId: "s1", cwd: "/workspace/publish-check" },
+    s2: { sessionId: "s2", cwd: "/workspace/inbox-refactor" },
     s3: { sessionId: "s3" },
   },
 };
@@ -76,7 +76,7 @@ describe("deriveAttention", () => {
     const withChild: SessionListLike = {
       ids: ["s1", "child"],
       byId: {
-        s1: { sessionId: "s1", cwd: "/root/code/publish-check" },
+        s1: { sessionId: "s1", cwd: "/workspace/publish-check" },
         child: { sessionId: "child", parentSessionId: "s1", origin: "subagent" },
       },
     };

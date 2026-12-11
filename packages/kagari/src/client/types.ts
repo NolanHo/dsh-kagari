@@ -118,6 +118,7 @@ export interface ConfigFormSnapshot<T> {
   readonly user: unknown;
   readonly revision: number | undefined;
   readonly writable: boolean;
+  readonly error?: string;
 }
 
 export interface ConfigFormLike<T> {

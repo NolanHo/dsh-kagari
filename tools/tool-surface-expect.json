@@ -648,6 +648,88 @@
     }
   },
   {
+    "plugin": "dsh-kagari-memory",
+    "name": "kanon_search",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Search query (Chinese or English keywords, project name, error symptom)."
+        },
+        "surface": {
+          "type": "string",
+          "enum": ["auto", "knowledge", "memory", "worklog"],
+          "description": "\"auto\" (default): search curated `knowledge/` first and supplement from `memory/` if needed; \"knowledge\", \"memory\", or \"worklog\" restricts to one surface."
+        },
+        "path_prefix": {
+          "type": "string",
+          "description": "Optional relative path prefix filter, e.g. \"knowledge/ops/\" or \"knowledge/projects/dsh-kagari/\"."
+        },
+        "tags": {
+          "type": "string",
+          "description": "Optional comma-separated tag filter."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Maximum matches to return (1-15, default 6)."
+        }
+      },
+      "required": ["query"]
+    },
+    "outputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query", "searchedSurfaces", "docsRoot", "matches", "text"],
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "searchedSurfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "docsRoot": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "surface", "title", "heading", "score", "snippet"],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "surface": {
+                "type": "string",
+                "enum": ["knowledge", "memory", "worklog"]
+              },
+              "title": {
+                "type": "string"
+              },
+              "heading": {
+                "type": "string"
+              },
+              "score": {
+                "type": "number"
+              },
+              "snippet": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
     "plugin": "kagari-control",
     "name": "list_agents",
     "parameters": {
@@ -940,6 +1022,92 @@
           "type": "string"
         }
       }
+    }
+  },
+  {
+    "plugin": "dsh-session-recall",
+    "name": "session_recall",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Literal words to find in what the human and the assistant said across sessions. FTS matches tokens/phrases; write the nouns and identifiers you expect, not a sentence with stop words."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "workspace", "session"],
+          "description": "Where to search: every indexed session (default; subagent sessions are not indexed), one working directory (needs cwd), or one session (needs session)."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute working directory; required when scope is \"workspace\"."
+        },
+        "session": {
+          "type": "string",
+          "description": "Session id to search inside, or the session that owns `seq` when expanding a fragment."
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Anchor seq from a recall fragment (non-negative integer). When present, the tool returns the projected turn containing it instead of searching."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Fragments to return (1–10; defaults to 5 and never exceeds 10)."
+        }
+      },
+      "required": []
+    },
+    "outputSchema": {
+      "type": "string"
+    }
+  },
+  {
+    "plugin": "dsh-shellout",
+    "name": "shell",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "Configured host alias."
+        },
+        "command": {
+          "type": "string",
+          "description": "Shell command line to run."
+        },
+        "script": {
+          "type": "string",
+          "description": "Local single script to run. Sent automatically; do not use for a directory or workspace."
+        },
+        "args": {
+          "type": "array",
+          "description": "Arguments appended to the script command; requires script.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Existing working directory on the host; defaults to the host default."
+        },
+        "timeout_ms": {
+          "type": "number",
+          "description": "Deadline in milliseconds; the host caps it."
+        },
+        "background": {
+          "type": "boolean",
+          "description": "Start the command and return a job id immediately instead of waiting. The job streams the run's output, reports progress, and settles with the exit facts; collect it with job_output and stop it with job_kill. Defaults to false, which blocks until the command finishes."
+        },
+        "tmux": {
+          "type": "boolean",
+          "description": "Run inside a persistent tmux session on the host for programs that need a terminal. The session can be taken over with `tmux attach -t dsh-<call>`; output is captured from the pane. Defaults to false, which runs headless and keeps stdout and stderr separate."
+        }
+      },
+      "required": ["host"]
+    },
+    "outputSchema": {
+      "type": "string"
     }
   },
   {

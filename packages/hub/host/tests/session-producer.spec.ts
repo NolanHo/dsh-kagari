@@ -10,10 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apply } from "../src/session/index.ts";
 import type { SessionEventLike, SessionLike } from "../src/session/map.ts";
 
-const SESSION: SessionLike = { id: "session-1", header: { cwd: "/root/code/mint" } };
+const SESSION: SessionLike = { id: "session-1", header: { cwd: "/workspace/mint" } };
 const CHILD: SessionLike = {
   id: "session-2",
-  header: { cwd: "/root/code/mint", origin: "subagent" },
+  header: { cwd: "/workspace/mint", origin: "subagent" },
 };
 
 /** One turn that finished with the given reason. */

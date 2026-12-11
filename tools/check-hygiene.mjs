@@ -58,15 +58,16 @@ for (const file of tracked) {
 const LEAK_SKIP = new Set([
   "pnpm-lock.yaml",
   "tools/check-hygiene.mjs",
-  "packages/kagari/tests/preset.test.mjs",
-  "packages/kagari/tests/skills.test.mjs",
   "packages/kagari/presets/kagari/skills/git-workflow/exposure-and-tier.md",
 ]);
 const LEAK_PATTERNS = [
   { label: "private domain", re: /\bapeiria\.cn\b/i },
   { label: "personal host alias", re: /\b(?:nolan-mac|nolan-debian|nolan-lab)\b/i },
   { label: "personal machine path", re: /\/data\/user\/nolanho\b/ },
-  { label: "hardcoded host DSH path", re: /\/root\/(?:\.dsh\b|dsh-web\b)/ },
+  {
+    label: "hardcoded host path",
+    re: /\/root\/(?:code|backups|\.cargo|\.local|\.dsh|dsh-web)\b/,
+  },
   {
     label: "API key / token prefix",
     re: /\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
@@ -134,7 +135,7 @@ for (const { file, pkg } of manifests) {
   const buildScript = pkg.scripts?.build;
   if (
     typeof buildScript === "string" &&
-    /\btsc\b/.test(buildScript) &&
+    /\b(?:tsc|tsdown)\b/.test(buildScript) &&
     !buildScript.includes("rm -rf lib")
   ) {
     problems.push(`${file}: build script emits lib/ without "rm -rf lib &&"`);
@@ -147,7 +148,9 @@ for (const { file, pkg } of manifests) {
   );
   const usesReact = clientFiles.some((entry) => {
     if (entry.endsWith(".tsx")) return true;
-    const text = readFileSync(join(ROOT, entry), "utf8");
+    const full = join(ROOT, entry);
+    if (!existsSync(full)) return false;
+    const text = readFileSync(full, "utf8");
     return /\bfrom\s+["']react(?:\/|["'])/.test(text);
   });
   if (pkg.dsh?.client !== undefined && usesReact) {

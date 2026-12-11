@@ -72,8 +72,9 @@ function baseSpecifier(specifier) {
 
 function importsOf(text) {
   const found = [];
-  // Strip single-line and block comments so commented examples don't false-positive.
-  const stripped = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  // Strip single-line and block comments so commented examples don't false-positive,
+  // preserving URL schemes like `https://`.
+  const stripped = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
   // Match both single-line and multi-line `import ... from "..."` / `export ... from "..."`,
   // skipping pure type-only imports/exports (`import type` / `export type`).
   const fromRe = /^\s*(?:import|export)\s+(?!type\b)[\s\S]*?\bfrom\s+["']([^"']+)["']/gm;

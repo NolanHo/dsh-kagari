@@ -319,3 +319,262 @@ test("disposeActive settles all preset unregisters even when the first throws", 
   }, /simulated unregister failure/);
   assert.deepEqual(unregistered, ["kagari", "kagari-ptc"]);
 });
+
+test("hot-reload reloads per-preset and rolls back to previous presets when a registration fails", async () => {
+  const activePresets = new Map();
+  const events = [];
+  const warnings = [];
+  let failOnPtcReload = false;
+  let volatileListener;
+  const maxDepth = makeVolatile(3);
+
+  const ctx = {
+    logger: {
+      warn(...args) {
+        warnings.push(args.map(String).join(" "));
+      },
+    },
+    agentPresets: {
+      async register(definition) {
+        if (activePresets.has(definition.id)) {
+          throw new Error(`Duplicate agent preset: ${definition.id}`);
+        }
+        if (
+          failOnPtcReload &&
+          definition.id === "kagari-ptc" &&
+          findRow(definition.plugins, "kagari-spawn").config.maxDepth === 5
+        ) {
+          throw new Error("simulated ptc registration failure");
+        }
+        activePresets.set(definition.id, definition);
+        events.push(`register:${definition.id}`);
+        return async () => {
+          activePresets.delete(definition.id);
+          events.push(`unregister:${definition.id}`);
+        };
+      },
+    },
+    effect(run) {
+      run();
+      return () => {};
+    },
+    on(event, listener) {
+      if (event === "loader/volatile-update") volatileListener = listener;
+      return () => {};
+    },
+  };
+
+  await apply(ctx, { spawn: { maxDepth: maxDepth.handle } });
+  assert.equal(activePresets.size, 2);
+  assert.equal(findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth, 3);
+  events.length = 0;
+
+  // Trigger a reload where `kagari-ptc` fails to register: `kagari` reloads individually first,
+  // then rollback unregisters the new `kagari` and restores both original v1 presets.
+  maxDepth.set(5);
+  failOnPtcReload = true;
+  volatileListener([["spawn", "maxDepth"]]);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.equal(activePresets.size, 2, "host must never be stranded with 0 presets after failure");
+  assert.equal(
+    findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth,
+    3,
+    "previous kagari preset definition restored",
+  );
+  assert.equal(
+    findRow(activePresets.get("kagari-ptc").plugins, "kagari-spawn").config.maxDepth,
+    3,
+    "previous kagari-ptc preset definition restored",
+  );
+  assert.ok(
+    warnings.some((line) => line.includes("failed to reload presets")),
+    "failure logged as warning",
+  );
+  // Confirm per-preset reload order: unregister:kagari -> register:kagari before touching kagari-ptc.
+  assert.deepEqual(events.slice(0, 3), [
+    "unregister:kagari",
+    "register:kagari",
+    "unregister:kagari-ptc",
+  ]);
+
+  // Subsequent reload succeeds cleanly once the failure condition clears.
+  failOnPtcReload = false;
+  volatileListener([["spawn", "maxDepth"]]);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth, 5);
+  assert.equal(findRow(activePresets.get("kagari-ptc").plugins, "kagari-spawn").config.maxDepth, 5);
+});
+
+test("hot-reload retains entry when unregister throws, avoids double-disposal, and cleans restored presets on concurrent dispose", async () => {
+  // 1) If unregister throws on the 2nd preset, it stays in activeEntries (not re-registered)
+  //    and the 1st preset is cleanly rolled back.
+  {
+    const activePresets = new Map();
+    const effectCleanups = [];
+    let volatileListener;
+    let failPtcUnregisterOnce = false;
+    const maxDepth = makeVolatile(3);
+
+    const ctx = {
+      logger: { warn() {} },
+      agentPresets: {
+        async register(definition) {
+          if (activePresets.has(definition.id)) {
+            throw new Error(`Duplicate agent preset: ${definition.id}`);
+          }
+          activePresets.set(definition.id, definition);
+          return async () => {
+            if (failPtcUnregisterOnce && definition.id === "kagari-ptc") {
+              failPtcUnregisterOnce = false;
+              throw new Error("ptc unregister refused");
+            }
+            activePresets.delete(definition.id);
+          };
+        },
+      },
+      effect(run) {
+        const cleanup = run();
+        if (typeof cleanup === "function") effectCleanups.push(cleanup);
+        return () => {};
+      },
+      on(event, listener) {
+        if (event === "loader/volatile-update") volatileListener = listener;
+        return () => {};
+      },
+    };
+
+    await apply(ctx, { spawn: { maxDepth: maxDepth.handle } });
+    maxDepth.set(5);
+    failPtcUnregisterOnce = true;
+    volatileListener([["spawn", "maxDepth"]]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(activePresets.size, 2, "both presets remain active after unregister failure");
+    assert.equal(findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth, 3);
+    assert.equal(
+      findRow(activePresets.get("kagari-ptc").plugins, "kagari-spawn").config.maxDepth,
+      3,
+    );
+
+    // Final dispose still unregisters both presets cleanly (ptc was never lost from activeEntries).
+    for (const cleanup of effectCleanups) await cleanup();
+    assert.equal(activePresets.size, 0);
+  }
+
+  // 2) Concurrent dispose during reload: throwing unregister during disposal must NOT double-dispose.
+  {
+    const unregisterCounts = new Map();
+    const effectCleanups = [];
+    let volatileListener;
+    let releaseSecondRegister;
+    let registerCall = 0;
+
+    const ctx = {
+      logger: { warn() {} },
+      agentPresets: {
+        async register() {
+          registerCall += 1;
+          const seq = registerCall;
+          if (seq === 3) {
+            await new Promise((resolve) => {
+              releaseSecondRegister = resolve;
+            });
+          }
+          return async () => {
+            const count = (unregisterCounts.get(seq) ?? 0) + 1;
+            unregisterCounts.set(seq, count);
+            if (seq === 3) throw new Error("dispose failure on new kagari");
+          };
+        },
+      },
+      effect(run) {
+        const cleanup = run();
+        if (typeof cleanup === "function") effectCleanups.push(cleanup);
+        return () => {};
+      },
+      on(event, listener) {
+        if (event === "loader/volatile-update") volatileListener = listener;
+        return () => {};
+      },
+    };
+
+    await apply(ctx, {});
+    volatileListener([["spawn", "maxDepth"]]);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(typeof releaseSecondRegister, "function");
+
+    // Dispose while the 3rd registration (reloaded `kagari`) is still awaiting.
+    const disposePromise = Promise.all(effectCleanups.map((cleanup) => cleanup()));
+    releaseSecondRegister();
+    await disposePromise;
+    assert.equal(
+      unregisterCounts.get(3),
+      1,
+      "throwing disposer during concurrent dispose must run once, never double-dispose",
+    );
+    assert.equal(unregisterCounts.get(2), 1, "untouched previous preset disposed once");
+  }
+
+  // 3) Concurrent dispose mid-rollback breaks out of restore loop and disposes already-restored presets.
+  {
+    const activePresets = new Map();
+    const effectCleanups = [];
+    let volatileListener;
+    let pauseOnRollbackSecond;
+    let rollbackRegisterCount = 0;
+    let failPtcV2 = false;
+    const maxDepth = makeVolatile(3);
+
+    const ctx = {
+      logger: { warn() {} },
+      agentPresets: {
+        async register(definition) {
+          const depth = findRow(definition.plugins, "kagari-spawn").config.maxDepth;
+          if (failPtcV2 && definition.id === "kagari-ptc" && depth === 5) {
+            throw new Error("ptc v2 register failure");
+          }
+          if (failPtcV2 && depth === 3) {
+            rollbackRegisterCount += 1;
+            if (rollbackRegisterCount === 2) {
+              await new Promise((resolve) => {
+                pauseOnRollbackSecond = resolve;
+              });
+            }
+          }
+          activePresets.set(definition.id, definition);
+          return async () => {
+            activePresets.delete(definition.id);
+          };
+        },
+      },
+      effect(run) {
+        const cleanup = run();
+        if (typeof cleanup === "function") effectCleanups.push(cleanup);
+        return () => {};
+      },
+      on(event, listener) {
+        if (event === "loader/volatile-update") volatileListener = listener;
+        return () => {};
+      },
+    };
+
+    await apply(ctx, { spawn: { maxDepth: maxDepth.handle } });
+    maxDepth.set(5);
+    failPtcV2 = true;
+    volatileListener([["spawn", "maxDepth"]]);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(typeof pauseOnRollbackSecond, "function");
+
+    // Dispose after 1st preset was already restored and while 2nd preset restore is in-flight.
+    const disposePromise = Promise.all(effectCleanups.map((cleanup) => cleanup()));
+    pauseOnRollbackSecond();
+    await disposePromise;
+
+    assert.equal(
+      activePresets.size,
+      0,
+      "already-restored and in-flight rollback presets must all be disposed on concurrent dispose",
+    );
+  }
+});

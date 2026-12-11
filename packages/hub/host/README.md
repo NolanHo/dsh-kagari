@@ -39,7 +39,7 @@ DSH 的**人的收件箱**：把需要人处理的事——Session 注意力事�
 
 ```sh
 cd packages/hub/host && pnpm build
-dsh plugin --profile web add link:/root/code/dsh-kagari/packages/hub/host
+dsh plugin --profile web add link:/path/to/dsh-kagari/packages/hub/host
 ```
 
 Session 事件生产者已内置为 `dsh-hub/session`，由本包的 `cordis.patch.yml`

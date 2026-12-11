@@ -40,6 +40,15 @@ function makeReactStubs() {
     Switch: function Switch(props) {
       return createElement("switch", props);
     },
+    SegmentedControl: function SegmentedControl(props) {
+      return createElement(
+        "segmented",
+        props,
+        ...(props.options ?? []).map((opt) =>
+          createElement("option", { key: opt.value }, opt.label),
+        ),
+      );
+    },
     Tag: function Tag(props) {
       return createElement("tag", props, props.children);
     },
@@ -148,11 +157,16 @@ function collectText(node) {
   return "";
 }
 
-test("manifest declares ui-settings injection and peer dependencies", async () => {
+test("manifest declares ui-settings, ui-slots injection and peer dependencies", async () => {
   const manifest = JSON.parse(await readFile(MANIFEST, "utf8"));
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-settings"));
+  assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-slots"));
   assert.equal(
     manifest.peerDependencies["@deepseek-ai/dsh-client-ui-settings"],
+    ">=0.2.2-rc.5 <0.2.3",
+  );
+  assert.equal(
+    manifest.peerDependencies["@deepseek-ai/dsh-client-ui-slots"],
     ">=0.2.2-rc.5 <0.2.3",
   );
   assert.equal(
@@ -250,12 +264,27 @@ test("KagariSettingsController handles per-field reset, discard, revision confli
   assert.equal(controller.getSnapshot().dirty, false);
   assert.deepEqual(JSON.parse(JSON.stringify(controller.buildPendingOps())), []);
 
-  // Revision conflict (mutate resolves false) preserves staged draft and reports conflict.
-  harness.setMutateHandler(async () => false);
+  // Write rejection without revision change reports distinct "saveError" (not conflict).
+  harness.setMutateHandler(async () => {
+    harness.pushSnapshot({ error: "home patch denied" });
+    return false;
+  });
   controller.setText("maxDepth", "4");
+  const rejectedResult = await controller.save();
+  assert.equal(rejectedResult, false);
+  assert.equal(controller.getSnapshot().feedback, "saveError");
+  assert.equal(controller.getSnapshot().feedbackDetail, "home patch denied");
+  assert.equal(controller.getSnapshot().dirty, true);
+
+  // Revision conflict (mutate resolves false AND revision advances) reports "conflict".
+  harness.setMutateHandler(async () => {
+    harness.pushSnapshot({ revision: 8, error: undefined });
+    return false;
+  });
   const conflictResult = await controller.save();
   assert.equal(conflictResult, false);
   assert.equal(controller.getSnapshot().feedback, "conflict");
+  assert.equal(controller.getSnapshot().feedbackDetail, null);
   assert.equal(controller.getSnapshot().dirty, true);
 
   // Transport failure (mutate rejects) reports failed cleanly.
@@ -310,7 +339,25 @@ test("client apply registers settings.section via configForms.whileServed and re
           },
           configForms: {
             get(entryId) {
-              assert.equal(entryId, "kagari");
+              assert.ok(entryId === "kagari" || entryId === "dsh-better-ask-user");
+              if (entryId === "dsh-better-ask-user") {
+                return createFakeConfigForm({
+                  status: "ready",
+                  value: {
+                    questionTimeoutSeconds: 120,
+                    timeoutBehavior: "native",
+                    goalTimeoutBehavior: "default",
+                  },
+                  base: {
+                    questionTimeoutSeconds: 120,
+                    timeoutBehavior: "native",
+                    goalTimeoutBehavior: "default",
+                  },
+                  user: {},
+                  revision: 2,
+                  writable: true,
+                }).form;
+              }
               return harness.form;
             },
             whileServed(namespaces, register) {
@@ -344,6 +391,9 @@ test("client apply registers settings.section via configForms.whileServed and re
     setBoolean: injected.setBoolean,
     setText: injected.setText,
     resetField: injected.resetField,
+    setAskTimeoutText: injected.setAskTimeoutText,
+    setAskBehavior: injected.setAskBehavior,
+    resetAskField: injected.resetAskField,
     save: injected.save,
     discard: injected.discard,
   });
@@ -354,6 +404,7 @@ test("client apply registers settings.section via configForms.whileServed and re
   assert.match(text, /groupGuards/);
   assert.match(text, /groupWebSearch/);
   assert.match(text, /groupMicroCompact/);
+  assert.match(text, /groupAskUser/);
   assert.equal(unserved, 0);
 });
 
@@ -504,6 +555,134 @@ test("KagariSettingsController skips non-dirty drafts and avoids bogus overridde
   assert.deepEqual(JSON.parse(JSON.stringify(controller.buildPendingOps())), [
     { op: "set", path: ["spawn", "delegation", "waitByDefault"], value: false },
   ]);
+
+  controller.dispose();
+});
+
+test("KagariSettingsController guards in-flight save() against discard() on tab unmount", async () => {
+  const { exports } = await loadClientModule();
+  const { KagariSettingsController } = exports;
+  const harness = createFakeConfigForm();
+  const controller = new KagariSettingsController(harness.form);
+
+  let resolveMutate;
+  harness.setMutateHandler(
+    () =>
+      new Promise((resolve) => {
+        resolveMutate = resolve;
+      }),
+  );
+
+  controller.setText("maxDepth", "5");
+  const pendingSave = controller.save();
+  assert.equal(controller.getSnapshot().saving, true);
+
+  // Simulate SettingsSection unmount calling discard() while mutate() is still in flight.
+  controller.discard();
+  assert.equal(controller.getSnapshot().saving, false);
+  assert.equal(controller.getSnapshot().feedback, null);
+  assert.equal(controller.getSnapshot().dirty, false);
+
+  // Late resolution of the superseded save must NOT leave a stale "saved" banner.
+  resolveMutate(true);
+  await pendingSave;
+  assert.equal(controller.getSnapshot().feedback, null);
+  assert.equal(controller.getSnapshot().saving, false);
+
+  // Same guarantee when an in-flight save rejects after discard().
+  let rejectMutate;
+  harness.setMutateHandler(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectMutate = reject;
+      }),
+  );
+  controller.setText("maxDepth", "4");
+  const pendingFail = controller.save();
+  controller.discard();
+  rejectMutate(new Error("late failure"));
+  await pendingFail;
+  assert.equal(controller.getSnapshot().feedback, null);
+
+  controller.dispose();
+});
+
+test("KagariSettingsController exposes companion dsh-better-ask-user settings directly on its row when served", async () => {
+  const { exports } = await loadClientModule();
+  const { KagariSettingsController } = exports;
+  const kagariHarness = createFakeConfigForm();
+  const askHarness = createFakeConfigForm({
+    status: "unavailable",
+    value: undefined,
+    base: undefined,
+    user: undefined,
+    revision: undefined,
+    writable: false,
+  });
+
+  const controller = new KagariSettingsController(kagariHarness.form, askHarness.form);
+  assert.equal(controller.getSnapshot().askUser, null, "hidden when companion row is unavailable");
+
+  // Once Host serves `dsh-better-ask-user`, the 3 fields appear and validate properly.
+  askHarness.pushSnapshot({
+    status: "ready",
+    value: {
+      questionTimeoutSeconds: 120,
+      timeoutBehavior: "native",
+      goalTimeoutBehavior: "default",
+    },
+    base: {
+      questionTimeoutSeconds: 120,
+      timeoutBehavior: "native",
+      goalTimeoutBehavior: "default",
+    },
+    user: {},
+    revision: 3,
+    writable: true,
+  });
+  assert.notEqual(controller.getSnapshot().askUser, null);
+  assert.equal(controller.getSnapshot().askUser.questionTimeoutSeconds.text, "120");
+  assert.equal(controller.getSnapshot().askUser.timeoutBehavior.value, "native");
+  assert.equal(controller.getSnapshot().askUser.goalTimeoutBehavior.value, "default");
+
+  // Validation: reject 0 / negative other than -1 / non-integer; accept -1 and 1..2147483.
+  controller.setAskTimeoutText("0");
+  assert.equal(
+    controller.getSnapshot().askUser.questionTimeoutSeconds.error,
+    "invalidQuestionTimeout",
+  );
+  assert.equal(controller.getSnapshot().invalid, true);
+  assert.equal(await controller.save(), false);
+
+  controller.setAskTimeoutText("-1");
+  assert.equal(controller.getSnapshot().askUser.questionTimeoutSeconds.error, null);
+  controller.setAskBehavior("timeoutBehavior", "default");
+  controller.setAskBehavior("goalTimeoutBehavior", "native");
+  assert.equal(controller.getSnapshot().dirty, true);
+  assert.equal(controller.getSnapshot().invalid, false);
+
+  // Save writes ONLY to the `dsh-better-ask-user` form (zero mutations on `kagari`).
+  assert.equal(await controller.save(), true);
+  assert.equal(kagariHarness.mutations.length, 0);
+  assert.equal(askHarness.mutations.length, 1);
+  assert.equal(askHarness.mutations[0].expectedRevision, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(askHarness.mutations[0].ops)), [
+    { op: "set", path: ["questionTimeoutSeconds"], value: -1 },
+    { op: "set", path: ["timeoutBehavior"], value: "default" },
+    { op: "set", path: ["goalTimeoutBehavior"], value: "native" },
+  ]);
+  assert.equal(controller.getSnapshot().feedback, "saved");
+
+  // Dirty drafts on a read-only row must NOT enable canSave even when the sibling row is writable.
+  askHarness.pushSnapshot({ writable: false });
+  controller.setAskTimeoutText("300");
+  assert.equal(controller.getSnapshot().dirty, true);
+  assert.equal(controller.getSnapshot().canSave, false);
+  assert.equal(await controller.save(), false);
+
+  // Editing the writable kagari row enables canSave cleanly.
+  controller.setText("maxDepth", "5");
+  assert.equal(controller.getSnapshot().canSave, true);
 
   controller.dispose();
 });

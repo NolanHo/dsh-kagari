@@ -38,6 +38,10 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: packages/shellout/runner-rs
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Check peers and formatting
@@ -45,14 +49,19 @@ jobs:
           set -euo pipefail
           pnpm peers check
           pnpm fmt:check
-      - name: Build all packages
-        run: pnpm build
-      - name: Run tests, typecheck, lint, repo gates, and pack gate
+      - name: Build all packages and shellout runner bins
+        run: |
+          set -euo pipefail
+          pnpm build
+          cargo build --manifest-path packages/shellout/runner-rs/Cargo.toml --bins
+          cargo test --manifest-path packages/shellout/runner-rs/Cargo.toml -- --test-threads=1
+      - name: Run tests, typecheck, lint, prompts, repo gates, and pack gate
         run: |
           set -euo pipefail
           pnpm test
           pnpm typecheck
           pnpm lint
+          pnpm prompts --check
           node tools/check-repo.mjs
           node tools/check-pack.mjs
 
