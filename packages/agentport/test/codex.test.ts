@@ -103,6 +103,14 @@ describe("Codex item projection", () => {
       codexToolEnd({ id: "d-1", type: "dynamicToolCall", output: "done", success: true }),
     ).toEqual({ kind: "tool_end", id: "d-1", output: "done", isError: false });
     expect(
+      codexToolEnd({
+        id: "d-1b",
+        type: "dynamicToolCall",
+        contentItems: [{ type: "inputText", text: "delivered to parent" }],
+        success: true,
+      }),
+    ).toEqual({ kind: "tool_end", id: "d-1b", output: "delivered to parent", isError: false });
+    expect(
       codexToolEnd({ id: "d-2", type: "dynamicToolCall", status: "failed", error: { code: "no" } }),
     ).toMatchObject({ isError: true });
     expect(codexToolEnd({ id: "x", type: "agentMessage", text: "hi" })).toBeUndefined();

@@ -39,6 +39,7 @@ import { recordJobStarted } from "../lib/turn-wait-state.ts";
 import {
   DEFAULT_HELD_TTL_MS,
   type HeldRecord,
+  heldCommandPreview,
   heldText,
   holdCommand,
   type JobBypassValue,
@@ -154,7 +155,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
                   info: { name: "KagariAdmissionError", code: "KAGARI_HELD" },
                 };
               }
-              const heldCommand = typeof command === "string" ? command : "";
+              const heldCommand = heldCommandPreview(command, code, language);
               try {
                 const record = await holdCommand(
                   ctx,
@@ -210,7 +211,10 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
             async (rawExec: unknown, rawResult: unknown, rawNext: unknown) => {
               const exec = rawExec as ToolExecLike;
               const result = rawResult as ToolResultLike;
-              const next = rawNext as () => Promise<{ readonly kind: string }>;
+              const next = rawNext as () => Promise<{
+                readonly kind: string;
+                readonly [key: string]: unknown;
+              }>;
               const decision = await next();
               if (decision.kind !== "accept") return decision;
               if (exec.name !== "bash" && exec.name !== "pwsh") return decision;
@@ -220,6 +224,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
                 | undefined;
               if (value?.kind !== "promoted" || typeof value.jobId !== "string") return decision;
               return {
+                ...decision,
                 kind: "accept",
                 content: [
                   {

@@ -24,12 +24,27 @@ import type {
   ProviderRuntimeOptions,
 } from "../types.ts";
 
+const CANCEL_INTERRUPT_TIMEOUT_MS = 1_000;
+
+interface ClaudeStreamState {
+  /** Accumulated streamed text per active content block index (`-1` when index is omitted). */
+  readonly activeText: Map<number, string>;
+  /** Accumulated streamed thinking per active content block index (`-1` when index is omitted). */
+  readonly activeThinking: Map<number, string>;
+  /** Flushed streamed text blocks awaiting deduplication against the matching `assistant` frame. */
+  readonly streamedTexts: string[];
+  /** Flushed streamed thinking blocks awaiting deduplication against the matching `assistant` frame. */
+  readonly streamedThinkings: string[];
+}
+
 interface LiveClaude {
   readonly session: ExternalSession;
   realSessionId?: string;
   abort?: AbortController;
   query?: Query;
   child?: SubprocessHandle;
+  /** Top-level partial-stream deduplication state for the active assistant step. */
+  streamState?: ClaudeStreamState;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -94,13 +109,14 @@ export class ClaudeAdapter implements ExternalAdapter {
     );
     const abort = new AbortController();
     const onAbort = (): void => {
+      safeFireInterrupt(live.query);
       abort.abort(signal.reason);
-      void live.query?.interrupt().catch(() => undefined);
     };
     let running: Query | undefined;
     let listenerAttached = false;
     try {
       if (signal.aborted || this.#live.get(session.remoteId) !== live) return;
+      live.streamState = undefined;
       signal.addEventListener("abort", onAbort, { once: true });
       listenerAttached = true;
       if (signal.aborted) {
@@ -119,7 +135,7 @@ export class ClaudeAdapter implements ExternalAdapter {
           claudePermission(options.permissionMode) === "plan"
             ? ["AskUserQuestion", "ExitPlanMode"]
             : ["AskUserQuestion"],
-        includePartialMessages: false,
+        includePartialMessages: true,
         supportedDialogKinds: ["refusal_fallback_prompt"],
         onElicitation: () => Promise.resolve({ action: "decline" as const }),
         onUserDialog: () => Promise.resolve({ behavior: "cancelled" as const }),
@@ -152,17 +168,62 @@ export class ClaudeAdapter implements ExternalAdapter {
       if (signal.aborted) {
         onAbort();
       }
-      for await (const message of running) {
-        const previous = session.remoteId;
-        const events = mapClaudeMessage(message, live);
-        if (session.remoteId !== previous) {
-          this.#live.delete(previous);
-          this.#live.set(session.remoteId, live);
+      let cancelWait: (() => void) | undefined;
+      const onStop = (): void => {
+        const wake = cancelWait;
+        cancelWait = undefined;
+        wake?.();
+      };
+      signal.addEventListener("abort", onStop, { once: true });
+      abort.signal.addEventListener("abort", onStop, { once: true });
+      const iterator = running[Symbol.asyncIterator]();
+      try {
+        for (;;) {
+          if (signal.aborted || abort.signal.aborted) break;
+          const outcome = await new Promise<IteratorResult<SDKMessage> | "aborted">(
+            (resolve, reject) => {
+              let settled = false;
+              cancelWait = () => {
+                if (settled) return;
+                settled = true;
+                resolve("aborted");
+              };
+              const nextPromise = iterator.next();
+              nextPromise.then(
+                (result) => {
+                  if (settled) return;
+                  settled = true;
+                  cancelWait = undefined;
+                  resolve(result);
+                },
+                (error: unknown) => {
+                  if (settled) return;
+                  settled = true;
+                  cancelWait = undefined;
+                  reject(error);
+                },
+              );
+            },
+          );
+          if (outcome === "aborted" || outcome.done === true) break;
+          const previous = session.remoteId;
+          const events = mapClaudeMessage(outcome.value, live);
+          if (session.remoteId !== previous) {
+            this.#live.delete(previous);
+            this.#live.set(session.remoteId, live);
+          }
+          // Yield every mapped event immediately so BridgeAgent.liveProgress()
+          // observes live `llm-stream` / `tool:<name>` phases while the turn runs.
+          for (const event of events) {
+            yield event;
+          }
         }
-        // Yield every mapped event immediately so BridgeAgent.liveProgress()
-        // observes live `llm-stream` / `tool:<name>` phases while the turn runs.
-        for (const event of events) {
-          yield event;
+      } finally {
+        cancelWait = undefined;
+        signal.removeEventListener("abort", onStop);
+        abort.signal.removeEventListener("abort", onStop);
+        if (signal.aborted || abort.signal.aborted) {
+          void iterator.return?.().catch(() => undefined);
         }
       }
     } finally {
@@ -188,20 +249,46 @@ export class ClaudeAdapter implements ExternalAdapter {
 
   async cancel(session: ExternalSession): Promise<void> {
     const live = this.#live.get(session.remoteId);
-    await live?.query?.interrupt().catch(() => undefined);
+    if (live === undefined) return;
+    const queryRef = live.query;
+    const abortRef = live.abort;
+    const childRef = live.child;
+    // Give the SDK a bounded grace window to interrupt cleanly before escalating
+    // to abort, transport close, and subprocess termination.
+    if (queryRef !== undefined && live.query === queryRef) {
+      await interruptQuery(queryRef, CANCEL_INTERRUPT_TIMEOUT_MS);
+    }
+    abortRef?.abort();
+    if (queryRef !== undefined) {
+      try {
+        queryRef.close();
+      } catch {
+        // the SDK may already have closed its transport
+      }
+    }
+    if (childRef !== undefined) {
+      childRef.terminate();
+      await childRef.waitForExit().catch(() => undefined);
+    }
   }
 
   async dispose(session: ExternalSession): Promise<void> {
     const live = this.#live.get(session.remoteId);
     if (live === undefined) return;
     this.#live.delete(session.remoteId);
-    live.abort?.abort();
-    try {
-      live.query?.close();
-    } catch {
-      // the query may already be closed
+    const queryRef = live.query;
+    live.query = undefined;
+    const abortRef = live.abort;
+    live.abort = undefined;
+    abortRef?.abort();
+    await interruptQuery(queryRef, CANCEL_INTERRUPT_TIMEOUT_MS);
+    if (queryRef !== undefined) {
+      try {
+        queryRef.close();
+      } catch {
+        // the query may already be closed
+      }
     }
-    await live.query?.interrupt().catch(() => undefined);
     const child = live.child;
     live.child = undefined;
     if (child !== undefined) {
@@ -209,6 +296,35 @@ export class ClaudeAdapter implements ExternalAdapter {
       await child.waitForExit().catch(() => undefined);
     }
   }
+}
+
+function safeFireInterrupt(queryRef: Query | undefined): void {
+  if (queryRef === undefined) return;
+  try {
+    void Promise.resolve(queryRef.interrupt()).catch(() => undefined);
+  } catch {
+    // the SDK query transport may already be closed
+  }
+}
+
+async function interruptQuery(queryRef: Query | undefined, timeoutMs: number): Promise<void> {
+  if (queryRef === undefined) return;
+  let promise: Promise<void>;
+  try {
+    promise = Promise.resolve(queryRef.interrupt()).then(
+      () => undefined,
+      () => undefined,
+    );
+  } catch {
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+    timer.unref?.();
+  });
+  await Promise.race([promise, timeout]);
+  if (timer !== undefined) clearTimeout(timer);
 }
 
 interface ClaudePromptInput {
@@ -293,6 +409,57 @@ function claudePermission(mode: string | undefined): Options["permissionMode"] {
   return "dontAsk";
 }
 
+function createClaudeStreamState(): ClaudeStreamState {
+  return {
+    activeText: new Map(),
+    activeThinking: new Map(),
+    streamedTexts: [],
+    streamedThinkings: [],
+  };
+}
+
+function isTopLevelClaudeMessage(message: SDKMessage): boolean {
+  const parentId = "parent_tool_use_id" in message ? message.parent_tool_use_id : undefined;
+  return parentId === null || parentId === undefined;
+}
+
+function flushActiveBlock(state: ClaudeStreamState, index: number): void {
+  const text = state.activeText.get(index);
+  if (text !== undefined) {
+    state.activeText.delete(index);
+    if (text !== "") state.streamedTexts.push(text);
+  }
+  const thinking = state.activeThinking.get(index);
+  if (thinking !== undefined) {
+    state.activeThinking.delete(index);
+    if (thinking !== "") state.streamedThinkings.push(thinking);
+  }
+}
+
+function flushAllActiveBlocks(state: ClaudeStreamState): void {
+  const textIndices = [...state.activeText.keys()].sort((a, b) => a - b);
+  for (const index of textIndices) {
+    const text = state.activeText.get(index);
+    if (text !== undefined && text !== "") state.streamedTexts.push(text);
+  }
+  state.activeText.clear();
+
+  const thinkingIndices = [...state.activeThinking.keys()].sort((a, b) => a - b);
+  for (const index of thinkingIndices) {
+    const thinking = state.activeThinking.get(index);
+    if (thinking !== undefined && thinking !== "") state.streamedThinkings.push(thinking);
+  }
+  state.activeThinking.clear();
+}
+
+function consumeStreamedContent(streamed: string[] | undefined, value: string): boolean {
+  if (streamed === undefined || streamed.length === 0) return false;
+  const idx = streamed.indexOf(value);
+  if (idx === -1) return false;
+  streamed.splice(idx, 1);
+  return true;
+}
+
 /**
  * Map one Claude Agent SDK message into normalized AgentPort events.
  * Exported for unit testing live phase and error parity.
@@ -307,15 +474,76 @@ export function mapClaudeMessage(message: SDKMessage, live: LiveClaude): Externa
     }
     return events;
   }
+  if (message.type === "stream_event") {
+    // Ignore nested subagent partial frames so they neither leak into the top-level
+    // text stream nor corrupt top-level streaming deduplication state.
+    if (!isTopLevelClaudeMessage(message)) {
+      return events;
+    }
+    const streamEvent = isObject(message.event) ? message.event : undefined;
+    if (streamEvent === undefined) return events;
+    const eventType = readString(streamEvent, "type");
+    if (eventType === "message_start") {
+      live.streamState = createClaudeStreamState();
+      return events;
+    }
+    if (eventType === "content_block_delta") {
+      const delta = isObject(streamEvent.delta) ? streamEvent.delta : undefined;
+      if (delta === undefined) return events;
+      const deltaType = readString(delta, "type");
+      const index = typeof streamEvent.index === "number" ? streamEvent.index : -1;
+      if (deltaType === "text_delta" && typeof delta.text === "string" && delta.text !== "") {
+        const state = (live.streamState ??= createClaudeStreamState());
+        state.activeText.set(index, `${state.activeText.get(index) ?? ""}${delta.text}`);
+        events.push({ kind: "text_delta", text: delta.text });
+      } else if (
+        deltaType === "thinking_delta" &&
+        typeof delta.thinking === "string" &&
+        delta.thinking !== ""
+      ) {
+        const state = (live.streamState ??= createClaudeStreamState());
+        state.activeThinking.set(
+          index,
+          `${state.activeThinking.get(index) ?? ""}${delta.thinking}`,
+        );
+        events.push({ kind: "thinking_delta", text: delta.thinking });
+      }
+      return events;
+    }
+    if (eventType === "content_block_stop") {
+      if (live.streamState !== undefined && typeof streamEvent.index === "number") {
+        flushActiveBlock(live.streamState, streamEvent.index);
+      }
+      return events;
+    }
+    if (eventType === "message_stop") {
+      if (live.streamState !== undefined) {
+        flushAllActiveBlocks(live.streamState);
+      }
+    }
+    return events;
+  }
   if (message.type === "assistant") {
     const body = isObject(message.message) ? message.message : undefined;
     const content = body !== undefined && Array.isArray(body.content) ? body.content : [];
+    const topLevel = isTopLevelClaudeMessage(message);
+    const state = topLevel ? live.streamState : undefined;
+    if (state !== undefined) {
+      flushAllActiveBlocks(state);
+    }
     for (const block of content) {
       if (!isObject(block)) continue;
       if (block.type === "text" && typeof block.text === "string") {
-        events.push({ kind: "text_delta", text: block.text });
+        if (block.text !== "" && !consumeStreamedContent(state?.streamedTexts, block.text)) {
+          events.push({ kind: "text_delta", text: block.text });
+        }
       } else if (block.type === "thinking" && typeof block.thinking === "string") {
-        events.push({ kind: "thinking_delta", text: block.thinking });
+        if (
+          block.thinking !== "" &&
+          !consumeStreamedContent(state?.streamedThinkings, block.thinking)
+        ) {
+          events.push({ kind: "thinking_delta", text: block.thinking });
+        }
       } else if (
         block.type === "tool_use" &&
         typeof block.id === "string" &&
@@ -332,6 +560,9 @@ export function mapClaudeMessage(message: SDKMessage, live: LiveClaude): Externa
     return events;
   }
   if (message.type === "user") {
+    if (isTopLevelClaudeMessage(message)) {
+      live.streamState = undefined;
+    }
     const body = isObject(message.message) ? message.message : undefined;
     const content = body !== undefined && Array.isArray(body.content) ? body.content : [];
     for (const block of content) {
@@ -348,6 +579,7 @@ export function mapClaudeMessage(message: SDKMessage, live: LiveClaude): Externa
     return events;
   }
   if (message.type === "result") {
+    live.streamState = undefined;
     const usage = isObject(message.usage) ? message.usage : undefined;
     if (usage !== undefined) {
       events.push({

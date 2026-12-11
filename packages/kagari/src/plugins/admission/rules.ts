@@ -101,7 +101,8 @@ export const DEFAULT_RULES: readonly AdmissionRuleConfig[] = [
     // "hung" until it ends, and the owner's only recourse is to interrupt.
     // Held rather than forbidden: a deliberate wait can still be released.
     id: "silent-wait",
-    pattern: "\\bsleep\\s+(?:[6-9]\\d|\\d{3,})(?:\\.\\d+)?\\b|\\bsleep\\s+\\d+[smh]\\b",
+    pattern:
+      "\\bsleep\\s+(?:0*(?:[6-9]\\d|[1-9]\\d{2,})(?:\\.\\d+)?s?|0*[1-9]\\d*(?:\\.\\d+)?[mhd]|0*\\.(?:[1-9]\\d*|0[2-9]\\d*)h|0*\\.(?:[1-9]\\d*|0[1-9]\\d*|00[1-9]\\d*)d)\\b",
     policy: "held",
     reason:
       "a long silent sleep is indistinguishable from a hung command; " +

@@ -28,6 +28,8 @@ export interface ProviderConfig {
   turnIdleTimeoutMs?: number;
   disposeGraceMs?: number;
   codexPath?: string;
+  /** Opt-in flag enabling Codex experimental dynamic tool callbacks when handlers are registered. */
+  enableDynamicTools?: boolean;
   /** Per-adapter resident-process ceiling; never above the global limit. */
   maxConcurrent?: number;
 }
@@ -76,6 +78,7 @@ export const Config: z<Config> = z.object({
         turnIdleTimeoutMs: z.number().min(0),
         disposeGraceMs: z.number(),
         codexPath: z.string(),
+        enableDynamicTools: z.boolean(),
         maxConcurrent: z.number().step(1).min(1),
       }),
     )
@@ -132,6 +135,9 @@ export function resolveProviderOptions(id: string, config: Config): ProviderRunt
       : { turnIdleTimeoutMs: provider.turnIdleTimeoutMs }),
     ...(provider?.disposeGraceMs === undefined ? {} : { disposeGraceMs: provider.disposeGraceMs }),
     ...(provider?.codexPath === undefined ? {} : { codexPath: provider.codexPath }),
+    ...(provider?.enableDynamicTools === undefined
+      ? {}
+      : { enableDynamicTools: provider.enableDynamicTools }),
   };
 }
 

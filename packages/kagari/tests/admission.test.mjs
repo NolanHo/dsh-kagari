@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { heldCommandPreview } from "../lib/plugins/admission/held-jobs.js";
 import { apply } from "../lib/plugins/admission/index.js";
+import { DEFAULT_RULES } from "../lib/plugins/admission/rules.js";
 import { clearReviewChild, markReviewChild } from "../lib/plugins/lib/review-children.js";
 import { assertToolOutputContract } from "./tool-output-contract.mjs";
 
@@ -914,4 +916,83 @@ test("job_bypass output validates against its closed schema and rejects duplicat
 
   finishExec();
   await hooks.done;
+});
+
+test("rewriting promoted bash results preserves additionalContexts and other decision fields", async () => {
+  const { handlers } = harness();
+  const injectedContext = [{ type: "text", text: "thrash-guard: stop repeating failing command" }];
+  const decision = await handlers.get("tools/post-execute")(
+    { name: "bash" },
+    {
+      isError: false,
+      value: { kind: "promoted", jobId: "bash-9", timeoutMs: 120_000, output: "partial out" },
+    },
+    async () => ({
+      kind: "accept",
+      additionalContexts: injectedContext,
+      extraTag: "keep-me",
+    }),
+  );
+  assert.equal(decision.kind, "accept");
+  assert.deepEqual(decision.additionalContexts, injectedContext);
+  assert.equal(decision.extraTag, "keep-me");
+  assert.match(decision.content[0].text, /background job bash-9/);
+  assert.match(decision.content[0].text, /partial out/);
+});
+
+test("heldCommandPreview falls back to a bounded inline code preview when command is absent", () => {
+  assert.equal(heldCommandPreview("rm -rf data", "ignored", "python"), "rm -rf data");
+  assert.equal(
+    heldCommandPreview(undefined, "import os\n  os.system('ls')\n", "python"),
+    "[python] import os os.system('ls')",
+  );
+  assert.equal(heldCommandPreview("", "console.log(1)"), "console.log(1)");
+  const longCode = `print("${"a".repeat(200)}")`;
+  const preview = heldCommandPreview(undefined, longCode, "python");
+  assert.ok(preview.startsWith('[python] print("'));
+  assert.ok(preview.endsWith("..."));
+  assert.equal(preview.slice("[python] ".length).length, 120);
+  assert.equal(heldCommandPreview(undefined, undefined), "");
+});
+
+test("DEFAULT_RULES silent-wait fallback allows short sleeps with s suffix and holds >= 60s", () => {
+  const { getAdmission } = harness({ rules: DEFAULT_RULES });
+  const admission = getAdmission();
+  for (const allowed of [
+    "sleep 1s",
+    "sleep 5s",
+    "sleep 005s",
+    "sleep 059s",
+    "sleep 30s",
+    "sleep 0m",
+    "sleep 0.5m",
+    "sleep 0.0h",
+    "sleep 0.01h",
+    "sleep 0.0d",
+    "sleep 0.5",
+  ]) {
+    assert.equal(admission.judge(allowed), undefined, `expected allowed: ${allowed}`);
+  }
+  for (const held of [
+    "sleep 60",
+    "sleep 60s",
+    "sleep 060s",
+    "sleep 00120s",
+    "sleep 90s",
+    "sleep 120.5s",
+    "sleep 01m",
+    "sleep 1m",
+    "sleep 2m",
+    "sleep 0.02h",
+    "sleep 0.1h",
+    "sleep 0.5h",
+    "sleep 1h",
+    "sleep 0.01d",
+    "sleep 0.5d",
+    "sleep 1d",
+  ]) {
+    const verdict = admission.judge(held);
+    assert.equal(verdict?.id, "silent-wait", `expected held: ${held}`);
+    assert.equal(verdict?.policy, "held", `expected held policy: ${held}`);
+  }
 });

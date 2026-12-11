@@ -49,6 +49,40 @@ export interface CodexPromptInput {
   cleanup(): Promise<void>;
 }
 
+export interface CodexDynamicToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: JsonObject;
+}
+
+export interface CodexDynamicToolCall {
+  readonly threadId?: string;
+  readonly turnId?: string;
+  readonly callId?: string;
+  readonly tool: string;
+  readonly arguments: unknown;
+}
+
+export type CodexDynamicToolContentItem =
+  | { readonly type: "inputText"; readonly text: string }
+  | { readonly type: "inputImage"; readonly imageUrl: string };
+
+export interface CodexDynamicToolResult {
+  readonly contentItems: readonly CodexDynamicToolContentItem[];
+  readonly success: boolean;
+}
+
+export type CodexDynamicToolHandler = (
+  call: CodexDynamicToolCall,
+) => Promise<CodexDynamicToolResult> | CodexDynamicToolResult;
+
+export interface CodexAdapterOptions {
+  /** Dynamic tools advertised on `thread/start` when dynamic tools are active. */
+  readonly dynamicTools?: readonly CodexDynamicToolSpec[];
+  /** Callback invoked when Codex sends a server-initiated `item/tool/call` request. */
+  readonly onToolCall?: CodexDynamicToolHandler;
+}
+
 export interface CodexNotificationCallbacks {
   readonly onWarn: (message: string) => void;
   readonly onTurnFailed: (
@@ -69,6 +103,14 @@ export const CODEX_INITIALIZE_PARAMS = {
   },
   capabilities: { experimentalApi: false, requestAttestation: false },
 } as const;
+
+/** Build JSON-RPC `initialize` parameters, opting into `experimentalApi` when dynamic tools are enabled. */
+export function buildCodexInitializeParams(experimentalApi = false): JsonObject {
+  return {
+    clientInfo: CODEX_INITIALIZE_PARAMS.clientInfo,
+    capabilities: { experimentalApi, requestAttestation: false },
+  };
+}
 
 /** Create a fresh active-turn sink for a Codex prompt. */
 export function createCodexSink(): CodexSink {
@@ -133,11 +175,12 @@ const SHELL_WRAPPER = /^\/(?:\S*\/)?(?:zsh|bash|sh|dash)\s+-l?c\s+([\s\S]*)$/;
 /**
  * Register all server-initiated Codex app-server JSON-RPC request handlers
  * (v2 per-item approvals, legacy v1 approvals, user-input/elicitation declines,
- * and dynamic tool declines).
+ * and dynamic tool dispatch/declines).
  */
 export function registerCodexRequestHandlers(
   peer: JsonRpcPeer,
   decisionFor: (params: unknown) => { decision: "accept" | "decline" },
+  onToolCall?: CodexDynamicToolHandler,
 ): void {
   peer.onRequest("item/commandExecution/requestApproval", (_method, params) =>
     Promise.resolve(decisionFor(params)),
@@ -145,27 +188,73 @@ export function registerCodexRequestHandlers(
   peer.onRequest("item/fileChange/requestApproval", (_method, params) =>
     Promise.resolve(decisionFor(params)),
   );
-  peer.onRequest("item/permissions/requestApproval", () =>
-    Promise.resolve({ permissions: {}, scope: "turn" }),
-  );
+  peer.onRequest("item/permissions/requestApproval", (_method, params) => {
+    const decision = decisionFor(params).decision;
+    const requested = isObject(params) && isObject(params.permissions) ? params.permissions : {};
+    return Promise.resolve({
+      permissions: decision === "accept" ? requested : {},
+      scope: "turn",
+    });
+  });
   peer.onRequest("item/tool/requestUserInput", () => Promise.resolve({ answers: {} }));
   peer.onRequest("mcpServer/elicitation/request", () =>
     Promise.resolve({ action: "decline", content: null, _meta: null }),
   );
-  // A dynamic tool is one the product expects its client to execute. AgentPort
-  // runs no model-facing tools, so the honest answer is a failed call with a
-  // reason — not `-32601`, which the product reports as a protocol fault.
-  peer.onRequest("item/tool/call", () =>
-    Promise.resolve({
-      contentItems: [
-        {
-          type: "inputText",
-          text: "AgentPort does not execute dynamic tools; this call was declined.",
-        },
-      ],
-      success: false,
-    }),
-  );
+  // A dynamic tool is one the product expects its client to execute. Dispatch
+  // to the registered callback when configured; otherwise answer with a clear
+  // structured failure rather than `-32601` (protocol fault).
+  peer.onRequest("item/tool/call", async (_method, params) => {
+    const raw = isObject(params) ? params : undefined;
+    const tool = raw === undefined ? undefined : readString(raw, "tool");
+    if (onToolCall === undefined) {
+      return {
+        contentItems: [
+          {
+            type: "inputText",
+            text:
+              tool === undefined
+                ? "Dynamic tools are not available: no dynamic tool handler is registered on this AgentPort session."
+                : `Dynamic tool "${tool}" is not available: no dynamic tool handler is registered on this AgentPort session.`,
+          },
+        ],
+        success: false,
+      };
+    }
+    if (tool === undefined || tool.trim() === "") {
+      return {
+        contentItems: [
+          {
+            type: "inputText",
+            text: "Invalid dynamic tool call: missing tool name.",
+          },
+        ],
+        success: false,
+      };
+    }
+    const threadId = raw === undefined ? undefined : readString(raw, "threadId");
+    const turnId = raw === undefined ? undefined : readString(raw, "turnId");
+    const callId = raw === undefined ? undefined : readString(raw, "callId");
+    const call: CodexDynamicToolCall = {
+      ...(threadId === undefined ? {} : { threadId }),
+      ...(turnId === undefined ? {} : { turnId }),
+      ...(callId === undefined ? {} : { callId }),
+      tool,
+      arguments: raw?.arguments,
+    };
+    try {
+      return await onToolCall(call);
+    } catch (error: unknown) {
+      return {
+        contentItems: [
+          {
+            type: "inputText",
+            text: `Dynamic tool "${tool}" failed: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
+        success: false,
+      };
+    }
+  });
   // Older app-servers ask for approval through the v1 methods instead of the
   // per-item ones above. Their decision vocabulary is the v1 `ReviewDecision`
   // (`approved` / `denied`), not the v2 `accept` / `decline`, so the answer is
@@ -612,10 +701,18 @@ export function codexToolEnd(item: JsonObject): ExternalEvent | undefined {
     // never ends, and the session closes it as a synthetic error at turn end —
     // reporting a tool that succeeded as failed.
     const status = readString(item, "status") ?? "completed";
+    const contentItemsText = Array.isArray(item.contentItems)
+      ? item.contentItems
+          .map((entry) => (isObject(entry) ? readString(entry, "text") : undefined))
+          .filter((entry): entry is string => entry !== undefined)
+          .join("\n")
+      : undefined;
     const output =
       typeof item.output === "string"
         ? item.output
-        : JSON.stringify(item.result ?? item.error ?? {});
+        : contentItemsText !== undefined && contentItemsText !== ""
+          ? contentItemsText
+          : JSON.stringify(item.result ?? item.error ?? {});
     return {
       kind: "tool_end",
       id,
@@ -636,6 +733,7 @@ export function buildCodexThreadParams(
   options: ProviderRuntimeOptions,
   cwd: string,
   threadId?: string,
+  dynamicTools?: readonly CodexDynamicToolSpec[],
 ): JsonObject {
   const developerInstructions = codexDeveloperInstructions(options);
   return {
@@ -645,6 +743,9 @@ export function buildCodexThreadParams(
     ...(options.model === undefined ? {} : { model: options.model }),
     ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     ...(developerInstructions === undefined ? {} : { developerInstructions }),
+    ...(threadId === undefined && dynamicTools !== undefined && dynamicTools.length > 0
+      ? { dynamicTools }
+      : {}),
   };
 }
 
