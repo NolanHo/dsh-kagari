@@ -14,8 +14,10 @@ import { utf8Bytes } from "../lib/runtime-utils.ts";
 export const DEFAULT_WAIT_MS = 120_000;
 /** Floor keeps a typo from becoming a busy loop. */
 export const MIN_WAIT_MS = 1_000;
-/** Hard cap on any single wait (3 minutes); refused rather than clamped. */
-export const MAX_WAIT_MS = 180_000;
+/** Hard cap on any single wait (10 minutes, aligned with `wait_agent`); refused rather than clamped. */
+export const MAX_WAIT_MS = 600_000;
+/** Max regex pattern length accepted by `job_output({ match, regex: true })`. */
+export const MAX_MATCH_REGEX_LENGTH = 256;
 /** Max trailing lines allowed when caller passes `tail` to `job_output`. */
 export const MAX_TAIL_LINES = 2_000;
 /** A wait result at or past this job runtime carries an extra timing note. */
@@ -359,6 +361,226 @@ export function resolveTimeout(requested: unknown, bounds: WaitBounds = {}): num
   }
 }
 
+const MAX_SAFE_BOUNDED_REPEAT = 20;
+
+interface ParsedQuantifier {
+  readonly span: number;
+  readonly repeating: boolean;
+  readonly variable: boolean;
+  readonly unboundedOrLarge: boolean;
+}
+
+function parseQuantifierAt(pattern: string, index: number): ParsedQuantifier | undefined {
+  const ch = pattern[index];
+  if (ch === "+" || ch === "*") {
+    return { span: 1, repeating: true, variable: true, unboundedOrLarge: true };
+  }
+  if (ch === "?") {
+    return { span: 1, repeating: false, variable: true, unboundedOrLarge: false };
+  }
+  if (ch === "{") {
+    const close = pattern.indexOf("}", index + 1);
+    if (close === -1) return undefined;
+    const body = pattern.slice(index + 1, close);
+    const parsed = /^(\d+)(?:,(\d*))?$/u.exec(body);
+    if (parsed === null) return undefined;
+    const min = Number(parsed[1]);
+    const maxRaw = parsed[2];
+    const span = close - index + 1;
+    if (maxRaw === undefined) {
+      // Exact `{n}`: fixed length, safe when n <= MAX_SAFE_BOUNDED_REPEAT.
+      return {
+        span,
+        repeating: min > 1,
+        variable: false,
+        unboundedOrLarge: min > MAX_SAFE_BOUNDED_REPEAT,
+      };
+    }
+    if (maxRaw === "") {
+      // Unbounded `{m,}`.
+      return { span, repeating: true, variable: true, unboundedOrLarge: true };
+    }
+    const max = Number(maxRaw);
+    return {
+      span,
+      repeating: max > 1,
+      variable: min !== max,
+      unboundedOrLarge: max > MAX_SAFE_BOUNDED_REPEAT,
+    };
+  }
+  return undefined;
+}
+
+/** Split a group body (excluding outer parens and optional `(?:` header) into top-level `|` branches. */
+function splitTopLevelAlternation(body: string): string[] {
+  let content = body;
+  if (content.startsWith("?:") || content.startsWith("?=") || content.startsWith("?!")) {
+    content = content.slice(2);
+  } else if (content.startsWith("?<=") || content.startsWith("?<!")) {
+    content = content.slice(3);
+  } else if (content.startsWith("?<")) {
+    const endName = content.indexOf(">");
+    if (endName !== -1) content = content.slice(endName + 1);
+  }
+  const branches: string[] = [];
+  let depth = 0;
+  let inCharClass = false;
+  let start = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    const ch = content[i];
+    if (ch === "\\") {
+      i += 1;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      continue;
+    }
+    if (ch === ")" && depth > 0) {
+      depth -= 1;
+      continue;
+    }
+    if (ch === "|" && depth === 0) {
+      branches.push(content.slice(start, i));
+      start = i + 1;
+    }
+  }
+  branches.push(content.slice(start));
+  return branches;
+}
+
+/** Detect overlapping alternation branches under an unbounded/large quantifier (e.g. `(a|a)+`, `(a|aa)+`, `(\w|\d)+`). */
+function hasOverlappingAlternation(body: string): boolean {
+  const branches = splitTopLevelAlternation(body);
+  if (branches.length < 2) return false;
+  const broadTokenRe = /(?:^|[^\\])(?:\.|\[|\\[wdsWDS])/;
+  const seen = new Set<string>();
+  for (const branch of branches) {
+    if (branch === "") return true;
+    if (seen.has(branch)) return true;
+    seen.add(branch);
+    if (broadTokenRe.test(branch)) return true;
+  }
+  // Prefix overlap across literal branches (e.g. `a` vs `aa`, `ab` vs `abc`).
+  for (let i = 0; i < branches.length; i += 1) {
+    const a = branches[i] ?? "";
+    for (let j = i + 1; j < branches.length; j += 1) {
+      const b = branches[j] ?? "";
+      if (a.startsWith(b) || b.startsWith(a)) return true;
+    }
+  }
+  return false;
+}
+
+interface GroupQuantifierFrame {
+  readonly openIndex: number;
+  hasVariableQuantifier: boolean;
+  hasUnboundedQuantifier: boolean;
+}
+
+/**
+ * Reject regex patterns prone to catastrophic backtracking (nested unbounded/variable
+ * quantifiers such as `(a+)+`, `(a?){25}`, `(a+){2}`, stacked quantifiers `a++`,
+ * and overlapping alternations under unbounded quantifiers such as `(a|a)+`, `(a|aa)+`,
+ * `(\w|\d)+`), while permitting safe fixed/small-bounded log regexes such as
+ * `(\d{2}:){2}\d{2}`, `(\d{1,3}\.){3}\d{1,3}`, and `([0-9a-f]{2}:){5}[0-9a-f]{2}`.
+ */
+function hasUnsafeBacktracking(pattern: string): boolean {
+  const groups: GroupQuantifierFrame[] = [];
+  let inCharClass = false;
+  let lastWasRepeatingQuantifier = false;
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      i += 1;
+      lastWasRepeatingQuantifier = false;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      lastWasRepeatingQuantifier = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      lastWasRepeatingQuantifier = false;
+      continue;
+    }
+    if (ch === "(") {
+      groups.push({
+        openIndex: i,
+        hasVariableQuantifier: false,
+        hasUnboundedQuantifier: false,
+      });
+      lastWasRepeatingQuantifier = false;
+      continue;
+    }
+    if (ch === ")") {
+      const frame = groups.pop();
+      const quant = parseQuantifierAt(pattern, i + 1);
+      if (quant !== undefined && (quant.repeating || quant.unboundedOrLarge)) {
+        if (frame !== undefined) {
+          if (frame.hasUnboundedQuantifier && quant.repeating) return true;
+          if (frame.hasVariableQuantifier && quant.unboundedOrLarge) return true;
+          if (quant.unboundedOrLarge) {
+            const body = pattern.slice(frame.openIndex + 1, i);
+            if (hasOverlappingAlternation(body)) return true;
+          }
+        }
+        for (const parent of groups) {
+          if (quant.variable || (frame?.hasVariableQuantifier ?? false)) {
+            parent.hasVariableQuantifier = true;
+          }
+          if (quant.unboundedOrLarge || (frame?.hasUnboundedQuantifier ?? false)) {
+            parent.hasUnboundedQuantifier = true;
+          }
+        }
+        i += quant.span;
+        if (pattern[i + 1] === "?") i += 1;
+        lastWasRepeatingQuantifier = quant.repeating;
+      } else {
+        if (quant !== undefined) {
+          // Non-repeating `?` quantifier on the group.
+          for (const parent of groups) parent.hasVariableQuantifier = true;
+          i += quant.span;
+        }
+        if (frame !== undefined && groups.length > 0) {
+          const parent = groups[groups.length - 1];
+          if (parent !== undefined) {
+            if (frame.hasVariableQuantifier) parent.hasVariableQuantifier = true;
+            if (frame.hasUnboundedQuantifier) parent.hasUnboundedQuantifier = true;
+          }
+        }
+        lastWasRepeatingQuantifier = false;
+      }
+      continue;
+    }
+    const quant = parseQuantifierAt(pattern, i);
+    if (quant !== undefined) {
+      if (lastWasRepeatingQuantifier && (ch === "+" || ch === "*")) return true;
+      for (const parent of groups) {
+        if (quant.variable) parent.hasVariableQuantifier = true;
+        if (quant.unboundedOrLarge) parent.hasUnboundedQuantifier = true;
+      }
+      i += quant.span - 1;
+      if (quant.repeating && pattern[i + 1] === "?") i += 1;
+      lastWasRepeatingQuantifier = quant.repeating;
+      continue;
+    }
+    lastWasRepeatingQuantifier = false;
+  }
+  return false;
+}
+
 /**
  * Compile `match` (+ optional `regex`) into a predicate.
  * @param match - literal substring or regex source.
@@ -374,6 +596,16 @@ export function compileMatch(match: unknown, regex = false): MatchPredicate | un
     throw new Error('job_output: "match" must be a non-empty string');
   }
   if (!regex) return { test: (text) => text.includes(match) };
+  if (match.length > MAX_MATCH_REGEX_LENGTH) {
+    throw new Error(
+      `job_output: regex pattern exceeds ${MAX_MATCH_REGEX_LENGTH} chars; use a shorter regex or literal substring match`,
+    );
+  }
+  if (hasUnsafeBacktracking(match)) {
+    throw new Error(
+      "job_output: unsafe regex pattern (nested quantifiers or overlapping alternation can cause catastrophic backtracking); simplify the regex or use a literal substring match",
+    );
+  }
   try {
     const compiled = new RegExp(match, "u");
     return { test: (text) => compiled.test(text) };

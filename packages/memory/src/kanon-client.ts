@@ -6,7 +6,7 @@
  */
 
 export const DEFAULT_KANON_ENDPOINT = "http://127.0.0.1:39090";
-export const DEFAULT_KANON_TIMEOUT_MS = 8_000;
+export const DEFAULT_KANON_TIMEOUT_MS = 15_000;
 
 export type KanonSearchMode = "auto" | "knowledge" | "memory" | "worklog";
 export type KanonResultSurface = "knowledge" | "memory" | "worklog";
@@ -139,10 +139,10 @@ export class KanonClient {
 
   private async requestJson<T>(path: string, init: RequestInit, signal?: AbortSignal): Promise<T> {
     const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(new Error("kanon request timed out")),
-      this.timeoutMs,
+    const timeoutError = new Error(
+      `kanon request timed out after ${this.timeoutMs}ms — narrow the query with surface: "knowledge" or path_prefix, or fall back to mnemon_recall (mode: "keyword")`,
     );
+    const timer = setTimeout(() => controller.abort(timeoutError), this.timeoutMs);
     const onAbort = () => controller.abort(signal?.reason);
     if (signal !== undefined) {
       if (signal.aborted) {
@@ -164,6 +164,9 @@ export class KanonClient {
       }
       return (await response.json()) as T;
     } catch (error) {
+      if (controller.signal.aborted && controller.signal.reason === timeoutError) {
+        throw timeoutError;
+      }
       if (error instanceof Error && error.message.startsWith("kanon ")) throw error;
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error(`kanon server unreachable at ${this.endpoint}: ${reason}`);

@@ -1,11 +1,11 @@
 ---
 name: code-search
-description: "本地代码与文件检索、AST 结构导航（优先 `code_structure`）、符号引用追踪、Git 历史检索及 `ast-grep` 可选回退改写规范。先定检索目标再选工具，避免文本近似误判结构归属。"
+description: "本地代码与文件检索、AST 结构导航（优先 `code_structure`）、符号引用追踪、Git 历史检索及 `ast-grep` 只读语法匹配规范。先定检索目标再选工具，避免文本近似误判结构归属。"
 ---
 
 # Code Search
 
-本地检索与结构化改写规范。搜索范围、忽略目录与编辑工具优先级遵循宪法，本技能不重复。
+本地检索与结构化定位规范。搜索范围、忽略目录与编辑工具优先级遵循宪法，本技能不重复。
 
 ## 工具选型
 
@@ -13,7 +13,7 @@ description: "本地代码与文件检索、AST 结构导航（优先 `code_stru
 - **字符串/注释/配置键/日志**：内置 `grep`（或 `rg`）。
 - **路径/文件名定位**：内置 `glob`（或 `rg --files -g`、`fd`）。
 - **跨文件精确符号引用**：LSP `findReferences`。
-- **自定义语法形状与批量改写（可选回退）**：`ast-grep` CLI（`code_structure` 覆盖不到的自定义语法形状或预览批量改写时使用）。
+- **自定义语法形状检索（可选回退）**：`ast-grep` CLI（`code_structure` 覆盖不到的自定义语法形状检索或只读改写预览；落盘修改一律走 `edit` / `apply_patch`）。
 - **Git 跟踪文件与历史**：`git grep`；`git log -S <text>`（增减次数）、`git log -G <regex>`（diff 匹配）。
 
 ## 三条硬规则
@@ -35,15 +35,14 @@ ast-grep run -p 'foo($$$ARGS)' -l ts src       # 语法形状匹配（泛型/可
 git log -S 'oldName' --oneline -- src          # 出现次数变化的提交
 ```
 
-## `ast-grep` 踩坑与改写流程
+## `ast-grep` 踩坑与只读定位
 
 - **命令名**：Linux 上 `/usr/bin/sg` 可能是切组命令，直接用 `ast-grep`。
 - **模式加尾巴易静默漏匹配**：如 `def $N($$$A): $$$B` 会漏掉带返回注解 `-> $R:` 的 Python 定义。先用短模式或 `-k <node_kind>` 验证命中数，再逐步收紧。
 - **元变量**：`$NAME` 匹配单节点，`$$$ARGS` 匹配零或多个节点，同名变量要求结构相等，`_` 前缀不捕获；显式传 `-l <lang>`。
-- **三步安全改写**（改写前确保工作区干净可回滚）：
-  1. 只搜确认命中数与文件：`ast-grep run -p '<pat>' -l <lang> <dir>`
-  2. 带 `-r` 预览 diff 不落盘：`ast-grep run -p '<pat>' -r '<repl>' -l <lang> <dir>`
-  3. 核对无误后再加 `-U` 应用，并核查 `git diff`。未核对命中数前严禁 `-U`。
+- **只读定位 + 编辑工具改写**：
+  1. 只读搜确认命中数与文件：`ast-grep run -p '<pat>' -l <lang> <dir>`（可加 `-r '<repl>'` 仅预览改写草稿，不落盘；严禁使用 `-U` 绕过编辑工具直接改写源码）。
+  2. 读取目标文件后，统一通过 `edit` 或 `apply_patch` 落地修改，并核查 `git diff` 与测试。
 - **无命中排查**：核对是否误跑 `/usr/bin/sg` → `-l` → `.gitignore`/路径 → 缩短模式或 `--debug-query` → `rg` 确认文本存在 → 需类型/符号解析时换 LSP。
 
 ## 报告事实

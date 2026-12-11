@@ -154,16 +154,28 @@ export function registerKanonSearchTool(
           ? Math.max(1, Math.min(15, args.limit))
           : 6;
 
-      const res = await options.client.searchTwoStage(
-        {
-          query,
-          surface,
-          pathPrefix: args.path_prefix,
-          tags: args.tags,
-          limit,
-        },
-        exec?.signal,
-      );
+      let res: KanonSearchResponse;
+      try {
+        res = await options.client.searchTwoStage(
+          {
+            query,
+            surface,
+            pathPrefix: args.path_prefix,
+            tags: args.tags,
+            limit,
+          },
+          exec?.signal,
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("timed out")) {
+          const hint =
+            surface === "auto"
+              ? 'narrow with `surface: "knowledge"` or `path_prefix`, or fall back to `mnemon_recall` (e.g. `mode: "keyword"`)'
+              : 'narrow with `path_prefix` or shorter terms, or fall back to `mnemon_recall` (e.g. `mode: "keyword"`)';
+          throw new Error(`kanon_search: ${error.message.split(" — ")[0]} — ${hint}`);
+        }
+        throw error;
+      }
       const text = formatSearchOutput(res, docsRoot);
       return {
         query: res.query,

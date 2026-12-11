@@ -284,14 +284,15 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
   tools.register<BashArgs, BashResult>({
     name: "bash",
     description:
-      // 中文：唯一的命令与脚本执行入口——覆盖本机命令、本机/远端 Python/Node 脚本与
-      // 远端主机执行。前景预算写死 60 秒且不可按次抬高；长任务提前 run_in_background: true，
-      // 超过 60 秒会原地 promoted 成后台 job。写多行逻辑或 Python/Node 代码时用 language+code，
-      // 走配置的预装解释器并在 scratch 留痕；远端执行传 host（单脚本自动上传，目录仍需 rsync）。
+      // 中文：唯一的命令与脚本执行入口——覆盖本机命令、本机/远端 Python/Node 脚本、
+      // 本机持久化 Python REPL（stateful: true）与远端主机执行。前景预算写死 60 秒且不可按次抬高；
+      // 无状态长任务提前 run_in_background: true，超过 60 秒会原地 promoted 成后台 job；
+      // stateful Python REPL 超时走 SIGINT/SIGKILL 中断且沙箱开启时拒绝。
       "Run one shell command, inline Python/Node script, or local script file — locally or on a configured remote `host`. " +
       'Provide exactly one of `command`, `code` (with `language: "python" | "node"`, using the configured runtime and writing an auditable local scratch file), or `script` (local file path; auto-uploaded when `host` is set, with optional `args`). ' +
+      'Pass `stateful: true` with `code` + `language: "python"` (optional `reset: true` to clear state) to execute in a persistent per-session local Python REPL that preserves variables, imports, and functions across calls (10-minute idle TTL); unlike stateless commands, `stateful: true` does not promote to a background job at the 60s budget (it interrupts via SIGINT/SIGKILL instead) and is refused while a confining `sandboxPolicy` is active. ' +
       "The foreground budget is 60 seconds and cannot be raised: anything longer must pass `run_in_background: true` up front and returns a job id immediately (`job_output` to read/wait, `job_kill` to stop). " +
-      'A command still running at the budget is kept as that same job and returns `kind: "promoted"` with the output so far — collect or kill it at once. ' +
+      'A stateless command still running at the budget is kept as that same job and returns `kind: "promoted"` with the output so far — collect or kill it at once. ' +
       "Set `tmux: true` to run inside a persistent tmux session via the host execution service. " +
       "Never wrap commands in `timeout`: it competes with the budget and a pipe hides its exit code.",
     parameters: {

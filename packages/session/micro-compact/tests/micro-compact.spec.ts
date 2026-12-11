@@ -519,4 +519,60 @@ describe("dsh-session-micro-compact", () => {
     expect(dec.startsRequestSeries).toBe(true);
     expect(session.appended.length).toBe(2);
   });
+
+  it("supports start_line/end_line in read locatorSummary and preserves sessionId/seq anchors when pruning session_recall", () => {
+    const big = "x".repeat(4000);
+    const readRange = pruneContentByTool([{ type: "text", text: big }], {
+      toolName: "read",
+      args: { path: "src/server.ts", start_line: 120, end_line: 240 },
+    });
+    expect(readRange).not.toBeNull();
+    expect(readRange![0]?.text).toMatch(/\[pruned read: src\/server\.ts L120-240 \(4000 chars\)/);
+
+    const readFrom = pruneContentByTool([{ type: "text", text: big }], {
+      toolName: "read",
+      args: { path: "src/server.ts", start_line: 50 },
+    });
+    expect(readFrom).not.toBeNull();
+    expect(readFrom![0]?.text).toMatch(/\[pruned read: src\/server\.ts from L50 \(4000 chars\)/);
+
+    const recallSearch = [
+      'recall "cold rpc" · scope=all · 2 hit(s) · truncated=false',
+      "1. seq 42 · assistant · 2026-12-10T01:02:03Z · session sess-alpha · cwd /work",
+      `   ${"verbose recalled assistant transcript ".repeat(50)}`,
+      "2. seq 108 · user · 2026-12-10T02:03:04Z · session sess-beta · cwd /work",
+      `   ${"another verbose recalled user transcript ".repeat(50)}`,
+      "",
+      "Pass session + seq to expand a turn.",
+    ].join("\n");
+    const prunedSearch = pruneContentByTool([{ type: "text", text: recallSearch }], {
+      toolName: "session_recall",
+      args: { query: "cold rpc" },
+    });
+    expect(prunedSearch).not.toBeNull();
+    const searchText = prunedSearch![0]?.text ?? "";
+    expect(searchText).toContain("sess-alpha");
+    expect(searchText).toContain("seq 42");
+    expect(searchText).toContain("sess-beta");
+    expect(searchText).toContain("seq 108");
+    expect(searchText).not.toContain("verbose recalled assistant transcript");
+
+    const recallExpand = [
+      "expand turn 4 · session sess-gamma · anchor seq 77 · window 75..80",
+      "user · seq 75",
+      `   ${"expanded user body ".repeat(80)}`,
+      "assistant · seq 77",
+      `   ${"expanded assistant body ".repeat(80)}`,
+    ].join("\n");
+    const prunedExpand = pruneContentByTool([{ type: "text", text: recallExpand }], {
+      toolName: "session_recall",
+      args: { session: "sess-gamma", seq: 77 },
+    });
+    expect(prunedExpand).not.toBeNull();
+    const expandText = prunedExpand![0]?.text ?? "";
+    expect(expandText).toContain("session sess-gamma");
+    expect(expandText).toContain("anchor seq 77");
+    expect(expandText).toContain("assistant · seq 77");
+    expect(expandText).not.toContain("expanded assistant body");
+  });
 });

@@ -89,6 +89,12 @@ const DDL = [
    ) STRICT`,
   `CREATE INDEX IF NOT EXISTS rows_origin
      ON rows(json_extract(record_json, '$.header.origin'))`,
+  `CREATE TABLE IF NOT EXISTS feedback_cache (
+     session_id TEXT PRIMARY KEY,
+     size INTEGER NOT NULL,
+     mtime REAL NOT NULL,
+     items_json TEXT NOT NULL
+   ) STRICT`,
 ];
 
 /** Diagnostics stay off unless `DSH_SESSION_INDEX_DEBUG` is set. */
@@ -343,9 +349,11 @@ export function persistIndexDelta(
     if (removed.length > 0) {
       const delRow = db.prepare("DELETE FROM rows WHERE session_id = ?");
       const delFile = db.prepare("DELETE FROM files WHERE session_id = ?");
+      const delFeedback = db.prepare("DELETE FROM feedback_cache WHERE session_id = ?");
       for (const id of removed) {
         delRow.run(id);
         delFile.run(id);
+        delFeedback.run(id);
       }
     }
     if (changed.length > 0) {
@@ -421,6 +429,9 @@ export function persistSingleRow(
       );
     } else {
       db.prepare("DELETE FROM files WHERE session_id = ?").run(id);
+      if (row === undefined) {
+        db.prepare("DELETE FROM feedback_cache WHERE session_id = ?").run(id);
+      }
     }
     db.exec("COMMIT");
     if (state.rows !== undefined) {

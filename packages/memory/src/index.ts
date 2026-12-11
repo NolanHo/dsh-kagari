@@ -53,7 +53,7 @@ export interface KagariMemoryConfig {
   readonly cwd?: string;
   /** Alias for `cwd` retained for backward compatibility. */
   readonly docsRoot?: string;
-  /** HTTP timeout in ms for Kanon queries (default 8000). */
+  /** HTTP timeout in ms for Kanon queries (default 15000). */
   readonly timeoutMs?: number;
   /** Bounded timeout in ms for Kanon turn health probes (default 1500). */
   readonly healthTimeoutMs?: number;

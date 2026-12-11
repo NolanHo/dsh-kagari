@@ -1,6 +1,17 @@
+import { stat as fsStat } from "node:fs/promises";
 import type { Context } from "@deepseek-ai/cordis";
 import type { Session, SessionId } from "@deepseek-ai/dsh-session";
+import {
+  coalesceInflight,
+  FeedbackCache,
+  hasNoFeedbackEventsInLog,
+  MnemonColdCache,
+  stableSerialize,
+  type MnemonReadIdentity,
+} from "./cold-rpc-cache.ts";
 import type { HistoryWindow } from "./window.ts";
+
+export { FeedbackCache, MnemonColdCache };
 
 export interface SkillListRequestLike {
   readonly sessionId: SessionId;
@@ -367,4 +378,290 @@ export async function fastColdCommandsList(
   } finally {
     if (lease !== undefined) await lease[Symbol.asyncDispose]();
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Extract the target Session id from a canonical `messageFeedback/list` wire payload. */
+function extractFeedbackListSessionId(
+  payload: unknown,
+  peer: GatewayPeerLike,
+): SessionId | undefined {
+  if (peer?.disposed === true || peer?.principal?.kind !== "owner") return undefined;
+  if (!isPlainRecord(payload) || !("args" in payload)) return undefined;
+  const args = payload.args;
+  if (!isPlainRecord(args) || Reflect.ownKeys(args).length !== 1) return undefined;
+  if (
+    "request" in args &&
+    isPlainRecord(args.request) &&
+    Reflect.ownKeys(args.request).length === 1
+  ) {
+    const id = args.request.sessionId;
+    return typeof id === "string" && id.length > 0 ? (id as SessionId) : undefined;
+  }
+  return undefined;
+}
+
+/** Extract a Session id from any `messageFeedback` mutation payload for cache invalidation. */
+export function extractFeedbackMutationSessionId(payload: unknown): SessionId | undefined {
+  if (!isPlainRecord(payload) || !isPlainRecord(payload.args)) return undefined;
+  const args = payload.args;
+  if (
+    isPlainRecord(args.request) &&
+    typeof args.request.sessionId === "string" &&
+    args.request.sessionId.length > 0
+  ) {
+    return args.request.sessionId as SessionId;
+  }
+  if (typeof args.sessionId === "string" && args.sessionId.length > 0) {
+    return args.sessionId as SessionId;
+  }
+  return undefined;
+}
+
+/** Whether `endpoint` mutates message feedback and must invalidate `feedback_cache`. */
+export function isFeedbackMutationEndpoint(endpoint: string): boolean {
+  return (
+    endpoint === "messageFeedback/put" ||
+    endpoint === "messageFeedback/set" ||
+    endpoint === "messageFeedback/delete"
+  );
+}
+
+function extractFeedbackItems(response: unknown): readonly unknown[] | undefined {
+  if (!isPlainRecord(response) || response.ok !== true) return undefined;
+  const outer = response.value;
+  if (!isPlainRecord(outer) || outer.ok !== true) return undefined;
+  const inner = outer.value;
+  if (!isPlainRecord(inner) || !Array.isArray(inner.items)) return undefined;
+  return inner.items as readonly unknown[];
+}
+
+function wrapFeedbackListResult(items: readonly unknown[]): {
+  readonly ok: true;
+  readonly value: { readonly ok: true; readonly value: { readonly items: readonly unknown[] } };
+} {
+  return { ok: true, value: { ok: true, value: { items } } };
+}
+
+/**
+ * Cold-session fast path for `messageFeedback/list`.
+ * - Live sessions delegate immediately to `originalInvokeRpc` (~7 ms).
+ * - Cold sessions hit `(sessionId, size, mtime)` in `feedback_cache` (<2 ms).
+ * - On miss, concurrent reads coalesce and a zero-`JSON.parse` byte/frame scan
+ *   proves empty logs immediately before falling back to `originalInvokeRpc`.
+ */
+export async function fastColdMessageFeedbackList(
+  ctx: Context,
+  cache: FeedbackCache,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: GatewayPeerLike,
+  originalInvokeRpc: GatewayLike["invokeRpc"],
+): Promise<unknown> {
+  const sessionId = extractFeedbackListSessionId(payload, peer);
+  if (sessionId === undefined) return undefined;
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+  if (ctx.get("messageFeedback" as never) === undefined) return undefined;
+  const persistence = ctx.get("sessionPersistence");
+  if (persistence === undefined) return undefined;
+
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return undefined;
+  signal.throwIfAborted();
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+
+  const location = snapshot.location as
+    | { readonly kind?: string; readonly path?: string }
+    | undefined;
+  if (location?.kind !== "jsonl" || typeof location.path !== "string") return undefined;
+  const filePath = location.path;
+
+  const fileInfo = await fsStat(filePath).catch(() => undefined);
+  if (fileInfo === undefined) return undefined;
+  signal.throwIfAborted();
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+
+  const cached = cache.get(sessionId, fileInfo.size, fileInfo.mtimeMs);
+  if (cached !== undefined) return wrapFeedbackListResult(cached);
+
+  const inflightKey = `${sessionId}\0${fileInfo.size}\0${fileInfo.mtimeMs}`;
+  return coalesceInflight(cache.inflight, inflightKey, signal, async (sharedSignal) => {
+    const again = cache.get(sessionId, fileInfo.size, fileInfo.mtimeMs);
+    if (again !== undefined) return wrapFeedbackListResult(again);
+
+    const gen = cache.generationOf(sessionId);
+    const empty = await hasNoFeedbackEventsInLog(
+      filePath,
+      fileInfo.size,
+      fileInfo.mtimeMs,
+      sharedSignal,
+    );
+    if (empty) {
+      if (cache.generationOf(sessionId) === gen && ctx.sessions.get(sessionId) === undefined) {
+        cache.set(sessionId, fileInfo.size, fileInfo.mtimeMs, []);
+      }
+      return wrapFeedbackListResult([]);
+    }
+
+    const response = await originalInvokeRpc("messageFeedback/list", payload, sharedSignal, peer);
+    const items = extractFeedbackItems(response);
+    if (
+      items !== undefined &&
+      cache.generationOf(sessionId) === gen &&
+      ctx.sessions.get(sessionId) === undefined
+    ) {
+      const after = await fsStat(filePath).catch(() => undefined);
+      if (
+        after !== undefined &&
+        after.size === fileInfo.size &&
+        after.mtimeMs === fileInfo.mtimeMs
+      ) {
+        cache.set(sessionId, fileInfo.size, fileInfo.mtimeMs, items);
+      }
+    }
+    return response;
+  });
+}
+
+/** Whether a `dshMnemon/settings` RPC payload is a read-only `get` call. */
+export function isMnemonSettingsGet(payload: unknown): boolean {
+  if (!isPlainRecord(payload) || !isPlainRecord(payload.args)) return false;
+  return payload.args.endpoint === "get";
+}
+
+/** Whether a `dshMnemon/*` RPC can mutate Mnemon state and must invalidate cold read cache. */
+export function isMutatingMnemonRpc(endpoint: string, payload: unknown): boolean {
+  if (!endpoint.startsWith("dshMnemon/")) return false;
+  if (endpoint === "dshMnemon/read" || endpoint === "dshMnemon/view") return false;
+  if (endpoint === "dshMnemon/settings") return !isMnemonSettingsGet(payload);
+  return true;
+}
+
+/** Coalesce simultaneous in-flight owner `dshMnemon/settings` (`endpoint: "get"`) calls (zero TTL). */
+export async function fastCoalescedMnemonSettings(
+  cache: MnemonColdCache,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: GatewayPeerLike,
+  originalInvokeRpc: GatewayLike["invokeRpc"],
+): Promise<unknown> {
+  if (
+    peer?.disposed === true ||
+    peer?.principal?.kind !== "owner" ||
+    !isMnemonSettingsGet(payload)
+  ) {
+    return undefined;
+  }
+  const key = `owner\0${stableSerialize(payload)}`;
+  return coalesceInflight(cache.inflightSettings, key, signal, (sharedSignal) =>
+    originalInvokeRpc("dshMnemon/settings", payload, sharedSignal, peer),
+  );
+}
+
+/** Extract `sessionId` strictly for the cold full-log `skill-activity` sub-endpoint. */
+function extractMnemonSkillActivitySessionId(payload: unknown): SessionId | undefined {
+  if (!isPlainRecord(payload) || !isPlainRecord(payload.args)) return undefined;
+  const args = payload.args;
+  if (args.endpoint !== "skill-activity") return undefined;
+  if (isPlainRecord(args.payload) && typeof args.payload.sessionId === "string") {
+    const trimmed = args.payload.sessionId.trim();
+    if (trimmed.length > 0) return trimmed as SessionId;
+  }
+  return undefined;
+}
+
+function isCacheableSkillActivityResponse(response: unknown): boolean {
+  if (!isPlainRecord(response) || response.ok !== true) return false;
+  if (!isPlainRecord(response.value)) return true;
+  if (typeof response.value.ok === "boolean" && response.value.ok !== true) return false;
+  const inner = isPlainRecord(response.value.value) ? response.value.value : response.value;
+  if (Array.isArray(inner.reviews)) {
+    for (const review of inner.reviews) {
+      if (isPlainRecord(review) && (review.state === "reviewing" || review.state === "scheduled")) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Coalesce and bounded-TTL LRU-cache cold-session owner `dshMnemon/read` calls
+ * strictly for `endpoint: "skill-activity"` (the only cold read invoking full-log
+ * `sessionQuery.readSession()`), validated against `(size, mtime, revision)` and
+ * skipping responses with transient review states (`"reviewing"` / `"scheduled"`).
+ */
+export async function fastColdMnemonRead(
+  ctx: Context,
+  cache: MnemonColdCache,
+  payload: unknown,
+  signal: AbortSignal,
+  peer: GatewayPeerLike,
+  originalInvokeRpc: GatewayLike["invokeRpc"],
+): Promise<unknown> {
+  if (peer?.disposed === true || peer?.principal?.kind !== "owner") return undefined;
+  const sessionId = extractMnemonSkillActivitySessionId(payload);
+  if (sessionId === undefined) return undefined;
+  if (ctx.sessions.get(sessionId) !== undefined) return undefined;
+  const agents = ctx.get("agents" as never) as { get(id: SessionId): unknown } | undefined;
+  if (agents?.get(sessionId) !== undefined) return undefined;
+  const persistence = ctx.get("sessionPersistence");
+  if (persistence === undefined) return undefined;
+
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return undefined;
+  signal.throwIfAborted();
+  if (ctx.sessions.get(sessionId) !== undefined || agents?.get(sessionId) !== undefined) {
+    return undefined;
+  }
+
+  let size = -1;
+  let mtime = -1;
+  const location = snapshot.location as
+    | { readonly kind?: string; readonly path?: string }
+    | undefined;
+  if (location?.kind === "jsonl" && typeof location.path === "string") {
+    const info = await fsStat(location.path).catch(() => undefined);
+    if (info === undefined) return undefined;
+    signal.throwIfAborted();
+    if (ctx.sessions.get(sessionId) !== undefined || agents?.get(sessionId) !== undefined) {
+      return undefined;
+    }
+    size = info.size;
+    mtime = info.mtimeMs;
+  }
+  const revision = typeof snapshot.revision === "string" ? snapshot.revision : "";
+  if (size < 0 && revision === "") return undefined;
+
+  const identity: MnemonReadIdentity = { size, mtime, revision };
+  const key = `owner\0${sessionId}\0${stableSerialize(payload)}`;
+  const hit = cache.getRead(key, identity);
+  if (hit !== undefined) return hit;
+
+  const inflightKey = `${key}\0${size}\0${mtime}\0${revision}`;
+  return coalesceInflight(cache.inflightReads, inflightKey, signal, async (sharedSignal) => {
+    const again = cache.getRead(key, identity);
+    if (again !== undefined) return again;
+
+    const gen = cache.snapshotGenerations(sessionId);
+    const response = await originalInvokeRpc("dshMnemon/read", payload, sharedSignal, peer);
+    if (
+      isCacheableSkillActivityResponse(response) &&
+      cache.isCurrent(sessionId, gen) &&
+      ctx.sessions.get(sessionId) === undefined &&
+      agents?.get(sessionId) === undefined
+    ) {
+      if (location?.kind === "jsonl" && typeof location.path === "string") {
+        const after = await fsStat(location.path).catch(() => undefined);
+        if (after === undefined || after.size !== size || after.mtimeMs !== mtime) {
+          return response;
+        }
+      }
+      cache.setRead(key, sessionId, identity, response);
+    }
+    return response;
+  });
 }

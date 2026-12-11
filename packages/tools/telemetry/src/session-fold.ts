@@ -61,9 +61,13 @@ export function createAccumulator(): MutableAccumulator {
     warmStepsWithUsage: 0,
     totalInputTokens: 0,
     totalCacheReadTokens: 0,
+    totalCacheWriteTokens: 0,
+    totalPromptTokens: 0,
     totalOutputTokens: 0,
     warmInputTokens: 0,
     warmCacheReadTokens: 0,
+    warmCacheWriteTokens: 0,
+    warmPromptTokens: 0,
 
     microCompactCount: 0,
     microCompactShadowedTokens: 0,
@@ -295,22 +299,39 @@ function handleAssistantMessage(
         readonly inputTokens?: unknown;
         readonly outputTokens?: unknown;
         readonly cacheReadTokens?: unknown;
+        readonly cacheWriteTokens?: unknown;
       }
     | undefined;
-  if (usage === undefined || typeof usage.inputTokens !== "number" || usage.inputTokens <= 0) {
-    return;
-  }
-  const input = usage.inputTokens;
-  const output = typeof usage.outputTokens === "number" ? usage.outputTokens : 0;
-  const cacheRead = typeof usage.cacheReadTokens === "number" ? usage.cacheReadTokens : 0;
+  if (usage === undefined) return;
+  const input =
+    typeof usage.inputTokens === "number" && usage.inputTokens >= 0 ? usage.inputTokens : 0;
+  const output =
+    typeof usage.outputTokens === "number" && usage.outputTokens >= 0 ? usage.outputTokens : 0;
+  const cacheRead =
+    typeof usage.cacheReadTokens === "number" && usage.cacheReadTokens >= 0
+      ? usage.cacheReadTokens
+      : 0;
+  const cacheWrite =
+    typeof usage.cacheWriteTokens === "number" && usage.cacheWriteTokens >= 0
+      ? usage.cacheWriteTokens
+      : 0;
+  if (input <= 0 && cacheRead <= 0 && cacheWrite <= 0) return;
+
+  // DSH `TokenUsage` counts are disjoint: `inputTokens` is uncached input only,
+  // so total billed prompt tokens are always `input + cacheRead + cacheWrite`.
+  const stepPrompt = input + cacheRead + cacheWrite;
   acc.stepsWithUsage += 1;
   acc.totalInputTokens += input;
   acc.totalOutputTokens += output;
   acc.totalCacheReadTokens += cacheRead;
+  acc.totalCacheWriteTokens += cacheWrite;
+  acc.totalPromptTokens += stepPrompt;
   if (state.stepIndex > 1) {
     acc.warmStepsWithUsage += 1;
     acc.warmInputTokens += input;
     acc.warmCacheReadTokens += cacheRead;
+    acc.warmCacheWriteTokens += cacheWrite;
+    acc.warmPromptTokens += stepPrompt;
   }
 }
 
@@ -412,10 +433,13 @@ function recordAdmissionOutcome(
   text: string,
 ): void {
   if (toolName === "bash" || toolName === "pwsh") {
-    const forbiddenMatch = /KAGARI_FORBIDDEN:\s+matched rule "([^"]+)"/u.exec(text);
-    if (forbiddenMatch !== null) {
-      acc.admissionForbidden += 1;
-      inc(acc.admissionForbiddenByRule, forbiddenMatch[1] ?? "unknown");
+    if (isError) {
+      const forbiddenMatch = /KAGARI_FORBIDDEN:\s+matched rule "([^"]+)"/u.exec(text);
+      if (forbiddenMatch !== null) {
+        acc.admissionForbidden += 1;
+        inc(acc.admissionForbiddenByRule, forbiddenMatch[1] ?? "unknown");
+        return;
+      }
     } else if (text.includes("is held by kagari admission")) {
       acc.admissionHeld += 1;
       const ruleMatch = /- matched rule:\s+([^\s(]+)/u.exec(text);

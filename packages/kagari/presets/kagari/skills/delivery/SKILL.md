@@ -32,13 +32,13 @@ description: "交付链与多层级协作：载体选型、L0/L1/L2 编排、六
 
 ## 3. 观测、10m 巡检与复用
 
-- **单通道结算**：子代理正文只走 settlement notice；`wait_agent` 只回状态（10s–10m）；长作业等待用 `job_output({ job_id, match, timeout_ms })`（1s–3m，已结算即返），不轮询。
+- **单通道结算**：子代理正文只走 settlement notice；`wait_agent` 只回状态（10s–10m）；长作业等待用 `job_output({ job_id, match, timeout_ms })`（1s–10m，已结算即返），不轮询。
 - **三阶段巡检**：运行中子代理处于 `llm-wait` / `llm-stream` / `tool:<name>`（仅 `llm-stream` 冻结 3m 自动取消）。收到 10m 提醒后调 `list_agents({ agent })` 看增量（`delta.textChars`/`toolCalls`/`recentTools`/`newText`），再决定继续等、`send_message` 纠偏或 `interrupt_agent`。
 - **回查与复用**：报告是线索不是证据，须回查文件/diff/命令输出。同 workspace 后续优先 `send_message` 复用已结算子代理；子代理 `QUESTION:` 先自查消化再合并升级。
 
 ## 4. 双轴审查与交付形态
 
-- **双轴审查**（判据见宪法 `### Review gate`）：同 turn 并派两个 fresh 会话——契约轴 `reviewer`（对需求/spec）与质量轴 `code-quality-reviewer`（对结构/测试/风险），有条件时跨模型/provider；四态 `APPROVED` / `APPROVED_WITH_NOTES` / `CHANGES_REQUIRED` / `BLOCKED`；修复后派 **fresh** 复审（软上限 3 轮）；降级须如实披露；PR 侧闭环走工作流路由的 `git-workflow`。
+- **双轴审查**（判据见宪法 `### Review gate`）：同 turn 并派两个 fresh 会话——契约轴 `reviewer`（对需求/spec）与质量轴 `code-quality-reviewer`（对结构/测试/风险），有条件时跨模型/provider；四态 `APPROVED` / `APPROVED_WITH_NOTES` / `CHANGES_REQUIRED` / `BLOCKED`；修复后派 **fresh** 复审（软上限 3 轮）；降级须如实披露；PR 侧闭环按宪法工作流路由执行。
 - **Spec 与恢复**：按 [spec.md](spec.md) 维护契约层与快照层，恢复前核对状态列与 git diff 一致，单交付物 blocked 时推进其余无依赖项。
 - **波次与单 spec**：多子 spec 从干净命名分支按波次建独立 worktree → 同批派 `implementer` 与 fresh `reviewer` → 仅合入通过且未越界节点，合后复验清 worktree，全部合入后做集成验证与全量 diff 审查；单 spec 在隔离 worktree 走基线 → 实现 → 自审 → fresh `reviewer` → 产出 commit。
 - **会诊**：疑难根因、二次失败、review 不收敛或重大权衡按 [consult.md](consult.md) 启动专家会诊或广度审议。

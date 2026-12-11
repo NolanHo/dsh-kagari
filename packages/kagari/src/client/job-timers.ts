@@ -15,7 +15,7 @@ import type {
 } from "./types.ts";
 
 const JOB_WAIT_DEFAULT_MS = 120_000;
-const JOB_WAIT_LIMIT_MS = 180_000;
+const JOB_WAIT_LIMIT_MS = 600_000;
 /**
  * `wait_agent`'s window, mirrored from `src/plugins/agent-wait/index.ts`:
  * 300_000 ms default, clamped to 10_000..600_000 ms (10s..10m).

@@ -77,7 +77,7 @@ export const name = "kagari-thrash-guard";
 
 export const inject = ["tools"];
 
-const DEFAULT_THRESHOLD = 4;
+const DEFAULT_THRESHOLD = 3;
 const DEFAULT_ESCALATION_ROLE = "consult";
 const DEFAULT_ESCALATION_AFTER_ALERTS = 2;
 

@@ -9,7 +9,7 @@
  *   - `wait: true` 或提供 `match`（可选 `regex: true`）：基于 `ctx.jobs.events` 与
  *     单次 `ctx.jobs.wait` 事件驱动等待（支持用户 steer 提前返回、job 结算 fail-fast），
  *     返回时原子推进消费游标，后续 `job_output` 不再重复回放；
- *   - 等待窗口固定 1000–180000ms（默认 120000ms），越界显式拒绝而非静默截断。
+ *   - 等待窗口固定 1000–600000ms（默认 120000ms），越界显式拒绝而非静默截断。
  * - 同时提供 `job_list`、`job_kill` 与唯一的一份完成通知投递，挂载 controller。
  * @module plugins/jobs
  */
@@ -163,7 +163,7 @@ export function apply(ctx: KagariContext, config: JobsPluginConfig = {}): void {
     // 中文：唯一的后台作业读取与等待工具。默认直接消费未读增量；传 `wait: true` 等作业
     // 结算，传 `match`（可选 `regex: true`）等输出匹配条件且作业提前结算时立即 fail-fast；
     // 可选 `tail` 仅保留本次未读增量的最后 N 行（1-2000），避免刷屏日志撑爆上下文。
-    // 每次返回都会原子推进消费游标，避免重复回放；等待窗口 1000-180000ms，越界拒绝。
+    // 每次返回都会原子推进消费游标，避免重复回放；等待窗口 1000-600000ms，越界拒绝。
     description:
       "Read a background job's unread output, or wait for it to finish or match an output pattern. " +
       "Without `wait` or `match`, returns unread output immediately and advances the read cursor. " +

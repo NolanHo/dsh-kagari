@@ -229,11 +229,22 @@ test("gates goal completion with the evidence review", async () => {
   assert.equal((await allowed.handler(allowed.exec, allowed.next)).kind, "accept");
 });
 
-test("rejects when the reviewer has no valid decision", async () => {
-  const h = harness({ result: { output: [{ type: "text", text: "no json" }] } });
+test("rejects when the reviewer has no valid decision and includes a bounded sanitized excerpt", async () => {
+  const h = harness({
+    result: { output: [{ type: "text", text: "still checking\n\tmissing evidence\u0007!" }] },
+  });
   const decision = await h.handler(h.exec, h.next);
   assert.equal(decision.kind, "deny");
   assert.match(decision.reason, /no valid decision/);
+  assert.match(decision.reason, /reviewer replied: "still checking missing evidence !"/);
+
+  const longReply = harness({
+    result: { output: [{ type: "text", text: "x".repeat(400) }] },
+  });
+  const longDecision = await longReply.handler(longReply.exec, longReply.next);
+  assert.equal(longDecision.kind, "deny");
+  assert.match(longDecision.reason, /…"/);
+  assert.ok(longDecision.reason.length < 400);
 });
 
 test("Inspector Sidecar allows bounded fast read-only checks on pause and strict read-only tools on complete", async () => {
@@ -459,5 +470,52 @@ test("parseReview accepts fenced JSON verdicts (single-line, pretty-printed, and
       ],
     }),
     { allow: false, reason: "starts with another fence" },
+  );
+
+  // Trailing prose/punctuation after fenced or bare JSON verdict.
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: '```json\n{"allow":true,"reason":"fenced with trailing prose"}\n```\nDone.',
+        },
+      ],
+    }),
+    { allow: true, reason: "fenced with trailing prose" },
+  );
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: 'Checked tests.\n{"allow": false, "reason": "bare with trailing period"}.',
+        },
+      ],
+    }),
+    { allow: false, reason: "bare with trailing period" },
+  );
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: 'Quoted example {"allow":true,"reason":"example"}\nActual verdict:\n{\n  "allow": false,\n  "reason": "last valid verdict wins"\n}\nHope that helps!',
+        },
+      ],
+    }),
+    { allow: false, reason: "last valid verdict wins" },
+  );
+  // Unmatched prose quote before JSON must not blind the scanner.
+  assert.deepEqual(
+    parseReview({
+      output: [
+        {
+          type: "text",
+          text: 'Note: missing closing " in prose\n{"allow":true,"reason":"survived unmatched quote"}',
+        },
+      ],
+    }),
+    { allow: true, reason: "survived unmatched quote" },
   );
 });

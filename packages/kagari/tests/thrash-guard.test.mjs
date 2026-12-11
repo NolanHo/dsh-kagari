@@ -334,3 +334,18 @@ test("thrash-guard detects repeated job_list polling for structured Wave N outpu
   const text = (second.additionalContexts ?? []).map((c) => c.content[0].text).join("\n");
   assert.match(text, /Polled `job_list` 2 times/);
 });
+
+test("thrash-guard defaults to threshold 3 matching the constitution's three-strike rule", async () => {
+  const h = makeHarness();
+  const agent = { id: "a-default" };
+  const errCall = () =>
+    h.post(
+      { name: "edit", arguments: { path: "default.ts" }, agent },
+      { isError: true, content: [{ type: "text", text: "oldString not found" }] },
+    );
+  assert.equal((await errCall()).additionalContexts, undefined);
+  assert.equal((await errCall()).additionalContexts, undefined);
+  const third = await errCall();
+  assert.equal(third.additionalContexts?.length, 1);
+  assert.match(third.additionalContexts[0].content[0].text, /3 consecutive tool errors/);
+});
