@@ -156,6 +156,34 @@ export function resolveTimeout(requested: unknown): number {
   }
 }
 
+/** Detect when a caller passed a JSON-encoded array string like `'["id-1"]'` instead of a native array. */
+function looksLikeStringifiedArray(ref: string): boolean {
+  if (!ref.startsWith("[") || !ref.endsWith("]")) return false;
+  try {
+    const parsed: unknown = JSON.parse(ref);
+    return (
+      Array.isArray(parsed) && parsed.length > 0 && parsed.every((item) => typeof item === "string")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Format a compact summary of the caller's live direct children for actionable error messages. */
+function formatDirectChildrenHint(entries: readonly SubagentEntry[]): string {
+  if (entries.length === 0) return "this agent currently has no direct children";
+  const maxShown = 8;
+  const labels = entries.slice(0, maxShown).map((entry) => {
+    const childName =
+      typeof entry.name === "string" && entry.name.trim() !== "" ? entry.name.trim() : undefined;
+    return childName !== undefined && childName !== entry.id
+      ? `${childName} (${entry.id})`
+      : entry.id;
+  });
+  const more = entries.length > maxShown ? `, … +${entries.length - maxShown} more` : "";
+  return `direct children: ${labels.join(", ")}${more}`;
+}
+
 /**
  * Normalize the `agent` argument into an ordered, de-duplicated reference list.
  * @param raw - a string, or an array of strings.
@@ -756,9 +784,12 @@ export function apply(ctx: KagariContext): void {
         if (!targets.some((target) => target.id === id)) targets.push({ ref, id });
       }
       if (unknown.length > 0) {
+        const stringifiedHint = unknown.some(looksLikeStringifiedArray)
+          ? '; received a JSON-stringified array — pass a JSON array of strings (e.g. ["id1", "id2"]) instead of a quoted string'
+          : "";
         throw new Error(
           `wait_agent: ${unknown.map((ref) => `"${ref}"`).join(", ")} ` +
-            "not a direct child of this agent (list_agents shows your children; only depth-1 children can be awaited)",
+            `not a direct child of this agent (${formatDirectChildrenHint(entries)}${stringifiedHint}; only depth-1 children can be awaited)`,
         );
       }
 

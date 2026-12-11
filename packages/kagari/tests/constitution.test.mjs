@@ -365,7 +365,7 @@ test("keeps the hard gates enforceable", () => {
 test("routes each trigger to its skill, one row per pair", () => {
   assert.deepEqual(Object.fromEntries(routes(text)), {
     "Software development: writing or changing code": "`dev-sop`",
-    "Locating files, definitions, or references; syntax-aware rewrite": "`code-search`",
+    "Locating files, definitions, or references; AST syntax search": "`code-search`",
     "Private facts, documentation, or memory writes":
       "the runtime's memory search tools (read directly); load its memory skill before writes",
     "Any search, fact check, or page read": "`search-sop`",
@@ -527,8 +527,12 @@ test("stays portable: no absolute paths, endpoints, accounts, vendor names, or C
   );
 
   const lowered = text.toLowerCase();
+  assert.doesNotMatch(
+    text,
+    /\bkanon\b/i,
+    "constitution leaked standalone private service name: kanon",
+  );
   for (const token of [
-    "kanon",
     "nolanho",
     "feishu",
     "lark",
@@ -605,6 +609,24 @@ test("explicit L0 / L1 / L2 / Sidecar tiering isolates views and identity banner
     routes(workerText).has("Dispatching, delivery chains, or staged collaboration"),
     false,
   );
+  // Worker deferred group listing includes git/media/skills/lsp and omits WORKER_HIDDEN_GROUPS.
+  const workerExec = workerBlocks.get("Execution & runtime discipline");
+  for (const group of ["`git`", "`media`", "`skills`", "`lsp`"]) {
+    assert.ok(workerExec.includes(group), `worker should list deferred group ${group}`);
+  }
+  for (const hidden of ["`schedule`", "`workflow`", "`recall`", "`schedule_create`"]) {
+    assert.equal(
+      workerExec.includes(hidden),
+      false,
+      `worker must omit WORKER_HIDDEN_GROUPS entry ${hidden}`,
+    );
+  }
+  // Root documents stateful Python REPL, ask_user_question 120s auto-select, and memory/recall tools.
+  assert.match(rootText, /language: "python", stateful: true/);
+  assert.match(rootText, /ask_user_question.*Option 0.*120s/i);
+  assert.match(rootText, /`mnemon_recall`/);
+  assert.match(rootText, /`kanon_search`/);
+  assert.match(rootText, /`tool_search\("recall"\)` -> `session_recall`/);
 
   // Coordinator keeps Collaboration & delegation + Team coordination while omitting root-only sections.
   const coordBlocks = blocks(coordText);

@@ -67,6 +67,8 @@ export interface JobPolicy {
   unreadLines: number;
   tail: string;
   wakes: number;
+  /** Total lifetime `silent` notices emitted for this job (never zeroed by `job_output`). */
+  silentAlerts: number;
   pendingNoticeId?: string;
   pendingNoticeTarget?: string;
   refreshOnStep: boolean;
@@ -207,6 +209,24 @@ function bound(text: string, max = 1200): string {
   return `${text.slice(0, max - 1)}…`;
 }
 
+/** Maximum backoff multiplier applied to `quietMs` after repeated silent alerts. */
+const MAX_SILENT_BACKOFF_MULTIPLIER = 4;
+/** Number of initial silent alerts that fire at 1× `quietMs` before interval backoff engages. */
+const SILENT_BACKOFF_START_ALERTS = 3;
+
+function effectiveQuietMs(policy: JobPolicy): number {
+  if (policy.silentAlerts < SILENT_BACKOFF_START_ALERTS) return policy.quietMs;
+  const multiplier = Math.min(
+    MAX_SILENT_BACKOFF_MULTIPLIER,
+    policy.silentAlerts - SILENT_BACKOFF_START_ALERTS + 2,
+  );
+  return policy.quietMs * multiplier;
+}
+
+function maxLifetimeSilentAlerts(cfg: ResolvedJobWatchdogSettings): number {
+  return Math.max(cfg.wakeBudget * 2, 10);
+}
+
 function buildNotice(policy: JobPolicy, job: JobRecordLike, trigger: string): PluginNoticeMessage {
   const now = Date.now();
   const lines = [
@@ -215,7 +235,7 @@ function buildNotice(policy: JobPolicy, job: JobRecordLike, trigger: string): Pl
   ];
   if (trigger === "silent") {
     lines.push(
-      `silent: ${formatExactDuration(now - policy.lastActivityAt)} (quiet ${formatExactDuration(policy.quietMs)})`,
+      `silent: ${formatExactDuration(now - policy.lastActivityAt)} (quiet ${formatExactDuration(effectiveQuietMs(policy))})`,
     );
   }
   if (trigger === "deadline") {
@@ -323,6 +343,7 @@ export function createJobWatchdogController(
     policy.unreadLines = 0;
     policy.tail = "";
     policy.wakes += 1;
+    if (trigger === "silent") policy.silentAlerts += 1;
     // Any delivered notice is an attempt to make the model look at the job.
     policy.lastAttentionAt = Date.now();
     return true;
@@ -363,6 +384,7 @@ export function createJobWatchdogController(
       unreadLines: 0,
       tail: "",
       wakes: 0,
+      silentAlerts: 0,
       pendingNoticeId: undefined,
       pendingNoticeTarget: undefined,
       refreshOnStep: false,
@@ -379,9 +401,10 @@ export function createJobWatchdogController(
     const activeJobs = activeCtx.jobs;
     // Any append is activity, including producer narration on the log channel.
     policy.lastActivityAt = Date.now();
-    // Once wakeBudget is spent, require explicit `job_output` attention to
-    // re-arm `silent` alerts so a dribbling job cannot trigger endless step notices.
-    if (policy.wakes < activeSettings().wakeBudget) {
+    // Once wakeBudget or lifetime silent cap is spent, do not re-arm `silent`
+    // on output dribbles so long-lived noisy jobs cannot trigger alert storms.
+    const cfg = activeSettings();
+    if (policy.wakes < cfg.wakeBudget && policy.silentAlerts < maxLifetimeSilentAlerts(cfg)) {
       policy.announced.silent = false;
     }
     // While the creating call still waits, its result owns the output: skip
@@ -468,14 +491,23 @@ export function createJobWatchdogController(
         // Already claimed or discarded from inbox.
       }
     }
+    const cfg = activeSettings();
+    const lifetimeCap = maxLifetimeSilentAlerts(cfg);
     policy.lastActivityAt = Date.now();
     policy.lastAttentionAt = Date.now();
-    policy.announced.silent = false;
     policy.collected = true;
     policy.unreadChars = 0;
     policy.unreadLines = 0;
     policy.tail = "";
-    policy.wakes = 0;
+    if (policy.silentAlerts < lifetimeCap) {
+      policy.announced.silent = false;
+      // Refund at most one wake per explicit read instead of unconditionally
+      // zeroing `wakes`, preventing long-lived jobs from storming alerts.
+      policy.wakes =
+        policy.wakes >= cfg.wakeBudget
+          ? Math.max(0, cfg.wakeBudget - 1)
+          : Math.max(0, policy.wakes - 1);
+    }
     policy.pendingNoticeId = undefined;
     policy.pendingNoticeTarget = undefined;
     policy.refreshOnStep = false;
@@ -681,6 +713,7 @@ export function createJobWatchdogController(
         policy.tail = "";
         policy.lastAttentionAt = Date.now();
         policy.wakes += 1;
+        if (trigger === "silent") policy.silentAlerts += 1;
       }
       if (messages.length === decision.messages.length) return decision;
       return { ...decision, messages };
@@ -729,12 +762,12 @@ export function createJobWatchdogController(
           continue;
         }
         const suppressInteractiveSilent =
-          policy.kind === "interactive" && settings.watchInteractiveSilent !== true;
+          policy.kind === "interactive" && activeSettings().watchInteractiveSilent !== true;
         const activelyAwaited = (hostState.activeWaits.get(policy.jobId) ?? 0) > 0;
         if (
           !suppressInteractiveSilent &&
           !activelyAwaited &&
-          now - policy.lastActivityAt >= policy.quietMs &&
+          now - policy.lastActivityAt >= effectiveQuietMs(policy) &&
           !policy.announced.silent
         ) {
           if (deliver(rootCtx, policy, job, "silent")) policy.announced.silent = true;

@@ -76,7 +76,7 @@
 
 # 中文：统一的后台作业面（job_output / job_list / job_kill + 完成通知），取代宿主
 # tool-jobs、kagari-job-wait 与 kagari-job-condition：job_output 同时承担增量读与事件
-# 驱动 wait/match，原子推进游标，等待窗口 1000-180000ms 越界显式拒绝。
+# 驱动 wait/match，原子推进游标，等待窗口 1000-600000ms 越界显式拒绝。
 - id: tool-jobs
   name: "@deepseek-ai/dsh-tool-jobs"
   disabled: true
@@ -86,7 +86,7 @@
   config:
     waitTimeoutMs: 120000
     minWaitTimeoutMs: 1000
-    maxWaitTimeoutMs: 180000
+    maxWaitTimeoutMs: 600000
     maxConsecutiveWakes: 8
 
 # Scheduled follow-ups, rich presentation, skill-index, and workflows are mounted

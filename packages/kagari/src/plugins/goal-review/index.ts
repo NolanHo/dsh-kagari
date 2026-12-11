@@ -251,7 +251,65 @@ function stripCodeFences(text: string): string {
   return trimmed;
 }
 
-/** Parse the inspector's verdict JSON, tolerating markdown code fences around the payload. */
+/**
+ * Extract the last syntactically valid `ReviewVerdict` JSON object anywhere in
+ * `text` using a string-aware balanced-brace scanner. Tolerates surrounding
+ * markdown fences, leading commentary, and trailing prose or punctuation.
+ */
+function extractLastVerdictObject(text: string): ReviewVerdict | undefined {
+  let inString = false;
+  let escaped = false;
+  const openStack: number[] = [];
+  let lastVerdict: ReviewVerdict | undefined;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (openStack.length > 0 && ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      openStack.push(i);
+      continue;
+    }
+    if (ch === "}" && openStack.length > 0) {
+      const start = openStack.pop();
+      if (start !== undefined) {
+        const candidate = parseVerdictJson(text.slice(start, i + 1));
+        if (candidate !== undefined) lastVerdict = candidate;
+      }
+      if (openStack.length === 0) {
+        inString = false;
+        escaped = false;
+      }
+    }
+  }
+  return lastVerdict;
+}
+
+/** Produce a compact single-line sanitized excerpt of an unparseable reviewer reply. */
+function sanitizeReplyExcerpt(raw: string, maxChars = 240): string {
+  let clean = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    clean += code < 0x20 || code === 0x7f ? " " : (raw[i] ?? "");
+  }
+  const collapsed = clean.replace(/\s+/gu, " ").trim();
+  if (collapsed === "" || collapsed === "(no current assistant text available)") return "";
+  return collapsed.length <= maxChars ? collapsed : `${collapsed.slice(0, maxChars - 1)}…`;
+}
+
+/** Parse the inspector's verdict JSON, tolerating markdown code fences and trailing prose/punctuation. */
 export function parseReview(
   result: { readonly output?: readonly ContentBlockLike[] } | undefined,
 ): ReviewVerdict | undefined {
@@ -261,17 +319,22 @@ export function parseReview(
     .join("\n")
     .trim();
   if (text === "") return undefined;
-  const unwrapped = stripCodeFences(text);
-  const direct = parseVerdictJson(unwrapped);
+  const direct = parseVerdictJson(text);
   if (direct !== undefined) return direct;
-  const line = unwrapped
+  const unwrapped = stripCodeFences(text);
+  const unwrappedDirect = parseVerdictJson(unwrapped);
+  if (unwrappedDirect !== undefined) return unwrappedDirect;
+  const lastLine = unwrapped
     .split("\n")
     .map((value) => value.trim())
     .filter(Boolean)
     .at(-1);
-  if (line === undefined) return undefined;
-  const candidate = line.startsWith("`") ? line.replaceAll("`", "").trim() : line;
-  return parseVerdictJson(candidate);
+  if (lastLine !== undefined) {
+    const candidate = lastLine.startsWith("`") ? lastLine.replaceAll("`", "").trim() : lastLine;
+    const fromLine = parseVerdictJson(candidate);
+    if (fromLine !== undefined) return fromLine;
+  }
+  return extractLastVerdictObject(text);
 }
 
 /** Register the Inspector Sidecar pause/complete gate. */
@@ -391,13 +454,16 @@ export function apply(ctx: KagariContext): void {
             else signal.addEventListener("abort", fail, { once: true });
           });
           await Promise.race([child.agent.whenIdle(), timeoutFailure, aborted]);
+          const replyText = latestAssistantText(child.agent, seed.length);
           const review = parseReview({
-            output: [{ type: "text", text: latestAssistantText(child.agent, seed.length) }],
+            output: [{ type: "text", text: replyText }],
           });
           if (review === undefined) {
+            const excerpt = sanitizeReplyExcerpt(replyText);
+            const detail = excerpt === "" ? "" : ` (reviewer replied: ${JSON.stringify(excerpt)})`;
             return {
               kind: "deny",
-              reason: `${policy.code}: the review produced no valid decision; continue independent work or provide concrete evidence.`,
+              reason: `${policy.code}: the review produced no valid decision${detail}; continue independent work or provide concrete evidence.`,
               info: { name: "KagariGoalReviewError", code: policy.code },
             };
           }

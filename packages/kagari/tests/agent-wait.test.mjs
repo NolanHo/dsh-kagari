@@ -193,11 +193,17 @@ test("an unreadable child reports unconfirmed instead of success", async () => {
   assert.equal(out.results[0].state, "unconfirmed");
 });
 
-test("an unknown reference fails before waiting", async () => {
-  const h = harness({ children: [childEntry("child-1")] });
+test("an unknown reference fails before waiting and lists live direct children and stringified-array diagnostics", async () => {
+  const h = harness({
+    children: [{ ...childEntry("child-1"), name: "reviewer" }, childEntry("child-2")],
+  });
   await assert.rejects(
     () => h.tool.execute({ agent: ["child-9"] }, exec()),
-    /not a direct child of this agent/,
+    /not a direct child of this agent \(direct children: reviewer \(child-1\), child-2/,
+  );
+  await assert.rejects(
+    () => h.tool.execute({ agent: '["child-1", "child-2"]' }, exec()),
+    /JSON-stringified array.*direct children: reviewer \(child-1\), child-2|direct children: reviewer \(child-1\), child-2.*JSON-stringified array/,
   );
 });
 

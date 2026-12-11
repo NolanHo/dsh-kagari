@@ -162,9 +162,13 @@ export interface MutableAccumulator {
   warmStepsWithUsage: number;
   totalInputTokens: number;
   totalCacheReadTokens: number;
+  totalCacheWriteTokens: number;
+  totalPromptTokens: number;
   totalOutputTokens: number;
   warmInputTokens: number;
   warmCacheReadTokens: number;
+  warmCacheWriteTokens: number;
+  warmPromptTokens: number;
 
   microCompactCount: number;
   microCompactShadowedTokens: number;

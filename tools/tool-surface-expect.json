@@ -535,7 +535,7 @@
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Max wait in milliseconds with `wait: true` or `match`: defaults to 120000ms; must be within 1000-180000ms."
+          "description": "Max wait in milliseconds with `wait: true` or `match`: defaults to 120000ms; must be within 1000-600000ms."
         },
         "tail": {
           "type": "integer",

@@ -665,7 +665,7 @@ export class PythonReplManager {
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
 
-    child.stdout.on("data", (chunk: string) => {
+    const handleStdoutChunk = (chunk: string): void => {
       worker.lineBuffer += chunk;
       if (worker.lineBuffer.length > this.#maxLineBytes) {
         worker.lineBuffer = "";
@@ -686,14 +686,34 @@ export class PythonReplManager {
           pending.resolve(reply);
         }
       }
-    });
+    };
 
-    child.stderr.on("data", (chunk: string) => {
+    const handleStderrChunk = (chunk: string): void => {
       worker.stderrTail += chunk;
       if (worker.stderrTail.length > MAX_WORKER_STDERR_BYTES) {
         worker.stderrTail = worker.stderrTail.slice(-MAX_WORKER_STDERR_BYTES);
       }
-    });
+    };
+
+    const drainStream = (
+      stream: NodeJS.ReadableStream | null | undefined,
+      consume: (chunk: string) => void,
+    ): void => {
+      if (stream === null || stream === undefined) return;
+      // Detach the flowing `'data'` listener before calling `.read()` so Node
+      // does not deliver the same buffered chunk both via event and return value.
+      stream.off("data", consume);
+      let next: unknown = stream.read();
+      while (next !== null && next !== undefined) {
+        const text =
+          typeof next === "string" ? next : Buffer.isBuffer(next) ? next.toString("utf8") : "";
+        if (text !== "") consume(text);
+        next = stream.read();
+      }
+    };
+
+    child.stdout.on("data", handleStdoutChunk);
+    child.stderr.on("data", handleStderrChunk);
 
     // Avoid unhandled EPIPE if the child exits while stdin is being written.
     child.stdin.on("error", () => undefined);
@@ -707,6 +727,11 @@ export class PythonReplManager {
       worker.alive = false;
       worker.exitCode = code;
       worker.exitSignal = sig;
+      // Synchronously drain any buffered stdout/stderr bytes before destroying
+      // the pipe streams so hard crashes (`os._exit`, C-extension aborts) never
+      // lose trailing stderr diagnostics or a final reply frame.
+      drainStream(child.stdout, handleStdoutChunk);
+      drainStream(child.stderr, handleStderrChunk);
       // Destroy stdio streams so any grandchild inheriting fd 1/2 cannot hold
       // Node's pipe handles open or delay settlement.
       child.stdin.destroy();

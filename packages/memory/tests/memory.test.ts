@@ -1073,4 +1073,42 @@ describe("createKanonMemorySource & kanon_search tool", () => {
       vi.useRealTimers();
     }
   });
+
+  it("defaults KanonClient timeoutMs to 15000ms, respects explicit overrides, and returns actionable timeout guidance", async () => {
+    const defaultClient = new KanonClient();
+    expect(defaultClient.timeoutMs).toBe(15_000);
+
+    const fastTimeoutClient = new KanonClient({
+      timeoutMs: 25,
+      fetchImpl: ((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal?.reason ?? new Error("aborted")),
+            { once: true },
+          );
+        })) as typeof fetch,
+    });
+    expect(fastTimeoutClient.timeoutMs).toBe(25);
+    await expect(fastTimeoutClient.searchTwoStage({ query: "slow" })).rejects.toThrow(
+      /timed out after 25ms.*surface: "knowledge".*mnemon_recall/u,
+    );
+
+    let toolDef: Record<string, unknown> | undefined;
+    registerKanonSearchTool(
+      {
+        register(def) {
+          toolDef = def;
+          return () => {};
+        },
+      },
+      { client: fastTimeoutClient },
+    );
+    expect(toolDef).toBeDefined();
+    const executeTool = (toolDef as { execute: (args: unknown, exec: unknown) => Promise<unknown> })
+      .execute;
+    await expect(executeTool({ query: "slow" }, {})).rejects.toThrow(
+      /kanon_search:.*timed out after 25ms.*surface: "knowledge".*mnemon_recall/u,
+    );
+  });
 });

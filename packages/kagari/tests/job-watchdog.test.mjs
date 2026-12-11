@@ -618,3 +618,135 @@ test("deduplicates multi-scope mounts across Cordis traceable proxies and hands 
   assert.equal(delivered.length, 2, "surviving mount takes over leadership");
   s2.dispose();
 });
+
+test("backs off silent intervals after repeated alerts and caps lifetime alerts even across job_output reads", async (t) => {
+  enableClock(t);
+  const h = harness({ quietMs: 15_000, wakeBudget: 2, deadlineMs: 10 * 60_000 });
+  await running(h);
+
+  // First 3 silent alerts fire at 1x quietMs (15s) when explicitly read between alerts.
+  for (let i = 1; i <= 3; i += 1) {
+    mock.timers.tick(15_000);
+    assert.equal(h.notices.length, i, `alert #${i} fires at 1x quietMs`);
+    h.claim(h.notices[i - 1].id);
+    await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
+  }
+
+  // 4th silent alert backs off to 2x quietMs (30s): silent at 15s, fires at 30s.
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 3, "4th silent alert must back off past 1x quietMs");
+  mock.timers.tick(15_000);
+  assert.equal(h.notices.length, 4, "4th silent alert fires at 2x quietMs");
+  assert.match(h.notices[3].text, /quiet 30s/);
+  h.claim(h.notices[3].id);
+  await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
+
+  // Continue driving alerts until lifetime cap (10); beyond the cap, neither job_output nor output dribbles re-arm silent.
+  for (let i = 5; i <= 10; i += 1) {
+    mock.timers.tick(60_000);
+    assert.equal(h.notices.length, i);
+    h.claim(h.notices[i - 1].id);
+    await h.post("job_output", { job_id: "bash-1" }, { text: "", job: { id: "bash-1" } });
+  }
+  const silentCount = () => h.notices.filter((n) => /trigger: silent/.test(n.text)).length;
+  mock.timers.tick(120_000);
+  assert.equal(silentCount(), 10, "lifetime silent cap prevents alert storms");
+  h.output("bash-1", "periodic dribble\n");
+  mock.timers.tick(120_000);
+  assert.equal(
+    silentCount(),
+    10,
+    "output dribbles must not re-arm silent once lifetime cap is reached",
+  );
+});
+
+test("uses activeSettings().watchInteractiveSilent after leadership handoff", async (t) => {
+  enableClock(t);
+  const origSym = Symbol.for("cordis.original");
+  const scopeSym = Symbol("dsh.scope");
+  const delivered = [];
+  const owner = {
+    id: "owner",
+    status: "idle",
+    followup(m) {
+      delivered.push(m);
+    },
+    inject(m) {
+      delivered.push(m);
+    },
+  };
+  const jobsMap = new Map();
+  const jobListeners = new Set();
+  const rawAgents = { get: (id) => (id === "owner" ? owner : undefined) };
+  const rawJobs = {
+    events: {
+      subscribe(_filter, cb) {
+        jobListeners.add(cb);
+        return () => jobListeners.delete(cb);
+      },
+    },
+    get: (id) => jobsMap.get(id),
+    readAt: () => ({ chunks: [], next: 0, lossy: false }),
+  };
+  const wrap = (raw) =>
+    new Proxy(raw, {
+      get(target, prop, receiver) {
+        if (prop === origSym) return target;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+  const makeScoped = () => {
+    const scopeKey = {};
+    const cleanups = [];
+    const ctx = {
+      [scopeSym]: scopeKey,
+      get agents() {
+        return wrap(rawAgents);
+      },
+      get jobs() {
+        return wrap(rawJobs);
+      },
+      on() {
+        return () => {};
+      },
+      effect(run) {
+        const off = run();
+        if (typeof off === "function") cleanups.push(off);
+        return () => {};
+      },
+    };
+    return {
+      ctx,
+      dispose() {
+        for (const fn of cleanups.splice(0)) fn();
+      },
+    };
+  };
+
+  const s1 = makeScoped();
+  const s2 = makeScoped();
+  const h1 = apply(s1.ctx, { quietMs: 15_000, watchInteractiveSilent: false, managedTimer: false });
+  const h2 = apply(s2.ctx, { quietMs: 15_000, watchInteractiveSilent: true, managedTimer: false });
+
+  const job = {
+    id: "pty-handoff",
+    kind: "interactive",
+    owner: "owner",
+    status: "running",
+    startedAt: Date.now(),
+  };
+  jobsMap.set("pty-handoff", job);
+  for (const cb of jobListeners) cb({ type: "registered", job });
+
+  // Leader s1 has watchInteractiveSilent: false -> no alert.
+  mock.timers.tick(15_000);
+  h1.check();
+  assert.equal(delivered.length, 0);
+
+  // Hand off leadership to s2 (watchInteractiveSilent: true) -> interactive silent fires!
+  s1.dispose();
+  h2.check();
+  assert.equal(delivered.length, 1);
+  assert.match(textOf(delivered[0]), /trigger: silent/);
+  s2.dispose();
+});

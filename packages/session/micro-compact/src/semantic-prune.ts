@@ -76,16 +76,81 @@ function locatorSummary(
 ): string {
   const rawPath = args?.path ?? args?.file_path ?? args?.filePath ?? ".";
   const path = typeof rawPath === "string" && rawPath !== "" ? rawPath : ".";
+  const startLine =
+    typeof args?.start_line === "number"
+      ? args.start_line
+      : typeof args?.startLine === "number"
+        ? args.startLine
+        : undefined;
+  const endLine =
+    typeof args?.end_line === "number"
+      ? args.end_line
+      : typeof args?.endLine === "number"
+        ? args.endLine
+        : undefined;
   const offset = typeof args?.offset === "number" ? args.offset : undefined;
   const limit = typeof args?.limit === "number" ? args.limit : undefined;
   const action = typeof args?.action === "string" ? `(${args.action})` : "";
   const range =
-    offset !== undefined
-      ? limit !== undefined
-        ? ` L${offset}-${offset + limit}`
-        : ` from L${offset}`
-      : "";
+    startLine !== undefined
+      ? endLine !== undefined
+        ? ` L${startLine}-${endLine}`
+        : ` from L${startLine}`
+      : offset !== undefined
+        ? limit !== undefined
+          ? ` L${offset}-${offset + limit}`
+          : ` from L${offset}`
+        : "";
   return `[pruned ${toolName}${action}: ${path}${range} (${totalChars} chars) — re-read if needed]`;
+}
+
+function pruneSessionRecall(
+  combined: string,
+  args: Record<string, unknown> | undefined,
+  maxChars: number,
+  totalChars: number,
+): string {
+  const lines = combined.split(/\r?\n/u);
+  const kept: string[] = [];
+  let chars = 0;
+  for (const rawLine of lines) {
+    // Session recall renders 3-space-indented body lines under unindented
+    // `recall ...`, `expand ...`, `1. seq N · ... · session <id>`, and
+    // `<speaker> · seq N` anchor headers.
+    if (/^\s{2,}/u.test(rawLine)) continue;
+    const trimmed = rawLine.trim();
+    if (trimmed === "") continue;
+    const isAnchor =
+      trimmed.startsWith("recall ") ||
+      trimmed.startsWith("expand ") ||
+      /^\d+\.\s+seq\s+\d+/u.test(trimmed) ||
+      /^(?:user|assistant|presented)\b.*seq\s+\d+/u.test(trimmed) ||
+      /\bsession\s+\S+/u.test(trimmed) ||
+      /\bseq\s+\d+/u.test(trimmed);
+    if (!isAnchor) continue;
+    const clipped =
+      codePointLength(trimmed) > 200 ? `${Array.from(trimmed).slice(0, 199).join("")}…` : trimmed;
+    if (kept.length > 0 && chars + clipped.length + 1 > maxChars) break;
+    kept.push(clipped);
+    chars += clipped.length + 1;
+  }
+  const argAnchorParts: string[] = [];
+  if (typeof args?.session === "string" && args.session.trim() !== "") {
+    argAnchorParts.push(`session ${args.session.trim()}`);
+  }
+  if (typeof args?.seq === "number") {
+    argAnchorParts.push(`seq ${args.seq}`);
+  }
+  if (typeof args?.query === "string" && args.query.trim() !== "") {
+    argAnchorParts.push(`query=${JSON.stringify(args.query.trim().slice(0, 80))}`);
+  }
+  const header =
+    kept.length > 0
+      ? kept.join("\n")
+      : argAnchorParts.length > 0
+        ? `session_recall (${argAnchorParts.join(" · ")})`
+        : Array.from(combined).slice(0, Math.min(maxChars, 256)).join("");
+  return `${header}\n[... pruned session_recall bodies (${totalChars} chars) — re-run session_recall with session + seq to expand ...]`;
 }
 
 function pruneMemorySearch(
@@ -176,6 +241,8 @@ export function pruneContentByTool(
     const lineCount = combined.split(/\r?\n/u).length;
     const head = Array.from(combined).slice(0, cfg.searchHeadChars).join("");
     summary = `${head}\n\n[... pruned ${toolName} output (${lineCount} lines, ${totalChars} chars) — re-run with narrower path/pattern if needed ...]`;
+  } else if (toolName === "session_recall") {
+    summary = pruneSessionRecall(combined, meta.args, cfg.searchHeadChars * 2, totalChars);
   } else if (toolName === "kanon_search" || toolName === "mnemon_recall") {
     summary = pruneMemorySearch(toolName, combined, cfg.searchHeadChars * 2, totalChars);
   } else if (toolName === "bash" || toolName === "job_output") {

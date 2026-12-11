@@ -753,3 +753,20 @@ test("rapid timeout-near-completion never leaks a stale SIGINT into Call N+1", a
     await manager.dispose();
   }
 });
+
+test("hard worker crash (os._exit) drains buffered stderr diagnostics once without duplication", async () => {
+  const manager = new PythonReplManager({ idleTtlMs: 60_000 });
+  try {
+    const crashed = await manager.execute({
+      sessionKey: "crash-stderr-sess",
+      code: 'import os\nos.write(2, b"fatal C-ext diagnostic before _exit\\n")\nos._exit(42)',
+      cwd: process.cwd(),
+      timeoutMs: 5_000,
+    });
+    assert.equal(crashed.exitCode, 42);
+    const matches = crashed.stderr.text.match(/fatal C-ext diagnostic before _exit/g) ?? [];
+    assert.equal(matches.length, 1, "stderr diagnostic must be captured exactly once");
+  } finally {
+    await manager.dispose();
+  }
+});

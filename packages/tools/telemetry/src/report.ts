@@ -25,6 +25,23 @@ function ratio(numerator: number, denominator: number): number | null {
 }
 
 /**
+ * Compute KV-Cache hit rate bounded in `[0, 1]` using disjoint DSH `TokenUsage`
+ * accounting (`billedPrompt = inputTokens + cacheReadTokens + cacheWriteTokens`).
+ */
+function cacheHitRate(
+  cacheReadTokens: number,
+  inputTokens: number,
+  cacheWriteTokens: number,
+  promptTokens: number,
+): number | null {
+  const denominator =
+    promptTokens > 0 ? promptTokens : inputTokens + cacheReadTokens + cacheWriteTokens;
+  if (denominator <= 0) return null;
+  const clamped = Math.min(1, Math.max(0, cacheReadTokens / denominator));
+  return Math.round(clamped * 10_000) / 10_000;
+}
+
+/**
  * Finalize a mutable telemetry accumulator into an immutable zero-PII report.
  * @param acc - populated corpus accumulator.
  * @param filesDiscovered - total session files discovered before applying `limit`.
@@ -72,10 +89,20 @@ export function finalizeReport(
       totalInputTokens: acc.totalInputTokens,
       totalCacheReadTokens: acc.totalCacheReadTokens,
       totalOutputTokens: acc.totalOutputTokens,
-      overallHitRate: ratio(acc.totalCacheReadTokens, acc.totalInputTokens),
+      overallHitRate: cacheHitRate(
+        acc.totalCacheReadTokens,
+        acc.totalInputTokens,
+        acc.totalCacheWriteTokens,
+        acc.totalPromptTokens,
+      ),
       warmInputTokens: acc.warmInputTokens,
       warmCacheReadTokens: acc.warmCacheReadTokens,
-      warmHitRate: ratio(acc.warmCacheReadTokens, acc.warmInputTokens),
+      warmHitRate: cacheHitRate(
+        acc.warmCacheReadTokens,
+        acc.warmInputTokens,
+        acc.warmCacheWriteTokens,
+        acc.warmPromptTokens,
+      ),
     },
     context: {
       microCompactCount: acc.microCompactCount,

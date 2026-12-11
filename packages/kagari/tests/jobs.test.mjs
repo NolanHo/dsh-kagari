@@ -251,19 +251,33 @@ test("registers job_output, job_list, job_kill and attaches controller", () => {
 test("resolveTimeout enforces explicit bounds and refuses out-of-range values", () => {
   assert.equal(resolveTimeout(undefined), 120_000);
   assert.equal(resolveTimeout(1_000), 1_000);
-  assert.equal(resolveTimeout(180_000), 180_000);
+  assert.equal(resolveTimeout(600_000), 600_000);
   assert.throws(() => resolveTimeout(500), /below the 1000ms floor/);
-  assert.throws(() => resolveTimeout(180_001), /exceeds the 180000ms cap/);
+  assert.throws(() => resolveTimeout(600_001), /exceeds the 600000ms cap/);
   assert.throws(() => resolveTimeout(Number.NaN), /must be a number/);
 });
 
-test("compileMatch supports literal substrings, regexes, and rejects invalid inputs", () => {
+test("compileMatch supports literal substrings, safe regexes (including IPv4/timestamp/MAC), and rejects invalid or ReDoS inputs", () => {
   assert.equal(compileMatch(undefined, false), undefined);
   assert.throws(() => compileMatch(undefined, true), /requires "match"/);
   assert.throws(() => compileMatch("", false), /non-empty string/);
   assert.equal(compileMatch("ready.").test("ready!"), false);
   assert.equal(compileMatch("ready.", true).test("ready!"), true);
+  assert.equal(compileMatch("(READY|LISTENING) on :\\d+", true).test("READY on :8080"), true);
+  // Safe fixed/small-bounded log regexes must be accepted.
+  assert.equal(compileMatch("(\\d{2}:){2}\\d{2}", true).test("12:34:56"), true);
+  assert.equal(compileMatch("(\\d{1,3}\\.){3}\\d{1,3}", true).test("192.168.1.42"), true);
+  assert.equal(compileMatch("([0-9a-f]{2}:){5}[0-9a-f]{2}", true).test("aa:bb:cc:dd:ee:ff"), true);
   assert.throws(() => compileMatch("[unclosed", true), /invalid regex/);
+  assert.throws(() => compileMatch("a".repeat(257), true), /exceeds 256 chars/);
+  assert.throws(() => compileMatch("(a+)+", true), /unsafe regex/);
+  assert.throws(() => compileMatch("([a-z]+)*", true), /unsafe regex/);
+  assert.throws(() => compileMatch("(a*){2,}", true), /unsafe regex/);
+  assert.throws(() => compileMatch("((foo)+)+", true), /unsafe regex/);
+  assert.throws(() => compileMatch("(a?){25}", true), /unsafe regex/);
+  assert.throws(() => compileMatch("(a|a)+", true), /unsafe regex/);
+  assert.throws(() => compileMatch("(a|aa)+", true), /unsafe regex/);
+  assert.throws(() => compileMatch("(\\w|\\d)+", true), /unsafe regex/);
 });
 
 test("job_output immediate read consumes unread delta once", async () => {

@@ -222,7 +222,7 @@ function makeSyntheticSessionEvents() {
       data: {
         turn: 1,
         step: 2,
-        usage: { inputTokens: 12000, outputTokens: 300, cacheReadTokens: 9600, totalTokens: 12300 },
+        usage: { inputTokens: 2400, outputTokens: 300, cacheReadTokens: 9600, totalTokens: 12300 },
       },
     },
     { type: "turn/end", data: { turn: 1, reason: "completed" } },
@@ -396,5 +396,114 @@ describe("dsh-kagari-telemetry", () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it("caps KV-Cache hit rate in [0, 1] under uncached-input token accounting and ignores KAGARI_FORBIDDEN in non-error bash stdout", () => {
+    const events = [
+      { type: "session", version: 4, id: "sess-uncached", createdAt: 1000, cwd: "/tmp/demo" },
+      { type: "turn/start", data: { turn: 1 } },
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 1,
+          // Uncached-input convention (DSH/Anthropic): cacheReadTokens >> inputTokens
+          usage: { inputTokens: 100, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 900 },
+        },
+      },
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 2,
+          usage: {
+            inputTokens: 100,
+            outputTokens: 200,
+            cacheReadTokens: 8_200,
+            cacheWriteTokens: 100,
+          },
+        },
+      },
+      // Reading admission/index.ts via bash (isError: false) prints template literal KAGARI_FORBIDDEN
+      {
+        type: "tool/call",
+        data: {
+          callId: "c-read-admission",
+          name: "bash",
+          arguments: { command: "cat packages/kagari/src/plugins/admission/index.ts" },
+        },
+      },
+      {
+        type: "tool/result",
+        data: {
+          message: {
+            toolCallId: "c-read-admission",
+            isError: false,
+            content: [
+              {
+                type: "text",
+                text: 'reason: `KAGARI_FORBIDDEN: matched rule "${rule.id}": ${rule.reason}`',
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: "tool/call",
+        data: { callId: "c-ts", name: "tool_search", arguments: { query: "*" } },
+      },
+      {
+        type: "tool/result",
+        data: {
+          message: {
+            toolCallId: "c-ts",
+            isError: false,
+            content: [{ type: "text", text: "Available deferred tool groups:" }],
+          },
+        },
+      },
+      { type: "turn/end", data: { turn: 1, reason: "completed" } },
+    ];
+
+    const report = analyzeSessionList([events]);
+    // Step 1 prompt = 100 + 0 + 900 = 1000; Step 2 prompt = 100 + 8200 + 100 = 8400
+    expect(report.kvCache.warmHitRate).toBe(Math.round((8200 / 8400) * 10000) / 10000);
+    expect(report.kvCache.overallHitRate).toBe(Math.round((8200 / 9400) * 10000) / 10000);
+    expect(report.kvCache.warmHitRate).toBeLessThanOrEqual(1);
+    expect(report.kvCache.overallHitRate).toBeLessThanOrEqual(1);
+    // Non-error stdout containing KAGARI_FORBIDDEN template literal must NOT count as admission forbidden.
+    expect(report.guards.admission.forbidden).toBe(0);
+    expect(report.guards.admission.forbiddenByRule).toEqual({});
+
+    // Sub-50% cache hit rate (`cacheRead < input`, `cacheWrite === 0`) still uses disjoint
+    // `input + cacheRead + cacheWrite` denominator with no 50% cliff.
+    const subHalfEvents = [
+      { type: "session", version: 4, id: "sess-sub50", createdAt: 1000, cwd: "/tmp/demo" },
+      { type: "turn/start", data: { turn: 1 } },
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 1,
+          usage: { inputTokens: 7000, outputTokens: 100, cacheReadTokens: 3000 },
+        },
+      },
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 2,
+          usage: { inputTokens: 7000, outputTokens: 100, cacheReadTokens: 3000 },
+        },
+      },
+      {
+        type: "tool/call",
+        data: { callId: "c-ts-2", name: "tool_search", arguments: { query: "*" } },
+      },
+      { type: "turn/end", data: { turn: 1, reason: "completed" } },
+    ];
+    const subHalf = analyzeSessionList([subHalfEvents]);
+    expect(subHalf.kvCache.warmHitRate).toBe(0.3);
+    expect(subHalf.kvCache.overallHitRate).toBe(0.3);
   });
 });
