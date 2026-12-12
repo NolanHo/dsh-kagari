@@ -205,8 +205,8 @@ importers:
         specifier: workspace:*
         version: link:../web/pwa-push
       dsh-rewind-plugin:
-        specifier: 0.28.0-alpha.1
-        version: 0.28.0-alpha.1(f123963e3157b24b2da3fa3c45a713bd)
+        specifier: 0.28.0
+        version: 0.28.0(f123963e3157b24b2da3fa3c45a713bd)
       dsh-session-micro-compact:
         specifier: workspace:*
         version: link:../session/micro-compact
@@ -3105,26 +3105,26 @@ packages:
       react-dom:
         optional: true
 
-  dsh-rewind-plugin@0.28.0-alpha.1:
-    resolution: {integrity: sha512-s2IuCYLaRKJzaizXhsrmwk9/xaMukcgyexRllNx4KammO45ktTOHxEvn+Xbx+ziDm+4ayMEPbT/watj/eGXSIw==}
-    engines: {dsh: '>=0.3.0-alpha.1 <0.4.0-0'}
+  dsh-rewind-plugin@0.28.0:
+    resolution: {integrity: sha512-vtfmZyoDFGgnX8rO+4CI+kVU/SsKbRJks44TIVBLEmQkdTtk6QXz9Z2bxF4pTZ9ygpDV2XUtoplkQaGds5TJBw==}
+    engines: {dsh: '>=0.3.0-rc.1 <0.4.0-0'}
     peerDependencies:
       '@deepseek-ai/cordis': 4.2.0
-      '@deepseek-ai/dsh-client-connection': '>=0.3.0-alpha.1 <0.4.0-0'
+      '@deepseek-ai/dsh-client-connection': '>=0.3.0-rc.1 <0.4.0-0'
       '@deepseek-ai/dsh-client-locale': 0.3.0-rc.1
-      '@deepseek-ai/dsh-client-ui-commands': '>=0.3.0-alpha.1 <0.4.0-0'
-      '@deepseek-ai/dsh-client-ui-plugin-manager': '>=0.3.0-alpha.1 <0.4.0-0'
+      '@deepseek-ai/dsh-client-ui-commands': '>=0.3.0-rc.1 <0.4.0-0'
+      '@deepseek-ai/dsh-client-ui-plugin-manager': '>=0.3.0-rc.1 <0.4.0-0'
       '@deepseek-ai/dsh-client-ui-primitives': 0.3.0-rc.1
       '@deepseek-ai/dsh-client-ui-settings': 0.3.0-rc.1
       '@deepseek-ai/dsh-client-ui-slots': 0.3.0-rc.1
-      '@deepseek-ai/dsh-fs': '>=0.3.0-alpha.1 <0.4.0-0'
-      '@deepseek-ai/dsh-home-paths': '>=0.3.0-alpha.1 <0.4.0-0'
+      '@deepseek-ai/dsh-fs': '>=0.3.0-rc.1 <0.4.0-0'
+      '@deepseek-ai/dsh-home-paths': '>=0.3.0-rc.1 <0.4.0-0'
       '@deepseek-ai/dsh-llm': 0.3.0-rc.1
-      '@deepseek-ai/dsh-sandbox': '>=0.3.0-alpha.1 <0.4.0-0'
+      '@deepseek-ai/dsh-sandbox': '>=0.3.0-rc.1 <0.4.0-0'
       '@deepseek-ai/dsh-session': 0.3.0-rc.1
       '@deepseek-ai/dsh-settings': 0.3.0-rc.1
       '@deepseek-ai/dsh-tools': 0.3.0-rc.1
-      '@deepseek-ai/dsh-working-directory': '>=0.3.0-alpha.1 <0.4.0-0'
+      '@deepseek-ai/dsh-working-directory': '>=0.3.0-rc.1 <0.4.0-0'
       '@deepseek-ai/schemastery': 3.20.0
     peerDependenciesMeta:
       '@deepseek-ai/cordis':
@@ -6283,7 +6283,7 @@ snapshots:
       '@deepseek-ai/schemastery': 3.20.0
       react: 19.3.1
 
-  dsh-rewind-plugin@0.28.0-alpha.1(f123963e3157b24b2da3fa3c45a713bd):
+  dsh-rewind-plugin@0.28.0(f123963e3157b24b2da3fa3c45a713bd):
     optionalDependencies:
       '@deepseek-ai/cordis': 4.2.0(@deepseek-ai/cordis-plugin-include@1.2.0)(@deepseek-ai/cordis-plugin-loader@1.2.0)
       '@deepseek-ai/dsh-client-locale': 0.3.0-rc.1(@deepseek-ai/cordis@4.2.0)
