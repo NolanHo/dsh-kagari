@@ -7,7 +7,7 @@
 <p align="center">
   <a href="../../LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="package.json"><img alt="Node ^24.22.3 || >=26.13.1" src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&amp;logoColor=white"></a>
-  <a href="package.json"><img alt="DSH 0.3.0-alpha.1" src="https://img.shields.io/badge/DSH-0.3.0--alpha.1-4B32C3"></a>
+  <a href="package.json"><img alt="DSH 0.3.0-rc.1" src="https://img.shields.io/badge/DSH-0.3.0--rc.1-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -218,7 +218,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 安装
 
-需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.3.0-alpha.1 <0.3.1`（测试基线 `0.3.0-alpha.1`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
+需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.3.0-rc.1 <0.3.1`（测试基线 `0.3.0-rc.1`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
 
 ```sh
 # 构建 workspace（dsh-kagari 与 dsh-agentport 等 TypeScript 包均编译到 lib/，lib/ 不入库）
@@ -233,7 +233,7 @@ dsh plugin --profile <profile> add 'link:<repo>/packages/kagari'
 >
 > `dsh-kagari` 已通过 `package.json` 的 `dsh.bundle.patch` 打包并按序挂载 `dsh-agentport`（`patches/agentport.cordis.patch.yml` 排在 `cordis.patch.yml` 之前）以及全部核心、工作区与社区依赖；**不要**同时执行 `dsh plugin --profile <profile> add 'link:<repo>/packages/agentport'`（否则会重复插入 `- id: agentport` 行）。仅在不安装 `dsh-kagari` 时才单独链接 `packages/agentport`。
 >
-> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.9-alpha.1`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。
+> `dsh-better-goal`（以及 `dsh-better-compact`）从 npm/GitHub 安装时随依赖带入；若用 `link:` 指向本地工作副本且 profile 的 `node_modules` 未解析到它，需单独装一次：`cd ~/.dsh/profiles/<profile> && pnpm add dsh-better-goal@0.4.9`。**不要用 `dsh plugin add`**——它会把该包同时选进 `dsh.profile.bundles`，于是同一行被插入两次，后出现的无 config 版本可能盖掉这里的 `fixed`/1024。
 
 - `dsh-kagari` 的整合 patch 已自动将 `agentport` 挂载在 `kagari` 之前；若仅单独使用 `packages/agentport` 与其他 preset 组合，则需确保 `dsh-agentport` 排在消费它的 preset 之前。Headless 场景关闭可选 Web/记忆行及覆盖 `KAGARI_MEMORY_ENDPOINT` 的方式见 [`docs/getting-started.md`](../../docs/getting-started.md)。
 - 重启后在预设选择器里选「篝火模式」（`kagari`），或设 `agent-preset-registry.selectedDefault: kagari`。
@@ -280,7 +280,7 @@ pnpm --filter dsh-kagari typecheck   # tsc -p packages/kagari/tsconfig.json --no
 ## 依赖方向
 
 - **AgentPort 与 kagari 同仓库，仍是独立子包**：`packages/agentport` 有自己的 `package.json` 与 bundle patch，可脱离 kagari 独立安装；同时 `dsh-kagari` 将其作为依赖打包并通过 `patches/agentport.cordis.patch.yml` 自动挂载，安装 `dsh-kagari` 时不要重复链接 `packages/agentport`。
-- **目标域、压缩、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-compact`（压缩）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 的 `0.3.10-alpha.1` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
+- **目标域、压缩、PTC 豁免与提问交互属于 better 插件族**：`dsh-better-goal`（域）、`dsh-better-compact`（压缩）、`dsh-better-ptc`（PTC deadline 豁免）与 `dsh-better-ask-user`（24/7 提问）作为依赖安装，kagari 只组合，不复制实现。`dsh-better-goal` 拒绝在原生 goal 服务仍在时挂载（直接检查 `goals` 服务与 `goal`/`goal-round-driver` 两行），所以那五行必须保持 disabled；`dsh-better-ask-user` 的 `0.3.10` 替换官方 Web 卡片并 shadow `ask_user_question`，所以 host 层禁用 `ui-user-questions` 同时 preset 层保留 `tool-ask-user`。
 - AgentPort 是 host bundle：只注册 `agentport:<adapter>` provider，不注册模型工具；控制面只有 kagari 的五面。
 - internal 角色只走 native spawn；external 角色在 provider 缺失时 fail loud，不静默换模型。
 - **角色正文、宪法与通用技能都在本仓库**：`presets/kagari/roles/` 的角色头、`kagari:constitution` 的可移植层、`presets/kagari/skills/` 的 7 个通用技能随包发布，不依赖外部兄弟仓库（见「角色正文」「宪法层」「随包技能」）。

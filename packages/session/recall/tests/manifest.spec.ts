@@ -37,10 +37,10 @@ describe("plugin manifest", () => {
   });
 
   it("targets the deployed dsh release", () => {
-    expect(manifest.engines?.dsh).toBe(">=0.3.0-alpha.1 <0.3.1");
+    expect(manifest.engines?.dsh).toBe(">=0.3.0-rc.1 <0.3.1");
     expect(manifest.engines?.node).toBe("^24.22.3 || >=26.13.1");
     expect(manifest.peerDependencies?.["@deepseek-ai/dsh-client-ui-primitives"]).toBe(
-      ">=0.3.0-alpha.1 <0.3.1",
+      ">=0.3.0-rc.1 <0.3.1",
     );
   });
 

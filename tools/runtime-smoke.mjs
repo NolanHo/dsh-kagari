@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Keyless end-to-end integration smoke against a real DSH 0.3.0-alpha.1 runtime.
+ * Keyless end-to-end integration smoke against a real DSH 0.3.0-rc.1 runtime.
  *
  * Boots an isolated Cordis + DSH runtime inside a temporary directory (no API
  * keys, no network calls, no mutations outside `os.tmpdir()`) and verifies:
@@ -220,7 +220,7 @@ const totalStart = performance.now();
 const harnessPackages = indexHarnessPackages(HARNESS_DIR);
 installHarnessResolveHook(harnessPackages);
 
-// Import real DSH 0.3.0-alpha.1 runtime modules through the resolve hook.
+// Import real DSH 0.3.0-rc.1 runtime modules through the resolve hook.
 const [
   cordisMod,
   toolsMod,

@@ -163,15 +163,15 @@ test("manifest declares ui-settings, ui-slots injection and peer dependencies", 
   assert.ok(manifest.dsh.client.inject.includes("@deepseek-ai/dsh-client-ui-slots"));
   assert.equal(
     manifest.peerDependencies["@deepseek-ai/dsh-client-ui-settings"],
-    ">=0.3.0-alpha.1 <0.3.1",
+    ">=0.3.0-rc.1 <0.3.1",
   );
   assert.equal(
     manifest.peerDependencies["@deepseek-ai/dsh-client-ui-slots"],
-    ">=0.3.0-alpha.1 <0.3.1",
+    ">=0.3.0-rc.1 <0.3.1",
   );
   assert.equal(
     manifest.peerDependencies["@deepseek-ai/dsh-client-ui-primitives"],
-    ">=0.3.0-alpha.1 <0.3.1",
+    ">=0.3.0-rc.1 <0.3.1",
   );
   assert.ok(manifest.peerDependencies["@deepseek-ai/schemastery"]);
 });
