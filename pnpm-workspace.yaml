@@ -71,4 +71,4 @@ minimumReleaseAgeExclude:
   - dsh-mnemon-strategy-scoped@0.5.9
   - dsh-mnemon@0.5.66
   - dsh-neartoken@0.29.0
-  - dsh-rewind-plugin@0.28.0-alpha.1
+  - dsh-rewind-plugin@0.28.0
