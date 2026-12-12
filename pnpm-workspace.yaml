@@ -30,7 +30,6 @@ overrides:
 
 peerDependencyRules:
   ignoreMissing:
-    - "@deepseek-ai/dsh-credentials"
     - react-dom
   allowedVersions:
     "dsh-better-sidebar>react": "19"
