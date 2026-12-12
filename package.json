@@ -34,8 +34,8 @@
     "telemetry": "pnpm --filter dsh-kagari-telemetry telemetry"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0 || ^4.2.0-alpha.4",
-    "@deepseek-ai/dsh-attachment": "0.3.0-alpha.1",
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
     "oxlint-tsgolint": "^7.0.2009"

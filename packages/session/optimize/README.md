@@ -164,7 +164,7 @@ writing.
   `ctx.sessionProjections.getProjections(data)`; partial-tail cache misses fall back cleanly to the
   upstream whole-log observation path.
 - The controller adapter depends on the public method signatures of
-  `@deepseek-ai/dsh-api-session-controller` 0.3.0-alpha.1; the package pins that range.
+  `@deepseek-ai/dsh-api-session-controller` 0.3.0-rc.1; the package pins that range.
 - **Runtime loader (`tsx`) requirement**: `pnpm build` compiles `src/` to `lib/` via
   `tsconfig.build.json` to verify emit and declarations, but `package.json` `exports`
   intentionally remain on `./src/*.ts` and require a TypeScript-capable ESM loader such as
