@@ -31,43 +31,42 @@ function resolve(search: string, storage?: DeploymentStorage) {
 }
 
 describe("deployment reduced-motion choice", () => {
-  it("defaults to motion off without a stored choice", () => {
-    expect(resolve("").reduceMotion).toBe(true);
+  it("defaults to native motion on without a stored choice", () => {
+    expect(resolve("").reduceMotion).toBe(false);
     bootDocument("");
-    expect(document.documentElement.dataset.reduceMotion).toBe("true");
-  });
-
-  it("keeps a clean default page motionless across reloads", () => {
-    const storage = new MemoryStorage();
-    expect(resolve("", storage).reduceMotion).toBe(true);
-    expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBeNull();
-    expect(resolve("?token=abc", storage).reduceMotion).toBe(true);
-  });
-
-  it("stores an explicit opt-out and reapplies it later", () => {
-    const storage = new MemoryStorage();
-    expect(resolve("?reduce-motion=0", storage).reduceMotion).toBe(false);
-    expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe("0");
-    expect(resolve("", storage).reduceMotion).toBe(false);
-    expect(resolve("?reduce-motion=false", storage).reduceMotion).toBe(false);
-    bootDocument("", storage);
     expect(document.documentElement.dataset.reduceMotion).toBeUndefined();
   });
 
-  it("clears the opt-out on an enabling parameter", () => {
+  it("keeps native motion on across reloads by default", () => {
     const storage = new MemoryStorage();
-    storage.setItem(REDUCE_MOTION_STORAGE_KEY, "0");
-    expect(resolve("?reduce-motion=1", storage).reduceMotion).toBe(true);
+    expect(resolve("", storage).reduceMotion).toBe(false);
     expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBeNull();
-    expect(resolve("?reduce-motion", storage).reduceMotion).toBe(true);
+    expect(resolve("?token=abc", storage).reduceMotion).toBe(false);
+  });
+
+  it("stores an explicit opt-in and reapplies it later", () => {
+    const storage = new MemoryStorage();
+    expect(resolve("?reduce-motion=1", storage).reduceMotion).toBe(true);
+    expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe("1");
+    expect(resolve("", storage).reduceMotion).toBe(true);
+    bootDocument("", storage);
+    expect(document.documentElement.dataset.reduceMotion).toBe("true");
+  });
+
+  it("clears the opt-in on a disabling parameter", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(REDUCE_MOTION_STORAGE_KEY, "1");
+    expect(resolve("?reduce-motion=0", storage).reduceMotion).toBe(false);
+    expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBeNull();
+    expect(resolve("?reduce-motion=false", storage).reduceMotion).toBe(false);
   });
 
   it("survives a blocked storage with the deployment default", () => {
-    expect(resolve("", blockedStorage()).reduceMotion).toBe(true);
+    expect(resolve("", blockedStorage()).reduceMotion).toBe(false);
     expect(resolve("?reduce-motion=0", blockedStorage()).reduceMotion).toBe(false);
     expect(resolve("?reduce-motion=1", blockedStorage()).reduceMotion).toBe(true);
     bootDocument("", blockedStorage());
-    expect(document.documentElement.dataset.reduceMotion).toBe("true");
+    expect(document.documentElement.dataset.reduceMotion).toBeUndefined();
   });
 
   it("marks the root element only while the choice is on", () => {

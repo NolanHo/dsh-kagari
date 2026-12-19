@@ -12,15 +12,15 @@ afterEach(() => {
 
 function createThemeHarness(initialPreference = "light") {
   let preference = initialPreference;
-  const overrides = new Map<string, unknown>();
+  const registered = new Map<string, unknown>();
   const cleanups: Array<() => void> = [];
 
   const ctx: DeploymentSkinContext = {
     theme: {
-      overrideTokens(source, tokens) {
-        overrides.set(source, tokens);
+      register(definition) {
+        registered.set(definition.id, definition);
         return () => {
-          overrides.delete(source);
+          registered.delete(definition.id);
         };
       },
       getTheme() {
@@ -38,7 +38,7 @@ function createThemeHarness(initialPreference = "light") {
 
   return {
     ctx,
-    overrides,
+    registered,
     getPreference: () => preference,
     setPreference: (next: string) => {
       preference = next;
@@ -50,41 +50,40 @@ function createThemeHarness(initialPreference = "light") {
 }
 
 describe("dsh-web-personal client theme effect", () => {
-  it("applies token overrides and dark theme, and restores previous theme on disposal", () => {
+  it("registers the harbor dark theme without overriding the user's preference and unregisters on disposal", () => {
     vi.stubGlobal("location", { search: "" });
     vi.stubGlobal("localStorage", new MemoryStorage());
     const harness = createThemeHarness("system");
     apply(harness.ctx);
 
-    expect(harness.overrides.has("web-personal")).toBe(true);
-    expect(harness.getPreference()).toBe("dark");
+    expect(harness.registered.has("harbor")).toBe(true);
+    expect(harness.getPreference()).toBe("system");
 
     harness.dispose();
 
-    expect(harness.overrides.has("web-personal")).toBe(false);
+    expect(harness.registered.has("harbor")).toBe(false);
     expect(harness.getPreference()).toBe("system");
   });
 
-  it("does not clobber a theme the user manually chose before disposal", () => {
+  it("preserves light theme preference instead of forcing dark", () => {
     vi.stubGlobal("location", { search: "" });
     vi.stubGlobal("localStorage", new MemoryStorage());
     const harness = createThemeHarness("light");
     apply(harness.ctx);
-    expect(harness.getPreference()).toBe("dark");
+    expect(harness.registered.has("harbor")).toBe(true);
+    expect(harness.getPreference()).toBe("light");
 
-    harness.setPreference("sepia");
     harness.dispose();
-
-    expect(harness.getPreference()).toBe("sepia");
+    expect(harness.getPreference()).toBe("light");
   });
 
-  it("skips overrides and theme writes when opted out with ?theme=default", () => {
+  it("skips registration when opted out with ?theme=default", () => {
     vi.stubGlobal("location", { search: "?theme=default" });
     vi.stubGlobal("localStorage", new MemoryStorage());
     const harness = createThemeHarness("light");
     apply(harness.ctx);
 
-    expect(harness.overrides.size).toBe(0);
+    expect(harness.registered.size).toBe(0);
     expect(harness.getPreference()).toBe("light");
   });
 });

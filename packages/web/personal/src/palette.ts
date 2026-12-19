@@ -152,10 +152,10 @@ export const DEPLOYMENT_TOKENS: ThemeTokenOverrides = Object.fromEntries(
   Object.entries(DEPLOYMENT_PALETTE).map(([name, value]) => [name, { light: value, dark: value }]),
 );
 
-/** Root selector carrying the deployment marker. */
-const MARKER = `:root[data-dsh-theme="${THEME_MARKER}"]`;
+/** Root selector carrying the deployment marker, scoped to dark mode so Light mode stays native. */
+const MARKER = `:root[data-dsh-theme="${THEME_MARKER}"] body[data-ds-dark-theme]`;
 
-/** Prefix a selector with the marker root. */
+/** Prefix a selector with the dark-mode marker root. */
 function marked(selector: string): string {
   return `${MARKER} ${selector}`;
 }
@@ -177,8 +177,7 @@ export function deploymentStyle(): string {
   return `/* dsh-web-personal: the dusk-blue deployment palette and the
    reduced-motion default. The boot script marks the root before any bundle
    loads; an opt-out page carries no marker and renders upstream's theme. */
-${MARKER},
-${MARKER} body {
+${MARKER} {
   color: #eaf2ff;
   color-scheme: dark;
   background-color: #141a2e;

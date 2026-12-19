@@ -1,7 +1,7 @@
 /**
  * Deployment choices shared by the host bootstrap script and the browser
- * half: the dusk-blue palette is on by default, motion is off by default, and
- * `?theme=` / `?reduce-motion=` set or clear a per-browser opt-out.
+ * half: the dusk-blue dark palette is on by default, native motion stays on
+ * by default, and `?theme=` / `?reduce-motion=` set or clear per-browser choices.
  *
  * {@link resolveDeploymentChoices} is deliberately self-contained — no module
  * scope references, no helpers — because the host half embeds its
@@ -108,10 +108,10 @@ export function resolveDeploymentChoices(input: DeploymentChoiceInput): Deployme
   const queryMotion = params.get("reduce-motion");
   let reduceMotion: boolean;
   if (queryMotion === null) {
-    reduceMotion = read(input.motionKey) !== "0";
+    reduceMotion = read(input.motionKey) === "1";
   } else {
     reduceMotion = queryMotion !== "0" && queryMotion !== "false";
-    write(input.motionKey, reduceMotion ? undefined : "0");
+    write(input.motionKey, reduceMotion ? "1" : undefined);
   }
 
   return { theme, reduceMotion };

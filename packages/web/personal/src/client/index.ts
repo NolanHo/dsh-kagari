@@ -13,7 +13,7 @@
  * build's purity gate fails if any runtime `@deepseek-ai/*` specifier enters
  * the bundle.
  */
-import type { ThemeTokenOverrides } from "@deepseek-ai/dsh-client-ui-theme/client";
+import type { ThemeDefinition, ThemeTokenOverrides } from "@deepseek-ai/dsh-client-ui-theme/client";
 import {
   REDUCE_MOTION_STORAGE_KEY,
   THEME_MARKER,
@@ -21,17 +21,23 @@ import {
   resolveDeploymentChoices,
   type DeploymentStorage,
 } from "../choices.ts";
-import { DEPLOYMENT_TOKENS } from "../palette.ts";
+import { DEPLOYMENT_PALETTE } from "../palette.ts";
 
 /** The theme-service slice this plugin uses. */
 export interface DeploymentThemeService {
+  /**
+   * Register a selectable dark theme without overriding light mode or clobbering Settings.
+   * @param definition - theme id, color scheme, and token overrides.
+   * @returns disposer unregistering the theme.
+   */
+  register?(definition: ThemeDefinition): () => void;
   /**
    * Stack one token override layer over the active theme.
    * @param source - layer identity.
    * @param tokens - token name to `{ light, dark }` value pairs.
    * @returns disposer removing the layer.
    */
-  overrideTokens(source: string, tokens: ThemeTokenOverrides): () => void;
+  overrideTokens?(source: string, tokens: ThemeTokenOverrides): () => void;
   /**
    * Read the current theme snapshot when exposed by the theme service.
    * @returns snapshot carrying the persisted preference, if available.
@@ -39,9 +45,9 @@ export interface DeploymentThemeService {
   getTheme?(): { readonly preference?: string };
   /**
    * Switch the base palette preference.
-   * @param id - a registered theme id, here `dark`.
+   * @param id - a registered theme id.
    */
-  setTheme(id: string): void;
+  setTheme?(id: string): void;
 }
 
 /** The Cordis services and effect seat this plugin's `apply` uses. */
@@ -77,20 +83,15 @@ export function apply(ctx: DeploymentSkinContext): void {
     storage: browserStorage(),
   });
   if (choice.theme === "default") return;
+  if (typeof ctx.theme.register !== "function") return;
+  const register = ctx.theme.register.bind(ctx.theme);
   ctx.effect(
-    () => ctx.theme.overrideTokens("web-personal", DEPLOYMENT_TOKENS),
-    "dsh-web-personal: palette tokens",
+    () =>
+      register({
+        id: THEME_MARKER,
+        colorScheme: "dark",
+        tokens: DEPLOYMENT_PALETTE,
+      }),
+    "dsh-web-personal: harbor dark theme",
   );
-  ctx.effect(() => {
-    const previous = ctx.theme.getTheme?.()?.preference;
-    ctx.theme.setTheme("dark");
-    return () => {
-      if (previous !== undefined && previous !== "dark") {
-        const current = ctx.theme.getTheme?.()?.preference;
-        if (current === undefined || current === "dark") {
-          ctx.theme.setTheme(previous);
-        }
-      }
-    };
-  }, "dsh-web-personal: dark base theme");
 }

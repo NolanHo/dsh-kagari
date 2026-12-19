@@ -106,7 +106,34 @@ function mountHistory(
 }
 
 describe("lazy session/list projection pruning", () => {
-  it("prunes non-whitelisted keys by default while preserving DSH core, sidebar, and kagari keys", async () => {
+  it("preserves all session/list projections by default without pruning", async () => {
+    const source: SessionListValue = {
+      items: [
+        makeSummary("s-default", {
+          title: "Unpruned default",
+          plan: { markdown: "Full plan" },
+          goal: { objective: "Full goal" },
+          forgeChangeRequests: [{ id: "pr-1" }],
+        }),
+      ],
+    };
+
+    const mounted = mountHistory(source);
+    try {
+      const result = await (
+        mounted.controller.list as (
+          req: Record<string, unknown>,
+          signal: AbortSignal,
+        ) => Promise<SessionListValue>
+      )({}, new AbortController().signal);
+      expect(result).toBe(source);
+      expect(result.items[0]?.projections?.values).toEqual(source.items[0]?.projections?.values);
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("prunes non-whitelisted keys when lazySessionList is enabled while preserving DSH core, sidebar, and kagari keys", async () => {
     const source: SessionListValue = {
       items: [
         makeSummary(
@@ -158,7 +185,7 @@ describe("lazy session/list projection pruning", () => {
       ],
     };
 
-    const mounted = mountHistory(source);
+    const mounted = mountHistory(source, { lazySessionList: true });
     try {
       const result = await (
         mounted.controller.list as (
@@ -217,7 +244,10 @@ describe("lazy session/list projection pruning", () => {
       ],
     };
 
-    const custom = mountHistory(source, { listProjectionKeys: ["title", "goal"] });
+    const custom = mountHistory(source, {
+      lazySessionList: true,
+      listProjectionKeys: ["title", "goal"],
+    });
     try {
       const result = await (
         custom.controller.list as (
@@ -233,7 +263,7 @@ describe("lazy session/list projection pruning", () => {
       custom.dispose();
     }
 
-    const empty = mountHistory(source, { listProjectionKeys: [] });
+    const empty = mountHistory(source, { lazySessionList: true, listProjectionKeys: [] });
     try {
       const result = await (
         empty.controller.list as (
@@ -287,7 +317,7 @@ describe("lazy session/list projection pruning", () => {
       ],
     };
 
-    const mounted = mountHistory(source);
+    const mounted = mountHistory(source, { lazySessionList: true });
     try {
       const listResult = await (
         mounted.controller.list as (

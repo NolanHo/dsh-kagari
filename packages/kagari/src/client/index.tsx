@@ -1,19 +1,14 @@
 /**
- * KAGARI browser presentation: live elapsed timers for blocking wait tools
- * (`job_output` and `wait_agent`), composer keyboard/mobile adjustments, and
- * external (AgentPort) child Session navigation & live running badges.
+ * KAGARI browser presentation: composer keyboard/mobile adjustments,
+ * Kagari Settings section, and external (AgentPort) child Session navigation.
  *
- * Both `job_output` and `wait_agent` keep the Host's native structured
- * `DetailsRow` presentation (including `inspect`, error summaries, and settled
- * cards) and receive live elapsed/deadline clocks from a DOM decorator while
- * running.
+ * No global `MutationObserver` is attached; all tool cards, turn timestamps,
+ * and subagent badges use DSH's native React rendering directly.
  * @module client
  */
 
 import { installComposerKeys } from "./composer.ts";
-import { installExternalChildLinks, installExternalChildStates } from "./external-children.ts";
-import { NS, en, zh } from "./i18n.ts";
-import { installJobTimers } from "./job-timers.ts";
+import { installExternalChildLinks } from "./external-children.ts";
 import {
   ASK_USER_SETTINGS_ENTRY_ID,
   KAGARI_SETTINGS_ENTRY_ID,
@@ -23,8 +18,7 @@ import {
 } from "./settings-controller.ts";
 import { SETTINGS_NS, en as settingsEn, zh as settingsZh } from "./settings-i18n.ts";
 import { KagariSettingsSection } from "./SettingsSection.tsx";
-import { installComposerStyles, installSettingsStyles, installStyles } from "./styles.ts";
-import { installTurnNavigatorTimestamps } from "./turn-timestamps.ts";
+import { installComposerStyles, installSettingsStyles } from "./styles.ts";
 import type { ClientConfigFormsService, ClientContext, ClientSlotsService } from "./types.ts";
 
 export { KagariSettingsController, KagariSettingsSection, SETTINGS_NS };
@@ -34,7 +28,6 @@ export const name = "dsh-kagari";
 export const inject = ["locale", "sessions", "uiWorkspace", "uiSession", "uiSession.sessionStatus"];
 
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => installStyles(), "kagari: shared client styles");
   ctx.effect(() => {
     const disposeStyles = installComposerStyles();
     const disposeKeys = installComposerKeys();
@@ -43,15 +36,8 @@ export function apply(ctx: ClientContext): void {
       disposeStyles();
     };
   }, "kagari: composer keyboard and mobile layout");
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), "kagari: wait-timer locale");
-  ctx.effect(() => installJobTimers(ctx, ctx.locale.bind(NS)), "kagari: blocking wait timers");
-  ctx.effect(
-    () => installTurnNavigatorTimestamps(ctx, ctx.locale.bind(NS)),
-    "kagari: turn navigator timestamps",
-  );
   // Mount the live Kagari Web Settings section only when `slots` and `configForms`
-  // are available and the Host serves the `kagari` namespace. Existing decorators
-  // stay completely unaffected when `configForms` is absent.
+  // are available and the Host serves the `kagari` namespace.
   if (typeof ctx.inject === "function") {
     ctx.inject(["slots", "configForms"], (child) => {
       const slots = child.slots ?? (child.get?.("slots") as ClientSlotsService | undefined);
@@ -96,23 +82,11 @@ export function apply(ctx: ClientContext): void {
     });
   }
   // 中文：外部（AgentPort）子会话在宿主列表里是 mode: external，宿主拒绝对它
-  // 的点击；但它的 Session 是真实落盘的，所以这里补一个入口把它打开。
+  // 的点击；但它的 Session 是真实落盘的，所以这里补一个点击入口把它打开。
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     ctx.effect(
       () => installExternalChildLinks(document, ctx),
       "kagari: external child session link",
     );
-  }
-  // 中文：外部子会话在宿主列表里没有状态（宿主把 activity 对 external 丢掉），
-  // 这里订阅 uiSession.sessionStatus（并回退 sessions.list.byId）实时同步运行中徽标。
-  if (
-    typeof document !== "undefined" &&
-    typeof document.querySelectorAll === "function" &&
-    typeof MutationObserver === "function"
-  ) {
-    ctx.effect(() => {
-      const t = ctx.locale.bind(NS);
-      return installExternalChildStates(document, ctx, t);
-    }, "kagari: external child state badge");
   }
 }

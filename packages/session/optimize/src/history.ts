@@ -63,7 +63,7 @@ export interface Config extends WindowConfig {
   readonly openingMaxMessages?: number;
   /** Maximum serialized opening records; the oldest complete boundary is trimmed above it. */
   readonly maxOpeningBytes?: number;
-  /** Prune non-whitelisted projection keys from `session/list` summary rows; defaults to `true`. */
+  /** Prune non-whitelisted projection keys from `session/list` summary rows; defaults to `false`. */
   readonly lazySessionList?: boolean;
   /** Projection keys kept on `session/list` summary rows when `lazySessionList` is enabled. */
   readonly listProjectionKeys?: readonly string[];
@@ -100,7 +100,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     openingMaxMessages: config.openingMaxMessages ?? 500,
     maxOpeningBytes: config.maxOpeningBytes ?? 0,
     activation: config.activation ?? "on-prompt",
-    lazySessionList: config.lazySessionList ?? true,
+    lazySessionList: config.lazySessionList ?? false,
     listProjectionKeys: config.listProjectionKeys,
     listProjectionKeysSet: new Set(config.listProjectionKeys ?? DEFAULT_LIST_PROJECTION_KEYS),
   };

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { REDUCE_MOTION_STORAGE_KEY, THEME_MARKER, THEME_STORAGE_KEY } from "../src/choices.ts";
 import { deploymentBootScript } from "../src/boot.ts";
 import { apply } from "../src/client/index.ts";
-import { DEPLOYMENT_TOKENS } from "../src/palette.ts";
+import { DEPLOYMENT_PALETTE } from "../src/palette.ts";
 import { MemoryStorage, bootDocument } from "./helpers.ts";
 
 afterEach(() => {
@@ -31,63 +31,64 @@ describe("injected boot script", () => {
     expect(script).toContain("dataset.reduceMotion");
   });
 
-  it("marks both deployment defaults before any bundle loads", () => {
+  it("marks deployment theme default and keeps native motion on before any bundle loads", () => {
     const root = fakeRoot();
     bootDocument("", undefined, root as unknown as HTMLElement);
     expect(root.dataset.dshTheme).toBe(THEME_MARKER);
-    expect(root.dataset.reduceMotion).toBe("true");
+    expect(root.dataset.reduceMotion).toBeUndefined();
   });
 
-  it("leaves both markers off for the query opt-outs", () => {
+  it("leaves both markers off for theme opt-out and default motion", () => {
     const root = fakeRoot();
     bootDocument("?theme=default&reduce-motion=0", undefined, root as unknown as HTMLElement);
     expect(root.dataset.dshTheme).toBeUndefined();
     expect(root.dataset.reduceMotion).toBeUndefined();
   });
 
-  it("persists the query choice through the script", () => {
+  it("persists explicit query choices through the script", () => {
     const storage = new MemoryStorage();
-    bootDocument("?theme=default&reduce-motion=0", storage, fakeRoot() as unknown as HTMLElement);
+    bootDocument("?theme=default&reduce-motion=1", storage, fakeRoot() as unknown as HTMLElement);
     expect(storage.getItem(THEME_STORAGE_KEY)).toBe("default");
-    expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe("0");
+    expect(storage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe("1");
   });
 });
 
 describe("client activation", () => {
   /** Fake context recording theme service calls and effect installs. */
   function bench() {
-    const overrideTokens = vi.fn(() => () => {});
+    const register = vi.fn(() => () => {});
     const setTheme = vi.fn();
     const labels: string[] = [];
     const ctx = {
-      theme: { overrideTokens, setTheme },
+      theme: { register, setTheme },
       effect: (install: () => (() => void) | void, label: string) => {
         labels.push(label);
         install();
       },
     };
-    return { ctx, overrideTokens, setTheme, labels };
+    return { ctx, register, setTheme, labels };
   }
 
-  it("stacks the palette and selects the dark base when the reader has not opted out", () => {
+  it("registers the harbor dark theme without overriding the user's selected theme", () => {
     vi.stubGlobal("location", { search: "?theme=harbor" });
     vi.stubGlobal("localStorage", new MemoryStorage());
-    const { ctx, overrideTokens, setTheme, labels } = bench();
+    const { ctx, register, setTheme, labels } = bench();
     apply(ctx);
-    expect(overrideTokens).toHaveBeenCalledWith("web-personal", DEPLOYMENT_TOKENS);
-    expect(setTheme).toHaveBeenCalledWith("dark");
-    expect(labels).toEqual([
-      "dsh-web-personal: palette tokens",
-      "dsh-web-personal: dark base theme",
-    ]);
+    expect(register).toHaveBeenCalledWith({
+      id: THEME_MARKER,
+      colorScheme: "dark",
+      tokens: DEPLOYMENT_PALETTE,
+    });
+    expect(setTheme).not.toHaveBeenCalled();
+    expect(labels).toEqual(["dsh-web-personal: harbor dark theme"]);
   });
 
   it("leaves the theme untouched when the reader opted out", () => {
     vi.stubGlobal("location", { search: "?theme=default" });
     vi.stubGlobal("localStorage", new MemoryStorage());
-    const { ctx, overrideTokens, setTheme, labels } = bench();
+    const { ctx, register, setTheme, labels } = bench();
     apply(ctx);
-    expect(overrideTokens).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
     expect(setTheme).not.toHaveBeenCalled();
     expect(labels).toEqual([]);
   });
@@ -97,9 +98,9 @@ describe("client activation", () => {
     storage.setItem(THEME_STORAGE_KEY, "default");
     vi.stubGlobal("location", { search: "" });
     vi.stubGlobal("localStorage", storage);
-    const { ctx, overrideTokens, setTheme } = bench();
+    const { ctx, register, setTheme } = bench();
     apply(ctx);
-    expect(overrideTokens).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
     expect(setTheme).not.toHaveBeenCalled();
   });
 });

@@ -94,8 +94,6 @@
       name: "dsh-hub/session"
     - id: dsh-session-recall
       name: "dsh-session-recall"
-    - id: chrome-tidy
-      name: "dsh-chrome-tidy"
     - id: web-personal
       name: "dsh-web-personal"
     - id: pwa-push

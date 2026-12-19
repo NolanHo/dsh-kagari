@@ -44,10 +44,9 @@ describe("deployment palette tokens", () => {
 });
 
 describe("injected stylesheet", () => {
-  it("gates every palette rule on the deployment marker", () => {
+  it("gates every palette rule on the deployment dark-mode marker", () => {
     const style = deploymentStyle();
-    expect(style).toContain(`:root[data-dsh-theme="${THEME_MARKER}"]`);
-    expect(style).toContain(`:root[data-dsh-theme="${THEME_MARKER}"] body`);
+    expect(style).toContain(`:root[data-dsh-theme="${THEME_MARKER}"] body[data-ds-dark-theme]`);
     for (const name of Object.keys(DEPLOYMENT_PALETTE)) {
       expect(style.split(`${name}:`).length - 1).toBe(1);
     }
