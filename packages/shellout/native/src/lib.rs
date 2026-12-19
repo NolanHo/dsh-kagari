@@ -10,4 +10,6 @@ mod bridge;
 mod napi_binding;
 
 #[cfg(not(test))]
-pub use napi_binding::{NativeRunnerConfig, NativeShelloutRunner};
+pub use napi_binding::{
+    native_contract_signature, NativeRunnerConfig, NativeShelloutRunner, NATIVE_CONTRACT_SIGNATURE,
+};

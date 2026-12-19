@@ -36,6 +36,18 @@ const MAX_POOL_THREADS: usize = 8;
 const MAX_TOKIO_WORKERS: usize = 4;
 const MAX_TOKIO_BLOCKING: usize = 8;
 
+/// Contract signature checked by the TypeScript loader before dispatching any
+/// native call. Bump whenever any N-API input/output struct or method changes
+/// so stale `.node` binaries fall back cleanly to the pure-TS implementation.
+pub const NATIVE_CONTRACT_SIGNATURE: &str =
+    "dsh-session-optimize-native:v2:corpus|frames|window|cold-cache|search";
+
+/// Return the compiled addon's N-API contract signature.
+#[napi]
+pub fn native_contract_signature() -> &'static str {
+    NATIVE_CONTRACT_SIGNATURE
+}
+
 #[napi_derive::module_init]
 fn init_bounded_tokio_runtime() {
     let workers = std::thread::available_parallelism()

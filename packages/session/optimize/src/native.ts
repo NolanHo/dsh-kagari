@@ -241,7 +241,17 @@ export interface NativeSessionSearchEngineHandle {
   closeAsync(): Promise<void>;
 }
 
+/**
+ * Contract signature that the compiled Rust N-API addon must return from
+ * `nativeContractSignature()`. Any mismatch (for example, a stale `.node`
+ * binary left over after a TS update) causes the loader to reject the binary
+ * before any native call and fall back cleanly to the pure-TS path.
+ */
+export const EXPECTED_NATIVE_CONTRACT_SIGNATURE =
+  "dsh-session-optimize-native:v2:corpus|frames|window|cold-cache|search";
+
 interface NativeBinding {
+  nativeContractSignature(): string;
   scanCorpusAsync(root: string): Promise<NativeCorpusEntry[]>;
   scanZstdFrameSpansAsync(
     bytes: Buffer,
@@ -250,14 +260,40 @@ interface NativeBinding {
     expectedFirstSeq?: number | null,
   ): Promise<NativeFrameSpanRow[] | null>;
   decodeZstdFramesAsync(bytes: Buffer, ranges: readonly NativeFrameRangeInput[]): Promise<Buffer[]>;
-  readWindowFramesAsync?: (
+  readWindowFramesAsync: (
     bytes: Buffer,
     ranges: readonly NativeFrameRangeInput[],
     options: NativeWindowReadOptions,
   ) => Promise<NativeWindowReadResult>;
-  readZstdJsonlArrayAsync?: (path: string) => Promise<NativeJsonlArrayResult | null>;
-  NativeColdCache?: new (maxBytes: number) => NativeColdCacheHandle;
-  NativeSessionSearchEngine?: new () => NativeSessionSearchEngineHandle;
+  readZstdJsonlArrayAsync: (path: string) => Promise<NativeJsonlArrayResult | null>;
+  NativeColdCache: new (maxBytes: number) => NativeColdCacheHandle;
+  NativeSessionSearchEngine: new () => NativeSessionSearchEngineHandle;
+}
+
+/**
+ * Validate that a loaded module matches both the expected N-API contract
+ * signature and every required export before any native call is dispatched.
+ * @param candidate - module object returned by `require()` (or test double).
+ * @returns true when the candidate satisfies the current native contract.
+ */
+export function isMatchingNativeBinding(candidate: unknown): candidate is NativeBinding {
+  if (candidate === null || typeof candidate !== "object") return false;
+  const loaded = candidate as Partial<NativeBinding>;
+  if (typeof loaded.nativeContractSignature !== "function") return false;
+  try {
+    if (loaded.nativeContractSignature() !== EXPECTED_NATIVE_CONTRACT_SIGNATURE) return false;
+  } catch {
+    return false;
+  }
+  return (
+    typeof loaded.scanCorpusAsync === "function" &&
+    typeof loaded.scanZstdFrameSpansAsync === "function" &&
+    typeof loaded.decodeZstdFramesAsync === "function" &&
+    typeof loaded.readWindowFramesAsync === "function" &&
+    typeof loaded.readZstdJsonlArrayAsync === "function" &&
+    typeof loaded.NativeColdCache === "function" &&
+    typeof loaded.NativeSessionSearchEngine === "function"
+  );
 }
 
 let cachedBinding: NativeBinding | null | undefined;
@@ -269,13 +305,9 @@ function loadBinding(): NativeBinding | undefined {
     const here = dirname(fileURLToPath(import.meta.url));
     const require = createRequire(import.meta.url);
     const addonPath = join(here, "..", "native", "dsh_session_optimize_native.node");
-    const loaded = require(addonPath) as Partial<NativeBinding>;
-    if (
-      typeof loaded.scanCorpusAsync === "function" &&
-      typeof loaded.scanZstdFrameSpansAsync === "function" &&
-      typeof loaded.decodeZstdFramesAsync === "function"
-    ) {
-      cachedBinding = loaded as NativeBinding;
+    const loaded: unknown = require(addonPath);
+    if (isMatchingNativeBinding(loaded)) {
+      cachedBinding = loaded;
       return cachedBinding;
     }
   } catch {

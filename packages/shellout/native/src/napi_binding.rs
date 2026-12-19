@@ -4,6 +4,18 @@ use napi_derive::napi;
 
 use crate::bridge::{BridgeConfig, RunnerBridge};
 
+/// Contract signature checked by the TypeScript host loader before creating a
+/// runner instance. Bump whenever any N-API config/RPC contract changes so a
+/// stale `.node` binary falls back cleanly to socket mode.
+pub const NATIVE_CONTRACT_SIGNATURE: &str =
+    "dsh-shellout-native:v1:NativeShelloutRunner(create,request,close)";
+
+/// Return the compiled addon's N-API contract signature.
+#[napi]
+pub fn native_contract_signature() -> &'static str {
+    NATIVE_CONTRACT_SIGNATURE
+}
+
 #[napi_derive::module_init]
 fn init_bounded_tokio_runtime() {
     if let Ok(rt) = napi::tokio::runtime::Builder::new_multi_thread()

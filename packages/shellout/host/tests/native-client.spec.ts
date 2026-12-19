@@ -19,6 +19,10 @@ import type {
 } from "dsh-shellout-protocol";
 
 import {
+  EXPECTED_NATIVE_CONTRACT_SIGNATURE,
+  isMatchingNativeAddon,
+} from "../src/core/native-client.js";
+import {
   NativeShelloutClient,
   ShelloutRpcError,
   apply,
@@ -100,9 +104,26 @@ function stubContext(): {
 }
 
 describe("NativeShelloutClient (in-process N-API)", () => {
-  test("native addon is built and available", () => {
+  test("native addon is built, matches contract signature, and rejects stale signatures", () => {
     expect(isNativeAddonAvailable()).toBe(true);
     expect(isNativeAddonAvailable({ DSH_SHELLOUT_DISABLE_NATIVE: "1" })).toBe(false);
+    const valid = {
+      nativeContractSignature: () => EXPECTED_NATIVE_CONTRACT_SIGNATURE,
+      NativeShelloutRunner: { create: () => ({}) },
+    };
+    expect(isMatchingNativeAddon(valid)).toBe(true);
+    expect(
+      isMatchingNativeAddon({
+        ...valid,
+        nativeContractSignature: () => "dsh-shellout-native:v0:stale",
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingNativeAddon({
+        ...valid,
+        nativeContractSignature: undefined,
+      }),
+    ).toBe(false);
   });
 
   test("handles hello, ping, and supRun via real dsh-runner-sup", async () => {

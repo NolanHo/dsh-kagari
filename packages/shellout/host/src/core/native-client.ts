@@ -42,10 +42,40 @@ interface NativeRunnerHandle {
   close(): Promise<void>;
 }
 
+/**
+ * Contract signature that the compiled Rust N-API addon must return from
+ * `nativeContractSignature()`. Any mismatch causes the host loader to reject
+ * a stale `.node` binary and fall back cleanly to socket mode.
+ */
+export const EXPECTED_NATIVE_CONTRACT_SIGNATURE =
+  "dsh-shellout-native:v1:NativeShelloutRunner(create,request,close)";
+
 interface NativeAddonModule {
+  nativeContractSignature(): string;
   NativeShelloutRunner: {
     create(config: NativeClientOptions): NativeRunnerHandle;
   };
+}
+
+/**
+ * Validate that a loaded module matches both the expected N-API contract
+ * signature and the `NativeShelloutRunner.create` factory export.
+ * @param candidate - module object returned by `require()` (or test double).
+ * @returns true when the candidate satisfies the current native contract.
+ */
+export function isMatchingNativeAddon(candidate: unknown): candidate is NativeAddonModule {
+  if (candidate === null || typeof candidate !== "object") return false;
+  const loaded = candidate as Partial<NativeAddonModule>;
+  if (typeof loaded.nativeContractSignature !== "function") return false;
+  try {
+    if (loaded.nativeContractSignature() !== EXPECTED_NATIVE_CONTRACT_SIGNATURE) return false;
+  } catch {
+    return false;
+  }
+  return (
+    loaded.NativeShelloutRunner !== undefined &&
+    typeof loaded.NativeShelloutRunner.create === "function"
+  );
 }
 
 type DecodedRpcOutcome =
@@ -62,12 +92,9 @@ function loadNativeAddon(env: NodeJS.ProcessEnv = process.env): NativeAddonModul
   if (cachedAddon !== undefined) return cachedAddon ?? undefined;
   try {
     const require = createRequire(import.meta.url);
-    const loaded = require(NATIVE_ADDON_PATH) as Partial<NativeAddonModule>;
-    if (
-      loaded.NativeShelloutRunner !== undefined &&
-      typeof loaded.NativeShelloutRunner.create === "function"
-    ) {
-      cachedAddon = loaded as NativeAddonModule;
+    const loaded: unknown = require(NATIVE_ADDON_PATH);
+    if (isMatchingNativeAddon(loaded)) {
+      cachedAddon = loaded;
       return cachedAddon;
     }
   } catch {

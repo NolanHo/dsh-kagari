@@ -8,7 +8,13 @@ import type { SessionEvent, SessionHeader } from "@deepseek-ai/dsh-session";
 import * as jsonlPersistence from "@deepseek-ai/dsh-session-persistence-jsonl";
 import type { JsonlSessionPersistence } from "@deepseek-ai/dsh-session-persistence-jsonl";
 import { afterEach, describe, expect, it } from "vitest";
-import { createNativeColdCache, isNativeLoaded, nativeReadZstdJsonlArray } from "../src/native.ts";
+import {
+  EXPECTED_NATIVE_CONTRACT_SIGNATURE,
+  createNativeColdCache,
+  isMatchingNativeBinding,
+  isNativeLoaded,
+  nativeReadZstdJsonlArray,
+} from "../src/native.ts";
 import OptimizedSessionQuery from "../src/query.ts";
 
 const OUTER_NATIVE_DISABLED = process.env.DSH_SESSION_OPTIMIZE_DISABLE_NATIVE === "1";
@@ -57,6 +63,40 @@ function makeEvents(tag: string, count: number): SessionEvent[] {
 }
 
 describe("Milestone 1B: Off-heap NativeColdCache and readZstdJsonlArrayAsync", () => {
+  it("rejects stale or mismatched native contract signatures so loaders fall back to Node", () => {
+    const valid = {
+      nativeContractSignature: () => EXPECTED_NATIVE_CONTRACT_SIGNATURE,
+      scanCorpusAsync: () => {},
+      scanZstdFrameSpansAsync: () => {},
+      decodeZstdFramesAsync: () => {},
+      readWindowFramesAsync: () => {},
+      readZstdJsonlArrayAsync: () => {},
+      NativeColdCache: function NativeColdCache() {},
+      NativeSessionSearchEngine: function NativeSessionSearchEngine() {},
+    };
+    expect(isMatchingNativeBinding(valid)).toBe(true);
+    expect(
+      isMatchingNativeBinding({
+        ...valid,
+        nativeContractSignature: () => "dsh-session-optimize-native:v1:stale",
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingNativeBinding({
+        ...valid,
+        nativeContractSignature: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      isMatchingNativeBinding({
+        ...valid,
+        nativeContractSignature: () => {
+          throw new Error("boom");
+        },
+      }),
+    ).toBe(false);
+  });
+
   it("decodes multi-frame .jsonl.zstd and plain .jsonl files via nativeReadZstdJsonlArray", async () => {
     if (OUTER_NATIVE_DISABLED) {
       expect(isNativeLoaded()).toBe(false);
