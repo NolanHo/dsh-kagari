@@ -9,13 +9,16 @@
     "./persistence": "./src/persistence.ts",
     "./query": "./src/query.ts",
     "./history": "./src/history.ts",
+    "./projcache": "./src/projcache.ts",
     "./package.json": "./package.json"
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",
-    "build:native": "cd native && cargo build --release && cp target/release/libdsh_session_optimize_native.so dsh_session_optimize_native.node",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "dsh-rust-optimize": "github:NolanHo/dsh-rust-optimize#d018066afcf22b3160ed1cda4bb239880cf59409"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.0",

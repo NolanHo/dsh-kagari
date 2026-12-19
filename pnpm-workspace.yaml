@@ -45,6 +45,7 @@ allowBuilds:
   "@ast-grep/lang-java": false
   "@ast-grep/lang-python": false
   "@ast-grep/lang-rust": false
+  "dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/d018066afcf22b3160ed1cda4bb239880cf59409": true
   esbuild: true
   # The JSONL persistence backend imports koffi's native binding.
   koffi: true

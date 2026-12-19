@@ -11,14 +11,18 @@ import { FrameIndex } from "../src/frames.ts";
 import { isNativeLoaded } from "../src/native.ts";
 import { HistoryWindow } from "../src/window.ts";
 
-const OUTER_NATIVE_DISABLED = process.env.DSH_SESSION_OPTIMIZE_DISABLE_NATIVE === "1";
+const INITIAL_SESSION_DISABLE = process.env.DSH_SESSION_OPTIMIZE_DISABLE_NATIVE;
+const OUTER_NATIVE_DISABLED =
+  INITIAL_SESSION_DISABLE === "1" ||
+  process.env.DSH_RUST_OPTIMIZE_DISABLE_NATIVE === "1" ||
+  !isNativeLoaded();
 const roots: string[] = [];
 
 afterEach(async () => {
-  if (OUTER_NATIVE_DISABLED) {
-    process.env.DSH_SESSION_OPTIMIZE_DISABLE_NATIVE = "1";
-  } else {
+  if (INITIAL_SESSION_DISABLE === undefined) {
     delete process.env.DSH_SESSION_OPTIMIZE_DISABLE_NATIVE;
+  } else {
+    process.env.DSH_SESSION_OPTIMIZE_DISABLE_NATIVE = INITIAL_SESSION_DISABLE;
   }
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
