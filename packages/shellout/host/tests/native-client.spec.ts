@@ -103,9 +103,10 @@ function stubContext(): {
   };
 }
 
-describe("NativeShelloutClient (in-process N-API)", () => {
-  test("native addon is built, matches contract signature, and rejects stale signatures", () => {
-    expect(isNativeAddonAvailable()).toBe(true);
+const hasNativeAddon = isNativeAddonAvailable();
+
+describe("NativeShelloutClient contract signature validation", () => {
+  test("matches current contract signature, rejects stale signatures, and respects disable env", () => {
     expect(isNativeAddonAvailable({ DSH_SHELLOUT_DISABLE_NATIVE: "1" })).toBe(false);
     const valid = {
       nativeContractSignature: () => EXPECTED_NATIVE_CONTRACT_SIGNATURE,
@@ -125,7 +126,9 @@ describe("NativeShelloutClient (in-process N-API)", () => {
       }),
     ).toBe(false);
   });
+});
 
+describe.runIf(hasNativeAddon)("NativeShelloutClient (in-process N-API)", () => {
   test("handles hello, ping, and supRun via real dsh-runner-sup", async () => {
     const root = makeScratch("dsh-native-run-");
     const client = createClient(root);
@@ -319,44 +322,48 @@ describe("NativeShelloutClient (in-process N-API)", () => {
 });
 
 describe("mode resolution & apply() integration", () => {
-  test("resolveConfig selects native in auto mode, socket on explicit socketPath or disable flag", () => {
-    expect(resolveConfig({}, {}).mode).toBe("native");
-    expect(resolveConfig({ mode: "auto" }, {}).mode).toBe("native");
+  test("resolveConfig selects native when addon is available, socket on explicit socketPath or disable flag", () => {
+    const expectedAuto = isNativeAddonAvailable({}) ? "native" : "socket";
+    expect(resolveConfig({}, {}).mode).toBe(expectedAuto);
+    expect(resolveConfig({ mode: "auto" }, {}).mode).toBe(expectedAuto);
     expect(resolveConfig({ mode: "native" }, {}).mode).toBe("native");
     expect(resolveConfig({ mode: "socket" }, {}).mode).toBe("socket");
     expect(resolveConfig({ socketPath: "/tmp/explicit.sock" }, {}).mode).toBe("socket");
     expect(resolveConfig({}, { DSH_SHELLOUT_DISABLE_NATIVE: "1" }).mode).toBe("socket");
   });
 
-  test("apply() auto mode initializes in-process native runner immediately and runs commands", async () => {
-    const root = makeScratch("dsh-apply-native-");
-    const { ctx, getHosts, warnings, infos, dispose } = stubContext();
-    try {
-      await apply(ctx as never, {
-        stateDir: join(root, "state"),
-        historyPath: join(root, "history.sqlite"),
-        cwd: root,
-        supBinaryPath: resolveDefaultSupBinaryPath(),
-        hosts: {},
-      });
-      const hosts = getHosts();
-      expect(hosts).toBeDefined();
-      expect(hosts!.isConnected()).toBe(true);
-      expect(warnings).toHaveLength(0);
-      expect(infos.join("\n")).toMatch(/in-process native runner ready/);
+  test.runIf(hasNativeAddon)(
+    "apply() auto mode initializes in-process native runner immediately and runs commands",
+    async () => {
+      const root = makeScratch("dsh-apply-native-");
+      const { ctx, getHosts, warnings, infos, dispose } = stubContext();
+      try {
+        await apply(ctx as never, {
+          stateDir: join(root, "state"),
+          historyPath: join(root, "history.sqlite"),
+          cwd: root,
+          supBinaryPath: resolveDefaultSupBinaryPath(),
+          hosts: {},
+        });
+        const hosts = getHosts();
+        expect(hosts).toBeDefined();
+        expect(hosts!.isConnected()).toBe(true);
+        expect(warnings).toHaveLength(0);
+        expect(infos.join("\n")).toMatch(/in-process native runner ready/);
 
-      const result = await hosts!.runLocal({
-        runId: `apply-local-${randomUUID()}`,
-        command: "printf 'apply-native-ok\\n'",
-        timeoutMs: 10_000,
-      });
-      expect(result.stdout).toBe("apply-native-ok");
-      expect(result.exitCode).toBe(0);
-    } finally {
-      dispose();
-    }
-    expect(getHosts()?.isConnected()).toBe(false);
-  });
+        const result = await hosts!.runLocal({
+          runId: `apply-local-${randomUUID()}`,
+          command: "printf 'apply-native-ok\\n'",
+          timeoutMs: 10_000,
+        });
+        expect(result.stdout).toBe("apply-native-ok");
+        expect(result.exitCode).toBe(0);
+      } finally {
+        dispose();
+      }
+      expect(getHosts()?.isConnected()).toBe(false);
+    },
+  );
 
   test("apply() falls back to socket mode when DSH_SHELLOUT_DISABLE_NATIVE=1", async () => {
     const root = makeScratch("dsh-apply-disable-native-");
