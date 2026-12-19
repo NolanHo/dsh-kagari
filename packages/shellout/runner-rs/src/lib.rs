@@ -81,12 +81,14 @@ impl InProcessRunner {
             cfg.max_timeout_ms,
             cfg.max_output_bytes,
         ));
-        let store = Store::open(&cfg.history_path).map(Arc::new).map_err(|error| {
-            io::Error::other(format!(
-                "open history {}: {error}",
-                cfg.history_path.display()
-            ))
-        })?;
+        let store = Store::open(&cfg.history_path)
+            .map(Arc::new)
+            .map_err(|error| {
+                io::Error::other(format!(
+                    "open history {}: {error}",
+                    cfg.history_path.display()
+                ))
+            })?;
         let config = server::Config {
             socket_path: String::new(),
             cwd: cfg.cwd,
