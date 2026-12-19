@@ -27,6 +27,7 @@ import {
   type LangSpec,
   type OutlineNode,
 } from "./ast-outline.ts";
+import { outlineFilesWithNapi, outlineFileWithNapi, searchWithNapi } from "./napi-backend.ts";
 
 export {
   buildAstTree,
@@ -454,6 +455,7 @@ function resolveInt(
 }
 
 export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {}): void {
+  const hasExplicitBinary = typeof config.binary === "string" && config.binary.trim() !== "";
   const binary = resolveAstGrepBinary(config.binary);
   const exploreHintThreshold =
     typeof config.exploreHintThreshold === "number" && config.exploreHintThreshold >= 0
@@ -462,6 +464,12 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
   const usedCodeStructure = new WeakSet<object>();
   const rawExploreCounts = new WeakMap<object, number>();
   const hintedAgents = new WeakSet<object>();
+
+  function shouldForceCli(): boolean {
+    return (
+      hasExplicitBinary || process.env.DSH_CODE_STRUCTURE_BACKEND?.trim().toLowerCase() === "cli"
+    );
+  }
 
   const codeStructureTool: CodeStructureToolDefinition = {
     name: "code_structure",
@@ -590,11 +598,17 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
               truncated: false,
             };
           }
-          const matches = await runAstGrepJson(
-            binary,
-            ["scan", "--inline-rules", spec.inlineRules, "--json=compact", "--", absTarget],
-            { cwd, signal: exec.signal },
-          );
+          const forceCli = shouldForceCli();
+          const napiMatches = forceCli
+            ? undefined
+            : await outlineFileWithNapi(spec, absTarget, exec.signal);
+          const matches =
+            napiMatches ??
+            (await runAstGrepJson(
+              binary,
+              ["scan", "--inline-rules", spec.inlineRules, "--json=compact", "--", absTarget],
+              { cwd, signal: exec.signal },
+            ));
           const tree = buildAstTree(matches, spec.id, { kind, maxDepth: depth });
           const rendered = formatFileOutline(displayTarget, spec.id, tree, maxLines);
           return {
@@ -617,22 +631,28 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
           };
         }
 
-        const scanTasks: Array<{ readonly spec: LangSpec; readonly batch: readonly string[] }> = [];
-        for (const [spec, files] of byLang) {
-          const relFiles = files.map((absFile) => relative(cwd, absFile) || ".");
-          for (const batch of batchFileArgs(relFiles)) {
-            scanTasks.push({ spec, batch });
-          }
-        }
+        const forceCli = shouldForceCli();
         const scanResults = await Promise.all(
-          scanTasks.map(async ({ spec, batch }) => ({
-            spec,
-            matches: await runAstGrepJson(
-              binary,
-              ["scan", "--inline-rules", spec.inlineRules, "--json=compact", "--", ...batch],
-              { cwd, signal: exec.signal },
-            ),
-          })),
+          [...byLang.entries()].map(async ([spec, files]) => {
+            const napiMatches = forceCli
+              ? undefined
+              : await outlineFilesWithNapi(spec, files, exec.signal);
+            if (napiMatches !== undefined) {
+              return { spec, matches: napiMatches };
+            }
+            const relFiles = files.map((absFile) => relative(cwd, absFile) || ".");
+            const batches = batchFileArgs(relFiles);
+            const batchResults = await Promise.all(
+              batches.map((batch) =>
+                runAstGrepJson(
+                  binary,
+                  ["scan", "--inline-rules", spec.inlineRules, "--json=compact", "--", ...batch],
+                  { cwd, signal: exec.signal },
+                ),
+              ),
+            );
+            return { spec, matches: batchResults.flat() };
+          }),
         );
         const fileMap = new Map<
           string,
@@ -706,15 +726,23 @@ export function apply(ctx: CodeStructureContext, config: CodeStructureConfig = {
         );
       }
 
-      const cliArgs = ["run", "-l", spec.astGrepLang, "--json=compact"];
-      if (pattern !== undefined) {
-        cliArgs.push("-p", pattern);
-      } else if (nodeKind !== undefined) {
-        cliArgs.push("-k", nodeKind);
+      const forceCli = shouldForceCli();
+      const napiMatches = forceCli
+        ? undefined
+        : await searchWithNapi(spec, absTarget, st.isFile(), { pattern, nodeKind }, exec.signal);
+      let matches: AstMatchLike[];
+      if (napiMatches !== undefined) {
+        matches = napiMatches;
+      } else {
+        const cliArgs = ["run", "-l", spec.astGrepLang, "--json=compact"];
+        if (pattern !== undefined) {
+          cliArgs.push("-p", pattern);
+        } else if (nodeKind !== undefined) {
+          cliArgs.push("-k", nodeKind);
+        }
+        cliArgs.push("--", absTarget);
+        matches = await runAstGrepJson(binary, cliArgs, { cwd, signal: exec.signal });
       }
-      cliArgs.push("--", absTarget);
-
-      const matches = await runAstGrepJson(binary, cliArgs, { cwd, signal: exec.signal });
       const queryDesc =
         pattern !== undefined ? `pattern \`${pattern}\`` : `node_kind \`${nodeKind}\``;
 

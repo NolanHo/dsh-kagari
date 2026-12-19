@@ -3,6 +3,8 @@
  * @module ast-outline
  */
 
+import type { NapiConfig, Rule } from "@ast-grep/napi";
+
 export interface AstMatchLike {
   readonly file: string;
   readonly text: string;
@@ -27,19 +29,34 @@ export interface OutlineNode {
   readonly children: OutlineNode[];
 }
 
+export interface OutlineRuleSpec {
+  readonly id: string;
+  readonly config: NapiConfig;
+}
+
 export interface LangSpec {
   readonly id: string;
   readonly astGrepLang: string;
   readonly extensions: readonly string[];
   readonly aliases: readonly string[];
   readonly inlineRules: string;
+  readonly napiRules: readonly OutlineRuleSpec[];
+  readonly combinedNapiRule: NapiConfig;
+  readonly ruleIdByNodeKind: ReadonlyMap<string, string>;
 }
 
-function buildRules(
+interface RuleBundle {
+  readonly inlineRules: string;
+  readonly napiRules: readonly OutlineRuleSpec[];
+  readonly combinedNapiRule: NapiConfig;
+  readonly ruleIdByNodeKind: ReadonlyMap<string, string>;
+}
+
+function buildRuleBundle(
   language: string,
   groups: readonly (readonly [string, readonly string[]])[],
-): string {
-  return groups
+): RuleBundle {
+  const inlineRules = groups
     .map(([id, kinds]) => {
       if (kinds.length === 1) {
         return `id: ${id}\nlanguage: ${language}\nrule:\n  kind: ${kinds[0]}`;
@@ -48,9 +65,33 @@ function buildRules(
       return `id: ${id}\nlanguage: ${language}\nrule:\n  any:\n${items}`;
     })
     .join("\n---\n");
+
+  const napiRules: OutlineRuleSpec[] = [];
+  const allSubrules: Rule[] = [];
+  const ruleIdByNodeKind = new Map<string, string>();
+
+  for (const [id, kinds] of groups) {
+    const firstKind = kinds[0];
+    const config: NapiConfig =
+      kinds.length === 1 && firstKind !== undefined
+        ? { rule: { kind: firstKind } }
+        : { rule: { any: kinds.map((k) => ({ kind: k })) } };
+    napiRules.push(Object.freeze({ id, config }));
+    for (const kind of kinds) {
+      allSubrules.push({ kind });
+      ruleIdByNodeKind.set(kind, id);
+    }
+  }
+
+  return {
+    inlineRules,
+    napiRules: Object.freeze(napiRules),
+    combinedNapiRule: Object.freeze({ rule: { any: allSubrules } }),
+    ruleIdByNodeKind,
+  };
 }
 
-function buildJsTsRules(language: string, includeTypes: boolean): string {
+function buildJsTsRuleBundle(language: string, includeTypes: boolean): RuleBundle {
   const docs = [
     includeTypes
       ? `id: class\nlanguage: ${language}\nrule:\n  any:\n    - kind: class_declaration\n    - kind: abstract_class_declaration`
@@ -76,12 +117,101 @@ function buildJsTsRules(language: string, includeTypes: boolean): string {
     ].join("\n"),
     `id: method\nlanguage: ${language}\nrule:\n  kind: method_definition`,
   ];
+
+  const lexicalFnRule: Rule = {
+    all: [
+      { kind: "lexical_declaration" },
+      {
+        inside: {
+          any: [{ kind: "program" }, { kind: "export_statement" }],
+        },
+      },
+      {
+        has: {
+          kind: "variable_declarator",
+          has: {
+            any: [{ kind: "arrow_function" }, { kind: "function_expression" }],
+          },
+        },
+      },
+    ],
+  };
+
+  const napiRules: OutlineRuleSpec[] = [
+    Object.freeze({
+      id: "class",
+      config: includeTypes
+        ? {
+            rule: {
+              any: [{ kind: "class_declaration" }, { kind: "abstract_class_declaration" }],
+            },
+          }
+        : { rule: { kind: "class_declaration" } },
+    }),
+    Object.freeze({
+      id: "fn",
+      config: {
+        rule: {
+          any: [{ kind: "function_declaration" }, lexicalFnRule],
+        },
+      },
+    }),
+    Object.freeze({
+      id: "method",
+      config: { rule: { kind: "method_definition" } },
+    }),
+  ];
+
+  const allSubrules: Rule[] = [
+    { kind: "class_declaration" },
+    ...(includeTypes ? [{ kind: "abstract_class_declaration" }] : []),
+    { kind: "function_declaration" },
+    lexicalFnRule,
+    { kind: "method_definition" },
+  ];
+
+  const ruleIdByNodeKind = new Map<string, string>([
+    ["class_declaration", "class"],
+    ["function_declaration", "fn"],
+    ["lexical_declaration", "fn"],
+    ["method_definition", "method"],
+  ]);
+
   if (includeTypes) {
     docs.push(
       `id: type\nlanguage: ${language}\nrule:\n  any:\n    - kind: interface_declaration\n    - kind: type_alias_declaration\n    - kind: enum_declaration`,
     );
+    napiRules.push(
+      Object.freeze({
+        id: "type",
+        config: {
+          rule: {
+            any: [
+              { kind: "interface_declaration" },
+              { kind: "type_alias_declaration" },
+              { kind: "enum_declaration" },
+            ],
+          },
+        },
+      }),
+    );
+    allSubrules.push(
+      { kind: "interface_declaration" },
+      { kind: "type_alias_declaration" },
+      { kind: "enum_declaration" },
+    );
+    ruleIdByNodeKind.set("abstract_class_declaration", "class");
+    ruleIdByNodeKind.set("interface_declaration", "type");
+    ruleIdByNodeKind.set("type_alias_declaration", "type");
+    ruleIdByNodeKind.set("enum_declaration", "type");
   }
-  return docs.join("\n---\n");
+
+  return {
+    inlineRules: docs.join("\n---\n"),
+    napiRules: Object.freeze(napiRules),
+    combinedNapiRule: Object.freeze({ rule: { any: allSubrules } }),
+    ruleIdByNodeKind,
+  };
 }
 
 export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
@@ -90,28 +220,28 @@ export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
     astGrepLang: "TypeScript",
     extensions: Object.freeze([".ts", ".mts", ".cts"]),
     aliases: Object.freeze(["ts", "typescript"]),
-    inlineRules: buildJsTsRules("TypeScript", true),
+    ...buildJsTsRuleBundle("TypeScript", true),
   }),
   Object.freeze({
     id: "tsx",
     astGrepLang: "Tsx",
     extensions: Object.freeze([".tsx"]),
     aliases: Object.freeze(["tsx"]),
-    inlineRules: buildJsTsRules("Tsx", true),
+    ...buildJsTsRuleBundle("Tsx", true),
   }),
   Object.freeze({
     id: "js",
     astGrepLang: "JavaScript",
     extensions: Object.freeze([".js", ".jsx", ".mjs", ".cjs"]),
     aliases: Object.freeze(["js", "jsx", "javascript"]),
-    inlineRules: buildJsTsRules("JavaScript", false),
+    ...buildJsTsRuleBundle("JavaScript", false),
   }),
   Object.freeze({
     id: "py",
     astGrepLang: "Python",
     extensions: Object.freeze([".py", ".pyi"]),
     aliases: Object.freeze(["py", "python"]),
-    inlineRules: buildRules("Python", [
+    ...buildRuleBundle("Python", [
       ["class", ["class_definition"]],
       ["fn", ["function_definition"]],
     ]),
@@ -121,7 +251,7 @@ export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
     astGrepLang: "Rust",
     extensions: Object.freeze([".rs"]),
     aliases: Object.freeze(["rs", "rust"]),
-    inlineRules: buildRules("Rust", [
+    ...buildRuleBundle("Rust", [
       ["type", ["struct_item", "enum_item", "trait_item", "type_item"]],
       ["class", ["impl_item", "mod_item"]],
       ["fn", ["function_item"]],
@@ -132,7 +262,7 @@ export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
     astGrepLang: "Go",
     extensions: Object.freeze([".go"]),
     aliases: Object.freeze(["go", "golang"]),
-    inlineRules: buildRules("Go", [
+    ...buildRuleBundle("Go", [
       ["type", ["type_spec"]],
       ["fn", ["function_declaration"]],
       ["method", ["method_declaration"]],
@@ -143,7 +273,7 @@ export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
     astGrepLang: "C",
     extensions: Object.freeze([".c", ".h"]),
     aliases: Object.freeze(["c"]),
-    inlineRules: buildRules("C", [
+    ...buildRuleBundle("C", [
       ["type", ["struct_specifier", "enum_specifier", "type_definition"]],
       ["fn", ["function_definition"]],
     ]),
@@ -153,7 +283,7 @@ export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
     astGrepLang: "Cpp",
     extensions: Object.freeze([".cc", ".cpp", ".cxx", ".hpp", ".hh"]),
     aliases: Object.freeze(["cpp", "cxx", "c++"]),
-    inlineRules: buildRules("Cpp", [
+    ...buildRuleBundle("Cpp", [
       ["class", ["class_specifier", "struct_specifier"]],
       ["type", ["enum_specifier", "alias_declaration"]],
       ["fn", ["function_definition"]],
@@ -164,7 +294,7 @@ export const LANG_SPECS: readonly LangSpec[] = Object.freeze([
     astGrepLang: "Java",
     extensions: Object.freeze([".java"]),
     aliases: Object.freeze(["java"]),
-    inlineRules: buildRules("Java", [
+    ...buildRuleBundle("Java", [
       ["class", ["class_declaration", "interface_declaration", "enum_declaration"]],
       ["method", ["method_declaration", "constructor_declaration"]],
     ]),

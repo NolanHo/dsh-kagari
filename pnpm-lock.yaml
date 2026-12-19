@@ -441,6 +441,27 @@ importers:
 
   packages/tools/code-structure:
     dependencies:
+      '@ast-grep/lang-c':
+        specifier: ^0.0.7
+        version: 0.0.7
+      '@ast-grep/lang-cpp':
+        specifier: ^0.0.7
+        version: 0.0.7
+      '@ast-grep/lang-go':
+        specifier: ^0.0.7
+        version: 0.0.7
+      '@ast-grep/lang-java':
+        specifier: ^0.0.8
+        version: 0.0.8
+      '@ast-grep/lang-python':
+        specifier: ^0.0.7
+        version: 0.0.7
+      '@ast-grep/lang-rust':
+        specifier: ^0.0.8
+        version: 0.0.8
+      '@ast-grep/napi':
+        specifier: ^0.51.4
+        version: 0.51.4
       dsh-shell-policy:
         specifier: workspace:*
         version: link:../shell-policy
@@ -669,6 +690,119 @@ packages:
   '@asamuzakjp/dom-selector@10.0.7':
     resolution: {integrity: sha512-fWUO6pa4z2WBAWbcHsfWIT7SVqjzxi/kqd0M92naZNEcgKO7RQ57IuMTesH5+3bnhO+b41nT6qGYTB8Di4JRUw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
+
+  '@ast-grep/lang-c@0.0.7':
+    resolution: {integrity: sha512-1+AOL8xCLug6dBFtrX1OF6LYNqDDud48kEkNChpuVsPMCIbEjZPAi9ErkmUas+5EkQsav9ZvjhsLyW8+SwSJmQ==}
+    peerDependencies:
+      tree-sitter-cli: 0.26.7
+    peerDependenciesMeta:
+      tree-sitter-cli:
+        optional: true
+
+  '@ast-grep/lang-cpp@0.0.7':
+    resolution: {integrity: sha512-aAH0VA+nP7vDo7/2JF2QjHGGjHFiFa/rqtvq/NdH+dkEBBGFITOKB9Ycd5GCQkVgn4B5Pr/H3vmJ37qhGg+x0Q==}
+    peerDependencies:
+      tree-sitter-cli: 0.26.7
+    peerDependenciesMeta:
+      tree-sitter-cli:
+        optional: true
+
+  '@ast-grep/lang-go@0.0.7':
+    resolution: {integrity: sha512-kBSyO8yDSbgUUW3jXhJkoOibqfMIDd0vOwJfnqXVFWMzvl8/zOFVNxdVj3oYfYullq9UR+JHBxX7O81VWwpY2w==}
+    peerDependencies:
+      tree-sitter-cli: 0.26.7
+    peerDependenciesMeta:
+      tree-sitter-cli:
+        optional: true
+
+  '@ast-grep/lang-java@0.0.8':
+    resolution: {integrity: sha512-KpAsT3EjlkDKdGBB2JVEONQsM9SnuMvQpq9KRdgTRAbUh7zkU3etfdDgFiuKaw692dDlvtGft7492uUxyfJufA==}
+    peerDependencies:
+      tree-sitter-cli: 0.26.7
+    peerDependenciesMeta:
+      tree-sitter-cli:
+        optional: true
+
+  '@ast-grep/lang-python@0.0.7':
+    resolution: {integrity: sha512-GtD5tvK/tUvN1bFZUqZxvgoqMSg06zmxq1srBY8aCX0KATJgPaIiJwqhy6EuZo3z6DQPBXmzxBBhkjagpsL1MA==}
+    peerDependencies:
+      tree-sitter-cli: 0.26.7
+    peerDependenciesMeta:
+      tree-sitter-cli:
+        optional: true
+
+  '@ast-grep/lang-rust@0.0.8':
+    resolution: {integrity: sha512-jtTUUjW7Vpyx10eGwtAbgYsfmoS3DIVsAlL7XTX2tUjMBQh9XC0udH727SZsUQ029uRRbsfpbrxMt/ghSkjtjA==}
+    peerDependencies:
+      tree-sitter-cli: 0.26.7
+    peerDependenciesMeta:
+      tree-sitter-cli:
+        optional: true
+
+  '@ast-grep/napi-darwin-arm64@0.51.4':
+    resolution: {integrity: sha512-Zz3z0CLONPsbciTtAsmZaKl6EKQbnOX5f0qoJCwDoXNf0BsdMOKkctukJtmCB3lZZ2eE3ALDo6styqNhwedxhw==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@ast-grep/napi-darwin-x64@0.51.4':
+    resolution: {integrity: sha512-39spQn8Dnx4yJpVb2ttVixB1OJzz7Dq0jUDZOzF1ufSddCZg4Elk7hqtrrneGET/PmF8vI1EKJ2pKQPSJipbDg==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@ast-grep/napi-linux-arm64-gnu@0.51.4':
+    resolution: {integrity: sha512-qVZLvtXO6QFfqDW3YL+Ng/a0wEvK4x6MQ5PjX3LS53Rz9FUb0sx4MdkxjY7paZUAtY6igb6uEk8xe5d+2GpM5A==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@ast-grep/napi-linux-arm64-musl@0.51.4':
+    resolution: {integrity: sha512-LNsi+XnFDPL+cEtSJs2pSQ6/YWDu9xmf/FgnXIQBhhPSoCGKN4mRd+XHe1gGaO4mWZIToCG6E+o5bVevkhbOOA==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@ast-grep/napi-linux-x64-gnu@0.51.4':
+    resolution: {integrity: sha512-pJc1q7ZBZnvY4NWqrxI+1lsVl5B2l8UbYngw+z/wUQT60cgeCOrS3groCykAVCWkrVLTQQcs78wT2VTZaQ3tog==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@ast-grep/napi-linux-x64-musl@0.51.4':
+    resolution: {integrity: sha512-BMg5UbUOzGD3JNiRbnxaCuZMmRYiIPjH6Rhk9tlQjCGqTKTJ/EXVoHUh1ppmDnjAIdzEsiT19iAmJC7jrVCbVA==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@ast-grep/napi-win32-arm64-msvc@0.51.4':
+    resolution: {integrity: sha512-/cfxtUe7Kt59J2pLslfuwA2Gn1K8hhbdTysZVcwfKSpnt5ERut7apby8n17w3XiG7iF5o/Jy5uWvNhi1eCFLpA==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@ast-grep/napi-win32-ia32-msvc@0.51.4':
+    resolution: {integrity: sha512-rlyjY+ITiFG93RpUSFf0yE2DWHmH4Sivu8nQSYxh8THd6+KAstTWo/Y+OsXxU6iVbuNkKi1ZntNa3s4xgR6uxA==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [ia32]
+    os: [win32]
+
+  '@ast-grep/napi-win32-x64-msvc@0.51.4':
+    resolution: {integrity: sha512-bhefejpJL9NIHNn94qTVNMVk2gDLyMDh6Rc2Ferxh/bdWkx0C6MIzNOrZ1DQotAfPh8U/BmWwnNqWqJYDQvuCQ==}
+    engines: {node: '>= 20.0.0'}
+    cpu: [x64]
+    os: [win32]
+
+  '@ast-grep/napi@0.51.4':
+    resolution: {integrity: sha512-iB9e0z0bQXIwU5yy6yBXNvWzIpY90uOE3pCGW5/gs2ycIWBevofG+dXrIAxqmzVyQ0HJr1zBcaR5/EHmA+25dA==}
+    engines: {node: '>= 20.0.0'}
+
+  '@ast-grep/setup-lang@0.0.7':
+    resolution: {integrity: sha512-rl+SjaIl94zdF/QSVeOCtYfFjpfNn4XO0pv92WyJNNc6S3Mi1qS4JTUuvJ266rXKjzjMmdcpzDfkTQgXgNjHqg==}
 
   '@babel/runtime@7.29.17':
     resolution: {integrity: sha512-CvlZdpED5dsu21yK0DfpXksJWt1zeW09lY49hp7P9cA5Qedx/QkwEs1PfluSJjijH9i94oT9LmtgGWlPY8ISzw==}
@@ -4200,6 +4334,71 @@ snapshots:
       css-tree: 3.2.1
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.3
+
+  '@ast-grep/lang-c@0.0.7':
+    dependencies:
+      '@ast-grep/setup-lang': 0.0.7
+
+  '@ast-grep/lang-cpp@0.0.7':
+    dependencies:
+      '@ast-grep/setup-lang': 0.0.7
+
+  '@ast-grep/lang-go@0.0.7':
+    dependencies:
+      '@ast-grep/setup-lang': 0.0.7
+
+  '@ast-grep/lang-java@0.0.8':
+    dependencies:
+      '@ast-grep/setup-lang': 0.0.7
+
+  '@ast-grep/lang-python@0.0.7':
+    dependencies:
+      '@ast-grep/setup-lang': 0.0.7
+
+  '@ast-grep/lang-rust@0.0.8':
+    dependencies:
+      '@ast-grep/setup-lang': 0.0.7
+
+  '@ast-grep/napi-darwin-arm64@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-darwin-x64@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-linux-arm64-gnu@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-linux-arm64-musl@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-linux-x64-gnu@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-linux-x64-musl@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-win32-arm64-msvc@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-win32-ia32-msvc@0.51.4':
+    optional: true
+
+  '@ast-grep/napi-win32-x64-msvc@0.51.4':
+    optional: true
+
+  '@ast-grep/napi@0.51.4':
+    optionalDependencies:
+      '@ast-grep/napi-darwin-arm64': 0.51.4
+      '@ast-grep/napi-darwin-x64': 0.51.4
+      '@ast-grep/napi-linux-arm64-gnu': 0.51.4
+      '@ast-grep/napi-linux-arm64-musl': 0.51.4
+      '@ast-grep/napi-linux-x64-gnu': 0.51.4
+      '@ast-grep/napi-linux-x64-musl': 0.51.4
+      '@ast-grep/napi-win32-arm64-msvc': 0.51.4
+      '@ast-grep/napi-win32-ia32-msvc': 0.51.4
+      '@ast-grep/napi-win32-x64-msvc': 0.51.4
+
+  '@ast-grep/setup-lang@0.0.7': {}
 
   '@babel/runtime@7.29.17': {}
 

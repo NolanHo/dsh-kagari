@@ -482,4 +482,287 @@ describe("dsh-code-structure", () => {
       expect(res.additionalContexts).toBeUndefined();
     }
   });
+
+  it("runs outline, Repo Map, and search in-process via @ast-grep/napi across all 9 languages", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kagari-cs-napi-all9-"));
+    const prevBackend = process.env.DSH_CODE_STRUCTURE_BACKEND;
+    delete process.env.DSH_CODE_STRUCTURE_BACKEND;
+    try {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      const fixtures: readonly {
+        readonly file: string;
+        readonly content: string;
+        readonly expectOutline: RegExp;
+        readonly searchKind: string;
+        readonly searchPattern: string;
+        readonly expectPatternHit: RegExp;
+      }[] = [
+        {
+          file: "src/app.ts",
+          content: [
+            "",
+            "// 中文注释前导空行测试",
+            "export interface Config { readonly port: number }",
+            "export function startServer(cfg: Config): number { return cfg.port; }",
+            "",
+          ].join("\n"),
+          expectOutline: /export function startServer\(cfg: Config\): number/,
+          searchKind: "function_declaration",
+          searchPattern: "return cfg.port",
+          expectPatternHit: /src\/app\.ts:4/,
+        },
+        {
+          file: "src/Widget.tsx",
+          content: [
+            "export const Widget = ({ title }: { title: string }) => {",
+            "  const inner = () => title;",
+            "  return <div>{inner()}</div>;",
+            "};",
+            "",
+          ].join("\n"),
+          expectOutline: /export const Widget = \(\{ title \}: \{ title: string \}\) =>/,
+          searchKind: "arrow_function",
+          searchPattern: "<div>{inner()}</div>",
+          expectPatternHit: /src\/Widget\.tsx:3/,
+        },
+        {
+          file: "src/util.js",
+          content: [
+            "export class Counter {",
+            "  inc(n) { return n + 1; }",
+            "}",
+            "export function sum(a, b) { return a + b; }",
+            "",
+          ].join("\n"),
+          expectOutline: /export function sum\(a, b\)/,
+          searchKind: "method_definition",
+          searchPattern: "return a + b",
+          expectPatternHit: /src\/util\.js:4/,
+        },
+        {
+          file: "src/worker.py",
+          content: [
+            "",
+            "# leading comment",
+            "class Worker:",
+            "    def run(self, task: str) -> str:",
+            "        return task.upper()",
+            "",
+            "def launch(name: str) -> Worker:",
+            "    return Worker()",
+            "",
+          ].join("\n"),
+          expectOutline: /def launch\(name: str\) -> Worker/,
+          searchKind: "function_definition",
+          searchPattern: "Worker()",
+          expectPatternHit: /src\/worker\.py:8/,
+        },
+        {
+          file: "src/engine.rs",
+          content: [
+            "pub struct Engine { pub id: u64 }",
+            "impl Engine {",
+            "    pub fn tick(&self, dt: u64) -> u64 { self.id + dt }",
+            "}",
+            "",
+          ].join("\n"),
+          expectOutline: /pub fn tick\(&self, dt: u64\) -> u64/,
+          searchKind: "function_item",
+          searchPattern: "self.id + dt",
+          expectPatternHit: /src\/engine\.rs:3/,
+        },
+        {
+          file: "src/server.go",
+          content: [
+            "package server",
+            "type Server struct { Port int }",
+            "func (s Server) Listen() int { return s.Port }",
+            "func NewServer(p int) Server { return Server{Port: p} }",
+            "",
+          ].join("\n"),
+          expectOutline: /type Server struct/,
+          searchKind: "method_declaration",
+          searchPattern: "return s.Port",
+          expectPatternHit: /src\/server\.go:3/,
+        },
+        {
+          file: "src/math.c",
+          content: [
+            "struct Vec2 { int x; int y; };",
+            "int dot2(int ax, int ay, int bx, int by) {",
+            "  return ax * bx + ay * by;",
+            "}",
+            "",
+          ].join("\n"),
+          expectOutline: /int dot2\(int ax, int ay, int bx, int by\)/,
+          searchKind: "function_definition",
+          searchPattern: "ax * bx + ay * by",
+          expectPatternHit: /src\/math\.c:3/,
+        },
+        {
+          file: "src/box.cpp",
+          content: [
+            "class Box {",
+            "public:",
+            "  int volume() const { return 42; }",
+            "};",
+            "int makeBox() { return 1; }",
+            "",
+          ].join("\n"),
+          expectOutline: /class Box/,
+          searchKind: "class_specifier",
+          searchPattern: "return 42;",
+          expectPatternHit: /src\/box\.cpp:3/,
+        },
+        {
+          file: "src/Main.java",
+          content: [
+            "public class Main {",
+            "  public static int compute(int x) {",
+            "    return x * 2;",
+            "  }",
+            "}",
+            "",
+          ].join("\n"),
+          expectOutline: /public static int compute\(int x\)/,
+          searchKind: "method_declaration",
+          searchPattern: "return x * 2;",
+          expectPatternHit: /src\/Main\.java:3/,
+        },
+      ];
+
+      for (const fx of fixtures) {
+        writeFileSync(join(dir, fx.file), fx.content);
+      }
+
+      const tool = makeTool(dir);
+      const exec = { agent: { id: "napi-all9" } };
+
+      // 1. Single-file outline + node_kind search + pattern search for every language
+      for (const fx of fixtures) {
+        const outlined = await tool.execute({ action: "outline", path: fx.file, depth: 3 }, exec);
+        expect(outlined.count, `outline count for ${fx.file}`).toBeGreaterThan(0);
+        expect(outlined.text, `outline text for ${fx.file}`).toMatch(fx.expectOutline);
+
+        const kindRes = await tool.execute(
+          { action: "search", path: fx.file, node_kind: fx.searchKind },
+          exec,
+        );
+        expect(kindRes.count, `node_kind search for ${fx.file}`).toBeGreaterThan(0);
+
+        const patRes = await tool.execute(
+          { action: "search", path: fx.file, pattern: fx.searchPattern },
+          exec,
+        );
+        expect(patRes.count, `pattern search for ${fx.file}`).toBeGreaterThan(0);
+        expect(patRes.text, `pattern location for ${fx.file}`).toMatch(fx.expectPatternHit);
+      }
+
+      // 2. Directory Repo Map spans all 9 languages in-process
+      const repoMap = await tool.execute(
+        { action: "outline", path: "src", depth: 2, max_lines: 300 },
+        exec,
+      );
+      expect(repoMap.count).toBe(fixtures.length);
+      for (const fx of fixtures) {
+        expect(repoMap.text).toContain(fx.file);
+      }
+
+      // 3. Directory search works for dynamic languages (Python & Rust)
+      const dirPySearch = await tool.execute(
+        { action: "search", path: "src", language: "py", pattern: "Worker()" },
+        exec,
+      );
+      expect(dirPySearch.count).toBe(1);
+      expect(dirPySearch.text).toMatch(/src\/worker\.py:8/);
+
+      const dirRsSearch = await tool.execute(
+        { action: "search", path: "src", language: "rs", node_kind: "function_item" },
+        exec,
+      );
+      expect(dirRsSearch.count).toBe(1);
+      expect(dirRsSearch.text).toMatch(/src\/engine\.rs:3/);
+
+      // 4. Invalid node_kind surfaces an explicit error instead of silently returning 0
+      await expect(
+        tool.execute(
+          { action: "search", path: "src/app.ts", node_kind: "definitely_invalid_kind_xyz" },
+          exec,
+        ),
+      ).rejects.toThrow(/ast-grep failed/i);
+    } finally {
+      if (prevBackend === undefined) delete process.env.DSH_CODE_STRUCTURE_BACKEND;
+      else process.env.DSH_CODE_STRUCTURE_BACKEND = prevBackend;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!AST_GREP_PRESENT)(
+    "supports DSH_CODE_STRUCTURE_BACKEND=cli opt-out with identical outline & search counts",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "kagari-cs-parity-"));
+      const prevBackend = process.env.DSH_CODE_STRUCTURE_BACKEND;
+      try {
+        mkdirSync(join(dir, "src"), { recursive: true });
+        writeFileSync(
+          join(dir, "src", "mod.ts"),
+          [
+            "",
+            "// leading blank line + comment",
+            "export interface Entry { readonly id: string }",
+            "export class Registry {",
+            "  add(entry: Entry): number { return entry.id.length; }",
+            "}",
+            "export const createRegistry = (): Registry => new Registry();",
+            "",
+          ].join("\n"),
+        );
+        writeFileSync(
+          join(dir, "src", "calc.py"),
+          [
+            "class Calc:",
+            "    def add(self, a: int, b: int) -> int:",
+            "        return a + b",
+            "",
+          ].join("\n"),
+        );
+
+        const tool = makeTool(dir);
+        const exec = { agent: { id: "parity" } };
+
+        delete process.env.DSH_CODE_STRUCTURE_BACKEND;
+        const napiFile = await tool.execute(
+          { action: "outline", path: "src/mod.ts", depth: 3 },
+          exec,
+        );
+        const napiMap = await tool.execute({ action: "outline", path: "src", depth: 2 }, exec);
+        const napiSearch = await tool.execute(
+          { action: "search", path: "src", language: "ts", pattern: "new Registry()" },
+          exec,
+        );
+
+        process.env.DSH_CODE_STRUCTURE_BACKEND = "cli";
+        const cliFile = await tool.execute(
+          { action: "outline", path: "src/mod.ts", depth: 3 },
+          exec,
+        );
+        const cliMap = await tool.execute({ action: "outline", path: "src", depth: 2 }, exec);
+        const cliSearch = await tool.execute(
+          { action: "search", path: "src", language: "ts", pattern: "new Registry()" },
+          exec,
+        );
+
+        expect(napiFile.text).toBe(cliFile.text);
+        expect(napiFile.count).toBe(cliFile.count);
+        expect(napiMap.text).toBe(cliMap.text);
+        expect(napiMap.count).toBe(cliMap.count);
+        expect(napiSearch.text).toBe(cliSearch.text);
+        expect(napiSearch.count).toBe(cliSearch.count);
+      } finally {
+        if (prevBackend === undefined) delete process.env.DSH_CODE_STRUCTURE_BACKEND;
+        else process.env.DSH_CODE_STRUCTURE_BACKEND = prevBackend;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

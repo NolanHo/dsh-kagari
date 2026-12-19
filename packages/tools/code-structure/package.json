@@ -41,6 +41,13 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@ast-grep/lang-c": "^0.0.7",
+    "@ast-grep/lang-cpp": "^0.0.7",
+    "@ast-grep/lang-go": "^0.0.7",
+    "@ast-grep/lang-java": "^0.0.8",
+    "@ast-grep/lang-python": "^0.0.7",
+    "@ast-grep/lang-rust": "^0.0.8",
+    "@ast-grep/napi": "^0.51.4",
     "dsh-shell-policy": "workspace:*"
   },
   "devDependencies": {
