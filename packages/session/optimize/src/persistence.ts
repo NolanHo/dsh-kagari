@@ -40,7 +40,7 @@ import {
   persistIndex,
   persistIndexDelta,
   persistSingleRow,
-  scanCorpus,
+  scanCorpusAsync,
   stateFor,
   statsFor,
   type ArtifactIdentity,
@@ -145,6 +145,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const state = stateFor(this.indexKey);
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
+    state.lastWalk = undefined;
     if (id.length === 0) return handle;
 
     let pendingSnapshot: Row | undefined;
@@ -163,6 +164,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         const current = stateFor(this.indexKey);
         current.catalogCheckedAt = undefined;
         current.listCheckedAt = undefined;
+        current.lastWalk = undefined;
       }
     };
     return new Proxy(handle, {
@@ -220,6 +222,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       const state = stateFor(this.indexKey);
       state.catalogCheckedAt = undefined;
       state.listCheckedAt = undefined;
+      state.lastWalk = undefined;
     }
   }
 
@@ -274,6 +277,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const snapshot = await (await this.innerReady).stat(id, options);
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
+    state.lastWalk = undefined;
     if (snapshot === undefined) {
       this.pendingCreates.delete(id);
       if (state.rows?.has(id) || state.identities?.has(id)) {
@@ -323,7 +327,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         ? undefined
         : (this.mergePending(rows, includeSubagents) as unknown as SessionPersistenceSnapshot[]);
     }
-    const walked = scanCorpus(settings.corpusRoot, signal);
+    const walked = await this.walkCorpusCoalesced(settings.corpusRoot, state, signal);
     for (const id of this.pendingCreates.keys()) {
       if (walked.has(id)) this.pendingCreates.delete(id);
     }
@@ -339,6 +343,24 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     return rows === undefined
       ? undefined
       : (this.mergePending(rows, includeSubagents) as unknown as SessionPersistenceSnapshot[]);
+  }
+
+  /**
+   * Reuse a very recent walk (<= 1.5s) so a `listCatalog()` fallthrough into `list()`
+   * never walks the 10k-session corpus twice back-to-back.
+   */
+  private async walkCorpusCoalesced(
+    corpusRoot: string,
+    state: ReturnType<typeof stateFor>,
+    signal?: AbortSignal,
+  ): Promise<Map<string, ArtifactIdentity>> {
+    const cached = state.lastWalk;
+    if (cached !== undefined && cached.root === corpusRoot && Date.now() - cached.at < 1_500) {
+      return cached.result;
+    }
+    const result = await scanCorpusAsync(corpusRoot, signal);
+    state.lastWalk = { at: Date.now(), root: corpusRoot, result };
+    return result;
   }
 
   /**
@@ -367,7 +389,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
           ...(state.rows ?? new Map<string, Row>()).values(),
         ]) as unknown as SessionPersistenceSnapshot[];
       }
-      const walked = scanCorpus(settings.corpusRoot, signal);
+      const walked = await this.walkCorpusCoalesced(settings.corpusRoot, state, signal);
       for (const id of this.pendingCreates.keys()) {
         if (walked.has(id)) this.pendingCreates.delete(id);
       }

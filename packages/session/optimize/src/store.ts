@@ -9,6 +9,7 @@
 import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { nativeScanCorpus } from "./native.ts";
 
 /** One stored Session's cached list entry. */
 export interface Row {
@@ -73,6 +74,8 @@ interface IndexState {
   catalogCheckedAt?: number;
   /** Last completed corpus walk for the full listing. */
   listCheckedAt?: number;
+  /** Short-lived coalesced corpus walk shared between `listCatalog()` fallthrough and `list()`. */
+  lastWalk?: { at: number; root: string; result: Map<string, ArtifactIdentity> };
 }
 
 const STATES = new Map<string, IndexState>();
@@ -124,6 +127,7 @@ export function disposeState(key: string): void {
   state.identities = undefined;
   state.catalogCheckedAt = undefined;
   state.listCheckedAt = undefined;
+  state.lastWalk = undefined;
   STATES.delete(key);
 }
 
@@ -195,6 +199,30 @@ export function scanCorpus(root: string, signal?: AbortSignal): Map<string, Arti
     }
   }
   return identities;
+}
+
+/**
+ * Walk the corpus asynchronously using the Rust N-API parallel thread pool when
+ * available (zero Node.js event-loop blocking), falling back to {@link scanCorpus}.
+ * @param root - the JSONL backend's session root.
+ * @param signal - optional cancellation checked before and after the walk.
+ * @returns session id to artifact identity, for one artifact per Session.
+ */
+export async function scanCorpusAsync(
+  root: string,
+  signal?: AbortSignal,
+): Promise<Map<string, ArtifactIdentity>> {
+  signal?.throwIfAborted?.();
+  const nativeEntries = await nativeScanCorpus(root);
+  signal?.throwIfAborted?.();
+  if (nativeEntries !== undefined) {
+    const identities = new Map<string, ArtifactIdentity>();
+    for (const entry of nativeEntries) {
+      identities.set(entry.id, { size: entry.size, mtime: entry.mtime });
+    }
+    return identities;
+  }
+  return scanCorpus(root, signal);
 }
 
 function openIndex(indexPath: string, state: IndexState): DatabaseSync {
@@ -310,6 +338,7 @@ export function persistIndex(
     }
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
+    state.lastWalk = undefined;
     if (state.rows === rows || state.identities === identities) {
       state.rows = undefined;
       state.identities = undefined;
@@ -377,6 +406,7 @@ export function persistIndexDelta(
     }
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
+    state.lastWalk = undefined;
     if (state.rows === rows || state.identities === identities) {
       state.rows = undefined;
       state.identities = undefined;
@@ -441,6 +471,7 @@ export function persistSingleRow(
     }
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
+    state.lastWalk = undefined;
     return false;
   }
 }

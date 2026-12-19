@@ -12,6 +12,7 @@ import {
   createZstdFrameDecoder,
   scanZstdFrames,
 } from "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts";
+import { nativeScanZstdFrameSpans } from "./native.ts";
 
 /** One addressable event frame. */
 export interface FrameRow {
@@ -403,13 +404,6 @@ export class FrameIndex {
     if (this.state.refs <= 0) return undefined;
 
     if (appended.length < 4 || appended.readUInt32LE(0) !== ZSTD_MAGIC) return undefined;
-    let scan;
-    try {
-      scan = scanZstdFrames(appended);
-    } catch {
-      return undefined;
-    }
-    if (scan.tornStart !== undefined || scan.frames.length === 0) return undefined;
 
     const existing =
       getCachedSpans(this.state, cacheKey, meta.size, meta.mtime) ??
@@ -418,35 +412,51 @@ export class FrameIndex {
     if (lastExisting === undefined || lastExisting.end !== meta.size) return undefined;
 
     const added: FrameRow[] = [];
-    let expected = meta.last_seq + 1;
-    const decoder = createZstdFrameDecoder();
-    try {
-      let frameIndex = 0;
-      let sliceStart = performance.now();
-      for (const plain of decoder.decode(appended, scan.frames)) {
-        const frame = scan.frames[frameIndex];
-        frameIndex += 1;
-        if (frame === undefined) return undefined;
-        const seqBounds = parseFrameSeqBounds(plain);
-        if (seqBounds === undefined || seqBounds.first !== expected) return undefined;
-        expected = seqBounds.last + 1;
-        added.push({
-          start: meta.size + frame.start,
-          end: meta.size + frame.end,
-          firstSeq: seqBounds.first,
-          lastSeq: seqBounds.last,
-        });
-        if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
-          await yieldMacrotask();
-          signal?.throwIfAborted();
-          if (this.state.refs <= 0) return undefined;
-          sliceStart = performance.now();
-        }
+    const nativeExt = await nativeScanZstdFrameSpans(appended, meta.size, false, meta.last_seq + 1);
+    signal?.throwIfAborted();
+    if (this.state.refs <= 0) return undefined;
+    if (nativeExt.used) {
+      if (nativeExt.rows === undefined || nativeExt.rows.length === 0) return undefined;
+      for (const row of nativeExt.rows) added.push(row);
+    } else {
+      let scan;
+      try {
+        scan = scanZstdFrames(appended);
+      } catch {
+        return undefined;
       }
-    } catch {
-      return undefined;
-    } finally {
-      decoder.close();
+      if (scan.tornStart !== undefined || scan.frames.length === 0) return undefined;
+
+      let expected = meta.last_seq + 1;
+      const decoder = createZstdFrameDecoder();
+      try {
+        let frameIndex = 0;
+        let sliceStart = performance.now();
+        for (const plain of decoder.decode(appended, scan.frames)) {
+          const frame = scan.frames[frameIndex];
+          frameIndex += 1;
+          if (frame === undefined) return undefined;
+          const seqBounds = parseFrameSeqBounds(plain);
+          if (seqBounds === undefined || seqBounds.first !== expected) return undefined;
+          expected = seqBounds.last + 1;
+          added.push({
+            start: meta.size + frame.start,
+            end: meta.size + frame.end,
+            firstSeq: seqBounds.first,
+            lastSeq: seqBounds.last,
+          });
+          if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+            await yieldMacrotask();
+            signal?.throwIfAborted();
+            if (this.state.refs <= 0) return undefined;
+            sliceStart = performance.now();
+          }
+        }
+      } catch {
+        return undefined;
+      } finally {
+        decoder.close();
+      }
     }
     const newest = added.at(-1);
     if (newest === undefined || this.state.refs <= 0 || this.state.db !== db) return undefined;
@@ -498,37 +508,44 @@ export class FrameIndex {
     if (this.state.inflight.has(key)) return;
     this.state.inflight.add(key);
     try {
-      const scan = scanZstdFrames(bytes);
-      if (scan.tornStart !== undefined || scan.frames.length <= 1) return;
-      const eventFrames = scan.frames.slice(1);
-      const rows: FrameRow[] = [];
-      let expected: number | undefined;
-      const decoder = createZstdFrameDecoder();
-      try {
-        let frameIndex = 0;
-        let sliceStart = performance.now();
-        for (const plain of decoder.decode(bytes, eventFrames)) {
-          const frame = eventFrames[frameIndex];
-          frameIndex += 1;
-          if (frame === undefined) return;
-          const seqBounds = parseFrameSeqBounds(plain);
-          if (seqBounds === undefined) return;
-          if (expected !== undefined && seqBounds.first !== expected) return;
-          expected = seqBounds.last + 1;
-          rows.push({
-            start: frame.start,
-            end: frame.end,
-            firstSeq: seqBounds.first,
-            lastSeq: seqBounds.last,
-          });
-          if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
-            await yieldMacrotask();
-            if (this.disposed || this.state.refs <= 0) return;
-            sliceStart = performance.now();
+      let rows: FrameRow[] = [];
+      const nativeBuilt = await nativeScanZstdFrameSpans(bytes, 0, true, undefined);
+      if (this.disposed || this.state.refs <= 0) return;
+      if (nativeBuilt.used) {
+        if (nativeBuilt.rows === undefined || nativeBuilt.rows.length === 0) return;
+        rows = nativeBuilt.rows;
+      } else {
+        const scan = scanZstdFrames(bytes);
+        if (scan.tornStart !== undefined || scan.frames.length <= 1) return;
+        const eventFrames = scan.frames.slice(1);
+        let expected: number | undefined;
+        const decoder = createZstdFrameDecoder();
+        try {
+          let frameIndex = 0;
+          let sliceStart = performance.now();
+          for (const plain of decoder.decode(bytes, eventFrames)) {
+            const frame = eventFrames[frameIndex];
+            frameIndex += 1;
+            if (frame === undefined) return;
+            const seqBounds = parseFrameSeqBounds(plain);
+            if (seqBounds === undefined) return;
+            if (expected !== undefined && seqBounds.first !== expected) return;
+            expected = seqBounds.last + 1;
+            rows.push({
+              start: frame.start,
+              end: frame.end,
+              firstSeq: seqBounds.first,
+              lastSeq: seqBounds.last,
+            });
+            if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+              await yieldMacrotask();
+              if (this.disposed || this.state.refs <= 0) return;
+              sliceStart = performance.now();
+            }
           }
+        } finally {
+          decoder.close();
         }
-      } finally {
-        decoder.close();
       }
       const first = rows[0];
       const last = rows.at(-1);

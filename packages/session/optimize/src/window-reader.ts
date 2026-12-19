@@ -11,6 +11,7 @@ import {
   type ZstdFrameRange,
 } from "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts";
 import type { FrameIndex, FrameRow } from "./frames.ts";
+import { nativeDecodeZstdFrames } from "./native.ts";
 import {
   ReversePageTracker,
   findSpanIndexForSeq,
@@ -173,9 +174,13 @@ export async function readIndexedFrames(
       }
 
       let satisfied = false;
-      const decoder = createZstdFrameDecoder();
-      try {
-        for (const plain of decoder.decode(buf, reversedRanges)) {
+      const nativeDecoded =
+        reversedRanges.length >= 4
+          ? await nativeDecodeZstdFrames(buf, reversedRanges).catch(() => undefined)
+          : undefined;
+      if (nativeDecoded !== undefined) {
+        signal.throwIfAborted();
+        for (const plain of nativeDecoded) {
           const events = parseFrame(plain);
           if (events === undefined || events.length === 0) return undefined;
           reversedBatches.push(events);
@@ -207,8 +212,44 @@ export async function readIndexedFrames(
             sliceStart = performance.now();
           }
         }
-      } finally {
-        decoder.close();
+      } else {
+        const decoder = createZstdFrameDecoder();
+        try {
+          for (const plain of decoder.decode(buf, reversedRanges)) {
+            const events = parseFrame(plain);
+            if (events === undefined || events.length === 0) return undefined;
+            reversedBatches.push(events);
+            eventCount += events.length;
+            decodedBytes += plain.length;
+            const first = events[0];
+            if (first === undefined) return undefined;
+            oldestSeq = Math.min(oldestSeq, first.seq);
+            if (!seenTailBoundary && tailBoundary(events) !== undefined) {
+              seenTailBoundary = true;
+            }
+            tracker?.observeFrame(events);
+            if (eventCount > limits.maxWindowEvents || decodedBytes > limits.maxWindowBytes) {
+              limits.report("window exceeds decode bound", sessionId, undefined);
+              return undefined;
+            }
+            if (
+              seenTailBoundary &&
+              (tracker === undefined
+                ? floor !== undefined && oldestSeq <= floor
+                : tracker.isSatisfied(oldestSeq) && (floor === undefined || oldestSeq <= floor))
+            ) {
+              satisfied = true;
+              break;
+            }
+            if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+              await yieldMacrotask();
+              signal.throwIfAborted();
+              sliceStart = performance.now();
+            }
+          }
+        } finally {
+          decoder.close();
+        }
       }
       if (satisfied) break;
       cursorIndex = batchStartIndex - 1;
