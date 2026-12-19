@@ -1,12 +1,11 @@
-//! Durable execution history. Only the executor opens a writable store; the
-//! hub reads summaries and fetches captured output only through detail lookups.
+//! Durable execution history (`sup_runs` index) for the controller and startup
+//! reconciliation.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Value};
 
 /// Default row cap applied to `sup_list` so unbounded history cannot blow frame caps or memory.
 pub const DEFAULT_SUP_LIST_LIMIT: usize = 500;
@@ -69,18 +68,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open without migrations or reconciliation. The hub never writes history.
-    pub fn open_read_only(path: &Path) -> rusqlite::Result<Self> {
-        let connection = Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        connection.busy_timeout(BUSY_TIMEOUT)?;
-        Ok(Self {
-            connection: Mutex::new(connection),
-        })
-    }
-
     /// Open for the executor, preserving all existing rows and their states.
     /// Adoption, not database startup, decides whether a running row is lost.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -433,74 +420,6 @@ impl Store {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
-
-    /// Newest supervisor-plane summaries, without captured output.
-    ///
-    /// Field names match the dashboard's supervisor summaries. `cmd` is
-    /// converted to `argv` (a JSON array when
-    /// present, otherwise the command text as the sole element).
-    pub fn sup_recent(&self, limit: usize) -> Result<Vec<Value>, String> {
-        let connection = self.connection.lock().map_err(|error| error.to_string())?;
-        if !has_sup_table(&connection)? {
-            return Ok(Vec::new());
-        }
-        let mut statement = connection
-            .prepare(
-                "SELECT id, cmd, cwd, host, carrier, state, exit_code, signal,
-                        started_at, finished_at, timed_out
-                 FROM sup_runs ORDER BY started_at DESC, id DESC LIMIT ?1",
-            )
-            .map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map(params![limit as i64], |row| {
-                let cmd: String = row.get(1)?;
-                let argv = sup_argv(&cmd);
-                sup_summary(row, argv)
-            })
-            .map_err(|error| error.to_string())?;
-        let mut summaries = Vec::new();
-        for row in rows {
-            summaries.push(row.map_err(|error| error.to_string())?);
-        }
-        Ok(summaries)
-    }
-
-    /// Primary-key detail lookup for one supervisor-plane row, with output.
-    pub fn sup_detail(&self, id: &str) -> Result<Option<Value>, String> {
-        let connection = self.connection.lock().map_err(|error| error.to_string())?;
-        if !has_sup_table(&connection)? {
-            return Ok(None);
-        }
-        let mut statement = connection
-            .prepare(
-                "SELECT id, cmd, cwd, host, carrier, state, exit_code, signal,
-                        started_at, finished_at, timed_out, stdout, stderr
-                 FROM sup_runs WHERE id = ?1",
-            )
-            .map_err(|error| error.to_string())?;
-        let mut rows = statement
-            .query(params![id])
-            .map_err(|error| error.to_string())?;
-        let Some(row) = rows.next().map_err(|error| error.to_string())? else {
-            return Ok(None);
-        };
-        let cmd: String = row.get(1).map_err(|error| error.to_string())?;
-        let mut detail = sup_summary(row, sup_argv(&cmd)).map_err(|error| error.to_string())?;
-        detail["stdout"] = Value::String(row.get(11).map_err(|error| error.to_string())?);
-        detail["stderr"] = Value::String(row.get(12).map_err(|error| error.to_string())?);
-        Ok(Some(detail))
-    }
-
-    /// Number of supervisor-plane rows; `0` when the table does not exist.
-    pub fn sup_count(&self) -> Result<i64, String> {
-        let connection = self.connection.lock().map_err(|error| error.to_string())?;
-        if !has_sup_table(&connection)? {
-            return Ok(0);
-        }
-        connection
-            .query_row("SELECT COUNT(*) FROM sup_runs", [], |row| row.get(0))
-            .map_err(|error| error.to_string())
-    }
 }
 
 /// Column names of `sup_runs`, for guards that add a column to an old history.
@@ -586,42 +505,6 @@ fn sup_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SupRunRow> {
         job_ref: row.get(21)?,
         pty: row.get(22)?,
     })
-}
-
-/// Interpret `cmd` as a JSON argv array when it is one, and as command text
-/// otherwise. `sup` stores a script body, while an explicit argv list is the
-/// more precise summary when the caller had one.
-fn sup_argv(cmd: &str) -> Vec<String> {
-    if cmd.trim_start().starts_with('[') {
-        if let Ok(argv) = serde_json::from_str::<Vec<String>>(cmd) {
-            if !argv.is_empty() {
-                return argv;
-            }
-        }
-    }
-    vec![cmd.to_string()]
-}
-
-/// Shared summary layout for supervisor rows; the detail query selects output
-/// as columns 11 and 12 after this prefix.
-fn sup_summary(row: &rusqlite::Row<'_>, argv: Vec<String>) -> rusqlite::Result<Value> {
-    let started_at: i64 = row.get(8)?;
-    let finished_at: Option<i64> = row.get(9)?;
-    Ok(json!({
-        "id": row.get::<_, String>(0)?,
-        "command": argv.first().cloned(),
-        "argv": argv,
-        "cwd": row.get::<_, Option<String>>(2)?,
-        "host": row.get::<_, String>(3)?,
-        "carrier": row.get::<_, String>(4)?,
-        "state": row.get::<_, String>(5)?,
-        "exitCode": row.get::<_, Option<i64>>(6)?,
-        "signal": row.get::<_, Option<String>>(7)?,
-        "startedAtMs": started_at,
-        "finishedAtMs": finished_at,
-        "durationMs": finished_at.map(|end| end.saturating_sub(started_at).max(0)),
-        "timedOut": row.get::<_, bool>(10)?,
-    }))
 }
 
 /// Run a blocking SQLite operation on Tokio's blocking thread pool so async
@@ -881,12 +764,12 @@ mod tests {
             })
             .unwrap();
         assert!(store.sup_running().unwrap().is_empty());
-        let detail = store.sup_detail("run-1").unwrap().unwrap();
-        assert_eq!(detail["state"], "exited");
-        assert_eq!(detail["exitCode"], 0);
-        assert_eq!(detail["stdout"], "out\n");
-        assert_eq!(detail["stderr"], "err\n");
-        assert_eq!(detail["finishedAtMs"], 2_000);
+        let detail = store.sup_get("run-1").unwrap().unwrap();
+        assert_eq!(detail.state, "exited");
+        assert_eq!(detail.exit_code, Some(0));
+        assert_eq!(detail.stdout, "out\n");
+        assert_eq!(detail.stderr, "err\n");
+        assert_eq!(detail.finished_at, Some(2_000));
 
         // A late save and a repeated settlement must not undo the terminal row.
         row.state = "running".to_string();
@@ -904,12 +787,12 @@ mod tests {
                 finished_at: 3_000,
             })
             .unwrap();
-        let detail = store.sup_detail("run-1").unwrap().unwrap();
-        assert_eq!(detail["state"], "exited");
-        assert_eq!(detail["exitCode"], 0);
-        assert_eq!(detail["timedOut"], false);
-        assert_eq!(detail["stdout"], "out\n");
-        assert_eq!(detail["finishedAtMs"], 2_000);
+        let detail = store.sup_get("run-1").unwrap().unwrap();
+        assert_eq!(detail.state, "exited");
+        assert_eq!(detail.exit_code, Some(0));
+        assert!(!detail.timed_out);
+        assert_eq!(detail.stdout, "out\n");
+        assert_eq!(detail.finished_at, Some(2_000));
 
         assert!(
             store
@@ -929,61 +812,13 @@ mod tests {
     }
 
     #[test]
-    fn sup_summaries_omit_output_and_detail_restores_it() {
-        let path = DatabasePath::new();
-        let store = Store::open(&path.0).unwrap();
-        let mut older = sup_row("older");
-        older.started_at = 1_000;
-        store.save_sup_run(older).unwrap();
-
-        let mut newer = sup_row("newer");
-        newer.started_at = 2_000;
-        newer.cmd = "cd /tmp && echo hi".to_string();
-        store.save_sup_run(newer).unwrap();
-        store
-            .sup_finish(SupFinishUpdate {
-                id: "newer",
-                state: "killed",
-                exit_code: None,
-                signal: Some("term"),
-                timed_out: false,
-                stdout: "partial\n",
-                stderr: "warn\n",
-                finished_at: 2_500,
-            })
-            .unwrap();
-
-        let summaries = store.sup_recent(10).unwrap();
-        assert_eq!(summaries.len(), 2);
-        assert_eq!(summaries[0]["id"], "newer");
-        assert_eq!(summaries[0]["command"], "cd /tmp && echo hi");
-        assert_eq!(summaries[0]["argv"][0], "cd /tmp && echo hi");
-        assert_eq!(summaries[0]["host"], "local");
-        assert_eq!(summaries[0]["carrier"], "sup");
-        assert_eq!(summaries[0]["state"], "killed");
-        assert_eq!(summaries[0]["signal"], "term");
-        assert_eq!(summaries[0]["durationMs"], 500);
-        assert_eq!(summaries[0]["timedOut"], false);
-        assert!(summaries[0].get("stdout").is_none());
-        assert!(summaries[0].get("stderr").is_none());
-        assert_eq!(summaries[1]["id"], "older");
-        assert_eq!(summaries[1]["argv"], json!(["bash", "-c", "echo hi"]));
-
-        let detail = store.sup_detail("newer").unwrap().unwrap();
-        assert_eq!(detail["stdout"], "partial\n");
-        assert_eq!(detail["stderr"], "warn\n");
-        assert_eq!(detail["cwd"], "/tmp");
-        assert!(store.sup_detail("missing").unwrap().is_none());
-    }
-
-    #[test]
-    fn sup_offsets_and_count_are_observable() {
+    fn sup_offsets_are_observable() {
         let path = DatabasePath::new();
         let store = Store::open(&path.0).unwrap();
         store.save_sup_run(sup_row("offsets")).unwrap();
-        assert_eq!(store.sup_count().unwrap(), 1);
         store.update_sup_offsets("offsets", 42, 7).unwrap();
         let rows = store.sup_running().unwrap();
+        assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].out_offset, 42);
         assert_eq!(rows[0].err_offset, 7);
         // An unknown id is a no-op, not an error: a late drain may race a prune.
@@ -1023,11 +858,8 @@ mod tests {
         assert_eq!(full.stdout, "large-stdout-blob");
         assert_eq!(full.stderr, "large-stderr-blob");
 
-        // Read-only open works alongside writable store with busy_timeout configured.
-        let ro = Store::open_read_only(&path.0).unwrap();
-        assert_eq!(ro.sup_count().unwrap(), 5);
         let has_index: i64 = {
-            let conn = ro.connection.lock().unwrap();
+            let conn = store.connection.lock().unwrap();
             conn.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'sup_runs_owner_state'",
                 [],

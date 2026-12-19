@@ -1,20 +1,19 @@
 # DSH-shellout
 
-Out-of-process shell execution for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). A controller service owns the socket, history, and optional dashboard; a tiny per-command supervisor owns each command's process group and exit facts. The host plugin registers only the named-host `shell` tool; `ctx.shell` belongs to the harness's native `bash` executor.
+Out-of-process shell execution for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). The host plugin embeds the Rust execution controller in-process via N-API by default (with an optional standalone Unix-socket daemon fallback), while a tiny per-command supervisor (`dsh-runner-sup`) owns each command's process group and exit facts so running commands survive host restarts. The host plugin registers only the named-host `shell` tool; `ctx.shell` belongs to the harness's native `bash` executor.
 
 ```
 dsh-web (host plugin)
   bash (native ctx.shell)          shell(host=...)
-                                   │ supStart / supRead / supKill
+                                   │ in-process N-API (or optional unix socket)
                                    ▼
-                       dsh-shellout-runner (controller)
-                         unix socket · history.sqlite
-                         optional dashboard :3979
-                              │
-                              └───────────────┐
-                                              ▼
-                                  sup start/list/read/kill/remove
-                                  jobs/<name>/{env,cmd,stdout,...}
+                       dsh-shellout-runner (controller core)
+                         history.sqlite · supStart / supRead / supKill
+                                   │
+                                   └───────────────┐
+                                                   ▼
+                                       dsh-runner-sup start/list/read/kill/remove
+                                       jobs/<name>/{env,cmd,stdout,...}
 ```
 
 ## Why
@@ -32,12 +31,13 @@ The harness owns every process it spawns. `bash` is the host-native foreground e
 
 `supRead` is a pull API: one stream, absolute byte offsets, base64 payloads, and an explicit `settled` flag. Offsets are idempotent, so a reconnecting reader asks for the last offset it consumed. `supRun` is implemented as `supStart` followed by the same read loop; it applies `render.rs` to the collected bytes. `supRead` returns the raw base64 slices, which the host decodes for its job display.
 
-The host uses a control connection for `supStart`/`supList`/`supClaim`/`supWrite`/`supResize`, a
-separate data connection for `supRead`, and a third connection for `supKill`. The controller
-dispatches requests from one connection concurrently and serializes only frame writes, so a read
-waiting for output cannot delay a control request. Control calls carry a local deadline (2s for
-list/claim/write/kill, 30s for start) and a missing data connection is never replaced by the
-control connection. See [execution-plane.md](docs/execution-plane.md#control-and-data-planes).
+In default `"auto"` mode, the host plugin loads `native/dsh_shellout_native.node` and dispatches
+`sup*` requests concurrently on the embedded Rust Tokio runtime with zero socket framing,
+heartbeats, or reconnect loops. When `"socket"` mode is selected (or an explicit `socketPath` is
+configured, or `DSH_SHELLOUT_DISABLE_NATIVE=1` is set), the host uses separate control, data, and
+kill connections to `dsh-shellout-runner` over a Unix socket. Control calls carry a local deadline
+(2s for list/claim/write/resize/kill, 30s for start). See
+[execution-plane.md](docs/execution-plane.md#control-and-data-planes).
 
 Remote invocations reuse an OpenSSH control master for 60 idle seconds unless the host supplies
 its own `ControlMaster`; this removes a fresh SSH handshake from every `sup` read.
@@ -50,7 +50,7 @@ The `shell` tool sends no environment for a remote host unless the host entry co
 
 ## Enable it
 
-1. Start the controller under a process manager: use [examples/dsh-runner.supervisor.conf](examples/dsh-runner.supervisor.conf). It runs one `dsh-shellout-runner` with `--socket`, `--history`, `--state`, `--cwd`, and optionally `--listen 127.0.0.1:3979`; there is no separate hub program. `stopasgroup=false` and `killasgroup=false` are required because the controller starts detached supervisors.
+1. Build `runner-rs` (`dsh-runner-sup`) and `native` (`dsh_shellout_native.node`) for in-process N-API mode (the default). If you prefer an external Unix-socket daemon (`mode: "socket"` or explicit `socketPath`), run `dsh-shellout-runner` under a process manager using [examples/dsh-runner.supervisor.conf](examples/dsh-runner.supervisor.conf) with `stopasgroup=false` and `killasgroup=false`.
 2. Keep `bash` on the harness-native executor in the host profile, and point the host profile at the controller for the `shell` tool: [examples/host-profile.cordis.patch.yml](examples/host-profile.cordis.patch.yml). The shellout plugin no longer registers `ctx.shell`.
 3. Restart the host once.
 
@@ -61,7 +61,7 @@ The legacy cordis runner profile is retired: a cordis runner profile is no longe
 ```sh
 bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
 bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
-bash packages/shellout/scripts/accept-l3.sh --host mint-dev-2700x-worker-3 --tmux
+bash packages/shellout/scripts/accept-l3.sh --host mint-dev-6 --tmux
 ```
 
 L1 runs 202 checks against the supervisor binary with no service, DSH, network, or ssh. L2 runs the real controller with `stub-ssh.sh`, covering format negotiation, environment, streaming, idempotent offsets, base64 bytes, kill, and a control request completing while a read is waiting. L3 uses a real ssh target for short, long, cancel, environment, streaming, tmux, and restart scenarios; it refuses to touch a production path.
@@ -77,11 +77,12 @@ The script refuses a dynamically linked artifact. The release `dsh-runner-sup` i
 
 ## Layout
 
-| Package     | Role                                                    |
-| ----------- | ------------------------------------------------------- |
-| `protocol`  | Wire types, framing, version negotiation                |
-| `host`      | Host plugin: named-host `shell` tool, controller client |
-| `runner-rs` | Rust controller and per-command supervisor              |
+| Package     | Role                                                       |
+| ----------- | ---------------------------------------------------------- |
+| `protocol`  | Wire types, framing, version negotiation                   |
+| `host`      | Host plugin: named-host `shell` tool, native/socket client |
+| `native`    | Rust N-API addon embedding the controller in-process       |
+| `runner-rs` | Rust controller core, standalone socket daemon, and `sup`  |
 
 `docs/execution-plane.md` owns the controller flags, exact state paths, five supervisor verbs, tmux carrier, failure phases, and restart rules. `host/README.md` owns the `shell` schema and forwarding.
 

@@ -182,6 +182,78 @@ async fn write_reply_or_error<W: tokio::io::AsyncWrite + Unpin>(
     }
 }
 
+/// Structured wire error returned by in-process dispatch.
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+pub struct WireError {
+    /// Wire error code (`protocol`, `version`, `sup`, `store`, `internal`).
+    pub code: String,
+    /// Actionable single-line error message.
+    pub message: String,
+    /// Optional failure phase (`install`, `start`, `read`, `kill`, `transport`, `env`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Optional missing interpreter or command name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
+}
+
+/// Dispatch one RPC method in-process, reusing the exact wire handlers.
+///
+/// # Errors
+///
+/// Returns [`WireError`] whenever the underlying handler produces an `err` reply.
+pub async fn dispatch_in_process(
+    method: &str,
+    payload: Value,
+    config: &Config,
+) -> Result<Value, WireError> {
+    let envelope = Envelope {
+        id: 1,
+        kind: "req".to_string(),
+        method: method.to_string(),
+        payload,
+    };
+    let mut boot_id = Some("in-process".to_string());
+    let mut max_frame_bytes = config.max_frame_bytes;
+    let reply_frame = dispatch(envelope, config, &mut boot_id, &mut max_frame_bytes).await;
+    match reply_frame.get("kind").and_then(Value::as_str) {
+        Some("res") => Ok(reply_frame.get("payload").cloned().unwrap_or(Value::Null)),
+        Some("err") => {
+            let err_payload = reply_frame.get("payload");
+            let code = err_payload
+                .and_then(|p| p.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("internal")
+                .to_string();
+            let message = err_payload
+                .and_then(|p| p.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_string();
+            let phase = err_payload
+                .and_then(|p| p.get("phase"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let missing = err_payload
+                .and_then(|p| p.get("missing"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            Err(WireError {
+                code,
+                message,
+                phase,
+                missing,
+            })
+        }
+        other => Err(WireError {
+            code: "internal".to_string(),
+            message: format!("unexpected dispatch reply kind: {other:?}"),
+            phase: None,
+            missing: None,
+        }),
+    }
+}
+
 async fn dispatch(
     envelope: Envelope,
     config: &Config,
@@ -945,9 +1017,8 @@ fn handle_hello(
 
 /// Model-facing projection of one supervisor-plane row.
 ///
-/// The field names match the hub's history summaries so a host that already
-/// renders those cards needs no new case; `owner` and `jobRef` are the
-/// caller's own opaque strings, echoed back for the adoption pass.
+/// `owner` and `jobRef` are the caller's own opaque strings, echoed back for
+/// the adoption pass.
 fn sup_run_json(row: &crate::store::SupRunRow) -> Value {
     json!({
         "id": row.id,

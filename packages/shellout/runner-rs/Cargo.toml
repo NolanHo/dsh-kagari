@@ -6,6 +6,10 @@ description = "Execution plane for DSH-shellout: spawns, supervises and captures
 license = "Apache-2.0"
 repository = "https://github.com/NolanHo/dsh-kagari"
 
+[lib]
+name = "dsh_shellout_runner"
+path = "src/lib.rs"
+
 [[bin]]
 name = "dsh-shellout-runner"
 path = "src/main.rs"

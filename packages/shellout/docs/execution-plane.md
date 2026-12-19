@@ -1,6 +1,6 @@
 # Execution plane
 
-The execution plane has a controller service and a per-command supervisor. `dsh-shellout-runner` is the controller: it serves the unix socket, owns the supervisor index, and can serve the dashboard in the same process. `dsh-runner-sup` is the supervisor: one small process per command, with no daemon state and no long-lived connection. The host plugin registers only the named-host `shell` tool. `ctx.shell` and `bash` belong to the harness's native `dsh-bash-local` executor and do not use this plane.
+The execution plane has a controller engine (`dsh-shellout-runner`, embedded in-process via N-API by default or run standalone over a Unix socket) and a per-command supervisor (`dsh-runner-sup`): one small process per command, with no daemon state and no long-lived connection. The host plugin registers only the named-host `shell` tool. `ctx.shell` and `bash` belong to the harness's native `dsh-bash-local` executor and do not use this plane.
 
 The ASCII sketch below is the source of truth for the execution plane topology.
 
@@ -10,13 +10,11 @@ The ASCII sketch below is the source of truth for the execution plane topology.
           │ native ctx.shell, bash       │ shell(host=...)
           │ (dsh-bash-local)             │ supRun / supStart / supRead / supKill
           └──────────────────────────────┴───────────────┐
-                                                         │ unix socket
+                                                         │ in-process N-API (or unix socket)
                                                          ▼
-                                   dsh-shellout-runner (controller)
-                                     wire server
+                                   dsh-shellout-runner (controller core)
                                      supStart / supRead / supRun / supKill
                                      history.sqlite (sup_runs), rendering
-                                     optional dashboard with --listen
                                                          │
                                         ┌────────────────┴────────────────┐
                                         │ Local or remote over ssh        │ tmux carrier
@@ -27,13 +25,14 @@ The ASCII sketch below is the source of truth for the execution plane topology.
 
 ## Roles
 
-| Process               | Lifetime            | Owns                                                                        | Interface                                    |
-| --------------------- | ------------------- | --------------------------------------------------------------------------- | -------------------------------------------- |
-| `dsh-shellout-runner` | service lifetime    | socket, `sup_runs` index, installation cache, rendering, optional dashboard | unix socket, optional HTTP loopback listener |
-| `dsh-runner-sup`      | one command         | one process group, one job directory, one deadline                          | five positional verbs on stdin/stdout/stderr |
-| `dsh-web` host plugin | host lifetime       | `shell` tool, host bindings, cancellation connection                        | controller socket                            |
-| `dsh-bash-local`      | host executor       | native foreground `bash`, local background jobs                             | `ctx.shell`                                  |
-| tmux carrier          | one command/session | pane output and wrapper exit facts                                          | ssh or local shell plus tmux                 |
+| Component             | Lifetime            | Owns                                                             | Interface                                    |
+| --------------------- | ------------------- | ---------------------------------------------------------------- | -------------------------------------------- |
+| `dsh-shellout-native` | host lifetime       | in-process Tokio controller, `sup_runs` index, install cache     | Node N-API async `request()` / `close()`     |
+| `dsh-shellout-runner` | service lifetime    | optional standalone unix socket, `sup_runs` index, install cache | unix socket (fallback when `mode: "socket"`) |
+| `dsh-runner-sup`      | one command         | one process group, one job directory, one deadline               | five positional verbs on stdin/stdout/stderr |
+| `dsh-web` host plugin | host lifetime       | `shell` tool, host bindings, native or socket controller client  | N-API addon or controller socket             |
+| `dsh-bash-local`      | host executor       | native foreground `bash`, local background jobs                  | `ctx.shell`                                  |
+| tmux carrier          | one command/session | pane output and wrapper exit facts                               | ssh or local shell plus tmux                 |
 
 The per-command supervisor is the carrier for the `shell` tool. `tmux: true` selects the tmux carrier explicitly. There is no tier setting, no remote transport selection, and no silent fallback from `sup` to a shell wrapper. A failed `shell` call reports a structured phase and a copyable `ssh <host> '<command>'` alternative; it never runs the command locally.
 
@@ -63,19 +62,16 @@ fresh TCP/SSH handshake per read.
 
 `dsh-shellout-runner` keeps its one process per state directory rule: it takes `flock(LOCK_EX|LOCK_NB)` on `<state>/.lock` before binding the socket, and a second controller on the same state root refuses to start. It also claims `<socket>.lock` with the same non-blocking flock, so a controller with a different state root cannot unlink and replace a live socket path.
 
-| Flag                 | Environment            | Default                              | Meaning                                                |
-| -------------------- | ---------------------- | ------------------------------------ | ------------------------------------------------------ |
-| `--socket`           | `DSH_SHELLOUT_SOCKET`  | `<DSH_HOME>/shellout/control.sock`   | controller unix socket                                 |
-| `--state`            | `DSH_SHELLOUT_STATE`   | `<DSH_HOME>/shellout/state`          | local root and service lock                            |
-| `--history`          | `DSH_SHELLOUT_HISTORY` | `<DSH_HOME>/shellout/history.sqlite` | sqlite history and `sup_runs` index                    |
-| `--cwd`              | —                      | process working directory            | descriptor default reported to the host                |
-| `--listen`           | `DSH_SHELLOUT_LISTEN`  | `127.0.0.1:3001`                     | dashboard address; starts only when explicitly present |
-| `--max-frame-bytes`  | —                      | `8388608`                            | largest accepted wire frame                            |
-| `--timeout-ms`       | —                      | `120000`                             | descriptor default timeout                             |
-| `--max-timeout-ms`   | —                      | `600000`                             | upper bound applied to a requested deadline            |
-| `--max-output-bytes` | —                      | `64000`                              | per-stream capture budget                              |
-
-`--dashboard` and `DSH_SHELLOUT_DASHBOARD` are rejected: the controller has no implicit HTTP listener. Start the dashboard in the controller with `--listen`; a standalone read-only dashboard is `--mode hub --listen <address>`.
+| Flag                 | Environment            | Default                              | Meaning                                     |
+| -------------------- | ---------------------- | ------------------------------------ | ------------------------------------------- |
+| `--socket`           | `DSH_SHELLOUT_SOCKET`  | `<DSH_HOME>/shellout/control.sock`   | controller unix socket                      |
+| `--state`            | `DSH_SHELLOUT_STATE`   | `<DSH_HOME>/shellout/state`          | local root and service lock                 |
+| `--history`          | `DSH_SHELLOUT_HISTORY` | `<DSH_HOME>/shellout/history.sqlite` | sqlite history and `sup_runs` index         |
+| `--cwd`              | —                      | process working directory            | descriptor default reported to the host     |
+| `--max-frame-bytes`  | —                      | `8388608`                            | largest accepted wire frame                 |
+| `--timeout-ms`       | —                      | `120000`                             | descriptor default timeout                  |
+| `--max-timeout-ms`   | —                      | `600000`                             | upper bound applied to a requested deadline |
+| `--max-output-bytes` | —                      | `64000`                              | per-stream capture budget                   |
 
 Absent `DSH_HOME`, paths resolve under `$HOME/.dsh`. The local `sup` root is the parent of `--state`, so the default local artifact is `<DSH_HOME>/shellout/bin/sup`. The remote root defaults to `$HOME/.dsh-shellout` and can be overridden per host with `hosts.<alias>.root`.
 
@@ -135,7 +131,7 @@ The frame format is unchanged: `[u32 big-endian length][UTF-8 JSON envelope]`. T
 | `supStart` | validate, ensure/install, start one run; returns its id                  |
 | `supRead`  | one stream from an absolute byte offset; base64 data and `settled` facts |
 | `supRun`   | start then drain both streams; blocks until terminal                     |
-| `supList`  | supervisor-plane rows for reconciliation/dashboard                       |
+| `supList`  | supervisor-plane rows for reconciliation and adoption                    |
 | `supClaim` | bind an existing run to a job/session                                    |
 | `supKill`  | terminate a live run                                                     |
 | `drain`    | acknowledged no-op; no local executions remain                           |
@@ -170,21 +166,19 @@ At startup the controller reads non-terminal `sup_runs` rows, groups them by ser
 
 A controller restart, an ssh disconnect, or a host plugin restart does not stop a command that `sup start` already launched. The `supRun` call that was waiting for it can still fail with `phase: transport`; the durable job directory remains on the target and can be read there with `sup read` or by the next startup reconciliation.
 
-## Dashboard
-
-The dashboard reads only `sup_runs`; local `ctx.shell` commands belong to the host and are not indexed here. It serves `/api/stats`, `/api/executions`, and `/api/execution?id=...`; output is loaded only by the detail endpoint. There is no `observe`, live-execution merge, or remote-settlement feed.
-
 ## Deployment
 
-The controller may be restarted without touching running commands, but a process-manager stop must signal the controller process only. With supervisord, set `stopasgroup=false`, `killasgroup=false`; with systemd, use `KillMode=process`. A cgroup or process-group kill reaches every detached supervisor and command the service started. Do not run the controller as PID 1 in a container: PID 1 inherits orphaned children, so a signalled init takes the supervisors with it.
+In default in-process N-API mode, no separate controller daemon is needed; `dsh-runner-sup` detaches each command into its own session so commands survive `dsh-web` restarts.
 
-The unix socket path must stay below the platform's `SUN_LEN` limit, about 104 bytes on Linux; an over-long state path is refused with both the length and the limit in the error. The dashboard binds loopback only unless an operator changes `--listen`.
+When running the optional standalone Unix-socket controller, the service may be restarted without touching running commands, but a process-manager stop must signal the controller process only. With supervisord, set `stopasgroup=false`, `killasgroup=false`; with systemd, use `KillMode=process`. A cgroup or process-group kill reaches every detached supervisor and command the service started. Do not run the controller as PID 1 in a container: PID 1 inherits orphaned children, so a signalled init takes the supervisors with it.
 
-The supervisor program below starts one controller with both faces on the same process and no separate hub program. See `examples/dsh-runner.supervisor.conf` for the file.
+The unix socket path must stay below the platform's `SUN_LEN` limit, about 104 bytes on Linux; an over-long state path is refused with both the length and the limit in the error.
+
+See `examples/dsh-runner.supervisor.conf` for the standalone socket unit:
 
 ```ini
 [program:dsh-runner]
-command=/opt/dsh-shellout/dsh-shellout-runner --socket /srv/dsh/shellout/control.sock --history /srv/dsh/shellout/history.sqlite --state /srv/dsh/shellout/state --cwd /srv/dsh/app --listen 127.0.0.1:3979
+command=/opt/dsh-shellout/dsh-shellout-runner --socket /srv/dsh/shellout/control.sock --history /srv/dsh/shellout/history.sqlite --state /srv/dsh/shellout/state --cwd /srv/dsh/app
 directory=/srv/dsh/app
 autostart=true
 autorestart=true
@@ -204,7 +198,7 @@ stdout_logfile=/var/log/dsh-runner.log
 ```sh
 bash packages/shellout/scripts/accept-l1.sh --sup packages/shellout/runner-rs/target/debug/dsh-runner-sup
 bash packages/shellout/scripts/accept-l2.sh --svc packages/shellout/runner-rs/target/debug/dsh-shellout-runner
-bash packages/shellout/scripts/accept-l3.sh --host mint-dev-2700x-worker-3 --tmux
+bash packages/shellout/scripts/accept-l3.sh --host mint-dev-6 --tmux
 ```
 
-L1 passes 202 checks against the supervisor binary alone. L2 passes against the real controller with `stub-ssh.sh`, including format negotiation, environment, streaming, idempotent offsets, base64 bytes, and kill. L3 passed short, long, cancel, environment, streaming, and restart scenarios against `mint-dev-2700x-worker-3` on 2026-11-21. The native `dsh-bash-local` A17 smoke (`printf native-ok`) returned stdout `native-ok` and exit 0; the L3 script itself drives the supervisor plane. L3 needs a real ssh target and refuses to use a production path.
+L1 passes 202 checks against the supervisor binary alone. L2 passes against the real controller with `stub-ssh.sh`, including format negotiation, environment, streaming, idempotent offsets, base64 bytes, and kill. L3 passed short, long, cancel, environment, streaming, and restart scenarios against `mint-dev-2700x-worker-3` (alias retired 2026-12) on 2026-11-21. The native `dsh-bash-local` A17 smoke (`printf native-ok`) returned stdout `native-ok` and exit 0; the L3 script itself drives the supervisor plane. L3 needs a real ssh target and refuses to use a production path.

@@ -4,7 +4,7 @@
 //! the job directory is the durable truth. At startup each non-terminal row is
 //! checked against one `sup list` per host. A missing job or a dead process is
 //! recorded as `lost`; a settled job recovers its terminal facts and output; a
-//! live job stays `running` so the dashboard can see it. There is deliberately
+//! live job stays `running` so callers can adopt or read it. There is deliberately
 //! no periodic reconciler.
 
 use std::collections::HashMap;

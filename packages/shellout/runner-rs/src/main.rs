@@ -1,16 +1,9 @@
-//! DSH execution plane: the controller, its supervisor index, and a read-only hub.
-mod dashboard;
-mod hub;
-mod lock;
-mod protocol;
-mod reconcile;
-mod render;
-mod server;
-mod store;
-mod supclient;
+//! Standalone Unix-socket controller binary for DSH-shellout.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use dsh_shellout_runner::{lock, protocol, reconcile, server, store, supclient};
 
 fn arg_value(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -25,12 +18,6 @@ fn arg_value(name: &str) -> Option<String> {
     None
 }
 
-fn arg_present(name: &str) -> bool {
-    std::env::args()
-        .skip(1)
-        .any(|arg| arg == name || arg.starts_with(&format!("{name}=")))
-}
-
 fn arg_number(name: &str, default: u64) -> u64 {
     arg_value(name)
         .and_then(|value| value.parse().ok())
@@ -41,8 +28,8 @@ struct Paths {
     state: PathBuf,
     history: PathBuf,
     socket: String,
-    listen: String,
 }
+
 impl Paths {
     fn resolve() -> Self {
         let home = std::env::var_os("DSH_HOME")
@@ -62,43 +49,20 @@ impl Paths {
         let socket = arg_value("--socket")
             .or_else(|| std::env::var("DSH_SHELLOUT_SOCKET").ok())
             .unwrap_or_else(|| base.join("control.sock").display().to_string());
-        let listen = arg_value("--listen")
-            .or_else(|| std::env::var("DSH_SHELLOUT_LISTEN").ok())
-            .unwrap_or_else(|| "127.0.0.1:3001".into());
         Self {
             state,
             history,
             socket,
-            listen,
         }
     }
 }
 
 fn main() -> std::io::Result<()> {
-    // The executor serves no HTTP face; a deployment still asking for one must
-    // not start without a dashboard.
-    if arg_present("--dashboard") || std::env::var_os("DSH_SHELLOUT_DASHBOARD").is_some() {
-        return Err(std::io::Error::other(
-            "--dashboard is removed: the executor has no HTTP listener; start the hub with --mode hub --listen <address>",
-        ));
-    }
     let paths = Paths::resolve();
-    let mode = arg_value("--mode").unwrap_or_else(|| "executor".into());
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
         .block_on(async move {
-            if mode == "hub" {
-                let store = hub::open_store(&paths.history);
-                let hub = Arc::new(hub::Hub::new(store));
-                return tokio::select! {
-                    result = hub::serve(paths.listen, hub) => result,
-                    result = shutdown_signal() => result,
-                };
-            }
-            if mode != "executor" {
-                return Err(std::io::Error::other(format!("unknown mode {mode}")));
-            }
             // One executor owns a state directory and one owns a socket path.
             // Take both claims before the socket is unlinked, so a refused start
             // leaves the live process intact. Two state dirs cannot steal one
@@ -167,30 +131,8 @@ fn main() -> std::io::Result<()> {
                 env!("CARGO_PKG_VERSION"),
                 paths.socket
             );
-            // The dashboard is opt-in for this process so unit-test services
-            // do not contend for a port; a deployment starts it with --listen.
-            // Open a dedicated read-only SQLite connection so dashboard HTTP
-            // reads do not contend on the executor's Mutex<Connection>, falling
-            // back to the shared store only if the history file is not yet openable.
-            let dashboard = (arg_present("--listen")
-                || std::env::var_os("DSH_SHELLOUT_LISTEN").is_some())
-            .then(|| {
-                let dashboard_store = store::Store::open_read_only(&paths.history)
-                    .map(Arc::new)
-                    .ok()
-                    .or_else(|| store.clone());
-                let hub = Arc::new(hub::Hub::new(dashboard_store));
-                (paths.listen.clone(), hub)
-            });
-            let dashboard_future = async move {
-                match dashboard {
-                    Some((listen, hub)) => hub::serve(listen, hub).await,
-                    None => std::future::pending().await,
-                }
-            };
             tokio::select! {
                 result = server::serve(config) => result,
-                result = dashboard_future => result,
                 result = shutdown_signal() => result,
             }
         })

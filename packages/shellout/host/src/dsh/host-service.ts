@@ -31,7 +31,7 @@ import type {
 } from "dsh-shellout-protocol";
 import type { SupHost } from "dsh-shellout-protocol";
 
-import type { ShelloutClient, ShelloutRequestOptions } from "../core/client.js";
+import type { ShelloutRequestOptions, ShelloutRpcClient } from "../core/client.js";
 import { resolveHost, sshWordsFor, splitTarget, type HostEntry, type Hosts } from "./hosts.js";
 import { aliasesFromSshConfig } from "./ssh-aliases.js";
 import type { ResolvedShelloutConfig } from "./provider.js";
@@ -211,9 +211,9 @@ function hostPayload(entry: HostEntry): SupHost {
 export class ShelloutHosts {
   private sshAliases: readonly string[];
   private closed = false;
-  private supClient: ShelloutClient | undefined;
-  private watchClient: ShelloutClient | undefined;
-  private killClient: ShelloutClient | undefined;
+  private supClient: ShelloutRpcClient | undefined;
+  private watchClient: ShelloutRpcClient | undefined;
+  private killClient: ShelloutRpcClient | undefined;
   private readonly counters = {
     controlRequests: 0,
     controlTimeouts: 0,
@@ -268,9 +268,9 @@ export class ShelloutHosts {
    * @param watchClient - data-plane connection used only for reads.
    */
   setServiceClient(
-    client: ShelloutClient,
-    killClient?: ShelloutClient,
-    watchClient?: ShelloutClient,
+    client: ShelloutRpcClient,
+    killClient?: ShelloutRpcClient,
+    watchClient?: ShelloutRpcClient,
   ): void {
     this.supClient = client;
     this.killClient = killClient;
@@ -620,9 +620,11 @@ export class ShelloutHosts {
 
   close(): void {
     this.closed = true;
-    this.supClient?.close();
-    this.killClient?.close();
-    this.watchClient?.close();
+    const unique = new Set<ShelloutRpcClient>();
+    if (this.supClient !== undefined) unique.add(this.supClient);
+    if (this.killClient !== undefined) unique.add(this.killClient);
+    if (this.watchClient !== undefined) unique.add(this.watchClient);
+    for (const client of unique) client.close();
     this.supClient = undefined;
     this.killClient = undefined;
     this.watchClient = undefined;

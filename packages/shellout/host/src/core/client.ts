@@ -120,8 +120,24 @@ export interface ShelloutRequestOptions {
   readonly deadlineMs?: number;
 }
 
+/** Common RPC client interface shared by socket and in-process native clients. */
+export interface ShelloutRpcClient {
+  /** True while the client is ready to accept requests. */
+  readonly connected: boolean;
+  /**
+   * Send one request.
+   * @param method - protocol method name.
+   * @param payload - method payload.
+   * @param options - optional local deadline.
+   * @returns the reply payload.
+   */
+  request<T>(method: string, payload: unknown, options?: ShelloutRequestOptions): Promise<T>;
+  /** Release underlying resources and reject subsequent requests. */
+  close(): void;
+}
+
 /** A connected runner client. */
-export class ShelloutClient {
+export class ShelloutClient implements ShelloutRpcClient {
   private nextId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly closeListeners = new Set<() => void>();

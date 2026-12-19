@@ -24,21 +24,20 @@ operating-system work:
 | Environment file | `<job>/env`, mode 0600, written before `cmd`; never printed by `list`/`read`                                                                                                    |
 | Ownership        | one controller per state directory, claimed with `flock` on `<state>/.lock`                                                                                                     |
 | Recovery         | startup reconciliation reads non-terminal `sup_runs` rows and makes one `sup list` per host                                                                                     |
-| Dashboard        | reads only `sup_runs`; no live registry or local execution rows                                                                                                                 |
 
-The controller holds no sessions, model connection, or harness dependency. The separate
-`--mode hub` owns the read-only dashboard and opens history read-only. See
-[execution-plane.md](execution-plane.md) for roles, paths, flags, the supervisor verbs and
-restart rules.
+The controller holds no sessions, model connection, or harness dependency. Its core library is
+embedded in-process by `packages/shellout/native` (N-API) and also packaged as the standalone
+`dsh-shellout-runner` socket daemon. See [execution-plane.md](execution-plane.md) for roles, paths,
+flags, the supervisor verbs and restart rules.
 
 ## Build and run
 
 ```sh
 cargo build --release --manifest-path runner-rs/Cargo.toml
+cargo build --release --manifest-path native/Cargo.toml
+cp native/target/release/libdsh_shellout_native.so native/dsh_shellout_native.node
 DSH_HOME="$PWD/.runtime" ./runner-rs/target/release/dsh-shellout-runner \
   --cwd "$PWD"
-DSH_HOME="$PWD/.runtime" ./runner-rs/target/release/dsh-shellout-runner \
-  --mode hub --listen 127.0.0.1:3001
 ```
 
 Supervisor unit:

@@ -1,7 +1,7 @@
 //! `dsh-runner-sup` entry point.
 //!
 //! The implementation lives in [`sup`]; this file exists so the supervisor can
-//! be built as its own binary without pulling in the svc/hub/server modules of
+//! be built as its own binary without pulling in the controller/server modules of
 //! `dsh-shellout-runner`.
 
 mod sup;

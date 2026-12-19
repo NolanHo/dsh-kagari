@@ -5,33 +5,53 @@
  * that tool uses. Local shell execution belongs to the harness's native bash
  * executor; this plugin neither provides nor replaces it.
  *
- * The `shell` tool is registered even when the controller is slow to answer: a
- * caller then gets `shellout: the host execution service is not connected`
- * instead of a session that silently lost the tool. When the controller misses
- * the startup window the plugin keeps retrying in the background and publishes
- * the connection as soon as it lands.
+ * By default (`mode: "auto"`), when the compiled Rust N-API addon is present
+ * and no explicit `socketPath` is configured, the plugin runs the controller
+ * in-process with zero socket latency or reconnect loops. Individual commands
+ * are still supervised out-of-process by `dsh-runner-sup` so they survive host
+ * restarts. When running in `"socket"` mode, the `shell` tool is registered
+ * before the first connection attempt and keeps retrying in the background if
+ * the external controller misses the startup window.
  *
  * @module dsh-shellout
  */
 
 import { randomUUID } from "node:crypto";
 import type { Context } from "@deepseek-ai/cordis";
-import { ShelloutClient } from "./core/client.js";
+import { ShelloutClient, type ShelloutRpcClient } from "./core/client.js";
+import { NativeShelloutClient } from "./core/native-client.js";
 import { resolveConfig, type ResolvedShelloutConfig, type ShelloutConfig } from "./dsh/provider.js";
 import { ShelloutHosts } from "./dsh/host-service.js";
 import { registerShellTool } from "./dsh/tool.js";
 
-export { resolveConfig, type ShelloutConfig } from "./dsh/provider.js";
+export {
+  resolveConfig,
+  type ResolvedShelloutConfig,
+  type ResolvedShelloutMode,
+  type ShelloutConfig,
+  type ShelloutMode,
+} from "./dsh/provider.js";
 export { ShelloutHosts } from "./dsh/host-service.js";
 export { registerShellTool } from "./dsh/tool.js";
-export { ShelloutClient, ShelloutRpcError } from "./core/client.js";
+export {
+  ShelloutClient,
+  ShelloutRpcError,
+  type ShelloutRequestOptions,
+  type ShelloutRpcClient,
+} from "./core/client.js";
+export {
+  NativeShelloutClient,
+  isNativeAddonAvailable,
+  resolveDefaultSupBinaryPath,
+  type NativeClientOptions,
+} from "./core/native-client.js";
 
 /** Plugin name used by the loader. */
 export const name = "shellout";
 
 /**
- * Connect to the controller, publish the host service, and register the
- * `shell` tool for configured hosts.
+ * Connect to the controller (in-process native or Unix socket), publish the
+ * host service, and register the `shell` tool for configured hosts.
  * @param ctx - owning context.
  * @param config - plugin configuration.
  */
@@ -50,9 +70,67 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     "shellout.host-service",
   );
 
-  // One live connection set, replaced when a retry lands.
+  // The `shell` tool is the only model-visible surface this plugin adds; a
+  // deployment that names no hosts keeps exactly the surface it had. It is
+  // registered BEFORE the first connection attempt in socket mode so a slow
+  // runner never removes the tool for the process's lifetime.
+  const exposesTool = resolved.registerTool && Object.keys(resolved.hosts).length > 0;
+  if (exposesTool) {
+    await registerShellTool(ctx, {
+      hosts,
+      readScript: async (path, exec) => {
+        const fs = ctx.get("fs") as
+          | {
+              resolve(
+                path: string,
+                options: { cwd: string; signal: AbortSignal },
+              ): Promise<unknown>;
+              processPath(target: unknown): string;
+              readBytes(
+                target: unknown,
+                signal: AbortSignal | undefined,
+                maxBytes: number,
+              ): Promise<Uint8Array>;
+            }
+          | undefined;
+        const workingDirectory = ctx.get("workingDirectory") as
+          | { ensure(agent: unknown, signal: AbortSignal): Promise<string> }
+          | undefined;
+        if (fs === undefined || workingDirectory === undefined || exec.agent === undefined) {
+          throw new Error("shell: script upload needs the fs and workingDirectory services");
+        }
+        const cwd = await workingDirectory.ensure(exec.agent, exec.signal);
+        const target = await fs.resolve(path, { cwd, signal: exec.signal });
+        const bytes = await fs.readBytes(target, exec.signal, 16 * 1024 * 1024);
+        return { path: fs.processPath(target), bytes };
+      },
+    });
+  }
+
+  if (resolved.mode === "native") {
+    const nativeClient = NativeShelloutClient.create({
+      stateDir: resolved.stateDir,
+      historyPath: resolved.historyPath,
+      cwd: resolved.cwd,
+      supBinaryPath: resolved.supBinaryPath,
+      timeoutMs: resolved.timeoutMs,
+      maxTimeoutMs: resolved.maxTimeoutMs,
+      maxOutputBytes: resolved.maxOutputBytes,
+    });
+    hosts.setServiceClient(nativeClient, nativeClient, nativeClient);
+    ctx.effect(
+      () => () => {
+        nativeClient.close();
+      },
+      "shellout.connection",
+    );
+    ctx.logger?.info?.(`shellout: in-process native runner ready (${resolved.stateDir})`);
+    return;
+  }
+
+  // Socket mode: one live connection set, replaced when a retry lands.
   let connection:
-    | { sup: ShelloutClient; kill?: ShelloutClient; watch?: ShelloutClient }
+    | { sup: ShelloutRpcClient; kill?: ShelloutRpcClient; watch?: ShelloutRpcClient }
     | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -153,45 +231,6 @@ export async function apply(ctx: Context, config: ShelloutConfig = {}): Promise<
     },
     "shellout.connection",
   );
-
-  // The `shell` tool is the only model-visible surface this plugin adds; a
-  // deployment that names no hosts keeps exactly the surface it had. It is
-  // registered BEFORE the first connection attempt: a runner that is not up yet
-  // is a condition of one call, not a reason to remove the tool from every
-  // session of this process for its whole lifetime. Until the connection lands,
-  // a call answers with `shellout: the host execution service is not connected`.
-  const exposesTool = resolved.registerTool && Object.keys(resolved.hosts).length > 0;
-  if (exposesTool) {
-    await registerShellTool(ctx, {
-      hosts,
-      readScript: async (path, exec) => {
-        const fs = ctx.get("fs") as
-          | {
-              resolve(
-                path: string,
-                options: { cwd: string; signal: AbortSignal },
-              ): Promise<unknown>;
-              processPath(target: unknown): string;
-              readBytes(
-                target: unknown,
-                signal: AbortSignal | undefined,
-                maxBytes: number,
-              ): Promise<Uint8Array>;
-            }
-          | undefined;
-        const workingDirectory = ctx.get("workingDirectory") as
-          | { ensure(agent: unknown, signal: AbortSignal): Promise<string> }
-          | undefined;
-        if (fs === undefined || workingDirectory === undefined || exec.agent === undefined) {
-          throw new Error("shell: script upload needs the fs and workingDirectory services");
-        }
-        const cwd = await workingDirectory.ensure(exec.agent, exec.signal);
-        const target = await fs.resolve(path, { cwd, signal: exec.signal });
-        const bytes = await fs.readBytes(target, exec.signal, 16 * 1024 * 1024);
-        return { path: fs.processPath(target), bytes };
-      },
-    });
-  }
 
   if (!(await connectOnce()) && !stopped) {
     ctx.logger?.warn?.(
