@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LIST_PROJECTION_KEYS,
   apply as applyHistory,
+  omitInactiveSubagents,
   pruneSessionList,
   type Config,
 } from "../src/history.ts";
+import { AsyncForgeRevisitScheduler, SkillListCache } from "../src/cold-rpc-cache.ts";
 
 function makeSummary(
   id: string,
@@ -382,5 +384,114 @@ describe("lazy session/list projection pruning", () => {
     };
     const pruned = pruneSessionList(clean, new Set(DEFAULT_LIST_PROJECTION_KEYS));
     expect(pruned).toBe(clean);
+  });
+
+  it("omits only settled subagent children whose parent is present when omitInactiveSubagents is enabled", async () => {
+    const source: SessionListValue = {
+      items: [
+        makeSummary("root-1", { title: "Root" }),
+        makeSummary(
+          "fork-1",
+          { title: "Ordinary fork" },
+          {
+            parentSessionId: SessionId("root-1"),
+            origin: "user",
+          },
+        ),
+        makeSummary(
+          "sub-settled",
+          { title: "Old subagent", subagent: { mode: "internal", seq: 0 } },
+          { parentSessionId: SessionId("root-1"), origin: "subagent", running: false },
+        ),
+        makeSummary(
+          "sub-running",
+          { title: "Active subagent", subagent: { mode: "internal", seq: 0 } },
+          { parentSessionId: SessionId("root-1"), origin: "subagent", running: true },
+        ),
+        makeSummary(
+          "sub-orphan",
+          { title: "Orphan subagent", subagent: { mode: "internal", seq: 0 } },
+          { parentSessionId: SessionId("missing-parent"), origin: "subagent", running: false },
+        ),
+      ],
+    };
+
+    const filtered = omitInactiveSubagents(source);
+    expect(filtered.items.map((item) => item.sessionId)).toEqual([
+      SessionId("root-1"),
+      SessionId("fork-1"),
+      SessionId("sub-running"),
+      SessionId("sub-orphan"),
+    ]);
+
+    const mounted = mountHistory(source, { omitInactiveSubagents: true });
+    try {
+      const result = await (
+        mounted.controller.list as (
+          req: Record<string, unknown>,
+          signal: AbortSignal,
+        ) => Promise<SessionListValue>
+      )({}, new AbortController().signal);
+      expect(result.items.map((item) => item.sessionId)).toEqual([
+        SessionId("root-1"),
+        SessionId("fork-1"),
+        SessionId("sub-running"),
+        SessionId("sub-orphan"),
+      ]);
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it("caches skills/list with fresh hits and stale-while-revalidate refresh", async () => {
+    const cache = new SkillListCache<{ skills: number }>(100, 500);
+    let calls = 0;
+    const fetcher = async () => {
+      calls += 1;
+      return { skills: calls };
+    };
+    const ac = new AbortController();
+    try {
+      const r1 = await cache.getOrFetch("scope:/repo\0kagari", ac.signal, fetcher, 1000);
+      const r2 = await cache.getOrFetch("scope:/repo\0kagari", ac.signal, fetcher, 1050);
+      expect(r1).toEqual({ skills: 1 });
+      expect(r2).toEqual({ skills: 1 });
+      expect(calls).toBe(1);
+
+      // Stale hit returns immediately with cached value and triggers background refresh.
+      const r3 = await cache.getOrFetch("scope:/repo\0kagari", ac.signal, fetcher, 1200);
+      expect(r3).toEqual({ skills: 1 });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls).toBe(2);
+    } finally {
+      cache.dispose();
+    }
+  });
+
+  it("offloads forgePanel/revisit asynchronously and deduplicates within cooldown", async () => {
+    const scheduler = new AsyncForgeRevisitScheduler(30_000);
+    let runs = 0;
+    try {
+      const started1 = scheduler.schedule(
+        "s-1",
+        async () => {
+          runs += 1;
+        },
+        10_000,
+      );
+      const started2 = scheduler.schedule(
+        "s-1",
+        async () => {
+          runs += 1;
+        },
+        15_000,
+      );
+      expect(started1).toBe(true);
+      expect(started2).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(runs).toBe(1);
+    } finally {
+      scheduler.dispose();
+    }
   });
 });

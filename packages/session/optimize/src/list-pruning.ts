@@ -33,13 +33,16 @@ interface InflightList {
 /**
  * Create a `session/list` handler that coalesces simultaneous in-flight calls
  * with identical request parameters (zero TTL caching), aborts the underlying
- * call once every waiter cancels, and optionally prunes each summary row's
- * `projections.values` down to the configured whitelist.
+ * call once every waiter cancels, optionally omits settled subagent child rows
+ * whose parent is present in the same list (leaving all subagents on disk and
+ * reachable via parent `subagentCatalog`), and optionally prunes each summary
+ * row's `projections.values` down to the configured whitelist.
  */
 export function createCoalescedSessionList(
   originalList: (request: SessionListRequest, signal: AbortSignal) => Promise<SessionListValue>,
   lazySessionList: boolean,
   listProjectionKeysSet: ReadonlySet<string>,
+  omitInactiveSubagentsEnabled = false,
 ): (request: SessionListRequest, signal: AbortSignal) => Promise<SessionListValue> {
   const inflightLists = new Map<string, InflightList>();
 
@@ -53,7 +56,11 @@ export function createCoalescedSessionList(
     if (entry === undefined) {
       const ac = new AbortController();
       const pending = originalList(request, ac.signal)
-        .then((value) => (lazySessionList ? pruneSessionList(value, listProjectionKeysSet) : value))
+        .then((value) => {
+          let next = omitInactiveSubagentsEnabled ? omitInactiveSubagents(value) : value;
+          if (lazySessionList) next = pruneSessionList(next, listProjectionKeysSet);
+          return next;
+        })
         .finally(() => {
           if (inflightLists.get(key) === current) inflightLists.delete(key);
         });
@@ -84,6 +91,40 @@ export function createCoalescedSessionList(
       release(signal.aborted);
     }
   };
+}
+
+/**
+ * Omit settled (non-running) subagent rows whose parent Session is present in
+ * the same `session/list` response. All subagent sessions remain untouched on
+ * disk and in the index, and remain directly accessible through their parent's
+ * `subagentCatalog` projection and `session/follow`.
+ *
+ * Root sessions, ordinary forks, running subagents, and orphan subagents (whose
+ * parent is absent from `items`) are always preserved verbatim.
+ */
+export function omitInactiveSubagents(result: SessionListValue): SessionListValue {
+  if (typeof result !== "object" || result === null || !Array.isArray(result.items)) {
+    return result;
+  }
+  const presentIds = new Set<string>();
+  for (const item of result.items) {
+    if (typeof item === "object" && item !== null && typeof item.sessionId === "string") {
+      presentIds.add(item.sessionId);
+    }
+  }
+  const kept = result.items.filter((item) => {
+    if (typeof item !== "object" || item === null) return true;
+    if (item.running === true) return true;
+    const isSubagent =
+      (item as { origin?: unknown }).origin === "subagent" ||
+      (item.projections?.values as { subagent?: unknown } | undefined)?.subagent !== undefined;
+    if (!isSubagent) return true;
+    const parentId = (item as { parentSessionId?: unknown }).parentSessionId;
+    if (typeof parentId !== "string" || !presentIds.has(parentId)) return true;
+    return false;
+  });
+  if (kept.length === result.items.length) return result;
+  return { ...result, items: kept };
 }
 
 /**

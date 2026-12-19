@@ -27,6 +27,7 @@ import {
 } from "./attached-tail.ts";
 import type { Session } from "@deepseek-ai/dsh-session";
 import {
+  AsyncForgeRevisitScheduler,
   deferColdForgePanelFollow,
   fastCoalescedMnemonSettings,
   fastColdCommandsList,
@@ -35,6 +36,9 @@ import {
   fastColdSkillList,
   isMutatingMnemonRpc,
   MnemonColdCache,
+  resolveSkillListCacheKey,
+  SkillListCache,
+  tryAsyncForgePanelRevisit,
   type GatewayLike,
   type GatewayPeerLike,
   type SkillCatalogLike,
@@ -44,11 +48,12 @@ import {
 import {
   createCoalescedSessionList,
   DEFAULT_LIST_PROJECTION_KEYS,
+  omitInactiveSubagents,
   pruneSessionList,
 } from "./list-pruning.ts";
 import { HistoryWindow, type WindowConfig } from "./window.ts";
 
-export { DEFAULT_LIST_PROJECTION_KEYS, pruneSessionList };
+export { DEFAULT_LIST_PROJECTION_KEYS, omitInactiveSubagents, pruneSessionList };
 
 /** When a fast opening attaches the Agent behind the Session. */
 export type Activation = "eager" | "on-prompt";
@@ -67,6 +72,12 @@ export interface Config extends WindowConfig {
   readonly lazySessionList?: boolean;
   /** Projection keys kept on `session/list` summary rows when `lazySessionList` is enabled. */
   readonly listProjectionKeys?: readonly string[];
+  /** Omit settled (non-running) subagent child rows from `session/list` when their parent is present; defaults to `false`. */
+  readonly omitInactiveSubagents?: boolean;
+  /** Memory-cache fresh TTL (ms) for `skills/list` per `(cwd, agentPreset)`; `0` disables. Defaults to `0`. */
+  readonly skillListCacheTtlMs?: number;
+  /** Cooldown (ms) for async background `forgePanel/revisit` deduplication; `0` disables async offload. Defaults to `0`. */
+  readonly forgeRevisitCooldownMs?: number;
 }
 
 /** Resolved loader configuration. */
@@ -82,6 +93,9 @@ interface ResolvedConfig extends Config {
   readonly activation: Activation;
   readonly lazySessionList: boolean;
   readonly listProjectionKeysSet: ReadonlySet<string>;
+  readonly omitInactiveSubagents: boolean;
+  readonly skillListCacheTtlMs: number;
+  readonly forgeRevisitCooldownMs: number;
 }
 
 /**
@@ -103,6 +117,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     lazySessionList: config.lazySessionList ?? false,
     listProjectionKeys: config.listProjectionKeys,
     listProjectionKeysSet: new Set(config.listProjectionKeys ?? DEFAULT_LIST_PROJECTION_KEYS),
+    omitInactiveSubagents: config.omitInactiveSubagents ?? false,
+    skillListCacheTtlMs: config.skillListCacheTtlMs ?? 0,
+    forgeRevisitCooldownMs: config.forgeRevisitCooldownMs ?? 0,
   };
 
   ctx.inject(
@@ -179,6 +196,7 @@ export function apply(ctx: Context, config: Config = {}): void {
                 originalList,
                 resolved.lazySessionList,
                 resolved.listProjectionKeysSet,
+                resolved.omitInactiveSubagents,
               ),
             );
 
@@ -196,15 +214,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
   );
 
-  // Cold `skills/list` fast path: read `workingDirectory` and `agentPreset`
-  // from indexed `stat()` + `sessionProjectionCache` (or windowed checkpoint)
-  // instead of running a full-log `sessionQuery.observeSession()` on every session open.
+  // `skills/list` fast path: cold sessions read `workingDirectory` and `agentPreset`
+  // from indexed `stat()` + `sessionProjectionCache` without waking the Agent, and
+  // both cold and warm sessions share a short-TTL SWR memory cache keyed by `(cwd, preset)`.
   ctx.inject(
     ["sessionSkillCatalog" as never, "sessionPersistence", "sessions", "workingDirectory" as never],
     (branch: Context) => {
       const catalog = branch.get("sessionSkillCatalog" as never) as SkillCatalogLike | undefined;
       if (catalog === undefined || typeof catalog.list !== "function") return;
       const window = new HistoryWindow(branch, resolved);
+      const skillCache = new SkillListCache<SkillListResultLike>(
+        resolved.skillListCacheTtlMs,
+        resolved.skillListCacheTtlMs * 4,
+      );
       const target = unwrapTarget(catalog);
       const originalList = catalog.list.bind(catalog);
       const restore = replaceMethod(
@@ -214,14 +236,25 @@ export function apply(ctx: Context, config: Config = {}): void {
           request: SkillListRequestLike,
           signal: AbortSignal,
         ): Promise<SkillListResultLike> {
-          const fast = await fastColdSkillList(branch, window, request.sessionId, signal);
-          if (fast !== undefined) return fast;
-          return originalList(request, signal);
+          const fetchFresh = async (fetchSignal: AbortSignal): Promise<SkillListResultLike> => {
+            const fast = await fastColdSkillList(branch, window, request.sessionId, fetchSignal);
+            if (fast !== undefined) return fast;
+            return originalList(request, fetchSignal);
+          };
+          if (resolved.skillListCacheTtlMs <= 0) return fetchFresh(signal);
+          const cacheKey = await resolveSkillListCacheKey(
+            branch,
+            window,
+            request.sessionId,
+            signal,
+          );
+          return skillCache.getOrFetch(cacheKey, signal, fetchFresh);
         },
       );
       branch.effect(
         () => () => {
           restore();
+          skillCache.dispose();
           window.dispose();
         },
         "session-optimize: restore cold skills.list",
@@ -239,6 +272,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (gateway === undefined || typeof gateway.invokeRpc !== "function") return;
     const window = new HistoryWindow(branch, resolved);
     const mnemonCache = new MnemonColdCache();
+    const forgeRevisitScheduler = new AsyncForgeRevisitScheduler(resolved.forgeRevisitCooldownMs);
     const target = unwrapTarget(gateway);
     const originalInvokeRpc = target.invokeRpc.bind(gateway);
     const restoreRpc = replaceMethod(
@@ -250,6 +284,13 @@ export function apply(ctx: Context, config: Config = {}): void {
         signal: AbortSignal,
         peer: GatewayPeerLike,
       ): Promise<unknown> {
+        if (
+          resolved.forgeRevisitCooldownMs > 0 &&
+          endpoint === "forgePanel/revisit" &&
+          tryAsyncForgePanelRevisit(forgeRevisitScheduler, payload, peer, originalInvokeRpc)
+        ) {
+          return undefined;
+        }
         if (resolved.activation === "on-prompt") {
           if (endpoint === "commands/list") {
             const fast = await fastColdCommandsList(branch, payload, signal, peer);
@@ -345,6 +386,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         offCreated();
         restoreRpc();
         restoreStream();
+        forgeRevisitScheduler.dispose();
         mnemonCache.dispose();
         window.dispose();
       },

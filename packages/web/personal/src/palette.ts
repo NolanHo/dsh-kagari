@@ -217,6 +217,13 @@ ${marked('[id="root"]')} {
   background: none;
 }
 
+/* Off-screen chat turns skip style recalc, layout, and paint while staying
+   100% present in the DOM (full history preserved, Ctrl+F searchable). */
+:is([data-chat-flow], [data-dsh-md-surface]) > [data-chat-flow-key] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 /* Reduced motion: animations complete in one step instead of being removed,
    so animation-driven state still settles; transitions keep their authored
    duration because the right Sidebar's panel machinery reads transition

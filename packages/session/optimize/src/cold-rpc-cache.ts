@@ -208,3 +208,142 @@ export class MnemonColdCache {
     this.sessionGens.clear();
   }
 }
+
+const MAX_SKILL_LIST_LRU = 128;
+
+interface SkillListCacheEntry<T> {
+  readonly value: T;
+  readonly cachedAt: number;
+}
+
+/**
+ * Bounded LRU + in-flight coalescing + stale-while-revalidate cache for
+ * `skills/list` responses keyed by resolved `(cwd, agentPreset)` or `sessionId`.
+ */
+export class SkillListCache<T> {
+  private readonly lru = new Map<string, SkillListCacheEntry<T>>();
+  private readonly inflight = new Map<string, InflightCall<T>>();
+  private readonly bgControllers = new Set<AbortController>();
+  private readonly freshTtlMs: number;
+  private readonly staleTtlMs: number;
+  private disposed = false;
+
+  constructor(freshTtlMs = 15_000, staleTtlMs = 60_000) {
+    this.freshTtlMs = freshTtlMs;
+    this.staleTtlMs = Math.max(freshTtlMs, staleTtlMs);
+  }
+
+  async getOrFetch(
+    key: string,
+    signal: AbortSignal,
+    fetcher: (fetchSignal: AbortSignal) => Promise<T>,
+    now = Date.now(),
+  ): Promise<T> {
+    if (this.disposed || this.freshTtlMs <= 0) {
+      return fetcher(signal);
+    }
+    const entry = this.lru.get(key);
+    if (entry !== undefined) {
+      const age = now - entry.cachedAt;
+      if (age < this.freshTtlMs) {
+        setBoundedLru(this.lru, key, entry, MAX_SKILL_LIST_LRU);
+        return entry.value;
+      }
+      if (age < this.staleTtlMs) {
+        setBoundedLru(this.lru, key, entry, MAX_SKILL_LIST_LRU);
+        this.refreshInBackground(key, fetcher);
+        return entry.value;
+      }
+      this.lru.delete(key);
+    }
+    const result = await coalesceInflight(this.inflight, key, signal, fetcher);
+    if (!this.disposed) {
+      setBoundedLru(this.lru, key, { value: result, cachedAt: now }, MAX_SKILL_LIST_LRU);
+    }
+    return result;
+  }
+
+  private refreshInBackground(
+    key: string,
+    fetcher: (fetchSignal: AbortSignal) => Promise<T>,
+  ): void {
+    if (this.disposed || this.inflight.has(key)) return;
+    const ac = new AbortController();
+    this.bgControllers.add(ac);
+    void coalesceInflight(this.inflight, key, ac.signal, fetcher)
+      .then((value) => {
+        if (!this.disposed) {
+          setBoundedLru(this.lru, key, { value, cachedAt: Date.now() }, MAX_SKILL_LIST_LRU);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.bgControllers.delete(ac);
+      });
+  }
+
+  invalidateAll(): void {
+    this.lru.clear();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const entry of this.inflight.values()) entry.controller.abort();
+    for (const ac of this.bgControllers) ac.abort();
+    this.inflight.clear();
+    this.bgControllers.clear();
+    this.lru.clear();
+  }
+}
+
+const MAX_FORGE_REVISIT_TRACKED = 512;
+
+/**
+ * Coalesces and decouples `forgePanel/revisit` (which returns `void` and pushes
+ * updates asynchronously over `forgePanel/follow`) so session switches never
+ * block on synchronous `git` / `gh` subprocess checks.
+ */
+export class AsyncForgeRevisitScheduler {
+  private readonly lastRunAt = new Map<string, number>();
+  private readonly inflight = new Map<string, AbortController>();
+  private readonly cooldownMs: number;
+  private disposed = false;
+
+  constructor(cooldownMs = 30_000) {
+    this.cooldownMs = cooldownMs;
+  }
+
+  /**
+   * Schedule a background revisit unless one is already in-flight or ran within
+   * the cooldown window. Returns whether a new background refresh was launched.
+   */
+  schedule(
+    sessionId: string,
+    runner: (signal: AbortSignal) => Promise<unknown>,
+    now = Date.now(),
+  ): boolean {
+    if (this.disposed) return false;
+    if (this.inflight.has(sessionId)) return false;
+    const prev = this.lastRunAt.get(sessionId);
+    if (prev !== undefined && now - prev < this.cooldownMs) return false;
+    setBoundedLru(this.lastRunAt, sessionId, now, MAX_FORGE_REVISIT_TRACKED);
+    const ac = new AbortController();
+    this.inflight.set(sessionId, ac);
+    void Promise.resolve()
+      .then(() => runner(ac.signal))
+      .catch(() => {})
+      .finally(() => {
+        if (this.inflight.get(sessionId) === ac) this.inflight.delete(sessionId);
+      });
+    return true;
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    for (const ac of this.inflight.values()) ac.abort();
+    this.inflight.clear();
+    this.lastRunAt.clear();
+  }
+}

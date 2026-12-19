@@ -3,14 +3,16 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { Session, SessionHeader, SessionId } from "@deepseek-ai/dsh-session";
 import type {} from "@deepseek-ai/dsh-session-projection";
 import {
+  AsyncForgeRevisitScheduler,
   coalesceInflight,
   MnemonColdCache,
+  SkillListCache,
   stableSerialize,
   type MnemonReadIdentity,
 } from "./cold-rpc-cache.ts";
 import type { HistoryWindow } from "./window.ts";
 
-export { MnemonColdCache };
+export { AsyncForgeRevisitScheduler, MnemonColdCache, SkillListCache };
 
 export interface SkillListRequestLike {
   readonly sessionId: SessionId;
@@ -99,6 +101,51 @@ interface GoalProjectionLike {
   readonly roundsStarted: number;
   readonly createdAt: number;
   readonly updatedAt: number;
+}
+
+export async function resolveSkillListCacheKey(
+  ctx: Context,
+  window: HistoryWindow,
+  sessionId: SessionId,
+  signal: AbortSignal,
+): Promise<string> {
+  const persistence = ctx.get("sessionPersistence");
+  const workingDirectory = ctx.get("workingDirectory" as never) as
+    | { defaultDirectory: string }
+    | undefined;
+  if (persistence === undefined) return `session:${sessionId}`;
+  const snapshot = await persistence.stat(sessionId, { signal }).catch(() => undefined);
+  if (snapshot === undefined) return `session:${sessionId}`;
+  const cached =
+    getCachedProjections(ctx, snapshot.header, ["workingDirectory", "agentPreset"]) ??
+    (ctx.sessions.get(sessionId) === undefined
+      ? await window.projections(sessionId, signal).catch(() => undefined)
+      : undefined);
+  const cwd =
+    (typeof cached?.values.workingDirectory === "string"
+      ? cached.values.workingDirectory
+      : undefined) ??
+    snapshot.header.cwd ??
+    workingDirectory?.defaultDirectory ??
+    "";
+  const preset =
+    (typeof cached?.values.agentPreset === "string" ? cached.values.agentPreset : undefined) ??
+    (typeof snapshot.header.agentPreset === "string" ? snapshot.header.agentPreset : "");
+  return cwd.length > 0 ? `scope:${cwd}\0${preset}` : `session:${sessionId}`;
+}
+
+export function tryAsyncForgePanelRevisit(
+  scheduler: AsyncForgeRevisitScheduler,
+  payload: unknown,
+  peer: GatewayPeerLike,
+  originalInvokeRpc: GatewayLike["invokeRpc"],
+): boolean {
+  const sessionId = extractOwnerSingleStringArg(payload, peer, "sessionId");
+  if (sessionId === undefined) return false;
+  scheduler.schedule(sessionId, (bgSignal) =>
+    originalInvokeRpc("forgePanel/revisit", payload, bgSignal, peer),
+  );
+  return true;
 }
 
 export async function fastColdSkillList(
