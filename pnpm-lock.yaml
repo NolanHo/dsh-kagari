@@ -315,8 +315,8 @@ importers:
   packages/session/optimize:
     dependencies:
       dsh-rust-optimize:
-        specifier: github:NolanHo/dsh-rust-optimize#e0e522fab38ac65b57e09543b4ba940fb58265c3
-        version: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3(895680d8285784f4c6bc5e0c9ba62022)
+        specifier: github:NolanHo/dsh-rust-optimize#d3d64ae73b538407ee6b2513786504028fffbfeb
+        version: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/d3d64ae73b538407ee6b2513786504028fffbfeb(895680d8285784f4c6bc5e0c9ba62022)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.2.0
@@ -3333,8 +3333,8 @@ packages:
       '@deepseek-ai/schemastery':
         optional: true
 
-  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3:
-    resolution: {gitHosted: true, integrity: sha512-oRTvxa1Aph5DW8TgdmeaGAVuP/+NorjipdiEJb+qaje+O7Dkxqlp/GXeGPUNjxeb7m0CSlVa/sdQqkKCizvE2w==, tarball: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3}
+  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/d3d64ae73b538407ee6b2513786504028fffbfeb:
+    resolution: {gitHosted: true, integrity: sha512-z5N3Y4u5KilACkhm48aNIQm6W7dw3vICH1h7Jl2O0D2g436BurqzlYpJ4Za6CqSToC51pQ7JCU7IKqkIae2Evw==, tarball: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/d3d64ae73b538407ee6b2513786504028fffbfeb}
     version: 0.3.0
     engines: {dsh: '>=0.3.0-rc.4 <0.4.0', node: '>=22.0.0'}
     peerDependencies:
@@ -6560,7 +6560,7 @@ snapshots:
       '@deepseek-ai/dsh-working-directory': 0.3.0-rc.4(1ddc680928392d245d2c6f34249a43bc)
       '@deepseek-ai/schemastery': 3.20.0
 
-  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3(895680d8285784f4c6bc5e0c9ba62022):
+  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/d3d64ae73b538407ee6b2513786504028fffbfeb(895680d8285784f4c6bc5e0c9ba62022):
     dependencies:
       '@deepseek-ai/cordis': 4.2.0(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1)
       '@deepseek-ai/dsh-api-session-controller': 0.3.0-rc.4(8c6dfc8d18d208f0171aa259fc30b73d)
