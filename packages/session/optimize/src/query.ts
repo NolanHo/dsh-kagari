@@ -305,7 +305,7 @@ export default class OptimizedSessionQuery extends SqliteSessionQueryEngine {
             if (header.origin === "subagent") continue;
             if (archived !== undefined && archived.has(header.id)) continue;
             byId.set(header.id, {
-              header: structuredClone(header),
+              header,
               live: false,
               persisted: true,
               ...(formatStatus === undefined ? {} : { formatStatus }),

@@ -122,15 +122,20 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       },
       "session-optimize: inner JSONL backend",
     );
-    // Release glibc startup heap high-water marks back to the OS once boot settles.
+    // Release glibc startup and steady-state heap high-water marks back to the OS.
     const postBootTrim = setTimeout(() => {
       nativeTrimAllocator();
     }, 15_000);
     postBootTrim.unref?.();
+    const periodicTrim = setInterval(() => {
+      nativeTrimAllocator();
+    }, 10 * 60_000);
+    periodicTrim.unref?.();
 
     ctx.effect(
       () => () => {
         clearTimeout(postBootTrim);
+        clearInterval(periodicTrim);
         this.pendingCreates.clear();
         disposeState(this.indexKey);
       },
@@ -255,7 +260,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     for (const [id, pending] of this.pendingCreates) {
       if (seen.has(id)) continue;
       if (!includeSubagents && pending.header?.origin === "subagent") continue;
-      out.push(pending);
+      out.push(structuredClone(pending));
     }
     return out;
   }
