@@ -15,8 +15,43 @@ use napi_derive::napi;
 use rayon::prelude::*;
 use serde::Deserialize;
 
+mod cold_cache;
+mod search;
+mod window;
+
+pub use cold_cache::{
+    read_zstd_jsonl_array_async, CachedJsonlResult, ColdCacheStats, JsonlArrayResult,
+    NativeColdCache,
+};
+pub use search::{
+    NativeCommitReconcileInput, NativeExtractBatchResult, NativeHeaderInput, NativeIndexedLiveRow,
+    NativeIndexedPersistedRow, NativeIndexedState, NativeJsonlIndexTarget, NativeLiveUpsert,
+    NativePersistedUpsert, NativeSearchDocInput, NativeSearchEventsInput, NativeSearchRow,
+    NativeSearchSessionsInput, NativeSessionSearchEngine, NativeSqlParam, NativeTargetObservation,
+};
+pub use window::{read_window_frames_async, WindowReadOptions, WindowReadResult};
+
 const ZSTD_MAGIC: u32 = 0xFD2F_B528;
 const MAX_POOL_THREADS: usize = 8;
+const MAX_TOKIO_WORKERS: usize = 4;
+const MAX_TOKIO_BLOCKING: usize = 8;
+
+#[napi_derive::module_init]
+fn init_bounded_tokio_runtime() {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, MAX_TOKIO_WORKERS);
+    if let Ok(rt) = napi::tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(MAX_TOKIO_BLOCKING)
+        .thread_name("dsh-opt-rt")
+        .enable_all()
+        .build()
+    {
+        napi::bindgen_prelude::create_custom_tokio_runtime(rt);
+    }
+}
 /// Initial per-frame scratch buffer capacity (64 KiB); grows automatically for larger frames.
 const INITIAL_DECODE_BUF: usize = 64 * 1024;
 /// Upper safety cap for a single decompressed frame (128 MiB) to guard against corrupt/bomb inputs.
@@ -24,7 +59,7 @@ const MAX_FRAME_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
 
 static POOL: OnceLock<std::result::Result<rayon::ThreadPool, String>> = OnceLock::new();
 
-fn pool() -> napi::Result<&'static rayon::ThreadPool> {
+pub(crate) fn pool() -> napi::Result<&'static rayon::ThreadPool> {
     let entry = POOL.get_or_init(|| {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -43,8 +78,20 @@ fn pool() -> napi::Result<&'static rayon::ThreadPool> {
 }
 
 thread_local! {
+    static CCTX: RefCell<zstd_safe::CCtx<'static>> = RefCell::new(zstd_safe::CCtx::create());
     static DCTX: RefCell<zstd_safe::DCtx<'static>> = RefCell::new(zstd_safe::DCtx::create());
     static SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(INITIAL_DECODE_BUF));
+}
+
+/// Compress bytes into a single Zstandard frame using a thread-local `CCtx`.
+pub(crate) fn compress_zstd(input: &[u8], level: i32) -> Option<Vec<u8>> {
+    let bound = zstd_safe::compress_bound(input.len());
+    let mut out = Vec::with_capacity(bound);
+    CCTX.with(|cell| {
+        let mut cctx = cell.borrow_mut();
+        cctx.compress(&mut out, input, level).ok()?;
+        Some(out)
+    })
 }
 
 #[napi(object)]
@@ -169,7 +216,7 @@ pub async fn scan_corpus_async(root: String) -> napi::Result<Vec<CorpusEntry>> {
 
 /// Scan exact Zstandard frame byte ranges in `bytes`.
 /// Returns `None` if a frame is truncated/torn or corrupt.
-fn scan_zstd_frame_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
+pub(crate) fn scan_zstd_frame_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
     let mut frames = Vec::new();
     let mut offset = 0usize;
     while offset < bytes.len() {
@@ -192,7 +239,7 @@ fn scan_zstd_frame_ranges(bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
 }
 
 /// Decompress one Zstandard frame into `out`, reusing a thread-local `DCtx`.
-fn decompress_frame_into(frame: &[u8], out: &mut Vec<u8>) -> Option<()> {
+pub(crate) fn decompress_frame_into(frame: &[u8], out: &mut Vec<u8>) -> Option<()> {
     out.clear();
     let content_size = zstd_safe::get_frame_content_size(frame).ok().flatten();
     if let Some(sz) = content_size {

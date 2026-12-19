@@ -13,6 +13,7 @@
   },
   "scripts": {
     "build": "rm -rf lib && tsc -p tsconfig.build.json",
+    "build:native": "cd native && cargo build --release && cp target/release/libdsh_session_optimize_native.so dsh_session_optimize_native.node",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

@@ -11,7 +11,7 @@ import {
   type ZstdFrameRange,
 } from "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts";
 import type { FrameIndex, FrameRow } from "./frames.ts";
-import { nativeDecodeZstdFrames } from "./native.ts";
+import { nativeDecodeZstdFrames, nativeReadWindowFrames } from "./native.ts";
 import {
   ReversePageTracker,
   findSpanIndexForSeq,
@@ -41,6 +41,15 @@ export interface FrameReaderLimits {
   readonly frames: FrameIndex | undefined;
   readonly buildFramesOnOpen: boolean;
   readonly report: WindowReporter;
+}
+
+function computeUpperEnd(request: WindowOpeningRequest | undefined): number | undefined {
+  if (request === undefined) return undefined;
+  const throughEnd =
+    request.throughSeq === undefined ? Number.POSITIVE_INFINITY : request.throughSeq + 1;
+  const beforeEnd = request.beforeSeq === undefined ? Number.POSITIVE_INFINITY : request.beforeSeq;
+  const value = Math.min(throughEnd, beforeEnd);
+  return Number.isFinite(value) ? value : undefined;
 }
 
 export async function readIndexedFrames(
@@ -76,63 +85,76 @@ export async function readIndexedFrames(
       const lastBuf = await readExact(handle, lastSpan.start, lastSpan.end - lastSpan.start);
       signal.throwIfAborted();
       if (lastBuf !== undefined) {
-        const dec = createZstdFrameDecoder();
-        try {
-          let lastEvents: SessionEvent[] | undefined;
-          for (const plain of dec.decode(lastBuf, [{ start: 0, end: lastBuf.length }])) {
-            lastEvents = parseFrame(plain);
+        let lastEvents: SessionEvent[] | undefined;
+        const nativeLast = await nativeDecodeZstdFrames(lastBuf, [
+          { start: 0, end: lastBuf.length },
+        ]).catch(() => undefined);
+        signal.throwIfAborted();
+        if (nativeLast !== undefined && nativeLast[0] !== undefined) {
+          lastEvents = parseFrame(nativeLast[0]);
+        } else {
+          const dec = createZstdFrameDecoder();
+          try {
+            for (const plain of dec.decode(lastBuf, [{ start: 0, end: lastBuf.length }])) {
+              lastEvents = parseFrame(plain);
+            }
+          } finally {
+            dec.close();
           }
-          if (lastEvents !== undefined && lastEvents.at(-1)?.type === "turn/end") {
-            if (
-              requestedThrough !== undefined &&
-              (!Number.isSafeInteger(requestedThrough) ||
-                requestedThrough < -1 ||
-                Object.is(requestedThrough, -0) ||
-                requestedThrough > lastSpan.lastSeq)
-            ) {
-              return undefined;
-            }
-            knownCursor = SessionSeq(lastSpan.lastSeq);
-            const effectiveThrough =
-              requestedThrough === undefined ? lastSpan.lastSeq : requestedThrough;
-            const throughCursor: SessionSeqCursor =
-              requestedThrough === undefined
-                ? knownCursor
-                : effectiveThrough === -1
-                  ? -1
-                  : SessionSeq(effectiveThrough);
-            const upperSeq = Math.min(
-              effectiveThrough,
-              request.beforeSeq === undefined ? lastSpan.lastSeq : request.beforeSeq - 1,
-            );
-            if (upperSeq < 0) {
-              return {
-                header,
-                events: [],
-                cursor: throughCursor,
-                page: { events: [], hasMore: false },
-              };
-            }
-            endIndex = findSpanIndexForSeq(spans, upperSeq);
-            if (endIndex < 0) {
-              return {
-                header,
-                events: [],
-                cursor: throughCursor,
-                page: { events: [], hasMore: false },
-              };
-            }
+        }
+        if (lastEvents !== undefined && lastEvents.at(-1)?.type === "turn/end") {
+          if (
+            requestedThrough !== undefined &&
+            (!Number.isSafeInteger(requestedThrough) ||
+              requestedThrough < -1 ||
+              Object.is(requestedThrough, -0) ||
+              requestedThrough > lastSpan.lastSeq)
+          ) {
+            return undefined;
           }
-        } finally {
-          dec.close();
+          knownCursor = SessionSeq(lastSpan.lastSeq);
+          const effectiveThrough =
+            requestedThrough === undefined ? lastSpan.lastSeq : requestedThrough;
+          const throughCursor: SessionSeqCursor =
+            requestedThrough === undefined
+              ? knownCursor
+              : effectiveThrough === -1
+                ? -1
+                : SessionSeq(effectiveThrough);
+          const upperSeq = Math.min(
+            effectiveThrough,
+            request.beforeSeq === undefined ? lastSpan.lastSeq : request.beforeSeq - 1,
+          );
+          if (upperSeq < 0) {
+            return {
+              header,
+              events: [],
+              cursor: throughCursor,
+              page: { events: [], hasMore: false },
+            };
+          }
+          endIndex = findSpanIndexForSeq(spans, upperSeq);
+          if (endIndex < 0) {
+            return {
+              header,
+              events: [],
+              cursor: throughCursor,
+              page: { events: [], hasMore: false },
+            };
+          }
         }
       }
     }
 
     const tracker = request === undefined ? undefined : new ReversePageTracker(request);
+    const upperEnd = computeUpperEnd(request);
+    const maxMessages = request?.maxMessages ?? 50;
     const reversedBatches: SessionEvent[][] = [];
     let oldestSeq = Number.POSITIVE_INFINITY;
     let seenTailBoundary = knownCursor !== undefined;
+    let nativeCount = 0;
+    let nativeTurns = 0;
+    let nativeCutSeq: number | undefined;
     let eventCount = 0;
     let decodedBytes = 0;
     let cursorIndex = endIndex;
@@ -161,8 +183,8 @@ export async function readIndexedFrames(
       if (buf === undefined) return undefined;
       signal.throwIfAborted();
 
-      // Pass independent frames in reverse order to one single-use decoder
-      // generator so decoding stops immediately once the exact page cut is inside the suffix.
+      // Pass independent frames in reverse order so decoding stops immediately
+      // once the exact page cut is inside the suffix.
       const reversedRanges: ZstdFrameRange[] = [];
       for (let i = batchEndIndex; i >= batchStartIndex; i -= 1) {
         const span = spans[i];
@@ -174,43 +196,55 @@ export async function readIndexedFrames(
       }
 
       let satisfied = false;
-      const nativeDecoded =
-        reversedRanges.length >= 4
-          ? await nativeDecodeZstdFrames(buf, reversedRanges).catch(() => undefined)
-          : undefined;
-      if (nativeDecoded !== undefined) {
+      const nativeResult = await nativeReadWindowFrames(buf, reversedRanges, {
+        hasTracker: request !== undefined,
+        ...(upperEnd === undefined ? {} : { upperEnd }),
+        maxMessages,
+        ...(request?.turnWindow === undefined
+          ? {}
+          : {
+              turnWindowMinMessages: request.turnWindow.minMessages,
+              turnWindowMinTurns: request.turnWindow.minTurns,
+            }),
+        ...(floor === undefined ? {} : { floor }),
+        seenTailBoundary,
+        ...(Number.isFinite(oldestSeq) ? { oldestSeq } : {}),
+        count: nativeCount,
+        turns: nativeTurns,
+        ...(nativeCutSeq === undefined ? {} : { cutSeq: nativeCutSeq }),
+        eventCount,
+        decodedBytes,
+        maxWindowEvents: limits.maxWindowEvents,
+        maxWindowBytes: limits.maxWindowBytes,
+      });
+
+      if (nativeResult !== undefined) {
         signal.throwIfAborted();
-        for (const plain of nativeDecoded) {
-          const events = parseFrame(plain);
-          if (events === undefined || events.length === 0) return undefined;
-          reversedBatches.push(events);
-          eventCount += events.length;
-          decodedBytes += plain.length;
-          const first = events[0];
-          if (first === undefined) return undefined;
-          oldestSeq = Math.min(oldestSeq, first.seq);
-          if (!seenTailBoundary && tailBoundary(events) !== undefined) {
-            seenTailBoundary = true;
-          }
-          tracker?.observeFrame(events);
-          if (eventCount > limits.maxWindowEvents || decodedBytes > limits.maxWindowBytes) {
-            limits.report("window exceeds decode bound", sessionId, undefined);
-            return undefined;
-          }
-          if (
-            seenTailBoundary &&
-            (tracker === undefined
-              ? floor !== undefined && oldestSeq <= floor
-              : tracker.isSatisfied(oldestSeq) && (floor === undefined || oldestSeq <= floor))
-          ) {
-            satisfied = true;
-            break;
-          }
-          if (performance.now() - sliceStart >= YIELD_BUDGET_MS) {
-            await yieldMacrotask();
-            signal.throwIfAborted();
-            sliceStart = performance.now();
-          }
+        if (nativeResult.status === "exceeded") {
+          limits.report("window exceeds decode bound", sessionId, undefined);
+          return undefined;
+        }
+        if (nativeResult.status === "invalid") {
+          return undefined;
+        }
+        seenTailBoundary = nativeResult.seenTailBoundary;
+        oldestSeq = nativeResult.oldestSeq ?? Number.POSITIVE_INFINITY;
+        nativeCount = nativeResult.count;
+        nativeTurns = nativeResult.turns;
+        nativeCutSeq = nativeResult.cutSeq ?? undefined;
+        eventCount = nativeResult.eventCount;
+        decodedBytes = nativeResult.decodedBytes;
+        let batchEvents: SessionEvent[];
+        try {
+          batchEvents = JSON.parse(nativeResult.eventsJson) as SessionEvent[];
+        } catch {
+          return undefined;
+        }
+        if (batchEvents.length > 0) {
+          reversedBatches.push(batchEvents);
+        }
+        if (nativeResult.satisfied) {
+          satisfied = true;
         }
       } else {
         const decoder = createZstdFrameDecoder();
@@ -360,6 +394,44 @@ async function decodeContiguousFramesBackwards(
   signal: AbortSignal,
 ): Promise<{ events: SessionEvent[]; satisfied: boolean } | "exceeded" | undefined> {
   const reversedFrames = [...frames].reverse();
+  const upperEnd = computeUpperEnd(request);
+  const nativeResult = await nativeReadWindowFrames(source, reversedFrames, {
+    hasTracker: request !== undefined,
+    ...(upperEnd === undefined ? {} : { upperEnd }),
+    maxMessages: request?.maxMessages ?? 50,
+    ...(request?.turnWindow === undefined
+      ? {}
+      : {
+          turnWindowMinMessages: request.turnWindow.minMessages,
+          turnWindowMinTurns: request.turnWindow.minTurns,
+        }),
+    ...(floor === undefined ? {} : { floor }),
+    seenTailBoundary: false,
+    count: 0,
+    turns: 0,
+    eventCount: 0,
+    decodedBytes: 0,
+    maxWindowEvents: limits.maxWindowEvents,
+    maxWindowBytes: limits.maxWindowBytes,
+  }).catch(() => undefined);
+
+  if (nativeResult !== undefined) {
+    signal.throwIfAborted();
+    if (nativeResult.status === "exceeded") {
+      limits.report("window exceeds decode bound", sessionId, undefined);
+      return "exceeded";
+    }
+    if (nativeResult.status === "invalid") {
+      return undefined;
+    }
+    try {
+      const events = JSON.parse(nativeResult.eventsJson) as SessionEvent[];
+      return { events, satisfied: nativeResult.satisfied };
+    } catch {
+      return undefined;
+    }
+  }
+
   const tracker = request === undefined ? undefined : new ReversePageTracker(request);
   const decoder = createZstdFrameDecoder();
   try {

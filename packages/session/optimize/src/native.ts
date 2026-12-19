@@ -28,6 +28,219 @@ export interface NativeFrameRangeInput {
   readonly end: number;
 }
 
+export interface NativeWindowReadOptions {
+  readonly hasTracker: boolean;
+  readonly upperEnd?: number;
+  readonly maxMessages: number;
+  readonly turnWindowMinMessages?: number;
+  readonly turnWindowMinTurns?: number;
+  readonly floor?: number;
+  readonly seenTailBoundary: boolean;
+  readonly oldestSeq?: number;
+  readonly count: number;
+  readonly turns: number;
+  readonly cutSeq?: number;
+  readonly eventCount: number;
+  readonly decodedBytes: number;
+  readonly maxWindowEvents: number;
+  readonly maxWindowBytes: number;
+}
+
+export interface NativeWindowReadResult {
+  readonly status: "ok" | "exceeded" | "invalid";
+  readonly satisfied: boolean;
+  readonly seenTailBoundary: boolean;
+  readonly oldestSeq?: number | null;
+  readonly count: number;
+  readonly turns: number;
+  readonly cutSeq?: number | null;
+  readonly eventCount: number;
+  readonly decodedBytes: number;
+  readonly eventsJson: string;
+}
+
+export interface NativeJsonlArrayResult {
+  readonly headerJson: string;
+  readonly eventsJson: string;
+}
+
+export interface NativeCachedJsonlResult {
+  readonly headerJson: string;
+  readonly eventsJson: string;
+  readonly cacheHit: boolean;
+}
+
+export interface NativeColdCacheStats {
+  readonly entries: number;
+  readonly compressedBytes: number;
+  readonly uncompressedBytes: number;
+  readonly maxBytes: number;
+  readonly hits: number;
+  readonly misses: number;
+  readonly evictions: number;
+}
+
+export interface NativeColdCacheHandle {
+  putAsync(sessionId: string, revision: string, payload: string): Promise<void>;
+  getAsync(sessionId: string, revision: string): Promise<string | null>;
+  getOrLoadJsonlAsync(
+    sessionId: string,
+    revision: string,
+    path: string,
+  ): Promise<NativeCachedJsonlResult | null>;
+  invalidate(sessionId: string): boolean;
+  clear(): void;
+  stats(): NativeColdCacheStats;
+}
+
+export interface NativeHeaderInput {
+  readonly id: string;
+  readonly version: number;
+  readonly createdAt: number;
+  readonly cwd?: string;
+  readonly parentSession?: string;
+  readonly isSeeded: boolean;
+  readonly inheritedEventCount: number;
+  readonly delegationDepth?: number;
+  readonly agentPreset?: string;
+}
+
+export interface NativeSearchDocInput {
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly eventType: string;
+  readonly time: number;
+  readonly surface: string;
+  readonly text: string;
+}
+
+export interface NativeJsonlIndexTarget {
+  readonly sessionId: string;
+  readonly path: string;
+  readonly revision: string;
+  readonly header: NativeHeaderInput;
+}
+
+export interface NativeExtractBatchResult {
+  readonly batchId: number;
+  readonly fallbackIds: string[];
+}
+
+export interface NativeIndexedPersistedRow {
+  readonly id: string;
+  readonly revision: string;
+  readonly generation: number;
+}
+
+export interface NativeIndexedLiveRow {
+  readonly id: string;
+  readonly fingerprint: string;
+  readonly persisted: number;
+  readonly generation: number;
+}
+
+export interface NativeIndexedState {
+  readonly persisted: NativeIndexedPersistedRow[];
+  readonly live: NativeIndexedLiveRow[];
+  readonly mainGeneration: number;
+}
+
+export interface NativePersistedUpsert {
+  readonly header: NativeHeaderInput;
+  readonly revision: string;
+  readonly documents: NativeSearchDocInput[];
+}
+
+export interface NativeLiveUpsert {
+  readonly header: NativeHeaderInput;
+  readonly fingerprint: string;
+  readonly persisted: boolean;
+  readonly generation: number;
+  readonly documents: NativeSearchDocInput[];
+}
+
+export interface NativeCommitReconcileInput {
+  readonly batchId?: number;
+  readonly persistedDeletes: string[];
+  readonly fallbackPersistedUpserts: NativePersistedUpsert[];
+  readonly nextMainGeneration: number;
+  readonly updateMainGeneration: boolean;
+  readonly liveDeletes: string[];
+  readonly liveUpserts: NativeLiveUpsert[];
+}
+
+export interface NativeSqlParam {
+  readonly stringValue?: string;
+  readonly numberValue?: number;
+}
+
+export interface NativeSearchSessionsInput {
+  readonly query: string;
+  readonly whereSql: string;
+  readonly whereParams: NativeSqlParam[];
+  readonly limit: number;
+  readonly offset: number;
+  readonly persistenceVisible: boolean;
+  readonly snippetChars: number;
+}
+
+export interface NativeSearchEventsInput {
+  readonly sessionId: string;
+  readonly query: string;
+  readonly whereSql: string;
+  readonly whereParams: NativeSqlParam[];
+  readonly limit: number;
+  readonly offset: number;
+  readonly persistenceVisible: boolean;
+  readonly snippetChars: number;
+}
+
+export interface NativeSearchRow {
+  readonly sessionId: string;
+  readonly version: number;
+  readonly createdAt: number;
+  readonly cwd?: string | null;
+  readonly parentSession?: string | null;
+  readonly seedLength?: number | null;
+  readonly delegationDepth?: number | null;
+  readonly agentPreset?: string | null;
+  readonly live: boolean;
+  readonly persisted: boolean;
+  readonly seq: number;
+  readonly eventType: string;
+  readonly time: number;
+  readonly surface: string;
+  readonly snippet: string;
+}
+
+export interface NativeTargetObservation {
+  readonly sessionId: string;
+  readonly version: number;
+  readonly createdAt: number;
+  readonly cwd?: string | null;
+  readonly parentSession?: string | null;
+  readonly seedLength?: number | null;
+  readonly delegationDepth?: number | null;
+  readonly agentPreset?: string | null;
+  readonly generation: string;
+}
+
+export interface NativeSessionSearchEngineHandle {
+  openAsync(path: string, journalMode: string): Promise<number>;
+  getIndexedStateAsync(): Promise<NativeIndexedState>;
+  extractJsonlBatchAsync(targets: NativeJsonlIndexTarget[]): Promise<NativeExtractBatchResult>;
+  discardBatch(batchId: number): void;
+  commitReconcileAsync(input: NativeCommitReconcileInput): Promise<void>;
+  searchSessionsAsync(input: NativeSearchSessionsInput): Promise<NativeSearchRow[]>;
+  searchEventsAsync(input: NativeSearchEventsInput): Promise<NativeSearchRow[]>;
+  targetObservationAsync(
+    sessionId: string,
+    persistenceVisible: boolean,
+    persistenceEpoch: number,
+  ): Promise<NativeTargetObservation | null>;
+  closeAsync(): Promise<void>;
+}
+
 interface NativeBinding {
   scanCorpusAsync(root: string): Promise<NativeCorpusEntry[]>;
   scanZstdFrameSpansAsync(
@@ -37,6 +250,14 @@ interface NativeBinding {
     expectedFirstSeq?: number | null,
   ): Promise<NativeFrameSpanRow[] | null>;
   decodeZstdFramesAsync(bytes: Buffer, ranges: readonly NativeFrameRangeInput[]): Promise<Buffer[]>;
+  readWindowFramesAsync?: (
+    bytes: Buffer,
+    ranges: readonly NativeFrameRangeInput[],
+    options: NativeWindowReadOptions,
+  ) => Promise<NativeWindowReadResult>;
+  readZstdJsonlArrayAsync?: (path: string) => Promise<NativeJsonlArrayResult | null>;
+  NativeColdCache?: new (maxBytes: number) => NativeColdCacheHandle;
+  NativeSessionSearchEngine?: new () => NativeSessionSearchEngineHandle;
 }
 
 let cachedBinding: NativeBinding | null | undefined;
@@ -116,4 +337,58 @@ export async function nativeDecodeZstdFrames(
   const binding = loadBinding();
   if (binding === undefined) return undefined;
   return binding.decodeZstdFramesAsync(bytes, ranges);
+}
+
+/**
+ * Stream-decompress reversed Zstandard frame ranges in Rust, apply exact
+ * `ReversePageTracker` stopping rules, and return only the required chronological
+ * events serialized as a single JSON array string.
+ * @returns native window result, or undefined when native is unavailable.
+ */
+export async function nativeReadWindowFrames(
+  bytes: Buffer,
+  ranges: readonly NativeFrameRangeInput[],
+  options: NativeWindowReadOptions,
+): Promise<NativeWindowReadResult | undefined> {
+  const binding = loadBinding();
+  if (binding?.readWindowFramesAsync === undefined) return undefined;
+  return binding.readWindowFramesAsync(bytes, ranges, options);
+}
+
+/**
+ * Parallel-decompress a `.jsonl` or `.jsonl.zstd` file off the event loop into
+ * `{ headerJson, eventsJson }`.
+ * @returns `{ used: false }` when native is unavailable, or `{ used: true, result }`.
+ */
+export async function nativeReadZstdJsonlArray(
+  path: string,
+): Promise<
+  | { readonly used: false }
+  | { readonly used: true; readonly result: NativeJsonlArrayResult | undefined }
+> {
+  const binding = loadBinding();
+  if (binding?.readZstdJsonlArrayAsync === undefined) return { used: false };
+  const result = await binding.readZstdJsonlArrayAsync(path);
+  return { used: true, result: result ?? undefined };
+}
+
+/**
+ * Construct a bounded off-heap Zstandard-compressed LRU cache when native is available.
+ * @param maxBytes - off-heap compressed byte budget.
+ * @returns cache handle, or undefined when native is unavailable.
+ */
+export function createNativeColdCache(maxBytes: number): NativeColdCacheHandle | undefined {
+  const binding = loadBinding();
+  if (binding?.NativeColdCache === undefined) return undefined;
+  return new binding.NativeColdCache(maxBytes);
+}
+
+/**
+ * Construct an off-event-loop Rust SQLite FTS5 search engine when native is available.
+ * @returns search engine handle, or undefined when native is unavailable.
+ */
+export function createNativeSessionSearchEngine(): NativeSessionSearchEngineHandle | undefined {
+  const binding = loadBinding();
+  if (binding?.NativeSessionSearchEngine === undefined) return undefined;
+  return new binding.NativeSessionSearchEngine();
 }

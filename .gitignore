@@ -5,6 +5,7 @@ node_modules
 packages/*/lib
 packages/*/*/lib
 target/
+*.node
 
 **/.task-tmp/
 
