@@ -315,8 +315,8 @@ importers:
   packages/session/optimize:
     dependencies:
       dsh-rust-optimize:
-        specifier: github:NolanHo/dsh-rust-optimize#ca328351e979892eb78e9b4b15ef0cd823865ea5
-        version: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/ca328351e979892eb78e9b4b15ef0cd823865ea5(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-data@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))))(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/schemastery@3.20.0)
+        specifier: github:NolanHo/dsh-rust-optimize#e0e522fab38ac65b57e09543b4ba940fb58265c3
+        version: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3(895680d8285784f4c6bc5e0c9ba62022)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.2.0
@@ -360,9 +360,6 @@ importers:
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.5
-      tsdown:
-        specifier: ^0.22.0
-        version: 0.22.14(typescript@5.9.2)
       typescript:
         specifier: ^5.7.0
         version: 5.9.2
@@ -3336,15 +3333,25 @@ packages:
       '@deepseek-ai/schemastery':
         optional: true
 
-  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/ca328351e979892eb78e9b4b15ef0cd823865ea5:
-    resolution: {gitHosted: true, integrity: sha512-WaQMXz5ABHPGatz8KltvPEJEYfuImrNQzlYGUmTWtkrO1mKmpadXNhz6ICVwCEyicO/y+tbAs2eVRTbvlzelhA==, tarball: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/ca328351e979892eb78e9b4b15ef0cd823865ea5}
-    version: 0.2.0
+  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3:
+    resolution: {gitHosted: true, integrity: sha512-oRTvxa1Aph5DW8TgdmeaGAVuP/+NorjipdiEJb+qaje+O7Dkxqlp/GXeGPUNjxeb7m0CSlVa/sdQqkKCizvE2w==, tarball: https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3}
+    version: 0.3.0
     engines: {dsh: '>=0.3.0-rc.4 <0.4.0', node: '>=22.0.0'}
     peerDependencies:
       '@deepseek-ai/cordis': 4.2.0
+      '@deepseek-ai/dsh-api-session-controller': '>=0.3.0-rc.4 <0.4.0'
       '@deepseek-ai/dsh-session': 0.3.0-rc.4
       '@deepseek-ai/dsh-session-data': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-persistence': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-persistence-jsonl': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-projection': 0.3.0-rc.4
+      '@deepseek-ai/dsh-session-projection-cache': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-query': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-query-sqlite': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-typert-protocol': 0.3.0-rc.4
+      '@deepseek-ai/dsh-workspace': '>=0.3.0-rc.4 <0.4.0'
       '@deepseek-ai/schemastery': 3.20.0
+      zod: ^4.6.6
 
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
@@ -6553,12 +6560,22 @@ snapshots:
       '@deepseek-ai/dsh-working-directory': 0.3.0-rc.4(1ddc680928392d245d2c6f34249a43bc)
       '@deepseek-ai/schemastery': 3.20.0
 
-  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/ca328351e979892eb78e9b4b15ef0cd823865ea5(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-data@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))))(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/schemastery@3.20.0):
+  dsh-rust-optimize@https://codeload.github.com/NolanHo/dsh-rust-optimize/tar.gz/e0e522fab38ac65b57e09543b4ba940fb58265c3(895680d8285784f4c6bc5e0c9ba62022):
     dependencies:
       '@deepseek-ai/cordis': 4.2.0(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1)
+      '@deepseek-ai/dsh-api-session-controller': 0.3.0-rc.4(8c6dfc8d18d208f0171aa259fc30b73d)
       '@deepseek-ai/dsh-session': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))
       '@deepseek-ai/dsh-session-data': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))
+      '@deepseek-ai/dsh-session-persistence': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-timeout@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))
+      '@deepseek-ai/dsh-session-persistence-jsonl': 0.3.0-rc.4(e9334adf08a39fa09b24f9a49074aaed)
+      '@deepseek-ai/dsh-session-projection': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-data@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))))(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))
+      '@deepseek-ai/dsh-session-projection-cache': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-data@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))))(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-storage-domain@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))
+      '@deepseek-ai/dsh-session-query': 0.3.0-rc.4(711b9b469eceeec105b4b20884587f2b)
+      '@deepseek-ai/dsh-session-query-sqlite': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-persistence@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-timeout@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-session-query@0.3.0-rc.4(711b9b469eceeec105b4b20884587f2b))(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))
+      '@deepseek-ai/dsh-typert-protocol': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))
+      '@deepseek-ai/dsh-workspace': 0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session-persistence@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-timeout@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-session@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))))(@deepseek-ai/dsh-storage-domain@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-storage@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))(@deepseek-ai/dsh-storage@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0))(@deepseek-ai/dsh-typert-protocol@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.4(@deepseek-ai/cordis@4.2.0)))
       '@deepseek-ai/schemastery': 3.20.0
+      zod: 4.6.6
 
   dts-resolver@3.0.0: {}
 

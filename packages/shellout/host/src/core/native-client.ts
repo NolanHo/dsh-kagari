@@ -83,22 +83,28 @@ type DecodedRpcOutcome =
   | { readonly ok: false; readonly error: WireError };
 
 const SHELLOUT_PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const NATIVE_ADDON_PATH = join(SHELLOUT_PACKAGE_ROOT, "native", "dsh_shellout_native.node");
+const NATIVE_DIR = join(SHELLOUT_PACKAGE_ROOT, "native");
+const NATIVE_ADDON_CANDIDATES = [
+  join(NATIVE_DIR, "dsh_shellout_native.node"),
+  join(NATIVE_DIR, `dsh_shellout.${process.platform}-${process.arch}.node`),
+];
 
 let cachedAddon: NativeAddonModule | null | undefined;
 
 function loadNativeAddon(env: NodeJS.ProcessEnv = process.env): NativeAddonModule | undefined {
   if (env.DSH_SHELLOUT_DISABLE_NATIVE === "1") return undefined;
   if (cachedAddon !== undefined) return cachedAddon ?? undefined;
-  try {
-    const require = createRequire(import.meta.url);
-    const loaded: unknown = require(NATIVE_ADDON_PATH);
-    if (isMatchingNativeAddon(loaded)) {
-      cachedAddon = loaded;
-      return cachedAddon;
+  const require = createRequire(import.meta.url);
+  for (const candidatePath of NATIVE_ADDON_CANDIDATES) {
+    try {
+      const loaded: unknown = require(candidatePath);
+      if (isMatchingNativeAddon(loaded)) {
+        cachedAddon = loaded;
+        return cachedAddon;
+      }
+    } catch {
+      // Try next candidate path; callers fall back to socket mode in auto mode.
     }
-  } catch {
-    // Native addon is optional; callers fall back to socket mode in auto mode.
   }
   cachedAddon = null;
   return undefined;
@@ -123,14 +129,15 @@ export function resolveDefaultSupBinaryPath(env: NodeJS.ProcessEnv = process.env
     return env.DSH_SHELLOUT_SUP_BIN;
   }
   const candidates = [
-    join(SHELLOUT_PACKAGE_ROOT, "native", "dsh-runner-sup"),
+    join(NATIVE_DIR, "dsh-runner-sup"),
+    join(NATIVE_DIR, `dsh-runner-sup.${process.platform}-${process.arch}`),
     join(SHELLOUT_PACKAGE_ROOT, "runner-rs", "target", "release", "dsh-runner-sup"),
     join(SHELLOUT_PACKAGE_ROOT, "runner-rs", "target", "debug", "dsh-runner-sup"),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
-  return candidates[1] as string;
+  return candidates[2] as string;
 }
 
 /** In-process N-API RPC client implementing {@link ShelloutRpcClient}. */
@@ -150,7 +157,7 @@ export class NativeShelloutClient implements ShelloutRpcClient {
     const addon = loadNativeAddon();
     if (addon === undefined) {
       throw new Error(
-        `shellout: native addon is unavailable at ${NATIVE_ADDON_PATH} (or disabled via DSH_SHELLOUT_DISABLE_NATIVE=1)`,
+        `shellout: native addon is unavailable in ${NATIVE_DIR} (or disabled via DSH_SHELLOUT_DISABLE_NATIVE=1)`,
       );
     }
     const handle = addon.NativeShelloutRunner.create(options);

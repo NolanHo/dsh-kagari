@@ -83,7 +83,7 @@ packages/
 - `pnpm run check:repo` 通过：host surface 与快照一致；版本/范围正确；文档和包索引可解析；runtime import 已声明；locale 字典一致；记录过的 bundle/preset 组合未变化。
 - `pnpm test` 通过 kagari 的 `node:test` 和 AgentPort 的 Vitest。
 - `pnpm build` 构建 AgentPort 和所有 TypeScript capability package；`pnpm typecheck` 对声明它的包通过。
-- 每个 profile link 都指向已构建的 `lib/`；`dsh-session-optimize` 继续通过 tsx 从源码启动，是记录在案的例外。
+- 每个 profile link 都指向已构建的 `lib/`（`dsh-session-optimize` 作为薄兼容层透传预编译的 `dsh-rust-optimize`）。
 - kagari 包能解析 preset 资产，并从 sibling harness checkout 加载角色。
 - 生产 profile 从 `packages/kagari` 和 `packages/agentport` 导入，两个 bundle 名仍在 `dsh.profile.bundles`，服务启动无 plugin load error。
 - 根目录不再有 `src/`、`presets/`、`tests/`、`cordis.patch.yml` 或 `SPEC.md`。

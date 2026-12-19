@@ -39,16 +39,10 @@
     "@deepseek-ai/schemastery"
   ],
   "subpathImports": [
-    "@deepseek-ai/dsh-api-session-controller/src/history.ts",
-    "@deepseek-ai/dsh-api-session-controller/src/history/assistant-stream.ts",
-    "@deepseek-ai/dsh-api-session-controller/src/history/listener.ts",
-    "@deepseek-ai/dsh-api-session-controller/types",
     "@deepseek-ai/dsh-client-ui-primitives/client",
     "@deepseek-ai/dsh-client-ui-theme/client",
     "@deepseek-ai/dsh-llm/assistant-stream",
-    "@deepseek-ai/dsh-llm/types",
-    "@deepseek-ai/dsh-session-persistence-jsonl/src/zstd.ts",
-    "@deepseek-ai/dsh-session-query-sqlite/src/query.ts"
+    "@deepseek-ai/dsh-llm/types"
   ],
   "rowNames": [
     "@deepseek-ai/dsh-agent-instructions",
@@ -127,12 +121,9 @@
     "mnemonMemory",
     "planMode",
     "sandboxPolicy",
-    "sessionController",
     "sessionData",
     "sessionPersistence",
-    "sessionProjections",
     "sessionQuery",
-    "sessionSkillCatalog",
     "sessionTitle",
     "sessions",
     "settings",
@@ -148,14 +139,12 @@
     "theme",
     "tokenMeter",
     "tools",
-    "typertGateway",
     "uiSession",
     "uiSession.sessionStatus",
     "uiWorkspace",
     "web",
     "webServer",
-    "workingDirectory",
-    "workspaceRegistry"
+    "workingDirectory"
   ],
   "events": [
     "agent/created",
@@ -167,7 +156,6 @@
     "agent/status",
     "agent/turn-stopping",
     "loader/volatile-update",
-    "session/created",
     "session/event",
     "subagent/end",
     "subagent/start",

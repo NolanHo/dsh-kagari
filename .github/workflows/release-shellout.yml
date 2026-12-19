@@ -1,0 +1,130 @@
+name: Release Shellout Native Binaries
+
+on:
+  push:
+    tags:
+      - "shellout-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. shellout-v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            addon: dsh_shellout.linux-x64.node
+            sup: dsh-runner-sup.linux-x64
+            run_tests: true
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            addon: dsh_shellout.linux-arm64.node
+            sup: dsh-runner-sup.linux-arm64
+            run_tests: true
+          - name: darwin-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            addon: dsh_shellout.darwin-arm64.node
+            sup: dsh-runner-sup.darwin-arm64
+            run_tests: true
+          - name: darwin-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            addon: dsh_shellout.darwin-x64.node
+            sup: dsh-runner-sup.darwin-x64
+            run_tests: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            packages/shellout/runner-rs -> target
+            packages/shellout/native -> target
+          key: shellout-release-${{ matrix.name }}
+
+      - name: Install workspace dependencies
+        env:
+          DSH_RUST_OPTIMIZE_SKIP_DOWNLOAD: "1"
+          DSH_SHELLOUT_SKIP_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shellout native addon & dsh-runner-sup
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: >
+          node packages/shellout/scripts/build-native.mjs
+          --target ${{ matrix.target }}
+          --out-addon native/${{ matrix.addon }}
+          --out-sup native/${{ matrix.sup }}
+
+      - name: Verify native addon & supervisor tests
+        if: ${{ matrix.run_tests }}
+        run: |
+          pnpm --filter dsh-shellout-protocol build
+          pnpm --filter dsh-shellout build
+          pnpm --filter dsh-shellout test
+
+      - name: Upload prebuilt shellout binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: shellout-${{ matrix.name }}
+          path: |
+            packages/shellout/native/${{ matrix.addon }}
+            packages/shellout/native/${{ matrix.sup }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all shellout artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shellout-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum dsh_shellout.*.node dsh-runner-sup.* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --title "dsh-shellout $RELEASE_TAG" \
+              --generate-notes
+          fi

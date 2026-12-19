@@ -16,7 +16,7 @@
   - Web 与搜索插件：`dsh-chrome-tidy`、`dsh-web-personal`、`dsh-pwa-push`、`dsh-web-search`
 - **3 个私有包**（保持 `"private": true`，`pnpm -r publish` 自动跳过）：
   - `dsh-kagari-workspace`（根工作区）
-  - `dsh-session-optimize`（从源码运行，不发布 tarball）
+  - `dsh-session-optimize`（薄兼容层，透传 `dsh-rust-optimize`）
   - `dsh-kagari-telemetry`（离线会话遥测脚本）
 
 ## 发布前本地验证
