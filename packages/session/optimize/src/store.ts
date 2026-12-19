@@ -9,7 +9,12 @@
 import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { nativeScanCorpus } from "./native.ts";
+import {
+  createNativeSessionIndexStore,
+  nativeScanCorpus,
+  type NativeCorpusDiff,
+  type NativeSessionIndexStoreHandle,
+} from "./native.ts";
 
 /** One stored Session's cached list entry. */
 export interface Row {
@@ -65,6 +70,8 @@ export function isIndexComplete(
 
 interface IndexState {
   db?: DatabaseSync;
+  nativeStore?: NativeSessionIndexStoreHandle;
+  nativeStoreAttempted?: boolean;
   rows?: Map<string, Row>;
   identities?: Map<string, ArtifactIdentity>;
   listed: number;
@@ -76,6 +83,8 @@ interface IndexState {
   listCheckedAt?: number;
   /** Short-lived coalesced corpus walk shared between `listCatalog()` fallthrough and `list()`. */
   lastWalk?: { at: number; root: string; result: Map<string, ArtifactIdentity> };
+  /** Short-lived coalesced native diff shared between `listCatalog()` fallthrough and `list()`. */
+  lastNativeDiff?: { at: number; root: string; result: NativeCorpusDiff };
 }
 
 const STATES = new Map<string, IndexState>();
@@ -113,21 +122,49 @@ export function stateFor(key: string): IndexState {
   return state;
 }
 
+/**
+ * Open or reuse the Rust SQLite session-index handle for this bucket, avoiding
+ * resident 11k-row V8 `Map` copies whenever the native addon is active.
+ */
+export function openNativeIndex(
+  indexPath: string,
+  state: IndexState,
+): NativeSessionIndexStoreHandle | undefined {
+  if (state.nativeStore !== undefined) return state.nativeStore;
+  if (state.nativeStoreAttempted === true) return undefined;
+  state.nativeStoreAttempted = true;
+  try {
+    state.nativeStore = createNativeSessionIndexStore(indexPath);
+  } catch (error) {
+    debug("native index open failed:", String((error as Error)?.message ?? error));
+    state.nativeStore = undefined;
+  }
+  return state.nativeStore;
+}
+
 /** Close and remove one index bucket from the in-memory registry. */
 export function disposeState(key: string): void {
   const state = STATES.get(key);
   if (state === undefined) return;
   try {
+    state.nativeStore?.close();
+  } catch {
+    // Closing an already-closed native handle is not an error worth surfacing.
+  }
+  try {
     state.db?.close();
   } catch {
     // Closing an already-closed handle is not an error worth surfacing.
   }
+  state.nativeStore = undefined;
+  state.nativeStoreAttempted = undefined;
   state.db = undefined;
   state.rows = undefined;
   state.identities = undefined;
   state.catalogCheckedAt = undefined;
   state.listCheckedAt = undefined;
   state.lastWalk = undefined;
+  state.lastNativeDiff = undefined;
   STATES.delete(key);
 }
 
@@ -139,11 +176,19 @@ export function statsFor(key: string): {
   cachedRows: number;
 } {
   const state = stateFor(key);
+  let cachedRows = state.rows?.size ?? 0;
+  if (state.nativeStore !== undefined) {
+    try {
+      cachedRows = state.nativeStore.cachedRowCountSync();
+    } catch {
+      // Keep fallback count if native handle closed.
+    }
+  }
   return {
     listed: state.listed,
     refreshed: state.refreshed,
     fellBack: state.fellBack,
-    cachedRows: state.rows?.size ?? 0,
+    cachedRows,
   };
 }
 

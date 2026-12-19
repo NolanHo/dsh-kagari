@@ -16,20 +16,21 @@ const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const DEFAULT_MAX_TIMEOUT_MS: u64 = 600_000;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 64_000;
 
-const MAX_TOKIO_WORKERS: usize = 4;
-const MAX_TOKIO_BLOCKING: usize = 8;
+const MAX_TOKIO_WORKERS: usize = 2;
+const MAX_TOKIO_BLOCKING: usize = 4;
 
 static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
 
 pub fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     let entry = RUNTIME.get_or_init(|| {
-        let workers = std::thread::available_parallelism()
+        let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(2, MAX_TOKIO_WORKERS);
+            .unwrap_or(4);
+        let workers = (cpus / 2).clamp(1, MAX_TOKIO_WORKERS);
+        let blocking = cpus.clamp(2, MAX_TOKIO_BLOCKING);
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(workers)
-            .max_blocking_threads(MAX_TOKIO_BLOCKING)
+            .max_blocking_threads(blocking)
             .enable_all()
             .thread_name("dsh-shellout-rt")
             .build()

@@ -140,7 +140,15 @@ describe("IndexedJsonlPersistence corrupt corpus and unmaterialized creates", ()
       ]);
 
       const state = stateFor(indexPath);
-      expect(state.identities?.get("corrupt-1")?.size).toBe(SKIPPED_ARTIFACT_SIZE);
+      if (state.nativeStore !== undefined) {
+        expect(state.identities).toBeUndefined();
+        expect(state.rows).toBeUndefined();
+        expect(state.nativeStore.getRowAndIdentitySync("corrupt-1")?.size).toBe(
+          SKIPPED_ARTIFACT_SIZE,
+        );
+      } else {
+        expect(state.identities?.get("corrupt-1")?.size).toBe(SKIPPED_ARTIFACT_SIZE);
+      }
       expect(state.fellBack).toBe(0);
 
       // Expire the 5-second fast-path window and list again: cache must hit with ZERO upstream calls.

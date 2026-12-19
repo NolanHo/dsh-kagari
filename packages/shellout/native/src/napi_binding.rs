@@ -19,8 +19,8 @@ pub fn native_contract_signature() -> &'static str {
 #[napi_derive::module_init]
 fn init_bounded_tokio_runtime() {
     if let Ok(rt) = napi::tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(4)
+        .worker_threads(1)
+        .max_blocking_threads(2)
         .thread_name("dsh-sh-napi")
         .enable_all()
         .build()

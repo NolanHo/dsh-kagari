@@ -31,12 +31,19 @@ import type {
   JsonlSessionPersistence,
 } from "@deepseek-ai/dsh-session-persistence-jsonl";
 import {
+  nativeTrimAllocator,
+  type NativeCorpusDiff,
+  type NativeIndexUpsert,
+  type NativeSessionIndexStoreHandle,
+} from "./native.ts";
+import {
   SKIPPED_ARTIFACT_SIZE,
   catalogRows,
   debug,
   disposeState,
   isIndexComplete,
   loadIndex,
+  openNativeIndex,
   persistIndex,
   persistIndexDelta,
   persistSingleRow,
@@ -115,8 +122,15 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       },
       "session-optimize: inner JSONL backend",
     );
+    // Release glibc startup heap high-water marks back to the OS once boot settles.
+    const postBootTrim = setTimeout(() => {
+      nativeTrimAllocator();
+    }, 15_000);
+    postBootTrim.unref?.();
+
     ctx.effect(
       () => () => {
+        clearTimeout(postBootTrim);
         this.pendingCreates.clear();
         disposeState(this.indexKey);
       },
@@ -146,6 +160,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     state.catalogCheckedAt = undefined;
     state.listCheckedAt = undefined;
     state.lastWalk = undefined;
+    state.lastNativeDiff = undefined;
     if (id.length === 0) return handle;
 
     let pendingSnapshot: Row | undefined;
@@ -165,6 +180,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
         current.catalogCheckedAt = undefined;
         current.listCheckedAt = undefined;
         current.lastWalk = undefined;
+        current.lastNativeDiff = undefined;
       }
     };
     return new Proxy(handle, {
@@ -223,6 +239,7 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       state.catalogCheckedAt = undefined;
       state.listCheckedAt = undefined;
       state.lastWalk = undefined;
+      state.lastNativeDiff = undefined;
     }
   }
 
@@ -251,6 +268,57 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const signal: AbortSignal | undefined = options?.signal;
     signal?.throwIfAborted?.();
     const state = stateFor(this.indexKey);
+    const nativeStore = openNativeIndex(this.listSettings.indexPath, state);
+    if (nativeStore !== undefined) {
+      if (!this.pendingCreates.has(id)) {
+        try {
+          const entry = nativeStore.getRowAndIdentitySync(id);
+          if (entry !== null && entry.size >= 0 && typeof entry.recordJson === "string") {
+            const cachedRow = JSON.parse(entry.recordJson) as Row;
+            const location = cachedRow?.location as { kind?: string; path?: string } | undefined;
+            if (location?.kind === "jsonl" && typeof location.path === "string") {
+              try {
+                const info = await fsStat(location.path);
+                signal?.throwIfAborted?.();
+                if (info.size === entry.size && info.mtimeMs === entry.mtime) {
+                  return cachedRow as unknown as SessionPersistenceSnapshot;
+                }
+              } catch {
+                // File vanished or moved; fall through to the authoritative backend.
+              }
+            }
+          }
+        } catch {
+          // Malformed cached row or transient error; fall through to authoritative backend.
+        }
+      }
+      const snapshot = await (await this.innerReady).stat(id, options);
+      state.catalogCheckedAt = undefined;
+      state.listCheckedAt = undefined;
+      state.lastWalk = undefined;
+      state.lastNativeDiff = undefined;
+      if (snapshot === undefined) {
+        this.pendingCreates.delete(id);
+        try {
+          nativeStore.upsertSingleSync(id, null, null, null);
+        } catch {
+          // Non-fatal: cache refreshes on the next listing.
+        }
+        return undefined;
+      }
+      const snapLocation = snapshot.location as { kind?: string; path?: string } | undefined;
+      if (snapLocation?.kind === "jsonl" && typeof snapLocation.path === "string") {
+        this.pendingCreates.delete(id);
+        try {
+          const info = await fsStat(snapLocation.path);
+          nativeStore.upsertSingleSync(id, JSON.stringify(snapshot), info.size, info.mtimeMs);
+        } catch {
+          // Non-fatal: cache refreshes on the next listing.
+        }
+      }
+      return snapshot;
+    }
+
     if (state.rows === undefined) loadIndex(this.listSettings.indexPath, state);
     if (!this.pendingCreates.has(id)) {
       const cachedRow = state.rows?.get(id);
@@ -317,6 +385,28 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     const signal = options?.signal;
     const includeSubagents = options?.includeSubagents ?? true;
     signal?.throwIfAborted?.();
+    const nativeStore = openNativeIndex(settings.indexPath, state);
+    if (nativeStore !== undefined) {
+      if (state.catalogCheckedAt !== undefined && Date.now() - state.catalogCheckedAt < 5_000) {
+        const rows = await readNativeCatalogRows(nativeStore, includeSubagents, signal);
+        return rows === undefined
+          ? undefined
+          : (this.mergePending(rows, includeSubagents) as unknown as SessionPersistenceSnapshot[]);
+      }
+      const diff = await this.diffCorpusNativeCoalesced(
+        nativeStore,
+        settings.corpusRoot,
+        state,
+        signal,
+      );
+      if (!diff.exactMatch) return undefined;
+      state.catalogCheckedAt = Date.now();
+      const rows = await readNativeCatalogRows(nativeStore, includeSubagents, signal);
+      return rows === undefined
+        ? undefined
+        : (this.mergePending(rows, includeSubagents) as unknown as SessionPersistenceSnapshot[]);
+    }
+
     if (state.rows === undefined) loadIndex(settings.indexPath, state);
     // A live host calls list on every sidebar refresh. Walk the corpus at most
     // once per window; live Sessions are overlaid by the query provider, and
@@ -343,6 +433,180 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
     return rows === undefined
       ? undefined
       : (this.mergePending(rows, includeSubagents) as unknown as SessionPersistenceSnapshot[]);
+  }
+
+  /**
+   * Reuse a very recent native corpus diff (<= 1.5s) so a `listCatalog()`
+   * fallthrough into `list()` never walks the corpus twice back-to-back.
+   */
+  private async diffCorpusNativeCoalesced(
+    nativeStore: NativeSessionIndexStoreHandle,
+    corpusRoot: string,
+    state: ReturnType<typeof stateFor>,
+    signal?: AbortSignal,
+  ): Promise<NativeCorpusDiff> {
+    const cached = state.lastNativeDiff;
+    if (
+      cached !== undefined &&
+      cached.root === corpusRoot &&
+      Date.now() - cached.at < 1_500 &&
+      this.pendingCreates.size === 0
+    ) {
+      return cached.result;
+    }
+    const pendingIds = this.pendingCreates.size > 0 ? [...this.pendingCreates.keys()] : undefined;
+    const result = await nativeStore.diffCorpusAsync(corpusRoot, pendingIds);
+    signal?.throwIfAborted?.();
+    for (const id of result.foundPendingIds) {
+      this.pendingCreates.delete(id);
+    }
+    state.lastNativeDiff = { at: Date.now(), root: corpusRoot, result };
+    return result;
+  }
+
+  /**
+   * Native Rust SQLite-backed `list()` path: keeps zero 11k-row JS `Map`s in V8.
+   */
+  private async listNative(
+    nativeStore: NativeSessionIndexStoreHandle,
+    options?: SessionPersistenceListOptions,
+  ): Promise<readonly SessionPersistenceSnapshot[]> {
+    const settings = this.listSettings;
+    const state = stateFor(this.indexKey);
+    const signal = options?.signal;
+    signal?.throwIfAborted?.();
+    let fetchedSnapshots: readonly SessionPersistenceSnapshot[] | undefined;
+    try {
+      if (state.listCheckedAt !== undefined && Date.now() - state.listCheckedAt < 5_000) {
+        const rows = await readNativeCatalogRows(nativeStore, true, signal);
+        if (rows !== undefined) {
+          state.listed += 1;
+          return this.mergePending(rows) as unknown as SessionPersistenceSnapshot[];
+        }
+      }
+      const diff = await this.diffCorpusNativeCoalesced(
+        nativeStore,
+        settings.corpusRoot,
+        state,
+        signal,
+      );
+      if (diff.exactMatch) {
+        const rows = await readNativeCatalogRows(nativeStore, true, signal);
+        if (rows !== undefined) {
+          state.listCheckedAt = Date.now();
+          state.listed += 1;
+          return this.mergePending(rows) as unknown as SessionPersistenceSnapshot[];
+        }
+      }
+
+      const inner = await this.innerReady;
+      const reconcileBulk = async (
+        snapshots: readonly SessionPersistenceSnapshot[],
+      ): Promise<readonly SessionPersistenceSnapshot[]> => {
+        const walked = await scanCorpusAsync(settings.corpusRoot, signal);
+        const byId = new Map<string, SessionPersistenceSnapshot>();
+        let sawUnwalkedMaterialized = false;
+        for (const snapshot of snapshots) {
+          const id = snapshot.header.id as string;
+          if (walked.has(id)) {
+            byId.set(id, snapshot);
+          } else if (snapshot.location !== undefined) {
+            sawUnwalkedMaterialized = true;
+          }
+        }
+        const entries: NativeIndexUpsert[] = [];
+        for (const [id, identity] of walked) {
+          const snap = byId.get(id);
+          if (snap !== undefined) {
+            entries.push({
+              sessionId: id,
+              recordJson: JSON.stringify(snap),
+              size: identity.size,
+              mtime: identity.mtime,
+            });
+          } else {
+            entries.push({
+              sessionId: id,
+              size: SKIPPED_ARTIFACT_SIZE,
+              mtime: identity.mtime,
+            });
+          }
+        }
+        nativeStore.replaceAllSync(entries);
+        state.lastNativeDiff = undefined;
+        if (!sawUnwalkedMaterialized) state.listCheckedAt = Date.now();
+        nativeTrimAllocator();
+        return snapshots;
+      };
+
+      const cachedCount = nativeStore.cachedRowCountSync();
+      if (cachedCount === 0 || diff.changed.length > Math.max(128, diff.walkedCount / 4)) {
+        const snapshots = await inner.list(options);
+        fetchedSnapshots = snapshots;
+        state.refreshed += diff.changed.length;
+        state.listed += 1;
+        const result = await reconcileBulk(snapshots);
+        debug(`native bulk rebuild: ${result.length} Sessions in ${diff.changed.length} changed`);
+        return result;
+      }
+
+      const upserts: NativeIndexUpsert[] = [];
+      for (const entry of diff.changed) {
+        try {
+          const snapshot = await inner.stat(entry.id as SessionId, options);
+          if (snapshot === undefined) {
+            upserts.push({
+              sessionId: entry.id,
+              size: SKIPPED_ARTIFACT_SIZE,
+              mtime: entry.mtime,
+            });
+            continue;
+          }
+          upserts.push({
+            sessionId: entry.id,
+            recordJson: JSON.stringify(snapshot),
+            size: entry.size,
+            mtime: entry.mtime,
+          });
+        } catch (error) {
+          if (signal?.aborted || (error as { name?: string } | null)?.name === "AbortError") {
+            throw error;
+          }
+          const existing = nativeStore.getRowAndIdentitySync(entry.id);
+          upserts.push({
+            sessionId: entry.id,
+            size: SKIPPED_ARTIFACT_SIZE,
+            mtime: entry.mtime,
+          });
+          if (existing?.size !== SKIPPED_ARTIFACT_SIZE || existing?.mtime !== entry.mtime) {
+            console.error(
+              "[session-optimize] stat failed for",
+              entry.id,
+              String((error as Error)?.message ?? error).slice(0, 200),
+            );
+          }
+        }
+      }
+      nativeStore.applyDeltaSync(upserts, diff.removed);
+      state.lastNativeDiff = undefined;
+      state.refreshed += diff.changed.length;
+      state.listed += 1;
+      state.listCheckedAt = Date.now();
+      const rows = await readNativeCatalogRows(nativeStore, true, signal);
+      if (rows !== undefined) {
+        return this.mergePending(rows) as unknown as SessionPersistenceSnapshot[];
+      }
+      return (await this.innerReady).list(options);
+    } catch (error) {
+      if (signal?.aborted === true) throw error;
+      state.fellBack += 1;
+      console.error(
+        "[session-optimize] native persistence list fallback:",
+        String(error instanceof Error ? error.message : error).slice(0, 200),
+      );
+      if (fetchedSnapshots !== undefined) return fetchedSnapshots;
+      return (await this.innerReady).list(options);
+    }
   }
 
   /**
@@ -374,6 +638,10 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
   ): Promise<readonly SessionPersistenceSnapshot[]> {
     const settings = this.listSettings;
     const state = stateFor(this.indexKey);
+    const nativeStore = openNativeIndex(settings.indexPath, state);
+    if (nativeStore !== undefined) {
+      return this.listNative(nativeStore, options);
+    }
     const signal = options?.signal;
     signal?.throwIfAborted?.();
     let fetchedSnapshots: readonly SessionPersistenceSnapshot[] | undefined;
@@ -541,5 +809,20 @@ export default class IndexedJsonlPersistence extends SessionPersistence {
       if (fetchedSnapshots !== undefined) return fetchedSnapshots;
       return (await this.innerReady).list(options);
     }
+  }
+}
+
+async function readNativeCatalogRows(
+  nativeStore: NativeSessionIndexStoreHandle,
+  includeSubagents: boolean,
+  signal?: AbortSignal,
+): Promise<Row[] | undefined> {
+  try {
+    const json = await nativeStore.catalogRowsJsonAsync(includeSubagents);
+    signal?.throwIfAborted?.();
+    return JSON.parse(json) as Row[];
+  } catch (error) {
+    if (signal?.aborted === true) throw error;
+    return undefined;
   }
 }
