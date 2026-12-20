@@ -1,6 +1,6 @@
 # dsh-session-optimize
 
-Compatibility re-export shim for [`dsh-rust-optimize`](https://github.com/NolanHo/dsh-rust-optimize).
+Compatibility re-export shim for [`dsh-rust-optimize`](https://github.com/omdsh-dev/dsh-rust-optimize).
 
 All session performance implementations (`persistence`, `query`, `history`, `projcache`, native Rust N-API acceleration, and `zstd_frames` SQLite storage) live in `dsh-rust-optimize`. Existing profiles referencing `dsh-session-optimize/{persistence,query,history,projcache}` continue to work without changes; new deployments may mount `dsh-rust-optimize/{persistence,query,history,projcache}` directly.
 
