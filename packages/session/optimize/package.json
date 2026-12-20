@@ -30,7 +30,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "dsh-rust-optimize": "github:omdsh-dev/dsh-rust-optimize#a5ae89fc71da62c173c48da2645edf4e2d9b9bde"
+    "dsh-rust-optimize": "github:omdsh-dev/dsh-rust-optimize#f24be2ca6d1a95695a25654361972d1c6d9a5dcf"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.0",

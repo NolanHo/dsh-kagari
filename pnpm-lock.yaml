@@ -315,8 +315,8 @@ importers:
   packages/session/optimize:
     dependencies:
       dsh-rust-optimize:
-        specifier: github:omdsh-dev/dsh-rust-optimize#a5ae89fc71da62c173c48da2645edf4e2d9b9bde
-        version: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/a5ae89fc71da62c173c48da2645edf4e2d9b9bde(895680d8285784f4c6bc5e0c9ba62022)
+        specifier: github:omdsh-dev/dsh-rust-optimize#f24be2ca6d1a95695a25654361972d1c6d9a5dcf
+        version: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/f24be2ca6d1a95695a25654361972d1c6d9a5dcf(895680d8285784f4c6bc5e0c9ba62022)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.2.0
@@ -3333,23 +3333,23 @@ packages:
       '@deepseek-ai/schemastery':
         optional: true
 
-  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/a5ae89fc71da62c173c48da2645edf4e2d9b9bde:
-    resolution: {gitHosted: true, integrity: sha512-JIyNzg0oYRNw75f6XjdDvjL6jdb3678Sb071pFVmoR4nus1c3vFZ0k8V5H2yQuBJ9qArx6u5jEMZTPHQbHwhyg==, tarball: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/a5ae89fc71da62c173c48da2645edf4e2d9b9bde}
+  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/f24be2ca6d1a95695a25654361972d1c6d9a5dcf:
+    resolution: {gitHosted: true, integrity: sha512-ZA+i73fvbYJv3Iau0se/z685bS0tvSDtvofHwF+3JdtSKcm6wLj20umJaoG5zyKeQSKJD8b+1TKjrnjRNEs6UQ==, tarball: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/f24be2ca6d1a95695a25654361972d1c6d9a5dcf}
     version: 0.3.1
-    engines: {dsh: '>=0.3.0-rc.4 <0.4.0', node: '>=22.0.0'}
+    engines: {dsh: '>=0.3.0-rc.1 <=0.3.0', node: '>=22.0.0'}
     peerDependencies:
       '@deepseek-ai/cordis': 4.2.0
-      '@deepseek-ai/dsh-api-session-controller': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-api-session-controller': '>=0.3.0-rc.1 <=0.3.0'
       '@deepseek-ai/dsh-session': 0.3.0-rc.4
-      '@deepseek-ai/dsh-session-data': '>=0.3.0-rc.4 <0.4.0'
-      '@deepseek-ai/dsh-session-persistence': '>=0.3.0-rc.4 <0.4.0'
-      '@deepseek-ai/dsh-session-persistence-jsonl': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-data': '>=0.3.0-rc.1 <=0.3.0'
+      '@deepseek-ai/dsh-session-persistence': '>=0.3.0-rc.1 <=0.3.0'
+      '@deepseek-ai/dsh-session-persistence-jsonl': '>=0.3.0-rc.1 <=0.3.0'
       '@deepseek-ai/dsh-session-projection': 0.3.0-rc.4
-      '@deepseek-ai/dsh-session-projection-cache': '>=0.3.0-rc.4 <0.4.0'
-      '@deepseek-ai/dsh-session-query': '>=0.3.0-rc.4 <0.4.0'
-      '@deepseek-ai/dsh-session-query-sqlite': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-session-projection-cache': '>=0.3.0-rc.1 <=0.3.0'
+      '@deepseek-ai/dsh-session-query': '>=0.3.0-rc.1 <=0.3.0'
+      '@deepseek-ai/dsh-session-query-sqlite': '>=0.3.0-rc.1 <=0.3.0'
       '@deepseek-ai/dsh-typert-protocol': 0.3.0-rc.4
-      '@deepseek-ai/dsh-workspace': '>=0.3.0-rc.4 <0.4.0'
+      '@deepseek-ai/dsh-workspace': '>=0.3.0-rc.1 <=0.3.0'
       '@deepseek-ai/schemastery': 3.20.0
       zod: ^4.6.6
 
@@ -6560,7 +6560,7 @@ snapshots:
       '@deepseek-ai/dsh-working-directory': 0.3.0-rc.4(1ddc680928392d245d2c6f34249a43bc)
       '@deepseek-ai/schemastery': 3.20.0
 
-  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/a5ae89fc71da62c173c48da2645edf4e2d9b9bde(895680d8285784f4c6bc5e0c9ba62022):
+  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/f24be2ca6d1a95695a25654361972d1c6d9a5dcf(895680d8285784f4c6bc5e0c9ba62022):
     dependencies:
       '@deepseek-ai/cordis': 4.2.0(@deepseek-ai/cordis-plugin-include@1.2.1)(@deepseek-ai/cordis-plugin-loader@1.2.1)
       '@deepseek-ai/dsh-api-session-controller': 0.3.0-rc.4(8c6dfc8d18d208f0171aa259fc30b73d)
