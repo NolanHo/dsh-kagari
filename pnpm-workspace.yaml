@@ -86,3 +86,7 @@ minimumReleaseAgeExclude:
   - "dsh-mnemon*"
   - dsh-neartoken
   - dsh-rewind-plugin
+
+patchedDependencies:
+  dsh-better-compact@0.5.4: patches/dsh-better-compact@0.5.4.patch
+  dsh-better-sidebar@0.36.0: patches/dsh-better-sidebar@0.36.0.patch

@@ -1,0 +1,19 @@
+diff --git a/lib/chunks/services.js b/lib/chunks/services.js
+index 2bcd6ff..113e7b5 100644
+--- a/lib/chunks/services.js
++++ b/lib/chunks/services.js
+@@ -483,9 +483,12 @@ function toNativeConfig(snapshot) {
+ 		summarizationProvider: snapshot.summarizationProvider,
+ 		summarizationModel: snapshot.summarizationModel,
+ 		maxTokens: snapshot.maxTokens,
+-		compactionRetries: snapshot.compactionRetries,
++		maxPressureFailures: Math.max(1, (snapshot.compactionRetries ?? 0) + 1),
+ 		maxOverflowRetries: snapshot.maxOverflowRetries,
+-		modelPolicies: snapshot.modelPolicies.map((policy) => ({ ...policy })),
++		modelPolicies: snapshot.modelPolicies.map((policy) => {
++			const { compactionRetries: cr, ...rest } = policy;
++			return cr === void 0 ? rest : { ...rest, maxPressureFailures: Math.max(1, cr + 1) };
++		}),
+ 		auto: snapshot.auto
+ 	};
+ }

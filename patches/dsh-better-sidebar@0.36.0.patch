@@ -1,0 +1,35 @@
+diff --git a/lib/clues.js b/lib/clues.js
+index 6613378..35a6f31 100644
+--- a/lib/clues.js
++++ b/lib/clues.js
+@@ -6645,7 +6645,7 @@ function installClues(ctx, options = {}) {
+ 	const store = new CluesStore({ root });
+ 	const resolveWorkspacePath = (workspaceId) => {
+ 		try {
+-			const path = (ctx.get("workspaceRegistry")?.get(workspaceId))?.path;
++			const _reg = ctx.get("workspaceRegistry"); const _ws = _reg?.get(workspaceId); const path = _ws?.path ?? (_ws?.defaultEnvironmentId !== void 0 ? _reg?.environments?.mainDirectory?.(_ws.defaultEnvironmentId) : void 0);
+ 			return typeof path === "string" && path !== "" ? path : void 0;
+ 		} catch {
+ 			return;
+diff --git a/lib/index.js b/lib/index.js
+index 7019907..53ffd9e 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -8539,7 +8539,7 @@ function createLocalFileTargetResolver(clues, resolveWorkspacePath) {
+ function installClueActions(ctx, options) {
+ 	const { clues, runtime, deliver } = options;
+ 	const resolveWorkspacePath = (workspaceId) => {
+-		const path = ctx.get("workspaceRegistry")?.get(workspaceId)?.path;
++		const _reg = ctx.get("workspaceRegistry"); const _ws = _reg?.get(workspaceId); const path = _ws?.path ?? (_ws?.defaultEnvironmentId !== void 0 ? _reg?.environments?.mainDirectory?.(_ws.defaultEnvironmentId) : void 0);
+ 		return typeof path === "string" && path !== "" ? path : void 0;
+ 	};
+ 	let manager;
+@@ -12089,7 +12089,7 @@ function installClues(ctx, options = {}) {
+ 	const store = new CluesStore({ root });
+ 	const resolveWorkspacePath = (workspaceId) => {
+ 		try {
+-			const path = (ctx.get("workspaceRegistry")?.get(workspaceId))?.path;
++			const _reg = ctx.get("workspaceRegistry"); const _ws = _reg?.get(workspaceId); const path = _ws?.path ?? (_ws?.defaultEnvironmentId !== void 0 ? _reg?.environments?.mainDirectory?.(_ws.defaultEnvironmentId) : void 0);
+ 			return typeof path === "string" && path !== "" ? path : void 0;
+ 		} catch {
+ 			return;
