@@ -50,15 +50,15 @@
     "dsh-shellout-protocol": "workspace:*"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.2.0",
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@deepseek-ai/cordis": "4.2.2-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.2.0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4 <0.3.1"
+    "@deepseek-ai/dsh-tools": ">=0.4.0-alpha.1 <0.4.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -66,7 +66,7 @@
     }
   },
   "engines": {
-    "dsh": ">=0.3.0-rc.4 <0.3.1",
+    "dsh": ">=0.4.0-alpha.1 <0.4.1",
     "node": "^24.22.3 || >=26.13.1"
   }
 }

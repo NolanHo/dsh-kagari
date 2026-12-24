@@ -172,6 +172,15 @@ export class BridgeAgent implements Agent {
     if (wakeup) this.#wake(wakingAfterAbort);
   }
 
+  wake(): void {
+    if (this.#disposed || !this.inbox.hasPending) return;
+    const wakingAfterAbort =
+      (this.#active?.signal.aborted ?? false) ||
+      (this.#maintenance?.controller.signal.aborted ?? false) ||
+      (this.#driver?.controller.signal.aborted ?? false);
+    this.#wake(wakingAfterAbort);
+  }
+
   followup(message: UserMessage): void {
     this.send(message, "next-turn", true);
   }

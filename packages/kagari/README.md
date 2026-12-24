@@ -7,7 +7,7 @@
 <p align="center">
   <a href="../../LICENSE"><img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
   <a href="package.json"><img alt="Node ^24.22.3 || >=26.13.1" src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-339933?logo=node.js&amp;logoColor=white"></a>
-  <a href="package.json"><img alt="DSH 0.3.0-rc.4" src="https://img.shields.io/badge/DSH-0.3.0--rc.4-4B32C3"></a>
+  <a href="package.json"><img alt="DSH 0.4.0-alpha.1" src="https://img.shields.io/badge/DSH-0.4.0--alpha.1-4B32C3"></a>
   <a href="https://github.com/NolanHo/dsh-kagari"><img alt="GitHub" src="https://img.shields.io/badge/repo-GitHub-181717?logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -218,7 +218,7 @@ Lead 先 `team_task_create`，任务就绪后单次调用 `subagent({ prompt, ta
 
 ## 安装
 
-需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.3.0-rc.4 <0.3.1`（测试基线 `0.3.0-rc.4`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
+需要 Node.js `^24.22.3 || >=26.13.1` 与 DSH `>=0.4.0-alpha.1 <0.4.1`（测试基线 `0.4.0-alpha.1`）。包已具备 npm 公开打包与发布元数据（详见 [`docs/releasing.md`](../../docs/releasing.md)），也可直接从源码构建并通过 `link:` 安装到 profile。
 
 ```sh
 # 构建 workspace（dsh-kagari 与 dsh-agentport 等 TypeScript 包均编译到 lib/，lib/ 不入库）

@@ -8,7 +8,7 @@
 
 export const name = "web-auth-bypass";
 
-export const inject = ["connection", "connection.authentication"];
+export const inject = ["connection", "connection:authentication"];
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -18,9 +18,10 @@ export function apply(ctx) {
     principal: { kind: "owner" },
     interactions: "answer",
   });
+  const auth = ctx.connection?.authentication ?? ctx["connection:authentication"];
   ctx.effect(
     () =>
-      ctx["connection.authentication"].register({
+      auth.register({
         authenticate() {
           return peer;
         },

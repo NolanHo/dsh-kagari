@@ -212,7 +212,7 @@ test("attaches zero MutationObservers and leaves native Host rendering untouched
     "sessions",
     "uiWorkspace",
     "uiSession",
-    "uiSession.sessionStatus",
+    "uiSession:sessionStatus",
   ]);
   assert.deepEqual(registered, [], "no keyed tool view shadows the Host's structured DetailsRow");
   assert.equal(observerCount, 0, "kagari client must not attach any global MutationObserver");

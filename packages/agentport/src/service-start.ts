@@ -194,7 +194,8 @@ export async function startLiveChild(
       runtime: runtimeSnapshot(request.runtime),
       ...(request.harness === undefined ? {} : { harness: request.harness }),
     });
-    live.detachAgent = host.ctx.agents.register(agent);
+    live.detachAgent = host.ctx.agents.enter(agent);
+    await host.ctx.agents.announce(agent, "startup");
     host.watchActivity(live);
     live.published = true;
     live.cancelPrePublish = undefined;

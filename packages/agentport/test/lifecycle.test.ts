@@ -199,7 +199,7 @@ async function harness(
       return true;
     },
   });
-  ctx.provide("agents", { register: () => () => undefined });
+  ctx.provide("agents", { enter: () => () => undefined, announce: async () => undefined });
   const adapter = new FakeAdapter();
   const registry = new AgentPortRegistry();
   const service = new AgentPortService(
@@ -853,13 +853,13 @@ describe("AgentPortService lifecycle race hardening", () => {
     expect(await until(() => h.service.get(childId) === undefined, 2_000)).toBe(true);
     expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1", "remote-1"]);
 
-    // If ctx.agents.register throws during #restore(), agent.dispose() must run.
-    const regSpy = vi.spyOn(h.ctx.agents, "register").mockImplementationOnce(() => {
-      throw new Error("register failed");
+    // If ctx.agents.enter throws during #restore(), agent.dispose() must run.
+    const regSpy = vi.spyOn(h.ctx.agents, "enter").mockImplementationOnce(() => {
+      throw new Error("enter failed");
     });
     await expect(
       h.service.send(h.parent, childId, [{ type: "text", text: "fail-restore" }]),
-    ).rejects.toThrow("register failed");
+    ).rejects.toThrow("enter failed");
     regSpy.mockRestore();
     expect(h.adapter.disposeCalls).toEqual(["remote-1", "remote-1", "remote-1", "remote-1"]);
     await h.service.disposeAll();

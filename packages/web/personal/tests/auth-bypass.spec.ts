@@ -65,14 +65,14 @@ function createFakeConnectionStack() {
 describe("dsh-web-personal/auth-bypass", () => {
   it("declares the web-auth-bypass identity and ConnectionAuthentication injections", () => {
     expect(authBypass.name).toBe("web-auth-bypass");
-    expect(authBypass.inject).toEqual(["connection", "connection.authentication"]);
+    expect(authBypass.inject).toEqual(["connection", "connection:authentication"]);
   });
 
   it("creates an owner peer with interactions='answer' and admits requests through connection.authentication", async () => {
     const root = new Context();
     const { connection, authentication, createdPeers, providers } = createFakeConnectionStack();
     root.provide("connection" as never, connection);
-    root.provide("connection.authentication" as never, authentication);
+    root.provide("connection:authentication" as never, authentication);
 
     const scope = root.plugin(authBypass);
     await Promise.resolve();
@@ -94,7 +94,7 @@ describe("dsh-web-personal/auth-bypass", () => {
     const root = new Context();
     const { connection, authentication, providers } = createFakeConnectionStack();
     root.provide("connection" as never, connection);
-    root.provide("connection.authentication" as never, authentication);
+    root.provide("connection:authentication" as never, authentication);
 
     const scope = root.plugin(authBypass);
     await Promise.resolve();

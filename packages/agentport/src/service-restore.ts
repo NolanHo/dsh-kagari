@@ -103,11 +103,13 @@ export async function restoreLiveChild(
     }
     const agent = new BridgeAgent(host.ctx, session, adapter, remote, runtime, host.turnWatchdogMs);
     const detachSession = agent.ctx.sessions.enter(session);
-    let detachAgent: () => Promise<void> | void;
+    let detachAgent: (() => Promise<void> | void) | undefined;
     try {
       agent.ctx.sessions.announce(session);
-      detachAgent = host.ctx.agents.register(agent);
+      detachAgent = host.ctx.agents.enter(agent);
+      await host.ctx.agents.announce(agent, "resume");
     } catch (error) {
+      await Promise.resolve(detachAgent?.()).catch(() => undefined);
       await agent.dispose().catch(() => undefined);
       await data.close().catch(() => undefined);
       detachSession();

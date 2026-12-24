@@ -12,7 +12,6 @@ import type { AgentPortRunOptions, ExternalAdapter, ProviderRuntimeOptions } fro
 const CAPABILITIES: SubagentCapabilities = {
   agentOptions: true,
   agentPreset: false,
-  outputSchema: false,
   depthLimit: false,
 };
 

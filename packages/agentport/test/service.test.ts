@@ -246,10 +246,11 @@ describe("AgentPortService", () => {
     const ctx = new Context();
     const childSession = mountTestSessionEnv(ctx, SessionId("child-service"));
     ctx.provide("agents", {
-      register: () => {
+      enter: () => {
         disposers.push(() => undefined);
         return () => undefined;
       },
+      announce: async () => undefined,
     });
 
     const adapter = fakeAdapter([
@@ -335,7 +336,7 @@ describe("AgentPortService", () => {
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
     const ctx = new Context();
     const childSession = mountTestSessionEnv(ctx, SessionId("child-tool-order"));
-    ctx.provide("agents", { register: () => () => undefined });
+    ctx.provide("agents", { enter: () => () => undefined, announce: async () => undefined });
     const adapter = fakeAdapter([
       { kind: "text_delta", text: "checking the tree" },
       { kind: "tool_start", id: "call-ok", name: "bash", input: { command: "ls" } },
@@ -385,7 +386,7 @@ describe("AgentPortService", () => {
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
     const ctx = new Context();
     const childSession = mountTestSessionEnv(ctx, SessionId("child-interrupt-tool"));
-    ctx.provide("agents", { register: () => () => undefined });
+    ctx.provide("agents", { enter: () => () => undefined, announce: async () => undefined });
     // Readiness signal: the generator resumes after a `yield` only once the
     // bridge has consumed that event, so this resolves after `tool_start`.
     let toolStartConsumed: () => void = () => undefined;
@@ -462,7 +463,7 @@ describe("AgentPortService", () => {
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
     const ctx = new Context();
     mountTestSessionEnv(ctx, SessionId("child-interrupt"));
-    ctx.provide("agents", { register: () => () => undefined });
+    ctx.provide("agents", { enter: () => () => undefined, announce: async () => undefined });
     const adapter: ExternalAdapter = {
       id: "hanging",
       label: "Hanging",
@@ -518,7 +519,7 @@ describe("AgentPortService", () => {
     const parent = { id: parentSession.id, session: parentSession } as unknown as Agent;
     const ctx = new Context();
     mountTestSessionEnv(ctx, SessionId("child-empty"));
-    ctx.provide("agents", { register: () => () => undefined });
+    ctx.provide("agents", { enter: () => () => undefined, announce: async () => undefined });
     const adapter = fakeAdapter([{ kind: "turn_end", stopReason: "end_turn" }]);
     const service = new AgentPortService(ctx, 2, new Map([["fake", adapter]]), () => ({
       command: "fake",
@@ -571,7 +572,7 @@ async function isolatedService(
   const childSession = mountTestSessionEnv(ctx, SessionId(`child-isolated-${++fakeSessionCount}`), {
     onClose: options.onStoredClose,
   });
-  ctx.provide("agents", { register: () => () => undefined });
+  ctx.provide("agents", { enter: () => () => undefined, announce: async () => undefined });
   // Lifecycle knobs travel as one object (R14), so this call site cannot shift
   // a positional slot; an omitted deadline keeps the service default.
   const service = new AgentPortService(
