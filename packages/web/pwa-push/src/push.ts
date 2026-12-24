@@ -22,8 +22,18 @@ export interface PushMessage {
   body: string;
   /** Path the click opens, relative to the origin. */
   url?: string;
+  /** Target session id for direct navigation inside an open PWA window. */
+  sessionId?: string;
   /** Collapse key: a later message with the same tag replaces the earlier one. */
   tag?: string;
+  /** Monochrome transparent badge path (avoids white-square status bar blobs on Android). */
+  badge?: string;
+  /** Event timestamp in Unix milliseconds. */
+  timestamp?: number;
+  /** Hub entry kind (e.g. `session.completed`, `session.error`, `session.approval`). */
+  kind?: string;
+  /** Whether replacing an existing tag should alert the user again. */
+  renotify?: boolean;
 }
 
 /** The delivery outcome the sender distinguishes. */

@@ -6,8 +6,11 @@
 import { describe, expect, it } from "vitest";
 import {
   entryForEvent,
+  extractAssistantSnippet,
+  formatSessionHeadline,
   isChild,
   sessionLabel,
+  stripMarkdownForNotification,
   type SessionLike,
   type SessionEventLike,
 } from "../src/session/map.ts";
@@ -36,7 +39,7 @@ describe("isChild", () => {
 });
 
 describe("entryForEvent", () => {
-  it("reports a completed turn", () => {
+  it("reports a completed turn cleanly with workspace fallback when title and summary are absent", () => {
     const entry = entryForEvent(
       session,
       event("turn/end", { turn: 3, reason: { kind: "completed" } }),
@@ -45,11 +48,39 @@ describe("entryForEvent", () => {
       kind: "session.completed",
       externalId: "s1",
       upsert: true,
-      title: "inbox 跑完了",
+      title: "inbox",
+      body: "已完成",
       severity: "info",
       notify: "push",
       link: { sessionId: "s1" },
     });
+  });
+
+  it("uses real session title (stripping leading schedule stamp) and assistant summary snippet", () => {
+    const entry = entryForEvent(
+      session,
+      event("turn/end", { turn: 1, reason: { kind: "completed" } }),
+      undefined,
+      {
+        title: "2026-12-24 08:00 - 每日日报·早版（小红书·知乎）",
+        summary: "采集 165 · 入选 22 · 算力与利率两本账",
+      },
+    );
+    expect(entry).toMatchObject({
+      kind: "session.completed",
+      title: "每日日报·早版（小红书·知乎）",
+      body: "采集 165 · 入选 22 · 算力与利率两本账",
+    });
+    expect(formatSessionHeadline("2026-12-24 08:00 - 早报", session)).toBe("早报");
+    expect(
+      stripMarkdownForNotification("## 结论\n\n- **8 张卡片** 见 [详情](https://example.com)\n`ok`"),
+    ).toBe("结论 · 8 张卡片 见 详情 · ok");
+    expect(
+      extractAssistantSnippet({
+        type: "assistant/message",
+        data: { message: { content: [{ type: "text", text: "**已修复** 竞态问题" }] } },
+      }),
+    ).toBe("已修复 竞态问题");
   });
 
   it("reports a failure with its message", () => {
@@ -108,7 +139,7 @@ describe("entryForEvent", () => {
     expect(entry).toMatchObject({
       kind: "session.approval",
       externalId: "s1",
-      title: "inbox 等待审批",
+      title: "等待审批 · inbox",
       body: "bash：needs network",
       severity: "warn",
       notify: "push",

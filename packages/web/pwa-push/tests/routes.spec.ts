@@ -146,14 +146,45 @@ describe("push routes", () => {
     expect(JSON.parse(res.captured.body)).toEqual({ publicKey: "vapid-public-key" });
   });
 
-  it("registers all four routes with auth: 'required' for WebServer enforcement", async () => {
+  it("registers all five routes with auth: 'required' for WebServer enforcement", async () => {
     const { server, settings } = await harness();
     expect(server.registrations.map(({ kind, path, auth }) => ({ kind, path, auth }))).toEqual([
       { kind: "exact", path: `${settings.apiPrefix}/version`, auth: "required" },
       { kind: "exact", path: `${settings.apiPrefix}/vapid`, auth: "required" },
       { kind: "exact", path: `${settings.apiPrefix}/subscriptions`, auth: "required" },
+      { kind: "exact", path: `${settings.apiPrefix}/badge.png`, auth: "required" },
       { kind: "exact", path: settings.workerPath, auth: "required" },
     ]);
+  });
+
+  it("serves a valid monochrome transparent PNG badge", async () => {
+    const { server, settings } = await harness();
+    const chunks: Buffer[] = [];
+    let status = 0;
+    const headers: Record<string, string> = {};
+    const res: ApiResponse = {
+      writeHead(code, h) {
+        status = code;
+        Object.assign(headers, h ?? {});
+        return res;
+      },
+      write(chunk) {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+        return res;
+      },
+      end(chunk) {
+        if (chunk !== undefined) res.write(chunk);
+        return res;
+      },
+      on() {
+        return res;
+      },
+    };
+    await server.handler(`${settings.apiPrefix}/badge.png`)(request("GET"), res);
+    expect(status).toBe(200);
+    expect(headers["content-type"]).toBe("image/png");
+    const png = Buffer.concat(chunks);
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
   });
 
   it("registers, lists, and deletes one subscription", async () => {
@@ -214,7 +245,7 @@ describe("push routes", () => {
 
   it("removes every registration on dispose", async () => {
     const { server, dispose } = await harness();
-    expect(server.registrations).toHaveLength(4);
+    expect(server.registrations).toHaveLength(5);
     dispose();
     expect(server.registrations).toHaveLength(0);
   });

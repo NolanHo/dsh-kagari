@@ -11,6 +11,7 @@ interface FakeClient {
   visibilityState: "visible" | "hidden";
   url: string;
   focus(): Promise<void>;
+  postMessage?(message: unknown): void;
 }
 
 interface FakeNotification {
@@ -24,6 +25,7 @@ async function loadWorker(clients: FakeClient[]) {
   const notifications: FakeNotification[] = [];
   const opened: string[] = [];
   const focused: FakeClient[] = [];
+  const posted: unknown[] = [];
   const self = {
     addEventListener(type: string, listener: (event: never) => void) {
       handlers.set(type, listener);
@@ -43,13 +45,17 @@ async function loadWorker(clients: FakeClient[]) {
       },
     },
   };
-  for (const client of clients)
+  for (const client of clients) {
     client.focus = async () => {
       focused.push(client);
     };
+    client.postMessage = (message: unknown) => {
+      posted.push(message);
+    };
+  }
   // oxlint-disable-next-line typescript/no-implied-eval -- the worker source is a classic browser script, not a module
   new Function("self", source)(self);
-  return { handlers, notifications, opened, focused };
+  return { handlers, notifications, opened, focused, posted };
 }
 
 /** Fire one worker event and await whatever it deferred. */
@@ -118,7 +124,7 @@ describe("dsh-pwa-push worker", () => {
     expect(worker.notifications).toEqual([]);
   });
 
-  it("focuses a running window instead of opening a second one", async () => {
+  it("focuses a running window and posts session deep-link instead of opening a second one", async () => {
     const worker = await loadWorker([
       {
         focused: false,
@@ -128,9 +134,10 @@ describe("dsh-pwa-push worker", () => {
       },
     ]);
     await fire(worker.handlers, "notificationclick", {
-      notification: { close() {}, data: { url: "/" } },
+      notification: { close() {}, data: { url: "/?dsh_session=sid-42", sessionId: "sid-42" } },
     });
     expect(worker.focused).toHaveLength(1);
+    expect(worker.posted).toEqual([{ type: "dsh-pwa-push/open-session", sessionId: "sid-42" }]);
     expect(worker.opened).toEqual([]);
   });
 

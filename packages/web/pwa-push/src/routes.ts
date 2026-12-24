@@ -10,6 +10,7 @@
 
 import { readFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
+import { renderMonochromeBadgePng } from "./badge.ts";
 import type { PwaPushSettings } from "./config.ts";
 import type { WebServerService } from "./shims.d.ts";
 import type { StoredSubscription, SubscriptionStore } from "./store.ts";
@@ -389,6 +390,27 @@ export function registerPushRoutes(ctx: PushRouteContext, deps: PushRoutesDeps):
           return;
         }
         writeJson(res, 405, { error: "method not allowed" });
+      },
+    }),
+  );
+
+  disposers.push(
+    server.register({
+      kind: "exact",
+      path: `${apiPrefix}/badge.png`,
+      auth: "required",
+      handler: (req, res) => {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          writeJson(res, 405, { error: "method not allowed" });
+          return;
+        }
+        const png = renderMonochromeBadgePng();
+        res.writeHead(200, {
+          "content-type": "image/png",
+          "cache-control": "public, max-age=86400",
+          "content-length": String(png.byteLength),
+        });
+        res.end(req.method === "HEAD" ? undefined : png);
       },
     }),
   );

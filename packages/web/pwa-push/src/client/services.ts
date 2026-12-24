@@ -64,4 +64,5 @@ export interface PushClientContext {
   slots: SlotsServiceLike;
   locale: LocaleServiceLike;
   effect(install: () => (() => void) | void, label: string): void;
+  get?(name: string): unknown;
 }

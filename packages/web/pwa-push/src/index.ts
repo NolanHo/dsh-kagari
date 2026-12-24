@@ -44,7 +44,7 @@ export type { PushMessage, PushOutcome } from "./push.ts";
 export const name = PLUGIN_NAME;
 
 /** This package's version, reported by the plugin's own version route. */
-export const PLUGIN_VERSION = "0.2.0";
+export const PLUGIN_VERSION = "0.3.0";
 
 /**
  * Host-half entry point.
@@ -144,10 +144,13 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
   let hubDelivery = false;
   interface HubItemLike {
     readonly id: string;
+    readonly kind?: string;
     readonly title: string;
     readonly body?: string;
     readonly notify?: "push" | "badge" | "none";
     readonly status?: string;
+    readonly updatedAt?: number;
+    readonly link?: { readonly sessionId?: string; readonly url?: string };
   }
   interface HubChangeLike {
     readonly type: string;
@@ -158,6 +161,25 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
     /** Optional: a hub built before the re-check existed answers without it. */
     get?(ids: readonly string[]): Promise<readonly HubItemLike[]>;
   }
+  const badgePath = `${settings.apiPrefix}/badge.png`;
+  const hubItemToMessage = (item: HubItemLike): PushMessage => {
+    const sessionId = item.link?.sessionId;
+    const url =
+      sessionId !== undefined && sessionId !== ""
+        ? `/?dsh_session=${encodeURIComponent(sessionId)}`
+        : (item.link?.url ?? "/");
+    return {
+      title: item.title,
+      body: item.body ?? "",
+      url,
+      ...(sessionId === undefined || sessionId === "" ? {} : { sessionId }),
+      tag: sessionId !== undefined && sessionId !== "" ? `dsh-${sessionId}` : item.id,
+      badge: badgePath,
+      timestamp: typeof item.updatedAt === "number" ? item.updatedAt : Date.now(),
+      ...(item.kind === undefined ? {} : { kind: item.kind }),
+      renotify: true,
+    };
+  };
   ctx.inject(["hub"], (injected) => {
     const hub = injected.get("hub") as HubServiceLike | undefined;
     if (hub === undefined) return;
@@ -182,14 +204,12 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
           // A hub without `get` predates the re-check: push as before rather
           // than throwing on every entry.
           if (hub.get === undefined) {
-            void broadcast({ title: item.title, body: item.body ?? "", tag: item.id }).catch(
-              (error: unknown) => {
-                logger.warn(
-                  "broadcast failed: %s",
-                  error instanceof Error ? error.message : String(error),
-                );
-              },
-            );
+            void broadcast(hubItemToMessage(item)).catch((error: unknown) => {
+              logger.warn(
+                "broadcast failed: %s",
+                error instanceof Error ? error.message : String(error),
+              );
+            });
             return;
           }
           const prior = timers.get(item.id);
@@ -204,7 +224,7 @@ export function apply(ctx: Context, config?: Partial<PwaPushSettings>): void {
                 const fresh = items[0];
                 if (fresh === undefined || fresh.notify !== "push") return;
                 if (fresh.status !== undefined && fresh.status !== "unread") return;
-                await broadcast({ title: fresh.title, body: fresh.body ?? "", tag: fresh.id });
+                await broadcast(hubItemToMessage(fresh));
               })
               .catch((error: unknown) => {
                 if (disposed) return;

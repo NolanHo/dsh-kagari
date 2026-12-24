@@ -28,15 +28,17 @@ interface FakeJob {
 }
 
 /** Mount the producer and hand back what it pushed and how to drive it. */
-function mount(options: { jobs?: readonly FakeJob[]; settleSeconds?: number } = {}): {
-  pushed: Array<{ kind: string; title: string }>;
+function mount(
+  options: { jobs?: readonly FakeJob[]; settleSeconds?: number; title?: string } = {},
+): {
+  pushed: Array<{ kind: string; title: string; body?: string }>;
   emit: (session: SessionLike, event: SessionEventLike) => void;
   stop: () => void;
   setJobs: (jobs: readonly FakeJob[]) => void;
   reads: () => number;
   breakJobs: () => void;
 } {
-  const pushed: Array<{ kind: string; title: string }> = [];
+  const pushed: Array<{ kind: string; title: string; body?: string }> = [];
   let listener: ((session: SessionLike, event: SessionEventLike) => void) | undefined;
   const cleanups: Array<() => unknown> = [];
   let jobs: readonly FakeJob[] = options.jobs ?? [];
@@ -50,21 +52,28 @@ function mount(options: { jobs?: readonly FakeJob[]; settleSeconds?: number } = 
       if (typeof off === "function") cleanups.push(off);
     },
     on: (
-      _name: string,
+      eventName: string,
       next: (session: SessionLike, event: SessionEventLike) => void,
     ): (() => void) => {
-      listener = next;
-      return () => {
-        listener = undefined;
-      };
+      if (eventName === "session/event") {
+        listener = next;
+        return () => {
+          listener = undefined;
+        };
+      }
+      return () => {};
     },
     get: (name: string): unknown => {
       if (name === "hub")
         return {
-          push: async (entry: { kind: string; title: string }) => {
+          push: async (entry: { kind: string; title: string; body?: string }) => {
             pushed.push(entry);
             return { ok: true };
           },
+        };
+      if (name === "sessionTitle" && options.title !== undefined)
+        return {
+          get: () => ({ title: options.title }),
         };
       if (name === "jobs")
         return {
@@ -231,6 +240,19 @@ describe("dsh-hub/session producer", () => {
     producer.emit(CHILD, turnEnd());
     vi.advanceTimersByTime(20_000);
     expect(producer.pushed).toHaveLength(0);
+    producer.stop();
+  });
+
+  it("captures the turn's assistant reply snippet and real session title", () => {
+    const producer = mount({ settleSeconds: 0, title: "2026-12-24 08:00 - 每日日报·早版" });
+    producer.emit(SESSION, {
+      type: "assistant/message",
+      data: { message: { content: "**早报完成**：入选 22 条，主线是算力重定价。" } },
+    });
+    producer.emit(SESSION, turnEnd());
+    expect(producer.pushed).toHaveLength(1);
+    expect(producer.pushed[0]?.title).toBe("每日日报·早版");
+    expect(producer.pushed[0]?.body).toBe("早报完成：入选 22 条，主线是算力重定价。");
     producer.stop();
   });
 

@@ -20,6 +20,7 @@ import Schema from "@deepseek-ai/schemastery";
 import {
   DEFAULT_POLICY,
   entryForEvent,
+  extractAssistantSnippet,
   type EntryInput,
   type Notify,
   type NotifyPolicy,
@@ -93,6 +94,14 @@ interface JobsLike {
   list(caller?: string): ReadonlyArray<{ status: string; owner?: string }>;
 }
 
+/** Maximum number of live session reply snippets retained in memory. */
+const MAX_CACHED_SUMMARIES = 512;
+
+/** Optional session title service face. */
+interface SessionTitleLike {
+  get(session: unknown): { readonly title?: string } | undefined;
+}
+
 /** Structural view of the host context this plugin uses. */
 interface ProducerContext {
   inject(names: string[], run: (ctx: ProducerContext) => void): void;
@@ -101,6 +110,7 @@ interface ProducerContext {
     name: "session/event",
     listener: (session: SessionLike, event: SessionEventLike) => void,
   ): () => void;
+  on(name: "session/disposed", listener: (session: SessionLike) => void): () => void;
   get(name: string): unknown;
 }
 
@@ -164,6 +174,26 @@ export function apply(ctx: Context, config: Config = {}): void {
       });
     };
 
+    const latestSummaries = new Map<string, string>();
+    const rememberSummary = (sessionId: string, summary: string): void => {
+      latestSummaries.delete(sessionId);
+      latestSummaries.set(sessionId, summary);
+      while (latestSummaries.size > MAX_CACHED_SUMMARIES) {
+        const oldest = latestSummaries.keys().next().value;
+        if (oldest === undefined) break;
+        latestSummaries.delete(oldest);
+      }
+    };
+
+    const titleOf = (session: SessionLike): string | undefined => {
+      try {
+        const titles = scoped.get("sessionTitle") as SessionTitleLike | undefined;
+        return titles?.get(session)?.title;
+      } catch {
+        return undefined;
+      }
+    };
+
     const queue = new CompletionQueue(timer, settleSeconds * 1000, deliver, { hasRunningJobs });
 
     console.info("dsh-hub/session: watching session/event", {
@@ -176,22 +206,39 @@ export function apply(ctx: Context, config: Config = {}): void {
     scoped.effect(
       () => () => {
         queue.dispose();
+        latestSummaries.clear();
       },
       "dsh-hub/session.settle",
+    );
+    scoped.effect(
+      () =>
+        scoped.on("session/disposed", (session) => {
+          latestSummaries.delete(session.id);
+        }),
+      "dsh-hub/session.disposed",
     );
     scoped.effect(
       () =>
         scoped.on("session/event", (session, event) => {
           if (CANCEL_EVENTS.has(event.type)) {
             // A new turn: whatever it reports when it ends will replace this.
+            latestSummaries.delete(session.id);
             queue.cancel(session.id);
+            return;
+          }
+          if (event.type === "assistant/message") {
+            const snippet = extractAssistantSnippet(event);
+            if (snippet !== undefined) rememberSummary(session.id, snippet);
             return;
           }
           if (RESTART_EVENTS.has(event.type)) {
             queue.restart(session.id);
             return;
           }
-          const entry = entryForEvent(session, event, policy);
+          const entry = entryForEvent(session, event, policy, {
+            title: titleOf(session),
+            summary: latestSummaries.get(session.id),
+          });
           if (entry === undefined) return;
           // Only a plain completion waits. An approval is a question already on
           // the table, and a failure is an interruption: both go out at once.

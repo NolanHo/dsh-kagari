@@ -34,11 +34,28 @@ export function apply(ctx: PushClientContext): void {
 
   const store = createPushStore();
 
+  const openSession = (sessionId: string): boolean => {
+    if (sessionId === "") return false;
+    const workspace = ctx.get?.("uiWorkspace") as
+      | { openSession?: (id: string) => unknown }
+      | undefined;
+    if (workspace?.openSession === undefined) return false;
+    workspace.openSession(sessionId);
+    return true;
+  };
+
   ctx.effect(() => {
     if (!("serviceWorker" in navigator)) {
       void store.refresh();
       return;
     }
+    const onWorkerMessage = (event: MessageEvent): void => {
+      const data = event.data as { type?: unknown; sessionId?: unknown } | null;
+      if (data?.type === "dsh-pwa-push/open-session" && typeof data.sessionId === "string") {
+        openSession(data.sessionId);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onWorkerMessage);
     // Registering is not a permission prompt: doing it at activation keeps the
     // worker alive for a browser that enabled notifications in an earlier visit.
     void navigator.serviceWorker
@@ -47,7 +64,32 @@ export function apply(ctx: PushClientContext): void {
       .catch(() => {
         /* the row reports the failure when the user asks */
       });
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onWorkerMessage);
+    };
   }, "dsh-pwa-push: service worker");
+
+  ctx.effect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetSession = params.get("dsh_session");
+    if (targetSession === null || targetSession === "") return;
+    params.delete("dsh_session");
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch === "" ? "" : `?${nextSearch}`}${window.location.hash}`;
+    window.history.replaceState(null, "", nextUrl);
+    if (openSession(targetSession)) return;
+    let attempts = 0;
+    const timer = window.setInterval(() => {
+      attempts += 1;
+      if (openSession(targetSession) || attempts >= 25) {
+        window.clearInterval(timer);
+      }
+    }, 200);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, "dsh-pwa-push: deep-link session");
 
   ctx.effect(
     () =>
