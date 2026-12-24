@@ -145,7 +145,11 @@ function createMockContext({ cwd, admissionVerdict, shellRunner } = {}) {
     dispose() {
       for (const fn of disposers.splice(0)) fn();
     },
-    async firePostExecute(exec, result, baseDecision = { kind: "accept", content: result.content }) {
+    async firePostExecute(
+      exec,
+      result,
+      baseDecision = { kind: "accept", content: result.content },
+    ) {
       const chain = listeners.get("tools/post-execute") ?? [];
       let index = -1;
       const next = async () => {
@@ -648,7 +652,11 @@ test("ObservationPack archives >10KB, deduplicates identical content, and skips 
   assert.equal(await store.archiveText("bash", solPiReceipt), undefined);
 
   // Large content (>10KB) -> archived on first call, deduped on second call.
-  const largeLines = Array.from({ length: 400 }, (_, i) => `line-${String(i).padStart(4, "0")}: ${"abcdefghij".repeat(3)}`).join("\n") + "\n";
+  const largeLines =
+    Array.from(
+      { length: 400 },
+      (_, i) => `line-${String(i).padStart(4, "0")}: ${"abcdefghij".repeat(3)}`,
+    ).join("\n") + "\n";
   assert.ok(Buffer.byteLength(largeLines, "utf8") > 10_240);
 
   const first = await store.archiveText("read", largeLines);
@@ -693,7 +701,8 @@ test("ObservationPack obs_recall paginates multi-byte UTF-8 losslessly and enfor
   // Request more than hard caps (e.g., 100 KiB and 1000 lines) -> must be clamped.
   const firstPage = await store.recall(archived.id, 0, 100_000, 1_000);
   assert.ok(Buffer.byteLength(firstPage.content, "utf8") <= HARD_MAX_RECALL_BYTES);
-  const firstPageLines = firstPage.content.split("\n").length - (firstPage.content.endsWith("\n") ? 1 : 0);
+  const firstPageLines =
+    firstPage.content.split("\n").length - (firstPage.content.endsWith("\n") ? 1 : 0);
   assert.ok(firstPageLines <= HARD_MAX_RECALL_LINES);
   assert.equal(firstPage.eof, false);
 
@@ -703,7 +712,10 @@ test("ObservationPack obs_recall paginates multi-byte UTF-8 losslessly and enfor
   let pages = 0;
   while (true) {
     const page = await store.recall(archived.id, offset, 17, 100);
-    assert.ok(!page.content.includes("\uFFFD"), `Found corrupted UTF-8 replacement char at offset ${offset}`);
+    assert.ok(
+      !page.content.includes("\uFFFD"),
+      `Found corrupted UTF-8 replacement char at offset ${offset}`,
+    );
     reconstructed += page.content;
     pages += 1;
     if (page.eof) break;
@@ -772,7 +784,10 @@ test("Evidence Reducer deterministically extracts verbatim pytest and cargo fail
   const h = createMockContext({ cwd: archiveDir });
   applyEvidenceReducer(h.ctx, { archiveDir, ledger, minBytes: 2048 });
 
-  const pytestNoise = Array.from({ length: 120 }, (_, i) => `tests/test_ok_${i}.py::test_pass_${i} PASSED`).join("\n");
+  const pytestNoise = Array.from(
+    { length: 120 },
+    (_, i) => `tests/test_ok_${i}.py::test_pass_${i} PASSED`,
+  ).join("\n");
   const pytestLog = [
     "============================= test session starts ==============================",
     pytestNoise,
@@ -808,7 +823,10 @@ test("Evidence Reducer deterministically extracts verbatim pytest and cargo fail
   }
 
   // Cargo test failure log through `edit_and_run` (must preserve mutation prefix!).
-  const cargoNoise = Array.from({ length: 100 }, (_, i) => `   Compiling crate_dep_${i} v0.1.0`).join("\n");
+  const cargoNoise = Array.from(
+    { length: 100 },
+    (_, i) => `   Compiling crate_dep_${i} v0.1.0`,
+  ).join("\n");
   const cargoLog = [
     cargoNoise,
     "error[E0308]: mismatched types",

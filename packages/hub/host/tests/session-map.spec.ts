@@ -73,7 +73,9 @@ describe("entryForEvent", () => {
     });
     expect(formatSessionHeadline("2026-12-24 08:00 - 早报", session)).toBe("早报");
     expect(
-      stripMarkdownForNotification("## 结论\n\n- **8 张卡片** 见 [详情](https://example.com)\n`ok`"),
+      stripMarkdownForNotification(
+        "## 结论\n\n- **8 张卡片** 见 [详情](https://example.com)\n`ok`",
+      ),
     ).toBe("结论 · 8 张卡片 见 详情 · ok");
     expect(
       extractAssistantSnippet({

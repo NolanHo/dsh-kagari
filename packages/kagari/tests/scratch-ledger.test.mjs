@@ -182,7 +182,16 @@ test("migrates pre-existing scratch tables lacking owner_pid and closes handles 
     db.prepare(`
       INSERT INTO scratch (execution_id, owner_session, language, path, bytes, digest, created_at, last_used_at, active)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-    `).run("stale-call", "session-old", "python", staleFile, facts.bytes, facts.digest, oldTimestamp, oldTimestamp);
+    `).run(
+      "stale-call",
+      "session-old",
+      "python",
+      staleFile,
+      facts.bytes,
+      facts.digest,
+      oldTimestamp,
+      oldTimestamp,
+    );
     db.close();
 
     collectScratch(root);

@@ -178,7 +178,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
               trackedAgents.delete(disposedId);
               bypassDisposers.delete(disposedId);
               disposeAgentTier(disposedId);
-              for (const [jobId, heldRecord] of [...held.entries()]) {
+              for (const [jobId, heldRecord] of held.entries()) {
                 if (heldRecord.owner !== disposedId) continue;
                 held.delete(jobId);
                 try {
@@ -196,7 +196,7 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
     return () => {
       offCreated?.();
       offDisposed?.();
-      for (const [jobId, heldRecord] of [...held.entries()]) {
+      for (const [jobId, heldRecord] of held.entries()) {
         held.delete(jobId);
         try {
           heldRecord.cancel("plugin-disposed");

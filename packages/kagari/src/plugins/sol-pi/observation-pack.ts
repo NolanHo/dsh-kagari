@@ -534,7 +534,12 @@ function extractDisposedIds(rawPayload: unknown): readonly string[] {
     readonly id?: unknown;
   };
   const ids: string[] = [];
-  const candidates = [rec.agent?.session?.header?.id, rec.agent?.session?.id, rec.agent?.id, rec.id];
+  const candidates = [
+    rec.agent?.session?.header?.id,
+    rec.agent?.session?.id,
+    rec.agent?.id,
+    rec.id,
+  ];
   for (const candidate of candidates) {
     if (typeof candidate === "string" && candidate !== "" && !ids.includes(candidate)) {
       ids.push(candidate);

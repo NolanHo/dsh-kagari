@@ -185,11 +185,7 @@
     "data-turn-tail"
   ],
   "privateCouplings": {
-    "symbols": [
-      "cordis.entry",
-      "cordis.original",
-      "dsh.scope"
-    ],
+    "symbols": ["cordis.entry", "cordis.original", "dsh.scope"],
     "runtimeMembers": [
       "browserPeer",
       "deriveEventMessage",

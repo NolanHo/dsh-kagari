@@ -1191,7 +1191,12 @@ test("wires strictRlHygiene and closedBookMode through AdmissionPluginConfig", a
     assert.equal(strictHarness.getAdmission().judge(blocked)?.id, "closed-book-leak-probe");
   }
 
-  for (const allowed of ["git status", "git diff", "git log -n 5", 'pip install "fastapi>=0.100"']) {
+  for (const allowed of [
+    "git status",
+    "git diff",
+    "git log -n 5",
+    'pip install "fastapi>=0.100"',
+  ]) {
     const decision = await strictHarness.handlers.get("tools/pre-execute")(
       execution(allowed),
       async () => ({ kind: "allow" }),

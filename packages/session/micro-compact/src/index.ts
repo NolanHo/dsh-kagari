@@ -113,10 +113,7 @@ export interface PruneSessionResult {
 }
 
 export interface ObservationPackServiceLike {
-  archiveText?(
-    toolName: string,
-    text: string,
-  ): string | { readonly id?: string } | undefined;
+  archiveText?(toolName: string, text: string): string | { readonly id?: string } | undefined;
 }
 
 export interface MicroCompactContext {
@@ -481,11 +478,10 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
         shadowedTokenCount: ctx.tokenMeter.estimateMessage(original),
       });
       const replacementData =
-        observationPackId !== undefined &&
-        event.data?.meta?.observationPackId !== observationPackId
+        observationPackId !== undefined && event.data?.meta?.observationPackId !== observationPackId
           ? {
               ...event.data,
-              meta: { ...(event.data?.meta ?? {}), observationPackId },
+              meta: { ...event.data?.meta, observationPackId },
               message,
             }
           : {

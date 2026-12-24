@@ -128,7 +128,10 @@ export function formatSessionHeadline(
 }
 
 /** Strip common Markdown syntax so mobile notification banners read like clean prose. */
-export function stripMarkdownForNotification(raw: string, maxChars = DEFAULT_SNIPPET_MAX_CHARS): string {
+export function stripMarkdownForNotification(
+  raw: string,
+  maxChars = DEFAULT_SNIPPET_MAX_CHARS,
+): string {
   const cleaned = raw
     .replace(/```[\s\S]*?```/g, " [代码] ")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")

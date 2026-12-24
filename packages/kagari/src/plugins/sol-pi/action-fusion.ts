@@ -243,7 +243,9 @@ export async function checkNoConcurrentModification(
   absPaths: readonly string[],
   yieldForInterference: () => Promise<void> = () =>
     new Promise<void>((resolveYield) => setImmediate(resolveYield)),
-): Promise<{ readonly unchanged: true } | { readonly unchanged: false; readonly changedPath: string }> {
+): Promise<
+  { readonly unchanged: true } | { readonly unchanged: false; readonly changedPath: string }
+> {
   const before = new Map<string, string>();
   for (const absPath of absPaths) {
     before.set(absPath, await snapshotHashOrMissing(absPath));
@@ -523,9 +525,7 @@ export function apply(ctx: KagariContext, config: ActionFusionConfig = {}): void
         const startedAt = Date.now();
         const underlying = tools.get?.(args.operation);
         if (underlying === undefined) {
-          throw new Error(
-            `edit_and_run: underlying tool "${args.operation}" is not registered`,
-          );
+          throw new Error(`edit_and_run: underlying tool "${args.operation}" is not registered`);
         }
 
         const mutationArgs = buildUnderlyingArgs(args);

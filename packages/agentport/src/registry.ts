@@ -95,9 +95,9 @@ export class AgentPortRegistry {
     }
 
     const stamp = `${jsonStat.size}:${Math.trunc(jsonStat.mtimeMs)}`;
-    const prevStampRow = db
-      .prepare("SELECT value FROM meta WHERE key = 'json_stamp'")
-      .get() as { value?: string } | undefined;
+    const prevStampRow = db.prepare("SELECT value FROM meta WHERE key = 'json_stamp'").get() as
+      | { value?: string }
+      | undefined;
     if (prevStampRow?.value === stamp) {
       // SQLite store is already synchronized with sessions.json; skip V8 JSON parse.
       return;

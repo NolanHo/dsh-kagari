@@ -135,10 +135,7 @@ function truncateUtf8(value: string, maxBytes: number): string {
   return `${buf.subarray(0, end).toString("utf8")}...`;
 }
 
-function boundRecordForLine(
-  record: EfficiencyLedgerRecord,
-  maxLineBytes: number,
-): string {
+function boundRecordForLine(record: EfficiencyLedgerRecord, maxLineBytes: number): string {
   const raw = JSON.stringify(record);
   if (Buffer.byteLength(raw, "utf8") + 1 <= maxLineBytes) {
     return `${raw}\n`;

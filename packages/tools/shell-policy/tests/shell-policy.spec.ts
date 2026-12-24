@@ -353,7 +353,7 @@ describe("dsh-shell-policy", () => {
       "ls -la /app/.oracle/solution.sh",
       "cat </tmp/setup_patch.diff",
       'bash -c "git reflog"',
-      'python3 -c "print(open(\'/tmp/setup_patch.diff\').read())"',
+      "python3 -c \"print(open('/tmp/setup_patch.diff').read())\"",
     ];
     for (const cmd of leakProbeCmds) {
       expect(

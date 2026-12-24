@@ -361,7 +361,10 @@ export function judgeShellStatements(
           if (inner !== undefined) return inner;
         }
       } else if (cmd === "eval" && stmt.args.length > 0) {
-        const inner = judgeShellStatements(parseShellStatements(stmt.args.join(" ")), nestedOptions);
+        const inner = judgeShellStatements(
+          parseShellStatements(stmt.args.join(" ")),
+          nestedOptions,
+        );
         if (inner !== undefined) return inner;
       }
 

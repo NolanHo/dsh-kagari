@@ -788,10 +788,10 @@ describe("dsh-session-micro-compact", () => {
 
     const replaced = session.appended.filter((ev) => ev.type === "tool/result");
     expect(replaced.length).toBe(2);
-    const taggedText = (replaced[0]?.data.message as { content: { text: string }[] }).content[0]
-      ?.text;
-    const archivedText = (replaced[1]?.data.message as { content: { text: string }[] }).content[0]
-      ?.text;
+    const taggedMsg = replaced[0]?.data.message as { content: { text: string }[] } | undefined;
+    const archivedMsg = replaced[1]?.data.message as { content: { text: string }[] } | undefined;
+    const taggedText = taggedMsg?.content[0]?.text;
+    const archivedText = archivedMsg?.content[0]?.text;
     expect(taggedText).toContain('[exact recall: obs_recall({ id: "obs_tagged_42", offset: 0 })]');
     expect(archivedText).toContain(
       '[exact recall: obs_recall({ id: "obs_archived_99", offset: 0 })]',

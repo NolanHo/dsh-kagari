@@ -52,12 +52,7 @@ export interface BashPluginConfig extends InterpreterBashPluginConfig {
   readonly deterministicOutput?: boolean;
 }
 
-export {
-  PythonReplManager,
-  resolveInterpreter,
-  type PythonReplConfig,
-  type ScriptLanguage,
-};
+export { PythonReplManager, resolveInterpreter, type PythonReplConfig, type ScriptLanguage };
 
 export const name = "kagari-bash";
 

@@ -28,14 +28,19 @@ self.addEventListener("push", (event) => {
   } catch {
     payload = {};
   }
-  const title = typeof payload.title === "string" && payload.title !== "" ? payload.title : "DeepSeek Harness";
+  const title =
+    typeof payload.title === "string" && payload.title !== "" ? payload.title : "DeepSeek Harness";
   const kind = typeof payload.kind === "string" ? payload.kind : "";
-  const sessionId = typeof payload.sessionId === "string" && payload.sessionId !== "" ? payload.sessionId : undefined;
+  const sessionId =
+    typeof payload.sessionId === "string" && payload.sessionId !== ""
+      ? payload.sessionId
+      : undefined;
   const tag = typeof payload.tag === "string" ? payload.tag : undefined;
   const options = {
     body: typeof payload.body === "string" ? payload.body : "",
     icon: ICON,
-    badge: typeof payload.badge === "string" && payload.badge !== "" ? payload.badge : DEFAULT_BADGE,
+    badge:
+      typeof payload.badge === "string" && payload.badge !== "" ? payload.badge : DEFAULT_BADGE,
     tag,
     renotify: typeof payload.renotify === "boolean" ? payload.renotify : tag !== undefined,
     timestamp: typeof payload.timestamp === "number" ? payload.timestamp : Date.now(),
@@ -61,11 +66,13 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const data = event.notification.data && typeof event.notification.data === "object"
-    ? event.notification.data
-    : {};
+  const data =
+    event.notification.data && typeof event.notification.data === "object"
+      ? event.notification.data
+      : {};
   const target = typeof data.url === "string" && data.url !== "" ? data.url : "/";
-  const sessionId = typeof data.sessionId === "string" && data.sessionId !== "" ? data.sessionId : undefined;
+  const sessionId =
+    typeof data.sessionId === "string" && data.sessionId !== "" ? data.sessionId : undefined;
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });

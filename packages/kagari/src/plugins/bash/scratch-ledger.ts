@@ -145,7 +145,7 @@ function open(root: string): SqliteDatabaseLike {
 
 /** Close and evict all cached scratch ledger SQLite handles. */
 export function closeScratchLedgers(): void {
-  for (const [root, db] of [...databases.entries()]) {
+  for (const [root, db] of databases.entries()) {
     databases.delete(root);
     try {
       db.close?.();

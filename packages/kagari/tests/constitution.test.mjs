@@ -746,17 +746,13 @@ test("rlMode renders a compact <= 4 KiB RL engineering constitution free of huma
   );
 
   assert.equal(registered.text(), rlText);
-  const assembled = await assembleHandler(
-    { sections: [] },
-    {},
-    async () => ({
-      sections: [
-        { name: "harness:identity", order: -1000, text: "Generic identity." },
-        { name: "deployment:persona-prefix", order: 0, text: "You are Kagari RL." },
-        { name: "kagari:constitution", order: SECTION_ORDER.constitution, text: "stale" },
-      ],
-    }),
-  );
+  const assembled = await assembleHandler({ sections: [] }, {}, async () => ({
+    sections: [
+      { name: "harness:identity", order: -1000, text: "Generic identity." },
+      { name: "deployment:persona-prefix", order: 0, text: "You are Kagari RL." },
+      { name: "kagari:constitution", order: SECTION_ORDER.constitution, text: "stale" },
+    ],
+  }));
   assert.equal(skillsCalled, false, "rlMode should not pay async skill-snapshot overhead");
   assert.deepEqual(
     assembled.sections.map((s) => s.name),

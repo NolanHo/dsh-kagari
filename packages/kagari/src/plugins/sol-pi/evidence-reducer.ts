@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type {
   ContentBlockLike,
   KagariContext,
@@ -260,16 +260,18 @@ export async function archiveDiagnosticLog(
 
 // Deterministic diagnostic line matchers.
 const PYTHON_TRACEBACK_RE = /^Traceback \(most recent call last\):/;
-const PYTHON_ASSERT_RE = /^(?:E\s+|AssertionError|TypeError|ValueError|KeyError|RuntimeError|ModuleNotFoundError|ImportError|AttributeError|SyntaxError|NameError)/;
+const PYTHON_ASSERT_RE =
+  /^(?:E\s+|AssertionError|TypeError|ValueError|KeyError|RuntimeError|ModuleNotFoundError|ImportError|AttributeError|SyntaxError|NameError)/;
 const RUST_ERROR_RE = /^(?:error(?:\[E\d+\])?:|thread '[^']+' panicked at|test .+ \.\.\. FAILED$)/;
 const TS_ERROR_RE = /error TS\d+:/;
-const JS_TEST_FAIL_RE = /^(?:\s*FAIL\s+|\s*[×✕]\s+|AssertionError:|TypeError:|ReferenceError:|RangeError:)/;
+const JS_TEST_FAIL_RE =
+  /^(?:\s*FAIL\s+|\s*[×✕]\s+|AssertionError:|TypeError:|ReferenceError:|RangeError:)/;
 const GO_FAIL_RE = /^(?:--- FAIL:|FAIL\t)/;
 const COMPILER_FATAL_RE = /:\d+(?::\d+)?:\s*(?:fatal\s+)?error:/i;
-const GENERIC_FAILURE_RE = /^(?:FAILED\s+|FATAL\b|ERROR\b)|(?:AssertionError|Exception:|panicked at)/;
+const GENERIC_FAILURE_RE =
+  /^(?:FAILED\s+|FATAL\b|ERROR\b)|(?:AssertionError|Exception:|panicked at)/;
 
-const WARNING_LINE_RE =
-  /^(?:warning(?:\[[^\]]+\])?:|\s*WARN(?:ING)?\b)|:\d+(?::\d+)?:\s*warning:/i;
+const WARNING_LINE_RE = /^(?:warning(?:\[[^\]]+\])?:|\s*WARN(?:ING)?\b)|:\d+(?::\d+)?:\s*warning:/i;
 
 const SUMMARY_LINE_RE =
   /(?:^test result:\s+(?:ok|FAILED)\.|^=+\s+.*(?:passed|failed|error|skipped).*=+$|^Tests:\s+\d+|^Test Files\s+\d+|^Ran \d+ tests?|^ok\s+\S+\s+[\d.]+s|\b\d+\s+(?:passed|failed|errors?|skipped)\b|^Finished\s+`?[\w-]+`?)/i;
@@ -468,9 +470,7 @@ export function formatReceipt(
   } else {
     for (const item of receipt.evidence) {
       const range =
-        item.lineStart === item.lineEnd
-          ? `${item.lineStart}`
-          : `${item.lineStart}-${item.lineEnd}`;
+        item.lineStart === item.lineEnd ? `${item.lineStart}` : `${item.lineStart}-${item.lineEnd}`;
       lines.push(
         `- kind=${item.kind} lines=${range} quote_sha256=${item.quoteSha256} quote=${JSON.stringify(item.quote)}`,
       );
@@ -688,9 +688,7 @@ function extractReducibleCandidate(
       const val = isPlainRecord(result?.value) ? result.value : undefined;
       const thenRunVal = isPlainRecord(val?.thenRun) ? val.thenRun : undefined;
       const isError =
-        result?.isError === true ||
-        marker === THEN_RUN_FAILED ||
-        thenRunVal?.status === "failed";
+        result?.isError === true || marker === THEN_RUN_FAILED || thenRunVal?.status === "failed";
 
       return {
         command,
@@ -699,7 +697,10 @@ function extractReducibleCandidate(
         replaceContent: (receiptText) =>
           blocks.map((item, idx) =>
             idx === i && item.type === "text"
-              ? { ...item, text: `${block.text?.slice(0, suffixStart) ?? ""}${separator}${receiptText}` }
+              ? {
+                  ...item,
+                  text: `${block.text?.slice(0, suffixStart) ?? ""}${separator}${receiptText}`,
+                }
               : item,
           ),
       };
