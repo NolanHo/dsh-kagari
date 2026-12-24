@@ -68,7 +68,8 @@ allowBuilds:
   "@ast-grep/lang-java": false
   "@ast-grep/lang-python": false
   "@ast-grep/lang-rust": false
-  "dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6": true
+  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6: set this to true or false
+  "dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/d8d0ad1af456cd51e97d6356e3cc06260c8be453": true
   esbuild: true
   # The JSONL persistence backend imports koffi's native binding.
   koffi: true

@@ -319,8 +319,8 @@ importers:
   packages/session/optimize:
     dependencies:
       dsh-rust-optimize:
-        specifier: github:omdsh-dev/dsh-rust-optimize#1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6
-        version: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6(7e6535bf83368693860d783f1c0df248)
+        specifier: github:omdsh-dev/dsh-rust-optimize#d8d0ad1af456cd51e97d6356e3cc06260c8be453
+        version: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/d8d0ad1af456cd51e97d6356e3cc06260c8be453(7e6535bf83368693860d783f1c0df248)
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: 4.2.2-alpha.3
@@ -3412,9 +3412,9 @@ packages:
       '@deepseek-ai/schemastery':
         optional: true
 
-  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6:
-    resolution: {gitHosted: true, integrity: sha512-I2tvWOSLSbnUPZHpeof6Z9hZTLmzfCKuXKe8F83q63y1V3HWdUwoLQQOdSKNA5lbPed9WbjOhS4uHwIDoGmMOg==, tarball: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6}
-    version: 0.5.0
+  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/d8d0ad1af456cd51e97d6356e3cc06260c8be453:
+    resolution: {gitHosted: true, integrity: sha512-JdZTg/9qWF9F6lFE10VOUcBbRG1ew4p0YLqRFH5irv1ESRjq7xkXYG0RrUL13e/Qi6sSUbEZ1xl6zMHt4vfQzQ==, tarball: https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/d8d0ad1af456cd51e97d6356e3cc06260c8be453}
+    version: 0.6.0
     engines: {dsh: '>=0.3.0-rc.1 <0.5.0-0', node: '>=22.0.0'}
     peerDependencies:
       '@deepseek-ai/cordis': 4.2.2-alpha.3
@@ -6667,7 +6667,7 @@ snapshots:
       '@deepseek-ai/dsh-working-directory': 0.4.0-alpha.1(22be07dd06aec425d7c352014226d36c)
       '@deepseek-ai/schemastery': 3.20.2-alpha.3
 
-  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/1fb32d5eb58fe08e9d5e2cde95dce7d8ea1783e6(7e6535bf83368693860d783f1c0df248):
+  dsh-rust-optimize@https://codeload.github.com/omdsh-dev/dsh-rust-optimize/tar.gz/d8d0ad1af456cd51e97d6356e3cc06260c8be453(7e6535bf83368693860d783f1c0df248):
     dependencies:
       '@deepseek-ai/cordis': 4.2.2-alpha.3(@deepseek-ai/cordis-plugin-include@1.2.2-alpha.3)(@deepseek-ai/cordis-plugin-loader@1.2.2-alpha.3)
       '@deepseek-ai/dsh-api-session-controller': 0.4.0-alpha.1(0153983b6423bf5d8e6ba9036592e674)
