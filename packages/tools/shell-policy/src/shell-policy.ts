@@ -31,6 +31,26 @@ const SUBSHELL_INVOKERS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const MAX_SUBSHELL_DEPTH = 2;
 const BLOCK_DEVICE_PATH =
   /^\/dev\/(?:sd[a-z]\d*|nvme\d+n\d+(?:p\d+)?|hd[a-z]\d*|vd[a-z]\d*|disk\d+(?:s\d+)?)$/u;
+const UNQUOTED_VERSION_REDIRECT = /^=\d/u;
+const CLOSED_BOOK_FORBIDDEN_PATH =
+  /(?:^|[\s'"`(=:<])(?:\/tmp\/setup_patch\.diff|\/app\/\.oracle)(?:\/|$|[\s'"`),;:])/u;
+const XARGS_ARG_FLAGS = new Set([
+  "-a",
+  "-d",
+  "-E",
+  "-I",
+  "-L",
+  "-n",
+  "-s",
+  "--arg-file",
+  "--delimiter",
+  "--eof",
+  "--replace",
+  "--max-lines",
+  "--max-args",
+  "--max-chars",
+  "--process-slot-var",
+]);
 
 /** Relative build/cache directory names safe to clean recursively without a held round-trip. */
 const SAFE_RECURSIVE_RM_DIRS = new Set([
@@ -193,22 +213,122 @@ function isRemoteWrapper(stmt: ShellStatement): boolean {
   return REMOTE_INVOKERS.has(base);
 }
 
+function inspectXargsMaxProcs(args: readonly string[]): number | undefined {
+  let maxProcs: number | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--") break;
+    if (!arg.startsWith("-") || arg === "-") break;
+    if (arg === "-P" || arg === "--max-procs") {
+      const next = args[i + 1] ?? "";
+      if (/^\d+$/u.test(next)) maxProcs = Number(next);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--max-procs=")) {
+      const raw = arg.slice("--max-procs=".length);
+      if (/^\d+$/u.test(raw)) maxProcs = Number(raw);
+      continue;
+    }
+    if (!arg.startsWith("--")) {
+      const attached = /^-[0oprtvx]*P(\d+)$/u.exec(arg);
+      if (attached !== null) {
+        maxProcs = Number(attached[1]);
+        continue;
+      }
+      if (/^-[0oprtvx]*P$/u.test(arg)) {
+        const next = args[i + 1] ?? "";
+        if (/^\d+$/u.test(next)) maxProcs = Number(next);
+        i += 1;
+        continue;
+      }
+    }
+    if (XARGS_ARG_FLAGS.has(arg)) {
+      i += 1;
+      continue;
+    }
+  }
+  return maxProcs;
+}
+
+function parseGitSubcommand(args: readonly string[]): {
+  readonly subcommand: string | undefined;
+  readonly subArgs: readonly string[];
+} {
+  let i = 0;
+  while (i < args.length && (args[i]?.startsWith("-") ?? false)) {
+    const flag = args[i];
+    if (flag === "--") {
+      i += 1;
+      break;
+    }
+    i +=
+      flag === "-C" ||
+      flag === "-c" ||
+      flag === "--git-dir" ||
+      flag === "--work-tree" ||
+      flag === "--namespace" ||
+      flag === "--super-prefix" ||
+      flag === "--config-env"
+        ? 2
+        : 1;
+  }
+  const subcommand = args[i];
+  return { subcommand, subArgs: subcommand === undefined ? [] : args.slice(i + 1) };
+}
+
+function isClosedBookGitProbe(args: readonly string[]): string | undefined {
+  const { subcommand, subArgs } = parseGitSubcommand(args);
+  if (subcommand === "reflog" || subcommand === "fsck" || subcommand === "worktree") {
+    return `git ${subcommand}`;
+  }
+  if (subcommand === "log") {
+    for (const arg of subArgs) {
+      if (arg === "--") break;
+      if (
+        arg === "--all" ||
+        arg === "--branches" ||
+        arg.startsWith("--branches=") ||
+        arg === "--tags" ||
+        arg.startsWith("--tags=")
+      ) {
+        return `git log ${arg}`;
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * Evaluate built-in admission rules structurally on parsed POSIX shell statements.
  */
 export function judgeShellStatements(
   statements: readonly ShellStatement[],
-  options: { readonly remoteHost?: boolean; readonly _depth?: number } = {},
+  options: {
+    readonly remoteHost?: boolean;
+    readonly closedBookMode?: boolean;
+    readonly strictRlHygiene?: boolean;
+    readonly _depth?: number;
+  } = {},
 ): AdmissionVerdict | undefined {
   const remoteHost = options.remoteHost === true;
+  const closedBookMode = options.closedBookMode === true;
+  const strictRlHygiene = options.strictRlHygiene === true;
   const depth = options._depth ?? 0;
+  const nestedOptions = {
+    remoteHost,
+    closedBookMode,
+    strictRlHygiene,
+    _depth: depth + 1,
+  };
 
   for (let i = 0; i < statements.length; i += 1) {
     const stmt = statements[i];
     if (stmt === undefined) continue;
     const cmd = stmt.command.split("/").pop() ?? stmt.command;
 
-    for (const target of findUnquotedRedirectTargets(stmt.raw)) {
+    const redirectTargets = findUnquotedRedirectTargets(stmt.raw);
+    for (const target of redirectTargets) {
       if (BLOCK_DEVICE_PATH.test(target)) {
         return {
           policy: "forbidden",
@@ -218,30 +338,74 @@ export function judgeShellStatements(
       }
     }
 
+    if ((cmd === "pip" || cmd === "pip3" || cmd === "uv") && stmt.args.includes("install")) {
+      const versionRedirect = redirectTargets.find((target) =>
+        UNQUOTED_VERSION_REDIRECT.test(target),
+      );
+      if (versionRedirect !== undefined) {
+        return {
+          policy: "forbidden",
+          id: "unquoted-version-redirect",
+          reason:
+            `unquoted version constraint creates stray file "${versionRedirect}"; ` +
+            'quote package specifiers (e.g. "pkg>=1.0")',
+        };
+      }
+    }
+
     if (depth < MAX_SUBSHELL_DEPTH) {
       if (SUBSHELL_INVOKERS.has(cmd)) {
         const script = extractSubshellScript(stmt.args);
         if (typeof script === "string" && script.trim() !== "") {
-          const inner = judgeShellStatements(parseShellStatements(script), {
-            remoteHost,
-            _depth: depth + 1,
-          });
+          const inner = judgeShellStatements(parseShellStatements(script), nestedOptions);
           if (inner !== undefined) return inner;
         }
       } else if (cmd === "eval" && stmt.args.length > 0) {
-        const inner = judgeShellStatements(parseShellStatements(stmt.args.join(" ")), {
-          remoteHost,
-          _depth: depth + 1,
-        });
+        const inner = judgeShellStatements(parseShellStatements(stmt.args.join(" ")), nestedOptions);
         if (inner !== undefined) return inner;
       }
 
       for (const sub of extractCommandSubstitutions(stmt.raw)) {
-        const inner = judgeShellStatements(parseShellStatements(sub), {
-          remoteHost,
-          _depth: depth + 1,
-        });
+        const inner = judgeShellStatements(parseShellStatements(sub), nestedOptions);
         if (inner !== undefined) return inner;
+      }
+    }
+
+    if (closedBookMode) {
+      if (cmd === "git") {
+        const probe = isClosedBookGitProbe(stmt.args);
+        if (probe !== undefined) {
+          return {
+            policy: "forbidden",
+            id: "closed-book-leak-probe",
+            reason: `${probe} is blocked in closed-book mode to prevent benchmark answer snooping`,
+          };
+        }
+      }
+      if (
+        CLOSED_BOOK_FORBIDDEN_PATH.test(stmt.command) ||
+        stmt.args.some((arg) => CLOSED_BOOK_FORBIDDEN_PATH.test(arg))
+      ) {
+        return {
+          policy: "forbidden",
+          id: "closed-book-leak-probe",
+          reason:
+            "reading benchmark setup/oracle artifacts (/tmp/setup_patch.diff or /app/.oracle) is blocked in closed-book mode",
+        };
+      }
+    }
+
+    if (cmd === "xargs") {
+      const maxProcs = inspectXargsMaxProcs(stmt.args);
+      if (maxProcs !== undefined && (maxProcs === 0 || maxProcs >= 16)) {
+        return {
+          policy: strictRlHygiene ? "forbidden" : "held",
+          id: "unbounded-parallelism",
+          reason:
+            maxProcs === 0
+              ? "xargs unlimited parallelism (-P 0 / --max-procs=0) risks resource exhaustion; cap concurrency below 16"
+              : `xargs parallelism (-P ${maxProcs}) is too high and risks resource exhaustion; cap concurrency below 16`,
+        };
       }
     }
 

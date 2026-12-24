@@ -301,6 +301,10 @@
     # kagariAdmission.judge，否则它就成了绕过 forbidden 规则的后门。
     - id: kagari-interactive
       name: ./plugins/interactive/index.js
+    # 中文：SoL-Pi Action Fusion（edit_and_run）：将文件修改与紧随其后的验证命令合并为单次工具调用，
+    # 同在 admission 隔离域内复用 kagariAdmission.judge 防止绕过安全规则。
+    - id: kagari-action-fusion
+      name: ./plugins/sol-pi/action-fusion.js
 
 - id: kagari-watchdog
   name: ./plugins/watchdog/index.js
@@ -399,6 +403,8 @@
   isolate:
     compaction: true
     toolResultPruner: true
+    kagariObservationPack: true
+    kagariEconomicCompact: true
   config:
     # Goal-aware compaction: same native engine and transaction, but the summary
     # is built from the authoritative goal/todo/questions/jobs/children so a
@@ -407,6 +413,22 @@
     # patch), because the engine reads its configuration from that service.
     - id: dsh-better-compact-engine
       name: dsh-better-compact/engine
+
+    # SoL-Pi ObservationPack: content-addressed archive + cross-call dedup + `obs_recall`
+    # lossless paged recall shared in this isolate realm with `tool-result-pruner`.
+    - id: kagari-observation-pack
+      name: ./plugins/sol-pi/observation-pack.js
+
+    # SoL-Pi Evidence-Preserving Reducer (deterministic zero-LLM fast-path): verbatim
+    # quote-verified diagnostic log compaction for build/test runners.
+    - id: kagari-evidence-reducer
+      name: ./plugins/sol-pi/evidence-reducer.js
+      config:
+        mode: deterministic
+
+    # SoL-Pi Economic Compaction Controller: cache-write/read debt tracking & cooldown telemetry.
+    - id: kagari-economic-compact
+      name: ./plugins/sol-pi/economic-compact.js
 
     # The engine's summarize hook gets one bounded authoritative Team task
     # snapshot, so a compaction does not drop durable ownership/dependency state.

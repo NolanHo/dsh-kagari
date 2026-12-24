@@ -1,0 +1,138 @@
+# kagari-rl agent preset — lean headless RL composition.
+#
+# Pairs a compact RL engineering constitution (<= 4 KiB) with SoL-Pi efficiency
+# plugins (action fusion, lossless ObservationPack archiving, deterministic
+# evidence reduction, economic compaction), deterministic bash output, strict
+# admission hygiene, and semantic micro-compaction. Omits interactive human UI,
+# web search, plan-mode owner locks, worklog guards, and goal-review sidecars.
+
+# ── identity and context ────────────────────────────────────────────────────
+
+- id: persona
+  name: "@deepseek-ai/dsh-persona"
+  config:
+    prefix: >-
+      You are Kagari RL, an autonomous headless software engineering agent
+      running on DeepSeek Harness. Solve the assigned engineering task
+      completely with rigorous verification, disciplined process hygiene, and
+      lossless evidence recall.
+
+- id: agent-instructions
+  name: "@deepseek-ai/dsh-agent-instructions"
+  config:
+    maxBytes: 32768
+
+- id: kagari-constitution
+  name: ./plugins/constitution/index.js
+  config:
+    rlMode: true
+
+# ── files, execution, and SoL-Pi efficiency plugins ─────────────────────────
+
+- id: tool-bash
+  name: "@deepseek-ai/dsh-tool-bash"
+  disabled: true
+
+- id: kagari-bash
+  name: ./plugins/bash/index.js
+  disabled: !!js process.platform === 'win32'
+  config:
+    deterministicOutput: true
+
+- id: tool-pwsh
+  name: "@deepseek-ai/dsh-tool-pwsh"
+  disabled: !!js process.platform !== 'win32'
+
+- id: tool-fs
+  name: "@deepseek-ai/dsh-tool-fs"
+  config:
+    applyPatch: true
+
+- id: tool-fs-search
+  name: "@deepseek-ai/dsh-tool-fs-search"
+  config:
+    sampleOverCapGlobResults: false
+
+- id: kagari-code-structure
+  name: dsh-code-structure
+
+# ── background jobs and execution guards ────────────────────────────────────
+
+- id: tool-jobs
+  name: "@deepseek-ai/dsh-tool-jobs"
+  disabled: true
+
+- id: kagari-jobs
+  name: ./plugins/jobs/index.js
+  config:
+    waitTimeoutMs: 120000
+    minWaitTimeoutMs: 1000
+    maxWaitTimeoutMs: 600000
+    maxConsecutiveWakes: 8
+
+- id: kagari-thrash-guard
+  name: ./plugins/thrash-guard/index.js
+  config:
+    escalationRole: ""
+
+- id: kagari-turn-guard
+  name: ./plugins/turn-guard/index.js
+  config:
+    enabled: true
+    verifyEdits: true
+    graceMs: 5000
+
+- id: admission
+  name: cordis:group
+  group: true
+  isolate:
+    kagariAdmission: true
+  config:
+    - id: kagari-admission
+      name: ./plugins/admission/index.js
+      config:
+        closedBookMode: true
+        strictRlHygiene: true
+    - id: kagari-action-fusion
+      name: ./plugins/sol-pi/action-fusion.js
+
+# ── task tracking ───────────────────────────────────────────────────────────
+
+- id: tool-todo
+  name: "@deepseek-ai/dsh-tool-todo"
+  config:
+    allowParallelInProgress: true
+
+# ── context compaction ──────────────────────────────────────────────────────
+
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+    toolResultPruner: true
+    kagariObservationPack: true
+    kagariEconomicCompact: true
+  config:
+    - id: dsh-better-compact-engine
+      name: dsh-better-compact/engine
+
+    - id: kagari-observation-pack
+      name: ./plugins/sol-pi/observation-pack.js
+
+    - id: kagari-evidence-reducer
+      name: ./plugins/sol-pi/evidence-reducer.js
+      config:
+        mode: deterministic
+
+    - id: kagari-economic-compact
+      name: ./plugins/sol-pi/economic-compact.js
+
+    - id: tool-result-pruner
+      name: dsh-session-micro-compact
+      config:
+        thresholdChars: 2048
+        minSavingsChars: 512
+        keepRecentSteps: 6
+        keepRecentErrorSteps: 10
+        idleMicroCompactMs: 0

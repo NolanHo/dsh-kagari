@@ -575,4 +575,229 @@ describe("dsh-session-micro-compact", () => {
     expect(expandText).toContain("assistant · seq 77");
     expect(expandText).not.toContain("expanded assistant body");
   });
+
+  it("preserves exact obs_recall pointers alongside spill paths when observationPackId is present", () => {
+    const big = "x".repeat(4000);
+    const spillLine =
+      "(Omitted 50000 bytes. Full formatted result stored at: /tmp/s/002-bash.txt. Use read with offset/limit, or grep this path to search within it.)";
+
+    const readPruned = pruneContentByTool([{ type: "text", text: big }], {
+      toolName: "read",
+      args: { path: "src/engine.ts", offset: 1, limit: 100 },
+      observationPackId: "obs_read_001",
+    });
+    expect(readPruned).not.toBeNull();
+    expect(readPruned![0]?.text).toContain(
+      '[exact recall: obs_recall({ id: "obs_read_001", offset: 0 })]',
+    );
+
+    const bashPruned = pruneContentByTool(
+      [{ type: "text", text: `HEAD\n${big}\n${spillLine}\n${big}\nTAIL` }],
+      {
+        toolName: "bash",
+        args: { command: "pnpm test" },
+        observationPackId: "obs_bash_002",
+      },
+    );
+    expect(bashPruned).not.toBeNull();
+    expect(bashPruned![0]?.text).toContain(spillLine);
+    expect(bashPruned![0]?.text).toContain(
+      '[exact recall: obs_recall({ id: "obs_bash_002", offset: 0 })]',
+    );
+  });
+
+  it("never destructively prunes verified evidence receipts (kagari_evidence_receipt_v1 / sol_pi_evidence_receipt_v1)", () => {
+    const kagariReceipt = JSON.stringify({
+      schema: "kagari_evidence_receipt_v1",
+      command: "pnpm test",
+      exitCode: 0,
+      summary: "All suites passed",
+      details: "v".repeat(3000),
+    });
+    const solPiReceipt = JSON.stringify({
+      schema: "sol_pi_evidence_receipt_v1",
+      command: "cargo test",
+      exitCode: 0,
+      details: "w".repeat(3000),
+    });
+
+    expect(
+      pruneContentByTool([{ type: "text", text: kagariReceipt }], {
+        toolName: "bash",
+        observationPackId: "obs_receipt_1",
+      }),
+    ).toBeNull();
+    expect(
+      pruneContentByTool([{ type: "text", text: solPiReceipt }], {
+        toolName: "bash",
+      }),
+    ).toBeNull();
+
+    const session = makeSession([
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool-call",
+                id: "c-receipt",
+                name: "bash",
+                arguments: JSON.stringify({ command: "pnpm test" }),
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: "tool/result",
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "tool",
+            toolCallId: "c-receipt",
+            source: { kind: "tool", callId: "c-receipt" },
+            content: [{ type: "text", text: kagariReceipt }],
+          },
+        },
+      },
+      { type: "assistant/message", data: { turn: 5, step: 10, message: { content: [] } } },
+    ]);
+
+    let archiveCalls = 0;
+    const provided = new Map<string, unknown>();
+    apply(
+      {
+        provide: (serviceName, value) => {
+          provided.set(serviceName, value);
+        },
+        get: (serviceName) =>
+          serviceName === "kagariObservationPack"
+            ? {
+                archiveText() {
+                  archiveCalls += 1;
+                  return "obs_should_not_archive";
+                },
+              }
+            : undefined,
+        tokenMeter: {
+          estimateMessage: () => 500,
+        },
+      },
+      { keepRecentTurns: 2 },
+    );
+
+    const pruner = provided.get("toolResultPruner") as MountedPruner["pruner"];
+    const res = pruner.pruneSession(session);
+    expect(res.pruned).toEqual([]);
+    expect(session.appended).toEqual([]);
+    expect(archiveCalls).toBe(0);
+  });
+
+  it("extracts observationPackId from event data.meta and falls back to kagariObservationPack.archiveText", () => {
+    const big = "m".repeat(3500);
+    const session = makeSession([
+      {
+        type: "assistant/message",
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool-call",
+                id: "c-tagged",
+                name: "bash",
+                arguments: JSON.stringify({ command: "pytest" }),
+              },
+              {
+                type: "tool-call",
+                id: "c-untagged",
+                name: "read",
+                arguments: JSON.stringify({ path: "src/large.ts" }),
+              },
+            ],
+          },
+        },
+      },
+      {
+        type: "tool/result",
+        data: {
+          turn: 1,
+          step: 1,
+          meta: { observationPackId: "obs_tagged_42" },
+          message: {
+            role: "tool",
+            toolCallId: "c-tagged",
+            source: { kind: "tool", callId: "c-tagged" },
+            content: [{ type: "text", text: big }],
+          },
+        },
+      },
+      {
+        type: "tool/result",
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: "tool",
+            toolCallId: "c-untagged",
+            source: { kind: "tool", callId: "c-untagged" },
+            content: [{ type: "text", text: big }],
+          },
+        },
+      },
+      { type: "assistant/message", data: { turn: 6, step: 12, message: { content: [] } } },
+    ]);
+
+    const archivedCalls: Array<{ toolName: string; len: number }> = [];
+    const provided = new Map<string, unknown>();
+    apply(
+      {
+        provide: (serviceName, value) => {
+          provided.set(serviceName, value);
+        },
+        get: (serviceName) =>
+          serviceName === "kagariObservationPack"
+            ? {
+                archiveText(toolName: string, rawText: string) {
+                  archivedCalls.push({ toolName, len: rawText.length });
+                  return { id: "obs_archived_99" };
+                },
+              }
+            : undefined,
+        tokenMeter: {
+          estimateMessage(msg) {
+            const text = (msg?.content ?? []).map((b) => b.text ?? "").join("");
+            return Math.ceil(text.length / 4);
+          },
+        },
+      },
+      { keepRecentTurns: 2 },
+    );
+
+    const pruner = provided.get("toolResultPruner") as MountedPruner["pruner"];
+    const res = pruner.pruneSession(session);
+    expect(res.pruned.map((entry) => entry.callId)).toEqual(["c-tagged", "c-untagged"]);
+    expect(archivedCalls).toEqual([{ toolName: "read", len: 3500 }]);
+
+    const replaced = session.appended.filter((ev) => ev.type === "tool/result");
+    expect(replaced.length).toBe(2);
+    const taggedText = (replaced[0]?.data.message as { content: { text: string }[] }).content[0]
+      ?.text;
+    const archivedText = (replaced[1]?.data.message as { content: { text: string }[] }).content[0]
+      ?.text;
+    expect(taggedText).toContain('[exact recall: obs_recall({ id: "obs_tagged_42", offset: 0 })]');
+    expect(archivedText).toContain(
+      '[exact recall: obs_recall({ id: "obs_archived_99", offset: 0 })]',
+    );
+    expect((replaced[1]?.data.meta as { observationPackId?: string })?.observationPackId).toBe(
+      "obs_archived_99",
+    );
+  });
 });

@@ -114,6 +114,22 @@ export function clearAgentTier(sessionId: unknown): void {
   }
 }
 
+/** Remove all pending spawn-tier entries registered for a disposed parent session. */
+export function clearPendingAgentTiersForParent(parentId: unknown): void {
+  if (typeof parentId !== "string" || parentId === "") return;
+  for (let index = pendingSpawnTiers.length - 1; index >= 0; index -= 1) {
+    if (pendingSpawnTiers[index]?.parentId === parentId) {
+      pendingSpawnTiers.splice(index, 1);
+    }
+  }
+}
+
+/** Clear both marked tier and pending child spawn-tier entries for a disposed session. */
+export function disposeAgentTier(sessionId: unknown): void {
+  clearAgentTier(sessionId);
+  clearPendingAgentTiersForParent(sessionId);
+}
+
 export function getMarkedAgentTier(sessionId: unknown): "coordinator" | "worker" | undefined {
   return typeof sessionId === "string" ? markedTiers.get(sessionId) : undefined;
 }

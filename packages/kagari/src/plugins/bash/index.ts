@@ -24,7 +24,7 @@ import {
   type ShellProcessLike,
 } from "../lib/host-services.ts";
 import {
-  type BashPluginConfig,
+  type BashPluginConfig as InterpreterBashPluginConfig,
   buildInterpreterCommand,
   type PythonReplConfig,
   quote,
@@ -33,7 +33,7 @@ import {
 } from "./interpreters.ts";
 import { PythonReplManager } from "./python-repl.ts";
 import { type FsServiceLike, materializeScratch, resolveWorkdir, scratchRoot } from "./scratch.ts";
-import { collectScratch } from "./scratch-ledger.ts";
+import { closeScratchLedgers, collectScratch } from "./scratch-ledger.ts";
 import {
   type BashArgs,
   type BashForegroundResult,
@@ -47,10 +47,14 @@ import {
   labelOf,
 } from "./shellout.ts";
 
+export interface BashPluginConfig extends InterpreterBashPluginConfig {
+  /** Omit volatile wall-clock elapsed time and process PIDs from progress output. */
+  readonly deterministicOutput?: boolean;
+}
+
 export {
   PythonReplManager,
   resolveInterpreter,
-  type BashPluginConfig,
   type PythonReplConfig,
   type ScriptLanguage,
 };
@@ -114,16 +118,42 @@ const FOREGROUND_PROPERTIES = {
  * 中文：这行是「进程还活着且在产出」的唯一可见事实——它由我们自己按 10 秒打点，
  * 不依赖输出增长，也不依赖宿主的 `updateProgress` 调用方（宿主从不调用）。
  */
-function progressLine(startedAt: number, proc: ShellProcessLike | undefined): string {
+function progressLine(
+  startedAt: number,
+  proc: ShellProcessLike | undefined,
+  deterministicOutput = false,
+): string {
   const out = proc?.observed?.stdout;
   const produced = out === undefined ? 0 : out.readFrom(0).nextOffset;
+  if (deterministicOutput) {
+    return `running · ${bytes(produced)}`;
+  }
   const pid = proc?.pid === undefined ? "" : ` · pid ${proc.pid}`;
   return `running ${elapsed(Date.now() - startedAt)} · ${bytes(produced)}${pid}`;
 }
 
-/** Validate the mutually exclusive source parameters. */
-function validateSource(args: BashArgs): void {
-  const sourceKeys: readonly (keyof BashArgs)[] = ["command", "code", "script"];
+/** Normalize empty sibling source fields and validate the mutually exclusive source parameters. */
+function validateSource(rawArgs: BashArgs): BashArgs {
+  const sourceKeys = ["command", "code", "script"] as const;
+  const provided = sourceKeys.filter((key) => rawArgs?.[key] !== undefined);
+  const nonEmpty = sourceKeys.filter((key) => {
+    const value = rawArgs?.[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+  const invalidNonStrings = sourceKeys.filter((key) => {
+    const value = rawArgs?.[key];
+    return value !== undefined && value !== null && typeof value !== "string";
+  });
+
+  let args = rawArgs;
+  if (nonEmpty.length === 1 && invalidNonStrings.length === 0 && provided.length > 1) {
+    const normalized: Record<string, unknown> = { ...rawArgs };
+    for (const key of sourceKeys) {
+      if (key !== nonEmpty[0]) delete normalized[key];
+    }
+    args = normalized as BashArgs;
+  }
+
   const present = sourceKeys.filter((key) => args?.[key] !== undefined);
   if (present.length !== 1) {
     throw new Error('bash: provide exactly one of "command", "code", or "script"');
@@ -174,6 +204,7 @@ function validateSource(args: BashArgs): void {
   } else if (args.reset === true) {
     throw new Error('bash: "reset: true" requires "stateful: true"');
   }
+  return args;
 }
 
 /** Strip a collected stream to the model-facing shape. */
@@ -227,6 +258,7 @@ function renderForeground(value: BashForegroundResult): string {
 }
 
 export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
+  const deterministicOutput = config.deterministicOutput === true;
   // Periodic GC for local python/node scratch files written by `bash({ language, code })`.
   collectScratch(scratchRoot());
   const pythonRepl = new PythonReplManager({
@@ -240,6 +272,7 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
     ctx.effect(
       () => () => {
         clearInterval(gcTimer);
+        closeScratchLedgers();
       },
       "kagari-bash.scratch-gc",
     );
@@ -413,8 +446,8 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
         ...(value.path === undefined ? {} : { path: value.path }),
       }),
     },
-    async execute(args, exec) {
-      validateSource(args);
+    async execute(rawArgs, exec) {
+      const args = validateSource(rawArgs);
       const workingDirectory = ctx.workingDirectory;
       const sessionCwd =
         exec.agent === undefined || workingDirectory === undefined
@@ -556,7 +589,7 @@ export function apply(ctx: KagariContext, config: BashPluginConfig = {}): void {
                 return { status: "killed", detail: "cancelled by the caller" };
               }
               tick = setInterval(
-                () => job.updateProgress(progressLine(startedAt, proc)),
+                () => job.updateProgress(progressLine(startedAt, proc, deterministicOutput)),
                 PROGRESS_INTERVAL_MS,
               );
               tick.unref?.();

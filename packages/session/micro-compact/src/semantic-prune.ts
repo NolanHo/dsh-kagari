@@ -13,6 +13,7 @@ export interface ToolMetaLike {
   readonly toolName?: string;
   readonly args?: Record<string, unknown>;
   readonly isError?: boolean;
+  readonly observationPackId?: string;
 }
 
 export interface SemanticPruneConfig {
@@ -38,6 +39,28 @@ export const DEFAULT_PRUNE_CONFIG: Readonly<SemanticPruneConfig> = Object.freeze
 });
 
 const SPILL_LINE = /\(Omitted\s+\d+\s+bytes\.\s+Full formatted result stored at:[^\n]+\)/gu;
+const EXACT_RECALL_LINE = /\[exact recall:\s*obs_recall\([^\n\]]+\)\]/gu;
+const EVIDENCE_RECEIPT_MARKERS = [
+  "kagari_evidence_receipt_v1",
+  "sol_pi_evidence_receipt_v1",
+] as const;
+
+export function isEvidenceReceipt(text: string): boolean {
+  for (const marker of EVIDENCE_RECEIPT_MARKERS) {
+    if (text.includes(marker)) return true;
+  }
+  return false;
+}
+
+export function formatObservationRecallPointer(observationPackId: string): string {
+  return `[exact recall: obs_recall({ id: ${JSON.stringify(observationPackId)}, offset: 0 })]`;
+}
+
+function extractRecallLines(text: string): string[] {
+  const matches = text.match(EXACT_RECALL_LINE);
+  if (matches === null) return [];
+  return [...new Set(matches)];
+}
 
 export function codePointLength(text: string): number {
   let count = 0;
@@ -194,7 +217,9 @@ export function pruneContentByTool(
     }
   }
   const combined = textParts.join("\n");
+  if (isEvidenceReceipt(combined)) return null;
   const spillLines = extractSpillLines(combined);
+  const existingRecallLines = extractRecallLines(combined);
   const toolName = meta.toolName ?? "";
 
   let summary: string;
@@ -254,6 +279,21 @@ export function pruneContentByTool(
   for (const spill of spillLines) {
     if (!summary.includes(spill)) {
       summary = `${summary}\n${spill}`;
+    }
+  }
+
+  const observationPackId =
+    typeof meta.observationPackId === "string" ? meta.observationPackId.trim() : "";
+  if (observationPackId !== "") {
+    const recallLine = formatObservationRecallPointer(observationPackId);
+    if (!summary.includes(recallLine)) {
+      summary = `${summary}\n${recallLine}`;
+    }
+  } else {
+    for (const recallLine of existingRecallLines) {
+      if (!summary.includes(recallLine)) {
+        summary = `${summary}\n${recallLine}`;
+      }
     }
   }
 

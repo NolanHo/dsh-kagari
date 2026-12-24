@@ -317,7 +317,7 @@ test("disposeActive settles all preset unregisters even when the first throws", 
   await assert.rejects(async () => {
     for (const cleanup of effectCleanups) await cleanup();
   }, /simulated unregister failure/);
-  assert.deepEqual(unregistered, ["kagari", "kagari-ptc"]);
+  assert.deepEqual(unregistered, ["kagari", "kagari-ptc", "kagari-rl"]);
 });
 
 test("hot-reload reloads per-preset and rolls back to previous presets when a registration fails", async () => {
@@ -365,18 +365,18 @@ test("hot-reload reloads per-preset and rolls back to previous presets when a re
   };
 
   await apply(ctx, { spawn: { maxDepth: maxDepth.handle } });
-  assert.equal(activePresets.size, 2);
+  assert.equal(activePresets.size, 3);
   assert.equal(findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth, 3);
   events.length = 0;
 
   // Trigger a reload where `kagari-ptc` fails to register: `kagari` reloads individually first,
-  // then rollback unregisters the new `kagari` and restores both original v1 presets.
+  // then rollback unregisters the new `kagari` and restores all original v1 presets.
   maxDepth.set(5);
   failOnPtcReload = true;
   volatileListener([["spawn", "maxDepth"]]);
   await new Promise((resolve) => setTimeout(resolve, 25));
 
-  assert.equal(activePresets.size, 2, "host must never be stranded with 0 presets after failure");
+  assert.equal(activePresets.size, 3, "host must never be stranded with 0 presets after failure");
   assert.equal(
     findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth,
     3,
@@ -450,7 +450,7 @@ test("hot-reload retains entry when unregister throws, avoids double-disposal, a
     volatileListener([["spawn", "maxDepth"]]);
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    assert.equal(activePresets.size, 2, "both presets remain active after unregister failure");
+    assert.equal(activePresets.size, 3, "all presets remain active after unregister failure");
     assert.equal(findRow(activePresets.get("kagari").plugins, "kagari-spawn").config.maxDepth, 3);
     assert.equal(
       findRow(activePresets.get("kagari-ptc").plugins, "kagari-spawn").config.maxDepth,
@@ -476,7 +476,7 @@ test("hot-reload retains entry when unregister throws, avoids double-disposal, a
         async register() {
           registerCall += 1;
           const seq = registerCall;
-          if (seq === 3) {
+          if (seq === 4) {
             await new Promise((resolve) => {
               releaseSecondRegister = resolve;
             });
@@ -484,7 +484,7 @@ test("hot-reload retains entry when unregister throws, avoids double-disposal, a
           return async () => {
             const count = (unregisterCounts.get(seq) ?? 0) + 1;
             unregisterCounts.set(seq, count);
-            if (seq === 3) throw new Error("dispose failure on new kagari");
+            if (seq === 4) throw new Error("dispose failure on new kagari");
           };
         },
       },
@@ -504,12 +504,12 @@ test("hot-reload retains entry when unregister throws, avoids double-disposal, a
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal(typeof releaseSecondRegister, "function");
 
-    // Dispose while the 3rd registration (reloaded `kagari`) is still awaiting.
+    // Dispose while the 4th registration (reloaded `kagari`) is still awaiting.
     const disposePromise = Promise.all(effectCleanups.map((cleanup) => cleanup()));
     releaseSecondRegister();
     await disposePromise;
     assert.equal(
-      unregisterCounts.get(3),
+      unregisterCounts.get(4),
       1,
       "throwing disposer during concurrent dispose must run once, never double-dispose",
     );
@@ -530,7 +530,7 @@ test("hot-reload retains entry when unregister throws, avoids double-disposal, a
       logger: { warn() {} },
       agentPresets: {
         async register(definition) {
-          const depth = findRow(definition.plugins, "kagari-spawn").config.maxDepth;
+          const depth = findRow(definition.plugins, "kagari-spawn")?.config?.maxDepth;
           if (failPtcV2 && definition.id === "kagari-ptc" && depth === 5) {
             throw new Error("ptc v2 register failure");
           }

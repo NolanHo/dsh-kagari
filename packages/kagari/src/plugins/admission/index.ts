@@ -40,7 +40,7 @@ import { errorMessage } from "../lib/errors.ts";
 import { clearHeldJob } from "../lib/held-jobs.ts";
 import { requireService } from "../lib/host-services.ts";
 import { isReviewChild } from "../lib/review-children.ts";
-import { resolvePromptTier } from "../lib/tier.ts";
+import { disposeAgentTier, resolvePromptTier } from "../lib/tier.ts";
 import { recordJobStarted } from "../lib/turn-wait-state.ts";
 import {
   DEFAULT_HELD_TTL_MS,
@@ -55,6 +55,7 @@ import {
 import {
   type AdmissionPluginConfig,
   type AdmissionRuleConfig,
+  type CommandEvaluateOptions,
   createCommandEvaluator,
 } from "./rules.ts";
 
@@ -127,55 +128,83 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
        * @param options - optional execution context (`remoteHost` exempts local detach rules).
        * @returns matched verdict or `undefined`.
        */
-      judge(
-        command: string,
-        options?: { readonly remoteHost?: boolean },
-      ): AdmissionVerdict | undefined {
+      judge(command: string, options?: CommandEvaluateOptions): AdmissionVerdict | undefined {
         return evaluateCommand(command, options);
       },
     }),
   );
 
   ctx.effect?.(() => {
-    if (typeof ctx.on !== "function") return undefined;
-    const offCreated = ctx.on("agent/created", (rawPayload: unknown) => {
-      const record =
-        rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
-          ? (rawPayload as { readonly agent?: AgentLike })
-          : undefined;
-      const agent =
-        record?.agent !== undefined && typeof record.agent === "object"
-          ? record.agent
-          : rawPayload !== null &&
-              rawPayload !== undefined &&
-              typeof rawPayload === "object" &&
-              "id" in rawPayload
-            ? (rawPayload as AgentLike)
-            : undefined;
-      if (agent === undefined || typeof agent.id !== "string") return;
-      trackedAgents.set(agent.id, agent);
-      syncJobBypassVisibility(agent);
-    });
-    const offDisposed = ctx.on("agent/disposed", (rawPayload: unknown) => {
-      const record =
-        rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
-          ? (rawPayload as { readonly agent?: AgentLike; readonly id?: unknown })
-          : undefined;
-      const disposedId =
-        typeof record?.agent?.id === "string"
-          ? record.agent.id
-          : typeof record?.id === "string"
-            ? record.id
-            : undefined;
-      if (disposedId !== undefined) {
-        sawHeldAgent.delete(disposedId);
-        trackedAgents.delete(disposedId);
-        bypassDisposers.delete(disposedId);
-      }
-    });
+    const offCreated =
+      typeof ctx.on === "function"
+        ? ctx.on("agent/created", (rawPayload: unknown) => {
+            const record =
+              rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
+                ? (rawPayload as { readonly agent?: AgentLike })
+                : undefined;
+            const agent =
+              record?.agent !== undefined && typeof record.agent === "object"
+                ? record.agent
+                : rawPayload !== null &&
+                    rawPayload !== undefined &&
+                    typeof rawPayload === "object" &&
+                    "id" in rawPayload
+                  ? (rawPayload as AgentLike)
+                  : undefined;
+            if (agent === undefined || typeof agent.id !== "string") return;
+            trackedAgents.set(agent.id, agent);
+            syncJobBypassVisibility(agent);
+          })
+        : undefined;
+    const offDisposed =
+      typeof ctx.on === "function"
+        ? ctx.on("agent/disposed", (rawPayload: unknown) => {
+            const record =
+              rawPayload !== null && rawPayload !== undefined && typeof rawPayload === "object"
+                ? (rawPayload as { readonly agent?: AgentLike; readonly id?: unknown })
+                : undefined;
+            const disposedId =
+              typeof record?.agent?.id === "string"
+                ? record.agent.id
+                : typeof record?.id === "string"
+                  ? record.id
+                  : undefined;
+            const sessionId =
+              typeof record?.agent?.session?.header?.id === "string"
+                ? record.agent.session.header.id
+                : undefined;
+            if (disposedId !== undefined) {
+              sawHeldAgent.delete(disposedId);
+              trackedAgents.delete(disposedId);
+              bypassDisposers.delete(disposedId);
+              disposeAgentTier(disposedId);
+              for (const [jobId, heldRecord] of [...held.entries()]) {
+                if (heldRecord.owner !== disposedId) continue;
+                held.delete(jobId);
+                try {
+                  heldRecord.cancel("agent-disposed");
+                } catch {
+                  heldRecord.abortSilence();
+                }
+              }
+            }
+            if (sessionId !== undefined && sessionId !== disposedId) {
+              disposeAgentTier(sessionId);
+            }
+          })
+        : undefined;
     return () => {
-      offCreated();
-      offDisposed();
+      offCreated?.();
+      offDisposed?.();
+      for (const [jobId, heldRecord] of [...held.entries()]) {
+        held.delete(jobId);
+        try {
+          heldRecord.cancel("plugin-disposed");
+        } catch {
+          heldRecord.abortSilence();
+        }
+      }
+      held.clear();
       for (const dispose of bypassDisposers.values()) {
         try {
           dispose();
@@ -208,9 +237,9 @@ export function apply(ctx: KagariContext, config: AdmissionPluginConfig = {}): v
               const remoteHost =
                 typeof exec.arguments?.host === "string" && exec.arguments.host !== "";
               const rule =
-                typeof command === "string" && command !== ""
+                typeof command === "string" && command.trim() !== ""
                   ? evaluateCommand(command, { remoteHost })
-                  : typeof code === "string" && code !== ""
+                  : typeof code === "string" && code.trim() !== ""
                     ? judgeInlineCode(code, language)
                     : undefined;
               if (rule === undefined) return next();

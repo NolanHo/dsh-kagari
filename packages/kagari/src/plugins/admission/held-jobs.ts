@@ -61,6 +61,8 @@ export interface HeldRecord {
   readonly ttlMs: number;
   readonly gate: Deferred<string>;
   readonly heldByJobs: boolean;
+  readonly abortSilence: () => void;
+  readonly cancel: (reason?: string) => void;
 }
 
 export interface JobBypassValue {
@@ -167,10 +169,26 @@ export async function holdCommand(
   const controller = new AbortController();
   const gate = deferred<string>();
   // Declared before `start` because the quiet waiter is armed once it returns,
-  // and the release path aborts it before the command runs.
+  // and the release/expiry/cancel paths abort it so the 7-day waiter never leaks.
   const silence = new AbortController();
+  const abortSilence = (): void => {
+    if (!silence.signal.aborted) {
+      silence.abort();
+    }
+  };
   const heldByJobs = jobs.supportsHeldJobs === true && typeof jobs.release === "function";
   let proc: ShellProcessLike | undefined;
+  let cancelJob: (reason?: string) => void = (reason) => {
+    gate.resolve(reason ?? "killed");
+    controller.abort();
+    shelloutRun?.cancel();
+    proc?.kill();
+    abortSilence();
+    if (record.jobId !== "") {
+      held.delete(record.jobId);
+      clearHeldJob(ctx.jobs, record.jobId);
+    }
+  };
   const displayWorkdir = useShellout
     ? (shelloutRun?.cwd ?? requestedWorkdir)
     : requestedWorkdir !== undefined
@@ -188,6 +206,8 @@ export async function holdCommand(
     ttlMs,
     gate,
     heldByJobs,
+    abortSilence,
+    cancel: (reason) => cancelJob(reason),
   };
   const jobId = jobs.start({
     kind: "bash",
@@ -285,23 +305,27 @@ export async function holdCommand(
         if (verdict !== "bypass") {
           held.delete(job.id);
           clearHeldJob(ctx.jobs, job.id);
+          abortSilence();
           return { status: "killed", detail: verdict };
         }
         // The model released it: give the notice back before the command runs.
         clearHeldJob(ctx.jobs, job.id);
-        silence.abort();
+        abortSilence();
         return await execute();
       })();
+      const cancel = (reason?: string): void => {
+        gate.resolve(reason ?? "killed");
+        controller.abort();
+        shelloutRun?.cancel();
+        proc?.kill();
+        abortSilence();
+        held.delete(job.id);
+        clearHeldJob(ctx.jobs, job.id);
+      };
+      cancelJob = cancel;
       return {
         start: execute,
-        cancel: (reason) => {
-          gate.resolve(reason ?? "killed");
-          controller.abort();
-          shelloutRun?.cancel();
-          proc?.kill();
-          held.delete(job.id);
-          clearHeldJob(ctx.jobs, job.id);
-        },
+        cancel,
         done,
       };
     },
@@ -309,15 +333,14 @@ export async function holdCommand(
 
   // Hold the settlement silent while the command is only held: the deny result
   // already told the model what happened, so a later "expired" notice is noise.
-  // Releasing aborts this waiter, and the released command's completion then
-  // notifies normally.
-  void jobs
-    .wait(jobId, HELD_WAIT_MS, exec.agent.id, silence.signal)
-    .catch((error) =>
-      ctx.logger?.warn?.(
-        `kagari-admission: held job ${jobId} lost its quiet waiter: ${String(error)}`,
-      ),
+  // Releasing, expiring, cancelling, or disposing aborts this waiter so it
+  // never lingers for the 7-day horizon.
+  void jobs.wait(jobId, HELD_WAIT_MS, exec.agent.id, silence.signal).catch((error) => {
+    if (silence.signal.aborted) return;
+    ctx.logger?.warn?.(
+      `kagari-admission: held job ${jobId} lost its quiet waiter: ${String(error)}`,
     );
+  });
 
   record.jobId = jobId;
   markHeldJob(ctx.jobs, jobId);

@@ -4,6 +4,9 @@ import { parse } from "yaml";
 /** Directory holding the static kagari preset assets (`*.yml`, `roles/`, `skills/`). */
 export const PRESET_ROOT = new URL("../presets/kagari/", import.meta.url);
 
+/** Directory holding the lean headless `kagari-rl` preset assets. */
+export const RL_PRESET_ROOT = new URL("../presets/kagari-rl/", import.meta.url);
+
 /** Directory holding the compiled kagari preset plugins (`lib/plugins/` at runtime). */
 const RUNTIME_BASE = new URL("./", import.meta.url);
 
@@ -61,6 +64,10 @@ export interface KagariDeploymentConfig {
   readonly plan?: Record<string, unknown>;
   readonly thrashGuard?: Record<string, unknown>;
   readonly turnGuard?: Record<string, unknown>;
+  readonly actionFusion?: Record<string, unknown>;
+  readonly observationPack?: Record<string, unknown>;
+  readonly evidenceReducer?: Record<string, unknown>;
+  readonly economicCompact?: Record<string, unknown>;
   /** Optional generic per-row shallow config overrides keyed by preset row `id`. */
   readonly plugins?: Record<string, Record<string, unknown>>;
 }
@@ -78,6 +85,10 @@ const SHALLOW_ROW_OVERRIDES: Readonly<Record<string, keyof KagariDeploymentConfi
   "kagari-plan": "plan",
   "kagari-thrash-guard": "thrashGuard",
   "kagari-turn-guard": "turnGuard",
+  "kagari-action-fusion": "actionFusion",
+  "kagari-observation-pack": "observationPack",
+  "kagari-evidence-reducer": "evidenceReducer",
+  "kagari-economic-compact": "economicCompact",
 };
 
 const SPAWN_SCALAR_KEYS = [
@@ -120,9 +131,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Parse one YAML file from the preset directory. */
-function readYaml(fileName: string): unknown {
-  return parse(readFileSync(new URL(fileName, PRESET_ROOT), "utf8"), {
+/** Parse one YAML file from a preset directory. */
+function readYaml(fileName: string, root: URL = PRESET_ROOT): unknown {
+  return parse(readFileSync(new URL(fileName, root), "utf8"), {
     customTags: [jsTag],
   });
 }
@@ -339,7 +350,34 @@ export function loadPreset(config: KagariDeploymentConfig = {}): PresetDefinitio
 }
 
 /**
- * Load the kagari preset plus its PTC experiment variant.
+ * Load the lean headless `kagari-rl` preset definition from its YAML sources.
+ */
+export function loadRlPreset(config: KagariDeploymentConfig = {}): PresetDefinition {
+  const rawMeta = readYaml("preset.yml", RL_PRESET_ROOT);
+  const meta = isRecord(rawMeta) ? rawMeta : undefined;
+  const plugins = readYaml("agent.cordis.yml", RL_PRESET_ROOT);
+  if (!Array.isArray(plugins)) {
+    throw new Error("kagari-rl: agent.cordis.yml must be a plugin list");
+  }
+  // Keep kagari-rl's lean engineering persona independent of interactive `persona.appendPrefix`.
+  const rlConfig: KagariDeploymentConfig = {
+    ...config,
+    persona: undefined,
+  };
+  return {
+    id: typeof meta?.id === "string" ? meta.id : "kagari-rl",
+    name: typeof meta?.name === "string" ? meta.name : "Kagari RL",
+    description:
+      typeof meta?.description === "string"
+        ? meta.description
+        : "Lean headless RL preset with SoL-Pi efficiency plugins, strict hygiene, and deterministic execution",
+    order: typeof meta?.order === "number" && Number.isSafeInteger(meta.order) ? meta.order : 25,
+    plugins: applyDeploymentConfig(resolveLocalNames(plugins as PresetPluginRow[]), rlConfig),
+  };
+}
+
+/**
+ * Load the kagari preset, its PTC experiment variant, and the lean `kagari-rl` headless preset.
  */
 export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefinition[] {
   const rawBasePlugins = readYaml("agent.cordis.yml");
@@ -351,6 +389,7 @@ export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefiniti
   if (!Array.isArray(overrides)) throw new Error("kagari: ptc.yml must be a plugin list");
   const rawVariant = readYaml("ptc-preset.yml");
   const variantMeta = isRecord(rawVariant) ? rawVariant : undefined;
+  const rl = loadRlPreset(config);
   return [
     base,
     {
@@ -372,5 +411,6 @@ export function loadPresets(config: KagariDeploymentConfig = {}): PresetDefiniti
         config,
       ),
     },
+    rl,
   ];
 }

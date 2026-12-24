@@ -26,16 +26,22 @@ import { scopeKeyOf } from "../lib/cordis-identity.ts";
 import { getWaitByDefault } from "../lib/delegation.ts";
 import { SECTION_ORDER } from "../lib/sections.ts";
 import { normalizePromptTier, resolvePromptTier, type PromptTier } from "../lib/tier.ts";
-import { renderTierText } from "./sections.ts";
+import { renderRlConstitutionText, renderTierText } from "./sections.ts";
 
 export const name = "kagari-constitution";
 
 export const inject = ["systemPrompt"];
 
+export interface ConstitutionPluginConfig {
+  /** Render the lean headless RL engineering constitution (`<= 4 KiB`) instead of the full interactive constitution. */
+  readonly rlMode?: boolean;
+}
+
 export interface ConstitutionTextOptions {
   readonly availableSkills?: ReadonlySet<string>;
   readonly tier?: PromptTier | "L0" | "L1" | "L2";
   readonly waitByDefault?: boolean;
+  readonly rlMode?: boolean;
 }
 
 interface PromptAssemblyContext {
@@ -74,6 +80,9 @@ interface WorkingDirectoryServiceLike {
  */
 export function constitutionText(options: ConstitutionTextOptions = {}): string {
   const tier = normalizePromptTier(options?.tier);
+  if (options?.rlMode === true) {
+    return renderRlConstitutionText(tier);
+  }
   const availableSkills = options?.availableSkills;
   const waitByDefault =
     typeof options?.waitByDefault === "boolean" ? options.waitByDefault : getWaitByDefault();
@@ -125,8 +134,9 @@ async function resolveAvailableSkills(
  * - keeps L0 prefix verbatim on `sidecar:inspector` for KV-Cache reuse.
  * @param ctx - plugin context.
  */
-export function apply(ctx: KagariContext): void {
+export function apply(ctx: KagariContext, config: ConstitutionPluginConfig = {}): void {
   const postureScope = scopeKeyOf(ctx);
+  const rlMode = config?.rlMode === true;
   ctx.effect?.(
     () =>
       ctx.systemPrompt?.section({
@@ -136,6 +146,7 @@ export function apply(ctx: KagariContext): void {
           constitutionText({
             tier: resolvePromptTier(context),
             waitByDefault: getWaitByDefault(postureScope),
+            rlMode,
           }),
       }),
     "kagari-constitution.section()",
@@ -157,7 +168,7 @@ export function apply(ctx: KagariContext): void {
 
         const tier = resolvePromptTier(context);
         let availableSkills: ReadonlySet<string> | undefined;
-        if (tier !== "sidecar:infra") {
+        if (!rlMode && tier !== "sidecar:infra") {
           const cacheKey = context?.scope ?? context?.agent;
           const objectKey =
             cacheKey !== undefined && cacheKey !== null && typeof cacheKey === "object"
@@ -176,6 +187,7 @@ export function apply(ctx: KagariContext): void {
           tier,
           availableSkills,
           waitByDefault: getWaitByDefault(postureScope),
+          rlMode,
         });
         let changed = false;
         const sections: PromptSectionRecord[] = [];

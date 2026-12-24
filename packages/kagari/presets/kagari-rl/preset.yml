@@ -1,0 +1,4 @@
+id: kagari-rl
+name: Kagari RL
+description: Lean headless RL preset with SoL-Pi efficiency plugins, strict hygiene, and deterministic execution
+order: 25

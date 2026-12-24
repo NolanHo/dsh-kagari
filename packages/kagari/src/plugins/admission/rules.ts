@@ -21,6 +21,14 @@ export interface AdmissionRuleConfig {
 export interface AdmissionPluginConfig {
   readonly rules?: readonly AdmissionRuleConfig[];
   readonly heldTtlMs?: number;
+  readonly closedBookMode?: boolean;
+  readonly strictRlHygiene?: boolean;
+}
+
+export interface CommandEvaluateOptions {
+  readonly remoteHost?: boolean;
+  readonly closedBookMode?: boolean;
+  readonly strictRlHygiene?: boolean;
 }
 
 interface CompiledRule extends AdmissionRuleConfig {
@@ -146,10 +154,12 @@ function matches(rule: CompiledRule, command: string): boolean {
  */
 export function createCommandEvaluator(
   config: AdmissionPluginConfig,
-): (command: string, options?: { readonly remoteHost?: boolean }) => AdmissionVerdict | undefined {
+): (command: string, options?: CommandEvaluateOptions) => AdmissionVerdict | undefined {
   const configuredRules =
     Array.isArray(config.rules) && config.rules.length > 0 ? config.rules : undefined;
   const customRules = configuredRules !== undefined;
+  const defaultClosedBookMode = config.closedBookMode === true;
+  const defaultStrictRlHygiene = config.strictRlHygiene === true;
   const rules = configuredRules ?? DEFAULT_RULES;
   const compiled: CompiledRule[] = rules.map((rule) => ({
     ...rule,
@@ -161,7 +171,7 @@ export function createCommandEvaluator(
 
   return function evaluateCommand(
     command: string,
-    options: { readonly remoteHost?: boolean } = {},
+    options: CommandEvaluateOptions = {},
   ): AdmissionVerdict | undefined {
     if (typeof command !== "string" || command === "") return undefined;
     if (customRules) {
@@ -174,6 +184,10 @@ export function createCommandEvaluator(
         ? undefined
         : { policy: rule.policy, id: rule.id, reason: rule.reason };
     }
-    return judgeShellStatements(parseShellStatements(command), options);
+    return judgeShellStatements(parseShellStatements(command), {
+      remoteHost: options.remoteHost === true,
+      closedBookMode: options.closedBookMode ?? defaultClosedBookMode,
+      strictRlHygiene: options.strictRlHygiene ?? defaultStrictRlHygiene,
+    });
   };
 }

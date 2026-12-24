@@ -668,3 +668,99 @@ test("explicit L0 / L1 / L2 / Sidecar tiering isolates views and identity banner
     clearAgentTier("explicit-l1");
   }
 });
+
+test("rlMode renders a compact <= 4 KiB RL engineering constitution free of human-UI/24x7/ask-user prose", async () => {
+  const rlText = constitutionText({ rlMode: true });
+  const rlBytes = Buffer.byteLength(rlText);
+  assert.ok(rlBytes > 500, "RL constitution must contain substantive engineering guidance");
+  assert.ok(rlBytes <= 4096, `RL constitution exceeded 4 KiB cap: ${rlBytes} bytes`);
+
+  // Must omit interactive human/24x7/worklog/ask-user/Chinese-default prose and CJK.
+  for (const forbidden of [
+    /24\/7|24x7/i,
+    /free token|no token ceiling/i,
+    /ask_user_question|ask the superior|owner attention/i,
+    /worklog/i,
+    /\bChinese\b/i,
+    /Understand the reader|Cap final-response lists/i,
+    /[\u4e00-\u9fff]/,
+    /\/root\//,
+  ]) {
+    assert.doesNotMatch(rlText, forbidden, `RL constitution leaked forbidden prose: ${forbidden}`);
+  }
+
+  // Must encode core RL engineering, verification, hygiene, and lossless recall rules.
+  for (const required of [
+    /edit_and_run/i,
+    /Never modify, weaken, skip, or relax existing tests/i,
+    /happy-path-only/i,
+    /property or round-trip tests/i,
+    /scaling and performance/i,
+    /explicit timeouts and output limits/i,
+    /job_output\(\{ job_id, wait: true \}\)/,
+    /`pkill`.*`killall`/i,
+    /xargs -P96/,
+    /\/tmp\/\*/,
+    /background daemons/i,
+    /obs_recall/,
+    /kagari_evidence_receipt_v1/,
+  ]) {
+    assert.match(rlText, required, `RL constitution missed required rule: ${required}`);
+  }
+
+  // Infrastructure sidecars still receive empty text in rlMode.
+  assert.equal(constitutionText({ tier: "sidecar:infra", rlMode: true }), "");
+
+  // Plugin apply({ rlMode: true }) wires RL text and strips harness:identity without querying skills.
+  let skillsCalled = false;
+  let assembleHandler;
+  let registered;
+  apply(
+    {
+      effect(run) {
+        run();
+        return () => {};
+      },
+      on(event, handler) {
+        if (event === "system-prompt/assemble") assembleHandler = handler;
+        return () => {};
+      },
+      get(key) {
+        if (key === "skills") {
+          return {
+            async snapshot() {
+              skillsCalled = true;
+              return { complete: true, skills: [] };
+            },
+          };
+        }
+        return undefined;
+      },
+      systemPrompt: {
+        section(config) {
+          registered = config;
+        },
+      },
+    },
+    { rlMode: true },
+  );
+
+  assert.equal(registered.text(), rlText);
+  const assembled = await assembleHandler(
+    { sections: [] },
+    {},
+    async () => ({
+      sections: [
+        { name: "harness:identity", order: -1000, text: "Generic identity." },
+        { name: "deployment:persona-prefix", order: 0, text: "You are Kagari RL." },
+        { name: "kagari:constitution", order: SECTION_ORDER.constitution, text: "stale" },
+      ],
+    }),
+  );
+  assert.equal(skillsCalled, false, "rlMode should not pay async skill-snapshot overhead");
+  assert.deepEqual(
+    assembled.sections.map((s) => s.name),
+    ["deployment:persona-prefix", "kagari:constitution"],
+  );
+  assert.equal(assembled.sections[1].text, rlText);
+});

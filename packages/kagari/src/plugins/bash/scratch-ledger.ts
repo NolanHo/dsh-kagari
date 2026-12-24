@@ -43,6 +43,7 @@ interface SqliteStatementLike {
 interface SqliteDatabaseLike {
   exec(sql: string): void;
   prepare(sql: string): SqliteStatementLike;
+  close?: () => void;
 }
 
 type SqliteDatabaseConstructor = new (path: string) => SqliteDatabaseLike;
@@ -63,29 +64,95 @@ const MAX_BYTES = 256 * 1024 * 1024;
 
 const databases = new Map<string, SqliteDatabaseLike>();
 
+function isPidDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  if (pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    const code =
+      error !== null && typeof error === "object" && "code" in error
+        ? (error as { readonly code?: unknown }).code
+        : undefined;
+    // EPERM means the process is alive under another user; ESRCH means dead.
+    return code === "ESRCH";
+  }
+}
+
+function reclaimStaleActiveRows(db: SqliteDatabaseLike): void {
+  const activePids = db
+    .prepare("SELECT DISTINCT owner_pid FROM scratch WHERE active = 1")
+    .all() as Array<{ readonly owner_pid?: unknown }>;
+  const deadPids: number[] = [];
+  for (const row of activePids) {
+    const pid = Number(row?.owner_pid ?? 0);
+    if (pid === 0 || isPidDead(pid)) {
+      deadPids.push(pid);
+    }
+  }
+  if (deadPids.length === 0) return;
+  const reset = db.prepare("UPDATE scratch SET active = 0 WHERE active = 1 AND owner_pid = ?");
+  for (const pid of deadPids) {
+    reset.run(pid);
+  }
+}
+
 function open(root: string): SqliteDatabaseLike {
   const known = databases.get(root);
   if (known !== undefined) return known;
   if (DatabaseSync === undefined) throw new Error("scratch ledger requires node:sqlite");
   mkdirSync(root, { recursive: true });
   const database = new DatabaseSync(join(root, "ledger.sqlite"));
+  try {
+    try {
+      database.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+    } catch {
+      // Best-effort for in-memory or restricted filesystem environments.
+    }
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS scratch (
+        execution_id TEXT PRIMARY KEY,
+        owner_session TEXT NOT NULL,
+        language TEXT NOT NULL,
+        path TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0,
+        owner_pid INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+    const columns = database.prepare("PRAGMA table_info(scratch)").all() as Array<{
+      readonly name?: unknown;
+    }>;
+    if (!columns.some((column) => column?.name === "owner_pid")) {
+      database.exec("ALTER TABLE scratch ADD COLUMN owner_pid INTEGER NOT NULL DEFAULT 0");
+    }
+    reclaimStaleActiveRows(database);
+  } catch (error) {
+    try {
+      database.close?.();
+    } catch {
+      // Ignore close error while surfacing initialization failure.
+    }
+    throw error;
+  }
   databases.set(root, database);
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS scratch (
-      execution_id TEXT PRIMARY KEY,
-      owner_session TEXT NOT NULL,
-      language TEXT NOT NULL,
-      path TEXT NOT NULL,
-      bytes INTEGER NOT NULL,
-      digest TEXT NOT NULL,
-      created_at INTEGER NOT NULL,
-      last_used_at INTEGER NOT NULL,
-      active INTEGER NOT NULL DEFAULT 0
-    )
-  `);
-  // A previous process cannot still own an execution in this one.
-  database.exec("UPDATE scratch SET active = 0");
   return database;
+}
+
+/** Close and evict all cached scratch ledger SQLite handles. */
+export function closeScratchLedgers(): void {
+  for (const [root, db] of [...databases.entries()]) {
+    databases.delete(root);
+    try {
+      db.close?.();
+    } catch {
+      // Best-effort close on teardown.
+    }
+  }
 }
 
 function rows(db: SqliteDatabaseLike): ScratchRow[] {
@@ -114,8 +181,8 @@ export function recordScratch(root: string, entry: ScratchEntry): void {
   try {
     const db = open(root);
     db.prepare(`
-      INSERT INTO scratch (execution_id, owner_session, language, path, bytes, digest, created_at, last_used_at, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+      INSERT INTO scratch (execution_id, owner_session, language, path, bytes, digest, created_at, last_used_at, active, owner_pid)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
       ON CONFLICT(execution_id) DO UPDATE SET
         owner_session = excluded.owner_session,
         language = excluded.language,
@@ -123,7 +190,8 @@ export function recordScratch(root: string, entry: ScratchEntry): void {
         bytes = excluded.bytes,
         digest = excluded.digest,
         last_used_at = excluded.last_used_at,
-        active = 1
+        active = 1,
+        owner_pid = excluded.owner_pid
     `).run(
       entry.executionId,
       entry.ownerSession,
@@ -133,6 +201,7 @@ export function recordScratch(root: string, entry: ScratchEntry): void {
       entry.digest,
       entry.now,
       entry.now,
+      process.pid,
     );
   } catch {
     // The script already ran; ledger absence must not turn it into a failure.

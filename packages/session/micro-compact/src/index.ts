@@ -12,6 +12,8 @@
 
 import {
   DEFAULT_PRUNE_CONFIG,
+  formatObservationRecallPointer,
+  isEvidenceReceipt,
   measureContent,
   pruneContentByTool,
   type ContentBlockLike,
@@ -21,6 +23,8 @@ import {
 
 export {
   DEFAULT_PRUNE_CONFIG,
+  formatObservationRecallPointer,
+  isEvidenceReceipt,
   measureContent,
   pruneContentByTool,
   type ContentBlockLike,
@@ -33,6 +37,12 @@ type Disposer = () => void;
 interface ToolMessageSourceLike {
   readonly callId?: string;
   readonly toolName?: string;
+  readonly observationPackId?: string;
+  readonly [key: string]: unknown;
+}
+
+interface EventMetaLike {
+  readonly observationPackId?: string;
   readonly [key: string]: unknown;
 }
 
@@ -40,6 +50,7 @@ interface SurfaceMessageLike {
   readonly content: readonly ContentBlockLike[];
   readonly toolCallId?: string;
   readonly isError?: boolean;
+  readonly meta?: EventMetaLike;
   readonly source?: ToolMessageSourceLike;
   readonly [key: string]: unknown;
 }
@@ -56,6 +67,7 @@ interface SurfaceEventLike {
     readonly name?: string;
     readonly arguments?: unknown;
     readonly isError?: boolean;
+    readonly meta?: EventMetaLike;
     readonly message?: SurfaceMessageLike;
     readonly [key: string]: unknown;
   };
@@ -100,9 +112,17 @@ export interface PruneSessionResult {
   readonly charsRemoved: number;
 }
 
+export interface ObservationPackServiceLike {
+  archiveText?(
+    toolName: string,
+    text: string,
+  ): string | { readonly id?: string } | undefined;
+}
+
 export interface MicroCompactContext {
   readonly tokenMeter: TokenMeterLike;
   provide(name: string, value: unknown): Disposer | void;
+  get?(name: string): unknown;
   on?(event: string, listener: (...args: never[]) => unknown): Disposer;
   effect?(run: () => Disposer | void, label?: string): Disposer;
   readonly [key: string]: unknown;
@@ -149,6 +169,37 @@ function parseToolArgs(raw: unknown): Record<string, unknown> | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Extract a non-empty ObservationPack identifier from a string or `{ id }` handle.
+ */
+function normalizeObservationPackId(raw: unknown): string | undefined {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed !== "" ? trimmed : undefined;
+  }
+  if (raw !== null && typeof raw === "object" && "id" in raw) {
+    const id = (raw as { readonly id?: unknown }).id;
+    if (typeof id === "string") {
+      const trimmed = id.trim();
+      return trimmed !== "" ? trimmed : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Join text blocks from a tool result message for fallback ObservationPack archiving.
+ */
+function extractRawText(blocks: readonly ContentBlockLike[]): string {
+  const parts: string[] = [];
+  for (const block of blocks) {
+    if (block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    }
+  }
+  return parts.join("\n");
 }
 
 /**
@@ -367,16 +418,57 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
         }
       }
 
-      const content = pruneContentByTool(
+      const toolName = meta?.name ?? original.source?.toolName ?? event.data?.name;
+      let observationPackId =
+        normalizeObservationPackId(event.data?.meta?.observationPackId) ??
+        normalizeObservationPackId(original.meta?.observationPackId) ??
+        normalizeObservationPackId(original.source?.observationPackId);
+
+      const initialContent = pruneContentByTool(
         original.content,
         {
-          toolName: meta?.name ?? original.source?.toolName ?? event.data?.name,
+          toolName,
           args: meta?.args,
           isError,
+          observationPackId,
         },
         pruneConfig,
       );
-      if (content === null) continue;
+      if (initialContent === null) continue;
+      let content: readonly ContentBlockLike[] = initialContent;
+
+      if (observationPackId === undefined && typeof ctx.get === "function") {
+        const packService = ctx.get("kagariObservationPack") as
+          | ObservationPackServiceLike
+          | undefined;
+        if (packService !== undefined && typeof packService.archiveText === "function") {
+          let archivedId: string | undefined;
+          try {
+            const archived = packService.archiveText(
+              toolName ?? "tool",
+              extractRawText(original.content),
+            );
+            archivedId = normalizeObservationPackId(archived);
+          } catch {
+            // Fail open: keep the semantic summary even if optional ObservationPack archiving throws.
+          }
+          if (archivedId !== undefined) {
+            observationPackId = archivedId;
+            const recalled = pruneContentByTool(
+              original.content,
+              {
+                toolName,
+                args: meta?.args,
+                isError,
+                observationPackId,
+              },
+              pruneConfig,
+            );
+            if (recalled === null) continue;
+            content = recalled;
+          }
+        }
+      }
 
       const charsBefore = measureContent(original.content);
       const charsAfter = measureContent(content);
@@ -388,17 +480,22 @@ export function apply(ctx: MicroCompactContext, config: MicroCompactConfig = {})
         shadowedSeqs: [seq],
         shadowedTokenCount: ctx.tokenMeter.estimateMessage(original),
       });
-      const replacement = session.append(
-        "tool/result",
-        {
-          ...event.data,
-          message,
-        },
-        {
-          surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
-          sourceEventSeqs: [seq],
-        },
-      );
+      const replacementData =
+        observationPackId !== undefined &&
+        event.data?.meta?.observationPackId !== observationPackId
+          ? {
+              ...event.data,
+              meta: { ...(event.data?.meta ?? {}), observationPackId },
+              message,
+            }
+          : {
+              ...event.data,
+              message,
+            };
+      const replacement = session.append("tool/result", replacementData, {
+        surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
+        sourceEventSeqs: [seq],
+      });
       pruned.push({
         originalSeq: seq,
         replacementSeq: replacement.seq,

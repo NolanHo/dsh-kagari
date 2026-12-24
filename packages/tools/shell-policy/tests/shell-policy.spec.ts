@@ -273,4 +273,115 @@ describe("dsh-shell-policy", () => {
     expect(hasCodeFilePath(["README.md", "docs/notes.txt"])).toBe(false);
     expect(hasCodeFilePath(["src/index.ts"])).toBe(true);
   });
+
+  it("enforces Norm 6 RL hygiene rules: unbounded-parallelism and unquoted-version-redirect", () => {
+    const highParallelCmds = [
+      "find . -name '*.py' | xargs -P 16 grep foo",
+      "xargs -P32 echo",
+      "xargs -P 0 echo",
+      "xargs -P0 echo",
+      "xargs --max-procs=16 echo",
+      "xargs --max-procs=0 echo",
+      "xargs --max-procs 24 echo",
+      "xargs -n 1 -0P16 rm",
+      'bash -c "xargs -P 0 echo"',
+    ];
+    for (const cmd of highParallelCmds) {
+      const held = judgeShellStatements(parseShellStatements(cmd));
+      expect(held?.id, `default unbounded-parallelism: ${cmd}`).toBe("unbounded-parallelism");
+      expect(held?.policy, `default policy held: ${cmd}`).toBe("held");
+
+      const strict = judgeShellStatements(parseShellStatements(cmd), { strictRlHygiene: true });
+      expect(strict?.id, `strict unbounded-parallelism: ${cmd}`).toBe("unbounded-parallelism");
+      expect(strict?.policy, `strict policy forbidden: ${cmd}`).toBe("forbidden");
+    }
+
+    const safeParallelCmds = [
+      "xargs -P 4 echo",
+      "xargs -P 15 echo",
+      "xargs --max-procs=8 echo",
+      "xargs echo -P 0",
+      "xargs -- echo -P 32",
+    ];
+    for (const cmd of safeParallelCmds) {
+      expect(
+        judgeShellStatements(parseShellStatements(cmd), { strictRlHygiene: true }),
+        `bounded or non-xargs -P stays allowed: ${cmd}`,
+      ).toBeUndefined();
+    }
+
+    const unquotedPipCmds = [
+      "pip install fastapi>=0.100",
+      "pip3 install -U pydantic>=2.0",
+      "uv pip install torch>=2.2",
+      "uv install requests>=2.31",
+      'bash -c "pip install numpy>=1.26"',
+    ];
+    for (const cmd of unquotedPipCmds) {
+      const verdict = judgeShellStatements(parseShellStatements(cmd));
+      expect(verdict?.id, `unquoted version redirect: ${cmd}`).toBe("unquoted-version-redirect");
+      expect(verdict?.policy).toBe("forbidden");
+    }
+
+    const safePipCmds = [
+      'pip install "fastapi>=0.100"',
+      "pip3 install 'pydantic>=2.0'",
+      "uv pip install 'torch>=2.2'",
+      "pip install fastapi > /tmp/pip-install.log",
+    ];
+    for (const cmd of safePipCmds) {
+      expect(
+        judgeShellStatements(parseShellStatements(cmd)),
+        `quoted specifier or normal redirect stays allowed: ${cmd}`,
+      ).toBeUndefined();
+    }
+  });
+
+  it("enforces opt-in closed-book-leak-probe only when closedBookMode is true", () => {
+    const leakProbeCmds = [
+      "git log --all",
+      "git log --oneline --all -n 10",
+      "git log --branches",
+      "git log --branches=*",
+      "git log --tags",
+      "git -C /app log --all",
+      "git reflog",
+      "git fsck --lost-found",
+      "git worktree list",
+      "cat /tmp/setup_patch.diff",
+      "head -n 20 /app/.oracle",
+      "ls -la /app/.oracle/solution.sh",
+      "cat </tmp/setup_patch.diff",
+      'bash -c "git reflog"',
+      'python3 -c "print(open(\'/tmp/setup_patch.diff\').read())"',
+    ];
+    for (const cmd of leakProbeCmds) {
+      expect(
+        judgeShellStatements(parseShellStatements(cmd)),
+        `closed-book probe allowed when closedBookMode is off: ${cmd}`,
+      ).toBeUndefined();
+
+      const verdict = judgeShellStatements(parseShellStatements(cmd), { closedBookMode: true });
+      expect(verdict?.id, `closed-book probe blocked when enabled: ${cmd}`).toBe(
+        "closed-book-leak-probe",
+      );
+      expect(verdict?.policy).toBe("forbidden");
+    }
+
+    const normalCmds = [
+      "git status",
+      "git diff",
+      "git diff HEAD~1",
+      "git log -n 5",
+      "git log --oneline -n 10",
+      "cat /tmp/notes.txt",
+      "ls -la /app/src",
+    ];
+    for (const cmd of normalCmds) {
+      expect(
+        judgeShellStatements(parseShellStatements(cmd), { closedBookMode: true }),
+        `normal git/read stays allowed in closedBookMode: ${cmd}`,
+      ).toBeUndefined();
+    }
+  });
 });

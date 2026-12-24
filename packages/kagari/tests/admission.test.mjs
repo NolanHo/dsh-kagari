@@ -4,6 +4,12 @@ import { heldCommandPreview } from "../lib/plugins/admission/held-jobs.js";
 import { apply } from "../lib/plugins/admission/index.js";
 import { DEFAULT_RULES } from "../lib/plugins/admission/rules.js";
 import { clearReviewChild, markReviewChild } from "../lib/plugins/lib/review-children.js";
+import {
+  getMarkedAgentTier,
+  markAgentTier,
+  registerPendingAgentTier,
+  resolvePromptTier,
+} from "../lib/plugins/lib/tier.js";
 import { assertToolOutputContract } from "./tool-output-contract.mjs";
 
 const agent = { id: "agent-1", session: { header: { id: "session-1" } } };
@@ -33,13 +39,15 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true, op
   const releaseCalls = [];
   const getCalls = [];
   const waits = [];
+  const cleanups = [];
+  let nextJobSeq = 0;
   const jobs = {
     supportsHeldJobs: heldJobsSupported,
     ...(includeJobsGet
       ? {
           get(id, caller) {
             getCalls.push({ id, caller });
-            if (!committed || id !== "bash-held") throw new Error(`unknown job ${id}`);
+            if (!committed || !hooksByJob.has(id)) throw new Error(`unknown job ${id}`);
             if (caller !== undefined && jobSpec?.owner !== undefined && caller !== jobSpec.owner) {
               throw new Error(`job ${id} belongs to another session`);
             }
@@ -58,10 +66,12 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true, op
     },
     start(spec) {
       jobSpec = spec;
-      hooks = spec.run({ id: "bash-held" });
-      hooksByJob.set("bash-held", hooks);
+      const id = nextJobSeq === 0 ? "bash-held" : `bash-held-${nextJobSeq + 1}`;
+      nextJobSeq += 1;
+      hooks = spec.run({ id });
+      hooksByJob.set(id, hooks);
       committed = true;
-      return "bash-held";
+      return id;
     },
     release(id, caller) {
       releaseCalls.push(caller);
@@ -88,7 +98,8 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true, op
       return () => handlers.delete(name);
     },
     effect(run) {
-      run();
+      const cleanup = run();
+      if (typeof cleanup === "function") cleanups.push(cleanup);
       return () => {};
     },
     jobs,
@@ -118,11 +129,17 @@ function harness(config = {}, heldSupported = true, heldJobsSupported = true, op
     tools,
     toolOptions,
     getJobSpec: () => jobSpec,
-    getHooks: () => hooks,
+    getHooks: (id) => (id === undefined ? hooks : hooksByJob.get(id)),
     getReleaseCalls: () => releaseCalls,
     getGetCalls: () => getCalls,
     getWaits: () => waits,
     getAdmission: () => services.get("kagariAdmission"),
+    dispose: () => {
+      while (cleanups.length > 0) {
+        const fn = cleanups.pop();
+        fn?.();
+      }
+    },
   };
 }
 
@@ -1045,4 +1062,141 @@ test("DEFAULT_RULES silent-wait fallback allows short sleeps with s suffix and h
     assert.equal(verdict?.id, "silent-wait", `expected held: ${held}`);
     assert.equal(verdict?.policy, "held", `expected held policy: ${held}`);
   }
+});
+
+test("held job expiry, agent/disposed, and plugin dispose abort quiet waiters and clear held map and agent tiers", async () => {
+  // 1. Expiry aborts the 7-day quiet waiter cleanly.
+  const hExpire = harness({ heldTtlMs: 10 });
+  await hExpire.handlers.get("tools/pre-execute")(
+    execution("rm -r ./important-data"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.deepEqual(await hExpire.getHooks().done, { status: "killed", detail: "held-expired" });
+  assert.equal(hExpire.getWaits()[0].aborted, true);
+
+  // 2. agent/disposed aborts only the disposed agent's held jobs, clears held entries, and disposes agent tiers.
+  const h = harness();
+  const otherAgent = { id: "agent-2", session: { header: { id: "session-2" } } };
+  const firstHeld = await h.handlers.get("tools/pre-execute")(
+    execution("find / -name a"),
+    async () => ({ kind: "allow" }),
+  );
+  const secondHeld = await h.handlers.get("tools/pre-execute")(
+    { ...execution("find / -name b"), agent: otherAgent },
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(firstHeld.kind, "held");
+  assert.equal(secondHeld.kind, "held");
+  assert.equal(h.getWaits().length, 2);
+  assert.equal(h.getWaits()[0].aborted, false);
+  assert.equal(h.getWaits()[1].aborted, false);
+
+  markAgentTier(agent.id, "coordinator");
+  registerPendingAgentTier(agent.id, "pending-child", "coordinator");
+  assert.equal(getMarkedAgentTier(agent.id), "coordinator");
+
+  h.handlers.get("agent/disposed")({ agent });
+  assert.equal(h.getWaits()[0].aborted, true);
+  assert.equal(h.getWaits()[1].aborted, false);
+  assert.deepEqual(await h.getHooks(firstHeld.value.jobId).done, {
+    status: "killed",
+    detail: "agent-disposed",
+  });
+  // Disposed agent's tier and pending child spawn tier are cleared.
+  assert.equal(getMarkedAgentTier(agent.id), undefined);
+  assert.equal(
+    resolvePromptTier({
+      agent: {
+        id: "child-after-dispose",
+        session: {
+          header: { id: "child-after-dispose", parentSession: agent.id, label: "pending-child" },
+        },
+      },
+    }),
+    "worker",
+  );
+  // Disposed held job is no longer releasable via job_bypass.
+  const afterDisposeBypass = await h.tools.get("job_bypass").execute(
+    {
+      job_id: firstHeld.value.jobId,
+      reason: "attempting to release a held job after owner disposal",
+    },
+    { agent },
+  );
+  assert.equal(afterDisposeBypass.accepted, false);
+
+  // 3. Plugin dispose aborts remaining held-job waiters and clears the held map cleanly.
+  h.dispose();
+  assert.equal(h.getWaits()[1].aborted, true);
+  assert.deepEqual(await h.getHooks(secondHeld.value.jobId).done, {
+    status: "killed",
+    detail: "plugin-disposed",
+  });
+  const afterPluginDisposeBypass = await h.tools.get("job_bypass").execute(
+    {
+      job_id: secondHeld.value.jobId,
+      reason: "attempting to release a held job after plugin disposal",
+    },
+    { agent: otherAgent },
+  );
+  assert.equal(afterPluginDisposeBypass.accepted, false);
+});
+
+test("wires strictRlHygiene and closedBookMode through AdmissionPluginConfig", async () => {
+  // Default config: xargs -P 0 is held, unquoted pip redirect is forbidden, closed-book rules are off.
+  const defaultHarness = harness();
+  const defaultXargs = await defaultHarness.handlers.get("tools/pre-execute")(
+    execution("xargs -P 0 echo"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(defaultXargs.kind, "held");
+  assert.equal(defaultXargs.meta.rule, "unbounded-parallelism");
+
+  const defaultPip = await defaultHarness.handlers.get("tools/pre-execute")(
+    execution("pip install fastapi>=0.100"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(defaultPip.kind, "deny");
+  assert.match(defaultPip.reason, /unquoted-version-redirect/);
+
+  const defaultReflog = await defaultHarness.handlers.get("tools/pre-execute")(
+    execution("git reflog"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.deepEqual(defaultReflog, { kind: "allow" });
+  defaultHarness.dispose();
+
+  // Strict RL hygiene + closed-book mode: both are forbidden through both pre-execute and kagariAdmission.judge.
+  const strictHarness = harness({ strictRlHygiene: true, closedBookMode: true });
+  const strictXargs = await strictHarness.handlers.get("tools/pre-execute")(
+    execution("xargs --max-procs=16 grep foo"),
+    async () => ({ kind: "allow" }),
+  );
+  assert.equal(strictXargs.kind, "deny");
+  assert.equal(strictXargs.info.code, "KAGARI_FORBIDDEN");
+  assert.match(strictXargs.reason, /unbounded-parallelism/);
+
+  for (const blocked of [
+    "git log --all",
+    "git reflog",
+    "cat /tmp/setup_patch.diff",
+    "cat /app/.oracle/solution.patch",
+  ]) {
+    const decision = await strictHarness.handlers.get("tools/pre-execute")(
+      execution(blocked),
+      async () => ({ kind: "allow" }),
+    );
+    assert.equal(decision.kind, "deny", `expected deny for ${blocked}`);
+    assert.match(decision.reason, /closed-book-leak-probe/);
+    assert.equal(strictHarness.getAdmission().judge(blocked)?.id, "closed-book-leak-probe");
+  }
+
+  for (const allowed of ["git status", "git diff", "git log -n 5", 'pip install "fastapi>=0.100"']) {
+    const decision = await strictHarness.handlers.get("tools/pre-execute")(
+      execution(allowed),
+      async () => ({ kind: "allow" }),
+    );
+    assert.deepEqual(decision, { kind: "allow" }, `expected allow for ${allowed}`);
+  }
+  strictHarness.dispose();
 });

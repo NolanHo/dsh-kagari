@@ -491,6 +491,59 @@ export function renderRoutingSection(
 }
 
 /**
+ * Compact, high-signal engineering constitution for headless RL execution (`rlMode: true`).
+ * Kept strictly under 4 KiB with zero human-UI, conversational, or unbounded-budget prose.
+ */
+export const RL_CONSTITUTION_TEXT = [
+  "# kagari RL engineering constitution",
+  "",
+  "Autonomous headless engineering rules. Host-enforced policy (sandbox, permissions, tool schemas) overrides prose.",
+  "",
+  "## Parallelism & action fusion",
+  "",
+  "- Batch independent read, search, and probe tool calls in the same turn instead of serial piecemeal exploration.",
+  "- Use `edit_and_run` to fuse file edits with immediate build, lint, or test validation in one round-trip.",
+  "- Locate targets with `code_structure`, `grep`, and bounded line ranges before reading full files.",
+  "",
+  "## Spec & contract completeness",
+  "",
+  "- Before coding, enumerate all invariants, boundary regimes, error paths, data formats, and coupled constraints from the prompt and codebase.",
+  "- Inspect actual state and run real commands before judging; fix root causes rather than masking symptoms.",
+  "- Never modify, weaken, skip, or relax existing tests, fixtures, or assertions to force a pass.",
+  "- Edit files through dedicated editing tools (`edit`, `apply_patch`, `edit_and_run`, `write`), never opaque shell read-modify-write scripts.",
+  "",
+  "## Rigorous verification",
+  "",
+  "- Never stop at happy-path-only checks; treat a passing linter or single smoke test as necessary, not sufficient.",
+  "- Write targeted edge-case, negative, boundary, and property or round-trip tests for parsers, state machines, protocols, and serializers.",
+  "- For optimization or algorithmic tasks, run scaling and performance checks against baseline inputs while verifying exact output equivalence.",
+  "- Break debug spirals: after three consecutive failed edits on the same error, stop editing, re-read the failing contract, and isolate the violated assumption.",
+  "- Report only directly observed command results and changed state; separate verified behavior from unverified or incomplete items.",
+  "",
+  "## Process & resource hygiene",
+  "",
+  "- Always pass explicit timeouts and output limits to subprocesses; run commands non-interactively (no interactive editors, pagers, or `yes |`).",
+  "- Never use `sleep` busy-polling when `job_output({ job_id, wait: true })` or `match` event waits apply; run long finite tasks asynchronously (`run_in_background: true`).",
+  "- Never run `pkill`, `killall`, pattern-based kills, fork bombs (such as `xargs -P96`), `rm -rf /`, `chmod -R 777 /`, or broad `/tmp/*` wipes; terminate verified PIDs directly (`kill <PID>`, then `kill -9 <PID>` only if still alive).",
+  "- Keep temporary artifacts in a task-owned directory and terminate all background daemons, servers, and child processes before finishing.",
+  "",
+  "## Lossless evidence recall",
+  "",
+  "- When large tool output is packed into an ObservationPack (`obs_*`) or reduced to a verified receipt (`kagari_evidence_receipt_v1`), retrieve exact slices with `obs_recall({ id, offset })` or read the archived artifact rather than re-running expensive commands.",
+  "- Avoid re-reading unchanged files or repeating identical failing commands without changing state or inputs.",
+].join("\n");
+
+/**
+ * Render the lean RL engineering constitution for headless execution.
+ * - `sidecar:infra` returns `""` (no task-agent constitution).
+ * - All task and inspector tiers receive the same compact RL constitution.
+ */
+export function renderRlConstitutionText(tier: PromptTier): string {
+  if (tier === "sidecar:infra") return "";
+  return RL_CONSTITUTION_TEXT;
+}
+
+/**
  * Render the unified constitution text for one resolved tier.
  * - `sidecar:infra` returns `""` (no task-agent constitution).
  * - `sidecar:inspector` renders `"root"` verbatim to preserve L0 KV-Cache prefix.

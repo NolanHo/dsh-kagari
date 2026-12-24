@@ -826,3 +826,81 @@ test("renderForeground surfaces spillPath for both truncated stdout and truncate
   assert.match(rendered, /\[stderr truncated; full output: \/tmp\/spill\/stderr\.log\]/);
   assert.match(rendered, /\[exit code: 1\]/);
 });
+
+test("normalizes empty or whitespace-only sibling source fields when exactly one source is non-empty", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kagari-bash-norm-"));
+  const savedHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dir;
+  try {
+    const job = jobs({ wait: async () => ({ status: "completed" }) });
+    const { tool, specs } = harness({
+      job,
+      config: { interpreters: { python: "/opt/kagari-py/bin/python" } },
+    });
+
+    // Empty `command` alongside valid `code` + `args` normalizes cleanly.
+    const codeOut = await tool.execute(
+      {
+        command: "",
+        code: "print(1)\n",
+        language: "python",
+        args: ["--flag"],
+        description: "normalized inline code",
+      },
+      exec(),
+    );
+    assert.equal(codeOut.kind, "foreground");
+    assert.ok(codeOut.path.endsWith(".py"));
+    assert.match(specs[0].command, /^'\/opt\/kagari-py\/bin\/python' '.*\.py' '--flag'$/);
+
+    // Whitespace-only `code` and `script` alongside valid `command` normalizes cleanly.
+    const cmdOut = await tool.execute(
+      {
+        command: "echo normalized",
+        code: "   ",
+        script: "",
+        description: "normalized command",
+      },
+      exec(),
+    );
+    assert.equal(cmdOut.kind, "foreground");
+    assert.equal(specs[1].command, "echo normalized");
+
+    // All-empty sibling sources still throw.
+    await assert.rejects(
+      () => tool.execute({ command: "", code: "   ", description: "all empty" }, exec()),
+      /exactly one of "command", "code", or "script"/,
+    );
+    // Two non-empty sources still throw.
+    await assert.rejects(
+      () =>
+        tool.execute(
+          { command: "echo hi", code: "print(1)", language: "python", description: "two sources" },
+          exec(),
+        ),
+      /exactly one of "command", "code", or "script"/,
+    );
+  } finally {
+    if (savedHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = savedHome;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("deterministicOutput omits elapsed time and pid from progress lines", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
+  const job = jobs();
+  const running = proc({ settle: false, status: "running", pid: 9999, stdout: "hello" });
+  const { tool } = harness({
+    job,
+    process: running,
+    config: { deterministicOutput: true },
+  });
+  await tool.execute({ command: "make", description: "build", run_in_background: true }, exec());
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(10_000);
+  assert.equal(job.seen.progress.length, 1);
+  assert.equal(job.seen.progress[0], "running · 5 B");
+  running.finish();
+  await job.seen.hooks.done;
+});
